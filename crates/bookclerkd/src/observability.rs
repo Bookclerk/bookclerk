@@ -218,7 +218,7 @@ fn host_name() -> Option<String> {
 }
 
 /// The destination instances running here, by destination name.
-async fn running_destinations(
+pub(crate) async fn running_destinations(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
 ) -> anyhow::Result<DestinationsByName<RunningDestination>> {

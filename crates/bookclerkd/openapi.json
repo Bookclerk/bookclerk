@@ -7686,6 +7686,420 @@
         "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
       }
     },
+    "/api/observability/query": {
+      "post": {
+        "tags": [
+          "Observability"
+        ],
+        "summary": "`POST /api/observability/query`.",
+        "operationId": "post_observability_query",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObservabilityQueryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The rows the store answered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObservabilityQueryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The SQL does not parse or plan, is not read-only, names a table the store does not keep, the range is not RFC 3339, or the range holds too many files. As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no table `users`; the store keeps logs, spans and metrics"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No observability store runs on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no observability store runs on this node"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `sql` at line 1 column 2"
+              }
+            }
+          },
+          "502": {
+            "description": "The store failed or answered something the host refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the answer has 0 columns; 1 to 256 are allowed"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The store could not read its bucket, or stopped. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "could not list logs/2026/12/09/: unavailable"
+                    }
+                  },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
+      }
+    },
+    "/api/observability/traces/{trace_id}": {
+      "get": {
+        "tags": [
+          "Observability"
+        ],
+        "summary": "`GET /api/observability/traces/{trace_id}`.",
+        "operationId": "get_observability_trace",
+        "parameters": [
+          {
+            "name": "trace_id",
+            "in": "path",
+            "description": "The trace id: 32 hex digits.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "description": "RFC 3339 time of the oldest record to read; a day ago by default.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "description": "RFC 3339 time to read up to (exclusive); no limit by default.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "store",
+            "in": "query",
+            "description": "The store's destination name, when more than one runs here.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The trace's spans and the log records written inside it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The trace id is not 32 hex digits, or the range is not RFC 3339 or holds too many files.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "a trace id is 32 hex digits"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the credential is wrong.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller's role does not allow this route. A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "forbidden": {
+                    "summary": "The caller may not do this",
+                    "value": {
+                      "error": "forbidden",
+                      "message": "You do not have access to this resource.",
+                      "status": 403
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No observability store runs on this node.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "no observability store runs on this node"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The store failed or answered something the host refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "the rows are not a JSON array of arrays of scalars"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The store could not read its bucket, or stopped. When the sign-in could not be checked because the library did not answer in time, the answer is `session_check_unavailable` instead, with `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again; sent only with `session_check_unavailable`."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorMessage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "route": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "error": "could not list spans/2026/12/09/: unavailable"
+                    }
+                  },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or a signed-in Administrator, Owner or user allowed to acquire."
+      }
+    },
     "/api/config/reload": {
       "post": {
         "tags": [
@@ -72090,6 +72504,77 @@
           }
         }
       },
+      "ObservabilityQueryRequest": {
+        "type": "object",
+        "description": "JSON body for `POST /api/observability/query`.",
+        "required": [
+          "sql"
+        ],
+        "properties": {
+          "sql": {
+            "type": "string",
+            "description": "One SQL `SELECT` over the `logs`, `spans` and `metrics` tables.",
+            "example": "SELECT time, level, body FROM logs WHERE level = 'ERROR' ORDER BY time DESC"
+          },
+          "start": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 time of the oldest record to read; an hour ago by default.",
+            "example": "2026-12-09T09:00:00Z"
+          },
+          "end": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "RFC 3339 time to read up to (exclusive); no limit by default.",
+            "example": "2026-12-09T10:00:00Z"
+          },
+          "max_rows": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Most rows to answer, 1 to 10000; 1000 by default.",
+            "example": 100,
+            "minimum": 0
+          },
+          "store": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The store's destination name, when more than one runs here; the\nfirst by name otherwise.",
+            "example": "store"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ObservabilityQueryResponse": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/QueryAnswer",
+            "description": "The answer."
+          },
+          {
+            "type": "object",
+            "required": [
+              "store"
+            ],
+            "properties": {
+              "store": {
+                "type": "string",
+                "description": "The store that answered, by destination name.",
+                "example": "store"
+              }
+            }
+          }
+        ],
+        "description": "Body of `POST /api/observability/query`."
+      },
       "ObservabilitySettingsV1": {
         "type": "object",
         "description": "Typed `core.observability` document, schema version 1.\n\nEvery field has a default, so `{}` is a valid document: observability\noff, nothing sent anywhere.",
@@ -79040,6 +79525,50 @@
         },
         "additionalProperties": false
       },
+      "QueryAnswer": {
+        "type": "object",
+        "description": "The rows one query answered.",
+        "required": [
+          "columns",
+          "rows",
+          "truncated"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Column names in result order.",
+            "example": [
+              "time",
+              "level",
+              "body"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "description": "The rows, one string, number, boolean or null per column.\nTimestamps are RFC 3339 text in UTC.",
+            "example": [
+              [
+                "2026-12-09T09:41:07.120000000Z",
+                "ERROR",
+                "scan failed"
+              ]
+            ]
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Whether rows were left out (more matched than `max_rows`, or the\nanswer did not fit the store's reply)."
+          }
+        }
+      },
       "QueueDetail": {
         "allOf": [
           {
@@ -84603,6 +85132,30 @@
           }
         }
       },
+      "TraceResponse": {
+        "type": "object",
+        "description": "Body of `GET /api/observability/traces/{trace_id}`.",
+        "required": [
+          "store",
+          "spans",
+          "logs"
+        ],
+        "properties": {
+          "store": {
+            "type": "string",
+            "description": "The store that answered, by destination name.",
+            "example": "store"
+          },
+          "spans": {
+            "$ref": "#/components/schemas/QueryAnswer",
+            "description": "The trace's spans, oldest first."
+          },
+          "logs": {
+            "$ref": "#/components/schemas/QueryAnswer",
+            "description": "The log records written inside the trace, oldest first."
+          }
+        }
+      },
       "TracesSettings": {
         "type": "object",
         "description": "The traces signal: spans of the host's units of work.",
@@ -86744,6 +87297,10 @@
     {
       "name": "Live",
       "description": "The web interface's live-updates socket."
+    },
+    {
+      "name": "Observability",
+      "description": "Read-only SQL over the logs, spans and metrics the local observability store keeps."
     },
     {
       "name": "Status",

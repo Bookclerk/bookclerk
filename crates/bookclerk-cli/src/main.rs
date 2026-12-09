@@ -149,10 +149,10 @@ enum Commands {
         command: commands::nodes::NodesCommand,
     },
     /// Observability: which logs, traces and metrics go to which
-    /// observability destinations.
+    /// observability destinations, and queries of the local store.
     Observability {
         #[command(subcommand)]
-        /// Nested `observability` verb (get, set).
+        /// Nested `observability` verb (get, set, query, trace).
         command: commands::observability::ObservabilityCommand,
     },
     /// The library's people: patron scopes, member controls and

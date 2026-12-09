@@ -1,9 +1,11 @@
 //! `bookclerk observability`: the library's observability settings, the
 //! same `core.observability` document the web API and Settings edit.
 //!
-//! Reads and writes the library database directly, like `nodes`; every node
-//! applies a change at its next settings refresh. The CLI itself sends no
-//! telemetry: its commands run in the daemon, which sends their work.
+//! `get` and `set` read and write the library database directly, like
+//! `nodes`; every node applies a change at its next settings refresh.
+//! `query` and `trace` ask the running daemon, whose local observability
+//! store answers. The CLI itself sends no telemetry: its commands run in
+//! the daemon, which sends their work.
 
 use bookclerk_config::Config;
 use bookclerk_library::control_plane::{
@@ -36,6 +38,39 @@ pub enum ObservabilityCommand {
         /// New value.
         value: String,
     },
+    /// Run one read-only SQL query over the local observability store's
+    /// `logs`, `spans` and `metrics` tables (asks the running daemon).
+    Query {
+        /// The query, such as `SELECT time, level, body FROM logs ORDER BY
+        /// time DESC`.
+        sql: String,
+        /// RFC 3339 time of the oldest record to read (default: an hour ago).
+        #[arg(long)]
+        start: Option<String>,
+        /// RFC 3339 time to read up to, exclusive (default: no limit).
+        #[arg(long)]
+        end: Option<String>,
+        /// Most rows to print, 1 to 10000 (default 1000).
+        #[arg(long)]
+        max_rows: Option<u32>,
+        /// The store's destination name, when more than one runs.
+        #[arg(long)]
+        store: Option<String>,
+    },
+    /// Print one trace's spans and the log records written inside it.
+    Trace {
+        /// The trace id: 32 hex digits.
+        trace_id: String,
+        /// RFC 3339 time of the oldest record to read (default: a day ago).
+        #[arg(long)]
+        start: Option<String>,
+        /// RFC 3339 time to read up to, exclusive (default: no limit).
+        #[arg(long)]
+        end: Option<String>,
+        /// The store's destination name, when more than one runs.
+        #[arg(long)]
+        store: Option<String>,
+    },
 }
 
 /// Runs one `bookclerk observability` verb.
@@ -50,6 +85,56 @@ pub async fn run(
     config: &Config,
     format: OutputFormat,
 ) -> anyhow::Result<()> {
+    let command = match command {
+        ObservabilityCommand::Query {
+            sql,
+            start,
+            end,
+            max_rows,
+            store,
+        } => {
+            let body = json!({
+                "sql": sql,
+                "start": start,
+                "end": end,
+                "max_rows": max_rows,
+                "store": store,
+            });
+            let answer = daemon_call(config, "/api/observability/query", Some(body)).await?;
+            return emit(format, &answer, || print_rows(&answer));
+        }
+        ObservabilityCommand::Trace {
+            trace_id,
+            start,
+            end,
+            store,
+        } => {
+            let mut query = Vec::new();
+            for (key, value) in [("start", start), ("end", end), ("store", store)] {
+                if let Some(value) = value {
+                    query.push(format!(
+                        "{key}={}",
+                        crate::commands::events::encode_path_segment(&value)
+                    ));
+                }
+            }
+            let mut path = format!(
+                "/api/observability/traces/{}",
+                crate::commands::events::encode_path_segment(&trace_id)
+            );
+            if !query.is_empty() {
+                path = format!("{path}?{}", query.join("&"));
+            }
+            let answer = daemon_call(config, &path, None).await?;
+            return emit(format, &answer, || {
+                println!("spans:");
+                print_rows(&answer["spans"]);
+                println!("logs:");
+                print_rows(&answer["logs"]);
+            });
+        }
+        other => other,
+    };
     let store = crate::registry::open_library(config).await?;
     let stored = load_observability_settings(&store).await?;
     let (revision, mut settings) = stored
@@ -100,6 +185,57 @@ pub async fn run(
                 println!("revision={revision}");
             })
         }
+        // Answered by the daemon above.
+        ObservabilityCommand::Query { .. } | ObservabilityCommand::Trace { .. } => Ok(()),
+    }
+}
+
+/// Sends one request to the running daemon with the operator token: a
+/// JSON POST when `body` is set, a GET otherwise.
+async fn daemon_call(
+    config: &Config,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> anyhow::Result<serde_json::Value> {
+    let token = crate::commands::daemon_cmd::operator_bearer(config).await?;
+    let base = crate::commands::daemon_cmd::daemon_base_url(config, token.as_deref())?;
+    let url = format!("{base}{path}");
+    bookclerk_config::task::spawn_blocking(move || match body {
+        Some(body) => crate::commands::upload::post_json(&url, token.as_deref(), &body),
+        None => crate::commands::upload::get_json(&url, token.as_deref()),
+    })
+    .await
+    .map_err(|err| anyhow::anyhow!("daemon call: {err}"))?
+}
+
+/// Prints an answer's rows as tab-separated lines under a header, then a
+/// note when rows were left out.
+fn print_rows(answer: &serde_json::Value) {
+    let columns: Vec<&str> = answer["columns"]
+        .as_array()
+        .map(|columns| {
+            columns
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect()
+        })
+        .unwrap_or_default();
+    println!("{}", columns.join("\t"));
+    for row in answer["rows"].as_array().into_iter().flatten() {
+        let cells: Vec<String> = row
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|cell| match cell {
+                serde_json::Value::String(text) => text.replace(['\t', '\n'], " "),
+                serde_json::Value::Null => "NULL".to_string(),
+                other => other.to_string(),
+            })
+            .collect();
+        println!("{}", cells.join("\t"));
+    }
+    if answer["truncated"].as_bool() == Some(true) {
+        println!("(more rows matched; raise --max-rows or narrow the query)");
     }
 }
 
@@ -162,6 +298,73 @@ async fn installed_destinations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::daemon_cmd::test_daemon;
+
+    #[tokio::test]
+    async fn query_posts_the_sql_to_the_daemon() {
+        let (addr, server) = test_daemon::serve_once(
+            r#"{"store":"store","columns":["n"],"rows":[[1]],"truncated":true}"#,
+        );
+        run(
+            ObservabilityCommand::Query {
+                sql: "SELECT count(*) AS n FROM logs".into(),
+                start: None,
+                end: None,
+                max_rows: Some(5),
+                store: None,
+            },
+            &test_daemon::config_for(addr),
+            OutputFormat::Text,
+        )
+        .await
+        .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with("POST /api/observability/query "),
+            "{request}"
+        );
+        assert!(
+            request.contains("content-type: application/json"),
+            "{request}"
+        );
+    }
+
+    #[tokio::test]
+    async fn trace_reads_spans_and_logs() {
+        let (addr, server) = test_daemon::serve_once(
+            r#"{"store":"store","spans":{"columns":["name"],"rows":[["scan"]],"truncated":false},
+               "logs":{"columns":["body"],"rows":[[null]],"truncated":false}}"#,
+        );
+        run(
+            ObservabilityCommand::Trace {
+                trace_id: "ab".repeat(16),
+                start: Some("2026-12-09T09:00:00+01:00".into()),
+                end: None,
+                store: Some("store".into()),
+            },
+            &test_daemon::config_for(addr),
+            OutputFormat::Text,
+        )
+        .await
+        .unwrap();
+        let request = server.join().unwrap();
+        assert!(
+            request.starts_with(&format!(
+                "GET /api/observability/traces/{}?start=2026-12-09T09%3A00%3A00%2B01%3A00&store=store ",
+                "ab".repeat(16)
+            )),
+            "{request}"
+        );
+    }
+
+    #[test]
+    fn rows_print_as_tab_separated_lines() {
+        print_rows(&json!({
+            "columns": ["a", "b"],
+            "rows": [["x\ty", null], [1, true]],
+            "truncated": true
+        }));
+    }
 
     #[test]
     fn dotted_keys_read_nested_values() {

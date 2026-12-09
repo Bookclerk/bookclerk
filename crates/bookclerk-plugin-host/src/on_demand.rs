@@ -82,7 +82,11 @@ pub fn activates_on_demand(manifest: &PluginManifest) -> bool {
 pub(crate) fn state_survives_sleep(manifest: &PluginManifest, grant: &crate::PluginGrant) -> bool {
     // A local observability store keeps its hot window in memory, so it
     // stays resident like a storage guest with a live watch.
-    if manifest.observability.as_ref().is_some_and(|table| table.store) {
+    if manifest
+        .observability
+        .as_ref()
+        .is_some_and(|table| table.store)
+    {
         return false;
     }
     if !manifest.has_entrypoint(crate::Entrypoint::RemoteLibrary) {

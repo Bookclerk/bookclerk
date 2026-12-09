@@ -157,7 +157,7 @@ fn delivery_action_url(base: &str, id: &str, action: &str) -> String {
 }
 
 /// Percent-encode a single path segment the same way as JS `encodeURIComponent`.
-fn encode_path_segment(s: &str) -> String {
+pub(crate) fn encode_path_segment(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
