@@ -245,6 +245,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.observability_store_file]
+crate = "bookclerk-plugin-observability-store"
+boundary = "A Parquet file a local observability store reads back from its FILES bucket for a query (its columns, time column and values)"
+input_from = "storage"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.observability_settings]
 crate = "bookclerk-observability"
 boundary = "The library's observability settings document an operator sends: its tables, options, rates, levels, destination names and routes"

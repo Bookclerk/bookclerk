@@ -34,6 +34,11 @@ struct Objects {
     fail_puts: Cell<bool>,
     /// Puts that succeed before the rest fail; `None` for no limit.
     puts_left: Cell<Option<usize>>,
+    /// Whether every delete fails.
+    fail_deletes: Cell<bool>,
+    /// Whether a listing yields once before answering, so another task can
+    /// run in the middle of a query.
+    yield_on_list: Cell<bool>,
 }
 
 /// An in-memory bucket that lists two keys a page.
@@ -50,6 +55,9 @@ impl Destination for MemoryBucket {
     }
 
     async fn list(&self, options: ListOptions) -> Result<ListPage, PluginError> {
+        if self.0.yield_on_list.get() {
+            tokio::task::yield_now().await;
+        }
         let map = self.0.map.borrow();
         let after = options.cursor.unwrap_or_default();
         let mut objects: Vec<ObjectInfo> = map
@@ -111,6 +119,9 @@ impl Destination for MemoryBucket {
     }
 
     async fn delete(&self, key: &str) -> Result<(), PluginError> {
+        if self.0.fail_deletes.get() {
+            return Err(PluginError::unavailable("delete refused"));
+        }
         self.0.map.borrow_mut().remove(key);
         Ok(())
     }
@@ -231,7 +242,7 @@ async fn ranges_skip_rows_and_files_outside_them() {
 }
 
 #[tokio::test]
-async fn a_failed_page_out_keeps_rows_and_leaves_no_partial_files() {
+async fn a_failed_page_out_keeps_written_files_and_only_the_unwritten_rows() {
     let (store, objects) = store();
     let hour = 3_600_000_000_000;
     store
@@ -241,22 +252,60 @@ async fn a_failed_page_out_keeps_rows_and_leaves_no_partial_files() {
             NOW_MS,
         )
         .await;
+    // The first hour's file is written, the second's fails, and nothing may
+    // be deleted: each row must still be counted once.
     objects.puts_left.set(Some(1));
+    objects.fail_deletes.set(true);
     let err = store
         .page_out(Table::Logs, NOW_MS)
         .await
         .expect_err("fails");
     assert!(err.contains("bucket full"), "{err}");
-    assert!(keys(&objects).is_empty());
-    assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 2);
+    assert_eq!(keys(&objects).len(), 1);
+    let sql = "SELECT body FROM logs ORDER BY time";
+    assert_eq!(
+        rows(&store, sql).await,
+        [
+            [QueryCell::Text("earlier".into())],
+            [QueryCell::Text("now".into())]
+        ]
+    );
     let health = store.health();
     assert!(!health.ok);
     assert!(health.detail.contains("bucket full"));
     objects.puts_left.set(None);
     store.page_out(Table::Logs, NOW_MS).await.expect("retry");
     assert_eq!(keys(&objects).len(), 2);
-    assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 2);
+    assert_eq!(rows(&store, sql).await.len(), 2);
     assert!(store.health().ok);
+}
+
+#[tokio::test]
+async fn a_page_out_during_a_query_does_not_count_rows_twice() {
+    let (store, objects) = store();
+    store
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS - 2, "a"), (NOW_NS - 1, "b")])),
+            NOW_MS,
+        )
+        .await;
+    // The query snapshots memory, then yields while listing; the page-out
+    // runs in that gap and writes the snapshotted rows to a file.
+    objects.yield_on_list.set(true);
+    let request = query("SELECT count(*) FROM logs");
+    let (answer, paged) = tokio::join!(store.query(&request, NOW_MS), async {
+        store.page_out(Table::Logs, NOW_MS).await
+    });
+    paged.expect("page out");
+    assert_eq!(keys(&objects).len(), 1);
+    let checked = checked_query_rows(&answer.expect("query"), 100).expect("accepted");
+    assert_eq!(checked.rows, [[QueryCell::Number(2.into())]]);
+    // A later query reads the file.
+    assert_eq!(
+        rows(&store, "SELECT count(*) FROM logs").await,
+        [[QueryCell::Number(2.into())]]
+    );
 }
 
 #[tokio::test]

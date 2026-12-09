@@ -106,21 +106,20 @@ impl HotTable {
         }
     }
 
-    /// Ends the page-out: on success its rows are in the file and leave
-    /// memory; on failure they go back in front of anything newer, keeping
-    /// the time they first waited from `first_ms`.
-    pub fn end_paging(&mut self, written: bool, first_ms: u64) {
-        let Some(Paging {
-            mut batches, bytes, ..
-        }) = self.paging.take()
-        else {
-            return;
-        };
-        if written {
+    /// Ends the page-out. Rows whose file was written leave memory;
+    /// `unwritten` (the rows of the files that were not written, empty when
+    /// every file was) go back in front of anything newer, keeping the time
+    /// they first waited from `first_ms`.
+    pub fn end_paging(&mut self, mut unwritten: Vec<RecordBatch>, first_ms: u64) {
+        if self.paging.take().is_none() || unwritten.is_empty() {
             return;
         }
-        batches.append(&mut self.pending);
-        self.pending = batches;
+        let bytes = unwritten
+            .iter()
+            .map(RecordBatch::get_array_memory_size)
+            .fold(0usize, usize::saturating_add);
+        unwritten.append(&mut self.pending);
+        self.pending = unwritten;
         self.pending_bytes = self.pending_bytes.saturating_add(bytes);
         self.oldest_ms = Some(self.oldest_ms.map_or(first_ms, |ms| ms.min(first_ms)));
     }
@@ -194,7 +193,7 @@ mod tests {
         assert_eq!(snapshot.batches.len(), 2);
         assert_eq!(snapshot.paging_keys, ["logs/a.parquet"]);
         assert!(hot.bytes() > bytes);
-        hot.end_paging(true, 1_000);
+        hot.end_paging(Vec::new(), 1_000);
         assert_eq!(hot.snapshot().batches.len(), 1);
         assert!(hot.snapshot().paging_keys.is_empty());
     }
@@ -203,9 +202,9 @@ mod tests {
     fn a_failed_page_out_puts_rows_back_in_front() {
         let mut hot = HotTable::default();
         hot.push(batch(3), 1_000);
-        hot.begin_paging().expect("pending");
+        let batches = hot.begin_paging().expect("pending");
         hot.push(batch(1), 2_000);
-        hot.end_paging(false, 1_000);
+        hot.end_paging(batches, 1_000);
         let rows: Vec<usize> = hot
             .snapshot()
             .batches
@@ -214,7 +213,24 @@ mod tests {
             .collect();
         assert_eq!(rows, [3, 1]);
         assert!(hot.due(2_000, 1_000, usize::MAX));
-        hot.end_paging(true, 0);
+        hot.end_paging(Vec::new(), 0);
+    }
+
+    #[test]
+    fn a_partly_written_page_out_keeps_only_the_unwritten_rows() {
+        let mut hot = HotTable::default();
+        hot.push(batch(3), 1_000);
+        hot.push(batch(2), 1_000);
+        let batches = hot.begin_paging().expect("pending");
+        hot.end_paging(batches[1..].to_vec(), 1_000);
+        let rows: Vec<usize> = hot
+            .snapshot()
+            .batches
+            .iter()
+            .map(RecordBatch::num_rows)
+            .collect();
+        assert_eq!(rows, [2]);
+        assert_eq!(hot.bytes(), batches[1].get_array_memory_size());
     }
 
     #[test]

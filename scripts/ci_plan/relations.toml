@@ -166,6 +166,13 @@ paths = [
 ]
 
 [[test_input]]
+package = "bookclerk-plugin-observability-store"
+paths = [
+    "fuzz/corpus/observability_store_file/**",
+    "fuzz/oracles/observability_store_file.rs",
+]
+
+[[test_input]]
 package = "bookclerk-observability"
 paths = [
     "fuzz/corpus/observability_settings/**",

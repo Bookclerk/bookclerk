@@ -13,8 +13,11 @@ network grant (`[observability] store = true`).
   file per table and hour through the `FILES` bucket, under
   `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>.parquet`.
   The key carries the file's time range, so a query lists only the days
-  it reads and the store needs no index. A failed write keeps the rows
-  in memory and deletes any file of that write already made.
+  it reads and the store needs no index. A failed write keeps the files
+  already written and puts only the rows of the unwritten hours back in
+  memory, so no row is ever in both. A query skips files this process
+  started after it read memory, so a page-out running alongside it cannot
+  count rows twice.
 - `query` (`src/query.rs`) loads the tables a query names, from memory
   and from the files whose range overlaps the request (at most 64 MiB),
   and runs it in DataFusion with DDL, DML and `SET` refused and a 128 MiB

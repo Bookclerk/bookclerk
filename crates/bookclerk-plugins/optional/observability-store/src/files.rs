@@ -75,6 +75,10 @@ pub struct FileName {
     pub first_ns: i64,
     /// The newest row time, in nanoseconds since the Unix epoch.
     pub last_ns: i64,
+    /// The id of the store process that wrote the file.
+    pub writer: u64,
+    /// The file's sequence number within its writer.
+    pub seq: u64,
 }
 
 impl FileName {
@@ -131,10 +135,17 @@ pub fn parse_key(key: &str) -> Option<FileName> {
     let mut parts = name.split('-');
     let first_ns = parts.next()?.parse().ok()?;
     let last_ns = parts.next()?.parse().ok()?;
+    let writer = u64::from_str_radix(parts.next()?, 16).ok()?;
+    let seq = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
     (first_ns <= last_ns).then_some(FileName {
         table,
         first_ns,
         last_ns,
+        writer,
+        seq,
     })
 }
 
@@ -307,6 +318,7 @@ mod tests {
         assert!(later.starts_with("logs/2026/12/09/11/"));
         let name = parse_key(&key).expect("parse");
         assert_eq!(name.table, Table::Logs);
+        assert_eq!((name.writer, name.seq), (0xbeef, 3));
         assert!(name.overlaps(1_796_810_400_000_000_007, i64::MAX));
         assert!(!name.overlaps(1_796_810_400_000_000_008, i64::MAX));
         assert!(!name.overlaps(0, 1_796_810_400_000_000_003));
@@ -315,6 +327,9 @@ mod tests {
             "logs/2026/12/09/10/notes.txt",
             "logs/2026/12/09/10/9-1-a-1.parquet",
             "logs/a-b.parquet",
+            "logs/2026/12/09/10/1-2.parquet",
+            "logs/2026/12/09/10/1-2-zz-1.parquet",
+            "logs/2026/12/09/10/1-2-a-1-9.parquet",
         ] {
             assert_eq!(parse_key(bad), None, "{bad}");
         }

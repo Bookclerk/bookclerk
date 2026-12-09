@@ -143,13 +143,14 @@ impl Store {
         ObservabilityOutcome::Ok
     }
 
-    /// Writes `table`'s pending rows, one file per hour. On failure the rows
-    /// stay in memory and any file already written is deleted, so no row is
-    /// both in memory and in a file.
+    /// Writes `table`'s pending rows, one file per hour. A file that was
+    /// written stays and its rows leave memory; the rows of the files that
+    /// were not written stay in memory for the next try. Nothing is deleted,
+    /// so a row is never both in memory and in a file.
     ///
     /// # Errors
     ///
-    /// Why the rows could not be written.
+    /// Why some rows could not be written.
     pub async fn page_out(&self, table: Table, now: u64) -> Result<(), String> {
         let Some(batches) = self
             .hot
@@ -159,9 +160,12 @@ impl Store {
         else {
             return Ok(());
         };
-        let result = self.write_files(table, &batches).await;
+        let (result, unwritten) = match self.write_files(table, &batches).await {
+            Ok(()) => (Ok(()), Vec::new()),
+            Err((err, unwritten)) => (Err(err), unwritten),
+        };
         if let Some(entry) = self.hot.borrow_mut().get_mut(&table) {
-            entry.end_paging(result.is_ok(), now);
+            entry.end_paging(unwritten, now);
         }
         match &result {
             Ok(()) => *self.last_error.borrow_mut() = None,
@@ -170,23 +174,33 @@ impl Store {
         result
     }
 
-    /// Writes `batches` of `table` as one file per hour.
-    async fn write_files(&self, table: Table, batches: &[RecordBatch]) -> Result<(), String> {
-        let bucket = self.bucket()?;
-        let hours = split_by_hour(table, batches).map_err(|err| err.to_string())?;
+    /// Writes `batches` of `table` as one file per hour, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Why a file could not be written, with the rows of every file not
+    /// written (all of `batches` when none was).
+    async fn write_files(
+        &self,
+        table: Table,
+        batches: &[RecordBatch],
+    ) -> Result<(), (String, Vec<RecordBatch>)> {
+        let fail = |err: String| (err, batches.to_vec());
+        let bucket = self.bucket().map_err(fail)?;
+        let hours = split_by_hour(table, batches).map_err(|err| fail(err.to_string()))?;
         let mut files = Vec::with_capacity(hours.len());
-        for rows in &hours {
+        for rows in hours {
             let seq = self.seq.get();
             self.seq.set(seq.saturating_add(1));
-            let key = file_key(table, rows, self.writer, seq);
-            let bytes = write_parquet(&rows.batch).map_err(|err| err.to_string())?;
-            files.push((key, bytes));
+            let key = file_key(table, &rows, self.writer, seq);
+            let bytes = write_parquet(&rows.batch).map_err(|err| fail(err.to_string()))?;
+            files.push((key, bytes, rows.batch));
         }
         if let Some(entry) = self.hot.borrow_mut().get_mut(&table) {
-            entry.set_paging_keys(files.iter().map(|(key, _)| key.clone()).collect());
+            entry.set_paging_keys(files.iter().map(|(key, _, _)| key.clone()).collect());
         }
-        let mut written: Vec<String> = Vec::new();
-        for (key, bytes) in files {
+        let mut files = files.into_iter();
+        while let Some((key, bytes, rows)) = files.next() {
             let options = WriteOptions {
                 content_type: Some(PARQUET_TYPE.into()),
                 content_length: u64::try_from(bytes.len()).ok(),
@@ -194,12 +208,10 @@ impl Store {
             };
             let body = Box::pin(std::io::Cursor::new(bytes));
             if let Err(err) = bucket.put(&key, body, options).await {
-                for done in &written {
-                    let _ = bucket.delete(done).await;
-                }
-                return Err(format!("could not write {key}: {err}"));
+                let mut unwritten = vec![rows];
+                unwritten.extend(files.map(|(_, _, rows)| rows));
+                return Err((format!("could not write {key}: {err}"), unwritten));
             }
-            written.push(key);
         }
         Ok(())
     }
@@ -324,6 +336,9 @@ impl Store {
             .get(&table)
             .map(HotTable::snapshot)
             .unwrap_or_default();
+        // Files this process starts after the snapshot hold rows the snapshot
+        // already has (or rows newer than it), so the listing skips them.
+        let next_seq = self.seq.get();
         let mut rows = Vec::new();
         for batch in &snapshot.batches {
             rows.push(filter(table, batch, start, end)?);
@@ -341,8 +356,11 @@ impl Store {
                 .await
                 .map_err(PluginError::unavailable)?;
             for (key, size) in keys {
-                let overlaps = parse_key(&key).is_some_and(|name| name.overlaps(start, end));
-                if overlaps && !snapshot.paging_keys.contains(&key) {
+                let wanted_file = parse_key(&key).is_some_and(|name| {
+                    name.overlaps(start, end)
+                        && !(name.writer == self.writer && name.seq >= next_seq)
+                });
+                if wanted_file && !snapshot.paging_keys.contains(&key) {
                     *file_bytes = file_bytes.saturating_add(size);
                     wanted.push(key);
                 }
