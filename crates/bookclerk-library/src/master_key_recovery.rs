@@ -13,7 +13,6 @@
 
 use std::path::{Path, PathBuf};
 
-use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{LibraryError, Result};
@@ -158,7 +157,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = parent.join(format!(
         ".{RECOVERY_RECORD_FILE_NAME}.tmp-{}-{}",
         std::process::id(),
-        rand::rngs::OsRng.gen::<u32>()
+        rand::RngExt::random::<u32>(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng))
     ));
     let failed = |e: std::io::Error| {
         LibraryError::Other(anyhow::anyhow!("failed to write {}: {e}", path.display()))

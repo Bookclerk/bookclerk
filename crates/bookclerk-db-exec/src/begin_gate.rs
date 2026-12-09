@@ -571,7 +571,9 @@ mod tests {
 
     #[test]
     fn read_caps_follow_the_streamed_budget_when_the_plugin_streams() {
-        let inline = bookclerk_plugin_abi::DbCapabilities::host_minimum();
+        let mut inline = bookclerk_plugin_abi::DbCapabilities::host_minimum();
+        inline.max_streamed_result_bytes = 0;
+        inline.max_streamed_result_rows = 0;
         let caps = ReadCaps::from_capabilities(&inline);
         assert_eq!(caps.max_rows, inline.max_result_rows);
         assert_eq!(caps.max_bytes, inline.max_result_bytes);

@@ -57,8 +57,9 @@ Types:
 - TypeScript is `strict` with no `any`; Python has type hints on every
   function.
 - Cloudflare Worker code (`tools/site`, `tools/demo`,
-  `tools/diagnostics-collector`), its build scripts and its tests are strict
-  TypeScript too: only `.ts` modules (never new `.js` / `.mjs`), no build
+  `tools/diagnostics-collector`, `tools/catalog`), its build scripts and its
+  tests are strict TypeScript too: only `.ts` modules (never new `.js` /
+  `.mjs`), no build
   step (Wrangler bundles the sources; Vitest runs the tests, the Worker's
   own inside the Workers runtime through `@cloudflare/vitest-plugin`, and
   `npm run coverage` adds V8 coverage). Each Worker's `npm run typecheck` runs `tsc` on `tsconfig.json`

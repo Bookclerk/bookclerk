@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use bookclerk_db_testkit::adapter::NativeAdapter;
+use bookclerk_db_testkit::adapter::{Case, NativeAdapter, Outcome};
 use bookclerk_db_testkit::assert_adapter_conforms;
 use bookclerk_plugin_abi::db::{binding_values_from_params, DbConnectParams};
 
@@ -54,8 +54,15 @@ async fn the_shipped_guest_conforms_over_rpc() {
             )
             .await
             .expect("spawn the sqlite guest");
-            assert_adapter_conforms(guest.database()).await;
+            let report = assert_adapter_conforms(guest.database()).await;
             guest.shutdown().await;
+            // A file-backed unit in WAL mode lets a batch commit beside an
+            // open snapshot, so the point-in-time check runs here.
+            assert_eq!(
+                report.outcome(Case::Snapshot),
+                Some(&Outcome::Passed),
+                "{report}"
+            );
         })
         .await;
 }

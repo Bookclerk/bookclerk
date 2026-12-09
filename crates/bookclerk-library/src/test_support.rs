@@ -56,8 +56,8 @@ pub enum Profile {
     FirstParty,
     /// The smallest advertisement the host connects to
     /// ([`DbCapabilities::host_minimum`], the BookclerkSQL v2 floor):
-    /// 128 KiB results, 64 KiB cells, 1,000 rows per statement, no
-    /// streamed reads.
+    /// 128 KiB results, 64 KiB cells, 1,000 rows per statement, streamed
+    /// reads at 16 MiB and 100,000 rows.
     Minimum,
 }
 

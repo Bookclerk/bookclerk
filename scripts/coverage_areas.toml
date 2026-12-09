@@ -68,6 +68,14 @@ paths = ["tools/demo/"]
 suffixes = [".ts"]
 floor = 97
 
+[areas.catalog]
+report = "catalog/lcov.info"
+test_results = "catalog/junit.xml"
+root = "tools/catalog"
+paths = ["tools/catalog/"]
+suffixes = [".ts"]
+floor = 97
+
 [areas.collector]
 report = "collector/lcov.info"
 test_results = "collector/junit.xml"

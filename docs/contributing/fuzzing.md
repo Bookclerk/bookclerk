@@ -143,6 +143,7 @@ boundary extends it.
 | `password_reset_request` | Self-service password reset and recovery: the address from `POST /api/auth/password-reset`, a link's token from `/check` and `/passkey`, the finish body from `/finish`, the recovery body from `/recovery`, a cancel link's token from `POST /api/auth/recovery/cancel`, and the Owner's waits from `PUT /api/auth/recovery-policy` | `bookclerk-library::notifications::parse_password_reset_ask`, `parse_password_reset_link`, `parse_password_reset_finish`, `parse_password_reset_recovery`, `parse_recovery_cancel`, `parse_recovery_policy` (the routes read the same request types with the JSON extractor) |
 | `pace_request` | A person's pace for one of their store accounts, the body of `POST /api/portal/sources/{source}/connections/{account_id}/pace` | `bookclerk-library::pacing::parse_pace_request` |
 | `shelf_request` | What a patron sends a Discover shelf's See all route: the shelf id path part and the `offset`, `limit` and `sort` query parameters of `GET /api/discover/shelves/{shelf_id}` | `bookclerk-discover::parse_shelf_page_request` |
+| `embed_text` | The text a book is embedded from: a store's title, genre line and description, cut into pieces at sentence ends and parted by control characters | `bookclerk-discover::embed_text`, `KindPlan::of` |
 | `title_meta_fill` | A signed-in user's title-meta query (the body of `POST /api/discover/title-meta`, each entry of its batch route, and the body of `POST /api/discover/title-sample`) and the storefront catalog-detail lookups its store editions and ISBN plan | `bookclerk-discover::check_title_meta_query`, `plan_title_meta_fill` |
 | `title_meta_cover` | Where a title-meta answer's cover is kept: the store products a signed-in user's query names (the body of `POST /api/discover/title-meta` and each entry of its batch route) and the cover URL, ASIN and ISBN that metadata providers return | `bookclerk-discover::title_meta_products`, `plan_found_cover` |
 | `window_policy` | Requests a page sends on the desktop window's custom scheme, which reach the router with the window's own credential (the operator token or its patron's session cookies) unless refused, the URLs the window is asked to open, and which pages may start the window's live updates | `bookclerk-window-policy` |
@@ -1384,6 +1385,17 @@ only that. The others check:
   five orders; `limit` is cut to 1 to 96. A refusal names the first rule
   broken. The shared oracle is `fuzz/oracles/shelf_request.rs`, replayed
   from `bookclerk-discover`.
+- **`embed_text`**: an input is the title, a zero byte, the genre line,
+  a zero byte, then the description. The oracle reads the description as
+  the model does (markup and control characters made spaces, the common
+  entities decoded, white space collapsed). The text holds one piece per
+  part of the description, each led by the title and genre line; there
+  are at most 16 parts of at most 1,600 characters, none empty, and they
+  follow one another from the start of the description, all of it when
+  fewer than 16 were made. A U+001E or U+001F in any field adds no piece
+  and no kind, and `KindPlan` asks the model for exactly the pieces, then
+  the genre line. The shared oracle is `fuzz/oracles/embed_text.rs`,
+  replayed from `bookclerk-discover`.
 - **`taste_request`**: the first byte picks a radar body, an axis body, a
   taste settings body, an axis id or a work id. The oracle reads a body
   key by key as untyped JSON values. A radar body is accepted exactly
@@ -2173,6 +2185,34 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     six hours later, a whole startup of 0 to 600 seconds, a stop between
     the start and a day after the hard stop, and one of the demo's six end
     reasons.
+
+### Global catalog Worker
+
+The tests and corpora live in `tools/catalog/` (see the
+[global catalog ADR](../adr/global-catalog.md)).
+
+- **Resumable gzip decoder** (`inflateRange`, `gzipHeader` and
+  `checkGzipTrailer` in `inflate.ts`). It decodes the Open Library dumps a
+  byte range at a time.
+  - Test and corpus: `inflate.fuzz.test.ts` (Node project),
+    `corpus/inflate/`.
+  - Oracle: `node:zlib`. Valid streams, compressed at random levels and
+    strategies and decoded in random-sized ranges with checkpoints in
+    between, match zlib byte for byte and pass the trailer check.
+    Corrupted streams either raise `InflateError` or decode to exactly what
+    zlib decodes, and are accepted exactly when zlib accepts them.
+- **Dump line parser** (`parseDumpLine` in `ol-dump.ts`). It reads one
+  line of an Open Library dump into a record or a skip reason.
+  - Test and corpus: `ol-dump.fuzz.test.ts`, `corpus/ol_dump/`.
+  - Oracle: an independent reading of the result. The id matches the
+    line's key, text is trimmed and within its cap without a cut surrogate
+    pair, lists are within their cap without duplicates, and every
+    identifier is already in its normalized spelling.
+- **Identifier normalization** (`normalize` in `identifiers.ts`).
+  - Test and corpus: `identifiers.fuzz.test.ts`, `corpus/identifiers/`.
+  - Oracle: an accepted value is a fixed point of normalization and passes
+    an independent check of its scheme (ISBN-13s recompute their check
+    digit by the weighted sum; the rest match their published patterns).
 
 ### Member dashboard
 

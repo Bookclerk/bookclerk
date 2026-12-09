@@ -229,38 +229,28 @@ async fn a_batch_is_one_transaction() {
 }
 
 #[tokio::test]
-async fn streamed_reads_follow_the_profile() {
-    let minimum = BindingDatabase::open(Profile::Minimum, migrations())
-        .await
-        .unwrap();
-    let err = minimum
-        .execute_streamed(request(vec![query("SELECT id FROM notes", vec![], 1)]))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
-
-    let first_party = BindingDatabase::open(Profile::FirstParty, migrations())
-        .await
-        .unwrap();
-    first_party
-        .execute(request(vec![
+async fn every_profile_streams_reads() {
+    for profile in Profile::ALL {
+        let db = BindingDatabase::open(profile, migrations()).await.unwrap();
+        db.execute(request(vec![
             insert_note(1, "first"),
             insert_note(2, "second"),
         ]))
         .await
         .unwrap();
-    let stream = first_party
-        .execute_streamed(request(vec![query(
-            "SELECT id FROM notes ORDER BY id",
-            vec![],
-            10,
-        )]))
-        .await
-        .unwrap();
-    let limits =
-        bookclerk_plugin_abi::ExecuteStreamLimits::from_capabilities(first_party.capabilities());
-    let reply = stream.collect(limits).await.unwrap();
-    assert_eq!(reply.statements[0].rows.len(), 2);
+        let stream = db
+            .execute_streamed(request(vec![query(
+                "SELECT id FROM notes ORDER BY id",
+                vec![],
+                10,
+            )]))
+            .await
+            .unwrap();
+        let limits =
+            bookclerk_plugin_abi::ExecuteStreamLimits::from_capabilities(db.capabilities());
+        let reply = stream.collect(limits).await.unwrap();
+        assert_eq!(reply.statements[0].rows.len(), 2, "{profile:?}");
+    }
 }
 
 /// A registration whose seed row is longer, in bytes, than `profile`'s

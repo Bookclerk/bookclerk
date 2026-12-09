@@ -13,7 +13,6 @@
 
 use bookclerk_plugin_abi::notifications::sanitize_reason;
 use chrono::{DateTime, Duration, Utc};
-use rand::RngCore;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::notifications::fenced;
@@ -66,7 +65,10 @@ fn mail(row: account_mail::Model) -> Result<AccountMail> {
 /// A fresh link token: 32 random bytes as lowercase hex.
 pub(super) fn random_link_token() -> String {
     let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        &mut bytes,
+    );
     hex::encode(bytes)
 }
 

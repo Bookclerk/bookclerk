@@ -16,6 +16,9 @@ fn main() {
     let vendored = manifest_dir.join("../../third_party/sentencepiece-lite");
     let lite = vendored.join("lite");
     let shim = manifest_dir.join("cpp/capi.cc");
+    // Compiles `lite/sentencepiece_lite.cc` with the includes the vendored
+    // files leave out; see the comment at its top.
+    let runtime = manifest_dir.join("cpp/lite.cc");
 
     let mut build = cc::Build::new();
     build
@@ -23,7 +26,7 @@ fn main() {
         .std("c++20")
         .include(&lite)
         .include(vendored.join("flatbuffers/include"))
-        .file(lite.join("sentencepiece_lite.cc"))
+        .file(&runtime)
         .file(&shim)
         // The vendored sources are upstream's, unchanged; their warnings are
         // not ours to fix here.
@@ -35,6 +38,7 @@ fn main() {
         lite.join("sentencepiece_lite.h"),
         lite.join("sentencepiece_lite_generated.h"),
         shim,
+        runtime,
     ] {
         println!("cargo:rerun-if-changed={}", path.display());
     }

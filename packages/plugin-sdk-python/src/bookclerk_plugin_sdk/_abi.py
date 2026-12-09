@@ -387,6 +387,14 @@ MAX_SUBSCRIPTION_CHANNELS: int = 16
 MAX_COMMIT_NOTICES_PER_REQUEST: int = 16
 """Most `commitNotices` on one `AdapterExecuteRequest`."""
 
+MAX_TXN_LOCKS_PER_REQUEST: int = 16
+"""Most `locks` (and most `skipLockedStatements`) on one
+`AdapterExecuteRequest`.
+"""
+
+MAX_TXN_LOCK_NAME_BYTES: int = 64
+"""Longest transaction lock name (`AdapterExecuteRequest.locks`), in bytes."""
+
 MAX_NOTIFICATION_WAIT_MS: int = 30000
 """Longest wait one `AdapterDatabaseSession.awaitNotifications` may ask for,
 in milliseconds; a longer `waitMs` is shortened to this.
@@ -830,6 +838,8 @@ __all__ = [
     "MAX_SUBSCRIPTION_CHANNEL_BYTES",
     "MAX_SUBSCRIPTION_CHANNELS",
     "MAX_COMMIT_NOTICES_PER_REQUEST",
+    "MAX_TXN_LOCKS_PER_REQUEST",
+    "MAX_TXN_LOCK_NAME_BYTES",
     "MAX_NOTIFICATION_WAIT_MS",
     "MAX_PLUGIN_MIGRATION_OPS",
     "MAX_PLUGIN_MIGRATION_TOTAL_OPS",

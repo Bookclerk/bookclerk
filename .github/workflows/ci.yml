@@ -124,6 +124,7 @@ jobs:
       check_site_audit: ${{ steps.resolve.outputs.check_site_audit }}
       check_collector_test: ${{ steps.resolve.outputs.check_collector_test }}
       check_demo_test: ${{ steps.resolve.outputs.check_demo_test }}
+      check_catalog_test: ${{ steps.resolve.outputs.check_catalog_test }}
       check_release: ${{ steps.resolve.outputs.check_release }}
       check_envelope: ${{ steps.resolve.outputs.check_envelope }}
       check_needs_cargo: ${{ steps.resolve.outputs.check_needs_cargo }}
@@ -444,7 +445,7 @@ jobs:
 
       - name: Install Node.js
         if: needs.plan.outputs.check_needs_node == 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .tool-versions
           # No npm cache for an unpublished OSV remediation bump.
@@ -475,7 +476,7 @@ jobs:
       # unpublished OSV remediation bump may be saved.
       - name: Install uv
         if: needs.plan.outputs.check_needs_uv == 'true'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
           version-file: .tool-versions
           enable-cache: false
@@ -658,13 +659,13 @@ jobs:
         run: python3 scripts/tool_versions.py prune-rust
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
       - name: Install cargo-llvm-cov
         if: env.CI_BUILD_ONLY != 'true'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-llvm-cov@0.9.1
 
@@ -849,7 +850,7 @@ jobs:
         run: python scripts/tool_versions.py prune-rust
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -1000,7 +1001,7 @@ jobs:
         run: python scripts/tool_versions.py prune-rust
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -1130,7 +1131,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -1290,7 +1291,7 @@ jobs:
 
       - name: Install Node.js
         if: needs.plan.outputs.release_mode == 'full'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .tool-versions
           # No npm cache for an unpublished OSV remediation bump.
@@ -2078,7 +2079,7 @@ jobs:
         run: python3 scripts/ci-exec.py validate
 
       - name: Install Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .tool-versions
           # No npm cache for an unpublished OSV remediation bump.
@@ -2088,6 +2089,7 @@ jobs:
             tools/site/audit/package-lock.json
             tools/diagnostics-collector/package-lock.json
             tools/demo/package-lock.json
+            tools/catalog/package-lock.json
 
       - name: Website tests
         if: needs.plan.outputs.check_site_test == 'true'
@@ -2131,8 +2133,17 @@ jobs:
           CI_WORKER_STARTUP: "1"
         run: python3 scripts/ci-exec.py run demo_test
 
-      # One artifact for the Workers that ran: site/, collector/ and demo/,
-      # each with its JUnit report. Failed tests still upload their results.
+      - name: Global catalog tests
+        if: needs.plan.outputs.check_catalog_test == 'true'
+        env:
+          CI_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          CI_BUNDLE_DIR: ${{ runner.temp }}/bundles
+          CI_WORKER_STARTUP: "1"
+        run: python3 scripts/ci-exec.py run catalog_test
+
+      # One artifact for the Workers that ran: site/, collector/, demo/ and
+      # catalog/, each with its JUnit report. Failed tests still upload their
+      # results.
       - name: Upload the Workers coverage reports
         if: ${{ !cancelled() && !inputs.private-head }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

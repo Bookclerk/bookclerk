@@ -872,8 +872,10 @@ across nodes.
 - **Routed claim.** `claim_routed_job` reads ready candidates, filters them
   host-side, takes the permits, and claims one row with a single CAS on
   `state = 'pending'` and the lease generation (`claim_job_by_id`). That
-  CAS needs no interactive transaction or job-queue slot lock, so it runs
-  the same on every adapter through SeaORM. The unrouted `claim_next_job`
+  CAS needs no interactive transaction or job-queue lock, so it runs the
+  same on every adapter; it is sent as a
+  [skip-locked claim](../plugins/sql-contract/v2.md#skip-locked-claims),
+  so on PostgreSQL a claimer passes over a job another claimer holds. The unrouted `claim_next_job`
   and its guest atomic plan skip any job with requirements. A lost-response
   replay can leave a claimed row unexecuted; it expires and is reclaimed,
   which is the fallback the unrouted claim already documented.

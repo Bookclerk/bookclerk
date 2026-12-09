@@ -23,7 +23,7 @@ use std::io;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 
-use rand::RngCore;
+use rand::Rng;
 
 #[cfg(not(target_os = "linux"))]
 use std::sync::Mutex;
@@ -81,7 +81,7 @@ fn set_fd_cloexec(fd: std::os::fd::RawFd, cloexec: bool) -> io::Result<()> {
 #[must_use]
 pub fn random_abstract_name(kind: &str) -> String {
     let mut nonce = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut nonce);
+    rand::rng().fill_bytes(&mut nonce);
     format!("bc-{kind}-{}", hex::encode(nonce))
 }
 

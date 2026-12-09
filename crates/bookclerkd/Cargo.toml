@@ -106,7 +106,7 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 futures.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Storage_FileSystem",
   "Win32_System_Threading",
@@ -146,7 +146,7 @@ wiremock.workspace = true
 webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
 # Checks every example in the OpenAPI document against its schema; no
 # remote references, so no resolver features.
-jsonschema = { version = "0.63.0", default-features = false }
+jsonschema = { version = "0.64.0", default-features = false }
 
 [lints]
 workspace = true

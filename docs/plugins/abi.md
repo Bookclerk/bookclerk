@@ -167,8 +167,10 @@ Native plugins must be rebuilt against this SDK.
   `GuestDatabase.executeStreamed` (and the adapter-side
   `AdapterDatabaseSession.executeStreamed`) answer the same atomic batch
   as `ExecuteStreamFrame`s under `maxStreamedResultBytes` /
-  `maxStreamedResultRows`, which are at least the inline caps; an adapter
-  that advertises `0` for both does not stream and answers `unsupported`.
+  `maxStreamedResultRows`, which are at least the inline caps. Streaming
+  is required in [contract v2](sql-contract/v2.md#required-guarantees), so
+  the host refuses an adapter that advertises `0` for both; such an
+  adapter answers `unsupported`.
   The SDKs read `all()` and `iterate()` through it when the session
   streams. See [streamed results](sql-contract/v1.md#streamed-results)
   and [Working within database limits](database-limits.md).
@@ -1258,8 +1260,8 @@ command with one handler, and is *claimed* (see
 - `[events.concurrency]` (default 1) is the number of local delivery
   workers **and** the library-wide maximum of `running` deliveries per
   `(plugin_id, resource_class)` (`network` today). It is enforced at
-  lease time with a portable `bookclerk_slots` row, so two VPSes can't
-  over-admit under `READ COMMITTED`.
+  lease time with a named transaction lock per plugin and class, so two
+  VPSes can't over-admit under `READ COMMITTED`.
 - FIFO per ordering key stays. Unrelated keys are only blocked by that
   cap.
 
@@ -2900,16 +2902,25 @@ A read-only `executeStreamed` batch (every statement a row-returning
 transaction; any other batch commits before its first frame. An isolate
 (workerd) adapter's frames past one scalar, or made by a function on the
 host's read, travel as a `ByteSource` (the TypeScript and Python batch
-runners do both). Adapters that
-do not stream advertise `0` for both streamed caps and answer `unsupported`
-(see [Streamed results](sql-contract/v1.md#streamed-results)).
+runners do both). An adapter that
+does not stream advertises `0` for both streamed caps and answers
+`unsupported`, and since [contract v2](sql-contract/v2.md#activation) the
+host refuses it at negotiation (see
+[Streamed results](sql-contract/v1.md#streamed-results)).
 
 Some methods are host-private: never visible to plugin authors, and only
 in first-party guests built with the abi `host` feature.
 
 - `AdapterDatabaseSession.execute` and `HostAdapterDatabaseSession.execute`
   carry the same `AdapterExecuteRequest` (canonical SQL, structured
-  proofs, an optional receipt-persist hint).
+  proofs, an optional receipt-persist hint, and on host requests the
+  named transaction `locks` and `skipLockedStatements` described in
+  [Locks and claims](sql-contract/v2.md#locks-and-claims)). The batch
+  runners take the locks through the transaction's optional `lock`
+  method and run claims through its optional `runSkipLocked`
+  (`run_skip_locked` in Python). Without `lock` a request that names locks
+  is refused with `unsupported`; an adapter whose engine has one writer
+  implements it as a no-op.
 The built-in ids are `sqlite` and `postgres` (matching
 `[database].plugin`).
 

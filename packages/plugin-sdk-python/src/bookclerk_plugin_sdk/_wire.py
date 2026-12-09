@@ -7896,6 +7896,8 @@ def _write_adapter_execute_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> 
     items = s.init_struct_list(4, len(v["commitNotices"]), 0, 2)
     for item, elem in zip(items, v["commitNotices"], strict=True):
         _db_commit_notice_codec.write(item, elem, caps)
+    s.set_text_list(5, v["locks"])
+    s.set_u32_list(6, v["skipLockedStatements"])
 
 
 def _read_adapter_execute_request(s: _StructReader, caps: _CapTable) -> Any:
@@ -7907,11 +7909,13 @@ def _read_adapter_execute_request(s: _StructReader, caps: _CapTable) -> Any:
         "isolation": _from_ord(A.ISOLATION_REQS, s.get_u16(4), "IsolationReq"),
         "receipt": _adapter_receipt_codec.read(s.get_struct(3, 1, 1), caps),
         "commitNotices": [_db_commit_notice_codec.read(item, caps) for item in s.get_struct_list(4, 0, 2)],
+        "locks": s.get_text_list(5),
+        "skipLockedStatements": s.get_u32_list(6),
     }
 
 
-_adapter_execute_request_codec = _Codec(2, 5, _write_adapter_execute_request, _read_adapter_execute_request)
-"""Wire codec for ``AdapterExecuteRequest`` (2 data words, 5 pointers)."""
+_adapter_execute_request_codec = _Codec(2, 7, _write_adapter_execute_request, _read_adapter_execute_request)
+"""Wire codec for ``AdapterExecuteRequest`` (2 data words, 7 pointers)."""
 
 
 def _write_db_commit_notice(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -8237,6 +8241,8 @@ def _write_db_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_u32(19, v["maxAdapterHandles"])
     s.set_u32(20, v["maxParameterSets"])
     s.set_bool(42, v["bulkInsert"])
+    s.set_bool(43, v["nativeTransactionLocks"])
+    s.set_bool(44, v["skipLockedClaims"])
 
 
 def _read_db_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -8272,6 +8278,8 @@ def _read_db_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "maxAdapterHandles": s.get_u32(19),
         "maxParameterSets": s.get_u32(20),
         "bulkInsert": s.get_bool(42),
+        "nativeTransactionLocks": s.get_bool(43),
+        "skipLockedClaims": s.get_bool(44),
     }
 
 
@@ -11759,12 +11767,12 @@ _adapter_database_session_capabilities_results_codec = _Codec(0, 1, _write_adapt
 
 def _write_adapter_database_session_execute_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("request") is not None:
-        _adapter_execute_request_codec.write(s.init_struct(0, 2, 5), v["request"], caps)
+        _adapter_execute_request_codec.write(s.init_struct(0, 2, 7), v["request"], caps)
 
 
 def _read_adapter_database_session_execute_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "request": _adapter_execute_request_codec.read(s.get_struct(0, 2, 5), caps),
+        "request": _adapter_execute_request_codec.read(s.get_struct(0, 2, 7), caps),
     }
 
 
@@ -12011,12 +12019,12 @@ _adapter_database_session_assert_restore_constraints_results_codec = _Codec(0, 1
 
 def _write_adapter_database_session_execute_streamed_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("request") is not None:
-        _adapter_execute_request_codec.write(s.init_struct(0, 2, 5), v["request"], caps)
+        _adapter_execute_request_codec.write(s.init_struct(0, 2, 7), v["request"], caps)
 
 
 def _read_adapter_database_session_execute_streamed_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "request": _adapter_execute_request_codec.read(s.get_struct(0, 2, 5), caps),
+        "request": _adapter_execute_request_codec.read(s.get_struct(0, 2, 7), caps),
     }
 
 
@@ -12096,13 +12104,13 @@ _adapter_database_session_open_staged_unit_results_codec = _Codec(0, 1, _write_a
 def _write_adapter_database_session_execute_on_handle_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["handle"])
     if v.get("request") is not None:
-        _adapter_execute_request_codec.write(s.init_struct(1, 2, 5), v["request"], caps)
+        _adapter_execute_request_codec.write(s.init_struct(1, 2, 7), v["request"], caps)
 
 
 def _read_adapter_database_session_execute_on_handle_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "handle": s.get_text(0),
-        "request": _adapter_execute_request_codec.read(s.get_struct(1, 2, 5), caps),
+        "request": _adapter_execute_request_codec.read(s.get_struct(1, 2, 7), caps),
     }
 
 

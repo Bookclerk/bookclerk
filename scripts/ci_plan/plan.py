@@ -106,6 +106,8 @@ COLLECTOR_PREFIX = "tools/diagnostics-collector/"
 # (ui/visual/app/openapi.ts).
 VISUAL_INPUT_FILES = ("crates/bookclerkd/openapi.json",)
 DEMO_PREFIX = "tools/demo/"
+# The global catalog Worker (docs/adr/global-catalog.md).
+CATALOG_PREFIX = "tools/catalog/"
 # Run by every Worker check to profile its Worker's startup.
 WORKER_STARTUP_FILES = frozenset({"scripts/worker_startup.py", "scripts/worker_startup.toml"})
 # Files outside tools/demo/ that its tests read: the route table must give
@@ -332,8 +334,9 @@ JOB_CHECKS: dict[str, tuple[str, ...]] = {
     "windows-cluster": ("windows_cluster",),
     # The Workers outside the Cargo workspace: the website's generator and
     # Worker tests, its Lighthouse and axe-core audit, and the diagnostics
-    # collector's tests and the hosted demo Worker's tests. No Rust toolchain.
-    "site": ("site_test", "site_audit", "collector_test", "demo_test"),
+    # collector's tests, the hosted demo Worker's tests and the global
+    # catalog Worker's tests. No Rust toolchain.
+    "site": ("site_test", "site_audit", "collector_test", "demo_test", "catalog_test"),
     # The SPA's Storybook stories checked with axe-core and compared with
     # baseline screenshots, inside the pinned Playwright image. No Rust
     # toolchain (docs/contributing/ui/visual-testing.md).
@@ -905,6 +908,7 @@ class _Surfaces:
         self.site_inputs: list[str] = []
         self.collector: list[str] = []
         self.demo: list[str] = []
+        self.catalog: list[str] = []
         self.docs: list[str] = []
         self.lint: list[str] = []
         self.e2e_full: list[str] = []
@@ -1039,10 +1043,14 @@ def build_plan(
         if path.startswith(DEMO_PREFIX):
             surf.demo.append(path)
             classified = True
+        if path.startswith(CATALOG_PREFIX):
+            surf.catalog.append(path)
+            classified = True
         if path in WORKER_STARTUP_FILES:
             surf.site.append(path)
             surf.collector.append(path)
             surf.demo.append(path)
+            surf.catalog.append(path)
             classified = True
         if path in DEMO_TEST_INPUTS:
             # Also a bookclerkd, website or UI file, classified with its
@@ -1245,6 +1253,8 @@ def _select_checks(
         _select(plan, "collector_test", [f"path {p}" for p in surf.collector])
     if surf.demo:
         _select(plan, "demo_test", [f"path {p}" for p in surf.demo])
+    if surf.catalog:
+        _select(plan, "catalog_test", [f"path {p}" for p in surf.catalog])
 
     ui_why = [f"path {p}" for p in surf.ui]
     if UI_HOST_PACKAGE in compiled:

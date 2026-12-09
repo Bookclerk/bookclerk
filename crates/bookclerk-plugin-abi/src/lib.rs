@@ -76,6 +76,7 @@ pub mod db;
 pub mod db_execute;
 pub mod db_execute_many;
 pub mod db_handles;
+pub mod db_locks;
 pub mod db_notify;
 mod db_rpc;
 pub mod db_stream;
@@ -188,9 +189,10 @@ pub use db_execute::{
     HOST_MAX_STREAMED_RESULT_BYTES, HOST_MAX_STREAMED_RESULT_ROWS, HOST_MIN_BINDS,
     HOST_MIN_CELL_BYTES, HOST_MIN_FUNCTION_ARGS, HOST_MIN_PATTERN_BYTES, HOST_MIN_PAYLOAD_BYTES,
     HOST_MIN_REQUEST_BYTES, HOST_MIN_RESULT_BYTES, HOST_MIN_RESULT_ROWS, HOST_MIN_SCHEMA_COLUMNS,
-    HOST_MIN_STATEMENTS, POSTGRES_MAX_BINDS, POSTGRES_MAX_FUNCTION_ARGS,
-    POSTGRES_MAX_SCHEMA_COLUMNS, SQLITE_MAX_BINDS, SQLITE_MAX_FUNCTION_ARGS,
-    SQLITE_MAX_PATTERN_BYTES, SQLITE_MAX_SCHEMA_COLUMNS, SQL_CONTRACT_VERSION,
+    HOST_MIN_STATEMENTS, HOST_MIN_STREAMED_RESULT_BYTES, HOST_MIN_STREAMED_RESULT_ROWS,
+    POSTGRES_MAX_BINDS, POSTGRES_MAX_FUNCTION_ARGS, POSTGRES_MAX_SCHEMA_COLUMNS, SQLITE_MAX_BINDS,
+    SQLITE_MAX_FUNCTION_ARGS, SQLITE_MAX_PATTERN_BYTES, SQLITE_MAX_SCHEMA_COLUMNS,
+    SQL_CONTRACT_VERSION,
 };
 pub use db_execute_many::{
     bind_type_template, merge_bind_template, validate_execute_many_shape,
@@ -200,8 +202,9 @@ pub use db_handles::{
     granted_lifetime, validate_handle_id, SnapshotOptions, TransactionOptions,
     DEFAULT_SNAPSHOT_MILLIS, DEFAULT_TRANSACTION_MILLIS, FIRST_PARTY_MAX_ADAPTER_HANDLES,
     FIRST_PARTY_MAX_SESSION_HANDLES, HOST_MAX_SNAPSHOT_MILLIS, HOST_MAX_TRANSACTION_MILLIS,
-    MAX_HANDLE_ID_BYTES,
+    HOST_MIN_SNAPSHOT_MILLIS, HOST_MIN_TRANSACTION_MILLIS, MAX_HANDLE_ID_BYTES,
 };
+pub use db_locks::TxnLockName;
 pub use db_notify::{DbCommitNotice, DbNotifications, DbSubscriptionId, SubscriptionChannel};
 pub use db_value::{db_type_from_declared, normalize_db_value_for_column, DbType, DbValue};
 pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result, REFRESH_KEPT_ELSEWHERE};

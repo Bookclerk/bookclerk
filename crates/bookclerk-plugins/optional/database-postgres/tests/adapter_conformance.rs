@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use bookclerk_db_testkit::adapter::NativeAdapter;
+use bookclerk_db_testkit::adapter::{Case, NativeAdapter, Outcome};
 use bookclerk_db_testkit::run_adapter_suite;
 use bookclerk_plugin_abi::db::{binding_values_from_params, DbConnectParams};
 
@@ -62,6 +62,11 @@ async fn postgres_shipped_guest_conforms_over_rpc() {
             assert!(
                 report.passed(),
                 "postgres adapter breaks the contract:\n{report}"
+            );
+            assert_eq!(
+                report.outcome(Case::Snapshot),
+                Some(&Outcome::Passed),
+                "PostgreSQL commits a batch beside an open snapshot:\n{report}"
             );
             dropped.expect("drop the conformance database");
         })

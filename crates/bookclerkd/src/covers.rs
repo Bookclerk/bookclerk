@@ -1393,7 +1393,10 @@ fn write_entry(dir: &Path, key: &str, set: &CoverSet) -> std::io::Result<u64> {
     let staging = dir.join(STAGING_DIR);
     std::fs::create_dir_all(&staging)?;
     let mut nonce = [0u8; 8];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce);
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        &mut nonce,
+    );
     let temp = staging.join(format!("{key}-{}", hex::encode(nonce)));
     let old = staging.join(format!("{key}-{}-old", hex::encode(nonce)));
     std::fs::create_dir(&temp)?;
@@ -1443,7 +1446,10 @@ fn sweep(dir: &Path, index: &Mutex<Index>, target: u64, unviewed_before: Stamp) 
     }
     for (key, entry) in evicted {
         let mut nonce = [0u8; 8];
-        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce);
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            &mut nonce,
+        );
         let moved = trash.join(format!("{key}-{}", hex::encode(nonce)));
         let path = dir.join(&key);
         match std::fs::rename(&path, &moved) {

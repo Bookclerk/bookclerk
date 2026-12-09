@@ -422,6 +422,15 @@ export const MAX_SUBSCRIPTION_CHANNELS = 16 as const;
 export const MAX_COMMIT_NOTICES_PER_REQUEST = 16 as const;
 
 /**
+ * Most `locks` (and most `skipLockedStatements`) on one
+ * `AdapterExecuteRequest`.
+ */
+export const MAX_TXN_LOCKS_PER_REQUEST = 16 as const;
+
+/** Longest transaction lock name (`AdapterExecuteRequest.locks`), in bytes. */
+export const MAX_TXN_LOCK_NAME_BYTES = 64 as const;
+
+/**
  * Longest wait one `AdapterDatabaseSession.awaitNotifications` may ask for,
  * in milliseconds; a longer `waitMs` is shortened to this.
  */

@@ -111,6 +111,15 @@ pub const FIRST_PARTY_MAX_STREAMED_RESULT_BYTES: u32 = 64 * 1024 * 1024;
 /// `executeStreamed`.
 pub const FIRST_PARTY_MAX_STREAMED_RESULT_ROWS: u32 = 250_000;
 
+/// Host refuses guests whose streamed reply budget
+/// (`maxStreamedResultBytes`) is below this (BookclerkSQL v2: 16 MiB).
+/// Streamed results are a required v2 guarantee.
+pub const HOST_MIN_STREAMED_RESULT_BYTES: u32 = 16 * 1024 * 1024;
+
+/// Host refuses guests whose streamed per-statement row budget
+/// (`maxStreamedResultRows`) is below this (BookclerkSQL v2).
+pub const HOST_MIN_STREAMED_RESULT_ROWS: u32 = 100_000;
+
 /// Largest streamed result byte budget the host accepts from an adapter
 /// (the first-party budget): the host holds a streamed reply in memory while
 /// it reassembles it, so the ceiling is the host's, not the adapter's.
@@ -128,7 +137,7 @@ pub const HOST_MAX_STREAMED_RESULT_ROWS: u32 = FIRST_PARTY_MAX_STREAMED_RESULT_R
 /// while each successor is a superset. A non-superset redesign needs a **new
 /// contract identity** and a plugin ABI break (`apiVersion`), not merely
 /// incrementing this scalar.
-pub const SQL_CONTRACT_VERSION: u32 = 1;
+pub const SQL_CONTRACT_VERSION: u32 = 2;
 
 /// Diagnostic engine identity returned by `AdapterDatabaseSession.bootstrap`.
 ///
@@ -518,6 +527,16 @@ pub struct DbCapabilities {
     /// statements instead of one per set. Results are the same either way.
     #[serde(default)]
     pub bulk_insert: bool,
+    /// Transaction locks map to engine locks (PostgreSQL advisory locks), so
+    /// transactions naming different locks write at the same time. Locks
+    /// are honoured either way ([`crate::db_locks`]).
+    #[serde(default)]
+    pub native_transaction_locks: bool,
+    /// Skip-locked claims pass over candidates another transaction holds
+    /// (PostgreSQL `FOR UPDATE SKIP LOCKED`). Claims are correct either way
+    /// ([`crate::db_locks::claim_subquery_end`]).
+    #[serde(default)]
+    pub skip_locked_claims: bool,
 }
 
 impl DbCapabilities {
@@ -663,6 +682,9 @@ impl DbCapabilities {
         if let Some(reason) = self.handle_failure_reason() {
             return Some(reason);
         }
+        if let Some(reason) = self.v2_guarantee_failure_reason() {
+            return Some(reason);
+        }
         if self.sql_contract_version < SQL_CONTRACT_VERSION {
             return Some(format!(
                 "database guest sqlContractVersion {} is below host minimum {SQL_CONTRACT_VERSION}",
@@ -714,6 +736,54 @@ impl DbCapabilities {
             return Some(format!(
                 "database guest maxSessionHandles {} exceeds maxAdapterHandles {}",
                 self.max_session_handles, self.max_adapter_handles
+            ));
+        }
+        None
+    }
+
+    /// Why the advertisement lacks a guarantee BookclerkSQL v2 requires, or
+    /// `None` when it offers all of them: streamed results at or above the
+    /// streamed minimums, read-write transactions and snapshots that last at
+    /// least the host's default lifetimes, and execute-many with at least
+    /// [`crate::HOST_MIN_PARAMETER_SETS`] sets. Atomic batches are checked
+    /// with the other v1 flags.
+    fn v2_guarantee_failure_reason(&self) -> Option<String> {
+        if self.max_streamed_result_bytes < HOST_MIN_STREAMED_RESULT_BYTES {
+            return Some(format!(
+                "database guest maxStreamedResultBytes {} is below host minimum {HOST_MIN_STREAMED_RESULT_BYTES} (BookclerkSQL v2 requires streamed results)",
+                self.max_streamed_result_bytes
+            ));
+        }
+        if self.max_streamed_result_rows < HOST_MIN_STREAMED_RESULT_ROWS {
+            return Some(format!(
+                "database guest maxStreamedResultRows {} is below host minimum {HOST_MIN_STREAMED_RESULT_ROWS} (BookclerkSQL v2 requires streamed results)",
+                self.max_streamed_result_rows
+            ));
+        }
+        if self.max_session_handles == 0 {
+            return Some(
+                "database guest offers no handles (BookclerkSQL v2 requires transaction and snapshot handles)".into(),
+            );
+        }
+        if self.max_transaction_millis < crate::HOST_MIN_TRANSACTION_MILLIS {
+            return Some(format!(
+                "database guest maxTransactionMillis {} is below host minimum {} (BookclerkSQL v2 requires read-write transactions)",
+                self.max_transaction_millis,
+                crate::HOST_MIN_TRANSACTION_MILLIS
+            ));
+        }
+        if self.max_snapshot_millis < crate::HOST_MIN_SNAPSHOT_MILLIS {
+            return Some(format!(
+                "database guest maxSnapshotMillis {} is below host minimum {} (BookclerkSQL v2 requires snapshot reads)",
+                self.max_snapshot_millis,
+                crate::HOST_MIN_SNAPSHOT_MILLIS
+            ));
+        }
+        if self.max_parameter_sets < crate::HOST_MIN_PARAMETER_SETS {
+            return Some(format!(
+                "database guest maxParameterSets {} is below host minimum {}",
+                self.max_parameter_sets,
+                crate::HOST_MIN_PARAMETER_SETS
             ));
         }
         None
@@ -808,6 +878,8 @@ impl DbCapabilities {
             max_adapter_handles: crate::FIRST_PARTY_MAX_ADAPTER_HANDLES,
             max_parameter_sets: crate::FIRST_PARTY_MAX_PARAMETER_SETS,
             bulk_insert: true,
+            native_transaction_locks: false,
+            skip_locked_claims: false,
         }
     }
 
@@ -820,15 +892,18 @@ impl DbCapabilities {
             max_function_args: POSTGRES_MAX_FUNCTION_ARGS,
             max_schema_columns: POSTGRES_MAX_SCHEMA_COLUMNS,
             max_pattern_bytes: SQLITE_MAX_PATTERN_BYTES,
+            native_transaction_locks: true,
+            skip_locked_claims: true,
             ..Self::advertised_sqlite()
         }
     }
 
     /// The smallest advertisement the host connects to: every numeric cap at
-    /// its `HOST_MIN_*` value, no streamed reads, no plugin databases, no
-    /// consistent backup read or atomic unit restore, no handles and no
-    /// execute-many (until BookclerkSQL v2 is switched on, neither is a
-    /// connect minimum).
+    /// its `HOST_MIN_*` value, streamed reads at the streamed minimums, one
+    /// handle per session and per adapter with the host's default
+    /// transaction and snapshot lifetimes, execute-many at its minimum set
+    /// count without bulk acceleration, and no plugin databases, consistent
+    /// backup read or atomic unit restore.
     ///
     /// Test kits run host and plugin code under this profile so a write that
     /// works on the shipped adapters also works on a plugin that advertises
@@ -851,13 +926,13 @@ impl DbCapabilities {
             plugin_databases: false,
             consistent_backup_read: false,
             atomic_unit_restore: false,
-            max_streamed_result_bytes: 0,
-            max_streamed_result_rows: 0,
-            max_session_handles: 0,
-            max_transaction_millis: 0,
-            max_snapshot_millis: 0,
-            max_adapter_handles: 0,
-            max_parameter_sets: 0,
+            max_streamed_result_bytes: HOST_MIN_STREAMED_RESULT_BYTES,
+            max_streamed_result_rows: HOST_MIN_STREAMED_RESULT_ROWS,
+            max_session_handles: 1,
+            max_transaction_millis: crate::HOST_MIN_TRANSACTION_MILLIS,
+            max_snapshot_millis: crate::HOST_MIN_SNAPSHOT_MILLIS,
+            max_adapter_handles: 1,
+            max_parameter_sets: crate::HOST_MIN_PARAMETER_SETS,
             bulk_insert: false,
             ..Self::advertised_sqlite()
         }
@@ -996,7 +1071,13 @@ mod tests {
         assert_eq!(caps.max_result_bytes, HOST_MIN_RESULT_BYTES);
         assert_eq!(caps.max_cell_bytes, HOST_MIN_CELL_BYTES);
         assert_eq!(caps.max_result_rows, HOST_MIN_RESULT_ROWS);
-        assert_eq!(caps.max_streamed_result_bytes, 0);
+        assert_eq!(
+            caps.max_streamed_result_bytes,
+            HOST_MIN_STREAMED_RESULT_BYTES
+        );
+        assert_eq!(caps.max_streamed_result_rows, HOST_MIN_STREAMED_RESULT_ROWS);
+        assert!(caps.supports_transactions() && caps.supports_snapshots());
+        assert!(!caps.bulk_insert);
         for profile in [
             DbCapabilities::advertised_sqlite(),
             DbCapabilities::advertised_postgres(),
@@ -1164,7 +1245,10 @@ mod tests {
         inline_only.max_streamed_result_rows = 0;
         assert!(!inline_only.streams_results());
         assert!(inline_only.streamed().is_none());
-        assert!(inline_only.meets_host_minimums());
+        assert!(!inline_only.meets_host_minimums());
+        assert!(inline_only
+            .capability_failure_reason()
+            .contains("requires streamed results"));
 
         let mut low_bytes = caps.clone();
         low_bytes.max_streamed_result_bytes = caps.max_atomic_result_bytes - 1;
@@ -1201,6 +1285,53 @@ mod tests {
         assert!(low_rows
             .capability_failure_reason()
             .contains("is below maxResultRows"));
+    }
+
+    #[test]
+    fn v2_refuses_an_adapter_missing_a_required_guarantee() {
+        let base = DbCapabilities::host_minimum();
+        assert!(base.meets_host_minimums());
+        assert_eq!(base.sql_contract_version, 2);
+
+        let mut v1 = base.clone();
+        v1.sql_contract_version = 1;
+        assert!(v1
+            .capability_failure_reason()
+            .contains("sqlContractVersion 1 is below host minimum 2"));
+
+        /// Breaks one guarantee of an advertisement.
+        type Break = fn(&mut DbCapabilities);
+        let cases: [(&str, Break); 7] = [
+            ("maxStreamedResultBytes", |c| {
+                c.max_streamed_result_bytes = HOST_MIN_STREAMED_RESULT_BYTES - 1;
+            }),
+            ("maxStreamedResultRows", |c| {
+                c.max_streamed_result_rows = HOST_MIN_STREAMED_RESULT_ROWS - 1;
+            }),
+            ("offers no handles", |c| {
+                c.max_session_handles = 0;
+                c.max_adapter_handles = 0;
+                c.max_transaction_millis = 0;
+                c.max_snapshot_millis = 0;
+            }),
+            ("maxTransactionMillis", |c| c.max_transaction_millis = 0),
+            ("maxTransactionMillis", |c| {
+                c.max_transaction_millis = crate::HOST_MIN_TRANSACTION_MILLIS - 1;
+            }),
+            ("maxSnapshotMillis", |c| {
+                c.max_snapshot_millis = crate::HOST_MIN_SNAPSHOT_MILLIS - 1;
+            }),
+            ("maxParameterSets", |c| {
+                c.max_parameter_sets = crate::HOST_MIN_PARAMETER_SETS - 1;
+            }),
+        ];
+        for (needle, break_it) in cases {
+            let mut caps = base.clone();
+            break_it(&mut caps);
+            let reason = caps.capability_failure_reason();
+            assert!(!caps.meets_host_minimums(), "{needle}");
+            assert!(reason.contains(needle), "{needle}: {reason}");
+        }
     }
 
     #[test]

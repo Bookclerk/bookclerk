@@ -34,7 +34,6 @@ use bookclerk_node_proto::{
     seal_upload_token, AcquireTarget, Body, CallNumber, Frame, PlanDestination, TargetTitle,
     MAX_FRAME_BYTES, MAX_SCAN_BATCH_ROWS, MAX_SCAN_ROW_BYTES,
 };
-use rand::RngCore as _;
 use zeroize::Zeroize as _;
 
 use super::work::{error, lost, HostContext};
@@ -434,7 +433,10 @@ async fn granted_frame(
                 super::uploads::discard_received(&host.state, library, session).await;
             }
             let mut ephemeral = [0u8; 32];
-            rand::rngs::OsRng.fill_bytes(&mut ephemeral);
+            rand::Rng::fill_bytes(
+                &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+                &mut ephemeral,
+            );
             let sealed = seal_upload_token(
                 &host.box_public_key,
                 &ephemeral,

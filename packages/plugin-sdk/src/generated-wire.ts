@@ -13625,13 +13625,13 @@ export const AdapterStatementCodec: StructCodec<T.AdapterStatement> = {
 };
 
 /**
- * Wire codec for `AdapterExecuteRequest` (2 data words, 5 pointers).
+ * Wire codec for `AdapterExecuteRequest` (2 data words, 7 pointers).
  *
  * @internal
  */
 export const AdapterExecuteRequestCodec: StructCodec<T.AdapterExecuteRequest> = {
   dataWords: 2,
-  pointerCount: 5,
+  pointerCount: 7,
   write(s, v, caps) {
     s.setText(0, v.operationId ?? "");
     s.setText(1, v.requestHash ?? "");
@@ -13654,6 +13654,8 @@ export const AdapterExecuteRequestCodec: StructCodec<T.AdapterExecuteRequest> = 
         DbCommitNoticeCodec.write(items[i]!, list[i]!, caps);
       }
     }
+    s.setTextList(5, v.locks ?? []);
+    s.setUint32List(6, v.skipLockedStatements ?? []);
   },
   read(s, caps) {
     return {
@@ -13664,6 +13666,8 @@ export const AdapterExecuteRequestCodec: StructCodec<T.AdapterExecuteRequest> = 
       isolation: fromOrd(A.ISOLATION_REQS, s.getUint16(4), "IsolationReq"),
       receipt: AdapterReceiptCodec.read(s.getStruct(3, 1, 1), caps),
       commitNotices: s.getStructList(4, 0, 2).map((item) => DbCommitNoticeCodec.read(item, caps)),
+      locks: s.getTextList(5),
+      skipLockedStatements: s.getUint32List(6),
     };
   },
 };
@@ -14140,6 +14144,8 @@ export const DbCapabilitiesCodec: StructCodec<T.DbCapabilities> = {
     s.setUint32(19, v.maxAdapterHandles ?? 0);
     s.setUint32(20, v.maxParameterSets ?? 0);
     s.setBool(42, v.bulkInsert ?? false);
+    s.setBool(43, v.nativeTransactionLocks ?? false);
+    s.setBool(44, v.skipLockedClaims ?? false);
   },
   read(s, caps) {
     void caps;
@@ -14175,6 +14181,8 @@ export const DbCapabilitiesCodec: StructCodec<T.DbCapabilities> = {
       maxAdapterHandles: s.getUint32(19),
       maxParameterSets: s.getUint32(20),
       bulkInsert: s.getBool(42),
+      nativeTransactionLocks: s.getBool(43),
+      skipLockedClaims: s.getBool(44),
     };
   },
 };
@@ -18985,12 +18993,12 @@ export const AdapterDatabaseSessionExecuteParamsCodec: StructCodec<AdapterDataba
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 5), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 7), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 5), caps),
+      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 7), caps),
     };
   },
 };
@@ -19349,12 +19357,12 @@ export const AdapterDatabaseSessionExecuteStreamedParamsCodec: StructCodec<Adapt
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 5), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(0, 2, 7), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 5), caps),
+      request: AdapterExecuteRequestCodec.read(s.getStruct(0, 2, 7), caps),
     };
   },
 };
@@ -19470,13 +19478,13 @@ export const AdapterDatabaseSessionExecuteOnHandleParamsCodec: StructCodec<Adapt
   write(s, v, caps) {
     s.setText(0, v.handle ?? "");
     if (v.request != null) {
-      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 5), v.request, caps);
+      AdapterExecuteRequestCodec.write(s.initStruct(1, 2, 7), v.request, caps);
     }
   },
   read(s, caps) {
     return {
       handle: s.getText(0),
-      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 5), caps),
+      request: AdapterExecuteRequestCodec.read(s.getStruct(1, 2, 7), caps),
     };
   },
 };

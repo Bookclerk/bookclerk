@@ -1,10 +1,11 @@
-//! Replays the checked-in `title_meta_fill`, `title_meta_cover` and
-//! `shelf_request` fuzz
+//! Replays the checked-in `title_meta_fill`, `title_meta_cover`,
+//! `shelf_request` and `embed_text` fuzz
 //! corpora in PR CI (no libFuzzer required) with each fuzz target's oracle:
 //! a title-meta query is served exactly when it has the documented shape,
 //! and the storefront lookups it plans follow the documented order and
 //! caps; a See all request is accepted exactly when its shelf id and query
-//! follow the documented rules (`docs/adr/untrusted-input-fuzzing.md`).
+//! follow the documented rules; a book's embedded text holds its whole
+//! description in pieces (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The oracles live in `fuzz/oracles/` and are included here with
 //! `#[path]`, so these tests and the fuzz targets cannot drift apart.
@@ -27,6 +28,11 @@ mod title_meta_cover_oracle;
 /// documented rules, and reads to the documented page.
 #[path = "../../../fuzz/oracles/shelf_request.rs"]
 mod shelf_request_oracle;
+
+/// The `embed_text` oracle, shared with the fuzz target: a book's text
+/// holds its whole description in pieces, and no field can add a piece.
+#[path = "../../../fuzz/oracles/embed_text.rs"]
+mod embed_text_oracle;
 
 /// Regular files directly under `fuzz/corpus/<target>/`, canonicalized and
 /// confined to that directory.
@@ -99,4 +105,21 @@ fn fuzz_corpus_shelf_request_replays() {
     // The seeds reach both sides.
     assert!(accepted > 0, "no shelf_request seed was accepted");
     assert!(refused > 0, "no shelf_request seed was refused");
+}
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_embed_text_replays() {
+    let (mut pieces, mut whole) = (0, 0);
+    for path in corpus_files("embed_text") {
+        if embed_text_oracle::check(&std::fs::read(&path).expect("read")) {
+            pieces += 1;
+        } else {
+            whole += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(pieces > 0, "no embed_text seed was cut into pieces");
+    assert!(whole > 0, "every embed_text seed was cut into pieces");
 }

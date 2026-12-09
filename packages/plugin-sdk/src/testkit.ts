@@ -14,7 +14,8 @@
  * - `first-party`: the shipped sqlite and Postgres adapters (256 KiB
  *   results, streamed reads).
  * - `minimum`: the smallest advertisement a host connects to (128 KiB
- *   results, 64 KiB cells, 1,000 rows per statement, no streamed reads).
+ *   results, 64 KiB cells, 1,000 rows per statement, streamed reads at
+ *   16 MiB and 100,000 rows).
  *
  * Run plugin database code under both ({@link TEST_DATABASE_PROFILES}):
  * what works on the shipped adapters has to work when an adapter

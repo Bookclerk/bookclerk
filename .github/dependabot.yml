@@ -106,11 +106,11 @@ updates:
         patterns:
           - "*"
 
-  # The three Cloudflare Workers: the diagnostics collector, the hosted demo
-  # (Containers library) and the bookclerk.app website. Their tooling
-  # (wrangler, @cloudflare/vitest-plugin, @cloudflare/workers-types, vitest
-  # and @vitest/coverage-v8, which peers on the exact vitest release) has to
-  # move together in all three lockfiles. A separate vitest group still let
+  # The Cloudflare Workers: the diagnostics collector, the hosted demo
+  # (Containers library), the bookclerk.app website and the global catalog.
+  # Their tooling (wrangler, @cloudflare/vitest-plugin,
+  # @cloudflare/workers-types, vitest and @vitest/coverage-v8, which peers on
+  # the exact vitest release) has to move together in all four lockfiles. A separate vitest group still let
   # vitest and @vitest/coverage-v8 arrive in two pull requests that each
   # failed `npm ci` (#1473 and #1476, #1687 and #1694); in the tooling group
   # every package of a directory is resolved in one pull request.
@@ -119,23 +119,37 @@ updates:
       - "/tools/diagnostics-collector"
       - "/tools/demo"
       - "/tools/site"
+      - "/tools/catalog"
     multi-ecosystem-group: tooling
     patterns: ["*"]
     cooldown:
       default-days: 7
 
   # Small tool directories: Lighthouse and axe-core for the website's CI
-  # audit, Prettier and markdownlint for the `lint` check, the Codecov Bundle
-  # Analysis uploader, and the TypeScript plugin SDK (@bookclerk/plugin-sdk),
-  # whose dependencies are all build and test tooling.
+  # audit, Prettier and markdownlint for the `lint` check, and the Codecov
+  # Bundle Analysis uploader.
   - package-ecosystem: npm
     directories:
       - "/tools/site/audit"
       - "/tools/lint"
       - "/tools/codecov"
-      - "/packages/plugin-sdk"
     multi-ecosystem-group: tooling
     patterns: ["*"]
+    cooldown:
+      default-days: 7
+
+  # The TypeScript plugin SDK (@bookclerk/plugin-sdk), whose dependencies are
+  # all build and test tooling. Its API reference is built with TypeDoc,
+  # which drives the TypeScript compiler API and peers on TypeScript 6.0 at
+  # most; TypeScript 7 (the native compiler) broke `npm ci` here (#1772).
+  # Lift the ignore once a TypeDoc release accepts TypeScript 7.
+  - package-ecosystem: npm
+    directory: "/packages/plugin-sdk"
+    multi-ecosystem-group: tooling
+    patterns: ["*"]
+    ignore:
+      - dependency-name: typescript
+        versions: [">=7"]
     cooldown:
       default-days: 7
 

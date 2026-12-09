@@ -9242,6 +9242,32 @@ class AdapterExecuteRequest(TypedDict):
             Sent only to a session that advertises `nativeSubscriptions`; an adapter
             that does not advertise it ignores them. At most
             `maxCommitNoticesPerRequest` entries.
+        locks: Named, transaction-scoped locks the adapter takes before the request's
+            first statement and holds until its transaction ends (the request's own
+            transaction, or the open transaction an `executeOnHandle` runs in). The
+            adapter takes them in one fixed order, ascending by engine lock key, so the
+            locks of one request never wait on each other in a cycle. A handle keeps the
+            locks its earlier requests took, so handles that take locks over several
+            requests can still deadlock. A wait is bounded by the request's deadline; a
+            deadlock is a confirmed abort (`transactionAborted`). A lock gives exclusion
+            only: it never refreshes a snapshot the transaction already took. Every
+            adapter honours them: one with `nativeTransactionLocks` maps each name to an
+            engine lock, and a single-writer engine meets them with its writer lock.
+            Refused with `invalidParams` on a read view or snapshot. Each name is 1 to
+            `maxTxnLockNameBytes` bytes of `a`-`z`, `0`-`9`, `_`, `-`, `.` and `:`,
+            starting with a letter; at most `maxTxnLocksPerRequest` names, no repeats.
+            Host requests only: guest batches carry none.
+        skipLockedStatements: Zero-based indexes of `statements` that are skip-locked
+            claims. Each is an `UPDATE` of one table whose `WHERE` starts with `<column>
+            IN (SELECT <column> FROM <same table> ...)`: the subquery chooses candidates
+            and the update claims them in one statement. An adapter with
+            `skipLockedClaims` makes the subquery pass over rows another open
+            transaction holds (PostgreSQL `FOR UPDATE SKIP LOCKED`) instead of waiting
+            for them; any other adapter runs the statement as written, which is still
+            one atomic choose-and-claim. A claim may therefore find nothing while a held
+            candidate's holder is still deciding; the caller tries again later. Each
+            index is below the statement count, no repeats, at most
+            `maxTxnLocksPerRequest` entries.
     """
 
     operationId: str
@@ -9251,6 +9277,8 @@ class AdapterExecuteRequest(TypedDict):
     isolation: IsolationReq
     receipt: AdapterReceipt
     commitNotices: list[DbCommitNotice]
+    locks: list[str]
+    skipLockedStatements: list[int]
 
 
 class DbCommitNotice(TypedDict):
@@ -9689,6 +9717,17 @@ class DbCapabilities(TypedDict):
         bulkInsert: The adapter lowers a qualifying execute-many `INSERT` to fewer
             physical statements (multi-row `INSERT`) instead of one per set. Results are
             the same either way; this only advertises the acceleration.
+        nativeTransactionLocks: The adapter maps `AdapterExecuteRequest.locks` to engine
+            locks (PostgreSQL `pg_advisory_xact_lock`), so transactions that name
+            different locks still write at the same time. Without it the adapter meets
+            every lock with its single writer lock. Locks are honoured either way; this
+            only advertises how.
+        skipLockedClaims: The adapter lowers
+            `AdapterExecuteRequest.skipLockedStatements` so a claim passes over
+            candidates another transaction holds (PostgreSQL `FOR UPDATE SKIP LOCKED`).
+            Without it the claim runs as written, under the engine's own row or writer
+            locks. Results are correct either way; this only advertises the
+            optimization.
     """
 
     sqlContractVersion: int
@@ -9722,6 +9761,8 @@ class DbCapabilities(TypedDict):
     maxAdapterHandles: int
     maxParameterSets: int
     bulkInsert: bool
+    nativeTransactionLocks: bool
+    skipLockedClaims: bool
 
 
 class DbBootstrapReplyOk(TypedDict):

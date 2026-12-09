@@ -51,14 +51,28 @@ const KIND_WEIGHT: f32 = 1.0;
 /// (`ProfileSpace`). Raise it with any change to
 /// [`embed_text`], [`KindPlan`] or the kind's weight.
 ///
-/// Format 3 leaves authors and series out of a book that has genres or a
-/// description.
-pub const EMBED_TEXT_FORMAT: u32 = 3;
+/// Format 3 left authors and series out of a book that has genres or a
+/// description. Format 4 embeds the whole description, in pieces
+/// (`CHUNK_MARK`), where format 3 kept its first 1,200 characters.
+pub const EMBED_TEXT_FORMAT: u32 = 4;
 
-/// Most characters of a description that go into an embedded text. A
-/// model reads a bounded number of tokens, and the start of a description
-/// says what the book is.
-const EMBED_DESCRIPTION_CHARS: usize = 1200;
+/// What parts the pieces of a book's text ([`embed_text`]): each piece is
+/// embedded on its own and the book's text vector is their mean
+/// ([`KindPlan`]). Like [`KIND_MARK`], a control character no store sends
+/// and the model is never shown.
+pub(crate) const CHUNK_MARK: char = '\u{1f}';
+
+/// Most characters of a description in one piece of a book's text. A
+/// model reads at most 512 tokens of a text, about 2,000 characters of
+/// English, and each piece also carries the book's title and genre line,
+/// so a piece of this length is read whole.
+const EMBED_CHUNK_CHARS: usize = 1600;
+
+/// Most pieces a description is embedded in. Store descriptions run to a
+/// few thousand characters; this bounds what one malformed record (a
+/// whole book pasted as its synopsis) costs to embed, at 25,600
+/// characters.
+const EMBED_MAX_CHUNKS: usize = 16;
 
 /// How long a text vector may go unused before it is pruned.
 pub const TEXT_VECTOR_MAX_AGE: chrono::Duration = chrono::Duration::days(14);
@@ -188,12 +202,19 @@ pub struct EmbedFields<'a> {
     pub series: Option<&'a str>,
     /// Genres, categories or subjects, as one line.
     pub genres: Option<&'a str>,
-    /// Synopsis; only its first 1,200 characters are
-    /// used.
+    /// Synopsis, embedded whole in pieces of at most 1,600 characters
+    /// (up to 16 of them).
     pub description: Option<&'a str>,
 }
 
 /// The text embedded for a book: each known field on its own line.
+///
+/// A description longer than a model reads is cut at sentence ends into
+/// pieces (`description_chunks`), and each piece is embedded after the
+/// title and genre line, parted by `CHUNK_MARK`; the book's text vector
+/// is the pieces' mean ([`KindPlan`]). So the end of a long synopsis
+/// counts as much as its start, where a model would otherwise stop at its
+/// token limit.
 ///
 /// A book's vector says what kind of book it is, not who made it: names
 /// are scored on their own (liked authors and narrators, series
@@ -209,30 +230,118 @@ pub struct EmbedFields<'a> {
 /// it is.
 #[must_use]
 pub fn embed_text(fields: &EmbedFields<'_>) -> String {
-    let present = |field: Option<&str>| {
+    // The marks that part a text are never part of a field, so a store
+    // that sends one cannot cut a book's text where it is not cut.
+    let unmarked = |field: &str| {
         field
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
+            .replace([KIND_MARK, CHUNK_MARK], " ")
+            .trim()
+            .to_string()
     };
+    let present = |field: Option<&str>| field.map(unmarked).filter(|text| !text.is_empty());
     let description = fields
         .description
         .map(plain_description)
         .filter(|text| !text.is_empty());
-    let mut parts = vec![fields.title.trim().to_string()];
+    let mut parts = vec![unmarked(fields.title)];
     if present(fields.genres).is_none() && description.is_none() {
         parts.extend(present(fields.authors));
         parts.extend(present(fields.series));
     }
     parts.extend(present(fields.genres));
-    if let Some(description) = description {
-        parts.push(description.chars().take(EMBED_DESCRIPTION_CHARS).collect());
-    }
-    let text = parts.join("\n");
+    let head = parts.join("\n");
+    let text = match description {
+        Some(description) => description_chunks(&description)
+            .into_iter()
+            .map(|chunk| format!("{head}\n{chunk}"))
+            .collect::<Vec<_>>()
+            .join(&CHUNK_MARK.to_string()),
+        None => head,
+    };
     match present(fields.genres) {
         Some(kind) => format!("{text}{KIND_MARK}{kind}"),
         None => text,
     }
+}
+
+/// A description in pieces of at most [`EMBED_CHUNK_CHARS`] characters,
+/// at most [`EMBED_MAX_CHUNKS`] of them.
+///
+/// Sentences (ending in `.`, `!` or `?` and a space) are kept together
+/// while they fit; a sentence longer than a piece is cut at a space
+/// where it has one, else at the length. Whatever follows the last piece
+/// is left out.
+pub(crate) fn description_chunks(description: &str) -> Vec<String> {
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_chars = 0usize;
+    for sentence in sentences(description) {
+        let mut rest = sentence;
+        loop {
+            let length = rest.chars().count();
+            let joined = if current.is_empty() {
+                length
+            } else {
+                current_chars + 1 + length
+            };
+            if joined <= EMBED_CHUNK_CHARS {
+                if !current.is_empty() {
+                    current.push(' ');
+                }
+                current.push_str(rest);
+                current_chars = joined;
+                break;
+            }
+            if !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+                current_chars = 0;
+                continue;
+            }
+            // A sentence longer than a piece: cut it, at a space if it has
+            // one in the piece's second half.
+            let end = rest
+                .char_indices()
+                .nth(EMBED_CHUNK_CHARS)
+                .map_or(rest.len(), |(at, _)| at);
+            let cut = rest[..end]
+                .rfind(' ')
+                .filter(|at| rest[..*at].chars().count() >= EMBED_CHUNK_CHARS / 2)
+                .unwrap_or(end);
+            chunks.push(rest[..cut].trim_end().to_string());
+            rest = rest[cut..].trim_start();
+            if rest.is_empty() || chunks.len() >= EMBED_MAX_CHUNKS {
+                break;
+            }
+        }
+        if chunks.len() >= EMBED_MAX_CHUNKS {
+            break;
+        }
+    }
+    if !current.is_empty() && chunks.len() < EMBED_MAX_CHUNKS {
+        chunks.push(current);
+    }
+    chunks.truncate(EMBED_MAX_CHUNKS);
+    chunks
+}
+
+/// The sentences of `text`, white space already made single spaces
+/// ([`plain_description`]): each ends at `.`, `!` or `?` followed by a
+/// space.
+fn sentences(text: &str) -> impl Iterator<Item = &str> {
+    let mut start = 0;
+    let mut ends: Vec<usize> = text
+        .match_indices(['.', '!', '?'])
+        .filter_map(|(at, mark)| {
+            let after = at + mark.len();
+            text[after..].starts_with(' ').then_some(after)
+        })
+        .collect();
+    ends.push(text.len());
+    ends.into_iter().filter_map(move |end| {
+        let sentence = text[start..end].trim();
+        start = end;
+        (!sentence.is_empty()).then_some(sentence)
+    })
 }
 
 /// Splits a book's text ([`embed_text`]) from the kind that follows its
@@ -256,12 +365,19 @@ pub fn text_and_kind(text: &str) -> (&str, Option<&str>) {
 /// each at length 1. The same thirty books then sit
 /// 29 nearest their own genre, and a search still finds a book by what
 /// its synopsis says.
+///
+/// A text in pieces (`CHUNK_MARK`) has each piece embedded, and its
+/// text vector is the pieces' vectors at length 1 each, added and made
+/// length 1, before the kind is added.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KindPlan {
-    /// What the model embeds: each book's text without its kind, then
-    /// each distinct kind once.
+    /// What the model embeds: each book's pieces of text without its
+    /// kind, then each distinct kind once.
     texts: Vec<String>,
-    /// Where in `texts` each book's kind is, when it has one.
+    /// Where in `texts` each book's pieces are.
+    pieces: Vec<std::ops::Range<usize>>,
+    /// Which distinct kind (counted from the first after all pieces) each
+    /// book has, when it has one.
     kinds: Vec<Option<usize>>,
 }
 
@@ -271,21 +387,28 @@ impl KindPlan {
     #[must_use]
     pub fn of(books: &[String]) -> Self {
         let mut texts: Vec<String> = Vec::with_capacity(books.len());
+        let mut pieces = Vec::with_capacity(books.len());
         let mut seen: HashMap<&str, usize> = HashMap::new();
         let mut kinds = Vec::with_capacity(books.len());
         let mut distinct: Vec<&str> = Vec::new();
         for book in books {
             let (text, kind) = text_and_kind(book);
-            texts.push(text.to_string());
+            let first = texts.len();
+            texts.extend(text.split(CHUNK_MARK).map(str::to_string));
+            pieces.push(first..texts.len());
             kinds.push(kind.map(|kind| {
                 *seen.entry(kind).or_insert_with(|| {
                     distinct.push(kind);
-                    books.len() + distinct.len() - 1
+                    distinct.len() - 1
                 })
             }));
         }
         texts.extend(distinct.into_iter().map(str::to_string));
-        Self { texts, kinds }
+        Self {
+            texts,
+            pieces,
+            kinds,
+        }
     }
 
     /// The texts to embed, as documents, in this order.
@@ -301,24 +424,50 @@ impl KindPlan {
     /// One vector per book, in the books' order; `None` when `vectors`
     /// is not one per text.
     #[must_use]
-    pub fn vectors(&self, mut vectors: Vec<Vec<f32>>) -> Option<Vec<Vec<f32>>> {
+    pub fn vectors(&self, vectors: Vec<Vec<f32>>) -> Option<Vec<Vec<f32>>> {
         if vectors.len() != self.texts.len() {
             return None;
         }
-        let kinds = vectors.split_off(self.kinds.len());
-        let first = self.kinds.len();
+        let first_kind = self.pieces.last().map_or(0, |last| last.end);
+        let kinds = vectors.get(first_kind..)?;
         Some(
-            vectors
-                .into_iter()
+            self.pieces
+                .iter()
                 .zip(&self.kinds)
-                .map(
-                    |(text, kind)| match kind.and_then(|at| kinds.get(at.checked_sub(first)?)) {
+                .map(|(range, kind)| {
+                    let text = mean_of(vectors.get(range.clone()).unwrap_or_default());
+                    match kind.and_then(|at| kinds.get(at)) {
                         Some(kind) => with_kind(text, kind),
                         None => text,
-                    },
-                )
+                    }
+                })
                 .collect(),
         )
+    }
+}
+
+/// The vector of a text in pieces: each piece's vector at length 1,
+/// added and made length 1. One piece's vector is kept as it is; a piece
+/// of no length, or of another length than the first, is left out.
+fn mean_of(pieces: &[Vec<f32>]) -> Vec<f32> {
+    let norm = |vector: &[f32]| vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+    match pieces {
+        [] => Vec::new(),
+        [one] => one.clone(),
+        [first, ..] => {
+            let mut sum = vec![0.0f32; first.len()];
+            for piece in pieces {
+                let length = norm(piece);
+                if piece.len() != sum.len() || length <= f32::EPSILON {
+                    continue;
+                }
+                for (into, x) in sum.iter_mut().zip(piece) {
+                    *into += x / length;
+                }
+            }
+            l2_normalize(&mut sum);
+            sum
+        }
     }
 }
 
@@ -342,9 +491,11 @@ fn with_kind(mut text: Vec<f32>, kind: &[f32]) -> Vec<f32> {
 
 /// A description as the model reads it: markup dropped (everything
 /// between `<` and `>`), the common entities decoded, and runs of white
-/// space made one space. Stores send descriptions as HTML, and the tags
-/// would otherwise use up the characters a description is cut to.
-fn plain_description(description: &str) -> String {
+/// space and control characters made one space. Stores send descriptions
+/// as HTML, and the tags would otherwise fill the pieces a description is
+/// cut into; a control character could be taken for a mark that parts a
+/// text.
+pub(crate) fn plain_description(description: &str) -> String {
     let mut text = String::with_capacity(description.len());
     let mut in_tag = false;
     for c in description.chars() {
@@ -354,6 +505,7 @@ fn plain_description(description: &str) -> String {
                 in_tag = false;
                 text.push(' ');
             }
+            _ if !in_tag && c.is_control() => text.push(' '),
             _ if !in_tag => text.push(c),
             _ => {}
         }
@@ -1044,7 +1196,7 @@ mod tests {
         // authors and series are part of the text.
         let expected = format!(
             "The Hobbit\nFantasy, Dragons\n{}\u{1e}Fantasy, Dragons",
-            "x".repeat(1200)
+            "x".repeat(1300)
         );
         assert_eq!(text_for_work(&full), expected);
         // The genre line follows the text, to be embedded on its own.
@@ -1105,6 +1257,118 @@ mod tests {
     }
 
     #[test]
+    fn a_long_description_is_embedded_whole_in_pieces_at_sentence_ends() {
+        // Sentences of 400 characters: four fit a piece with the spaces
+        // between them only if they are shorter, so three go in each.
+        let sentence = format!("{}.", "w".repeat(399));
+        let description = vec![sentence.clone(); 7].join(" ");
+        let text = embed_text(&EmbedFields {
+            title: "Dune",
+            genres: Some("Science Fiction"),
+            description: Some(&description),
+            ..EmbedFields::default()
+        });
+        let (text, kind) = text_and_kind(&text);
+        assert_eq!(kind, Some("Science Fiction"));
+        let pieces: Vec<&str> = text.split(CHUNK_MARK).collect();
+        assert_eq!(pieces.len(), 3);
+        // Each piece carries the title and genre line, then whole
+        // sentences, and together they hold the whole description.
+        let three = vec![sentence.clone(); 3].join(" ");
+        assert_eq!(pieces[0], format!("Dune\nScience Fiction\n{three}"));
+        assert_eq!(pieces[1], pieces[0]);
+        assert_eq!(pieces[2], format!("Dune\nScience Fiction\n{sentence}"));
+
+        // A sentence longer than a piece is cut at a space in its second
+        // half, else at the length.
+        let words = vec!["word"; 500].join(" ");
+        let chunks = description_chunks(&words);
+        assert!(chunks
+            .iter()
+            .all(|c| c.chars().count() <= EMBED_CHUNK_CHARS));
+        assert!(chunks
+            .iter()
+            .all(|c| !c.ends_with(' ') && !c.starts_with(' ')));
+        assert_eq!(chunks.join(" "), words);
+        let solid = "é".repeat(EMBED_CHUNK_CHARS + 10);
+        let chunks = description_chunks(&solid);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].chars().count(), EMBED_CHUNK_CHARS);
+        assert_eq!(chunks.concat(), solid);
+
+        // A description past what is embedded keeps its first pieces.
+        let huge = "x".repeat((EMBED_CHUNK_CHARS * EMBED_MAX_CHUNKS) * 2);
+        let chunks = description_chunks(&huge);
+        assert_eq!(chunks.len(), EMBED_MAX_CHUNKS);
+        assert_eq!(
+            chunks.concat(),
+            "x".repeat(EMBED_CHUNK_CHARS * EMBED_MAX_CHUNKS)
+        );
+        let many = vec!["A short one."; 10_000].join(" ");
+        assert_eq!(description_chunks(&many).len(), EMBED_MAX_CHUNKS);
+        assert!(description_chunks("").is_empty());
+        assert_eq!(
+            sentences("Who? Me! Yes. e.g.x end").collect::<Vec<_>>(),
+            ["Who?", "Me!", "Yes.", "e.g.x end"]
+        );
+    }
+
+    #[test]
+    fn a_books_pieces_are_embedded_alone_and_averaged_before_its_kind() {
+        let books = vec![
+            "Dune\nA\u{1f}Dune\nB\u{1e}Science Fiction".to_string(),
+            "Emma".to_string(),
+        ];
+        let plan = KindPlan::of(&books);
+        assert_eq!(
+            plan.texts(),
+            ["Dune\nA", "Dune\nB", "Emma", "Science Fiction"]
+        );
+        let made = plan
+            .vectors(vec![
+                vec![3.0, 0.0, 0.0],
+                vec![0.0, 2.0, 0.0],
+                vec![0.0, 0.0, 7.0],
+                vec![0.0, 0.0, 1.0],
+            ])
+            .unwrap();
+        // Each piece counts alike; the mean, at length 1, then counts as
+        // much as the kind.
+        let half = 0.5_f32.sqrt();
+        let text = [half, half, 0.0];
+        let expected: Vec<f32> = {
+            let mut v: Vec<f32> = text
+                .iter()
+                .zip([0.0, 0.0, 1.0])
+                .map(|(t, k)| t + k)
+                .collect();
+            l2_normalize(&mut v);
+            v
+        };
+        for (got, want) in made[0].iter().zip(&expected) {
+            assert!((got - want).abs() < 1e-6, "{:?}", made[0]);
+        }
+        assert_eq!(made[1], vec![0.0, 0.0, 7.0]);
+        assert_eq!(plan.vectors(vec![vec![1.0]; 3]), None);
+        // A piece of no length or of another length is left out.
+        let mean = mean_of(&[vec![2.0, 0.0], vec![0.0, 0.0], vec![1.0]]);
+        assert_eq!(mean, vec![1.0, 0.0]);
+        assert!(mean_of(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_mark_a_store_sends_does_not_cut_the_text() {
+        let text = embed_text(&EmbedFields {
+            title: "Foo\u{1f}",
+            genres: Some("Science\u{1e}Fiction"),
+            description: Some("One.\u{1f}Two."),
+            ..EmbedFields::default()
+        });
+        assert_eq!(text, "Foo\nScience Fiction\nOne. Two.\u{1e}Science Fiction");
+        assert_eq!(KindPlan::of(&[text]).texts().len(), 2);
+    }
+
+    #[test]
     fn a_description_is_embedded_without_its_markup() {
         assert_eq!(
             plain_description("<p><b>A  Tale</b></p>\n<p>Tom &amp; Jerry&#39;s&nbsp;feud.</p>"),
@@ -1112,13 +1376,13 @@ mod tests {
         );
         assert_eq!(plain_description("1 < 2 and 3 > 2"), "1 2");
         assert_eq!(plain_description("<br>"), "");
-        // The cut to 1,200 characters counts the text, not the tags.
+        // A piece's length counts the text, not the tags.
         let text = embed_text(&EmbedFields {
             title: "T",
-            description: Some(&format!("<p>{}</p>", "x".repeat(1300))),
+            description: Some(&format!("<p>{}</p>", "x".repeat(1600))),
             ..EmbedFields::default()
         });
-        assert_eq!(text, format!("T\n{}", "x".repeat(1200)));
+        assert_eq!(text, format!("T\n{}", "x".repeat(1600)));
         let none = embed_text(&EmbedFields {
             title: "T",
             description: Some("<p> </p>"),

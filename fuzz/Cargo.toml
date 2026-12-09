@@ -848,6 +848,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "embed_text"
+path = "fuzz_targets/embed_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "notify_address_body"
 path = "fuzz_targets/notify_address_body.rs"
 test = false
