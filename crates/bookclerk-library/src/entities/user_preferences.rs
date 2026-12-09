@@ -28,6 +28,9 @@ pub struct Model {
     pub discover_excluded_sources_json: String,
     /// Appearance preference (`system`, `light`, or `dark`).
     pub theme: String,
+    /// The chart My Taste draws the taste as (`treemap`, `sunburst` or
+    /// `bubbles`).
+    pub taste_chart: String,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: String,
 }

@@ -8497,6 +8497,8 @@ struct PreferencesResponse {
     /// Appearance preference (`system`, `light`, or `dark`).
     #[schema(example = "system")]
     theme: String,
+    /// The chart My Taste draws the taste as.
+    taste_chart: bookclerk_library::TasteChart,
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -8525,6 +8527,8 @@ struct PatchPreferencesBody {
     /// Replacement appearance preference when set (`system`, `light`, `dark`).
     #[schema(example = "dark")]
     theme: Option<String>,
+    /// Replacement chart for My Taste when set.
+    taste_chart: Option<bookclerk_library::TasteChart>,
 }
 
 /// Treats a present JSON value (including `null`) as an explicit language patch.
@@ -8642,6 +8646,7 @@ async fn patch_preferences(
         .as_deref()
         .map(bookclerk_library::normalize_theme)
         .unwrap_or_else(|| bookclerk_library::normalize_theme(&current.theme));
+    let taste_chart = body.taste_chart.unwrap_or(current.taste_chart);
 
     let saved = timeout(
         PREFERENCES_TIMEOUT,
@@ -8655,6 +8660,7 @@ async fn patch_preferences(
             discover_language.as_deref(),
             &discover_excluded_sources,
             &theme,
+            taste_chart,
         ),
     )
     .await
@@ -8679,6 +8685,7 @@ fn preferences_response(prefs: &bookclerk_library::UserPreferences) -> Preferenc
         discover_language: prefs.discover_language.clone(),
         discover_excluded_sources: prefs.discover_excluded_sources.clone(),
         theme: bookclerk_library::normalize_theme(&prefs.theme),
+        taste_chart: prefs.taste_chart,
     }
 }
 

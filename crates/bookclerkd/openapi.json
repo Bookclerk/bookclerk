@@ -70941,6 +70941,7 @@
           "confidence",
           "books",
           "provenance",
+          "new",
           "works"
         ],
         "properties": {
@@ -71001,6 +71002,11 @@
           "provenance": {
             "$ref": "#/components/schemas/AxisProvenance",
             "description": "Whose works make the axis."
+          },
+          "new": {
+            "type": "boolean",
+            "description": "Whether the axis is a new interest: all of its works are among the\ncaller's newest signals. The page marks it \"new\" until newer\nsignals push it back.",
+            "example": false
           },
           "works": {
             "type": "array",
@@ -74479,6 +74485,17 @@
             ],
             "description": "Replacement appearance preference when set (`system`, `light`, `dark`).",
             "example": "dark"
+          },
+          "taste_chart": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TasteChart",
+                "description": "Replacement chart for My Taste when set."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -78057,7 +78074,8 @@
           "discover_sort",
           "discover_sort_dir",
           "discover_excluded_sources",
-          "theme"
+          "theme",
+          "taste_chart"
         ],
         "properties": {
           "default_view": {
@@ -78108,6 +78126,10 @@
             "type": "string",
             "description": "Appearance preference (`system`, `light`, or `dark`).",
             "example": "system"
+          },
+          "taste_chart": {
+            "$ref": "#/components/schemas/TasteChart",
+            "description": "The chart My Taste draws the taste as."
           }
         }
       },
@@ -83261,6 +83283,15 @@
             "description": "One outcome per entry, in the order sent."
           }
         }
+      },
+      "TasteChart": {
+        "type": "string",
+        "description": "The chart a patron's My Taste page draws their taste as: each draws\nthe broad groups and the fine interests inside them, sized by how much\neach weighs.",
+        "enum": [
+          "treemap",
+          "sunburst",
+          "bubbles"
+        ]
       },
       "TasteImportance": {
         "type": "string",

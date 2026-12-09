@@ -571,6 +571,7 @@ impl Scorer {
         let axis_seeds: Vec<AxisSeed> = seeds
             .iter()
             .map(|(book, weight)| AxisSeed {
+                age: 0,
                 work_id: fixture.items[*book].id.clone(),
                 weight: *weight,
                 vector: fixture.items[*book].vector.clone(),

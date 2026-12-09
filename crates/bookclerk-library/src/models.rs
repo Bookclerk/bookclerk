@@ -1416,6 +1416,8 @@ pub struct UserPreferences {
     pub discover_excluded_sources: Vec<String>,
     /// Appearance preference (`system`, `light`, or `dark`).
     pub theme: String,
+    /// The chart My Taste draws the taste as.
+    pub taste_chart: TasteChart,
     /// RFC 3339 timestamp when the row was last modified.
     pub updated_at: DateTime<Utc>,
 }
@@ -1435,6 +1437,7 @@ impl UserPreferences {
             discover_language: None,
             discover_excluded_sources: Vec::new(),
             theme: String::from("system"),
+            taste_chart: TasteChart::default(),
             updated_at: Utc::now(),
         }
     }
@@ -1453,6 +1456,44 @@ pub fn portal_prefs_key(identity_id: i64) -> String {
 #[must_use]
 pub fn user_prefs_key(user_id: i64) -> String {
     format!("user:{user_id}")
+}
+
+/// The chart a patron's My Taste page draws their taste as: each draws
+/// the broad groups and the fine interests inside them, sized by how much
+/// each weighs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TasteChart {
+    /// Nested rectangles: a group's interests tile its rectangle.
+    #[default]
+    Treemap,
+    /// Rings: the groups on the inner ring, their interests outside them.
+    Sunburst,
+    /// Circles packed inside circles: a group's interests inside its own.
+    Bubbles,
+}
+
+impl TasteChart {
+    /// The stored and wire name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Treemap => "treemap",
+            Self::Sunburst => "sunburst",
+            Self::Bubbles => "bubbles",
+        }
+    }
+
+    /// The chart a stored name names; an unknown name is the default
+    /// treemap.
+    #[must_use]
+    pub fn from_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sunburst" => Self::Sunburst,
+            "bubbles" => Self::Bubbles,
+            _ => Self::Treemap,
+        }
+    }
 }
 
 /// Canonical appearance preference; unknown values become `system`.

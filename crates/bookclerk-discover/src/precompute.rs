@@ -453,6 +453,10 @@ pub struct SubjectTaste {
     /// [`crate::taste_axes::WISH_SEED_WEIGHT`] when the taste's axes are
     /// found.
     pub wish_work_ids: Vec<String>,
+    /// When each work of `wish_work_ids` was last wished for: the newest
+    /// open wish naming it. How new a seed's signal is weighs it
+    /// ([`profile_seeds`]).
+    pub wished_at: HashMap<String, DateTime<Utc>>,
     /// Lowercase storefront ids the subject has an account with.
     pub linked_sources: HashSet<String>,
     /// Identifiers of every title the library holds, read with the taste so
@@ -497,6 +501,7 @@ impl SubjectTaste {
             wish_titles: Vec::new(),
             wish_title_works: Vec::new(),
             wish_work_ids: Vec::new(),
+            wished_at: HashMap::new(),
             linked_sources: HashSet::new(),
             owned,
         }
@@ -507,6 +512,7 @@ impl SubjectTaste {
         books: Vec<TasteTitle>,
         listening: Vec<ListeningSignal>,
         wish_work_ids: Vec<String>,
+        wished_at: HashMap<String, DateTime<Utc>>,
         linked_sources: HashSet<String>,
         owned: OwnedIdentities,
     ) -> Self {
@@ -519,6 +525,7 @@ impl SubjectTaste {
             wish_titles: Vec::new(),
             wish_title_works: Vec::new(),
             wish_work_ids,
+            wished_at,
             linked_sources,
             owned,
         }
@@ -675,6 +682,15 @@ pub async fn load_subject_taste(
     let open_wishes = library
         .list_title_requests(Some(RequestStatus::Open))
         .await?;
+    // When each wished work was last wished for; a taste reads it for the
+    // works it keeps.
+    let mut wished_at: HashMap<String, DateTime<Utc>> = HashMap::new();
+    for wish in open_wishes.iter().filter(|wish| !wish.work_id.is_empty()) {
+        let at = wished_at
+            .entry(wish.work_id.clone())
+            .or_insert(wish.created_at);
+        *at = (*at).max(wish.created_at);
+    }
     let hidden = match &scope {
         Some(scope) => {
             // A wished work is asked about too: a wish for a book the
@@ -843,6 +859,7 @@ pub async fn load_subject_taste(
             household,
             all_listening,
             wishes,
+            wished_at,
             linked,
             owned,
         ));
@@ -970,6 +987,7 @@ pub async fn load_subject_taste(
             // They have no wish of their own, and another patron's is
             // not theirs.
             Vec::new(),
+            HashMap::new(),
             linked_sources,
             owned,
         ));
@@ -1006,6 +1024,7 @@ pub async fn load_subject_taste(
         wish_titles,
         wish_title_works,
         wish_work_ids,
+        wished_at,
         linked_sources,
         owned,
     })
@@ -3413,6 +3432,7 @@ pub(crate) fn profile_seeds(
                     ProfileSeed {
                         weight,
                         evidence: Vec::new(),
+                        age: 0,
                     },
                 )
             })
@@ -3454,7 +3474,47 @@ pub(crate) fn profile_seeds(
             Evidence::Wished
         });
     }
+    // How new each seed's signal is: its newest purchase, listen or wish.
+    let mut newest: HashMap<String, DateTime<Utc>> = HashMap::new();
+    let mut saw = |work: &str, at: Option<DateTime<Utc>>| {
+        let Some(at) = at.filter(|_| seeds.contains_key(work)) else {
+            return;
+        };
+        let slot = newest.entry(work.to_string()).or_insert(at);
+        *slot = (*slot).max(at);
+    };
+    for book in &taste.books {
+        saw(&book.work_id, book.purchased_at);
+    }
+    for row in &taste.listening {
+        if let Some(work) = &row.work_id {
+            saw(work, row.last_listened_at);
+        }
+    }
+    for work in &taste.wish_work_ids {
+        saw(work, taste.wished_at.get(work).copied());
+    }
+    let ages = seed_ages(&newest);
+    let undated = newest.len();
+    for (work, seed) in &mut seeds {
+        seed.age = ages.get(work).copied().unwrap_or(undated);
+    }
     seeds
+}
+
+/// How many seed works have a newer signal than each dated one: 0 for
+/// the newest; works of one moment share a place.
+///
+/// # Arguments
+///
+/// * `newest` - The time of each dated work's newest signal.
+fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<String, usize> {
+    let mut times: Vec<DateTime<Utc>> = newest.values().copied().collect();
+    times.sort_unstable_by(|a, b| b.cmp(a));
+    newest
+        .iter()
+        .map(|(work, at)| (work.clone(), times.partition_point(|time| time > at)))
+        .collect()
 }
 
 /// Version of the rules a ranking scores by beside the profile: how
@@ -3582,9 +3642,10 @@ impl BuildInputs {
         line(&text);
         for (work, seed) in &seeds {
             line(&format!(
-                "seed {work} {:016x} {:?}",
+                "seed {work} {:016x} {:?} {}",
                 seed.weight.to_bits(),
-                seed.evidence
+                seed.evidence,
+                seed.age
             ));
         }
         let mut wishes: Vec<&String> = taste.wish_work_ids.iter().collect();
@@ -4230,6 +4291,44 @@ fn subject_feed_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seed_is_as_old_as_the_number_of_newer_signals() {
+        let at = |minutes: i64| {
+            DateTime::<Utc>::from_timestamp(1_800_000_000 + minutes * 60, 0).expect("a time")
+        };
+        let wishes: Vec<String> = ["w-old", "w-new", "w-tie-a", "w-tie-b", "w-undated"]
+            .iter()
+            .map(|w| (*w).to_string())
+            .collect();
+        let wished_at: HashMap<String, DateTime<Utc>> = [
+            ("w-old", at(0)),
+            ("w-new", at(30)),
+            ("w-tie-a", at(20)),
+            ("w-tie-b", at(20)),
+            // A time of a work that is no seed is not read.
+            ("not-a-seed", at(99)),
+        ]
+        .into_iter()
+        .map(|(work, time)| (work.to_string(), time))
+        .collect();
+        let taste = SubjectTaste::household(
+            Vec::new(),
+            Vec::new(),
+            wishes,
+            wished_at,
+            HashSet::new(),
+            OwnedIdentities::default(),
+        );
+        let seeds = profile_seeds(&DiscoverSubject::Operator, &taste);
+        let age = |work: &str| seeds[work].age;
+        assert_eq!(age("w-new"), 0);
+        assert_eq!(age("w-tie-a"), 1);
+        assert_eq!(age("w-tie-b"), 1, "works of one moment share a place");
+        assert_eq!(age("w-old"), 3);
+        assert_eq!(age("w-undated"), 4, "a work with no date is oldest");
+        assert!(!seeds.contains_key("not-a-seed"));
+    }
 
     /// A queue entry for one recording of `work`, holding the wish `uuid`.
     fn track_entry(work: &str, kind: &str, uuid: &str) -> GlobalQueueEntry {

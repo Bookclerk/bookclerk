@@ -21,7 +21,7 @@
 //!     -p bookclerk-discover grouping_variants -- --ignored --nocapture
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::time::Instant;
 
@@ -47,10 +47,6 @@ const SLACK: f64 = 0.8;
 
 /// The least score a split must reach to be used at all.
 const MIN_SCORE: f64 = 0.05;
-
-/// How many times the median recency weight a work must weigh to be
-/// looked at as the start of a new interest.
-const NEWER: f64 = 1.5;
 
 /// How many groups a level may have and how many works each needs.
 #[derive(Clone, Copy, Debug)]
@@ -169,11 +165,7 @@ struct Seed {
     age: usize,
 }
 
-/// What a signal counts for by its age: 1 for the newest, then
-/// `1 / log2(2 + age)`, so 0.5 two signals on and 0.1 a thousand on.
-fn recency(age: usize) -> f64 {
-    1.0 / (2.0 + float(age)).log2()
-}
+use crate::taste_interests::recency;
 
 /// Seeds of a plain case: all equally new, so recency weights change
 /// nothing.
@@ -573,160 +565,6 @@ fn warm(points: &Points, limits: Limits, previous: Option<&[Vec<f32>]>) -> Vec<u
     }
 }
 
-/// How tightly a set of unit vectors sits together: their mean pairwise
-/// dot product.
-fn tightness(vectors: &[&[f32]]) -> f64 {
-    let m = vectors.len();
-    if m < 2 {
-        return 0.0;
-    }
-    let dims = vectors[0].len();
-    let mut sum = vec![0.0_f64; dims];
-    for vector in vectors {
-        for (into, x) in sum.iter_mut().zip(*vector) {
-            *into += f64::from(*x);
-        }
-    }
-    let squared: f64 = sum.iter().map(|x| x * x).sum();
-    (squared - float(m)) / (float(m) * float(m - 1))
-}
-
-/// Finds new interests among the newest works: works that weigh clearly
-/// more than most by recency ([`NEWER`] times the median) and sit
-/// together, as tightly as the median group, further from every group
-/// than the groups' own works sit from theirs, become a group of their
-/// own. When that leaves more groups than the level holds, the two
-/// closest groups are joined until it fits.
-///
-/// # Arguments
-///
-/// * `assigned` - The fine split, groups consecutive from 0.
-/// * `fresh` - The recency weight of each point ([`recency`]).
-fn sprout(points: &Points, mut assigned: Vec<usize>, fresh: &[f64], limits: Limits) -> Vec<usize> {
-    let groups = groups_in(&assigned);
-    let mut by_fresh: Vec<f64> = fresh.to_vec();
-    by_fresh.sort_by(f64::total_cmp);
-    let median_fresh = by_fresh.get(by_fresh.len() / 2).copied().unwrap_or(0.0);
-    let newest: Vec<usize> = (0..points.len())
-        .filter(|at| fresh[*at] >= NEWER * median_fresh)
-        .collect();
-    if newest.len() < limits.min_works {
-        return assigned;
-    }
-    // Where the groups point without their newest works, and how alike
-    // their other works are to them.
-    let mut settled = assigned.clone();
-    for at in &newest {
-        settled[*at] = groups;
-    }
-    let centres = centres_of(&points.vectors, &settled);
-    let mut own: Vec<f32> = (0..points.len())
-        .filter(|at| settled[*at] < groups)
-        .filter_map(|at| Some(dot(centres[settled[at]].as_ref()?, &points.vectors[at])))
-        .collect();
-    own.sort_by(f32::total_cmp);
-    let quantile: usize = std::env::var("SPROUT_Q")
-        .ok()
-        .and_then(|q| q.parse().ok())
-        .unwrap_or(10);
-    let typical = own.get(own.len() / quantile).copied().unwrap_or(1.0);
-    let placed = |at: usize| {
-        centres
-            .iter()
-            .take(groups)
-            .flatten()
-            .map(|centre| dot(centre, &points.vectors[at]))
-            .fold(f32::NEG_INFINITY, f32::max)
-    };
-    let mut tight: Vec<f64> = (0..groups)
-        .map(|group| {
-            (0..points.len())
-                .filter(|at| settled[*at] == group)
-                .map(|at| points.vectors[at].as_slice())
-                .collect::<Vec<_>>()
-        })
-        .filter(|vectors| vectors.len() >= 2)
-        .map(|vectors| tightness(&vectors))
-        .collect();
-    tight.sort_by(f64::total_cmp);
-    let median = tight.get(tight.len() / 2).copied().unwrap_or(0.0);
-    // The newest works that no group holds well, newest first.
-    let mut loose: Vec<usize> = newest
-        .into_iter()
-        .filter(|at| placed(*at) < typical)
-        .collect();
-    loose.sort_by(|a, b| fresh[*b].total_cmp(&fresh[*a]));
-    let reach: f64 = std::env::var("SPROUT_R")
-        .ok()
-        .and_then(|q| q.parse().ok())
-        .unwrap_or(0.8);
-    let mut next = groups;
-    while let Some(&anchor) = loose.first() {
-        #[allow(clippy::cast_possible_truncation)]
-        let near: Vec<usize> = loose
-            .iter()
-            .copied()
-            .filter(|at| {
-                f64::from(dot(&points.vectors[anchor], &points.vectors[*at])) >= reach * median
-            })
-            .collect();
-        loose.retain(|at| !near.contains(at));
-        let vectors: Vec<&[f32]> = near
-            .iter()
-            .map(|at| points.vectors[*at].as_slice())
-            .collect();
-        let mut sum = vec![0.0_f32; points.vectors[anchor].len()];
-        for vector in &vectors {
-            for (into, x) in sum.iter_mut().zip(*vector) {
-                *into += x;
-            }
-        }
-        let held = unit(&sum).map_or(f32::INFINITY, |centre| {
-            centres
-                .iter()
-                .take(groups)
-                .flatten()
-                .map(|c| dot(c, &centre))
-                .fold(f32::NEG_INFINITY, f32::max)
-        });
-        let mean_gate = std::env::var("SPROUT_M").map_or(true, |m| m != "0");
-        if near.len() < limits.min_works
-            || tightness(&vectors) < reach * median
-            || (mean_gate && held >= typical)
-        {
-            continue;
-        }
-        for at in near {
-            assigned[at] = next;
-        }
-        next += 1;
-    }
-    // A full level joins its two closest groups until it fits.
-    while groups_in(&assigned) > limits.most {
-        let assigned_now = compact(&assigned);
-        let centres = centres_of(&points.vectors, &assigned_now);
-        let mut closest: Option<(usize, usize, f32)> = None;
-        for (a, ca) in centres.iter().enumerate() {
-            let Some(ca) = ca else { continue };
-            for (b, cb) in centres.iter().enumerate().skip(a + 1) {
-                let Some(cb) = cb else { continue };
-                let alike = dot(ca, cb);
-                if closest.is_none_or(|(.., most)| alike > most) {
-                    closest = Some((a, b, alike));
-                }
-            }
-        }
-        let Some((into, from, _)) = closest else {
-            break;
-        };
-        assigned = assigned_now
-            .into_iter()
-            .map(|group| if group == from { into } else { group })
-            .collect();
-    }
-    compact(&assigned)
-}
-
 /// The broad groups over fine centres: the merge step on the centres, the
 /// split that holds together best with 3 to [`BROAD_MOST`] groups.
 fn broad_groups(centres: &[Vec<f32>]) -> usize {
@@ -757,7 +595,6 @@ fn group(
     seeds: &[AxisSeed],
     grouping: Grouping,
     previous: Option<&[Vec<f32>]>,
-    ages: &HashMap<String, usize>,
     subject: u64,
 ) -> Vec<Vec<usize>> {
     // Today's grouping is the install's, with no check of its own.
@@ -774,15 +611,8 @@ fn group(
         Grouping::PlusPlus => plus_plus(&points, AXES, subject),
         Grouping::Warm => warm(&points, AXES, previous),
         Grouping::TwoLevel => warm(&points, FINE, previous),
-        Grouping::Recency => {
-            let fine = warm(&points, FINE, previous);
-            let fresh: Vec<f64> = points
-                .seed
-                .iter()
-                .map(|at| recency(ages.get(&seeds[*at].work_id).copied().unwrap_or(0)))
-                .collect();
-            sprout(&points, fine, &fresh, FINE)
-        }
+        // The install's own grouping, new interests and all.
+        Grouping::Recency => return crate::taste_interests::interests(seeds, previous),
     };
     let least = match grouping {
         Grouping::TwoLevel | Grouping::Recency => FINE.min_works,
@@ -832,6 +662,7 @@ fn build_floored(
     let axis_seeds: Vec<AxisSeed> = seeds
         .iter()
         .map(|seed| AxisSeed {
+            age: seed.age,
             work_id: fixture.items[seed.book].id.clone(),
             weight: if dated {
                 seed.weight * recency(seed.age)
@@ -851,10 +682,6 @@ fn build_floored(
             ..AxisBook::default()
         })
         .collect();
-    let ages: HashMap<String, usize> = seeds
-        .iter()
-        .map(|seed| (fixture.items[seed.book].id.clone(), seed.age))
-        .collect();
     let subject = seeds.iter().fold(0x9e37_79b9_u64, |hash, seed| {
         hash.rotate_left(5) ^ u64::try_from(seed.book).unwrap_or(0)
     });
@@ -870,7 +697,7 @@ fn build_floored(
         &|_| vec![Evidence::Held],
         None,
         wanted,
-        |seeds| group(seeds, grouping, centres.as_deref(), &ages, subject),
+        |seeds| group(seeds, grouping, centres.as_deref(), subject),
         floor,
     );
     let groups: Vec<BTreeSet<String>> = profile
@@ -1861,14 +1688,12 @@ fn the_grouping_measurements_run_on_a_small_scale() {
     assert!(report.contains("| 150 |"), "{report}");
 }
 
-/// New interests, growth and jitter for the two-level groupings on the
-/// exports, for each setting of the new-interest finder named in
-/// `SPROUT_COMBOS` (`quantile,reach,gate;...`).
+/// New interests, growth and jitter for the two-level grouping without and
+/// with recency weights and new interests, on Run 7 and the exports.
 #[test]
 #[ignore = "a measuring run: see the module documentation"]
 fn recency_variants() {
     let groupings = [Grouping::TwoLevel, Grouping::Recency];
-    let combos = std::env::var("SPROUT_COMBOS").unwrap_or_else(|_| "10,0.8,1".into());
     let mut fixtures: Vec<(String, Fixture)> = vec![(
         "Run 7".into(),
         parse_fixture(super::FIXTURE.lines(), "run7"),
@@ -1889,22 +1714,11 @@ fn recency_variants() {
         ));
     }
     let mut report = String::from("## Recency and new interests\n");
-    for combo in combos.split(';') {
-        let parts: Vec<&str> = combo.split(',').collect();
-        std::env::set_var("SPROUT_Q", parts[0]);
-        std::env::set_var("SPROUT_R", parts[1]);
-        std::env::set_var("SPROUT_M", parts[2]);
-        for (label, fixture) in &fixtures {
-            writeln!(
-                report,
-                "\n## {label}, finder quantile 1/{}, reach {}, gate {}\n",
-                parts[0], parts[1], parts[2]
-            )
-            .unwrap();
-            new_interest_table(&mut report, fixture, &groupings, &FULL);
-            growth_table(&mut report, fixture, &groupings, &FULL);
-            jitter_table(&mut report, fixture, &groupings, &FULL);
-        }
+    for (label, fixture) in &fixtures {
+        writeln!(report, "\n## {label}\n").unwrap();
+        new_interest_table(&mut report, fixture, &groupings, &FULL);
+        growth_table(&mut report, fixture, &groupings, &FULL);
+        jitter_table(&mut report, fixture, &groupings, &FULL);
     }
     println!("{report}");
     if let Ok(path) = std::env::var("BOOKCLERK_TASTE_GROUPING_REPORT") {

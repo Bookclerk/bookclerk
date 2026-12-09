@@ -1128,6 +1128,7 @@ async fn user_preferences_roundtrip_operator_and_portal() {
         .unwrap();
     assert_eq!(defaults.default_view, "discover");
     assert_eq!(defaults.theme, "system");
+    assert_eq!(defaults.taste_chart, TasteChart::Treemap);
     assert!(defaults.disabled_shelves.is_empty());
     assert!(store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1146,6 +1147,7 @@ async fn user_preferences_roundtrip_operator_and_portal() {
             Some("en"),
             &["chirp".into()],
             "dark",
+            TasteChart::Sunburst,
         )
         .await
         .unwrap();
@@ -1156,6 +1158,7 @@ async fn user_preferences_roundtrip_operator_and_portal() {
     assert_eq!(saved.discover_language.as_deref(), Some("en"));
     assert_eq!(saved.discover_excluded_sources, vec!["chirp"]);
     assert_eq!(saved.theme, "dark");
+    assert_eq!(saved.taste_chart, TasteChart::Sunburst);
 
     let again = store
         .get_user_preferences(OPERATOR_PREFS_KEY)
@@ -1165,6 +1168,7 @@ async fn user_preferences_roundtrip_operator_and_portal() {
     assert_eq!(again.default_view, "library");
     assert_eq!(again.disabled_shelves.len(), 2);
     assert_eq!(again.discover_excluded_sources, vec!["chirp"]);
+    assert_eq!(again.taste_chart, TasteChart::Sunburst);
 
     let identity = store
         .upsert_portal_identity("audiobookshelf", "usr_prefs", Some("alice"))
@@ -1182,6 +1186,7 @@ async fn user_preferences_roundtrip_operator_and_portal() {
             None,
             &[],
             "system",
+            TasteChart::Bubbles,
         )
         .await
         .unwrap();
@@ -1189,6 +1194,7 @@ async fn user_preferences_roundtrip_operator_and_portal() {
     assert_eq!(portal.default_view, "accounts");
     assert_eq!(portal.disabled_shelves, vec!["narrator"]);
     assert_eq!(portal.theme, "system");
+    assert_eq!(portal.taste_chart, TasteChart::Bubbles);
     assert!(portal.discover_language.is_none());
     assert!(portal.discover_excluded_sources.is_empty());
 

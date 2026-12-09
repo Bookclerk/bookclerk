@@ -16,6 +16,7 @@ const fantasy: MyTasteAxis = {
   confidence: 0.88,
   books: 14,
   provenance: "own",
+  new: false,
   works: [
     { work_id: "w1", title: "The Name of the Wind", evidence: ["finished", "held", "rated"] },
     { work_id: "w2", title: "Mistborn", evidence: ["finished", "held"] },
@@ -82,6 +83,23 @@ export const FromTheLibrarysShelves: Story = {
       books: 2,
       provenance: "library",
       works: [{ work_id: "w9", title: "Band of Brothers", evidence: ["household"] }],
+    },
+  },
+};
+
+/** An interest all of whose books are among the newest: marked new. */
+export const NewInterest: Story = {
+  args: {
+    axis: {
+      ...fantasy,
+      id: "ax_2c3d4e5f6a",
+      name: "Cosy mysteries",
+      profile_name: "Cosy mysteries",
+      strength: 0.41,
+      confidence: 0.67,
+      books: 4,
+      new: true,
+      works: [{ work_id: "w12", title: "The Thursday Murder Club", evidence: ["held"] }],
     },
   },
 };
