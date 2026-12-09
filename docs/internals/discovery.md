@@ -2641,11 +2641,15 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
 1. It asks `listFeeds` when the stored list for that store and region is
    older than a day, keeps the feeds whose regions are empty or name the
    region, and replaces the store's rows in `store_feeds` in one batch
-   (title, subtitle, kind, attribution and list position). A failed call
-   keeps the stored list.
+   (title, subtitle, kind, attribution and list position). Rows are kept
+   per storefront instance, so two instances of one plugin with different
+   settings keep their own feeds; when both publish the same feed id they
+   share its shelf. A failed call keeps the stored list.
 2. It reads each feed through the store-call cache like any other store
    call (one call key per feed and region, reused for a day), up to 100
-   entries. Each audio entry becomes a candidate whose origin is
+   entries. Each page is a call: a feed reads no more pages than the
+   fetch's call budget has room for, and every page is reserved against
+   the durable allowance before it is asked for. Each audio entry becomes a candidate whose origin is
    `on {feed title}` and whose `rank_hint` is its list rank. Print and
    ebook entries are skipped until the identifier bridge lands.
 
@@ -2656,7 +2660,8 @@ store editions merged into the card, is an entry of the feed answered in
 the last three days; its place is the lowest rank among them. The shelf
 keeps the list's order: no series cap and no reordering for the first
 screen (the first six titles may repeat a title an earlier shelf opened
-with). Wished titles stay on their own shelves, an owned work never
+with), also when a patron's scope drops cards and the other shelves'
+first screens are handed out again. Wished titles stay on their own shelves, an owned work never
 reaches a feed shelf, and a shelf still needs eight titles to be stored.
 Feed shelves come after the starter genres and before the **Picked for
 you on {Store}** shelves.

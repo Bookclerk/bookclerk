@@ -838,7 +838,8 @@ fn push_similar(builder: &mut FeedBuilder<'_>, disabled_shelves: &[String]) {
 /// titles no earlier shelf opens with, after cards were dropped from the
 /// stored shelves (a patron's scope).
 ///
-/// Follows the rule the ranking applied: the wishlist keeps its order,
+/// Follows the rule the ranking applied: the wishlist and the store feed
+/// shelves (`feed:…`, in their list's rank order) keep their order,
 /// another shelf opens with its fresh titles and keeps the rest after
 /// them, or keeps only its fresh titles when it has fewer than a first
 /// screen of them. Shelves left empty are dropped.
@@ -849,7 +850,7 @@ fn push_similar(builder: &mut FeedBuilder<'_>, disabled_shelves: &[String]) {
 pub fn reopen_first_screens(feed: &mut DiscoverFeed) {
     let mut opened: HashSet<String> = HashSet::new();
     for shelf in &mut feed.shelves {
-        if shelf.id != "requests" {
+        if shelf.id != "requests" && !shelf.id.starts_with("feed:") {
             let mut front = Vec::with_capacity(FIRST_SCREEN);
             let mut rest = Vec::new();
             for r in std::mem::take(&mut shelf.items) {
@@ -2699,6 +2700,40 @@ mod tests {
         // The second shelf has only four titles the first does not open
         // with, so it keeps those alone.
         assert_eq!(titles(&feed, "from_audible"), ["T8", "T9", "T0", "T1"]);
+    }
+
+    #[test]
+    fn a_feed_shelf_keeps_its_list_order_when_first_screens_are_handed_out_again() {
+        let shared = loose("T", 10, &[]);
+        let list = shared.clone();
+        let mut feed = DiscoverFeed {
+            shelves: vec![
+                DiscoverShelf {
+                    id: "author:a".into(),
+                    title: "A".into(),
+                    subtitle: None,
+                    total: shared.len(),
+                    items: shared,
+                    seeds: Vec::new(),
+                },
+                DiscoverShelf {
+                    id: "feed:test:top".into(),
+                    title: "Top".into(),
+                    subtitle: None,
+                    total: list.len(),
+                    items: list,
+                    seeds: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        reopen_first_screens(&mut feed);
+        // Every title of the list opens an earlier shelf, yet the list
+        // keeps all of them, number 1 first.
+        assert_eq!(
+            titles(&feed, "feed:test:top"),
+            ["T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"]
+        );
     }
 
     #[test]

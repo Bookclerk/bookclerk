@@ -11,8 +11,12 @@ use sea_orm::entity::prelude::*;
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "store_feeds")]
 pub struct Model {
-    /// PluginKey of the storefront that publishes the feed.
+    /// The storefront instance that publishes the feed: its plugin
+    /// instance id, or its PluginKey when it has none. Two instances of one
+    /// storefront may publish different feeds.
     #[sea_orm(primary_key, auto_increment = false)]
+    pub store_key: String,
+    /// PluginKey of the storefront that publishes the feed.
     pub plugin_key: String,
     /// Marketplace the storefront was asked about (`us`, `uk`, …).
     #[sea_orm(primary_key, auto_increment = false)]

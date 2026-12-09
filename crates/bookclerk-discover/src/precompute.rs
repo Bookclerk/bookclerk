@@ -1644,11 +1644,19 @@ async fn fetch_one_store(
         if calls >= budget && !cache.holds(&feed.call_key) {
             continue;
         }
+        // Every page is a call: the feed reads no more pages than the
+        // budget has room for (one at least, as for any call).
+        let room = budget.saturating_sub(calls).clamp(1, FEED_MAX_PAGES);
+        let pages = std::sync::atomic::AtomicUsize::new(0);
         let (answer, asked) = cached_or_call(library, &store, &mut cache, &feed.call_key, || {
-            read_feed_hits(source, feed)
+            read_feed_hits(library, store.allowance, source, feed, room, &pages)
         })
         .await;
-        calls += usize::from(asked);
+        calls += if asked {
+            pages.load(std::sync::atomic::Ordering::Relaxed).max(1)
+        } else {
+            0
+        };
         if let Some(answer) = answer {
             complete &= answer.complete;
             let hits = answer.candidates;
@@ -1762,7 +1770,7 @@ async fn store_feed_list(
     region: &str,
 ) -> (Vec<bookclerk_library::StoreFeed>, bool) {
     let plugin_key = source.plugin_key();
-    let stored = match library.store_feeds_of(plugin_key, region).await {
+    let stored = match library.store_feeds_of(key, region).await {
         Ok(stored) => stored,
         Err(err) => {
             tracing::debug!(store = %source.id(), error = %err, "store feeds read failed");
@@ -1793,6 +1801,7 @@ async fn store_feed_list(
             d.regions.is_empty() || d.regions.iter().any(|r| r.eq_ignore_ascii_case(region))
         })
         .map(|d| bookclerk_library::StoreFeed {
+            store_key: key.to_string(),
             plugin_key: plugin_key.to_string(),
             marketplace: region.to_string(),
             call_key: call_key(key, "feed", &[&d.feed_id, region]),
@@ -1805,10 +1814,7 @@ async fn store_feed_list(
             listed_at: now,
         })
         .collect();
-    if let Err(err) = library
-        .replace_store_feeds(plugin_key, region, &feeds)
-        .await
-    {
+    if let Err(err) = library.replace_store_feeds(key, region, &feeds).await {
         tracing::debug!(store = %source.id(), error = %err, "store feeds write failed");
     }
     (feeds, true)
@@ -1859,30 +1865,42 @@ async fn feed_shelves(
             )
         })
         .collect();
-    feeds
-        .into_iter()
-        .filter_map(|feed| {
-            let hits = calls.get(&feed.call_key)?;
-            let mut ranks = HashMap::new();
-            for hit in hits {
-                let (Some(rank), Some((source, product))) =
-                    (hit.rank_hint, editions.get(hit.listing_id.as_str()))
-                else {
-                    continue;
-                };
-                ranks
-                    .entry(((*source).to_string(), (*product).to_string()))
-                    .and_modify(|have: &mut u32| *have = (*have).min(rank))
+    // Two instances of one storefront may publish the same feed id: they
+    // share its shelf, each entry at its best rank.
+    let mut shelves: Vec<crate::shelves::FeedShelf> = Vec::new();
+    for shelf in feeds.into_iter().filter_map(|feed| {
+        let hits = calls.get(&feed.call_key)?;
+        let mut ranks = HashMap::new();
+        for hit in hits {
+            let (Some(rank), Some((source, product))) =
+                (hit.rank_hint, editions.get(hit.listing_id.as_str()))
+            else {
+                continue;
+            };
+            ranks
+                .entry(((*source).to_string(), (*product).to_string()))
+                .and_modify(|have: &mut u32| *have = (*have).min(rank))
+                .or_insert(rank);
+        }
+        Some(crate::shelves::FeedShelf {
+            id: crate::shelves::FeedShelf::shelf_id(&feed.plugin_key, &feed.feed_id),
+            title: feed.title,
+            subtitle: Some(feed.attribution_label),
+            ranks,
+        })
+    }) {
+        if let Some(have) = shelves.iter_mut().find(|have| have.id == shelf.id) {
+            for (edition, rank) in shelf.ranks {
+                have.ranks
+                    .entry(edition)
+                    .and_modify(|r| *r = (*r).min(rank))
                     .or_insert(rank);
             }
-            Some(crate::shelves::FeedShelf {
-                id: crate::shelves::FeedShelf::shelf_id(&feed.plugin_key, &feed.feed_id),
-                title: feed.title,
-                subtitle: Some(feed.attribution_label),
-                ranks,
-            })
-        })
-        .collect()
+        } else {
+            shelves.push(shelf);
+        }
+    }
+    shelves
 }
 
 /// The stored spelling of a feed kind.
@@ -1901,17 +1919,34 @@ fn feed_kind_name(kind: bookclerk_plugin_abi::FeedKind) -> &'static str {
 /// rank as `rank_hint`. Entries for print or ebook editions are left out:
 /// only audio editions become candidates.
 ///
+/// Each page is a store call: at most `max_pages` are read, `pages` counts
+/// them, and every page after the first (which the caller reserved) is
+/// reserved against the durable `allowance` before it is asked for.
+///
 /// # Errors
 ///
 /// The first page's error; a later page's error ends the read with what
 /// was read so far.
 async fn read_feed_hits(
+    library: &LibraryStore,
+    allowance: Option<CallAllowance<'_>>,
     source: &dyn ContentSource,
     feed: &bookclerk_library::StoreFeed,
+    max_pages: usize,
+    pages: &std::sync::atomic::AtomicUsize,
 ) -> bookclerk_source::Result<Vec<CatalogHit>> {
     let mut hits = Vec::new();
     let mut cursor = String::new();
-    for page in 0..FEED_MAX_PAGES {
+    for page in 0..max_pages.min(FEED_MAX_PAGES) {
+        if page > 0 {
+            if let Some(allowance) = allowance {
+                let page_key = call_key(&feed.call_key, "feed-page", &[&page.to_string()]);
+                if !allowance.reserve(library, &page_key).await {
+                    break;
+                }
+            }
+        }
+        pages.store(page + 1, std::sync::atomic::Ordering::Relaxed);
         let query = bookclerk_source::FeedQuery {
             feed_id: feed.feed_id.clone(),
             region: feed.marketplace.clone(),
@@ -8678,6 +8713,8 @@ mod tests {
         listed: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         /// `readFeed` calls made.
         read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        /// Every page names a next one.
+        endless: bool,
     }
 
     #[async_trait::async_trait]
@@ -8784,9 +8821,48 @@ mod tests {
             Ok(Some(bookclerk_source::FeedHits {
                 list_date: Some("2026-12-06".into()),
                 entries,
-                next_cursor: None,
+                next_cursor: self.endless.then(|| format!("{}+", query.cursor)),
             }))
         }
+    }
+
+    #[tokio::test]
+    async fn a_feed_reads_no_more_pages_than_it_has_room_for() {
+        let (library, _) = two_member_library().await;
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = FeedStore {
+            listed: std::sync::Arc::default(),
+            read: read.clone(),
+            endless: true,
+        };
+        let feed = bookclerk_library::StoreFeed {
+            store_key: "test:lists".into(),
+            plugin_key: "test:lists".into(),
+            marketplace: "us".into(),
+            feed_id: "top".into(),
+            title: "Top listens".into(),
+            subtitle: None,
+            kind: "bestseller".into(),
+            attribution_label: "The Lists".into(),
+            attribution_url: None,
+            call_key: "k".into(),
+            listed_at: Utc::now(),
+        };
+        let pages = std::sync::atomic::AtomicUsize::new(0);
+        let hits = read_feed_hits(&library, None, &store, &feed, 2, &pages)
+            .await
+            .unwrap();
+        assert_eq!(pages.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(hits.len(), 18, "nine audio entries a page");
+        let pages = std::sync::atomic::AtomicUsize::new(0);
+        read_feed_hits(&library, None, &store, &feed, 99, &pages)
+            .await
+            .unwrap();
+        assert_eq!(
+            pages.load(std::sync::atomic::Ordering::Relaxed),
+            FEED_MAX_PAGES
+        );
     }
 
     #[tokio::test]
@@ -8799,6 +8875,7 @@ mod tests {
         registry.register(std::sync::Arc::new(FeedStore {
             listed: listed.clone(),
             read: read.clone(),
+            endless: false,
         }));
         let opts = RecommendOptions::default();
         fetch_subject_candidates(&library, &registry, &subject, &opts)

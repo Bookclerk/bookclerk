@@ -857,6 +857,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // hit per entry with the feed's rank as its `rank_hint`.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS store_feeds (
+        store_key TEXT NOT NULL,
         plugin_key TEXT NOT NULL,
         marketplace TEXT NOT NULL,
         feed_id TEXT NOT NULL,
@@ -868,7 +869,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         attribution_url TEXT,
         call_key TEXT NOT NULL,
         listed_at TEXT NOT NULL,
-        PRIMARY KEY (plugin_key, marketplace, feed_id)
+        PRIMARY KEY (store_key, marketplace, feed_id)
     )",
     ),
     MigrationOp::Schema(
