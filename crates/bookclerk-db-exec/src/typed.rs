@@ -3948,24 +3948,8 @@ where
     let returns_rows = matches!(stmt.result_selection, DbResultSelection::Rows)
         && !matches!(stmt.kind, DbPlanStatementKind::Execute);
     if returns_rows {
-        let mut engine_rows = Vec::new();
-        for set in &stmt.parameter_sets {
-            session.check(AtomicInterruptPhase::BetweenStatements)?;
-            bound_statement_by_deadline(txn, backend, session).await?;
-            let values: Vec<SeaValue> = set.iter().map(db_value_to_sea).collect();
-            let rows = collect_capped_query_results(
-                txn,
-                Statement::from_sql_and_values(backend, sql, values),
-                row_cap,
-                stmt_caps.max_result_bytes,
-            )
-            .await?;
-            engine_rows.extend(rows);
-            if exceeds_result_row_cap(engine_rows.len(), row_cap) {
-                break;
-            }
-        }
-        return statement_result_from_query_results(&engine_rows, stmt.kind, stmt_caps, row_cap);
+        return run_execute_many_returning(txn, backend, sql, stmt, row_cap, stmt_caps, session)
+            .await;
     }
     let width = stmt.parameter_sets.first().map_or(0, Vec::len);
     let bulk = matches!(stmt.kind, DbPlanStatementKind::Execute)
@@ -4005,6 +3989,89 @@ where
     } else {
         StatementResult::from_affected(affected)
     };
+    let encoded_len = reject_statement_result_bytes(&result, stmt_caps.max_result_bytes)?;
+    Ok((result, encoded_len))
+}
+
+/// The `RETURNING` arm of [`run_execute_many`]: runs each set, converts its
+/// rows at once and charges them against the statement's row and byte caps,
+/// so the rows held while later sets run never exceed what the reply may
+/// carry.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when a set fails, the deadline passes or the batch is
+/// cancelled between sets, or the rows so far exceed `maxResultRows` or
+/// `maxResultBytes`.
+async fn run_execute_many_returning<C>(
+    txn: &C,
+    backend: sea_orm::DatabaseBackend,
+    sql: &str,
+    stmt: &TypedDbStatement,
+    row_cap: u32,
+    stmt_caps: ExecCaps,
+    session: &AtomicSession,
+) -> Result<(StatementResult, usize), DbErr>
+where
+    C: ConnectionTrait + StreamTrait,
+{
+    let byte_cap = usize::try_from(stmt_caps.max_result_bytes).unwrap_or(usize::MAX);
+    let mut columns: Vec<DbColumn> = Vec::new();
+    let mut rows: Vec<DbRow> = Vec::new();
+    // Encoded bytes of the rows kept so far, without the result's header.
+    let mut row_bytes = 0usize;
+    for set in &stmt.parameter_sets {
+        session.check(AtomicInterruptPhase::BetweenStatements)?;
+        bound_statement_by_deadline(txn, backend, session).await?;
+        // What this set may still use; at least one byte so `0` keeps
+        // meaning "capped" rather than "uncapped".
+        let mut set_caps = stmt_caps;
+        if stmt_caps.max_result_bytes > 0 {
+            let left = byte_cap.saturating_sub(row_bytes).max(1);
+            set_caps.max_result_bytes = u32::try_from(left).unwrap_or(u32::MAX);
+        }
+        let values: Vec<SeaValue> = set.iter().map(db_value_to_sea).collect();
+        let engine_rows = collect_capped_query_results(
+            txn,
+            Statement::from_sql_and_values(backend, sql, values),
+            row_cap,
+            set_caps.max_result_bytes,
+        )
+        .await?;
+        let (part, part_len) =
+            statement_result_from_query_results(&engine_rows, stmt.kind, set_caps, row_cap)?;
+        let header_len = encoded_statement_result_bytes(&StatementResult {
+            columns: part.columns.clone(),
+            rows: Vec::new(),
+            rows_affected: 0,
+        })
+        .map_err(|err| DbErr::Custom(err.to_string()))?
+        .len();
+        row_bytes = row_bytes.saturating_add(part_len.saturating_sub(header_len));
+        if columns.is_empty() {
+            columns = part.columns;
+        }
+        rows.extend(part.rows);
+        if exceeds_result_row_cap(rows.len(), row_cap) {
+            let used = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+            return Err(DbErr::Custom(
+                LimitExceeded::new("maxResultRows", u64::from(row_cap), used).to_message(),
+            ));
+        }
+        if stmt_caps.max_result_bytes > 0 && row_bytes > byte_cap {
+            let used = u64::try_from(row_bytes).unwrap_or(u64::MAX);
+            return Err(DbErr::Custom(
+                LimitExceeded::new(
+                    "maxResultBytes",
+                    u64::from(stmt_caps.max_result_bytes),
+                    used,
+                )
+                .to_message(),
+            ));
+        }
+    }
+    let mut result = StatementResult::from_rows(columns, rows).map_err(DbErr::Custom)?;
+    result.rows_affected = rows_affected_for_kind(stmt.kind, result.rows.len());
     let encoded_len = reject_statement_result_bytes(&result, stmt_caps.max_result_bytes)?;
     Ok((result, encoded_len))
 }

@@ -3887,3 +3887,39 @@ fn execute_many_request_seeds_are_current() {
         ("execute_many_request_returning.bin", 0, &returning_bytes),
     ]);
 }
+
+#[path = "../../../fuzz/oracles/execute_many_admission.rs"]
+mod execute_many_admission_oracle;
+
+/// Replays the `execute_many_admission` corpus through its shared oracle.
+#[test]
+fn fuzz_corpus_execute_many_admission_holds_invariants() {
+    for path in corpus_files("execute_many_admission") {
+        let data = std::fs::read(&path).expect("read");
+        execute_many_admission_oracle::check(&data);
+    }
+    // The gate admits a well-formed statement, so the oracle's "never
+    // admits what the rules refuse" is not vacuous.
+    use bookclerk_plugin_abi::{
+        validate_guest_execute_request_for_policy, DbPlanStatementKind, DbResultSelection, DbValue,
+        ExecuteRequest, GuestSqlPolicy, TypedDbStatement,
+    };
+    let request = ExecuteRequest {
+        operation_id: "op".into(),
+        request_hash: String::new(),
+        statements: vec![TypedDbStatement {
+            sql: "INSERT INTO notes (id, body) VALUES (?, ?)".into(),
+            parameters: Vec::new(),
+            kind: DbPlanStatementKind::Execute,
+            max_rows: 0,
+            result_selection: DbResultSelection::AffectedRows,
+            parameter_sets: vec![
+                vec![DbValue::Int64(1), DbValue::Text("a".into())],
+                vec![DbValue::Int64(2), DbValue::Text("b".into())],
+            ],
+        }],
+        deadline_unix_ms: 0,
+    };
+    validate_guest_execute_request_for_policy(&request, &GuestSqlPolicy::allow_tables(["notes"]))
+        .expect("the guest gate admits a well-formed execute-many insert");
+}

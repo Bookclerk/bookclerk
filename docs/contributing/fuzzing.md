@@ -37,6 +37,7 @@ boundary extends it.
 | `genre_labels` | Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary | `bookclerk-plugin-abi::genre_labels`, `bookclerk-genres` |
 | `abi_decode` | Every generated Cap'n Proto `read_*` codec, the database envelope decoders (execute-many requests and their `parameterSets` included), the reply helpers every payload-free guest reply and guest error goes through (`read_empty`, `read_error`), the unit-handle replies backup, restore, snapshots and transactions read (`DbUnitHandleReply`, `StagedUnitCommitReply`), `commitTransaction` answers through the commit decoder (`read_commit_reply`), checked against the outcome oracle in `fuzz/oracles/commit_reply.rs` (only a readable `ok` is a commit and only a readable error with a code is a typed abort), and the subscription replies the commit feed reads (`DbSubscriptionReply`, `DbNotificationsReply`), which must encode back to themselves, and the host's admission of a notifications answer (`DbNotifications::admit`), checked against an independent membership and uniqueness oracle | `bookclerk-plugin-abi` |
 | `provision_reply` | A plugin's answer to its guided setup (`Provisioning.provision`): the Cap'n Proto reply, then the settings JSON, credentials and summary checked against the manifest's `[provisioning] outputs` before anything is stored or sealed | `bookclerk-plugin-abi::provision` |
+| `execute_many_admission` | Execute-many statements a guest sends (`DbStatement.parameterSets`): the shape and bind-type template rules, the `maxParameterSets` cap and the guest SQL gate, checked against an independent restatement of the rules | `bookclerk-plugin-abi::db_execute_many`, `guest_sql` |
 | `db_stream` | `executeStreamed` frames an adapter sends, reassembled by the host and the SDKs under the streamed result budget. The TypeScript and Python SDK tests replay the same corpus as shared vectors against their own decoders | `bookclerk-plugin-abi::ExecuteStreamDecoder` |
 | `download_sink_key` | The key a media downloader writes each body under, mapped to a URL slot | `bookclerk-plugin-abi::download_sink_slot` |
 | `cover_process` | Cover images from any public website: sniff, decode under limits, resize, re-encode | `bookclerk-cover::process` |
@@ -283,6 +284,14 @@ only that. The others check:
   selector byte (`structured_book_record_seeds_are_current` and
   `refresh_credentials_seeds_are_current` rewrite their seeds with
   `UPDATE_FUZZ_SEEDS=1`).
+- **`execute_many_admission`**: the shape and type-template rules admit
+  exactly the statements an independent restatement admits (equal widths,
+  no `parameters` beside the sets, not a `SELECT`, one type per position
+  or an unspecified NULL), an admitted template holds the agreed type, the
+  set cap refuses exactly the statements over it, and the guest SQL gate
+  never admits a statement the rules refuse or a set whose width is not the
+  placeholder count. The oracle is `fuzz/oracles/execute_many_admission.rs`,
+  replayed from `bookclerk-plugin-abi`.
 - **`db_stream`**: decoding a frame stream in one push and in chunks of
   any size agree (both the same reply, or both refused), an accepted
   reply has no statement over the row cap, and it re-encodes to frames

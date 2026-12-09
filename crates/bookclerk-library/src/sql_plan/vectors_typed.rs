@@ -1132,6 +1132,38 @@ where
         many_table(run, "vec-many-final-rows", "vec_many_rows").await,
     );
 
+    // `RETURNING` rows count against the statement's byte cap across sets:
+    // three sets each returning one ~160 KiB cell overrun it.
+    run(
+        typed_request(
+            "vec-many-pad-setup",
+            exec_plan(&[
+                "CREATE TABLE IF NOT EXISTS vec_many_pad (id BIGINT PRIMARY KEY, pad TEXT)",
+                "DELETE FROM vec_many_pad",
+                "WITH RECURSIVE t(n, s) AS (SELECT 1, 'aaaaaaaaaa' UNION ALL \
+                 SELECT n + 1, s || s FROM t WHERE n < 15) \
+                 INSERT INTO vec_many_pad (id, pad) SELECT 1, s FROM t WHERE n = 15",
+            ]),
+        ),
+        0,
+    )
+    .await
+    .unwrap_or_else(|e| panic!("execute-many pad setup: {e}"));
+    let err = run(
+        typed_request(
+            "vec-many-pad",
+            vec![many_stmt(
+                "UPDATE vec_many_pad SET id = id WHERE id = ? RETURNING pad",
+                Returning,
+                vec![vec![DbValue::Int64(1)]; 3],
+            )],
+        ),
+        0,
+    )
+    .await
+    .expect_err("three large RETURNING rows exceed maxResultBytes");
+    assert!(err.contains("maxResultBytes"), "{err}");
+
     // Different types at one position are refused before anything runs.
     let err = run(
         typed_request(
