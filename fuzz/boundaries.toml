@@ -252,6 +252,13 @@ input_from = "operator"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.observability_store_key]
+crate = "bookclerk-plugin-observability-store"
+boundary = "An object key a local observability store's FILES bucket lists back (the table, row range, writer and sequence it trusts for query admission, retention and deduplication)"
+input_from = "storage"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.observability_store_file]
 crate = "bookclerk-plugin-observability-store"
 boundary = "A Parquet file a local observability store reads back from its FILES bucket for a query (its columns, time column and values)"

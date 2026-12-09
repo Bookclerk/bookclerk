@@ -172,6 +172,8 @@ paths = [
     "fuzz/oracles/observability_store_file.rs",
     "fuzz/corpus/observability_store_query/**",
     "fuzz/oracles/observability_store_query.rs",
+    "fuzz/corpus/observability_store_key/**",
+    "fuzz/oracles/observability_store_key.rs",
 ]
 
 [[test_input]]

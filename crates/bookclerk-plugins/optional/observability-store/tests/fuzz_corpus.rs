@@ -1,7 +1,7 @@
-//! Replays the checked-in `observability_store_file` and
-//! `observability_store_query` fuzz corpora in PR CI (no libFuzzer
-//! required), so a stored file or a query that once broke the store stays
-//! handled (`docs/adr/untrusted-input-fuzzing.md`).
+//! Replays the checked-in `observability_store_file`,
+//! `observability_store_key` and `observability_store_query` fuzz corpora
+//! in PR CI (no libFuzzer required), so a stored file, key or query that
+//! once broke the store stays handled (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! `UPDATE_FUZZ_SEEDS=1` rewrites the generated seeds; without it the test
 //! fails when a generated seed no longer matches its file.
@@ -30,6 +30,12 @@ mod oracle;
 
 #[path = "../../../../../fuzz/oracles/observability_store_query.rs"]
 mod query_oracle;
+
+#[path = "../../../../../fuzz/oracles/observability_store_key.rs"]
+mod key_oracle;
+
+/// The file-key fuzz target's name.
+const KEY_TARGET: &str = "observability_store_key";
 
 /// The stored-file fuzz target's name.
 const TARGET: &str = "observability_store_file";
@@ -329,4 +335,63 @@ fn query_admission_refuses_unknown_tables_and_writes() {
         ))
         .expect("a read runs");
     assert_eq!(answer.columns, ["time", "body"]);
+}
+
+/// Seeds: keys the store writes for each table, a key at the epoch, keys
+/// with swapped times, a negative time, an extra or missing field, an
+/// unknown table, a bad writer, no suffix, a sign, an overflowing time and
+/// a key with no folder.
+#[test]
+fn observability_store_key_seeds_are_current() {
+    let seeds: [(&str, &str); 14] = [
+        (
+            "logs.key",
+            "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000003.parquet",
+        ),
+        (
+            "spans.key",
+            "spans/2026/12/09/15/01765292400000000000-01765292401000000000-0000019b0c3f2a10-00000000.parquet",
+        ),
+        (
+            "metrics.key",
+            "metrics/2026/12/09/15/01765292400000000000-01765292400000000000-ffffffffffffffff-99999999.parquet",
+        ),
+        (
+            "epoch.key",
+            "logs/1970/01/01/00/00000000000000000000-00000000000000000000-0000000000000000-00000000.parquet",
+        ),
+        ("swapped.key", "logs/2026/12/09/15/20-10-ab-1.parquet"),
+        ("negative.key", "logs/1969/12/31/23/-5-10-ab-1.parquet"),
+        ("extra_field.key", "logs/2026/12/09/15/1-2-ab-1-9.parquet"),
+        ("missing_field.key", "logs/2026/12/09/15/1-2-ab.parquet"),
+        ("unknown_table.key", "users/2026/12/09/15/1-2-ab-1.parquet"),
+        ("bad_writer.key", "spans/2026/12/09/15/1-2-zz-1.parquet"),
+        ("no_suffix.key", "metrics/2026/12/09/15/1-2-ab-1"),
+        ("plus_sign.key", "logs/2026/12/09/15/+1-+2-+ab-+1.parquet"),
+        ("overflow.key", "logs/2026/12/09/15/1-99999999999999999999-ab-1.parquet"),
+        ("no_folder.key", "1-2-ab-1.parquet"),
+    ];
+    for (name, key) in seeds {
+        let path = corpus_dir(KEY_TARGET).join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(corpus_dir(KEY_TARGET)).expect("corpus folder");
+            std::fs::write(&path, key).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            key.as_bytes(),
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+/// Runs every key corpus file through the shared oracle.
+#[test]
+fn fuzz_corpus_observability_store_key_holds_invariants() {
+    let files = corpus_files(KEY_TARGET);
+    assert!(!files.is_empty(), "no {KEY_TARGET} seed");
+    for path in files {
+        key_oracle::check(&std::fs::read(&path).expect("read"));
+    }
 }

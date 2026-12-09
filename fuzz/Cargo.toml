@@ -29,7 +29,8 @@ bookclerk-plugin-abi = { path = "../crates/bookclerk-plugin-abi", features = ["h
 bookclerk-plugin-manifest = { path = "../crates/bookclerk-plugin-manifest" }
 bookclerk-observability = { path = "../crates/bookclerk-observability" }
 # observability_store_file reads store files as the store plugin does;
-# observability_store_query runs queries as it does.
+# observability_store_query runs queries and observability_store_key reads
+# file keys as it does.
 bookclerk-plugin-observability-store = { path = "../crates/bookclerk-plugins/optional/observability-store" }
 bytes = "1"
 # observability_store_query reads statements with DataFusion's sqlparser,
@@ -297,6 +298,13 @@ bench = false
 [[bin]]
 name = "observability_store_query"
 path = "fuzz_targets/observability_store_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "observability_store_key"
+path = "fuzz_targets/observability_store_key.rs"
 test = false
 doc = false
 bench = false
