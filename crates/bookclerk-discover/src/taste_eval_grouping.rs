@@ -1067,7 +1067,13 @@ fn ranked_cells(all: &[Ranked]) -> String {
 }
 
 /// Ranking measures of the plain cases of `fixture` for each grouping.
-fn ranking_table(report: &mut String, title: &str, fixture: &Fixture, groupings: &[Grouping]) {
+fn ranking_table(
+    report: &mut String,
+    title: &str,
+    fixture: &Fixture,
+    groupings: &[Grouping],
+    scale: &Scale,
+) {
     writeln!(report, "\n### {title}\n").unwrap();
     writeln!(
         report,
@@ -1089,6 +1095,7 @@ fn ranking_table(report: &mut String, title: &str, fixture: &Fixture, groupings:
             let chosen: Vec<&Case> = all_cases
                 .iter()
                 .filter(|case| family == "all" || case.family == family)
+                .take(scale.cases)
                 .collect();
             for case in &chosen {
                 let built = build(fixture, &plain(&case.seeds), *grouping, None);
@@ -1113,7 +1120,8 @@ fn ranking_table(report: &mut String, title: &str, fixture: &Fixture, groupings:
 
 /// How often a rebuild with vectors moved about 0.01 in cosine keeps the
 /// same groups.
-fn jitter_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], trials: usize) {
+fn jitter_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], scale: &Scale) {
+    let trials = scale.trials;
     writeln!(
         report,
         "\n### Same groups with vectors moved about 0.01 in cosine\n"
@@ -1124,6 +1132,7 @@ fn jitter_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], 
     let all_cases: Vec<Case> = cases(fixture)
         .into_iter()
         .filter(|case| case.seeds.len() >= 8)
+        .take(scale.cases)
         .collect();
     let mut dice = Dice(0x5151_aaaa_0f0f_7777);
     let moved: Vec<Fixture> = (0..trials)
@@ -1155,7 +1164,7 @@ fn jitter_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], 
 
 /// Grows tastes of 40 works by 10 works of the same kinds ten times, and
 /// counts the groups each rebuild continues.
-fn growth_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping]) {
+fn growth_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], scale: &Scale) {
     writeln!(
         report,
         "\n### Groups kept as a taste grows (40 works, then 10 more ten times)\n"
@@ -1177,7 +1186,7 @@ fn growth_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping]) 
         let mut first_groups = 0.0;
         let mut last_groups = 0.0;
         let mut tastes = 0;
-        for at in 0..kinds.len() {
+        for at in 0..kinds.len().min(scale.kinds) {
             let three: Vec<&(&str, Vec<usize>)> =
                 (0..3).map(|i| &kinds[(at + i) % kinds.len()]).collect();
             let mut dice = Dice(0x00c0_ffee ^ u64::try_from(at).unwrap_or(0) << 8 | 1);
@@ -1230,7 +1239,12 @@ fn growth_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping]) 
 
 /// A steady taste of 40 old works in three kinds gains 3 recent works of
 /// a fourth kind (or, for false alarms, of its own kinds).
-fn new_interest_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping]) {
+fn new_interest_table(
+    report: &mut String,
+    fixture: &Fixture,
+    groupings: &[Grouping],
+    scale: &Scale,
+) {
     writeln!(
         report,
         "\n### New interests (40 old works in three kinds, then 3 recent)\n"
@@ -1258,7 +1272,7 @@ fn new_interest_table(report: &mut String, fixture: &Fixture, groupings: &[Group
         let mut false_alarms = 0;
         let mut continued = 0;
         let mut total = 0;
-        for at in 0..kinds.len() {
+        for at in 0..kinds.len().min(scale.kinds) {
             for draw in 0..3_u64 {
                 let mut dice =
                     Dice((0xbeef_u64 << 16) ^ (u64::try_from(at).unwrap_or(0) << 4) ^ draw | 1);
@@ -1410,6 +1424,7 @@ fn long_table(
     fixture: &Fixture,
     long: &BTreeSet<String>,
     groupings: &[Grouping],
+    scale: &Scale,
 ) {
     let kinds: Vec<(&'static str, Vec<usize>)> = by_kind(fixture)
         .into_iter()
@@ -1431,7 +1446,7 @@ fn long_table(
     for grouping in groupings {
         let mut measured = Vec::new();
         let mut dice = Dice(0x10e6_d35c | 1);
-        for at in 0..kinds.len() {
+        for at in 0..kinds.len().min(scale.kinds) {
             let (a, a_books) = &kinds[at];
             let (b, b_books) = &kinds[(at + 1) % kinds.len()];
             for case in [
@@ -1472,21 +1487,47 @@ fn long_table(
     }
 }
 
-#[test]
-#[ignore = "a measuring run: see the module documentation"]
-fn grouping_variants() {
+/// How much a measuring run does: the full run's sizes, or a smoke run's.
+struct Scale {
+    /// Most cases a table measures for each family.
+    cases: usize,
+    /// Most kinds a growing or new-interest taste starts from.
+    kinds: usize,
+    /// Draws of jitter per grouping.
+    trials: usize,
+    /// Seed counts of the large tastes on the Open Library export.
+    large: &'static [usize],
+    /// Seed counts of the large tastes on the sub-genre export.
+    large_sub: &'static [usize],
+}
+
+/// The full measuring run.
+const FULL: Scale = Scale {
+    cases: usize::MAX,
+    kinds: usize::MAX,
+    trials: 10,
+    large: &[500, 1000, 2000],
+    large_sub: &[500, 1000, 2000, 5000],
+};
+
+/// Reads one file of an export by name.
+type Read<'a> = &'a dyn Fn(&str) -> String;
+
+/// The report of a measuring run over `run7`, the Open Library export
+/// `open` reads (`v3.tsv`, `t1.tsv`, `t2.tsv`, `long.txt`) when given, and
+/// the sub-genre export `sub` reads (`sub.tsv`, `sub-kinds.tsv`) when
+/// given.
+fn measure(run7: &Fixture, open: Option<Read<'_>>, sub: Option<Read<'_>>, scale: &Scale) -> String {
     let mut report = String::from("## Grouping variants\n");
-    let run7 = super::fixture();
     ranking_table(
         &mut report,
         "Run 7 fixture, today's cases",
-        &run7,
+        run7,
         &Grouping::ALL,
+        scale,
     );
-    jitter_table(&mut report, &run7, &Grouping::ALL, 10);
-    if let Ok(dir) = std::env::var("BOOKCLERK_TASTE_GROUPING_DIR") {
-        let dir = std::path::PathBuf::from(dir);
-        let read = |name: &str| std::fs::read_to_string(dir.join(name)).expect("the export");
+    jitter_table(&mut report, run7, &Grouping::ALL, scale);
+    if let Some(read) = open {
         let long: BTreeSet<String> = read("long.txt").lines().map(str::to_string).collect();
         let formats: Vec<(&str, Fixture)> = [
             ("format 3", "v3.tsv"),
@@ -1502,11 +1543,12 @@ fn grouping_variants() {
             "Open Library, today's cases (format 3)",
             v3,
             &Grouping::ALL,
+            scale,
         );
-        jitter_table(&mut report, v3, &Grouping::ALL, 10);
-        growth_table(&mut report, v3, &Grouping::ALL);
-        new_interest_table(&mut report, v3, &Grouping::ALL);
-        large_table(&mut report, v3, &Grouping::ALL, &[500, 1000, 2000]);
+        jitter_table(&mut report, v3, &Grouping::ALL, scale);
+        growth_table(&mut report, v3, &Grouping::ALL, scale);
+        new_interest_table(&mut report, v3, &Grouping::ALL, scale);
+        large_table(&mut report, v3, &Grouping::ALL, scale.large);
         writeln!(report, "\n### Text formats\n").unwrap();
         for (label, fixture) in &formats {
             ranking_table(
@@ -1514,6 +1556,7 @@ fn grouping_variants() {
                 &format!("Open Library, today's cases ({label})"),
                 fixture,
                 &[Grouping::Today, Grouping::TwoLevel],
+                scale,
             );
         }
         writeln!(
@@ -1534,14 +1577,13 @@ fn grouping_variants() {
                 fixture,
                 &long,
                 &[Grouping::Today, Grouping::TwoLevel],
+                scale,
             );
         }
     }
-    if let Ok(dir) = std::env::var("BOOKCLERK_TASTE_GROUPING_SUB_DIR") {
+    if let Some(read) = sub {
         // Sub-genres: close kinds, each its own, from `sub.tsv` and
         // `sub-kinds.tsv` (format 4).
-        let dir = std::path::PathBuf::from(dir);
-        let read = |name: &str| std::fs::read_to_string(dir.join(name)).expect("the export");
         let sub = relabeled(
             parse_fixture(read("sub.tsv").lines(), "none"),
             &read("sub-kinds.tsv"),
@@ -1552,14 +1594,97 @@ fn grouping_variants() {
             "Sub-genres, today's cases",
             &sub,
             &Grouping::ALL,
+            scale,
         );
-        jitter_table(&mut report, &sub, &Grouping::ALL, 10);
-        growth_table(&mut report, &sub, &Grouping::ALL);
-        new_interest_table(&mut report, &sub, &Grouping::ALL);
-        large_table(&mut report, &sub, &Grouping::ALL, &[500, 1000, 2000, 5000]);
+        jitter_table(&mut report, &sub, &Grouping::ALL, scale);
+        growth_table(&mut report, &sub, &Grouping::ALL, scale);
+        new_interest_table(&mut report, &sub, &Grouping::ALL, scale);
+        large_table(&mut report, &sub, &Grouping::ALL, scale.large_sub);
     }
+    report
+}
+
+/// A reader of the export folder an environment variable names.
+fn folder(variable: &str) -> Option<impl Fn(&str) -> String> {
+    let dir = std::path::PathBuf::from(std::env::var(variable).ok()?);
+    Some(move |name: &str| std::fs::read_to_string(dir.join(name)).expect("the export"))
+}
+
+#[test]
+#[ignore = "a measuring run: see the module documentation"]
+fn grouping_variants() {
+    let open = folder("BOOKCLERK_TASTE_GROUPING_DIR");
+    let sub = folder("BOOKCLERK_TASTE_GROUPING_SUB_DIR");
+    let report = measure(
+        &super::fixture(),
+        open.as_ref().map(|read| read as Read<'_>),
+        sub.as_ref().map(|read| read as Read<'_>),
+        &FULL,
+    );
     println!("{report}");
     if let Ok(path) = std::env::var("BOOKCLERK_TASTE_GROUPING_REPORT") {
         std::fs::write(path, &report).expect("the report");
     }
+}
+
+/// The measuring run end to end at a small scale, with the run 7 fixture
+/// standing in for both exports, so the harness keeps working between
+/// runs.
+#[test]
+fn the_grouping_measurements_run_on_a_small_scale() {
+    let rows: Vec<&str> = super::FIXTURE
+        .lines()
+        .filter(|line| line.starts_with("work\t") || line.starts_with("candidate\t"))
+        .collect();
+    let export = rows.join("\n");
+    let run7 = parse_fixture(export.lines(), "none");
+    let ids: Vec<&str> = rows
+        .iter()
+        .filter_map(|line| line.split('\t').nth(1))
+        .collect();
+    let long = ids
+        .iter()
+        .step_by(3)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let kinds = run7
+        .items
+        .iter()
+        .filter_map(|item| Some(format!("{}\t{}", item.id, item.kinds.first()?)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let read = |name: &str| match name {
+        "long.txt" => long.clone(),
+        "sub-kinds.tsv" => kinds.clone(),
+        _ => export.clone(),
+    };
+    let report = measure(
+        &run7,
+        Some(&read),
+        Some(&read),
+        &Scale {
+            cases: 1,
+            kinds: 1,
+            trials: 1,
+            large: &[150],
+            large_sub: &[150],
+        },
+    );
+    for section in [
+        "Run 7 fixture",
+        "Same groups",
+        "Groups kept as a taste grows",
+        "New interests",
+        "Large tastes",
+        "tastes of long descriptions only",
+        "Sub-genres, today's cases",
+    ] {
+        assert!(report.contains(section), "{section} is missing:\n{report}");
+    }
+    for grouping in Grouping::ALL {
+        assert!(report.contains(grouping.name()), "{}", grouping.name());
+    }
+    // Every measured row carries numbers, not an empty table.
+    assert!(report.contains("| 150 |"), "{report}");
 }
