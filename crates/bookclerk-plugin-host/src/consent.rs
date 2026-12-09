@@ -230,6 +230,106 @@ pub const HOST_ENV_BINDING_PREFIX: &str = "host_env:";
 /// `HOST_FILES`.
 pub const HOST_FILE_BINDING_PREFIX: &str = "host_file:";
 
+/// Grant `bindings` entry prefix for one `[[buckets]]` binding
+/// (`bucket:<BINDING>`): the guest may read and write the objects under the
+/// prefix of the storage destination the operator mapped the binding to
+/// ([`PluginGrant::bucket_targets`]).
+pub const BUCKET_BINDING_PREFIX: &str = "bucket:";
+
+/// Grant token for the `[[buckets]]` binding `binding`.
+#[must_use]
+pub fn bucket_grant(binding: &str) -> String {
+    format!("{BUCKET_BINDING_PREFIX}{binding}")
+}
+
+/// Approved `[[buckets]]` bindings on a grant, in name order.
+#[must_use]
+pub fn granted_buckets(grant: &PluginGrant) -> Vec<String> {
+    grant
+        .bindings
+        .iter()
+        .filter_map(|b| b.strip_prefix(BUCKET_BINDING_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Where the operator mapped one `[[buckets]]` binding: a storage
+/// destination and the prefix inside it the guest is confined to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct BucketTarget {
+    /// Plugin instance id of the storage destination (a hyphenated UUID).
+    pub destination: String,
+    /// Prefix inside the destination, stored with one trailing `/`
+    /// ([`bookclerk_plugin_abi::bucket::BucketPrefix`]); never empty.
+    pub prefix: String,
+}
+
+/// The bucket targets in `targets` whose binding `bindings` still approves.
+fn bucket_targets_of_approved(
+    targets: &BTreeMap<String, BucketTarget>,
+    bindings: &BTreeSet<String>,
+) -> BTreeMap<String, BucketTarget> {
+    targets
+        .iter()
+        .filter(|(binding, _)| bindings.contains(&bucket_grant(binding)))
+        .map(|(binding, target)| (binding.clone(), target.clone()))
+        .collect()
+}
+
+/// Checks the operator's bucket targets against the approved bindings.
+///
+/// # Arguments
+///
+/// * `targets` - Binding name to the operator's destination and prefix, as
+///   submitted.
+/// * `bindings` - The approved bindings.
+///
+/// # Returns
+///
+/// The targets with the destination id normalized and the prefix stored
+/// with one trailing `/`.
+///
+/// # Errors
+///
+/// Returns an error for a target whose binding is not an approved
+/// `bucket:` binding, whose destination is not a plugin instance id, or
+/// whose prefix [`bookclerk_plugin_abi::bucket::BucketPrefix::parse`]
+/// refuses (an empty prefix included). Whether the destination is a
+/// storage destination deployed on this node is checked on every call.
+pub fn validated_bucket_targets(
+    targets: &BTreeMap<String, BucketTarget>,
+    bindings: &BTreeSet<String>,
+) -> Result<BTreeMap<String, BucketTarget>> {
+    let mut out = BTreeMap::new();
+    for (binding, target) in targets {
+        if !bindings.contains(&bucket_grant(binding)) {
+            return Err(PluginError::message(format!(
+                "bucket target for `{binding}`, which is not an approved bucket binding"
+            )));
+        }
+        let destination =
+            bookclerk_library::control_plane::PluginInstanceId::parse(&target.destination)
+                .map_err(|_| {
+                    PluginError::message(format!(
+                        "bucket target for `{binding}` must name a storage destination by its \
+                         instance id"
+                    ))
+                })?;
+        let prefix = bookclerk_plugin_abi::bucket::BucketPrefix::parse(target.prefix.trim())
+            .map_err(|err| {
+                PluginError::message(format!("bucket target for `{binding}`: {}", err.message))
+            })?;
+        out.insert(
+            binding.clone(),
+            BucketTarget {
+                destination: destination.as_str().to_string(),
+                prefix: prefix.as_str().to_string(),
+            },
+        );
+    }
+    Ok(out)
+}
+
 /// Grant token for reading the `[capabilities.host_env]` name `name`.
 #[must_use]
 pub fn host_env_grant(name: &str) -> String {
@@ -399,6 +499,8 @@ fn manifest_token_kind(binding: &str) -> Option<&'static str> {
         Some("host variable")
     } else if binding.starts_with(HOST_FILE_BINDING_PREFIX) {
         Some("host file")
+    } else if binding.starts_with(BUCKET_BINDING_PREFIX) {
+        Some("bucket")
     } else {
         None
     }
@@ -690,6 +792,15 @@ pub struct PluginGrant {
     /// says. Part of both revisions, so a new target reopens the plugin.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub host_file_targets: BTreeMap<String, String>,
+    /// Where the operator mapped each approved `[[buckets]]` binding: binding
+    /// name (as `bucket:<BINDING>` names it) to a storage destination and a
+    /// prefix inside it.
+    ///
+    /// A binding with no target is approved but not handed to the guest:
+    /// the host never guesses a destination. Only approved bindings keep a
+    /// target. Part of both revisions, so a new target reopens the plugin.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bucket_targets: BTreeMap<String, BucketTarget>,
     /// Declared own-agent hosts the operator reviewed and left unticked.
     ///
     /// They are not pending (the operator answered), and they grant nothing.
@@ -848,6 +959,7 @@ impl PluginGrant {
             host_env_reason: None,
             host_files_reason: None,
             host_file_targets: BTreeMap::new(),
+            bucket_targets: BTreeMap::new(),
             own_user_agent_refused_hosts: BTreeSet::new(),
             declared_own_user_agent_hosts: None,
             bindings: BTreeSet::new(),
@@ -1329,6 +1441,9 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     for path in &b.host_files {
         bindings.insert(host_file_grant(path));
     }
+    for name in &b.buckets {
+        bindings.insert(bucket_grant(name));
+    }
     let flags = manifest
         .workerd
         .as_ref()
@@ -1434,6 +1549,7 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         host_env_reason,
         host_files_reason,
         host_file_targets: BTreeMap::new(),
+        bucket_targets: BTreeMap::new(),
         own_user_agent_refused_hosts: BTreeSet::new(),
         bindings,
         compatibility_flags: flags,
@@ -2459,6 +2575,10 @@ pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> Plugi
             &existing.host_file_targets,
             &intersect_structural(&existing.bindings, &requested.bindings),
         ),
+        bucket_targets: bucket_targets_of_approved(
+            &existing.bucket_targets,
+            &intersect_structural(&existing.bindings, &requested.bindings),
+        ),
         own_user_agent_refused_hosts: existing.own_user_agent_refused_hosts.clone(),
         declared_own_user_agent_hosts: Some(requested.approved_own_user_agent_hosts()),
         bindings: intersect_structural(&existing.bindings, &requested.bindings),
@@ -2692,6 +2812,7 @@ pub fn validate_approved_grant(
         .filter(|f| !f.is_empty())
         .collect();
     let host_file_targets = validated_host_file_targets(&approved.host_file_targets, &bindings)?;
+    let bucket_targets = validated_bucket_targets(&approved.bucket_targets, &bindings)?;
     let cpu_ms = approved
         .cpu_ms
         .or(baseline.cpu_ms)
@@ -2763,6 +2884,7 @@ pub fn validate_approved_grant(
         host_env_reason: baseline.host_env_reason.clone(),
         host_files_reason: baseline.host_files_reason.clone(),
         host_file_targets,
+        bucket_targets,
         declared_own_user_agent_hosts: None,
         bindings,
         compatibility_flags,
@@ -4002,6 +4124,7 @@ mode = "deny"
         assert_eq!(approved.host_file_targets.len(), 1);
         let untargeted = PluginGrant {
             host_file_targets: BTreeMap::new(),
+            bucket_targets: BTreeMap::new(),
             ..approved.clone()
         };
         assert_ne!(grant_revision(&approved), grant_revision(&untargeted));

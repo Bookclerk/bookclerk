@@ -840,6 +840,10 @@ def canonical_manifest(m: Table) -> Table:
             ("settings", _non_empty_tables(m, "settings", _setting_spec)),
             ("secrets", _named_binding(_table_at(m, "secrets"))),
             ("kv_namespaces", _non_empty_tables(m, "kv_namespaces", kv)),
+            (
+                "buckets",
+                _non_empty_tables(m, "buckets", lambda b: {"binding": _str(b, "binding")}),
+            ),
             ("queues", _queues(_table_at(m, "queues") or {})),
             ("work_fs", _named_binding(_table_at(m, "work_fs"))),
             ("oauth", _named_binding(_table_at(m, "oauth"))),

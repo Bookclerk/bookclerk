@@ -964,6 +964,9 @@ pub fn is_valid_database_binding_name(name: &str) -> bool {
         && name.starts_with(|c: char| c.is_ascii_uppercase())
 }
 
+/// Most `[[buckets]]` rows a plugin may declare.
+pub const MAX_BUCKET_BINDINGS: usize = 8;
+
 /// Host bindings a plugin declared, resolved from the v3 manifest tables.
 ///
 /// Derived view produced by [`PluginManifest::bindings`]; `[vars]`,
@@ -1000,6 +1003,10 @@ pub struct BindingCapabilities {
     pub webhooks: bool,
     /// Named plugin-owned database bindings (`[[databases]] binding = "DB"`).
     pub databases: Vec<String>,
+    /// Named bucket bindings (`[[buckets]] binding = "FILES"`), in
+    /// declaration order: each is a prefix of a storage destination the
+    /// operator chooses on the consent form.
+    pub buckets: Vec<String>,
     /// Host environment variables requested by `[capabilities.host_env]`,
     /// in declaration order.
     pub host_env: Vec<String>,
@@ -1019,6 +1026,22 @@ pub struct BindingCapabilities {
 #[serde(deny_unknown_fields)]
 pub struct DatabaseBindingManifest {
     /// Binding name exposed on `env` (Workers-style, e.g. `"DB"`).
+    pub binding: String,
+}
+
+/// One `[[buckets]]` row — a bucket binding, shaped after Workers' R2
+/// binding.
+///
+/// The guest sees `env.<binding>` with `put`, `get`, `head`, `list` and
+/// `delete` over the keys under one prefix of one storage destination. The
+/// manifest only names the binding: the operator picks the destination and
+/// the prefix when approving `bucket:<binding>`, and every call goes
+/// through the host's storage backend for that destination. Names must be
+/// `[A-Z][A-Z0-9_]*` and unique among the plugin's bindings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BucketManifest {
+    /// Binding name exposed on `env` (Workers-style, e.g. `"FILES"`).
     pub binding: String,
 }
 
@@ -1864,6 +1887,11 @@ pub struct PluginManifest {
     /// follows the instance across hosts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kv_namespaces: Vec<KvNamespaceManifest>,
+    /// Bucket bindings (`[[buckets]]`): `env.<BINDING>` reads and writes
+    /// the objects under one prefix of a storage destination the operator
+    /// chooses, the way a Worker uses an R2 bucket.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buckets: Vec<BucketManifest>,
     /// Workers Queues (`[queues]` with `[[queues.producers]]` /
     /// `[[queues.consumers]]`): send bindings and `queue(batch)` triggers on
     /// the host outbox. The domain-event bus (`[events]`) is the host's own
@@ -2209,6 +2237,7 @@ impl PluginManifest {
             sockets: self.sockets.is_some(),
             webhooks: !self.webhooks.is_empty(),
             databases: self.databases.iter().map(|d| d.binding.clone()).collect(),
+            buckets: self.buckets.iter().map(|b| b.binding.clone()).collect(),
             host_env: self
                 .capabilities
                 .host_env
@@ -2425,7 +2454,7 @@ impl PluginManifest {
     ///
     /// `CONFIG` (when `[vars]` is present), the resolved `[secrets]`,
     /// `[work_fs]`, `[oauth]`, `[sockets]` names, `WEBHOOKS` (with `[[webhooks]]`),
-    /// every `[[kv_namespaces]]` binding,
+    /// every `[[kv_namespaces]]` binding, every `[[buckets]]` binding,
     /// every distinct `[[events.producers]]` binding, and every
     /// `[[queues.producers]]` binding, in that order.
     #[must_use]
@@ -2451,6 +2480,9 @@ impl PluginManifest {
         }
         for kv in &self.kv_namespaces {
             names.push(kv.name_or(DEFAULT_KV_BINDING).to_string());
+        }
+        for bucket in &self.buckets {
+            names.push(bucket.binding.clone());
         }
         for producer in &self.events.producers {
             let name = producer.binding_name().to_string();
@@ -2984,7 +3016,7 @@ impl PluginManifest {
     /// `observabilityDestination` (and `provisioning` for a guided setup),
     /// consumes and produces no events or queues, runs no jobs or crons,
     /// serves no webhooks or sockets, raises no notifications, calls no
-    /// models, and binds a database only when it has no network access at
+    /// models, and binds a database or bucket only when it has no network access at
     /// all, so what it keeps cannot leave the machine through it.
     ///
     /// The same rules, with the same messages, run in the TypeScript and
@@ -3076,10 +3108,10 @@ impl PluginManifest {
                  crons, webhooks, sockets, notifications or model calls",
             ));
         }
-        if !self.databases.is_empty() && self.reaches_network() {
+        if (!self.databases.is_empty() || !self.buckets.is_empty()) && self.reaches_network() {
             return Err(Error::message(
-                "plugin.toml: an observability destination binds a database only with no \
-                 network access",
+                "plugin.toml: an observability destination binds a database or bucket only \
+                 with no network access",
             ));
         }
         Ok(())
@@ -3523,6 +3555,12 @@ impl PluginManifest {
                     self.databases.len()
                 )));
             }
+            if self.buckets.len() > MAX_BUCKET_BINDINGS {
+                return Err(Error::message(format!(
+                    "plugin.toml: [[buckets]] lists {} bindings; max is {MAX_BUCKET_BINDINGS}",
+                    self.buckets.len()
+                )));
+            }
             let mut seen = std::collections::HashSet::new();
             for db in &self.databases {
                 let name = db.binding.as_str();
@@ -3577,6 +3615,9 @@ impl PluginManifest {
             for (index, b) in self.kv_namespaces.iter().enumerate() {
                 named.push(("kv_namespaces", b.name_or(DEFAULT_KV_BINDING), index));
             }
+            for (index, b) in self.buckets.iter().enumerate() {
+                named.push(("buckets", b.binding.as_str(), index));
+            }
             for (index, p) in self.events.producers.iter().enumerate() {
                 named.push(("events.producers", p.binding_name(), index));
             }
@@ -3589,7 +3630,7 @@ impl PluginManifest {
                         "plugin.toml: [{table}][{index}] binding must be `[A-Z][A-Z0-9_]*`"
                     )));
                 }
-                if matches!(table, "kv_namespaces" | "queues.producers")
+                if matches!(table, "kv_namespaces" | "buckets" | "queues.producers")
                     && matches!(
                         name,
                         CONFIG_BINDING
@@ -3603,7 +3644,10 @@ impl PluginManifest {
                         "plugin.toml: [{table}][{index}] binding collides with another binding"
                     )));
                 }
-                if name == CONFIG_BINDING
+                // `ORIGIN` is the relay ingress binding, which the SDKs
+                // install over any bucket of that name.
+                if (table == "buckets" && name == "ORIGIN")
+                    || name == CONFIG_BINDING
                     || name == NETWORK_BINDING
                     || name == HOST_ENV_BINDING
                     || name == HOST_FILES_BINDING

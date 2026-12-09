@@ -921,3 +921,40 @@ fn webhook_request_seeds_are_current() {
         );
     }
 }
+
+/// The `bucket_request` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/bucket_request.rs"]
+mod bucket_request_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/bucket_request.rs` with the shared oracle,
+/// and checks the corpus holds both accepted and refused keys.
+// Test code: a missing or unreadable corpus is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_bucket_request_holds_invariants() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/corpus/bucket_request")
+        .canonicalize()
+        .expect("canonicalize bucket_request corpus");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("bucket_request corpus")
+        .map(|entry| entry.expect("entry").path())
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| path.starts_with(&dir) && path.is_file())
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "empty bucket_request corpus");
+    let (mut accepted, mut refused) = (0, 0);
+    for path in &files {
+        let data = std::fs::read(path).expect("read");
+        bucket_request_oracle::check(&data);
+        if let [1, key @ ..] = data.as_slice() {
+            match std::str::from_utf8(key).map(bookclerk_plugin_abi::bucket::BucketKey::parse) {
+                Ok(Ok(_)) => accepted += 1,
+                _ => refused += 1,
+            }
+        }
+    }
+    assert!(accepted > 0, "the corpus has accepted keys");
+    assert!(refused > 0, "the corpus has refused keys");
+}

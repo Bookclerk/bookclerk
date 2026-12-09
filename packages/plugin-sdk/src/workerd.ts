@@ -178,6 +178,7 @@ export type {
   ReadResult,
   RetryOptions,
   ScheduledFire,
+  NamedBucket,
   NamedKv,
   NamedQueue,
   NamedSockets,

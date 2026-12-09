@@ -16,6 +16,9 @@ export const HOST_ENV_TOKEN_PREFIX = "host_env:";
 /** Grant token prefix for one `[capabilities.host_files]` path. */
 export const HOST_FILE_TOKEN_PREFIX = "host_file:";
 
+/** Grant token prefix for one `[[buckets]]` binding. */
+export const BUCKET_TOKEN_PREFIX = "bucket:";
+
 /** How the consent form shows one binding token. */
 export interface BindingLabel {
   /** Text for the checkbox; the token itself for any other binding. */
@@ -54,6 +57,12 @@ export function bindingLabel(token: string, pluginId: string | undefined): Bindi
     return {
       label: "Read this file or folder (read-only)",
       detail: token.slice(HOST_FILE_TOKEN_PREFIX.length),
+    };
+  }
+  if (token.startsWith(BUCKET_TOKEN_PREFIX)) {
+    return {
+      label: "Read and write files in a folder of a storage destination",
+      detail: token.slice(BUCKET_TOKEN_PREFIX.length),
     };
   }
   return { label: token };

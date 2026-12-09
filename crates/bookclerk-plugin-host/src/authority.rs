@@ -587,6 +587,20 @@ fn hash_grant(kind: &[u8], grant: &PluginGrant) -> String {
             hasher.update(b";");
         }
     }
+    // Only a non-empty map is hashed, so revisions of grants from before
+    // bucket bindings existed stay what they were; a new destination or
+    // prefix fences the running session.
+    if !grant.bucket_targets.is_empty() {
+        hasher.update(b"\nbucket_targets\n");
+        for (binding, target) in &grant.bucket_targets {
+            hasher.update(binding.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(target.destination.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(target.prefix.as_bytes());
+            hasher.update(b";");
+        }
+    }
     if !grant.own_user_agent_refused_hosts.is_empty() {
         hasher.update(b"\nown_user_agent_refused\n");
         for host in &grant.own_user_agent_refused_hosts {

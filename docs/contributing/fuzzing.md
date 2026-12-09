@@ -68,6 +68,7 @@ boundary extends it.
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
 | `ai_run` | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task | `bookclerk-plugin-abi::ai::check_binding_run_params` |
+| `bucket_request` | A plugin's `[[buckets]]` calls: the `/bucket/*` JSON bodies and `get` / `put` queries, their keys and list prefixes, and the operator folder the host joins them to | `bookclerk-workerd::granted_bucket`, `bookclerk-plugin-abi::bucket` |
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
@@ -708,6 +709,16 @@ only that. The others check:
   runs before the model plugin sees it, and the run round-trips through the
   codec. The shared oracle is `fuzz/oracles/ai_run.rs`, replayed from
   `bookclerk-plugin-abi`.
+- **`bucket_request`**: byte 0 modulo 4 picks a `POST /bucket/<op>` body
+  (0, byte 1 picking the operation), a key or list prefix sent in a
+  well-formed body (1), a `get` or `put` query (2), or an operator folder
+  and a listed key split at the first NUL (3). A key, list prefix and
+  folder are accepted exactly when an independent scan of the segment
+  rules agrees. Every accepted key joined to a folder stays under it, has
+  no dot segment and strips back to itself; a listed key strips to a guest
+  key exactly when it lies under the folder with a valid rest, and joins
+  back to what was listed. The shared oracle is
+  `fuzz/oracles/bucket_request.rs`, replayed from `bookclerk-workerd`.
 - **`notify_address_body`**: the input is the `address` object. It is
   accepted exactly when an independent reading that keeps every entry,
   repeats included, finds one JSON object whose values are all strings and

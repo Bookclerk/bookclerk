@@ -71,6 +71,7 @@
 
 pub mod ai;
 pub mod backup_ops;
+pub mod bucket;
 pub mod db;
 pub mod db_execute;
 pub mod db_execute_many;
@@ -367,11 +368,12 @@ pub use roles::{
     hint_result, purchase_hint_results_one_by_one, AdapterDatabaseSession, AiModels, AiRunner,
     BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database, Destination,
     Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress, JobController, JobRunner,
-    KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, NamedKvBinding,
-    NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier, ObservabilityDestination, Oidc,
-    Origin, OriginReply, PluginCli, PluginWorker, ProgressSink, Provisioning, QueueConsumer,
-    QueueProducer, ReadResult, RemoteLibrary, ScheduledHandler, SocketHandler, Sockets, Source,
-    WebhookHandler, Webhooks, PURCHASE_HINTS_BUDGET, PURCHASE_HINTS_CONCURRENCY,
+    KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, NamedBucketBinding,
+    NamedKvBinding, NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier,
+    ObservabilityDestination, Oidc, Origin, OriginReply, PluginCli, PluginWorker, ProgressSink,
+    Provisioning, QueueConsumer, QueueProducer, ReadResult, RemoteLibrary, ScheduledHandler,
+    SocketHandler, Sockets, Source, WebhookHandler, Webhooks, PURCHASE_HINTS_BUDGET,
+    PURCHASE_HINTS_CONCURRENCY,
 };
 #[cfg(feature = "host")]
 pub use rpc::AdapterSessionHandle;
