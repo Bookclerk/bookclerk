@@ -14,7 +14,7 @@
 //! and one WAL record per admission, the named lock writes nothing.
 
 use bookclerk_plugin_abi::TxnLockName;
-use sea_orm::{ConnectionTrait, DatabaseBackend, StreamTrait};
+use sea_orm::{ConnectionTrait, StreamTrait};
 use sha2::{Digest, Sha256};
 
 use crate::error::{LibraryError, Result};
@@ -59,16 +59,17 @@ pub fn event_inflight_lock(plugin_id: &str, resource_class: &str) -> TxnLockName
 /// Takes `locks` on the caller's open transaction, for the in-process
 /// fallbacks local tools and tests run without a database plugin.
 ///
-/// PostgreSQL takes the advisory locks the adapter would. SQLite has one
-/// writer and a deferred `BEGIN` does not claim it, so this runs one
-/// statement that writes nothing (a zero-row `UPDATE`) and claims the
-/// writer lock, as the adapter's `BEGIN IMMEDIATE` does; reads after it
-/// then cannot race another writer.
+/// First one canonical statement that writes nothing (a zero-row `UPDATE`):
+/// on SQLite, whose deferred `BEGIN` does not claim the single writer, it
+/// claims the writer lock as the adapter's `BEGIN IMMEDIATE` does, so reads
+/// after it cannot race another writer; elsewhere it touches no row. Then
+/// the engine locks the adapter would take
+/// ([`bookclerk_db_exec::acquire_txn_locks`], advisory locks on
+/// PostgreSQL, nothing on SQLite).
 ///
 /// # Errors
 ///
-/// Returns [`LibraryError::Orm`] when a lock statement fails, or
-/// [`LibraryError::Other`] on an engine Bookclerk does not support.
+/// Returns [`LibraryError::Orm`] when a lock statement fails.
 pub async fn lock_in_process<C>(db: &C, in_process: bool, locks: &[TxnLockName]) -> Result<()>
 where
     C: ConnectionTrait + StreamTrait,
@@ -76,27 +77,19 @@ where
     if locks.is_empty() {
         return Ok(());
     }
-    match ConnectionTrait::get_database_backend(db) {
-        DatabaseBackend::Postgres => bookclerk_db_exec::acquire_txn_locks(db, locks)
-            .await
-            .map_err(LibraryError::from_db_err),
-        DatabaseBackend::Sqlite => {
-            const CLAIM_WRITER: &str =
-                "UPDATE bookclerk_slots SET bump = bump WHERE slot_key = ? AND bump < 0";
-            crate::sql_plan::execute_sql_on(
-                in_process,
-                db,
-                CLAIM_WRITER,
-                [JOB_QUEUE_LOCK.into()],
-                crate::migrations::host_sql_type_env(),
-            )
-            .await
-            .map(|_| ())
-        }
-        _ => Err(LibraryError::Other(anyhow::anyhow!(
-            "transaction locks need PostgreSQL or SQLite"
-        ))),
-    }
+    const CLAIM_WRITER: &str =
+        "UPDATE bookclerk_slots SET bump = bump WHERE slot_key = ? AND bump < 0";
+    crate::sql_plan::execute_sql_on(
+        in_process,
+        db,
+        CLAIM_WRITER,
+        [JOB_QUEUE_LOCK.into()],
+        crate::migrations::host_sql_type_env(),
+    )
+    .await?;
+    bookclerk_db_exec::acquire_txn_locks(db, locks)
+        .await
+        .map_err(LibraryError::from_db_err)
 }
 
 #[cfg(test)]

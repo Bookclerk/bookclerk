@@ -4328,7 +4328,7 @@ where
     let wire_index: Vec<usize> = schema_groups
         .iter()
         .enumerate()
-        .flat_map(|(wire, group)| std::iter::repeat(wire).take(*group))
+        .flat_map(|(wire, group)| std::iter::repeat_n(wire, *group))
         .collect();
     for (idx, stmt) in req.statements.iter().enumerate() {
         if let Err(err) = session.check(AtomicInterruptPhase::BetweenStatements) {

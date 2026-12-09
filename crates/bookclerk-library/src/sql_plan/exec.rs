@@ -284,14 +284,8 @@ pub async fn execute_typed_on_session(
     max_result_rows: u32,
     session: AtomicSession,
 ) -> Result<bookclerk_plugin_abi::ExecuteReply> {
-    execute_typed_on_session_with(
-        db,
-        req,
-        TxnConcurrency::default(),
-        max_result_rows,
-        session,
-    )
-    .await
+    execute_typed_on_session_with(db, req, TxnConcurrency::default(), max_result_rows, session)
+        .await
 }
 
 /// [`execute_typed_on_session`] with named locks and skip-locked claims.

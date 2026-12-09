@@ -7783,8 +7783,12 @@ impl LibraryStore {
         req: bookclerk_plugin_abi::ExecuteRequest,
         max_result_rows: u32,
     ) -> Result<bookclerk_plugin_abi::ExecuteReply> {
-        self.execute_host_batch_with(req, crate::sql_plan::TxnConcurrency::default(), max_result_rows)
-            .await
+        self.execute_host_batch_with(
+            req,
+            crate::sql_plan::TxnConcurrency::default(),
+            max_result_rows,
+        )
+        .await
     }
 
     /// [`Self::execute_host_batch_limited`] with named transaction locks

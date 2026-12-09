@@ -21,16 +21,20 @@ async fn planned_store() -> Arc<LibraryStore> {
 
 /// The slot row a named lock used to bump, if one was written.
 async fn slot_row(store: &LibraryStore, key: &str) -> Option<i64> {
-    let row = store
-        .db()
-        .query_one_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DatabaseBackend::Postgres,
-            "SELECT bump FROM bookclerk_slots WHERE slot_key = $1",
-            [key.into()],
-        ))
-        .await
-        .unwrap()?;
-    Some(row.try_get::<i64>("", "bump").unwrap())
+    let rows = crate::sql_plan::query_sql_on(
+        true,
+        store.db(),
+        "SELECT bump FROM bookclerk_slots WHERE slot_key = ?",
+        [key.into()],
+        &crate::migrations::host_sql_type_env(),
+        1,
+    )
+    .await
+    .unwrap();
+    match rows.first()?.values.first()? {
+        bookclerk_plugin_abi::DbValue::Int64(bump) => Some(*bump),
+        other => panic!("bump is an integer, got {other:?}"),
+    }
 }
 
 /// Planned admissions take the job-queue lock, so a burst never passes the

@@ -2229,8 +2229,8 @@ fn plan_reserve_job_temp(
     quota_bytes: i64,
     now: &str,
 ) -> AtomicPlan {
-    let mut statements = Vec::new();
-    statements.push(sql(
+    let statements = vec![
+        sql(
         "INSERT OR IGNORE INTO job_temp_paths (job_id, path, created_at, reserved_bytes) \
                  SELECT ?, ?, ?, 0 WHERE NOT EXISTS (\
                     SELECT 1 FROM job_temp_paths WHERE job_id = ? AND path = ?\
@@ -2242,8 +2242,8 @@ fn plan_reserve_job_temp(
             j_str(job_id),
             j_str(path),
         ],
-    ));
-    statements.push(sql(
+    ),
+        sql(
         "UPDATE job_temp_paths SET reserved_bytes = ? \
                  WHERE job_id = ? AND path = ? \
                    AND (SELECT COALESCE(SUM(reserved_bytes), 0) FROM job_temp_paths) \
@@ -2255,13 +2255,14 @@ fn plan_reserve_job_temp(
             j_i64(reserved_bytes),
             j_i64(quota_bytes),
         ],
-    ));
-    statements.push(sql(
+    ),
+        sql(
                 "SELECT CASE WHEN EXISTS (\
                     SELECT 1 FROM job_temp_paths WHERE job_id = ? AND path = ? AND reserved_bytes = ?\
                  ) THEN 'ok' ELSE 'notFound' END AS status",
                 vec![j_str(job_id), j_str(path), j_i64(reserved_bytes)],
-            ));
+            ),
+    ];
     AtomicPlan {
         locks: vec![super::job_queue_lock()],
         statements,
@@ -2760,8 +2761,8 @@ fn plan_claim_event_delivery_cas(
     } else {
         resource_class.trim()
     };
-    let mut statements = Vec::new();
-    statements.push(sql(
+    let statements = vec![
+        sql(
         "UPDATE event_deliveries SET \
             state = 'running', \
             attempt_count = CASE WHEN resume_pending = 1 THEN MAX(attempt_count, 1) ELSE attempt_count + 1 END, \
@@ -2786,15 +2787,15 @@ fn plan_claim_event_delivery_cas(
             j_str(class),
             j_i64(max_in_flight.max(0)),
         ],
-    ));
-    statements.push(sql(
+    ),
+        sql(
         "SELECT CASE WHEN EXISTS (\
             SELECT 1 FROM event_deliveries \
             WHERE id = ? AND state = 'running' AND lease_owner = ? AND updated_at = ?\
          ) THEN 'ok' ELSE 'empty' END AS status",
         vec![j_str(delivery_id), j_str(owner), j_str(now)],
-    ));
-    statements.push(sql(
+    ),
+        sql(
         &select_merged_json_object_payload(
             event_delivery_json_object_head(),
             event_delivery_json_object_tail(),
@@ -2802,7 +2803,8 @@ fn plan_claim_event_delivery_cas(
          WHERE id = ? AND state = 'running' AND lease_owner = ? AND updated_at = ?",
         ),
         vec![j_str(delivery_id), j_str(owner), j_str(now)],
-    ));
+    ),
+    ];
     let outcome_index = statements.len() - 2;
     let payload_index = statements.len() - 1;
     AtomicPlan {

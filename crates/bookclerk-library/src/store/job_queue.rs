@@ -2162,7 +2162,7 @@ async fn claim_candidate_on<C: ConnectionTrait>(
                     sea_orm::sea_query::Expr::value(payload_json.clone()),
                 );
             }
-                let update = update
+            let update = update
                 .filter(jobs::Column::Id.eq(&model.id))
                 .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
                 .filter(jobs::Column::LeaseGeneration.eq(model.lease_generation));

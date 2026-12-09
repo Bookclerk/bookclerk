@@ -3246,8 +3246,7 @@ impl RpcAtomicBackend {
         let remaining_ms = deadline_unix_ms.saturating_sub(unix_now_ms()).max(1);
         let stamped = stamp_library_adapter_request(typed, IsolationReq::AtomicBatch)
             .map_err(|err| bookclerk_library::LibraryError::Orm(DbErr::Custom(err.to_string())))?;
-        let stamped =
-            with_library_notices(stamped, &self.caps).with_locks(compiled.locks.clone());
+        let stamped = with_library_notices(stamped, &self.caps).with_locks(compiled.locks.clone());
         tokio::select! {
             () = tokio::time::sleep(std::time::Duration::from_millis(remaining_ms)) => {
                 cancel.store(true, Ordering::SeqCst);

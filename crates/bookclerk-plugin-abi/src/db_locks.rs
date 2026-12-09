@@ -59,7 +59,9 @@ impl TxnLockName {
             && name.len() <= max
             && name.as_bytes()[0].is_ascii_lowercase()
             && name.bytes().all(|b| {
-                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-' | b'.' | b':')
+                b.is_ascii_lowercase()
+                    || b.is_ascii_digit()
+                    || matches!(b, b'_' | b'-' | b'.' | b':')
             });
         if !valid {
             return Err(PluginError::invalid_params(format!(
@@ -301,6 +303,21 @@ fn ident(token: Option<&Token>) -> Option<&str> {
     }
 }
 
+/// The column at `toks[i]`: a name, or a name with a collation the
+/// adapter's lowering added (`(id COLLATE "C")`). Answers the name and the
+/// index of the token after it.
+fn column_at(toks: &[Token], i: usize) -> Option<(&str, usize)> {
+    if let Some(name) = ident(toks.get(i)) {
+        return Some((name, i + 1));
+    }
+    if toks.get(i) != Some(&Token::Open) || !is_kw(toks.get(i + 2), "COLLATE") {
+        return None;
+    }
+    let name = ident(toks.get(i + 1))?;
+    let collation = matches!(toks.get(i + 3), Some(Token::Quoted(_) | Token::Word(_)));
+    (collation && matches!(toks.get(i + 4), Some(Token::Close(_)))).then_some((name, i + 5))
+}
+
 /// Words that may not appear at the top level of a claim's subquery: they
 /// would make it read more than one row source, or aggregate, or lock in a
 /// way of its own.
@@ -366,28 +383,29 @@ pub fn claim_subquery_end(sql: &str) -> Result<usize> {
         }
     }
     let w = where_at.ok_or_else(|| not_claim("no WHERE"))?;
-    let column = ident(toks.get(w + 1)).ok_or_else(|| not_claim("no column after WHERE"))?;
-    if !is_kw(toks.get(w + 2), "IN") || toks.get(w + 3) != Some(&Token::Open) {
+    let (column, at) = column_at(&toks, w + 1).ok_or_else(|| not_claim("no column after WHERE"))?;
+    if !is_kw(toks.get(at), "IN") || toks.get(at + 1) != Some(&Token::Open) {
         return Err(not_claim("the WHERE does not start with `<column> IN (`"));
     }
-    if !is_kw(toks.get(w + 4), "SELECT") {
+    if !is_kw(toks.get(at + 2), "SELECT") {
         return Err(not_claim("the IN list is not a SELECT"));
     }
-    let picked = ident(toks.get(w + 5)).ok_or_else(|| not_claim("the subquery selects no column"))?;
+    let (picked, at) =
+        column_at(&toks, at + 3).ok_or_else(|| not_claim("the subquery selects no column"))?;
     if !picked.eq_ignore_ascii_case(column) {
         return Err(not_claim("the subquery selects another column"));
     }
-    if !is_kw(toks.get(w + 6), "FROM") {
+    if !is_kw(toks.get(at), "FROM") {
         return Err(not_claim("the subquery selects more than one column"));
     }
-    let source = ident(toks.get(w + 7)).ok_or_else(|| not_claim("the subquery has no table"))?;
+    let source = ident(toks.get(at + 1)).ok_or_else(|| not_claim("the subquery has no table"))?;
     if !source.eq_ignore_ascii_case(table) {
         return Err(not_claim("the subquery reads another table"));
     }
     // What follows the source: optionally a WHERE / ORDER / LIMIT, never a
     // second source; then the rest up to the matching `)`.
     let mut depth = 0usize;
-    for tok in toks.iter().skip(w + 8) {
+    for tok in toks.iter().skip(at + 2) {
         match tok {
             Token::Open => depth += 1,
             Token::Close(at) if depth == 0 => return Ok(*at),
@@ -401,7 +419,10 @@ pub fn claim_subquery_end(sql: &str) -> Result<usize> {
                         .iter()
                         .any(|kw| word.eq_ignore_ascii_case(kw)) =>
             {
-                return Err(not_claim(&format!("the subquery uses {}", word.to_ascii_uppercase())))
+                return Err(not_claim(&format!(
+                    "the subquery uses {}",
+                    word.to_ascii_uppercase()
+                )))
             }
             _ => {}
         }
@@ -442,7 +463,10 @@ mod tests {
         for bad in ["", "1abc", "Job", "a b", "a/b", long.as_str(), "é"] {
             assert!(TxnLockName::parse(bad).is_err(), "{bad:?}");
         }
-        assert_eq!(TxnLockName::parse(&"a".repeat(64)).unwrap().as_str().len(), 64);
+        assert_eq!(
+            TxnLockName::parse(&"a".repeat(64)).unwrap().as_str().len(),
+            64
+        );
         assert_eq!(MAX_TXN_LOCKS_PER_REQUEST, 16);
         assert_eq!(MAX_TXN_LOCK_NAME_BYTES, 64);
     }
@@ -451,7 +475,10 @@ mod tests {
     fn engine_keys_are_stable_and_ordered() {
         let a = TxnLockName::parse("job-queue").unwrap();
         // Pinned: every host and adapter must agree on the key.
-        assert_eq!(a.engine_key(), TxnLockName::parse("job-queue").unwrap().engine_key());
+        assert_eq!(
+            a.engine_key(),
+            TxnLockName::parse("job-queue").unwrap().engine_key()
+        );
         assert_eq!(a.engine_key(), -5_828_544_921_633_015_622);
         let b = TxnLockName::parse("owners").unwrap();
         let keys = ordered_lock_keys(&[b.clone(), a.clone(), b]);
@@ -482,7 +509,10 @@ mod tests {
              WHERE id IN (SELECT id FROM jobs WHERE id = $2 AND (name COLLATE \"C\") = $3 \
              AND state = 'it''s' LIMIT 1) AND state = 'pending' RETURNING id";
         let pg = postgres_skip_locked_claim(lowered).unwrap();
-        assert!(pg.contains("LIMIT 1 FOR UPDATE SKIP LOCKED) AND state"), "{pg}");
+        assert!(
+            pg.contains("LIMIT 1 FOR UPDATE SKIP LOCKED) AND state"),
+            "{pg}"
+        );
         let bare = "update t set a = 1 where id in (select id from t)";
         assert_eq!(
             postgres_skip_locked_claim(bare).unwrap(),
@@ -498,6 +528,16 @@ mod tests {
         assert!(pg.ends_with("= $2 FOR UPDATE SKIP LOCKED)"), "{pg}");
         let mixed = "UPDATE jobs SET a = 1 WHERE \"id\" IN (SELECT id FROM \"jobs\")";
         assert!(claim_subquery_end(mixed).is_ok());
+        // Typed lowering may add a collation to a text column.
+        let collated =
+            "UPDATE jobs SET state = ('running' COLLATE \"C\") WHERE (id COLLATE \"C\") \
+             IN (SELECT (id COLLATE \"C\") FROM jobs WHERE (state COLLATE \"C\") = $1)";
+        let pg = postgres_skip_locked_claim(collated).unwrap();
+        assert!(pg.ends_with("= $1 FOR UPDATE SKIP LOCKED)"), "{pg}");
+        assert!(claim_subquery_end(
+            "UPDATE t SET a = 1 WHERE (id COLLATE \"C\") IN (SELECT (x COLLATE \"C\") FROM t)"
+        )
+        .is_err());
         // A quoted keyword is a name, not the keyword.
         let named_select = "UPDATE t SET a = 1 WHERE \"select\" IN (SELECT \"select\" FROM t)";
         assert!(claim_subquery_end(named_select).is_ok());

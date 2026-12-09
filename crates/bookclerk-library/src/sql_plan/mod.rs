@@ -16,9 +16,9 @@ mod guest_stream;
 pub mod host_ir;
 mod interpret;
 mod link;
+mod locks;
 mod named;
 mod reply;
-mod locks;
 #[cfg(any(test, feature = "test-support"))]
 mod vectors_typed;
 
@@ -35,8 +35,8 @@ pub use host_ir::AtomicSelection;
 
 pub use exec::{
     execute_compiled_on, execute_compiled_on_capped, execute_compiled_on_with_caps,
-    execute_typed_on, execute_typed_on_binding, execute_typed_on_session, execute_typed_on_session_with,
-    AtomicSession, TxnConcurrency,
+    execute_typed_on, execute_typed_on_binding, execute_typed_on_session,
+    execute_typed_on_session_with, AtomicSession, TxnConcurrency,
 };
 pub(crate) use exec::{execute_sql_on, execute_typed_on_open, query_sql_on};
 pub use guest_receipt::{expired_receipt_prune, RECEIPT_PRUNE_BATCH, RECEIPT_REPLAY_HOURS};
@@ -87,8 +87,8 @@ pub(crate) fn write_credits_statements(
     statements.pop();
     statements.into_iter().map(named::typed).collect()
 }
-pub use reply::{validate_execute_reply, validate_streamed_execute_reply};
 pub use locks::{event_inflight_lock, job_queue_lock, lock_in_process, JOB_QUEUE_LOCK};
+pub use reply::{validate_execute_reply, validate_streamed_execute_reply};
 #[cfg(any(test, feature = "test-support"))]
 pub use vectors_typed::{
     run_typed_conn_vectors, run_typed_contract_vectors, run_typed_request_vectors,

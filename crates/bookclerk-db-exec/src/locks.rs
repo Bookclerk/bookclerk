@@ -120,13 +120,3 @@ mod tests {
         assert!(lower_skip_locked(DatabaseBackend::Postgres, "UPDATE t SET a = 1".into()).is_err());
     }
 }
-
-#[cfg(test)]
-mod tmp_debug {
-    #[test]
-    fn show_lowered_claim() {
-        let sql = "UPDATE jobs SET state = 'running', attempt_count = ?, updated_at = ?, error_kind = NULL WHERE id IN (SELECT id FROM jobs WHERE id = ? AND state = 'pending' AND lease_generation = ?)";
-        let out = crate::lower::lower_canonical_sql(sea_orm::DatabaseBackend::Postgres, sql);
-        eprintln!("LOWERED: {out:?}");
-    }
-}

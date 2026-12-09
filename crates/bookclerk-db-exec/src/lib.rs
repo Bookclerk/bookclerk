@@ -90,6 +90,7 @@ pub use guest_receipt::{
     GUEST_RECEIPT_STATUS_OK, GUEST_RECEIPT_STUB_SUFFIX, GUEST_RECEIPT_WRAP_PREFIX,
     GUEST_RECEIPT_WRITE_GATE, GUEST_TYPED_REPLAY_PAYLOAD_MAX_BYTES,
 };
+pub use locks::acquire_txn_locks;
 pub use lower::{
     lower_canonical_ddl_to_postgres, lower_canonical_ddl_to_postgres_with, lower_canonical_sql,
     lower_canonical_sql_typed, lower_canonical_to_postgres,
@@ -112,7 +113,6 @@ pub use schema_postgres::{
     lower_binding_ddl_execute_request, lower_binding_sql_for_backend, postgres_identity_companions,
     realize_binding_ddl, realize_host_ddl, schema_sql_for_backend,
 };
-pub use locks::acquire_txn_locks;
 pub use store_txn::StoreTransaction;
 pub use typed::{
     db_value_from_sea, db_value_to_sea, execute_canonical_stamped, execute_typed_envelope,
