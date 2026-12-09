@@ -63,6 +63,7 @@ boundary extends it.
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
+| `observability_query_reply` | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps and the truncated flag, before the web API and CLI show it | `bookclerk-plugin-abi::observability::checked_query_rows` |
 | `observability_settings` | The library's `observability` settings document an operator sends to `PUT /api/config/domains/core.observability`: its tables, options, rates, levels, destination names and routes | `bookclerk-observability::parse_settings` |
 | `otlp_response` | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers | `bookclerk-plugin-sdk::otlp::otlp_outcome` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
@@ -645,6 +646,18 @@ only that. The others check:
   the text with control characters blanked, cut to the longest prefix
   within 1,024 bytes. The reply round-trips through the codec. The shared
   oracle is `fuzz/oracles/observability_reply.rs`, replayed from
+  `bookclerk-plugin-abi`.
+- **`observability_query_reply`**: four bytes of the `maxRows` the host
+  asked for (little endian), then an `ObservabilityQueryReply` message.
+  The rows are accepted exactly when an independent reading agrees: 1 to
+  256 column names, each 1 to 256 bytes with no control character, and a
+  rows body of at most 480 KiB that is a JSON array of arrays, every kept
+  row (at most `maxRows`, never more than 10,000) holding one scalar per
+  column. A kept answer has at most that many rows, is truncated exactly
+  when the store said so or rows were dropped, and keeps no control
+  character in a text cell other than tab and newline. The reply
+  round-trips through the codec. The shared oracle is
+  `fuzz/oracles/observability_query_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`observability_settings`**: the bytes of a settings document. It is
   accepted exactly when an independent reading of the JSON value agrees:

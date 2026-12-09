@@ -136,6 +136,85 @@ ingest documentation. A preset that does not take a signal fails that
 signal's batches, so leave the destination out of that signal's list.
 For a receiver missing from the table, use `custom`.
 
+## The local store
+
+The optional `store` plugin keeps this node's logs, spans and metrics in
+a folder of one of your storage destinations, as Parquet files, and
+answers read-only SQL over them. It needs no platform and sends nothing
+anywhere: it has no network grant, and its files stay wherever that
+storage destination writes.
+
+1. Install and deploy the `store` plugin (see [Managing plugins](plugins.md)).
+2. Approve its grant in Settings. The `FILES` bucket asks for a folder of
+   a storage destination deployed on this node: pick the local folder to
+   keep the files on this machine, and a folder nothing else writes to,
+   such as `observability` (see [Buckets](../plugins/capabilities.md#buckets)).
+3. Turn observability on. Every signal whose `persist` setting is on (the
+   default) goes to the store; it need not be listed in that signal's
+   `destinations`:
+
+   ```sh
+   bookclerk observability set enabled true
+   bookclerk observability set traces.enabled true
+   ```
+
+New records wait in memory, where queries already see them, and are
+written as one zstd-compressed Parquet file per table and hour under
+`<table>/<yyyy>/<mm>/<dd>/<hh>/` in the folder. Files older than their
+table's retention are deleted once an hour. A store stays running rather
+than sleep, so what it holds in memory is not lost, and writes what it
+holds when it stops.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `page_out_seconds` | `300` | Longest new records wait in memory before they are written, 10 to 3600 |
+| `memory_mib` | `32` | Memory logs, spans and metrics may each hold, 1 to 1024. Past it, records are written early; if the folder can't be written, the oldest are dropped |
+| `logs_retention_days` | `7` | Days log records are kept |
+| `traces_retention_days` | `7` | Days spans are kept |
+| `metrics_retention_days` | `90` | Days metric data points are kept |
+
+The store's health says when its folder can't be written, and counts the
+records it dropped.
+
+### Querying the store
+
+A query is one SQL `SELECT` (or `WITH … SELECT`) over three tables, in
+the [DataFusion SQL dialect](https://datafusion.apache.org/user-guide/sql/index.html).
+Times are UTC timestamps; ids are lower-case hex; `attributes` is the
+record's other attributes as one JSON object.
+
+| Table | Columns |
+| --- | --- |
+| `logs` | `time`, `severity_number`, `level`, `body`, `trace_id`, `span_id` |
+| `spans` | `start_time`, `end_time`, `duration_ns`, `trace_id`, `span_id`, `parent_span_id`, `name`, `kind`, `status_code`, `status_message` |
+| `metrics` | `time`, `start_time`, `name`, `unit`, `kind`, `value`, `count`, `min`, `max`, `monotonic`, `temporality` |
+
+Every table also has `scope`, `service`, `node` (the node's id),
+`plugin` (the plugin a record came from) and `attributes`. In `metrics`,
+`value` is a gauge's or sum's value and a histogram's or summary's sum.
+
+```sh
+bookclerk observability query "SELECT time, level, body FROM logs WHERE level = 'ERROR' ORDER BY time DESC"
+bookclerk observability query --start 2026-12-09T00:00:00Z \
+  "SELECT name, count(*) AS n, avg(duration_ns) / 1e6 AS avg_ms FROM spans GROUP BY name ORDER BY n DESC"
+bookclerk observability trace 4bf92f3577b34da6a3ce929d0e0e4736
+```
+
+A query reads from `--start` (default: an hour ago; a day ago for
+`trace`) up to `--end` (default: now and later), and prints at most
+`--max-rows` rows (default 1000, at most 10000). Over HTTP,
+`POST /api/observability/query` takes `{sql, start?, end?, max_rows?, store?}`
+with RFC 3339 times and returns `{store, columns, rows, truncated}`, and
+`GET /api/observability/traces/{trace_id}` returns the trace's `spans`
+and `logs` the same way. Both need the operator or an Administrator,
+since stored records can name people, books and paths.
+
+Queries can only read: a write, `CREATE`, `DROP` or `SET` is refused. A
+query reads at most 64 MiB of files and uses at most 128 MiB of memory
+for sorts and joins; a range that holds more files is refused, so narrow
+it. An answer is at most 480 KiB, and `truncated` says when rows were
+left out. A query reads the store on the node that answers it.
+
 ## Settings
 
 The settings are one library-wide document, `core.observability`, in the
@@ -185,7 +264,7 @@ key has a default, so `{}` is valid: observability off.
 | `metrics.interval` | `60` | Seconds between collections, 10 to 3600 |
 | `metrics.built_in` | `true` | Record the built-in metrics |
 | `<signal>.destinations` | none | Destination names, at most 16. A metrics entry may be `{ "name", "temporality" }` with `cumulative` (Prometheus, Mimir, Grafana Cloud) or `delta` (Datadog, New Relic); the plugin's declared temporality applies otherwise |
-| `<signal>.persist` | `true` | Reserved for the local store |
+| `<signal>.persist` | `true` | Also keep the signal in the [local store](#the-local-store) running on the node, when there is one |
 | `destinations.<name>.redaction` | `secrets` | See [Redaction](#redaction) |
 | `destinations.<name>.service_name` | `bookclerkd` | `service.name` sent |
 | `destinations.<name>.environment` | none | `deployment.environment.name` sent |

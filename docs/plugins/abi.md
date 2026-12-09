@@ -2468,6 +2468,7 @@ The typed methods on `ObservabilityDestination` and
 | `logs` | `(batch)` → outcome. One OTLP `ExportLogsServiceRequest` |
 | `traces` | `(batch)` → outcome. One OTLP `ExportTraceServiceRequest` |
 | `metrics` | `(batch)` → outcome. One OTLP `ExportMetricsServiceRequest` |
+| `query` | `(request)` → rows. Local stores only (`store = true`); see [Local stores](#local-stores) |
 
 A handler for a signal the manifest does not list is never called; the
 defaults answer `unsupported`.
@@ -2537,6 +2538,37 @@ fuzz target (`observability_reply`), and the SDKs' reading of a
 receiver's answer has one too (`otlp_response`). For a complete destination, see the
 first-party `otlp` plugin under
 `crates/bookclerk-plugins/optional/observability-otlp`.
+
+#### Local stores
+
+A destination with `store = true` in its
+[`[observability]`](manifest.md#observability-observability-destinations)
+table keeps what it receives and answers queries over it, like the
+first-party `store` plugin. The host sends it every signal the settings
+mark `persist`, and the web API and CLI hand it read-only queries
+through `query`:
+
+- An `ObservabilityQuery` carries `sql` (one `SELECT` over the `logs`,
+  `spans` and `metrics` tables, at most
+  `MAX_OBSERVABILITY_QUERY_SQL_BYTES`, 16 KiB), `startTimeUnixNano` and
+  `endTimeUnixNano` (the range to read; an end of 0 has no limit) and
+  `maxRows` (1 to `MAX_OBSERVABILITY_QUERY_ROWS`, 10,000).
+- The answer is `ObservabilityRows`: `columns` (1 to
+  `MAX_OBSERVABILITY_QUERY_COLUMNS`, 256, names of 1 to 256 bytes with no
+  control character), `rows` (one UTF-8 JSON array of arrays, one string,
+  number, boolean or null per column, at most
+  `MAX_OBSERVABILITY_QUERY_REPLY_BYTES`, 480 KiB) and `truncated` (rows
+  were left out).
+- Refuse a query that does not parse, writes, or names an unknown table
+  or column with `invalid_params`, and one your storage can't serve now
+  with `unavailable`. The web API answers them as 400 and 503.
+
+The host checks every answer before it shows it, with a fuzz target
+(`observability_query_reply`): an answer with the wrong shape is refused,
+rows past `maxRows` are dropped and marked truncated, and control
+characters other than tab and newline in text become U+FFFD. A store is
+never put to sleep, since it holds records in memory. For a complete
+store, see `crates/bookclerk-plugins/optional/observability-store`.
 
 ### Storage entrypoints
 
