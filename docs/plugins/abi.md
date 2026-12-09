@@ -167,8 +167,10 @@ Native plugins must be rebuilt against this SDK.
   `GuestDatabase.executeStreamed` (and the adapter-side
   `AdapterDatabaseSession.executeStreamed`) answer the same atomic batch
   as `ExecuteStreamFrame`s under `maxStreamedResultBytes` /
-  `maxStreamedResultRows`, which are at least the inline caps; an adapter
-  that advertises `0` for both does not stream and answers `unsupported`.
+  `maxStreamedResultRows`, which are at least the inline caps. Streaming
+  is required in [contract v2](sql-contract/v2.md#required-guarantees), so
+  the host refuses an adapter that advertises `0` for both; such an
+  adapter answers `unsupported`.
   The SDKs read `all()` and `iterate()` through it when the session
   streams. See [streamed results](sql-contract/v1.md#streamed-results)
   and [Working within database limits](database-limits.md).
@@ -2868,9 +2870,11 @@ A read-only `executeStreamed` batch (every statement a row-returning
 transaction; any other batch commits before its first frame. An isolate
 (workerd) adapter's frames past one scalar, or made by a function on the
 host's read, travel as a `ByteSource` (the TypeScript and Python batch
-runners do both). Adapters that
-do not stream advertise `0` for both streamed caps and answer `unsupported`
-(see [Streamed results](sql-contract/v1.md#streamed-results)).
+runners do both). An adapter that
+does not stream advertises `0` for both streamed caps and answers
+`unsupported`, and since [contract v2](sql-contract/v2.md#activation) the
+host refuses it at negotiation (see
+[Streamed results](sql-contract/v1.md#streamed-results)).
 
 Some methods are host-private: never visible to plugin authors, and only
 in first-party guests built with the abi `host` feature.

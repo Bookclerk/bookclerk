@@ -1,6 +1,8 @@
 # ADR: BookclerkSQL v2 transactions and D1 retirement
 
-- **Status:** Accepted (2026-12-06)
+- **Status:** Accepted (2026-12-06); implemented 2026-12-09, when the
+  host began requiring `sqlContractVersion` 2 (see
+  [Activation](../plugins/sql-contract/v2.md#activation))
 - **Date:** 2026-12-06
 - **Supersedes in part:**
   [SQL database contract](sql-database-contract.md) (D1 as a supported

@@ -19,8 +19,8 @@ use crate::db_execute::{DbCapabilities, DbPlanStatementKind, TypedDbStatement};
 use crate::{DbValue, LimitExceeded, PluginError, Result};
 
 /// Fewest parameter sets a BookclerkSQL v2 adapter accepts in one
-/// execute-many statement. Enforced once v2 is switched on; until then an
-/// adapter may advertise `0` (no execute-many).
+/// execute-many statement. An adapter advertising fewer is refused at
+/// capability negotiation.
 pub const HOST_MIN_PARAMETER_SETS: u32 = 1_000;
 
 /// Parameter sets the first-party SQLite and PostgreSQL adapters accept in

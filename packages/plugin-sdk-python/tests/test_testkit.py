@@ -273,7 +273,7 @@ class TestDatabaseTests(unittest.TestCase):
                 async with await create_test_database(profile=profile, migrations=MIGRATIONS) as db:
                     self.assertEqual(db.profile, profile)
                     limits = await db.limits()
-                    self.assertEqual(limits["sqlContractVersion"], 1)
+                    self.assertEqual(limits["sqlContractVersion"], 2)
                     insert = db.binding.prepare("INSERT INTO notes (id, body) VALUES (?, ?)")
                     run = await insert.bind(_i64(1), _text("first")).run()
                     self.assertTrue(run["success"])

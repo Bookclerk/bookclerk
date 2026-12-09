@@ -20,7 +20,8 @@ development schema (`PRAGMA user_version` defaults to 0). A future release
 cut must not treat an existing unreleased database as an empty predecessor
 to frozen v1.
 
-`SQL_CONTRACT_VERSION = 1` / SQL-v1 is the **SQL grammar/ABI**, not a
+`SQL_CONTRACT_VERSION` (SQL-v1 when this was decided, v2 since BookclerkSQL v2)
+is the **SQL grammar/ABI**, not a
 library schema freeze. There is **no** frozen production schema v1.
 
 ## Decision
