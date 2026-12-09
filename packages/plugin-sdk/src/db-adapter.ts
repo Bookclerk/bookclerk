@@ -79,11 +79,18 @@ const FINALIZE_SQL =
   "UPDATE bookclerk_receipts SET payload = ?, status = 'ok' " +
   "WHERE operation_id = ? AND status IN ('claimed', 'applied')";
 
-/** The parts of an {@link AdapterStatement} an adapter executes. */
+/**
+ * The parts of an {@link AdapterStatement} an adapter executes.
+ *
+ * `parameterSets` marks an execute-many statement. The batch runner hands
+ * {@link AdapterTransaction.run} one ordinary statement per set unless the
+ * transaction offers {@link AdapterTransaction.runMany}, so `run` never sees
+ * a statement with sets.
+ */
 export type AdapterBatchStatement = Pick<
   AdapterStatement,
   "sql" | "parameters" | "kind" | "maxRows" | "resultSelection"
->;
+> & { parameterSets?: AdapterStatement["parameterSets"] };
 
 /** The parts of an `AdapterExecuteRequest` the batch runner reads. */
 export interface AdapterBatchRequest {
@@ -132,6 +139,19 @@ export interface AdapterTransaction {
    * @returns The columns, then the rows a page at a time.
    */
   stream?(statement: AdapterBatchStatement): Promise<StreamedStatement>;
+  /**
+   * Runs one execute-many statement (non-empty `parameterSets`, empty
+   * `parameters`) inside the transaction; optional. It must mean exactly
+   * what running the statement once per set, in order, means: the result
+   * sums `rowsAffected` and concatenates returned rows in set order. Offer
+   * it to lower a qualifying `INSERT` to fewer engine statements (and
+   * advertise `bulkInsert`). Without it the runner calls
+   * {@link AdapterTransaction.run} once per set.
+   *
+   * @param statement - Canonical execute-many statement.
+   * @returns The folded result.
+   */
+  runMany?(statement: AdapterBatchStatement): Promise<StatementResult>;
 }
 
 /** Options shared by the batch runners. */
@@ -544,7 +564,7 @@ async function inTransaction<T>(
  */
 export async function runAdapterBatch(
   request: AdapterBatchRequest,
-  txn: Pick<AdapterTransaction, "run">,
+  txn: Pick<AdapterTransaction, "run" | "runMany">,
   options: AdapterBatchOptions,
 ): Promise<ExecuteReply> {
   const started = Date.now();
@@ -553,7 +573,7 @@ export async function runAdapterBatch(
   const guestHash = request.receipt.guestHash;
   const statements: StatementResult[] = [];
   for (const statement of request.statements) {
-    statements.push(await txn.run(statement));
+    statements.push(await runStatement(txn, statement));
     if (guestLen > 0 && shouldSkipRemainingGuestWork(statements, total, guestHash)) {
       while (statements.length < total) {
         statements.push(affected(0));
@@ -602,6 +622,56 @@ export async function runAdapterBatch(
     }
   }
   return { operationId: request.operationId, statements, timing: timing() };
+}
+
+/**
+ * Runs one statement, an execute-many one included: through
+ * {@link AdapterTransaction.runMany} when the transaction offers it,
+ * otherwise once per set with the results folded the way the contract
+ * defines (summed `rowsAffected`, rows concatenated in set order). A
+ * statement's `maxRows` bounds the rows of all its sets together, so an
+ * execute-many result past it fails inside the transaction, which the
+ * batch runner then rolls back.
+ *
+ * @param txn - The open transaction.
+ * @param statement - The statement to run.
+ * @returns The statement's result.
+ * @throws `PluginError` `limit_exceeded` (`maxResultRows`) when an
+ *   execute-many statement returns more rows than its `maxRows`.
+ */
+export async function runStatement(
+  txn: Pick<AdapterTransaction, "run" | "runMany">,
+  statement: AdapterBatchStatement,
+): Promise<StatementResult> {
+  const sets = statement.parameterSets ?? [];
+  if (sets.length === 0) {
+    return txn.run(statement);
+  }
+  const checkRows = (rows: number): void => {
+    if (statement.maxRows > 0 && rows > statement.maxRows) {
+      throw PluginError.limitExceeded({
+        limit: "maxResultRows",
+        cap: statement.maxRows,
+        used: rows,
+      });
+    }
+  };
+  if (txn.runMany !== undefined) {
+    const result = await txn.runMany(statement);
+    checkRows(result.rows.length);
+    return result;
+  }
+  const folded: StatementResult = { rows: [], columns: [], rowsAffected: 0 };
+  for (const set of sets) {
+    const result = await txn.run({ ...statement, parameters: set.values, parameterSets: [] });
+    folded.rowsAffected += result.rowsAffected;
+    if (folded.columns.length === 0) {
+      folded.columns = result.columns;
+    }
+    folded.rows.push(...result.rows);
+    checkRows(folded.rows.length);
+  }
+  return folded;
 }
 
 /**

@@ -59,6 +59,13 @@ export interface TypedDbStatement {
   maxRows: number;
   /** Which result fields the caller needs. */
   resultSelection: DbResultSelection;
+  /**
+   * Execute-many bind rows: when present and non-empty the statement runs
+   * once per row, in order, and `parameters` is empty. The result sums
+   * `rowsAffected` and concatenates returned rows. Each row binds the same
+   * type at each position (or NULL); at most `maxParameterSets` rows.
+   */
+  parameterSets?: DbValue[][];
 }
 
 /**
@@ -239,6 +246,20 @@ export interface PreparedStatement {
    * @param values Universal `DbValue`s only.
    */
   bind(...values: DbValue[]): PreparedStatement;
+  /**
+   * Bind many rows at once (execute-many): the statement runs once per row,
+   * in order, as one statement of its batch, so thousands of `INSERT` rows
+   * take one request instead of one statement each. `run()` reports the
+   * summed `changes`; with `RETURNING`, `all()` returns every row's rows in
+   * order. Every row binds the same type at each position (or NULL). The
+   * session's `limits().maxParameterSets` caps the rows (`0` means the
+   * database takes none); `chunk()` and `writeChunks()` size by bytes as
+   * usual.
+   *
+   * @param rows One list of universal `DbValue`s per run; at least one.
+   * @throws `PluginError` `invalid_params` when `rows` is empty.
+   */
+  bindEach(rows: DbValue[][]): PreparedStatement;
   /**
    * Execute as DML. Returns a Cloudflare-shaped {@link D1Result}.
    *
@@ -466,9 +487,12 @@ export function encodeExecuteRequest(request: ExecuteRequest): Uint8Array {
   root.setText(0, request.operationId);
   root.setText(1, request.requestHash);
   root.setUint64(3, BigInt(request.deadlineUnixMs));
-  const stmts = root.initStructList(2, request.statements.length, 1, 2);
+  // A request without execute-many statements keeps the two-pointer
+  // statement layout, so its digest is unchanged by `parameterSets`.
+  const stmtPtrs = request.statements.some(isExecuteMany) ? 3 : 2;
+  const stmts = root.initStructList(2, request.statements.length, 1, stmtPtrs);
   for (let i = 0; i < request.statements.length; i++) {
-    writeStatement(stmts[i], request.statements[i]);
+    writeStatement(stmts[i], request.statements[i], stmtPtrs);
   }
   return msg.finish();
 }
@@ -1245,29 +1269,55 @@ function makePrepared(
   parameters: DbValue[],
   defaultAllRows: number,
   intent?: TerminalIntent,
+  sets?: DbValue[][],
 ): PreparedInternal {
   const stmt: PreparedInternal = {
     _intent: intent,
     bind(...values: DbValue[]) {
       return makePrepared(binding, sql, values, defaultAllRows, intent);
     },
+    bindEach(rows: DbValue[][]) {
+      if (rows.length === 0) {
+        throw PluginError.fromWire("invalid_params", "bindEach needs at least one row");
+      }
+      return makePrepared(
+        binding,
+        sql,
+        [],
+        defaultAllRows,
+        intent,
+        rows.map((row) => [...row]),
+      );
+    },
     asRun() {
-      return makePrepared(binding, sql, parameters, defaultAllRows, {
-        resultSelection: "affectedRows",
-        maxRows: 0,
-      });
+      return makePrepared(
+        binding,
+        sql,
+        parameters,
+        defaultAllRows,
+        { resultSelection: "affectedRows", maxRows: 0 },
+        sets,
+      );
     },
     asFirst() {
-      return makePrepared(binding, sql, parameters, defaultAllRows, {
-        resultSelection: "rows",
-        maxRows: 1,
-      });
+      return makePrepared(
+        binding,
+        sql,
+        parameters,
+        defaultAllRows,
+        { resultSelection: "rows", maxRows: 1 },
+        sets,
+      );
     },
     asAll() {
-      return makePrepared(binding, sql, parameters, defaultAllRows, {
-        resultSelection: "rows",
-        maxRows: defaultAllRows,
-      });
+      return makePrepared(
+        binding,
+        sql,
+        parameters,
+        defaultAllRows,
+        { resultSelection: "rows", maxRows: defaultAllRows },
+        sets,
+      );
     },
     run(options) {
       return binding
@@ -1326,7 +1376,7 @@ function makePrepared(
     },
     _asTyped(): TypedDbStatement {
       const used = intent ?? defaultIntent({ maxResultRows: defaultAllRows });
-      return {
+      const typed: TypedDbStatement = {
         sql,
         parameters,
         kind:
@@ -1336,6 +1386,10 @@ function makePrepared(
         maxRows: used.maxRows,
         resultSelection: used.resultSelection,
       };
+      if (sets !== undefined) {
+        typed.parameterSets = sets;
+      }
+      return typed;
     },
   };
   return stmt;
@@ -1390,7 +1444,17 @@ function newOperationId(): string {
   return `op-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
-function writeStatement(s: CapnpStruct, stmt: TypedDbStatement): void {
+/**
+ * True when a statement carries execute-many rows.
+ *
+ * @param stmt - The statement.
+ * @returns Whether `parameterSets` is non-empty.
+ */
+export function isExecuteMany(stmt: Pick<TypedDbStatement, "parameterSets">): boolean {
+  return (stmt.parameterSets?.length ?? 0) > 0;
+}
+
+function writeStatement(s: CapnpStruct, stmt: TypedDbStatement, pointerWords: number): void {
   s.setText(0, stmt.sql);
   s.setUint16(0, KIND_ORD[stmt.kind]);
   s.setUint16(1, SELECT_ORD[stmt.resultSelection]);
@@ -1398,6 +1462,17 @@ function writeStatement(s: CapnpStruct, stmt: TypedDbStatement): void {
   const params = s.initStructList(1, stmt.parameters.length, 2, 1);
   for (let i = 0; i < stmt.parameters.length; i++) {
     writeDbValue(params[i], stmt.parameters[i]);
+  }
+  const sets = stmt.parameterSets ?? [];
+  if (pointerWords > 2 && sets.length > 0) {
+    const setStructs = s.initStructList(2, sets.length, 0, 1);
+    for (let i = 0; i < sets.length; i++) {
+      const set = sets[i]!;
+      const values = setStructs[i]!.initStructList(0, set.length, 2, 1);
+      for (let j = 0; j < set.length; j++) {
+        writeDbValue(values[j], set[j]!);
+      }
+    }
   }
 }
 
@@ -1408,11 +1483,16 @@ function readStatement(s: StructReader): TypedDbStatement {
   if (kind === undefined) {
     throw new Error("unknown DbStatementKind");
   }
-  return {
+  const stmt: TypedDbStatement = {
     sql: s.getText(0),
     parameters: s.getStructList(1, 2, 1).map(readDbValue),
     kind,
     maxRows: s.getUint32(1),
     resultSelection: selection,
   };
+  const sets = s.getStructList(2, 0, 1).map((set) => set.getStructList(0, 2, 1).map(readDbValue));
+  if (sets.length > 0) {
+    stmt.parameterSets = sets;
+  }
+  return stmt;
 }

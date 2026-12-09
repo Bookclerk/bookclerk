@@ -40,6 +40,7 @@ fn one(op: &str, sql: &str, kind: DbPlanStatementKind) -> AdapterExecuteRequest 
             kind,
             max_rows,
             result_selection,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     })
@@ -240,6 +241,7 @@ async fn a_snapshot_refuses_writes() {
             kind: DbPlanStatementKind::Select,
             max_rows: 0,
             result_selection: DbResultSelection::Discard,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     });

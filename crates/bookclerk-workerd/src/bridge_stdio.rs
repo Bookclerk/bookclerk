@@ -190,6 +190,7 @@ impl WorkerdRoot {
             databases: BTreeMap::new(),
             queues: BTreeMap::new(),
             kv: BTreeMap::new(),
+            buckets: BTreeMap::new(),
             sockets: BTreeMap::new(),
             webhooks_token: None,
             network: bindings.network.clone(),
@@ -235,6 +236,11 @@ impl WorkerdRoot {
                 .kv
                 .into_iter()
                 .map(|k| (k.name, k.namespace, Arc::from(k.kv)))
+                .collect(),
+            buckets: bindings
+                .buckets
+                .into_iter()
+                .map(|b| (b.name, Arc::from(b.bucket)))
                 .collect(),
             sockets: bindings
                 .sockets
@@ -347,6 +353,26 @@ impl WorkerdRoot {
                 grant: token.clone(),
             });
             kv.insert(named.name, token);
+        }
+        // One bucket-only grant token per `[[buckets]]` binding: the adapter
+        // isolate reaches the operator's folder over `/bucket/*` with that
+        // token and installs an R2-shaped binding on the author's `env`.
+        let mut buckets = BTreeMap::new();
+        let mut bucket_grants = Vec::with_capacity(bindings.buckets.len());
+        for named in bindings.buckets {
+            let token = format!("{:032x}", rand::random::<u128>());
+            self.table.borrow_mut().insert(
+                token.clone(),
+                GrantedSlot::bucket_only(
+                    Rc::from(named.bucket),
+                    grant_expiry(invocation.deadline_unix_ms),
+                ),
+            );
+            bucket_grants.push(RevokeGrant {
+                table: Rc::clone(&self.table),
+                grant: token.clone(),
+            });
+            buckets.insert(named.name, token);
         }
         // One sockets-only grant token for the instance's broker: the adapter
         // isolate reaches it over `/sockets/*` and installs the `[sockets]`
@@ -479,6 +505,7 @@ impl WorkerdRoot {
             databases,
             queues,
             kv,
+            buckets,
             sockets,
             webhooks_token,
             network: bindings.network,
@@ -494,6 +521,7 @@ impl WorkerdRoot {
             _databases: database_grants,
             _queues: queue_grants,
             _kv: kv_grants,
+            _buckets: bucket_grants,
             _sockets: sockets_grant,
             _webhooks: webhooks_grant,
             _notify: notify_grant,
@@ -721,6 +749,9 @@ struct BridgeContext {
     /// `[[kv_namespaces]]` binding → kv-only bearer for `/kv/*`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     kv: BTreeMap<String, String>,
+    /// `[[buckets]]` binding → bucket-only bearer for `/bucket/*`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    buckets: BTreeMap<String, String>,
     /// `[sockets]` binding name → sockets-only bearer for `/sockets/*`; at
     /// most one entry.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -771,6 +802,7 @@ struct OpenGrants {
     _databases: Vec<RevokeGrant>,
     _queues: Vec<RevokeGrant>,
     _kv: Vec<RevokeGrant>,
+    _buckets: Vec<RevokeGrant>,
     _sockets: Option<RevokeGrant>,
     _webhooks: Option<RevokeGrant>,
     _notify: Option<RevokeGrant>,
@@ -1020,6 +1052,7 @@ impl JobRunner for InvokeJobRunner {
                 events: None,
                 queue: None,
                 kv: None,
+                bucket: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -1115,6 +1148,7 @@ impl InvokeScheduledHandler {
             &mut ctx.databases,
             &mut ctx.queues,
             &mut ctx.kv,
+            &mut ctx.buckets,
             &mut ctx.sockets,
         ] {
             map.values_mut().for_each(&mut copy);
@@ -1368,6 +1402,7 @@ mod tests {
                 databases: BTreeMap::from([("DB".to_string(), "tok".to_string())]),
                 queues: BTreeMap::new(),
                 kv: BTreeMap::new(),
+                buckets: BTreeMap::new(),
                 sockets: BTreeMap::new(),
                 webhooks_token: Some("wtok".into()),
                 network: bookclerk_plugin_abi::NetworkGrant::default(),
@@ -1382,6 +1417,7 @@ mod tests {
                 _databases: Vec::new(),
                 _queues: Vec::new(),
                 _kv: Vec::new(),
+                _buckets: Vec::new(),
                 _sockets: None,
                 _webhooks: None,
                 _notify: None,
@@ -1498,6 +1534,7 @@ mod tests {
             databases: BTreeMap::from([("DB".to_string(), "tok".to_string())]),
             queues: BTreeMap::from([("NOTIFY".to_string(), "qtok".to_string())]),
             kv: BTreeMap::from([("KV".to_string(), "ktok".to_string())]),
+            buckets: BTreeMap::from([("FILES".to_string(), "btok".to_string())]),
             sockets: BTreeMap::from([("SOCKETS".to_string(), "stok".to_string())]),
             webhooks_token: Some("wtok".into()),
             network: bookclerk_plugin_abi::NetworkGrant::default(),
@@ -1519,6 +1556,7 @@ mod tests {
         assert_eq!(v["databases"]["DB"], "tok");
         assert_eq!(v["queues"]["NOTIFY"], "qtok");
         assert_eq!(v["kv"]["KV"], "ktok");
+        assert_eq!(v["buckets"]["FILES"], "btok");
         assert_eq!(v["sockets"]["SOCKETS"], "stok");
         assert_eq!(v["originToken"], "otok");
         assert_eq!(v["webhooksToken"], "wtok");

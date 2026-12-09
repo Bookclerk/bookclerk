@@ -278,6 +278,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         }
@@ -367,6 +368,7 @@ mod tests {
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::AffectedRows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };

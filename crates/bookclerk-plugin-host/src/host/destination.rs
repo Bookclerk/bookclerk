@@ -365,6 +365,17 @@ pub struct DestinationRegistry {
 }
 
 impl DestinationRegistry {
+    /// The storage backend of the destination deployed under plugin
+    /// instance id `id`, or `None` when no destination (a drop folder is
+    /// not one) is deployed under it.
+    #[must_use]
+    pub fn destination_backend(&self, id: &str) -> Option<Arc<dyn StorageBackend>> {
+        self.deployed
+            .get(id)
+            .filter(|slot| slot.role.get() == Some(StorageRole::Destination))
+            .map(|slot| Arc::clone(&slot.backend))
+    }
+
     /// Every deployed destination, one per plugin instance, by id. No kind
     /// of storage plugin comes first: each translates the host's keys
     /// itself.
@@ -609,7 +620,9 @@ impl DestinationRegistry {
 ///
 /// `prepared` is the deployment's resolved bindings and `instance_id` the
 /// deployed instance, whose inbound webhooks back the guest's `WEBHOOKS`
-/// binding. This function does not look up an instance by plugin key.
+/// binding. `buckets` is the node's storage destinations behind the guest's
+/// approved and mapped `[[buckets]]` bindings; `None` hands out none. This
+/// function does not look up an instance by plugin key.
 ///
 /// # Errors
 ///
@@ -619,10 +632,12 @@ pub(crate) async fn spawn_deployed_storage(
     config: &Config,
     store: Option<&bookclerk_library::LibraryStore>,
     instance_id: Option<&bookclerk_library::control_plane::PluginInstanceId>,
+    buckets: Option<Arc<dyn crate::BucketBackends>>,
     prepared: crate::instance_bindings::PreparedOpen,
 ) -> PluginResult<SpawnedDestination> {
     let services = crate::SessionServices {
         webhooks: instance_id.cloned(),
+        buckets,
         ..crate::SessionServices::from_outbox(store)
     };
     spawn_deployed_storage_with(plugin, config, prepared, services).await
@@ -661,6 +676,7 @@ pub(crate) async fn spawn_deployed_storage_with(
             crate::SessionServices {
                 sockets: services.sockets,
                 ai: services.ai,
+                buckets: services.buckets,
                 ..crate::SessionServices::default()
             }
         };
@@ -763,6 +779,31 @@ mod registry_tests {
             },
             role,
         )
+    }
+
+    /// A bucket binding reaches only a deployed destination's backend,
+    /// through the registry, never a drop folder's.
+    #[tokio::test]
+    async fn bucket_backends_resolve_deployed_destinations_only() {
+        use crate::BucketBackends;
+        let dirs: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let mut registry = DestinationRegistry::default();
+        deploy(&mut registry, "books", "local", &dirs[0]).unwrap();
+        deploy_as(
+            &mut registry,
+            "drop",
+            "local",
+            &dirs[1],
+            StorageRole::Intake,
+        )
+        .unwrap();
+        assert!(registry.destination_backend("books").is_some());
+        assert!(registry.destination_backend("drop").is_none());
+        assert!(registry.destination_backend("missing").is_none());
+        let shared = Arc::new(tokio::sync::RwLock::new(registry));
+        let weak = Arc::downgrade(&shared);
+        assert!(weak.backend("books").await.is_some());
+        assert!(weak.backend("drop").await.is_none());
     }
 
     #[tokio::test]

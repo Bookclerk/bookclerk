@@ -519,6 +519,9 @@ impl HostControlPlane {
                     &self.config,
                     Some(&self.store),
                     Some(&row.instance.id),
+                    // This host is building its destination registry, so
+                    // there is none yet to serve buckets from.
+                    None,
                     prepared,
                 )
                 .await?

@@ -846,6 +846,12 @@ pub struct SessionServices {
     /// declares `[[webhooks]]`, the covering grant has the `webhooks` token
     /// and the library store is attached; `None` never exposes `WEBHOOKS`.
     pub webhooks: Option<bookclerk_library::control_plane::PluginInstanceId>,
+    /// The node's storage destinations, behind `[[buckets]]` bindings.
+    ///
+    /// The session hands a binding out only when the manifest declares it,
+    /// the covering grant has its `bucket:<BINDING>` token and the operator
+    /// mapped it to a destination and prefix; `None` never exposes a bucket.
+    pub buckets: Option<Arc<dyn crate::BucketBackends>>,
 }
 
 impl SessionServices {
@@ -861,6 +867,7 @@ impl SessionServices {
             ai: None,
             origin: None,
             webhooks: None,
+            buckets: None,
         }
     }
 
@@ -876,6 +883,7 @@ impl SessionServices {
             ai: None,
             origin: None,
             webhooks: None,
+            buckets: None,
         }
     }
 
@@ -894,6 +902,7 @@ impl SessionServices {
             ai: None,
             origin: None,
             webhooks: None,
+            buckets: None,
         }
     }
 }
@@ -1152,6 +1161,14 @@ impl PluginSession {
         let ai = crate::ai_binding::GrantedAi::granted(services.ai, &manifest, &grant);
         // `HOST_ENV` / `HOST_FILES` need a declared table and the operator's
         // `host_env:` / `host_file:` tokens.
+        // `[[buckets]]` need the node's destinations, the `bucket:<BINDING>`
+        // token and the operator's destination and prefix for the binding.
+        let buckets = crate::HostBuckets::granted(
+            services.buckets,
+            &manifest,
+            &grant,
+            services.webhooks.as_ref().map(|id| id.as_str()),
+        );
         let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir)
             .map(|host| host.with_state_files(crate::host_paths::state_files(config.paths())));
         let spawn_config = spawned.spawn_config.clone();
@@ -1267,6 +1284,7 @@ impl PluginSession {
                         events,
                         queues,
                         kv,
+                        buckets,
                         sockets,
                         notify,
                         origin,
@@ -3584,6 +3602,8 @@ struct PrimaryState {
     queues: Option<QueueOutbox>,
     /// `[[kv_namespaces]]` hook; `None` when no row is granted.
     kv: Option<KvNamespaces>,
+    /// `[[buckets]]` hook; `None` when no binding is granted and mapped.
+    buckets: Option<crate::HostBuckets>,
     /// `SOCKETS` broker; `None` unless `[sockets]` is declared and granted.
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
@@ -3610,6 +3630,8 @@ struct BindingHooks {
     queues: Option<QueueOutbox>,
     /// `[[kv_namespaces]]` hook.
     kv: Option<KvNamespaces>,
+    /// `[[buckets]]` hook.
+    buckets: Option<crate::HostBuckets>,
     /// `SOCKETS` broker.
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
@@ -3634,6 +3656,7 @@ impl PrimaryState {
             events: hooks.events,
             queues: hooks.queues,
             kv: hooks.kv,
+            buckets: hooks.buckets,
             sockets: hooks.sockets,
             notify: hooks.notify,
             origin: hooks.origin,
@@ -3683,6 +3706,14 @@ impl PrimaryState {
         self.kv
             .as_ref()
             .map(KvNamespaces::namespaces)
+            .unwrap_or_default()
+    }
+
+    /// Bucket bindings, when any are granted and mapped.
+    fn bucket_bindings(&self) -> Vec<(String, Arc<dyn bookclerk_plugin_abi::Destination>)> {
+        self.buckets
+            .as_ref()
+            .map(crate::HostBuckets::bindings)
             .unwrap_or_default()
     }
 
@@ -3796,6 +3827,7 @@ async fn primary_entrypoints<'a>(
                     events: primary.events_for(&invocation),
                     queues: primary.queues_for(&invocation),
                     kv: primary.kv_bindings(),
+                    buckets: primary.bucket_bindings(),
                     sockets: primary.sockets_binding(),
                     ai: primary.ai_binding(),
                     notify: primary.notify_for(&invocation),
@@ -6013,6 +6045,9 @@ async fn run_stream_copy(
                 storage: None,
                 queues,
                 kv,
+                // A stream copy moves objects between destinations the
+                // host names; it gets no bucket of its own.
+                buckets: Vec::new(),
                 // The stream-copy job never needs a pushed socket; the
                 // broker hands sockets only to a deployment's own open.
                 sockets: None,
@@ -6861,6 +6896,7 @@ mod tests {
             kind: bookclerk_plugin_sdk::DbPlanStatementKind::Select,
             max_rows: 1,
             result_selection: bookclerk_plugin_sdk::DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         };
         let request = bookclerk_plugin_sdk::ExecuteRequest {
             operation_id: "op-person-42".into(),

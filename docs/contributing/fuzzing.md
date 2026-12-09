@@ -35,8 +35,9 @@ boundary extends it.
 | `cron_schedule` | `[triggers] crons` parse and fire-time search | `bookclerk-plugin-manifest::CronSchedule` |
 | `host_file_target` | Where an operator points a requested host file instead (the consent form's "Read from" field), before the host judges the resolved path | `bookclerk-plugin-manifest::HostPath::parse_target` |
 | `genre_labels` | Genre label paths plugins send: bounding, the stored text and its read-back, and matching against the genre vocabulary | `bookclerk-plugin-abi::genre_labels`, `bookclerk-genres` |
-| `abi_decode` | Every generated Cap'n Proto `read_*` codec, the database envelope decoders, the reply helpers every payload-free guest reply and guest error goes through (`read_empty`, `read_error`), the unit-handle replies backup, restore, snapshots and transactions read (`DbUnitHandleReply`, `StagedUnitCommitReply`), `commitTransaction` answers through the commit decoder (`read_commit_reply`), checked against the outcome oracle in `fuzz/oracles/commit_reply.rs` (only a readable `ok` is a commit and only a readable error with a code is a typed abort), and the subscription replies the commit feed reads (`DbSubscriptionReply`, `DbNotificationsReply`), which must encode back to themselves, and the host's admission of a notifications answer (`DbNotifications::admit`), checked against an independent membership and uniqueness oracle | `bookclerk-plugin-abi` |
+| `abi_decode` | Every generated Cap'n Proto `read_*` codec, the database envelope decoders (execute-many requests and their `parameterSets` included), the reply helpers every payload-free guest reply and guest error goes through (`read_empty`, `read_error`), the unit-handle replies backup, restore, snapshots and transactions read (`DbUnitHandleReply`, `StagedUnitCommitReply`), `commitTransaction` answers through the commit decoder (`read_commit_reply`), checked against the outcome oracle in `fuzz/oracles/commit_reply.rs` (only a readable `ok` is a commit and only a readable error with a code is a typed abort), and the subscription replies the commit feed reads (`DbSubscriptionReply`, `DbNotificationsReply`), which must encode back to themselves, and the host's admission of a notifications answer (`DbNotifications::admit`), checked against an independent membership and uniqueness oracle | `bookclerk-plugin-abi` |
 | `provision_reply` | A plugin's answer to its guided setup (`Provisioning.provision`): the Cap'n Proto reply, then the settings JSON, credentials and summary checked against the manifest's `[provisioning] outputs` before anything is stored or sealed | `bookclerk-plugin-abi::provision` |
+| `execute_many_admission` | Execute-many statements a guest sends (`DbStatement.parameterSets`): the shape and bind-type template rules, the `maxParameterSets` cap and the guest SQL gate, checked against an independent restatement of the rules | `bookclerk-plugin-abi::db_execute_many`, `guest_sql` |
 | `db_stream` | `executeStreamed` frames an adapter sends, reassembled by the host and the SDKs under the streamed result budget. The TypeScript and Python SDK tests replay the same corpus as shared vectors against their own decoders | `bookclerk-plugin-abi::ExecuteStreamDecoder` |
 | `download_sink_key` | The key a media downloader writes each body under, mapped to a URL slot | `bookclerk-plugin-abi::download_sink_slot` |
 | `cover_process` | Cover images from any public website: sniff, decode under limits, resize, re-encode | `bookclerk-cover::process` |
@@ -67,6 +68,7 @@ boundary extends it.
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
 | `ai_run` | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task | `bookclerk-plugin-abi::ai::check_binding_run_params` |
+| `bucket_request` | A plugin's `[[buckets]]` calls: the `/bucket/*` JSON bodies and `get` / `put` queries, their keys and list prefixes, and the operator folder the host joins them to | `bookclerk-workerd::granted_bucket`, `bookclerk-plugin-abi::bucket` |
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
@@ -283,6 +285,14 @@ only that. The others check:
   selector byte (`structured_book_record_seeds_are_current` and
   `refresh_credentials_seeds_are_current` rewrite their seeds with
   `UPDATE_FUZZ_SEEDS=1`).
+- **`execute_many_admission`**: the shape and type-template rules admit
+  exactly the statements an independent restatement admits (equal widths,
+  no `parameters` beside the sets, not a `SELECT`, one type per position
+  or an unspecified NULL), an admitted template holds the agreed type, the
+  set cap refuses exactly the statements over it, and the guest SQL gate
+  never admits a statement the rules refuse or a set whose width is not the
+  placeholder count. The oracle is `fuzz/oracles/execute_many_admission.rs`,
+  replayed from `bookclerk-plugin-abi`.
 - **`db_stream`**: decoding a frame stream in one push and in chunks of
   any size agree (both the same reply, or both refused), an accepted
   reply has no statement over the row cap, and it re-encodes to frames
@@ -699,6 +709,16 @@ only that. The others check:
   runs before the model plugin sees it, and the run round-trips through the
   codec. The shared oracle is `fuzz/oracles/ai_run.rs`, replayed from
   `bookclerk-plugin-abi`.
+- **`bucket_request`**: byte 0 modulo 4 picks a `POST /bucket/<op>` body
+  (0, byte 1 picking the operation), a key or list prefix sent in a
+  well-formed body (1), a `get` or `put` query (2), or an operator folder
+  and a listed key split at the first NUL (3). A key, list prefix and
+  folder are accepted exactly when an independent scan of the segment
+  rules agrees. Every accepted key joined to a folder stays under it, has
+  no dot segment and strips back to itself; a listed key strips to a guest
+  key exactly when it lies under the folder with a valid rest, and joins
+  back to what was listed. The shared oracle is
+  `fuzz/oracles/bucket_request.rs`, replayed from `bookclerk-workerd`.
 - **`notify_address_body`**: the input is the `address` object. It is
   accepted exactly when an independent reading that keeps every entry,
   repeats included, finds one JSON object whose values are all strings and

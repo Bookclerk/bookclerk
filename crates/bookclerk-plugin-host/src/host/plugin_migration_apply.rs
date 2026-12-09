@@ -79,6 +79,7 @@ pub(crate) fn plugin_migration_apply_request(
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,
                 result_selection: DbResultSelection::Discard,
+                parameter_sets: Vec::new(),
             })
             .collect(),
     }

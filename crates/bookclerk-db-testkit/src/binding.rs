@@ -219,6 +219,7 @@ async fn apply_registration_under_profile(
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::Discard,
+                    parameter_sets: Vec::new(),
                 })
                 .collect(),
         };

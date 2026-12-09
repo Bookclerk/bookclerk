@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypedDict
+from typing import TYPE_CHECKING, Any, Literal, NotRequired, Protocol, TypedDict
 
 from ._abi import (
     DB_RESULT_SELECTIONS,
@@ -127,13 +127,20 @@ DbResultSelection = Literal["discard", "affectedRows", "rows"]
 
 
 class TypedDbStatement(TypedDict):
-    """One statement in a typed atomic batch."""
+    """One statement in a typed atomic batch.
+
+    ``parameterSets`` (optional) marks an execute-many statement: it runs once
+    per row, in order, and ``parameters`` is empty. The result sums
+    ``rowsAffected`` and concatenates returned rows. Each row binds the same
+    type at each position (or NULL); at most ``maxParameterSets`` rows.
+    """
 
     sql: str
     parameters: list[DbValue]
     kind: DbStatementKind
     maxRows: int
     resultSelection: DbResultSelection
+    parameterSets: NotRequired[list[list[DbValue]]]
 
 
 class ExecuteRequest(TypedDict):
@@ -262,9 +269,12 @@ def encode_execute_request(request: ExecuteRequest) -> bytes:
     root.set_text(0, request["operationId"])
     root.set_text(1, request["requestHash"])
     root.set_u64(3, request["deadlineUnixMs"])
-    stmts = root.init_struct_list(2, len(request["statements"]), 1, 2)
+    # A request without execute-many statements keeps the two-pointer
+    # statement layout, so its digest is unchanged by ``parameterSets``.
+    stmt_ptrs = 3 if any(stmt.get("parameterSets") for stmt in request["statements"]) else 2
+    stmts = root.init_struct_list(2, len(request["statements"]), 1, stmt_ptrs)
     for i, stmt in enumerate(request["statements"]):
-        _write_statement(stmts[i], stmt)
+        _write_statement(stmts[i], stmt, stmt_ptrs)
     return msg.finish()
 
 
@@ -1187,10 +1197,14 @@ class PreparedStatement:
         *,
         max_result_rows: int = 0,
         intent: tuple[DbResultSelection, int] | None = None,
+        parameter_sets: list[list[DbValue]] | None = None,
     ) -> None:
         self._binding = binding
         self.sql = sql
         self.parameters = list(parameters)
+        self.parameter_sets = (
+            None if parameter_sets is None else [list(row) for row in parameter_sets]
+        )
         self._max_result_rows = max_result_rows
         if intent is not None:
             self._intent: tuple[DbResultSelection, int] | None = intent
@@ -1209,6 +1223,37 @@ class PreparedStatement:
             intent=self._intent,
         )
 
+    def bind_each(self, rows: list[list[DbValue]]) -> PreparedStatement:
+        """Bind many rows at once (execute-many).
+
+        The statement runs once per row, in order, as one statement of its
+        batch, so thousands of ``INSERT`` rows take one request instead of one
+        statement each. ``run()`` reports the summed ``changes``; with
+        ``RETURNING``, ``all()`` returns every row's rows in order. Every row
+        binds the same type at each position (or NULL). The session's
+        ``limits()["maxParameterSets"]`` caps the rows (``0`` means the
+        database takes none).
+
+        Args:
+            rows: One list of universal ``DbValue`` per run; at least one.
+
+        Returns:
+            A statement that runs once per row.
+
+        Raises:
+            PluginError: ``invalid_params`` when ``rows`` is empty.
+        """
+        if not rows:
+            raise _plugin_error().from_wire("invalid_params", "bind_each needs at least one row")
+        return PreparedStatement(
+            self._binding,
+            self.sql,
+            [],
+            max_result_rows=self._max_result_rows,
+            intent=self._intent,
+            parameter_sets=rows,
+        )
+
     def as_run(self) -> PreparedStatement:
         """Mark DML intent for :meth:`DatabaseBinding.batch`."""
         return PreparedStatement(
@@ -1217,6 +1262,7 @@ class PreparedStatement:
             self.parameters,
             max_result_rows=self._max_result_rows,
             intent=("affectedRows", 0),
+            parameter_sets=self.parameter_sets,
         )
 
     def as_first(self) -> PreparedStatement:
@@ -1227,6 +1273,7 @@ class PreparedStatement:
             self.parameters,
             max_result_rows=self._max_result_rows,
             intent=("rows", 1),
+            parameter_sets=self.parameter_sets,
         )
 
     def as_all(self) -> PreparedStatement:
@@ -1237,6 +1284,7 @@ class PreparedStatement:
             self.parameters,
             max_result_rows=self._max_result_rows,
             intent=("rows", self._max_result_rows),
+            parameter_sets=self.parameter_sets,
         )
 
     async def run(self, *, retry: RetryToken | None = None) -> D1Result:
@@ -1309,13 +1357,16 @@ class PreparedStatement:
             if result_selection in ("affectedRows", "discard")
             else guest_statement_kind(self.sql)
         )
-        return {
+        typed: TypedDbStatement = {
             "sql": self.sql,
             "parameters": self.parameters,
             "kind": kind,
             "maxRows": max_rows,
             "resultSelection": result_selection,
         }
+        if self.parameter_sets is not None:
+            typed["parameterSets"] = self.parameter_sets
+        return typed
 
 
 # ---------------------------------------------------------------------------
@@ -1787,6 +1838,14 @@ class AdapterTransaction(Protocol):
     as a cursor, for a read-only ``executeStreamed`` batch. Without it,
     :meth:`run` answers each statement whole and its rows go out once it
     returns.
+
+    It may also offer ``async def run_many(statement) -> StatementResult``
+    (optional): one execute-many statement (non-empty ``parameterSets``),
+    meaning exactly what running it once per set in order means (summed
+    ``rowsAffected``, rows concatenated). Offer it to lower a qualifying
+    ``INSERT`` to fewer engine statements and advertise ``bulkInsert``.
+    Without it the runner calls :meth:`run` once per set, so :meth:`run`
+    never sees a statement with sets.
     """
 
     async def run(self, statement: TypedDbStatement) -> StatementResult:
@@ -2201,7 +2260,7 @@ async def run_adapter_batch(
     guest_hash = str(request["receipt"].get("guestHash", ""))
     statements: list[StatementResult] = []
     for statement in statements_in:
-        statements.append(await txn.run(statement))
+        statements.append(await run_statement(txn, statement))
         if guest_len > 0 and should_skip_remaining_guest_work(statements, total, guest_hash):
             while len(statements) < total:
                 statements.append({"rows": [], "columns": [], "rowsAffected": 0})
@@ -2243,6 +2302,69 @@ async def run_adapter_batch(
         ):
             await txn.run(finalize)
     return {"operationId": request["operationId"], "statements": statements, "timing": timing()}
+
+
+def _statement_sets(statement: Any) -> list[list[DbValue]]:
+    """The bind rows of an execute-many statement, guest or adapter shaped.
+
+    Guest statements carry ``parameterSets`` as lists of values; adapter
+    statements decoded from the wire carry ``{"values": [...]}`` sets.
+    """
+    sets = statement.get("parameterSets") or []
+    return [row["values"] if isinstance(row, dict) else row for row in sets]
+
+
+async def run_statement(txn: AdapterTransaction, statement: TypedDbStatement) -> StatementResult:
+    """Run one statement, an execute-many one included.
+
+    Uses the transaction's optional ``run_many`` when it offers one; otherwise
+    runs the statement once per set and folds the results the way the
+    contract defines (summed ``rowsAffected``, rows concatenated in order).
+    A statement's ``maxRows`` bounds the rows of all its sets together, so an
+    execute-many result past it fails inside the transaction, which the batch
+    runner then rolls back.
+
+    Args:
+        txn: The open transaction.
+        statement: The statement to run.
+
+    Returns:
+        The statement's result.
+
+    Raises:
+        PluginError: ``limit_exceeded`` (``maxResultRows``) when an
+            execute-many statement returns more rows than its ``maxRows``.
+    """
+    sets = _statement_sets(statement)
+    if not sets:
+        return await txn.run(statement)
+    max_rows = statement["maxRows"]
+
+    def check_rows(rows: int) -> None:
+        if max_rows > 0 and rows > max_rows:
+            raise _plugin_error().limit_exceeded(LimitExceeded("maxResultRows", max_rows, rows))
+
+    run_many = getattr(txn, "run_many", None)
+    if run_many is not None:
+        result: StatementResult = await run_many(statement)
+        check_rows(len(result["rows"]))
+        return result
+    folded: StatementResult = {"rows": [], "columns": [], "rowsAffected": 0}
+    for row in sets:
+        single: TypedDbStatement = {
+            "sql": statement["sql"],
+            "parameters": row,
+            "kind": statement["kind"],
+            "maxRows": statement["maxRows"],
+            "resultSelection": statement["resultSelection"],
+        }
+        result = await txn.run(single)
+        folded["rowsAffected"] += result["rowsAffected"]
+        if not folded["columns"]:
+            folded["columns"] = result["columns"]
+        folded["rows"].extend(result["rows"])
+        check_rows(len(folded["rows"]))
+    return folded
 
 
 def guest_batch_is_read_only(statements: list[TypedDbStatement], guest_len: int) -> bool:
@@ -2810,7 +2932,7 @@ def _read_db_value(root: _StructReader) -> DbValue:
     raise ValueError(f"unknown DbValue union member: {disc}")
 
 
-def _write_statement(s: _CapnpStruct, stmt: TypedDbStatement) -> None:
+def _write_statement(s: _CapnpStruct, stmt: TypedDbStatement, pointer_words: int = 2) -> None:
     s.set_text(0, stmt["sql"])
     s.set_u16(0, _KIND_ORD[stmt["kind"]])
     s.set_u16(1, _SELECT_ORD[stmt["resultSelection"]])
@@ -2818,16 +2940,30 @@ def _write_statement(s: _CapnpStruct, stmt: TypedDbStatement) -> None:
     params = s.init_struct_list(1, len(stmt["parameters"]), 2, 1)
     for i, param in enumerate(stmt["parameters"]):
         _write_db_value(params[i], param)
+    sets = stmt.get("parameterSets") or []
+    if pointer_words > 2 and sets:
+        set_structs = s.init_struct_list(2, len(sets), 0, 1)
+        for set_struct, row in zip(set_structs, sets, strict=True):
+            values = set_struct.init_struct_list(0, len(row), 2, 1)
+            for value_struct, value in zip(values, row, strict=True):
+                _write_db_value(value_struct, value)
 
 
 def _read_statement(s: _StructReader) -> TypedDbStatement:
     kind = _KIND_FROM[s.get_u16(0)]
     selection_raw = s.get_u16(1)
     selection = _SELECT_FROM[selection_raw] if selection_raw < len(_SELECT_FROM) else "rows"
-    return {
+    stmt: TypedDbStatement = {
         "sql": s.get_text(0),
         "parameters": [_read_db_value(p) for p in s.get_struct_list(1, 2, 1)],
         "kind": kind,
         "maxRows": s.get_u32(1),
         "resultSelection": selection,
     }
+    sets = [
+        [_read_db_value(v) for v in row.get_struct_list(0, 2, 1)]
+        for row in s.get_struct_list(2, 0, 1)
+    ]
+    if sets:
+        stmt["parameterSets"] = sets
+    return stmt

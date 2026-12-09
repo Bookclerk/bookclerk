@@ -381,6 +381,8 @@ impl DatabaseBinding {
             binding: self.clone(),
             sql: sql.into(),
             parameters: Vec::new(),
+            parameter_sets: Vec::new(),
+            empty_bind_each: false,
             intent: Some(default_terminal_intent(&self.options)),
         }
     }
@@ -537,6 +539,10 @@ pub struct PreparedStatement {
     binding: DatabaseBinding,
     sql: String,
     parameters: Vec<DbValue>,
+    /// Execute-many bind rows; empty for an ordinary statement.
+    parameter_sets: Vec<Vec<DbValue>>,
+    /// [`Self::bind_each`] was called with no rows; refused when it runs.
+    empty_bind_each: bool,
     intent: Option<TerminalIntent>,
 }
 
@@ -545,6 +551,25 @@ impl PreparedStatement {
     #[must_use]
     pub fn bind(mut self, values: Vec<DbValue>) -> Self {
         self.parameters = values;
+        self.parameter_sets = Vec::new();
+        self.empty_bind_each = false;
+        self
+    }
+
+    /// Bind many rows at once (execute-many): the statement runs once per
+    /// row, in order, as one statement of its batch, so thousands of
+    /// `INSERT` rows take one request instead of one statement each.
+    ///
+    /// `run()` reports the summed `changes`; with `RETURNING`, `all()`
+    /// returns every row's rows in order. Every row binds the same type at
+    /// each position (or NULL). [`DatabaseBinding::limits`]'s
+    /// `max_parameter_sets` caps the rows (`0` means the database takes
+    /// none). An empty `rows` is refused when the statement runs.
+    #[must_use]
+    pub fn bind_each(mut self, rows: Vec<Vec<DbValue>>) -> Self {
+        self.parameters = Vec::new();
+        self.parameter_sets = rows;
+        self.empty_bind_each = self.parameter_sets.is_empty();
         self
     }
 
@@ -696,8 +721,14 @@ impl PreparedStatement {
 
     /// # Errors
     ///
-    /// Returns [`PluginError::invalid_params`] when terminal intent is missing.
+    /// Returns [`PluginError::invalid_params`] when terminal intent is
+    /// missing, or [`Self::bind_each`] was given no rows.
     fn as_typed(&self) -> Result<TypedDbStatement> {
+        if self.empty_bind_each {
+            return Err(PluginError::invalid_params(
+                "bind_each needs at least one row",
+            ));
+        }
         let intent = self
             .intent
             .unwrap_or_else(|| default_terminal_intent(&self.binding.options));
@@ -713,6 +744,7 @@ impl PreparedStatement {
             kind,
             max_rows: intent.max_rows,
             result_selection: intent.selection,
+            parameter_sets: self.parameter_sets.clone(),
         })
     }
 }
@@ -1067,6 +1099,7 @@ fn probe_statement() -> TypedDbStatement {
         kind: DbPlanStatementKind::Select,
         max_rows: 0,
         result_selection: DbResultSelection::Rows,
+        parameter_sets: Vec::new(),
     }
 }
 
@@ -2116,6 +2149,7 @@ mod tests {
             kind: DbPlanStatementKind::Execute,
             max_rows: 0,
             result_selection: DbResultSelection::AffectedRows,
+            parameter_sets: Vec::new(),
         };
         let mut typed: Vec<TypedDbStatement> =
             (0..30).map(|i| stmt("x".repeat((i * 37) % 200))).collect();
@@ -2356,6 +2390,7 @@ mod tests {
                 kind: guest_statement_kind("INSERT INTO t VALUES (?)"),
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };

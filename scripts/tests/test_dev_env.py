@@ -400,6 +400,11 @@ class ProvisionScriptTests(unittest.TestCase):
                     self.assertEqual(["*"], update.get("patterns"))
                     self.assertNotIn("schedule", update, "the multi-ecosystem group sets the schedule")
                     self.assertNotIn("groups", update)
+                    self.assertNotIn(
+                        "open-pull-requests-limit",
+                        update,
+                        "Dependabot rejects a pull request limit on a multi-ecosystem group member",
+                    )
                     continue
                 self.assertIn("schedule", update)
                 groups = update.get("groups", {}).values()

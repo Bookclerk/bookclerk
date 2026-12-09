@@ -417,6 +417,30 @@ reason = "Shared AWS credentials and profiles."
 > several nodes reads each node's own variables and files, the way an
 > instance role differs per machine.
 
+### Buckets
+
+A [`[[buckets]]`](abi.md#buckets) row asks for object storage without
+saying where. Its consent token is `bucket:<BINDING>`, shown as "Read and
+write files in a folder of a storage destination". To approve it, the
+operator picks:
+
+- **a destination**: one of the library's storage destinations deployed
+  on this node, such as the local folder or an S3 bucket;
+- **a folder**: a path inside that destination, 1 to 511 bytes of parts
+  separated by `/`, none empty, `.` or `..`, and no backslash or control
+  character. A folder is required: a plugin never sees a whole
+  destination, which also holds the library's books.
+
+The plugin's keys are relative to that folder and can't leave it; the
+host joins and checks every key before it calls the destination. Choose a
+folder nothing else writes to. A storage plugin instance whose binding is mapped to
+itself does not get that binding, since the instance would
+wait on itself. A destination removed later answers
+`unavailable` until the operator maps the binding again. The mapping is
+part of the grant (`bucketTargets` in a `POST /api/plugins/{id}/consent`
+grant, `{ "<BINDING>": { "destination", "prefix" } }`), so changing it
+takes effect at once like any other grant change.
+
 ### What a manifest can't ask for
 
 > [!IMPORTANT]
@@ -488,8 +512,10 @@ the destination's `reports` redaction also hides titles, paths and
 account ids). Before approving a third-party destination, treat it as a
 service that sees what your server is doing. The manifest rules keep a
 destination to this one job, and a destination that binds a database
-may have no network grant, so what it keeps cannot leave the machine
-through it.
+or a [bucket](#buckets) may have no network grant, so the plugin itself
+can't send what it keeps anywhere. A bucket's files go wherever its
+storage destination writes: map it to the local folder to keep them on
+the machine, since an S3 or R2 destination sends them to that service.
 
 ## Consent before enable (and every spawn)
 
@@ -529,7 +555,7 @@ setting names any more is withdrawn.
 
 A `grant` override's `bindings` may keep or drop the tokens the consent
 request lists for manifest rows: `database:<NAME>`, `queue:<BINDING>`,
-`queue_consumer:<queue>` and `cron:<schedule>`. Each one must match a
+`queue_consumer:<queue>`, `cron:<schedule>` and `bucket:<BINDING>`. Each one must match a
 token in the request exactly; one the manifest doesn't declare is
 rejected. A dropped token isn't granted.
 

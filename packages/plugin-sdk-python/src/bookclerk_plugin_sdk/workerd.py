@@ -157,6 +157,7 @@ __all__ = [
     "GuestDatabase",
     "HostWebSocket",
     "JobController",
+    "Bucket",
     "KvNamespace",
     "MediaDownloadEntrypoint",
     "MetadataFilesEntrypoint",
@@ -209,6 +210,7 @@ __all__ = [
     "socket_message_data",
     "transport_database",
     "transport_events",
+    "transport_bucket",
     "transport_kv",
     "transport_queue",
     "transport_sockets",
@@ -670,6 +672,14 @@ def _invocation_env(raw_env: Any, context: Any) -> _EnvView:
             if not isinstance(name, str) or not name or namespace is None:
                 continue
             granted[name] = transport_kv(namespace)
+    buckets = _get(ctx, "buckets")
+    if buckets is not None:
+        for entry in buckets:
+            name = _get(entry, "name")
+            bucket = _get(entry, "bucket")
+            if not isinstance(name, str) or not name or bucket is None:
+                continue
+            granted[name] = transport_bucket(bucket)
     sockets = _sockets_stub(ctx)
     if sockets is not None:
         granted[sockets[0]] = transport_sockets(sockets[1])
@@ -1598,6 +1608,140 @@ def transport_kv(stub: Any) -> KvNamespace:
         The author-facing binding.
     """
     return KvNamespace(stub)
+
+
+class Bucket:
+    """``[[buckets]]`` binding (``env.<BINDING>``): R2-bucket-shaped object storage.
+
+    The operator maps the binding to a folder of one storage destination on
+    the consent form; keys are relative to that folder and can never reach
+    outside it. Every call goes through the host's storage backend. The
+    adapter isolate owns the bucket grant; this wrapper converts Python
+    values into the JS values the adapter stub expects.
+    """
+
+    def __init__(self, stub: Any) -> None:
+        self._stub = stub
+
+    async def head(self, key: str) -> dict[str, Any] | None:
+        """Metadata for one key.
+
+        Args:
+            key: Key inside the bucket (``/``-separated segments).
+
+        Returns:
+            ``{"key", "size", "contentType"?, "etag"?, "modifiedAtMs"?}``, or
+            ``None`` when the key does not exist.
+        """
+        reply = await _settle(self._stub, "head", key)
+        return dict(reply) if isinstance(reply, dict) else None
+
+    async def list(self, *, prefix: str = "", cursor: str = "", limit: int = 0) -> dict[str, Any]:
+        """List keys in lexical order, one page at a time.
+
+        Args:
+            prefix: Only keys starting with this prefix (may end mid-segment).
+            cursor: ``nextCursor`` from the previous page.
+            limit: Most keys to return (host default when 0).
+
+        Returns:
+            ``{"objects": [{"key", "size", ...}], "nextCursor"?: str}``.
+        """
+        options: dict[str, Any] = {"prefix": prefix}
+        if cursor:
+            options["cursor"] = cursor
+        if limit:
+            options["limit"] = int(limit)
+        reply = await _settle(self._stub, "list", options) or {}
+        return dict(reply) if isinstance(reply, dict) else {"objects": []}
+
+    async def get(
+        self, key: str, *, offset: int | None = None, length: int | None = None
+    ) -> dict[str, Any]:
+        """Stream one object, or a byte range of it.
+
+        Args:
+            key: Key inside the bucket.
+            offset: First byte to read.
+            length: Most bytes to read from ``offset``.
+
+        Returns:
+            ``{"meta": {"key", "size", ...}, "body": AsyncIterator[bytes]}``.
+
+        Raises:
+            PluginError: ``not_found`` when the key does not exist.
+        """
+        options: dict[str, Any] = {}
+        if offset is not None or length is not None:
+            span: dict[str, Any] = {"offset": int(offset or 0)}
+            if length is not None:
+                span["length"] = int(length)
+            options["range"] = span
+        reply = await _settle(self._stub, "get", key, options) or {}
+        body = _get(reply, "body")
+        return {
+            "meta": dict(py(_get(reply, "meta")) or {}),
+            "body": _reader_chunks(body) if hasattr(body, "getReader") else _empty_chunks(),
+        }
+
+    async def put(
+        self,
+        key: str,
+        body: bytes | str | AsyncIterator[bytes],
+        *,
+        content_type: str | None = None,
+        content_length: int | None = None,
+    ) -> dict[str, Any]:
+        """Write one object, replacing any previous one.
+
+        Args:
+            key: Key inside the bucket.
+            body: ``bytes``, ``str`` (UTF-8) or an async iterator of ``bytes``,
+                which streams without being held whole in memory.
+            content_type: MIME type to store with the object.
+            content_length: Exact length, when known ahead of a stream.
+
+        Returns:
+            ``{"key", "bytesWritten", "etag"?}``.
+        """
+        if isinstance(body, str):
+            body = body.encode()
+        payload: Any = (
+            bytes(body)
+            if isinstance(body, (bytes, bytearray, memoryview))
+            else _js_byte_stream(body.__aiter__())
+        )
+        options: dict[str, Any] = {}
+        if content_type:
+            options["contentType"] = content_type
+        if content_length is not None:
+            options["contentLength"] = int(content_length)
+        elif isinstance(payload, bytes):
+            options["contentLength"] = len(payload)
+        reply = await _settle(self._stub, "put", key, payload, options) or {}
+        return dict(reply) if isinstance(reply, dict) else {}
+
+    async def delete(self, key: str) -> None:
+        """Delete one key; a missing key is not an error."""
+        await _settle(self._stub, "delete", key)
+
+
+async def _empty_chunks() -> AsyncIterator[bytes]:
+    """An empty body, for a reply that carried no stream."""
+    for chunk in ():
+        yield chunk
+
+
+def transport_bucket(stub: Any) -> Bucket:
+    """Wrap the adapter's granted bucket stub as a :class:`Bucket`.
+
+    Args:
+        stub: ``SettledTransport`` JS stub from the granted context.
+
+    Returns:
+        The author-facing binding.
+    """
+    return Bucket(stub)
 
 
 # ---------------------------------------------------------------------------

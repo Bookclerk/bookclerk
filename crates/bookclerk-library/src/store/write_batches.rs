@@ -46,6 +46,16 @@ pub(crate) struct WriteBatches {
     /// Statements every batch ends with, in order. The limits above reserve
     /// their slots and bytes.
     trailer: Vec<TypedDbStatement>,
+    /// Most parameter sets one folded statement may carry; `0` when
+    /// [`Self::folding_repeats`] is off or the plugin takes no execute-many
+    /// statements.
+    max_sets: usize,
+    /// Type template of the last pending statement while it folds repeats
+    /// ([`bookclerk_plugin_abi::merge_bind_template`]).
+    fold_template: Vec<bookclerk_plugin_abi::DbValue>,
+    /// The last pending statement is an execute-many statement this batch
+    /// folded, so `fold_template` describes it.
+    fold_open: bool,
 }
 
 impl WriteBatches {
@@ -69,7 +79,68 @@ impl WriteBatches {
             max_single_bytes: request_cap.saturating_sub(SINGLE_STATEMENT_HEADROOM),
             what,
             trailer: Vec::new(),
+            max_sets: 0,
+            fold_template: Vec::new(),
+            fold_open: false,
         }
+    }
+
+    /// Folds consecutive statements with the same SQL, kind, row cap and
+    /// selection into one execute-many statement (`parameterSets`) when the
+    /// database plugin takes them, so a long run of row writes costs one
+    /// statement slot instead of one per row, and an `INSERT` can go to the
+    /// engine as multi-row chunks.
+    ///
+    /// Only for callers that do not read per-statement results: a folded
+    /// run answers with one result (summed `rowsAffected`).
+    #[must_use]
+    pub(crate) fn folding_repeats(mut self, caps: &DbCapabilities) -> Self {
+        self.max_sets = usize::try_from(caps.max_parameter_sets).unwrap_or(usize::MAX);
+        self
+    }
+
+    /// Folds `stmt` into the last pending statement when it repeats it.
+    ///
+    /// # Returns
+    ///
+    /// `stmt` back when it does not fold.
+    fn try_fold(&mut self, stmt: TypedDbStatement) -> Result<Option<TypedDbStatement>> {
+        if self.max_sets < 2 || stmt.is_execute_many() || stmt.parameters.is_empty() {
+            return Ok(Some(stmt));
+        }
+        let Some(last) = self.pending.last_mut() else {
+            return Ok(Some(stmt));
+        };
+        let repeats = last.sql == stmt.sql
+            && last.kind == stmt.kind
+            && last.max_rows == stmt.max_rows
+            && last.result_selection == stmt.result_selection
+            && !matches!(stmt.kind, bookclerk_plugin_abi::DbPlanStatementKind::Select)
+            && last.run_count() < self.max_sets
+            && (self.fold_open || !last.is_execute_many());
+        if !repeats {
+            return Ok(Some(stmt));
+        }
+        if !last.is_execute_many() {
+            self.fold_template = last.parameters.clone();
+        }
+        let mut template = self.fold_template.clone();
+        if !bookclerk_plugin_abi::merge_bind_template(&mut template, &stmt.parameters) {
+            return Ok(Some(stmt));
+        }
+        let size = set_encoded_len(&stmt.parameters)?;
+        if self.pending_bytes.saturating_add(size) > self.max_bytes {
+            return Ok(Some(stmt));
+        }
+        self.fold_template = template;
+        if !last.is_execute_many() {
+            last.parameter_sets
+                .push(std::mem::take(&mut last.parameters));
+        }
+        last.parameter_sets.push(stmt.parameters);
+        self.fold_open = true;
+        self.pending_bytes = self.pending_bytes.saturating_add(size);
+        Ok(None)
     }
 
     /// Ends every batch with `trailer`, such as the live-topic counter bump
@@ -124,6 +195,9 @@ impl WriteBatches {
     /// Returns an error when the statement alone is larger than one request
     /// may carry, or cannot be encoded.
     pub(crate) fn push(&mut self, stmt: TypedDbStatement) -> Result<Option<Vec<TypedDbStatement>>> {
+        let Some(stmt) = self.try_fold(stmt)? else {
+            return Ok(None);
+        };
         let size = encoded_len(std::slice::from_ref(&stmt))?.saturating_sub(self.empty_bytes);
         if self.empty_bytes.saturating_add(size) > self.max_single_bytes {
             return Err(LibraryError::Other(anyhow::anyhow!(
@@ -140,6 +214,7 @@ impl WriteBatches {
         };
         self.pending_bytes = self.pending_bytes.saturating_add(size);
         self.pending.push(stmt);
+        self.fold_open = false;
         Ok(closed)
     }
 
@@ -190,6 +265,7 @@ impl WriteBatches {
         };
         self.pending_bytes = self.pending_bytes.saturating_add(total);
         self.pending.extend(group);
+        self.fold_open = false;
         Ok(closed)
     }
 
@@ -281,6 +357,20 @@ impl CountedBatches {
 /// `scanned-books-`), so a sized request is never smaller than the one sent.
 const SIZING_PREFIX: &str = "host-write-batch-sizing-";
 
+/// Bytes one more parameter set adds to a request, at most: each value's
+/// standalone encoding (which carries more framing than a list element)
+/// plus the set's own pointer and list tag.
+fn set_encoded_len(values: &[bookclerk_plugin_abi::DbValue]) -> Result<usize> {
+    let mut len = 16usize;
+    for value in values {
+        len = len.saturating_add(
+            bookclerk_plugin_abi::encoded_db_value_len(value)
+                .map_err(|err| LibraryError::Other(anyhow::anyhow!(err.to_string())))?,
+        );
+    }
+    Ok(len)
+}
+
 /// Encoded bytes of a request carrying `statements`.
 ///
 /// # Errors
@@ -307,6 +397,50 @@ mod tests {
     /// A small execute statement carrying `text`.
     fn stmt(text: &str) -> TypedDbStatement {
         batch::exec("UPDATE t SET v = ?", vec![batch::text(text)])
+    }
+
+    #[test]
+    fn folding_repeats_turns_a_run_of_rows_into_one_execute_many_statement() {
+        let caps = DbCapabilities::advertised_sqlite();
+        let mut batches = WriteBatches::new(&caps, "test").folding_repeats(&caps);
+        for text in ["a", "b", "c"] {
+            assert!(batches.push(stmt(text)).unwrap().is_none());
+        }
+        let other = batch::exec("DELETE FROM t WHERE v = ?", vec![batch::text("x")]);
+        assert!(batches.push(other.clone()).unwrap().is_none());
+        assert!(batches.push(stmt("d")).unwrap().is_none());
+        let batch = batches.finish().expect("one batch");
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0].parameter_sets.len(), 3);
+        assert!(batch[0].parameters.is_empty());
+        assert_eq!(batch[1], other);
+        assert!(!batch[2].is_execute_many(), "a lone repeat stays ordinary");
+        bookclerk_plugin_abi::validate_execute_many_shape(0, &batch[0]).unwrap();
+    }
+
+    #[test]
+    fn folding_stops_at_the_set_cap_and_on_a_type_change() {
+        let mut caps = DbCapabilities::advertised_sqlite();
+        caps.max_parameter_sets = 2;
+        let mut batches = WriteBatches::new(&caps, "test").folding_repeats(&caps);
+        for text in ["a", "b", "c"] {
+            assert!(batches.push(stmt(text)).unwrap().is_none());
+        }
+        let typed = batch::exec("UPDATE t SET v = ?", vec![batch::int(1)]);
+        assert!(batches.push(typed).unwrap().is_none());
+        let batch = batches.finish().unwrap();
+        let sets: Vec<usize> = batch.iter().map(TypedDbStatement::run_count).collect();
+        assert_eq!(sets, vec![2, 1, 1]);
+    }
+
+    #[test]
+    fn without_execute_many_nothing_folds() {
+        let caps = DbCapabilities::host_minimum();
+        let mut batches = WriteBatches::new(&caps, "test").folding_repeats(&caps);
+        for text in ["a", "b"] {
+            assert!(batches.push(stmt(text)).unwrap().is_none());
+        }
+        assert_eq!(batches.finish().unwrap().len(), 2);
     }
 
     #[test]

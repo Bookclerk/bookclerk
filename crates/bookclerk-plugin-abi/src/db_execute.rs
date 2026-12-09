@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::db_value::{DbType, DbValue};
 use crate::sql_proof::ResolvedStatement;
 use crate::sql_text::{
-    require_function_args_within, require_like_patterns_within, require_portable_text,
+    require_function_args_within, require_like_patterns_within_sets, require_portable_text,
     require_portable_text_binds,
 };
 use crate::MAX_SCALAR_BYTES;
@@ -242,6 +242,10 @@ pub struct TypedDbStatement {
     pub max_rows: u32,
     /// Which result fields the caller needs.
     pub result_selection: DbResultSelection,
+    /// Execute-many bind rows ([`crate::db_execute_many`]): when non-empty
+    /// the statement runs once per set, in order, and `parameters` is empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameter_sets: Vec<Vec<DbValue>>,
 }
 
 /// Typed atomic batch. Every request is a non-empty ordered statement list.
@@ -506,6 +510,14 @@ pub struct DbCapabilities {
     /// process. `0` means the adapter offers no handles.
     #[serde(default)]
     pub max_adapter_handles: u32,
+    /// Most parameter sets one execute-many statement may carry
+    /// ([`crate::db_execute_many`]). `0` means no execute-many statements.
+    #[serde(default)]
+    pub max_parameter_sets: u32,
+    /// The adapter lowers a qualifying execute-many `INSERT` to multi-row
+    /// statements instead of one per set. Results are the same either way.
+    #[serde(default)]
+    pub bulk_insert: bool,
 }
 
 impl DbCapabilities {
@@ -644,6 +656,9 @@ impl DbCapabilities {
                 "database guest maxStreamedResultRows {} exceeds host maximum {HOST_MAX_STREAMED_RESULT_ROWS}",
                 self.max_streamed_result_rows
             ));
+        }
+        if self.bulk_insert && self.max_parameter_sets == 0 {
+            return Some("database guest advertises bulkInsert but maxParameterSets is 0".into());
         }
         if let Some(reason) = self.handle_failure_reason() {
             return Some(reason);
@@ -791,6 +806,8 @@ impl DbCapabilities {
             max_transaction_millis: crate::HOST_MAX_TRANSACTION_MILLIS,
             max_snapshot_millis: crate::HOST_MAX_SNAPSHOT_MILLIS,
             max_adapter_handles: crate::FIRST_PARTY_MAX_ADAPTER_HANDLES,
+            max_parameter_sets: crate::FIRST_PARTY_MAX_PARAMETER_SETS,
+            bulk_insert: true,
         }
     }
 
@@ -809,8 +826,9 @@ impl DbCapabilities {
 
     /// The smallest advertisement the host connects to: every numeric cap at
     /// its `HOST_MIN_*` value, no streamed reads, no plugin databases, no
-    /// consistent backup read or atomic unit restore, and no handles (until
-    /// BookclerkSQL v2 is switched on, handles are not a connect minimum).
+    /// consistent backup read or atomic unit restore, no handles and no
+    /// execute-many (until BookclerkSQL v2 is switched on, neither is a
+    /// connect minimum).
     ///
     /// Test kits run host and plugin code under this profile so a write that
     /// works on the shipped adapters also works on a plugin that advertises
@@ -839,6 +857,8 @@ impl DbCapabilities {
             max_transaction_millis: 0,
             max_snapshot_millis: 0,
             max_adapter_handles: 0,
+            max_parameter_sets: 0,
+            bulk_insert: false,
             ..Self::advertised_sqlite()
         }
     }
@@ -876,9 +896,29 @@ impl DbCapabilities {
         parameters: &[crate::DbValue],
         proof: Option<&ResolvedStatement>,
     ) -> crate::Result<()> {
+        self.admit_statement_sets(sql, &[parameters], proof)
+    }
+
+    /// [`Self::admit_statement_proven`] for a statement that runs once per
+    /// bind set (execute-many). Everything that depends only on the SQL (its
+    /// text, LIKE literals, function arguments, schema width and the proof)
+    /// is checked once; each set's binds are checked against it, so the cost
+    /// grows with the bind bytes, not with sets times SQL work.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::admit_statement_proven`], for the first set that fails.
+    pub fn admit_statement_sets(
+        &self,
+        sql: &str,
+        sets: &[&[crate::DbValue]],
+        proof: Option<&ResolvedStatement>,
+    ) -> crate::Result<()> {
         require_portable_text(sql)?;
-        require_portable_text_binds(parameters)?;
-        require_like_patterns_within(sql, parameters, self.max_pattern_bytes)?;
+        for parameters in sets {
+            require_portable_text_binds(parameters)?;
+        }
+        require_like_patterns_within_sets(sql, sets, self.max_pattern_bytes)?;
         require_function_args_within(sql, self.max_function_args)?;
         if let Some(schema) = crate::sql_types::parse_create_table_schema(sql) {
             let n = u32::try_from(schema.columns.len()).unwrap_or(u32::MAX);
@@ -921,8 +961,8 @@ impl DbCapabilities {
             )));
         }
         for (stmt, proof) in req.statements.iter().zip(proofs.iter()) {
-            proof.validate_for(&stmt.sql)?;
-            self.admit_statement_proven(&stmt.sql, &stmt.parameters, Some(proof))?;
+            self.admit_parameter_sets(stmt)?;
+            self.admit_statement_sets(&stmt.sql, &stmt.bind_sets(), Some(proof))?;
         }
         Ok(())
     }
@@ -1412,6 +1452,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1443,6 +1484,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };
@@ -1470,6 +1512,7 @@ mod tests {
                     kind,
                     max_rows: 0,
                     result_selection: DbResultSelection::Rows,
+                    parameter_sets: Vec::new(),
                 }],
                 deadline_unix_ms: 0,
             };
@@ -1495,6 +1538,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
             deadline_unix_ms: 0,
         };

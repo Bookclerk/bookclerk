@@ -2507,6 +2507,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         typecheck_execute_request_proofs(&req, env)
@@ -3288,6 +3289,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let proof = typecheck_execute_request_proofs(&req, &SqlTypeEnv::new())
@@ -3369,6 +3371,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let proof = typecheck_execute_request_proofs(&req, &SqlTypeEnv::new())
@@ -3602,6 +3605,7 @@ mod proptests {
                         kind: DbPlanStatementKind::Select,
                         max_rows: 0,
                         result_selection: DbResultSelection::Rows,
+                        parameter_sets: Vec::new(),
                     }],
                     deadline_unix_ms: 0,
                 };

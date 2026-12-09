@@ -887,6 +887,12 @@ class Bindings(TypedDict):
             oversized files are left out; see `maxHostFileBytes`,
             `maxHostFilesTotalBytes` and `maxHostFileEntries`. Sorted by `key`; empty
             when none is declared or approved.
+        buckets: Named `[[buckets]]` bindings: each is the part of one storage
+            destination under the prefix the operator chose for it. Keys are relative to
+            that prefix; the host refuses keys that would leave it, and serves only
+            `head`, `list`, `get`, `put` (not staged) and `delete` (every other
+            `Destination` method answers `unsupported`). Empty when the manifest
+            declares none or the operator has not mapped a binding.
     """
 
     config: ExtensibleConfig
@@ -906,6 +912,7 @@ class Bindings(TypedDict):
     webhooks: NotRequired[Webhooks | None]
     hostEnv: list[HostValue]
     hostFiles: list[HostValue]
+    buckets: list[NamedBucket]
 
 
 class HostValue(TypedDict):
@@ -2548,7 +2555,7 @@ class Destination(Protocol):
     async def translate_keys(self, keys: list[str]) -> TranslateKeysReply:
         """Translate up to `maxBatchKeys` host keys into the keys the guest stores
         them under (requires `storage.translateKeys`). A host key is `/`-joined
-        segments, none empty, `.`, `..` or holding `\` or a control character.
+        segments, none empty, `.`, `..` or holding a backslash or a control character.
         The same host key must always translate to the same key. Without the
         feature the host stores each host key as written.
 
@@ -2829,6 +2836,19 @@ class KvNamespace(Protocol):
             ``KvListReply``
         """
         ...
+
+
+class NamedBucket(TypedDict):
+    """One bucket binding delivered on `Bindings.buckets`.
+
+    Attributes:
+        name: Binding name from `plugin.toml` `[[buckets]]`.
+        bucket: The destination's objects under the operator's prefix. Null when the
+            guest does not export this capability.
+    """
+
+    name: str
+    bucket: NotRequired[Destination | None]
 
 
 class NamedKv(TypedDict):
@@ -8727,6 +8747,12 @@ class DbStatement(TypedDict):
         kind: Statement classification.
         maxRows: Row cap for queries; `0` means adapter default.
         resultSelection: Which outcome parts to return.
+        parameterSets: Execute-many: when non-empty the statement runs once per set, in
+            order, inside the batch's transaction, and `parameters` must be empty. Each
+            set binds the statement's placeholders the way `parameters` would. Only
+            `execute` and `returning` statements take sets. The result sums
+            `rowsAffected` and concatenates returned rows in set order. At most
+            `maxParameterSets` sets.
     """
 
     sql: str
@@ -8734,6 +8760,17 @@ class DbStatement(TypedDict):
     kind: DbStatementKind
     maxRows: int
     resultSelection: DbResultSelection
+    parameterSets: list[DbParameterSet]
+
+
+class DbParameterSet(TypedDict):
+    """One row of binds for an execute-many statement (`parameterSets`).
+
+    Attributes:
+        values: Positional bind values, one per placeholder.
+    """
+
+    values: list[DbValue]
 
 
 class ExecuteRequest(TypedDict):
@@ -9092,6 +9129,8 @@ class AdapterStatement(TypedDict):
         maxRows: Row cap for queries; `0` means adapter default.
         resultSelection: Which outcome parts to return.
         proof: Typed proof bound to `sql`.
+        parameterSets: Execute-many bind sets, as `DbStatement.parameterSets`. The proof
+            covers every set: each set binds the same type at each position, or NULL.
     """
 
     sql: str
@@ -9100,6 +9139,7 @@ class AdapterStatement(TypedDict):
     maxRows: int
     resultSelection: DbResultSelection
     proof: ResolvedStatement
+    parameterSets: list[DbParameterSet]
 
 
 class AdapterExecuteRequest(TypedDict):
@@ -9556,6 +9596,13 @@ class DbCapabilities(TypedDict):
             every session of this adapter process. A begin past it waits for one to
             close, within the begin's lifetime, then fails with `unavailable`. `0` means
             the adapter offers no handles.
+        maxParameterSets: Most parameter sets one execute-many statement may carry
+            (`DbStatement.parameterSets`). `0` means the adapter takes no execute-many
+            statements. Each set is still held to `maxBinds` and `maxPayloadBytes`, and
+            the whole request to `maxRequestBytes`.
+        bulkInsert: The adapter lowers a qualifying execute-many `INSERT` to fewer
+            physical statements (multi-row `INSERT`) instead of one per set. Results are
+            the same either way; this only advertises the acceleration.
     """
 
     sqlContractVersion: int
@@ -9587,6 +9634,8 @@ class DbCapabilities(TypedDict):
     maxTransactionMillis: int
     maxSnapshotMillis: int
     maxAdapterHandles: int
+    maxParameterSets: int
+    bulkInsert: bool
 
 
 class DbBootstrapReplyOk(TypedDict):
@@ -10589,6 +10638,7 @@ __all__ = [
     "QueueProducer",
     "NamedQueue",
     "KvNamespace",
+    "NamedBucket",
     "NamedKv",
     "Sockets",
     "SocketHandler",
@@ -10929,6 +10979,7 @@ __all__ = [
     "DbColumn",
     "DbRow",
     "DbStatement",
+    "DbParameterSet",
     "ExecuteRequest",
     "SqlSpan",
     "TextCollateSite",

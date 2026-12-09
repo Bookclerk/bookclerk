@@ -830,21 +830,50 @@ pub fn require_like_patterns_within(
     parameters: &[crate::DbValue],
     max_pattern_bytes: u32,
 ) -> Result<()> {
+    require_like_patterns_within_sets(sql, &[parameters], max_pattern_bytes)
+}
+
+/// [`require_like_patterns_within`] for a statement that runs once per bind
+/// set (execute-many): the SQL is parsed and its literal patterns checked
+/// once, then every set's bound patterns are checked against that parse.
+///
+/// # Errors
+///
+/// As [`require_like_patterns_within`], for the first set that fails.
+pub fn require_like_patterns_within_sets(
+    sql: &str,
+    sets: &[&[crate::DbValue]],
+    max_pattern_bytes: u32,
+) -> Result<()> {
     if max_pattern_bytes == 0 {
         return Err(PluginError::invalid_params(
             "database guest maxPatternBytes is unspecified",
         ));
     }
     let cap = usize::try_from(max_pattern_bytes).unwrap_or(usize::MAX);
-    for src in like_pattern_sources(sql)? {
+    let sources = like_pattern_sources(sql)?;
+    for src in &sources {
         match src {
             LikePatternSrc::Literal(pat) => {
-                require_portable_text(&pat)?;
+                require_portable_text(pat)?;
                 if pat.len() > cap {
                     return Err(pattern_limit_exceeded(max_pattern_bytes, pat.len()));
                 }
             }
-            LikePatternSrc::Bind(idx) => match parameters.get(idx) {
+            LikePatternSrc::Bind(_) | LikePatternSrc::Null => {}
+            LikePatternSrc::Unproven => {
+                return Err(PluginError::invalid_params(
+                    "LIKE pattern length is not proven to fit maxPatternBytes",
+                ));
+            }
+        }
+    }
+    for parameters in sets {
+        for src in &sources {
+            let LikePatternSrc::Bind(idx) = src else {
+                continue;
+            };
+            match parameters.get(*idx) {
                 Some(crate::DbValue::Text(pat)) => {
                     require_portable_text(pat)?;
                     if pat.len() > cap {
@@ -862,12 +891,6 @@ pub fn require_like_patterns_within(
                         "LIKE bind {idx} is missing"
                     )));
                 }
-            },
-            LikePatternSrc::Null => {}
-            LikePatternSrc::Unproven => {
-                return Err(PluginError::invalid_params(
-                    "LIKE pattern length is not proven to fit maxPatternBytes",
-                ));
             }
         }
     }

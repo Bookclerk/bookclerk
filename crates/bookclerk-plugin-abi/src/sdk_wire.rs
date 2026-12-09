@@ -228,12 +228,19 @@ fn write_db_value(msg: &mut CapnpMessage, word: usize, value: &DbValue) -> Resul
     Ok(())
 }
 
-/// Writes one `TypedDbStatement` into a `(1, 2)` SDK struct slot.
+/// Writes one `TypedDbStatement` into a `(1, 2)` SDK struct slot, or a
+/// `(1, 3)` slot whose third pointer holds `parameterSets` when the request
+/// carries an execute-many statement.
 ///
 /// # Errors
 ///
 /// Returns when a parameter bind cannot be encoded.
-fn write_statement(msg: &mut CapnpMessage, word: usize, stmt: &TypedDbStatement) -> Result<()> {
+fn write_statement(
+    msg: &mut CapnpMessage,
+    word: usize,
+    stmt: &TypedDbStatement,
+    pointer_words: usize,
+) -> Result<()> {
     const DATA_WORDS: usize = 1;
     crate::sql_text::require_portable_text(&stmt.sql)?;
     msg.set_text(msg.pointer_word(word, DATA_WORDS, 0), &stmt.sql);
@@ -248,6 +255,21 @@ fn write_statement(msg: &mut CapnpMessage, word: usize, stmt: &TypedDbStatement)
     );
     for (param_word, param) in param_words.into_iter().zip(stmt.parameters.iter()) {
         write_db_value(msg, param_word, param)?;
+    }
+    if pointer_words > 2 && stmt.is_execute_many() {
+        let set_words = msg.init_struct_list(
+            msg.pointer_word(word, DATA_WORDS, 2),
+            stmt.parameter_sets.len(),
+            0,
+            1,
+        );
+        for (set_word, set) in set_words.into_iter().zip(stmt.parameter_sets.iter()) {
+            let value_words =
+                msg.init_struct_list(msg.pointer_word(set_word, 0, 0), set.len(), 2, 1);
+            for (value_word, value) in value_words.into_iter().zip(set.iter()) {
+                write_db_value(msg, value_word, value)?;
+            }
+        }
     }
     Ok(())
 }
@@ -270,14 +292,21 @@ pub fn encoded_execute_request_sdk_bytes(req: &ExecuteRequest) -> Result<Vec<u8>
     msg.set_text(msg.pointer_word(root, ROOT_DATA, 0), &req.operation_id);
     msg.set_text(msg.pointer_word(root, ROOT_DATA, 1), &req.request_hash);
     msg.set_u64(root, 3, req.deadline_unix_ms);
+    // A request without execute-many statements keeps the two-pointer
+    // statement layout, so its digest is unchanged by `parameterSets`.
+    let stmt_ptrs = if req.statements.iter().any(TypedDbStatement::is_execute_many) {
+        3
+    } else {
+        2
+    };
     let stmt_words = msg.init_struct_list(
         msg.pointer_word(root, ROOT_DATA, 2),
         req.statements.len(),
         1,
-        2,
+        stmt_ptrs,
     );
     for (stmt_word, stmt) in stmt_words.into_iter().zip(req.statements.iter()) {
-        write_statement(&mut msg, stmt_word, stmt)?;
+        write_statement(&mut msg, stmt_word, stmt, stmt_ptrs)?;
     }
     Ok(msg.finish())
 }
@@ -303,11 +332,49 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: vec![],
             }],
             deadline_unix_ms: 0,
         };
         let bytes = encoded_execute_request_sdk_bytes(&req).expect("golden request encodes");
         const PYTHON_GOLDEN: &str = "000000001100000000000000040003000000000000000000000000000000000000000000000000000000000000000000090000000a000000090000000a000000090000001f0000000000000000000000000000000000000004000000010002000100020001000000050000004a000000090000000700000053454c454354203100000000000000000000000002000100";
         assert_eq!(hex::encode(bytes), PYTHON_GOLDEN);
+    }
+
+    /// An execute-many request's digest covers its sets and matches
+    /// `packages/plugin-sdk-python` `encode_execute_request`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the fixed golden request cannot be encoded.
+    #[test]
+    fn execute_many_layout_matches_python_golden_bytes() {
+        let stmt = |sets: Vec<Vec<DbValue>>| TypedDbStatement {
+            sql: "INSERT INTO t (a) VALUES (?)".into(),
+            parameters: vec![],
+            kind: DbPlanStatementKind::Execute,
+            max_rows: 0,
+            result_selection: DbResultSelection::AffectedRows,
+            parameter_sets: sets,
+        };
+        let req = |sets| ExecuteRequest {
+            operation_id: String::new(),
+            request_hash: String::new(),
+            statements: vec![stmt(sets)],
+            deadline_unix_ms: 0,
+        };
+        let one = encoded_execute_request_sdk_bytes(&req(vec![
+            vec![DbValue::Int64(1)],
+            vec![DbValue::Text("b".into())],
+        ]))
+        .expect("encodes");
+        let other = encoded_execute_request_sdk_bytes(&req(vec![
+            vec![DbValue::Int64(1)],
+            vec![DbValue::Text("c".into())],
+        ]))
+        .expect("encodes");
+        assert_ne!(one, other, "the digest covers every set");
+        const PYTHON_GOLDEN: &str = "000000002000000000000000040003000000000000000000000000000000000000000000000000000000000000000000090000000a000000090000000a0000000900000027000000000000000000000000000000000000000400000001000300000001000000000009000000ea00000015000000070000001500000017000000494e5345525420494e544f2074202861292056414c55455320283f290000000000000000020001000800000000000100050000001f000000110000001f000000040000000200010000000200000000000100000000000000000000000000000004000000020001000000040000000000000000000000000001000000120000006200000000000000";
+        assert_eq!(hex::encode(one), PYTHON_GOLDEN);
     }
 }

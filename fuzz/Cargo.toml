@@ -288,6 +288,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "bucket_request"
+path = "fuzz_targets/bucket_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "event_read"
 path = "fuzz_targets/event_read.rs"
 test = false
@@ -360,6 +367,13 @@ bench = false
 [[bin]]
 name = "db_stream"
 path = "fuzz_targets/db_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "execute_many_admission"
+path = "fuzz_targets/execute_many_admission.rs"
 test = false
 doc = false
 bench = false

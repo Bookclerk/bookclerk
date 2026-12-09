@@ -798,6 +798,13 @@ struct Bindings {
   # `maxHostFileBytes`, `maxHostFilesTotalBytes` and `maxHostFileEntries`.
   # Sorted by `key`; empty when none is declared or approved.
   hostFiles @16 :List(HostValue);
+  # Named `[[buckets]]` bindings: each is the part of one storage destination
+  # under the prefix the operator chose for it. Keys are relative to that
+  # prefix; the host refuses keys that would leave it, and serves only
+  # `head`, `list`, `get`, `put` (not staged) and `delete` (every other
+  # `Destination` method answers `unsupported`). Empty when the manifest
+  # declares none or the operator has not mapped a binding.
+  buckets @17 :List(NamedBucket);
 }
 
 # One read-only value the host hands a guest: a `HOST_ENV` variable or a
@@ -1518,7 +1525,7 @@ interface Destination {
   ) -> (result :ChangesReply);
   # Translate up to `maxBatchKeys` host keys into the keys the guest stores
   # them under (requires `storage.translateKeys`). A host key is `/`-joined
-  # segments, none empty, `.`, `..` or holding `\` or a control character.
+  # segments, none empty, `.`, `..` or holding a backslash or a control character.
   # The same host key must always translate to the same key. Without the
   # feature the host stores each host key as written.
   translateKeys @13 (
@@ -1665,6 +1672,14 @@ interface KvNamespace {
   list @3 (
       options :KvListOptions  # Prefix, cursor, and page size.
   ) -> (result :KvListReply);
+}
+
+# One bucket binding delivered on `Bindings.buckets`.
+struct NamedBucket {
+  # Binding name from `plugin.toml` `[[buckets]]`.
+  name @0 :Text;
+  # The destination's objects under the operator's prefix.
+  bucket @1 :Destination;
 }
 
 # One named durable namespace delivered on `Bindings.kv`.
@@ -5482,6 +5497,19 @@ struct DbStatement {
   maxRows @3 :UInt32;
   # Which outcome parts to return.
   resultSelection @4 :DbResultSelection;
+  # Execute-many: when non-empty the statement runs once per set, in order,
+  # inside the batch's transaction, and `parameters` must be empty. Each set
+  # binds the statement's placeholders the way `parameters` would. Only
+  # `execute` and `returning` statements take sets. The result sums
+  # `rowsAffected` and concatenates returned rows in set order. At most
+  # `maxParameterSets` sets.
+  parameterSets @5 :List(DbParameterSet);
+}
+
+# One row of binds for an execute-many statement (`parameterSets`).
+struct DbParameterSet {
+  # Positional bind values, one per placeholder.
+  values @0 :List(DbValue);
 }
 
 # Guest statement batch for `GuestDatabase.execute`; runs atomically.
@@ -5718,6 +5746,9 @@ struct AdapterStatement {
   resultSelection @4 :DbResultSelection;
   # Typed proof bound to `sql`.
   proof @5 :ResolvedStatement;
+  # Execute-many bind sets, as `DbStatement.parameterSets`. The proof covers
+  # every set: each set binds the same type at each position, or NULL.
+  parameterSets @6 :List(DbParameterSet);
 }
 
 # Host -> adapter batch: proven statements plus isolation and receipt.
@@ -5978,6 +6009,15 @@ struct DbCapabilities {
   # the begin's lifetime, then fails with `unavailable`. `0` means the
   # adapter offers no handles.
   maxAdapterHandles @28 :UInt32;
+  # Most parameter sets one execute-many statement may carry
+  # (`DbStatement.parameterSets`). `0` means the adapter takes no
+  # execute-many statements. Each set is still held to `maxBinds` and
+  # `maxPayloadBytes`, and the whole request to `maxRequestBytes`.
+  maxParameterSets @29 :UInt32;
+  # The adapter lowers a qualifying execute-many `INSERT` to fewer physical
+  # statements (multi-row `INSERT`) instead of one per set. Results are the
+  # same either way; this only advertises the acceleration.
+  bulkInsert @30 :Bool;
 }
 
 # Result union of `AdapterDatabaseSession.bootstrap`.

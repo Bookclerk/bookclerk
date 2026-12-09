@@ -8,7 +8,8 @@ use crate::plugin_capnp::{
     adapter_receipt as adapter_receipt_capnp, adapter_statement as adapter_statement_capnp,
     create_table_schema as create_table_schema_capnp, db_bootstrap as db_bootstrap_capnp,
     db_bootstrap_reply, db_capabilities as db_caps_capnp, db_capabilities_reply,
-    db_column as db_column_capnp, db_notifications_reply, db_row as db_row_capnp,
+    db_column as db_column_capnp, db_notifications_reply,
+    db_parameter_set as db_parameter_set_capnp, db_row as db_row_capnp,
     db_statement as db_statement_capnp, db_subscription_reply, db_timing as db_timing_capnp,
     db_unit_handle_reply, db_value as db_value_capnp, execute_reply as execute_reply_capnp,
     execute_request as execute_request_capnp, execute_result_reply,
@@ -181,6 +182,56 @@ fn write_db_statement(mut b: db_statement_capnp::Builder<'_>, stmt: &TypedDbStat
     for (i, p) in stmt.parameters.iter().enumerate() {
         write_db_value(params.reborrow().get(i as u32), p);
     }
+    if stmt.is_execute_many() {
+        write_parameter_sets(
+            b.reborrow()
+                .init_parameter_sets(stmt.parameter_sets.len() as u32),
+            &stmt.parameter_sets,
+        );
+    }
+}
+
+/// Writes execute-many bind rows into an initialized `parameterSets` list.
+fn write_parameter_sets(
+    mut list: capnp::struct_list::Builder<'_, db_parameter_set_capnp::Owned>,
+    sets: &[Vec<DbValue>],
+) {
+    for (i, set) in sets.iter().enumerate() {
+        let mut values = list.reborrow().get(i as u32).init_values(set.len() as u32);
+        for (j, v) in set.iter().enumerate() {
+            write_db_value(values.reborrow().get(j as u32), v);
+        }
+    }
+}
+
+/// Reads execute-many bind rows (`parameterSets`).
+///
+/// # Errors
+///
+/// Returns when a set or one of its values cannot be decoded.
+fn read_parameter_sets(
+    list: capnp::struct_list::Reader<'_, db_parameter_set_capnp::Owned>,
+) -> Result<Vec<Vec<DbValue>>> {
+    let mut sets = Vec::with_capacity(list.len() as usize);
+    for set in list.iter() {
+        let values = set.get_values().map_err(from_capnp)?;
+        let mut row = Vec::with_capacity(values.len() as usize);
+        for v in values.iter() {
+            row.push(read_db_value(v)?);
+        }
+        sets.push(row);
+    }
+    Ok(sets)
+}
+
+/// Rejects U+0000 in any bind of an execute-many statement's sets.
+fn require_portable_sets(stmt: &TypedDbStatement) -> Result<()> {
+    for set in &stmt.parameter_sets {
+        for v in set {
+            require_portable_value(v)?;
+        }
+    }
+    Ok(())
 }
 
 /// # Errors
@@ -202,12 +253,14 @@ fn read_db_statement(r: db_statement_capnp::Reader<'_>) -> Result<TypedDbStateme
     for item in list.iter() {
         parameters.push(read_db_value(item)?);
     }
+    let parameter_sets = read_parameter_sets(r.get_parameter_sets().map_err(from_capnp)?)?;
     Ok(TypedDbStatement {
         sql,
         parameters,
         kind,
         max_rows,
         result_selection,
+        parameter_sets,
     })
 }
 
@@ -224,6 +277,7 @@ pub(super) fn write_execute_request(
         for param in &stmt.parameters {
             require_portable_value(param)?;
         }
+        require_portable_sets(stmt)?;
     }
     b.set_operation_id(&req.operation_id);
     b.set_request_hash(&req.request_hash);
@@ -445,6 +499,8 @@ pub(super) fn write_db_capabilities(mut b: db_caps_capnp::Builder<'_>, caps: &Db
     b.set_max_transaction_millis(caps.max_transaction_millis);
     b.set_max_snapshot_millis(caps.max_snapshot_millis);
     b.set_max_adapter_handles(caps.max_adapter_handles);
+    b.set_max_parameter_sets(caps.max_parameter_sets);
+    b.set_bulk_insert(caps.bulk_insert);
 }
 
 /// Decodes negotiated database capabilities from a Cap'n Proto reader.
@@ -483,6 +539,8 @@ pub(super) fn read_db_capabilities(r: db_caps_capnp::Reader<'_>) -> Result<DbCap
         max_transaction_millis: r.get_max_transaction_millis(),
         max_snapshot_millis: r.get_max_snapshot_millis(),
         max_adapter_handles: r.get_max_adapter_handles(),
+        max_parameter_sets: r.get_max_parameter_sets(),
+        bulk_insert: r.get_bulk_insert(),
     })
 }
 
@@ -1084,6 +1142,7 @@ fn write_adapter_statement(
     for param in &stmt.parameters {
         require_portable_value(param)?;
     }
+    require_portable_sets(stmt)?;
     b.set_sql(&stmt.sql);
     b.set_kind(write_kind(stmt.kind));
     b.set_max_rows(stmt.max_rows);
@@ -1091,6 +1150,13 @@ fn write_adapter_statement(
     let mut params = b.reborrow().init_parameters(stmt.parameters.len() as u32);
     for (i, p) in stmt.parameters.iter().enumerate() {
         write_db_value(params.reborrow().get(i as u32), p);
+    }
+    if stmt.is_execute_many() {
+        write_parameter_sets(
+            b.reborrow()
+                .init_parameter_sets(stmt.parameter_sets.len() as u32),
+            &stmt.parameter_sets,
+        );
     }
     write_resolved_statement(b.reborrow().init_proof(), proof);
     Ok(())
@@ -1107,6 +1173,10 @@ fn read_adapter_statement(
         r.get_result_selection(),
         r.get_parameters().map_err(from_capnp)?,
     )?;
+    let stmt = TypedDbStatement {
+        parameter_sets: read_parameter_sets(r.get_parameter_sets().map_err(from_capnp)?)?,
+        ..stmt
+    };
     let proof = read_resolved_statement(r.get_proof().map_err(from_capnp)?)?;
     Ok((stmt, proof))
 }
@@ -1133,6 +1203,7 @@ fn read_db_statement_fields(
         kind,
         max_rows,
         result_selection,
+        parameter_sets: Vec::new(),
     })
 }
 

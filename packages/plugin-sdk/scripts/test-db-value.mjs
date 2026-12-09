@@ -537,6 +537,8 @@ const caps = {
   maxTransactionMillis: 10000,
   maxSnapshotMillis: 900000,
   maxAdapterHandles: 33,
+  maxParameterSets: 1234,
+  bulkInsert: true,
 };
 assert.deepEqual(decodeDbCapabilitiesReply(encodeDbCapabilitiesReply({ ok: caps })), caps);
 try {
@@ -587,3 +589,58 @@ assert.throws(() => decodeDbValue(multi), /multi-segment/);
 
 assert.equal(typeof readFileSync, "function");
 console.log("db-value goldens ok");
+
+// Execute-many: the request layout matches the Rust and Python encoders
+// byte for byte, round-trips, and bindEach carries every row.
+const manyReq = {
+  operationId: "",
+  requestHash: "",
+  deadlineUnixMs: 0,
+  statements: [
+    {
+      sql: "INSERT INTO t (a) VALUES (?)",
+      parameters: [],
+      kind: "execute",
+      maxRows: 0,
+      resultSelection: "affectedRows",
+      parameterSets: [[{ kind: "int64", value: 1n }], [{ kind: "text", value: "b" }]],
+    },
+  ],
+};
+assert.equal(
+  hex(encodeExecuteRequest(manyReq)),
+  "000000002000000000000000040003000000000000000000000000000000000000000000000000000000000000000000090000000a000000090000000a0000000900000027000000000000000000000000000000000000000400000001000300000001000000000009000000ea00000015000000070000001500000017000000494e5345525420494e544f2074202861292056414c55455320283f290000000000000000020001000800000000000100050000001f000000110000001f000000040000000200010000000200000000000100000000000000000000000000000004000000020001000000040000000000000000000000000001000000120000006200000000000000",
+);
+const manyBack = decodeExecuteRequest(encodeExecuteRequest(manyReq));
+assert.equal(manyBack.statements[0].parameterSets.length, 2);
+assert.equal(manyBack.statements[0].parameterSets[1][0].value, "b");
+let manySeen;
+const manyBinding = createDatabaseBinding({
+  async execute(req) {
+    manySeen = req;
+    return {
+      operationId: req.operationId,
+      statements: [{ rows: [], columns: [], rowsAffected: 2 }],
+      timing: { attemptElapsedUs: 0, dbExecutionUs: 0, dbTimingSource: "test" },
+    };
+  },
+});
+const manyRun = await manyBinding
+  .prepare("INSERT INTO t (a) VALUES (?)")
+  .bindEach([[{ kind: "int64", value: 1n }], [{ kind: "int64", value: 2n }]])
+  .run();
+assert.equal(manyRun.meta.changes, 2);
+assert.deepEqual(manySeen.statements[0].parameters, []);
+assert.equal(manySeen.statements[0].parameterSets.length, 2);
+assert.throws(
+  () => manyBinding.prepare("INSERT INTO t (a) VALUES (?)").bindEach([]),
+  (err) => err.code === "invalid_params",
+);
+// bind() after bindEach() returns to a single bind set.
+const rebound = manyBinding
+  .prepare("INSERT INTO t (a) VALUES (?)")
+  .bindEach([[{ kind: "int64", value: 1n }]])
+  .bind({ kind: "int64", value: 3n });
+await rebound.run();
+assert.ok(!(manySeen.statements[0].parameterSets?.length > 0));
+console.log("execute-many ok");

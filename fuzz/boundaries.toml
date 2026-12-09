@@ -63,6 +63,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.bucket_request]
+crate = "bookclerk-workerd"
+boundary = "A plugin's [[buckets]] calls: the /bucket/* JSON bodies and get/put queries, their keys and list prefixes, and the operator prefix the host joins them to"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.workerd_control]
 crate = "bookclerk-workerd"
 boundary = "workerd --control-fd lines on the stdout plugin isolates share: the bridge RPC port on Windows"
@@ -389,6 +396,13 @@ artifacts = ["bookclerk"]
 [targets.db_stream]
 crate = "bookclerk-plugin-abi"
 boundary = "executeStreamed frames an adapter sends, reassembled under the streamed result budget"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk", "rust-sdk"]
+
+[targets.execute_many_admission]
+crate = "bookclerk-plugin-abi"
+boundary = "Execute-many statements a guest sends (DbStatement.parameterSets): shape, bind-type template, set cap and the guest SQL gate"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk", "rust-sdk"]

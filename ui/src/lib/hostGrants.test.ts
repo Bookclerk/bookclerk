@@ -19,6 +19,13 @@ describe("host value grants", () => {
     expect(bindingLabel("secrets", "s3")).toEqual({ label: "secrets" });
   });
 
+  it("names the bucket binding a storage folder", () => {
+    expect(bindingLabel("bucket:FILES", "store")).toEqual({
+      label: "Read and write files in a folder of a storage destination",
+      detail: "FILES",
+    });
+  });
+
   it("lists a reason only for the kinds requested", () => {
     expect(hostValueReasons(["secrets"], "a", "b")).toEqual([]);
     expect(hostValueReasons(["host_env:A", "host_file:~/x"], " AWS chain. ", null)).toEqual([

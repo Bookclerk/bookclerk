@@ -666,6 +666,15 @@ export interface Bindings {
    * Sorted by `key`; empty when none is declared or approved.
    */
   hostFiles: HostValue[];
+  /**
+   * Named `[[buckets]]` bindings: each is the part of one storage destination
+   * under the prefix the operator chose for it. Keys are relative to that
+   * prefix; the host refuses keys that would leave it, and serves only
+   * `head`, `list`, `get`, `put` (not staged) and `delete` (every other
+   * `Destination` method answers `unsupported`). Empty when the manifest
+   * declares none or the operator has not mapped a binding.
+   */
+  buckets: NamedBucket[];
 }
 
 /**
@@ -1412,7 +1421,7 @@ export interface Destination {
   /**
    * Translate up to `maxBatchKeys` host keys into the keys the guest stores
    * them under (requires `storage.translateKeys`). A host key is `/`-joined
-   * segments, none empty, `.`, `..` or holding `\` or a control character.
+   * segments, none empty, `.`, `..` or holding a backslash or a control character.
    * The same host key must always translate to the same key. Without the
    * feature the host stores each host key as written.
    *
@@ -1630,6 +1639,17 @@ export interface KvNamespace {
    * @returns {@link KvListReply}
    */
   list(options: KvListOptions): Promise<KvListReply>;
+}
+
+/** One bucket binding delivered on `Bindings.buckets`. */
+export interface NamedBucket {
+  /** Binding name from `plugin.toml` `[[buckets]]`. */
+  name: string;
+  /**
+   * The destination's objects under the operator's prefix.
+   * Null when the guest does not export this capability.
+   */
+  bucket?: Destination | null;
 }
 
 /** One named durable namespace delivered on `Bindings.kv`. */
@@ -5715,6 +5735,21 @@ export interface DbStatement {
   maxRows: number;
   /** Which outcome parts to return. */
   resultSelection: DbResultSelection;
+  /**
+   * Execute-many: when non-empty the statement runs once per set, in order,
+   * inside the batch's transaction, and `parameters` must be empty. Each set
+   * binds the statement's placeholders the way `parameters` would. Only
+   * `execute` and `returning` statements take sets. The result sums
+   * `rowsAffected` and concatenates returned rows in set order. At most
+   * `maxParameterSets` sets.
+   */
+  parameterSets: DbParameterSet[];
+}
+
+/** One row of binds for an execute-many statement (`parameterSets`). */
+export interface DbParameterSet {
+  /** Positional bind values, one per placeholder. */
+  values: DbValue[];
 }
 
 /** Guest statement batch for `GuestDatabase.execute`; runs atomically. */
@@ -5895,6 +5930,11 @@ export interface AdapterStatement {
   resultSelection: DbResultSelection;
   /** Typed proof bound to `sql`. */
   proof: ResolvedStatement;
+  /**
+   * Execute-many bind sets, as `DbStatement.parameterSets`. The proof covers
+   * every set: each set binds the same type at each position, or NULL.
+   */
+  parameterSets: DbParameterSet[];
 }
 
 /** Host -> adapter batch: proven statements plus isolation and receipt. */
@@ -6172,6 +6212,19 @@ export interface DbCapabilities {
    * adapter offers no handles.
    */
   maxAdapterHandles: number;
+  /**
+   * Most parameter sets one execute-many statement may carry
+   * (`DbStatement.parameterSets`). `0` means the adapter takes no
+   * execute-many statements. Each set is still held to `maxBinds` and
+   * `maxPayloadBytes`, and the whole request to `maxRequestBytes`.
+   */
+  maxParameterSets: number;
+  /**
+   * The adapter lowers a qualifying execute-many `INSERT` to fewer physical
+   * statements (multi-row `INSERT`) instead of one per set. Results are the
+   * same either way; this only advertises the acceleration.
+   */
+  bulkInsert: boolean;
 }
 
 /** Result union of `AdapterDatabaseSession.bootstrap`. */

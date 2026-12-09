@@ -1521,6 +1521,7 @@ fn select_one_request() -> AdapterExecuteRequest {
             kind: DbPlanStatementKind::Select,
             max_rows: 1,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     };
@@ -2606,6 +2607,7 @@ fn select_big_request(operation_id: &str) -> AdapterExecuteRequest {
             kind: DbPlanStatementKind::Select,
             max_rows: 0,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     };
@@ -2625,6 +2627,7 @@ fn select_two_request() -> AdapterExecuteRequest {
             kind: DbPlanStatementKind::Select,
             max_rows: 1,
             result_selection: DbResultSelection::Rows,
+            parameter_sets: Vec::new(),
         }],
         deadline_unix_ms: 0,
     };

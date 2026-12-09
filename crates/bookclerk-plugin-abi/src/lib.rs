@@ -71,8 +71,10 @@
 
 pub mod ai;
 pub mod backup_ops;
+pub mod bucket;
 pub mod db;
 pub mod db_execute;
+pub mod db_execute_many;
 pub mod db_handles;
 pub mod db_notify;
 mod db_rpc;
@@ -190,6 +192,10 @@ pub use db_execute::{
     POSTGRES_MAX_SCHEMA_COLUMNS, SQLITE_MAX_BINDS, SQLITE_MAX_FUNCTION_ARGS,
     SQLITE_MAX_PATTERN_BYTES, SQLITE_MAX_SCHEMA_COLUMNS, SQL_CONTRACT_VERSION,
 };
+pub use db_execute_many::{
+    bind_type_template, merge_bind_template, validate_execute_many_shape,
+    FIRST_PARTY_MAX_PARAMETER_SETS, HOST_MIN_PARAMETER_SETS,
+};
 pub use db_handles::{
     granted_lifetime, validate_handle_id, SnapshotOptions, TransactionOptions,
     DEFAULT_SNAPSHOT_MILLIS, DEFAULT_TRANSACTION_MILLIS, FIRST_PARTY_MAX_ADAPTER_HANDLES,
@@ -239,12 +245,12 @@ pub use sql_proof::{
 pub use sql_text::{
     admitted_bookclerk_sql_samples, canonical_statements_checksum,
     glob_expanded_like_pattern_bytes, like_pattern_sources, require_function_args_within,
-    require_like_patterns_within, require_portable_text, require_portable_text_binds,
-    sql_v1_function_calls, sql_v1_helper_is_chunkable, sql_v1_pack_statements,
-    sqlite_family_like_divmod_insert_upper_bound, sqlite_family_mechanical_len_upper_bound,
-    text_contains_nul, LikePatternSrc, SqlFnCall, LIKE_GLOB_PATTERN_WRAP_BYTES,
-    LIKE_GLOB_REWRITE_OVERHEAD, LIKE_GLOB_WRAP_PREFIX, LIKE_GLOB_WRAP_SUFFIX,
-    LIKE_TO_GLOB_KEYWORD_EXTRA, SQLITE_FAMILY_DIV_MOD_NULLIF_EXTRA,
+    require_like_patterns_within, require_like_patterns_within_sets, require_portable_text,
+    require_portable_text_binds, sql_v1_function_calls, sql_v1_helper_is_chunkable,
+    sql_v1_pack_statements, sqlite_family_like_divmod_insert_upper_bound,
+    sqlite_family_mechanical_len_upper_bound, text_contains_nul, LikePatternSrc, SqlFnCall,
+    LIKE_GLOB_PATTERN_WRAP_BYTES, LIKE_GLOB_REWRITE_OVERHEAD, LIKE_GLOB_WRAP_PREFIX,
+    LIKE_GLOB_WRAP_SUFFIX, LIKE_TO_GLOB_KEYWORD_EXTRA, SQLITE_FAMILY_DIV_MOD_NULLIF_EXTRA,
     SQLITE_FAMILY_INSERT_OR_IGNORE_MAX_EXTRA,
 };
 pub use sql_types::{
@@ -362,11 +368,12 @@ pub use roles::{
     hint_result, purchase_hint_results_one_by_one, AdapterDatabaseSession, AiModels, AiRunner,
     BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database, Destination,
     Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress, JobController, JobRunner,
-    KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, NamedKvBinding,
-    NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier, ObservabilityDestination, Oidc,
-    Origin, OriginReply, PluginCli, PluginWorker, ProgressSink, Provisioning, QueueConsumer,
-    QueueProducer, ReadResult, RemoteLibrary, ScheduledHandler, SocketHandler, Sockets, Source,
-    WebhookHandler, Webhooks, PURCHASE_HINTS_BUDGET, PURCHASE_HINTS_CONCURRENCY,
+    KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, NamedBucketBinding,
+    NamedKvBinding, NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier,
+    ObservabilityDestination, Oidc, Origin, OriginReply, PluginCli, PluginWorker, ProgressSink,
+    Provisioning, QueueConsumer, QueueProducer, ReadResult, RemoteLibrary, ScheduledHandler,
+    SocketHandler, Sockets, Source, WebhookHandler, Webhooks, PURCHASE_HINTS_BUDGET,
+    PURCHASE_HINTS_CONCURRENCY,
 };
 #[cfg(feature = "host")]
 pub use rpc::AdapterSessionHandle;

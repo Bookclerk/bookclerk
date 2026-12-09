@@ -1783,6 +1783,7 @@ fn leftover_adapter_request(
             kind,
             max_rows,
             result_selection: selection,
+            parameter_sets: Vec::new(),
         }],
     };
     stamp_adapter_execute(req, type_env)
@@ -3103,12 +3104,17 @@ impl BatchByteBudget {
 ///
 /// # Errors
 ///
-/// Returns [`DbErr::Custom`] when `stmt.sql` or a TEXT bind contains U+0000.
+/// Returns [`DbErr::Custom`] when `stmt.sql` or a TEXT bind contains U+0000,
+/// or an execute-many statement is malformed.
 fn reject_nonportable_statement(index: usize, stmt: &TypedDbStatement) -> Result<(), DbErr> {
     require_portable_text(&stmt.sql)
         .map_err(|err| DbErr::Custom(format!("statement {index}: {err}")))?;
-    require_portable_text_binds(&stmt.parameters)
-        .map_err(|err| DbErr::Custom(format!("statement {index}: {err}")))?;
+    bookclerk_plugin_abi::validate_execute_many_shape(index, stmt)
+        .map_err(|err| DbErr::Custom(err.to_string()))?;
+    for set in stmt.bind_sets() {
+        require_portable_text_binds(set)
+            .map_err(|err| DbErr::Custom(format!("statement {index}: {err}")))?;
+    }
     Ok(())
 }
 
@@ -3913,6 +3919,199 @@ where
     }
 }
 
+/// True when `table` has a foreign key referencing itself, which rules
+/// out widening an execute-many `INSERT` (see
+/// [`crate::execute_many::self_reference_sql`]); an engine the bulk path
+/// does not serve answers true.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when the deadline passes or the catalog query fails.
+async fn refers_to_itself<C>(
+    txn: &C,
+    backend: sea_orm::DatabaseBackend,
+    table: &str,
+    session: &AtomicSession,
+) -> Result<bool, DbErr>
+where
+    C: ConnectionTrait,
+{
+    let Some(sql) = crate::execute_many::self_reference_sql(backend) else {
+        return Ok(true);
+    };
+    bound_statement_by_deadline(txn, backend, session).await?;
+    let row = txn
+        .query_one_raw(Statement::from_sql_and_values(
+            backend,
+            sql,
+            [SeaValue::from(table.to_string())],
+        ))
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Runs one execute-many statement ([`bookclerk_plugin_abi::db_execute_many`])
+/// whose single-row SQL is already lowered.
+///
+/// A qualifying `INSERT` goes as multi-row chunks
+/// ([`crate::execute_many::bulk_insert_shape`]); anything else runs the same
+/// SQL once per parameter set, so the engine reuses its prepared form. The
+/// result is what running the sets one by one gives: summed `rowsAffected`
+/// and, for `RETURNING`, the rows in set order under the statement's row and
+/// byte caps.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when a set fails, the deadline passes or the batch is
+/// cancelled between sets, or the result exceeds a cap.
+async fn run_execute_many<C>(
+    txn: &C,
+    backend: sea_orm::DatabaseBackend,
+    sql: &str,
+    stmt: &TypedDbStatement,
+    row_cap: u32,
+    stmt_caps: ExecCaps,
+    session: &AtomicSession,
+) -> Result<(StatementResult, usize), DbErr>
+where
+    C: ConnectionTrait + StreamTrait,
+{
+    let returns_rows = matches!(stmt.result_selection, DbResultSelection::Rows)
+        && !matches!(stmt.kind, DbPlanStatementKind::Execute);
+    if returns_rows {
+        return run_execute_many_returning(txn, backend, sql, stmt, row_cap, stmt_caps, session)
+            .await;
+    }
+    let width = stmt.parameter_sets.first().map_or(0, Vec::len);
+    let mut bulk = matches!(stmt.kind, DbPlanStatementKind::Execute)
+        .then(|| crate::execute_many::bulk_insert_shape(backend, sql, width))
+        .flatten();
+    if let Some(shape) = &bulk {
+        if refers_to_itself(txn, backend, shape.target(), session).await? {
+            bulk = None;
+        }
+    }
+    let mut affected = 0u64;
+    match bulk {
+        Some(shape) => {
+            for chunk in stmt.parameter_sets.chunks(shape.rows_per_chunk()) {
+                session.check(AtomicInterruptPhase::BetweenStatements)?;
+                bound_statement_by_deadline(txn, backend, session).await?;
+                let values: Vec<SeaValue> = chunk.iter().flatten().map(db_value_to_sea).collect();
+                let exec = txn
+                    .execute_raw(Statement::from_sql_and_values(
+                        backend,
+                        shape.chunk_sql(chunk.len()),
+                        values,
+                    ))
+                    .await?;
+                affected = affected.saturating_add(exec.rows_affected());
+            }
+        }
+        None => {
+            for set in &stmt.parameter_sets {
+                session.check(AtomicInterruptPhase::BetweenStatements)?;
+                bound_statement_by_deadline(txn, backend, session).await?;
+                let values: Vec<SeaValue> = set.iter().map(db_value_to_sea).collect();
+                let exec = txn
+                    .execute_raw(Statement::from_sql_and_values(backend, sql, values))
+                    .await?;
+                affected = affected.saturating_add(exec.rows_affected());
+            }
+        }
+    }
+    let result = if matches!(stmt.result_selection, DbResultSelection::Discard) {
+        StatementResult::from_affected(0)
+    } else {
+        StatementResult::from_affected(affected)
+    };
+    let encoded_len = reject_statement_result_bytes(&result, stmt_caps.max_result_bytes)?;
+    Ok((result, encoded_len))
+}
+
+/// The `RETURNING` arm of [`run_execute_many`]: runs each set, converts its
+/// rows at once and charges them against the statement's row and byte caps,
+/// so the rows held while later sets run never exceed what the reply may
+/// carry.
+///
+/// # Errors
+///
+/// Returns [`DbErr`] when a set fails, the deadline passes or the batch is
+/// cancelled between sets, or the rows so far exceed `maxResultRows` or
+/// `maxResultBytes`.
+async fn run_execute_many_returning<C>(
+    txn: &C,
+    backend: sea_orm::DatabaseBackend,
+    sql: &str,
+    stmt: &TypedDbStatement,
+    row_cap: u32,
+    stmt_caps: ExecCaps,
+    session: &AtomicSession,
+) -> Result<(StatementResult, usize), DbErr>
+where
+    C: ConnectionTrait + StreamTrait,
+{
+    let byte_cap = usize::try_from(stmt_caps.max_result_bytes).unwrap_or(usize::MAX);
+    let mut columns: Vec<DbColumn> = Vec::new();
+    let mut rows: Vec<DbRow> = Vec::new();
+    // Encoded bytes of the rows kept so far, without the result's header.
+    let mut row_bytes = 0usize;
+    for set in &stmt.parameter_sets {
+        session.check(AtomicInterruptPhase::BetweenStatements)?;
+        bound_statement_by_deadline(txn, backend, session).await?;
+        // What this set may still use; at least one byte so `0` keeps
+        // meaning "capped" rather than "uncapped".
+        let mut set_caps = stmt_caps;
+        if stmt_caps.max_result_bytes > 0 {
+            let left = byte_cap.saturating_sub(row_bytes).max(1);
+            set_caps.max_result_bytes = u32::try_from(left).unwrap_or(u32::MAX);
+        }
+        let values: Vec<SeaValue> = set.iter().map(db_value_to_sea).collect();
+        let engine_rows = collect_capped_query_results(
+            txn,
+            Statement::from_sql_and_values(backend, sql, values),
+            row_cap,
+            set_caps.max_result_bytes,
+        )
+        .await?;
+        let (part, part_len) =
+            statement_result_from_query_results(&engine_rows, stmt.kind, set_caps, row_cap)?;
+        let header_len = encoded_statement_result_bytes(&StatementResult {
+            columns: part.columns.clone(),
+            rows: Vec::new(),
+            rows_affected: 0,
+        })
+        .map_err(|err| DbErr::Custom(err.to_string()))?
+        .len();
+        row_bytes = row_bytes.saturating_add(part_len.saturating_sub(header_len));
+        if columns.is_empty() {
+            columns = part.columns;
+        }
+        rows.extend(part.rows);
+        if exceeds_result_row_cap(rows.len(), row_cap) {
+            let used = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+            return Err(DbErr::Custom(
+                LimitExceeded::new("maxResultRows", u64::from(row_cap), used).to_message(),
+            ));
+        }
+        if stmt_caps.max_result_bytes > 0 && row_bytes > byte_cap {
+            let used = u64::try_from(row_bytes).unwrap_or(u64::MAX);
+            return Err(DbErr::Custom(
+                LimitExceeded::new(
+                    "maxResultBytes",
+                    u64::from(stmt_caps.max_result_bytes),
+                    used,
+                )
+                .to_message(),
+            ));
+        }
+    }
+    let mut result = StatementResult::from_rows(columns, rows).map_err(DbErr::Custom)?;
+    result.rows_affected = rows_affected_for_kind(stmt.kind, result.rows.len());
+    let encoded_len = reject_statement_result_bytes(&result, stmt_caps.max_result_bytes)?;
+    Ok((result, encoded_len))
+}
+
 /// Statement loop for [`execute_typed_on_txn`] (no COMMIT / ROLLBACK).
 ///
 /// # Errors
@@ -3975,48 +4174,60 @@ where
             }
         };
         let sea_stmt = Statement::from_sql_and_values(backend, &sql, values);
-        let (stmt_result, encoded_len) = match stmt.result_selection {
-            DbResultSelection::Rows => {
-                if matches!(stmt.kind, DbPlanStatementKind::Execute) {
+        let (stmt_result, encoded_len) = if stmt.is_execute_many() {
+            run_execute_many(txn, backend, &sql, stmt, row_cap, stmt_caps, &session)
+                .await
+                .map_err(|err| budget.rewrite(err))?
+        } else {
+            match stmt.result_selection {
+                DbResultSelection::Rows => {
+                    if matches!(stmt.kind, DbPlanStatementKind::Execute) {
+                        let exec = txn.execute_raw(sea_stmt).await?;
+                        let result = StatementResult::from_affected(exec.rows_affected());
+                        let encoded_len =
+                            reject_statement_result_bytes(&result, stmt_caps.max_result_bytes)
+                                .map_err(|err| budget.rewrite(err))?;
+                        (result, encoded_len)
+                    } else {
+                        let engine_rows = collect_capped_query_results(
+                            txn,
+                            sea_stmt,
+                            row_cap,
+                            stmt_caps.max_result_bytes,
+                        )
+                        .await
+                        .map_err(|err| budget.rewrite(err))?;
+                        if engine_rows.is_empty()
+                            && backend == sea_orm::DatabaseBackend::Postgres
+                            && stmt.kind.wrap_select_limit()
+                        {
+                            // The probe gets only the time left, not a fresh
+                            // timeout counted from when the SELECT began.
+                            bound_statement_by_deadline(txn, backend, &session).await?;
+                            record_postgres_empty_result_columns(txn, &sql, &stmt.parameters)
+                                .await?;
+                        }
+                        statement_result_from_query_results(
+                            &engine_rows,
+                            stmt.kind,
+                            stmt_caps,
+                            row_cap,
+                        )
+                        .map_err(|err| budget.rewrite(err))?
+                    }
+                }
+                DbResultSelection::AffectedRows | DbResultSelection::Discard => {
                     let exec = txn.execute_raw(sea_stmt).await?;
-                    let result = StatementResult::from_affected(exec.rows_affected());
+                    let result = if matches!(stmt.result_selection, DbResultSelection::Discard) {
+                        StatementResult::from_affected(0)
+                    } else {
+                        StatementResult::from_affected(exec.rows_affected())
+                    };
                     let encoded_len =
                         reject_statement_result_bytes(&result, stmt_caps.max_result_bytes)
                             .map_err(|err| budget.rewrite(err))?;
                     (result, encoded_len)
-                } else {
-                    let engine_rows = collect_capped_query_results(
-                        txn,
-                        sea_stmt,
-                        row_cap,
-                        stmt_caps.max_result_bytes,
-                    )
-                    .await
-                    .map_err(|err| budget.rewrite(err))?;
-                    if engine_rows.is_empty()
-                        && backend == sea_orm::DatabaseBackend::Postgres
-                        && stmt.kind.wrap_select_limit()
-                    {
-                        // The probe gets only the time left, not a fresh
-                        // timeout counted from when the SELECT began.
-                        bound_statement_by_deadline(txn, backend, &session).await?;
-                        record_postgres_empty_result_columns(txn, &sql, &stmt.parameters).await?;
-                    }
-                    statement_result_from_query_results(&engine_rows, stmt.kind, stmt_caps, row_cap)
-                        .map_err(|err| budget.rewrite(err))?
                 }
-            }
-            DbResultSelection::AffectedRows | DbResultSelection::Discard => {
-                let exec = txn.execute_raw(sea_stmt).await?;
-                let result = if matches!(stmt.result_selection, DbResultSelection::Discard) {
-                    StatementResult::from_affected(0)
-                } else {
-                    StatementResult::from_affected(exec.rows_affected())
-                };
-                let encoded_len =
-                    reject_statement_result_bytes(&result, stmt_caps.max_result_bytes)
-                        .map_err(|err| budget.rewrite(err))?;
-                (result, encoded_len)
             }
         };
         budget.admit(encoded_len)?;
@@ -4311,9 +4522,114 @@ where
         };
         let sea_stmt = Statement::from_sql_and_values(backend, &sql, values);
         let mut streamed_here = false;
-        let (mut stmt_result, encoded_len) = match stmt.result_selection {
-            DbResultSelection::Rows => {
-                if matches!(stmt.kind, DbPlanStatementKind::Execute) {
+        let (mut stmt_result, encoded_len) = if stmt.is_execute_many() {
+            match run_execute_many(&txn, backend, &sql, stmt, row_cap, stmt_caps, &session).await {
+                Ok(ran) => ran,
+                Err(err) => {
+                    let _ = txn.rollback().await;
+                    let _ = take_txn_fault();
+                    return Err(budget.rewrite(err));
+                }
+            }
+        } else {
+            match stmt.result_selection {
+                DbResultSelection::Rows => {
+                    if matches!(stmt.kind, DbPlanStatementKind::Execute) {
+                        let exec = match txn.execute_raw(sea_stmt).await {
+                            Ok(exec) => exec,
+                            Err(err) => {
+                                let _ = txn.rollback().await;
+                                let _ = take_txn_fault();
+                                return Err(err);
+                            }
+                        };
+                        let result = StatementResult::from_affected(exec.rows_affected());
+                        match reject_statement_result_bytes(&result, stmt_caps.max_result_bytes) {
+                            Ok(encoded_len) => (result, encoded_len),
+                            Err(err) => {
+                                let _ = txn.rollback().await;
+                                let _ = take_txn_fault();
+                                return Err(budget.rewrite(err));
+                            }
+                        }
+                    } else if let (Some(sink), DbPlanStatementKind::Select) = (sink, stmt.kind) {
+                        streamed_here = true;
+                        // Each streamed statement is held to the time left, not
+                        // a timeout set when the batch began.
+                        if let Err(err) = bound_statement_by_deadline(&txn, backend, &session).await
+                        {
+                            let _ = txn.rollback().await;
+                            let _ = take_txn_fault();
+                            return Err(err);
+                        }
+                        let index = u32::try_from(idx).unwrap_or(u32::MAX);
+                        match stream_query_statement(
+                            &txn,
+                            backend,
+                            sea_stmt,
+                            &sql,
+                            &stmt.parameters,
+                            stmt.kind.wrap_select_limit(),
+                            stmt_caps,
+                            row_cap,
+                            index,
+                            sink,
+                            session.deadline_unix_ms,
+                        )
+                        .await
+                        {
+                            Ok(streamed) => streamed,
+                            Err(err) => {
+                                let _ = txn.rollback().await;
+                                let _ = take_txn_fault();
+                                return Err(budget.rewrite(err));
+                            }
+                        }
+                    } else {
+                        let engine_rows = match collect_capped_query_results(
+                            &txn,
+                            sea_stmt,
+                            row_cap,
+                            stmt_caps.max_result_bytes,
+                        )
+                        .await
+                        {
+                            Ok(rows) => rows,
+                            Err(err) => {
+                                let _ = txn.rollback().await;
+                                let _ = take_txn_fault();
+                                return Err(budget.rewrite(err));
+                            }
+                        };
+                        if engine_rows.is_empty()
+                            && backend == sea_orm::DatabaseBackend::Postgres
+                            && stmt.kind.wrap_select_limit()
+                        {
+                            if let Err(err) =
+                                record_postgres_empty_result_columns(&txn, &sql, &stmt.parameters)
+                                    .await
+                            {
+                                let _ = txn.rollback().await;
+                                let _ = take_txn_fault();
+                                return Err(err);
+                            }
+                        }
+                        match statement_result_from_query_results(
+                            &engine_rows,
+                            stmt.kind,
+                            stmt_caps,
+                            row_cap,
+                        ) {
+                            Ok(admitted) => admitted,
+                            Err(err) => {
+                                let _ = txn.rollback().await;
+                                let _ = take_txn_fault();
+                                return Err(budget.rewrite(err));
+                            }
+                        }
+                    }
+                }
+                DbResultSelection::AffectedRows | DbResultSelection::Discard => {
                     let exec = match txn.execute_raw(sea_stmt).await {
                         Ok(exec) => exec,
                         Err(err) => {
@@ -4322,7 +4638,11 @@ where
                             return Err(err);
                         }
                     };
-                    let result = StatementResult::from_affected(exec.rows_affected());
+                    let result = if matches!(stmt.result_selection, DbResultSelection::Discard) {
+                        StatementResult::from_affected(0)
+                    } else {
+                        StatementResult::from_affected(exec.rows_affected())
+                    };
                     match reject_statement_result_bytes(&result, stmt_caps.max_result_bytes) {
                         Ok(encoded_len) => (result, encoded_len),
                         Err(err) => {
@@ -4330,102 +4650,6 @@ where
                             let _ = take_txn_fault();
                             return Err(budget.rewrite(err));
                         }
-                    }
-                } else if let (Some(sink), DbPlanStatementKind::Select) = (sink, stmt.kind) {
-                    streamed_here = true;
-                    // Each streamed statement is held to the time left, not
-                    // a timeout set when the batch began.
-                    if let Err(err) = bound_statement_by_deadline(&txn, backend, &session).await {
-                        let _ = txn.rollback().await;
-                        let _ = take_txn_fault();
-                        return Err(err);
-                    }
-                    let index = u32::try_from(idx).unwrap_or(u32::MAX);
-                    match stream_query_statement(
-                        &txn,
-                        backend,
-                        sea_stmt,
-                        &sql,
-                        &stmt.parameters,
-                        stmt.kind.wrap_select_limit(),
-                        stmt_caps,
-                        row_cap,
-                        index,
-                        sink,
-                        session.deadline_unix_ms,
-                    )
-                    .await
-                    {
-                        Ok(streamed) => streamed,
-                        Err(err) => {
-                            let _ = txn.rollback().await;
-                            let _ = take_txn_fault();
-                            return Err(budget.rewrite(err));
-                        }
-                    }
-                } else {
-                    let engine_rows = match collect_capped_query_results(
-                        &txn,
-                        sea_stmt,
-                        row_cap,
-                        stmt_caps.max_result_bytes,
-                    )
-                    .await
-                    {
-                        Ok(rows) => rows,
-                        Err(err) => {
-                            let _ = txn.rollback().await;
-                            let _ = take_txn_fault();
-                            return Err(budget.rewrite(err));
-                        }
-                    };
-                    if engine_rows.is_empty()
-                        && backend == sea_orm::DatabaseBackend::Postgres
-                        && stmt.kind.wrap_select_limit()
-                    {
-                        if let Err(err) =
-                            record_postgres_empty_result_columns(&txn, &sql, &stmt.parameters).await
-                        {
-                            let _ = txn.rollback().await;
-                            let _ = take_txn_fault();
-                            return Err(err);
-                        }
-                    }
-                    match statement_result_from_query_results(
-                        &engine_rows,
-                        stmt.kind,
-                        stmt_caps,
-                        row_cap,
-                    ) {
-                        Ok(admitted) => admitted,
-                        Err(err) => {
-                            let _ = txn.rollback().await;
-                            let _ = take_txn_fault();
-                            return Err(budget.rewrite(err));
-                        }
-                    }
-                }
-            }
-            DbResultSelection::AffectedRows | DbResultSelection::Discard => {
-                let exec = match txn.execute_raw(sea_stmt).await {
-                    Ok(exec) => exec,
-                    Err(err) => {
-                        let _ = txn.rollback().await;
-                        let _ = take_txn_fault();
-                        return Err(err);
-                    }
-                };
-                let result = if matches!(stmt.result_selection, DbResultSelection::Discard) {
-                    StatementResult::from_affected(0)
-                } else {
-                    StatementResult::from_affected(exec.rows_affected())
-                };
-                match reject_statement_result_bytes(&result, stmt_caps.max_result_bytes) {
-                    Ok(encoded_len) => (result, encoded_len),
-                    Err(err) => {
-                        let _ = txn.rollback().await;
-                        let _ = take_txn_fault();
-                        return Err(budget.rewrite(err));
                     }
                 }
             }
@@ -5201,6 +5425,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let proofs = proofs_for_host_plan(&req, &SqlTypeEnv::new())
@@ -5225,6 +5450,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
                 TypedDbStatement {
                     sql: "CREATE TABLE IF NOT EXISTS bookclerk_schema_migrations (\
@@ -5235,6 +5461,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
                 TypedDbStatement {
                     sql: "PRAGMA user_version = 1".into(),
@@ -5242,6 +5469,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
                 TypedDbStatement {
                     sql: "INSERT INTO bookclerk_schema_migrations (version, checksum, app_version, applied_at) \
@@ -5251,6 +5479,7 @@ mod tests {
                     kind: DbPlanStatementKind::Execute,
                     max_rows: 0,
                     result_selection: DbResultSelection::AffectedRows,
+                    parameter_sets: Vec::new(),
                 },
             ],
         };
@@ -5271,6 +5500,7 @@ mod tests {
             } else {
                 DbResultSelection::AffectedRows
             },
+            parameter_sets: Vec::new(),
         }
     }
 
@@ -5330,6 +5560,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 1,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let proof = ResolvedStatement::bound_empty("SELECT 2");
@@ -5351,6 +5582,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 8,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let envelope = stamp_adapter_execute(req, &env).expect("stamp leftover");
@@ -5378,6 +5610,7 @@ mod tests {
                 kind: DbPlanStatementKind::Select,
                 max_rows: 0,
                 result_selection: DbResultSelection::Rows,
+                parameter_sets: Vec::new(),
             }],
         };
         let envelope = stamp_adapter_execute(req, &env).expect("stamp leftover query");
