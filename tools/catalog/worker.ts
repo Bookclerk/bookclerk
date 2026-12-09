@@ -1,8 +1,8 @@
 // Bookclerk global catalog Worker (docs/adr/global-catalog.md).
 //
 // Served under api.bookclerk.app/catalog/ once deployed. This first version
-// answers health checks only; lookups read the static Parquet files in R2
-// through the CDN and never reach the Worker.
+// answers health checks only; batched lookups, which read the Parquet files
+// in the private R2 bucket, come next.
 
 /** Path prefix the Worker serves under on the shared API host. */
 export const BASE_PATH = "/catalog";

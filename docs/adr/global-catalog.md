@@ -1,7 +1,9 @@
 # ADR: Global catalog
 
 - **Status:** Accepted
-- **Date:** 2026-12-09
+- **Date:** 2026-12-09 (revised the same day: access through one
+  batching Worker, a private bucket, terms of service instead of CC0, and
+  vector files)
 - **Related:** [Library data model](library-data-model.md),
   [Library catalog network](library-catalog-network.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
@@ -24,7 +26,8 @@ A shared catalog fixes that, but it has to:
 - start from Open Library's monthly dumps (about 9.2 GB of editions,
   2.9 GB of works and 0.5 GB of authors, gzip) and grow with facts that
   nodes have already resolved;
-- cost little to run, since it serves free installs;
+- cost little to run, since it serves free installs: at most about $40 a
+  month in all, and bounded however many installs use it;
 - reveal as little as possible about what any library holds;
 - resist poisoning by a node that sends false facts;
 - reach nodes only through a plugin, so the host gains no special case.
@@ -48,17 +51,50 @@ expressions and editions are minted in the work's bucket, so the records
 of one work live in the same files. Ids are minted once and kept across
 imports.
 
-### Storage: Parquet bases in R2, a D1 overlay
+### Storage: Parquet bases in a private R2 bucket, a D1 overlay
 
 The read-only bases, Open Library and Podcast Index, are Apache Parquet
-files in R2, served through the CDN and read with HTTP range requests by
+files in an R2 bucket that has no public access. The Worker reads them
+with range requests through
 [hyparquet](https://github.com/hyparam/hyparquet), a dependency-free
-JavaScript reader. A lookup never runs the Worker.
+JavaScript reader, and keeps what it reads in Cloudflare's cache, so a
+repeated read costs neither a bucket operation nor egress.
 
 D1 holds only the mutable overlay: node contributions, merges, reviews
 and the credit ledger. The Worker exports overlay changes to R2 every hour
-as small Parquet delta files, so nodes read the base plus recent deltas
-from the CDN as well.
+as small Parquet delta files and reads the base plus recent deltas.
+
+### Access: one batching Worker
+
+Every read goes through the Worker; nothing in the bucket is served
+directly. A request carries the catalog plugin's key and up to 50
+lookups, so one Worker request answers a node's whole batch:
+
+- The Worker checks the key and its tier, then counts the request
+  against that key with Workers' rate-limiting binding, which can count
+  by any key at no extra cost. Tiers set the allowance: a baseline for
+  every install, more for contributors, and paid tiers later if the
+  project sells access.
+- A per-IP rate-limit rule (available on the free plan) and Cloudflare's
+  DDoS protection stop floods before the Worker runs. Blocked requests
+  are not billed, and requests never reach the bucket unless the Worker
+  makes them.
+- At 10,000 nodes doing about 200 lookups a day, that is about 1.2
+  million Worker requests a month, inside what Workers Paid includes;
+  100,000 nodes add about $0.60. Workers have no hard spending cap, so a
+  usage alert watches the bill.
+
+Alternatives considered:
+
+- **Public files behind the CDN.** Free to serve, but there is no key,
+  no quota and nothing to sell, and requests for files that do not exist
+  reach the bucket and are billed.
+- **WAF token authentication with a Snippet** (signed tokens checked
+  before the cache). A flat $20 a month for the Pro plan, but Pro limits
+  rates only by IP and cannot revoke a single token.
+- **Vectorize** for embeddings. It counts every stored vector again each
+  month as query usage, about $40 a month for one model at 10 million
+  works, against cents for files.
 
 Alternatives considered:
 
@@ -94,8 +130,21 @@ holds each row group's key range, so a reader:
 2. reads the one row group whose range covers the key (about 55 KB);
 3. reads the record from the record file of the id's bucket.
 
-Each request reveals a shard and a row group, a group of about 1,500
-identifiers, never the identifier itself.
+Nodes send the first 20 bits of each key, never the key or the
+identifier. The Worker answers with every row under that prefix (about
+100) and the node keeps the one that matches, so the Worker learns a set
+of about 100 identifiers, not which one a library holds.
+
+### Vectors
+
+Embeddings of works are computed outside Cloudflare (on a maintainer's
+GPU) and uploaded as files, one per model and catalog bucket, of
+fixed-width int8 vectors (384 bytes for bekko, 640 for harrier). A
+work's record holds its row in that file, so the Worker fetches one
+vector with a single range read. About 10 million works take about
+10 GB for both models. Re-embedded works go out as delta files. Search by
+meaning, when it comes, uses cluster files in the same bucket rather than
+a hosted vector database.
 
 ### Open Library import
 
@@ -200,13 +249,15 @@ cut when its claims are contradicted. Access tiers follow vested facts
 over 90 days, with no penalty for taking more than giving: the Open
 Library base and a baseline allowance are free to every install, and
 credit raises limits. The catalog plugin has its own Ed25519 key, not the
-node's identity. No IP addresses are stored. A paid API, if offered,
-sells rate and support, not the data.
+node's identity. No IP addresses are stored.
 
 ### Data and licensing
 
-- Book facts are published under CC0, as Open Library's are.
-  Descriptions and reviews keep their own terms.
+- The catalog's own dataset (merged, corrected and contributed facts) is
+  offered under the project's terms of service, not CC0. Open Library's
+  and Wikidata's dumps stay CC0 at their source; the project may sell
+  access to its dataset to support itself. Descriptions and reviews keep
+  their own terms.
 - Patron reviews and ratings are opt-in per patron, under a pen name,
   CC BY 4.0. They land on the edition and roll up to the expression and
   work; aggregates show only with at least five raters.
@@ -221,9 +272,8 @@ sells rate and support, not the data.
 - Podcast Index's weekly feeds dump is imported. Episodes come from nodes.
 - v1 looks up identifiers only. Search by meaning over embeddings may come
   later; there is no text search on titles.
-- Catalog packs (bulk downloads) are not part of v1: R2 has no egress
-  fees and CDN hits never reach the bucket, so nodes look books up
-  instead.
+- Catalog packs (bulk downloads) are not part of v1: nodes look books
+  up in batches instead.
 
 ### Node side
 
@@ -234,8 +284,9 @@ in the plugin contract and all three SDKs together.
 
 ## Consequences
 
-- Running costs stay near R2's free tier at launch: storage beyond 10 GB
-  is a few cents a month, and CDN cache hits are not bucket reads.
+- Running costs stay near the Workers Paid plan's included usage: about
+  $5 to $10 a month with storage and imports, and every read is counted
+  against a key.
 - Updates to the base wait for the next import; node contributions
   appear within an hour through the overlay deltas.
 - Every untrusted boundary here (dump lines, gzip data, identifiers, and
@@ -243,8 +294,9 @@ in the plugin contract and all three SDKs together.
   tests in the Worker's own language, checked against an independent
   oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts` and
   `identifiers.ts` against independent checks of their output.
-- Lookups take a cached footer and one or two range requests. A cold
-  footer adds one request per shard.
-- The licensing questions (the CC0 publication, descriptions, reviews and
+- A node's lookup is one Worker request per batch of up to 50; the Worker
+  takes a cached footer and one or two cached range reads per lookup.
+- The licensing questions (terms of service for the dataset, database
+  rights, the contributor terms, descriptions, reviews and
   the reuse of Open Library and Podcast Index data) go to legal review
   with the contributor agreement.
