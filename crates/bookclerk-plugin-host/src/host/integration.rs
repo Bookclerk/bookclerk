@@ -997,6 +997,51 @@ impl Integration for ExternalIntegration {
             .await?)
     }
 
+    async fn observability_query(
+        &self,
+        request: bookclerk_plugin_abi::ObservabilityQuery,
+    ) -> bookclerk_integrations::Result<
+        std::result::Result<
+            bookclerk_plugin_abi::observability::CheckedQueryRows,
+            bookclerk_plugin_abi::PluginError,
+        >,
+    > {
+        if !self.observability.as_ref().is_some_and(|table| table.store) {
+            return Ok(Err(bookclerk_plugin_abi::PluginError::forbidden(
+                "this plugin is not an approved observability store",
+            )));
+        }
+        let max_rows = request.max_rows;
+        let answer = self
+            .session
+            .observability_destination(move |destination| async move {
+                Ok(
+                    tokio::time::timeout(OBSERVABILITY_CALL_TIMEOUT, destination.query(request))
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(bookclerk_plugin_abi::PluginError::deadline_exceeded(
+                                format!(
+                                    "the query took longer than {} s",
+                                    OBSERVABILITY_CALL_TIMEOUT.as_secs()
+                                ),
+                            ))
+                        }),
+                )
+            })
+            .await?;
+        // The rows are the plugin's: shape, size and text are checked here
+        // before anyone sees them.
+        Ok(answer.and_then(|rows| {
+            bookclerk_plugin_abi::observability::checked_query_rows(&rows, max_rows).map_err(
+                |err| {
+                    bookclerk_plugin_abi::PluginError::internal(format!(
+                        "the store answered a malformed query result: {err}"
+                    ))
+                },
+            )
+        }))
+    }
+
     async fn notify_send(
         &self,
         params: bookclerk_plugin_abi::NotifySendParams,

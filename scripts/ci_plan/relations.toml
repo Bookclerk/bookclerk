@@ -137,6 +137,8 @@ paths = [
     "fuzz/oracles/notifier_reply.rs",
     "fuzz/corpus/observability_reply/**",
     "fuzz/oracles/observability_reply.rs",
+    "fuzz/corpus/observability_query_reply/**",
+    "fuzz/oracles/observability_query_reply.rs",
     "fuzz/corpus/notify_address_body/**",
     "fuzz/oracles/notify_address_body.rs",
     "fuzz/corpus/notify_raise/**",
@@ -161,6 +163,17 @@ paths = [
     "fuzz/oracles/origin_request.rs",
     "fuzz/corpus/sign_in_answer/**",
     "fuzz/oracles/sign_in_answer.rs",
+]
+
+[[test_input]]
+package = "bookclerk-plugin-observability-store"
+paths = [
+    "fuzz/corpus/observability_store_file/**",
+    "fuzz/oracles/observability_store_file.rs",
+    "fuzz/corpus/observability_store_query/**",
+    "fuzz/oracles/observability_store_query.rs",
+    "fuzz/corpus/observability_store_key/**",
+    "fuzz/oracles/observability_store_key.rs",
 ]
 
 [[test_input]]

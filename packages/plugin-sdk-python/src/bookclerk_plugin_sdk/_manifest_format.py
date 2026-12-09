@@ -339,6 +339,7 @@ def _observability(src: Table | None) -> Any:
             ("max_batch_records", _int(src, "max_batch_records", 10_000)),
             ("max_record_bytes", _int(src, "max_record_bytes", 256 * 1024)),
             ("flush_interval", _int(src, "flush_interval", 10)),
+            ("store", _true_only(src, "store")),
         ]
     )
 

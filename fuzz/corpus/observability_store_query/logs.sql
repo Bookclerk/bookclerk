@@ -1,0 +1,1 @@
+SELECT time, body FROM logs ORDER BY 1 DESC

@@ -45,20 +45,26 @@ fn plan(records: u32, encoding: ObservabilityEncodingKind) -> Plan {
         r#"{"enabled":true,"logs":{"invocation_logs":false,"destinations":["sink"]},"metrics":{"enabled":false}}"#,
     )
     .unwrap();
-    Plan::resolve(&settings, encode::ResourceBase::default(), |_| {
-        Some(RunningDestination {
-            key: DestinationKey("inst".into()),
-            manifest: ObservabilityManifest {
-                signals: vec![ObservabilitySignalKind::Logs],
-                encoding,
-                temporality: TemporalityKind::Cumulative,
-                max_batch_bytes: 64 * 1024,
-                max_batch_records: records,
-                max_record_bytes: 4096,
-                flush_interval: 2,
-            },
-        })
-    })
+    Plan::resolve(
+        &settings,
+        encode::ResourceBase::default(),
+        |_| {
+            Some(RunningDestination {
+                key: DestinationKey("inst".into()),
+                manifest: ObservabilityManifest {
+                    signals: vec![ObservabilitySignalKind::Logs],
+                    encoding,
+                    temporality: TemporalityKind::Cumulative,
+                    max_batch_bytes: 64 * 1024,
+                    max_batch_records: records,
+                    max_record_bytes: 4096,
+                    flush_interval: 2,
+                    store: false,
+                },
+            })
+        },
+        &[],
+    )
     .0
 }
 
@@ -365,20 +371,26 @@ fn plan_for(
     max_record_bytes: u32,
 ) -> Plan {
     let settings: ObservabilitySettingsV1 = serde_json::from_str(settings).unwrap();
-    Plan::resolve(&settings, encode::ResourceBase::default(), |_| {
-        Some(RunningDestination {
-            key: DestinationKey("inst".into()),
-            manifest: ObservabilityManifest {
-                signals: signals.clone(),
-                encoding: ObservabilityEncodingKind::OtlpProtobuf,
-                temporality: TemporalityKind::Delta,
-                max_batch_bytes,
-                max_batch_records: 100,
-                max_record_bytes,
-                flush_interval: 1,
-            },
-        })
-    })
+    Plan::resolve(
+        &settings,
+        encode::ResourceBase::default(),
+        |_| {
+            Some(RunningDestination {
+                key: DestinationKey("inst".into()),
+                manifest: ObservabilityManifest {
+                    signals: signals.clone(),
+                    encoding: ObservabilityEncodingKind::OtlpProtobuf,
+                    temporality: TemporalityKind::Delta,
+                    max_batch_bytes,
+                    max_batch_records: 100,
+                    max_record_bytes,
+                    flush_interval: 1,
+                    store: false,
+                },
+            })
+        },
+        &[],
+    )
     .0
 }
 

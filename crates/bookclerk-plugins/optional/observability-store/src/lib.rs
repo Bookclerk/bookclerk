@@ -1,0 +1,22 @@
+//! Local observability store: keeps logs, spans and metrics in the
+//! operator's bucket as Parquet and answers read-only SQL over them.
+//!
+//! The host routes every signal an operator marks `persist` to the store
+//! (`[observability] store = true`). [`decode`] turns each OTLP batch into
+//! Arrow rows, [`hot`] holds them in memory, [`files`] pages them out as one
+//! zstd Parquet file per table and hour, and [`query`] runs DataFusion over
+//! memory and the files a query's range reaches. [`store`] ties them
+//! together and [`worker`] serves it as the `observabilityDestination`
+//! entrypoint.
+
+pub mod decode;
+pub mod files;
+pub mod hot;
+pub mod query;
+pub mod schema;
+pub mod settings;
+pub mod store;
+pub mod worker;
+
+#[cfg(test)]
+mod store_tests;

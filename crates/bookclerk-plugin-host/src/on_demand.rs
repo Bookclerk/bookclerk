@@ -80,6 +80,15 @@ pub fn activates_on_demand(manifest: &PluginManifest) -> bool {
 /// * `grant` - the instance's approved grant.
 #[must_use]
 pub(crate) fn state_survives_sleep(manifest: &PluginManifest, grant: &crate::PluginGrant) -> bool {
+    // A local observability store keeps its hot window in memory, so it
+    // stays resident like a storage guest with a live watch.
+    if manifest
+        .observability
+        .as_ref()
+        .is_some_and(|table| table.store)
+    {
+        return false;
+    }
     if !manifest.has_entrypoint(crate::Entrypoint::RemoteLibrary) {
         return true;
     }
@@ -663,6 +672,19 @@ impl Integration for OnDemandIntegration {
     > {
         let (guest, _busy) = self.awake().await?;
         guest.observability_send(batch).await
+    }
+
+    async fn observability_query(
+        &self,
+        request: bookclerk_plugin_abi::ObservabilityQuery,
+    ) -> bookclerk_integrations::Result<
+        Result<
+            bookclerk_plugin_abi::observability::CheckedQueryRows,
+            bookclerk_plugin_abi::PluginError,
+        >,
+    > {
+        let (guest, _busy) = self.awake().await?;
+        guest.observability_query(request).await
     }
 
     async fn notify_send(

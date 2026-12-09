@@ -238,6 +238,34 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.observability_query_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "A local store's query reply (column names and rows of typed cells, checked against the column, row and byte caps before the host serves them)"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
+[targets.observability_store_query]
+crate = "bookclerk-plugin-observability-store"
+boundary = "The SQL an operator sends to a local observability store through POST /api/observability/query (the tables it may name, the read-only refusal and the answer's shape)"
+input_from = "operator"
+side = "guest"
+artifacts = ["bookclerk"]
+
+[targets.observability_store_key]
+crate = "bookclerk-plugin-observability-store"
+boundary = "An object key a local observability store's FILES bucket lists back (the table, row range, writer and sequence it trusts for query admission, retention and deduplication)"
+input_from = "storage"
+side = "guest"
+artifacts = ["bookclerk"]
+
+[targets.observability_store_file]
+crate = "bookclerk-plugin-observability-store"
+boundary = "A Parquet file a local observability store reads back from its FILES bucket for a query (its columns, time column and values)"
+input_from = "storage"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.observability_settings]
 crate = "bookclerk-observability"
 boundary = "The library's observability settings document an operator sends: its tables, options, rates, levels, destination names and routes"

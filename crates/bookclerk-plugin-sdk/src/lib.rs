@@ -112,6 +112,7 @@ pub use sockets::{
 };
 
 pub use bookclerk_plugin_abi::ai;
+pub use bookclerk_plugin_abi::observability::MAX_OBSERVABILITY_QUERY_COLUMN_BYTES;
 pub use bookclerk_plugin_abi::provision;
 pub use bookclerk_plugin_abi::sign_in;
 pub use bookclerk_plugin_abi::{
@@ -190,9 +191,11 @@ pub use bookclerk_plugin_abi::{
 pub use bookclerk_plugin_abi::{
     MetricsTemporality, ObservabilityBatch, ObservabilityDestination,
     ObservabilityDestinationClient, ObservabilityEncoding, ObservabilityOutcome,
-    ObservabilityPartial, ObservabilityRetry, ObservabilitySignal, MAX_OBSERVABILITY_BATCH_BYTES,
-    MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_RETRY_AFTER_MS,
-    OBSERVABILITY_CALL_DEADLINE_MS,
+    ObservabilityPartial, ObservabilityQuery, ObservabilityRetry, ObservabilityRows,
+    ObservabilitySignal, MAX_OBSERVABILITY_BATCH_BYTES, MAX_OBSERVABILITY_MESSAGE_BYTES,
+    MAX_OBSERVABILITY_QUERY_COLUMNS, MAX_OBSERVABILITY_QUERY_REPLY_BYTES,
+    MAX_OBSERVABILITY_QUERY_ROWS, MAX_OBSERVABILITY_QUERY_SQL_BYTES,
+    MAX_OBSERVABILITY_RETRY_AFTER_MS, OBSERVABILITY_CALL_DEADLINE_MS,
 };
 pub use bookclerk_plugin_abi::{
     NetworkGrant, SettingGrantState, SettingNetwork, SettingNetworkGrant, MAX_NETWORK_GRANT_ENTRIES,

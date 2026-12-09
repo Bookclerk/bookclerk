@@ -4187,8 +4187,16 @@ async fn ask_siblings_to_stop(
         if !running(gateway) && !guest.is_some_and(running) {
             return;
         }
-        identities.terminate_matching();
         let deadline = tokio::time::Instant::now() + SIBLING_STOP_GRACE;
+        // The native guest stops first, while the gateway still forwards
+        // its calls: a guest that writes on stop (the observability store
+        // pages its memory out to its bucket) needs that path. Then the
+        // gateway, within the same grace.
+        identities.terminate_guest();
+        while guest.is_some_and(running) && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        identities.terminate_gateway();
         while (running(gateway) || guest.is_some_and(running))
             && tokio::time::Instant::now() < deadline
         {

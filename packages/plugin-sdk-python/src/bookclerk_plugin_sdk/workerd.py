@@ -3960,7 +3960,7 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
     :func:`otlp_outcome` turns an OTLP/HTTP answer into the right outcome.
     """
 
-    bookclerk_methods = ("health", "logs", "traces", "metrics")
+    bookclerk_methods = ("health", "logs", "traces", "metrics", "query")
 
     async def health(self) -> abi.HealthOk:
         """Report whether the platform can be reached (``HealthOk``)."""
@@ -3977,6 +3977,15 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
     async def metrics(self, _batch: abi.ObservabilityBatch) -> abi.ObservabilityOutcome:
         """Send one ``ExportMetricsServiceRequest`` (``ObservabilityOutcome``)."""
         raise _unsupported("metrics")
+
+    async def query(self, _request: abi.ObservabilityQuery) -> abi.ObservabilityRows:
+        """Answer a read-only SQL query over what a local store keeps.
+
+        Only a store (``[observability] store = true``) overrides this; the
+        default answers ``unsupported``. ``rows`` is one UTF-8 JSON array of
+        arrays, one scalar per column.
+        """
+        raise _unsupported("query")
 
 
 _OTLP_RETRYABLE_STATUSES = frozenset({408, 429, 502, 503, 504})

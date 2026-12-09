@@ -1,0 +1,1 @@
+WITH recent AS (SELECT * FROM logs) SELECT count(*) FROM recent

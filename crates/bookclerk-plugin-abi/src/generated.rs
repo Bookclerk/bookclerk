@@ -5723,6 +5723,45 @@ pub enum ObservabilityOutcome {
     Failed(String),
 }
 
+/// One read-only query of a local store's logs, spans and metrics.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservabilityQuery {
+    /// One SQL `SELECT` (or `WITH ... SELECT`) over the `logs`, `spans` and
+    /// `metrics` tables, at most `maxObservabilityQuerySqlBytes`.
+    #[serde(default)]
+    pub sql: String,
+    /// Oldest record time the query reads, in nanoseconds since the Unix
+    /// epoch; the store skips files wholly older.
+    #[serde(default)]
+    pub start_time_unix_nano: u64,
+    /// Record time the query reads up to (exclusive), in nanoseconds since the
+    /// Unix epoch; the store skips files wholly newer.
+    #[serde(default)]
+    pub end_time_unix_nano: u64,
+    /// Most rows to answer, 1 to `maxObservabilityQueryRows`.
+    #[serde(default)]
+    pub max_rows: u32,
+}
+
+/// The rows a query answered.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservabilityRows {
+    /// Column names in result order, at most `maxObservabilityQueryColumns`.
+    #[serde(default)]
+    pub columns: Vec<String>,
+    /// The rows as one UTF-8 JSON array of arrays, one value per column (a
+    /// string, number, boolean or null), at most
+    /// `maxObservabilityQueryReplyBytes`.
+    #[serde(default, with = "crate::json_bytes::b64")]
+    pub rows: Vec<u8>,
+    /// Whether rows were left out (more matched than `maxRows`, or the rows
+    /// did not fit `maxObservabilityQueryReplyBytes`).
+    #[serde(default)]
+    pub truncated: bool,
+}
+
 /// Encode a [`EventConsumerSpec`] onto a Cap'n Proto builder.
 ///
 /// # Errors
@@ -13551,9 +13590,108 @@ pub fn read_observability_reply(
     }
 }
 
+/// Encode a [`ObservabilityQuery`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_observability_query(
+    mut b: plugin_capnp::observability_query::Builder<'_>,
+    v: &ObservabilityQuery,
+) -> capnp::Result<()> {
+    b.set_sql(&v.sql);
+    b.set_start_time_unix_nano(v.start_time_unix_nano);
+    b.set_end_time_unix_nano(v.end_time_unix_nano);
+    b.set_max_rows(v.max_rows);
+    Ok(())
+}
+
+/// Decode a [`ObservabilityQuery`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_observability_query(
+    r: plugin_capnp::observability_query::Reader<'_>,
+) -> capnp::Result<ObservabilityQuery> {
+    Ok(ObservabilityQuery {
+        sql: r.get_sql()?.to_string()?,
+        start_time_unix_nano: r.get_start_time_unix_nano(),
+        end_time_unix_nano: r.get_end_time_unix_nano(),
+        max_rows: r.get_max_rows(),
+    })
+}
+
+/// Encode a [`ObservabilityRows`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_observability_rows(
+    mut b: plugin_capnp::observability_rows::Builder<'_>,
+    v: &ObservabilityRows,
+) -> capnp::Result<()> {
+    {
+        let mut items = b.reborrow().init_columns(list_len(v.columns.len())?);
+        for (i, item) in v.columns.iter().enumerate() {
+            items.set(list_len(i)?, item);
+        }
+    }
+    b.set_rows(&v.rows);
+    b.set_truncated(v.truncated);
+    Ok(())
+}
+
+/// Decode a [`ObservabilityRows`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_observability_rows(
+    r: plugin_capnp::observability_rows::Reader<'_>,
+) -> capnp::Result<ObservabilityRows> {
+    Ok(ObservabilityRows {
+        columns: read_text_list(r.get_columns()?)?,
+        rows: r.get_rows()?.to_vec(),
+        truncated: r.get_truncated(),
+    })
+}
+
+/// Encode a `ObservabilityQueryReply` union from a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_observability_query_reply(
+    b: plugin_capnp::observability_query_reply::Builder<'_>,
+    v: &Result<ObservabilityRows, crate::PluginError>,
+) -> capnp::Result<()> {
+    match v {
+        Ok(ok) => write_observability_rows(b.init_ok(), ok),
+        Err(err) => {
+            crate::rpc::write_error(b.init_err(), err);
+            Ok(())
+        }
+    }
+}
+
+/// Decode a `ObservabilityQueryReply` union into a typed result.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+pub fn read_observability_query_reply(
+    r: plugin_capnp::observability_query_reply::Reader<'_>,
+) -> capnp::Result<Result<ObservabilityRows, crate::PluginError>> {
+    match r.which()? {
+        plugin_capnp::observability_query_reply::Ok(ok) => Ok(Ok(read_observability_rows(ok?)?)),
+        plugin_capnp::observability_query_reply::Err(err) => Ok(Err(crate::rpc::read_error(err?))),
+    }
+}
+
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u8 = 211;
+pub const READ_ANY_COUNT: u8 = 214;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -14532,6 +14670,21 @@ pub fn read_any_message(selector: u8, bytes: &[u8]) -> capnp::Result<()> {
         210 => {
             let _ = read_observability_reply(
                 reader.get_root::<plugin_capnp::observability_reply::Reader<'_>>()?,
+            )?;
+        }
+        211 => {
+            let _ = read_observability_query(
+                reader.get_root::<plugin_capnp::observability_query::Reader<'_>>()?,
+            )?;
+        }
+        212 => {
+            let _ = read_observability_rows(
+                reader.get_root::<plugin_capnp::observability_rows::Reader<'_>>()?,
+            )?;
+        }
+        213 => {
+            let _ = read_observability_query_reply(
+                reader.get_root::<plugin_capnp::observability_query_reply::Reader<'_>>()?,
             )?;
         }
         _ => {
@@ -23607,6 +23760,138 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                     // needs to reproduce the difference.
                     return Err(RoundTripFailure::Codec(
                         "round trip changed the decoded ObservabilityReply value".to_string(),
+                    ));
+                }
+            }
+        }
+        211 => {
+            let first = read_observability_query(
+                reader.get_root::<plugin_capnp::observability_query::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_query(
+                message.init_root::<plugin_capnp::observability_query::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_query(
+                    again.get_root::<plugin_capnp::observability_query::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_query(
+                    message.init_root::<plugin_capnp::observability_query::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityQuery value".to_string(),
+                    ));
+                }
+            }
+        }
+        212 => {
+            let first = read_observability_rows(
+                reader.get_root::<plugin_capnp::observability_rows::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_rows(
+                message.init_root::<plugin_capnp::observability_rows::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_rows(
+                    again.get_root::<plugin_capnp::observability_rows::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_rows(
+                    message.init_root::<plugin_capnp::observability_rows::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityRows value".to_string(),
+                    ));
+                }
+            }
+        }
+        213 => {
+            let first = read_observability_query_reply(
+                reader.get_root::<plugin_capnp::observability_query_reply::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_query_reply(
+                message.init_root::<plugin_capnp::observability_query_reply::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_query_reply(
+                    again.get_root::<plugin_capnp::observability_query_reply::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_query_reply(
+                    message.init_root::<plugin_capnp::observability_query_reply::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityQueryReply value".to_string(),
                     ));
                 }
             }

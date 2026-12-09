@@ -1,5 +1,5 @@
 //! Replays the checked-in `sql_parse`, `abi_decode`, `abi_roundtrip`,
-//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply` and `observability_reply` fuzz corpora in PR CI
+//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply` and `observability_query_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -3832,6 +3832,78 @@ fn observability_reply_seeds_are_current() {
         let mut seed = records.to_le_bytes().to_vec();
         seed.extend(encode_observability_reply_bytes(&reply).expect("encode"));
         assert_notify_seed("observability_reply", name, &seed);
+    }
+}
+
+#[path = "../../../fuzz/oracles/observability_query_reply.rs"]
+mod observability_query_reply_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/observability_query_reply.rs` with the shared
+/// oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_observability_query_reply_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("observability_query_reply") {
+        observability_query_reply_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no observability_query_reply seed");
+}
+
+/// Seeds for `observability_query_reply`: plain rows, rows past `maxRows`,
+/// a stored log line with terminal escapes, a ragged row, nested values,
+/// a column name with a control character, and a store error. Each seed is
+/// `maxRows` (four bytes, little endian) then the reply. Refresh with
+/// `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn observability_query_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::observability::encode_observability_query_reply_bytes;
+    use bookclerk_plugin_abi::{ObservabilityRows, PluginError};
+
+    let rows = |columns: &[&str], body: &str, truncated: bool| {
+        Ok(ObservabilityRows {
+            columns: columns.iter().map(|c| (*c).to_string()).collect(),
+            rows: body.as_bytes().to_vec(),
+            truncated,
+        })
+    };
+    let replies: Vec<(&str, u32, Result<ObservabilityRows, PluginError>)> = vec![
+        (
+            "rows.bin",
+            100,
+            rows(
+                &["time", "level", "body"],
+                r#"[[1,"INFO","started"],[2,"WARN",null]]"#,
+                false,
+            ),
+        ),
+        (
+            "past_max_rows.bin",
+            2,
+            rows(&["n"], "[[1],[2],[3],[4]]", false),
+        ),
+        (
+            "escapes.bin",
+            10,
+            rows(&["body"], r#"[["\u001b[2J\r\nfake: line"]]"#, true),
+        ),
+        ("ragged.bin", 10, rows(&["a", "b"], "[[1,2],[3]]", false)),
+        ("nested.bin", 10, rows(&["a"], r#"[[{"x":[1]}]]"#, false)),
+        ("control_column.bin", 10, rows(&["a\u{1b}"], "[]", false)),
+        (
+            "error.bin",
+            10,
+            Err(PluginError::invalid_params("only SELECT is allowed")),
+        ),
+    ];
+    for (name, max_rows, reply) in replies {
+        let mut seed = max_rows.to_le_bytes().to_vec();
+        seed.extend(encode_observability_query_reply_bytes(&reply).expect("encode"));
+        assert_notify_seed("observability_query_reply", name, &seed);
     }
 }
 

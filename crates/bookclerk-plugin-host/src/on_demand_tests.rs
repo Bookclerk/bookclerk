@@ -993,3 +993,23 @@ fn a_remote_library_sleeps_only_with_every_database_granted() {
     let trigger = manifest("native", "", EVENTS);
     assert!(state_survives_sleep(&trigger, &grant_with_databases(&[])));
 }
+
+#[test]
+fn an_observability_store_stays_resident() {
+    use super::state_survives_sleep;
+    let store = manifest(
+        "native",
+        "\"observabilityDestination\"",
+        "[observability]\nsignals = [\"logs\"]\nstore = true\n\n[[buckets]]\nbinding = \"FILES\"\n",
+    );
+    assert!(
+        !state_survives_sleep(&store, &grant_with_databases(&[])),
+        "a store keeps its hot window in memory"
+    );
+    let sender = manifest(
+        "native",
+        "\"observabilityDestination\"",
+        "[observability]\nsignals = [\"logs\"]\n",
+    );
+    assert!(state_survives_sleep(&sender, &grant_with_databases(&[])));
+}

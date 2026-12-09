@@ -7397,6 +7397,69 @@ _observability_reply_codec = _Codec(1, 1, _write_observability_reply, _read_obse
 """Wire codec for ``ObservabilityReply`` (1 data words, 1 pointers)."""
 
 
+def _write_observability_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["sql"])
+    s.set_u64(0, v["startTimeUnixNano"])
+    s.set_u64(1, v["endTimeUnixNano"])
+    s.set_u32(4, v["maxRows"])
+
+
+def _read_observability_query(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "sql": s.get_text(0),
+        "startTimeUnixNano": s.get_u64(0),
+        "endTimeUnixNano": s.get_u64(1),
+        "maxRows": s.get_u32(4),
+    }
+
+
+_observability_query_codec = _Codec(3, 1, _write_observability_query, _read_observability_query)
+"""Wire codec for ``ObservabilityQuery`` (3 data words, 1 pointers)."""
+
+
+def _write_observability_rows(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text_list(0, v["columns"])
+    s.set_data(1, v["rows"])
+    s.set_bool(0, v["truncated"])
+
+
+def _read_observability_rows(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "columns": s.get_text_list(0),
+        "rows": s.get_data(1),
+        "truncated": s.get_bool(0),
+    }
+
+
+_observability_rows_codec = _Codec(1, 2, _write_observability_rows, _read_observability_rows)
+"""Wire codec for ``ObservabilityRows`` (1 data words, 2 pointers)."""
+
+
+def _write_observability_query_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _observability_rows_codec.write(s.init_struct(0, 1, 2), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown ObservabilityQueryReply union member: {kind}")
+
+
+def _read_observability_query_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _observability_rows_codec.read(s.get_struct(0, 1, 2), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown ObservabilityQueryReply union member: {disc}")
+
+
+_observability_query_reply_codec = _Codec(1, 1, _write_observability_query_reply, _read_observability_query_reply)
+"""Wire codec for ``ObservabilityQueryReply`` (1 data words, 1 pointers)."""
+
+
 def _write_fetched_stream(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["key"])
     s.set_u16(0, _ord(A.FETCHED_FILE_ROLES, v["role"], "FetchedFileRole"))
@@ -10210,6 +10273,36 @@ def _read_observability_destination_metrics_results(s: _StructReader, caps: _Cap
 
 _observability_destination_metrics_results_codec = _Codec(0, 1, _write_observability_destination_metrics_results, _read_observability_destination_metrics_results)
 """Wire codec for ``ObservabilityDestinationMetricsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_query_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("request") is not None:
+        _observability_query_codec.write(s.init_struct(0, 3, 1), v["request"], caps)
+
+
+def _read_observability_destination_query_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "request": _observability_query_codec.read(s.get_struct(0, 3, 1), caps),
+    }
+
+
+_observability_destination_query_params_codec = _Codec(0, 1, _write_observability_destination_query_params, _read_observability_destination_query_params)
+"""Wire codec for ``ObservabilityDestinationQueryParams`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_query_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _observability_query_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_observability_destination_query_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _observability_query_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_observability_destination_query_results_codec = _Codec(0, 1, _write_observability_destination_query_results, _read_observability_destination_query_results)
+"""Wire codec for ``ObservabilityDestinationQueryResults`` (0 data words, 1 pointers)."""
 
 
 def _write_webhooks_url_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

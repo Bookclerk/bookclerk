@@ -134,7 +134,21 @@ def test_entrypoint_methods() -> None:
         "logs",
         "traces",
         "metrics",
+        "query",
     )
+
+
+def test_query_is_unsupported_unless_a_store_overrides_it() -> None:
+    import asyncio
+
+    entrypoint = ObservabilityDestinationEntrypoint.__new__(ObservabilityDestinationEntrypoint)
+    request = {"sql": "SELECT 1", "startTimeUnixNano": 0, "endTimeUnixNano": 1, "maxRows": 1}
+    try:
+        asyncio.run(entrypoint.query(request))
+    except Exception as err:  # noqa: BLE001 - the SDK's PluginError
+        assert getattr(err, "code", None) == "unsupported"
+    else:
+        raise AssertionError("query answered without a store")
 
 
 def test_random_bodies_never_raise() -> None:

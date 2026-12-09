@@ -1,0 +1,1 @@
+SELECT name, avg(value) AS mean FROM metrics GROUP BY 1

@@ -158,9 +158,18 @@ async fn refresh(state: &AppState) -> anyhow::Result<()> {
         .unwrap_or_default();
     let resource = resource_base(state, &library).await;
     let running = running_destinations(state, &library).await?;
-    let (plan, mut notes) = Plan::resolve(&settings, resource, |name| {
-        running.unique.get(name).cloned()
-    });
+    let stores: Vec<(String, RunningDestination)> = running
+        .unique
+        .iter()
+        .filter(|(_, destination)| destination.manifest.store)
+        .map(|(name, destination)| (name.clone(), destination.clone()))
+        .collect();
+    let (plan, mut notes) = Plan::resolve(
+        &settings,
+        resource,
+        |name| running.unique.get(name).cloned(),
+        &stores,
+    );
     notes.extend(running.ambiguous.iter().map(|name| {
         format!("destination `{name}` names more than one instance here; it receives nothing")
     }));
@@ -209,7 +218,7 @@ fn host_name() -> Option<String> {
 }
 
 /// The destination instances running here, by destination name.
-async fn running_destinations(
+pub(crate) async fn running_destinations(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
 ) -> anyhow::Result<DestinationsByName<RunningDestination>> {

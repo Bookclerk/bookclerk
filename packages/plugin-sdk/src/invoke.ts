@@ -26,6 +26,7 @@ import { PluginError } from "./errors.js";
 import type {
   NotifyDeliverabilityAdvice,
   ObservabilityOutcome,
+  ObservabilityRows,
   NotifyDeliverabilityCheck,
   AdapterDatabaseSession as WireAdapterDatabaseSession,
   AdapterExecuteRequest,
@@ -557,6 +558,29 @@ function observabilitySpec<P extends { batch: unknown }>(
     ok: okObservabilityOutcome,
   });
 }
+
+/**
+ * Normalizes a store's `query` answer: column names as strings, the rows
+ * body as bytes (a string is UTF-8 encoded, any other value JSON encoded)
+ * and the truncated flag as a boolean. The host checks the shape and size.
+ *
+ * @param value - What the author's `query` resolved to.
+ * @returns The `ok` arm of the query reply.
+ */
+const okObservabilityRows = (value: unknown) => {
+  const v = (value ?? {}) as { columns?: unknown; rows?: unknown; truncated?: unknown };
+  const rows =
+    v.rows instanceof Uint8Array
+      ? v.rows
+      : new TextEncoder().encode(
+          typeof v.rows === "string" ? v.rows : JSON.stringify(v.rows ?? []),
+        );
+  return okValue<ObservabilityRows>({
+    columns: asList<unknown>(v.columns).map((c) => String(c)),
+    rows,
+    truncated: Boolean(v.truncated),
+  });
+};
 
 function queueResult(outcome: QueueOutcome): QueueResult {
   switch (outcome.kind) {
@@ -1526,6 +1550,16 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ObservabilityDestinationMetricsParamsCodec,
       W.ObservabilityDestinationMetricsResultsCodec,
     ),
+    query: spec<
+      W.ObservabilityDestinationQueryParams,
+      W.ObservabilityDestinationQueryResults["result"]
+    >({
+      params: W.ObservabilityDestinationQueryParamsCodec,
+      results: W.ObservabilityDestinationQueryResultsCodec,
+      stub: "observabilityDestination",
+      call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), "query", [p.request]),
+      ok: okObservabilityRows,
+    }),
   },
   MetadataFiles: {
     health: withoutParams(

@@ -1492,6 +1492,11 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(cancel_event_delivery))
         .routes(routes!(resume_event_delivery))
         .routes(routes!(sync_listening))
+        // Stored records can name people, books and paths.
+        .routes(routes!(
+            crate::observability_query::post_observability_query
+        ))
+        .routes(routes!(crate::observability_query::get_observability_trace))
 }
 
 /// Routes for the operator alone (configuration, plugins, library consents, joining a library).
