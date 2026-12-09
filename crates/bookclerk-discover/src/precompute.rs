@@ -2063,8 +2063,8 @@ struct FeedRead {
 ///
 /// Each page is a store call: at most `max_pages` are read, `pages` counts
 /// them, and every page after the first (which the caller reserved) is
-/// reserved against the durable `allowance` and checked against
-/// `deadline` before it is asked for.
+/// reserved against the durable `allowance`, and every page is checked
+/// against `deadline` before it is asked for.
 ///
 /// # Returns
 ///
@@ -2097,14 +2097,14 @@ async fn read_feed_hits(
                     });
                 }
             }
-            // The caller checked the deadline before the first page; a
-            // later page starts only while the fetch still has time.
-            if std::time::Instant::now() >= deadline {
-                return Ok(FeedRead {
-                    hits,
-                    finished: false,
-                });
-            }
+        }
+        // Every page, the first included (its reservation may have waited
+        // past the deadline), starts only while the fetch still has time.
+        if std::time::Instant::now() >= deadline {
+            return Ok(FeedRead {
+                hits,
+                finished: false,
+            });
         }
         pages.store(page + 1, std::sync::atomic::Ordering::Relaxed);
         let query = bookclerk_source::FeedQuery {
@@ -9286,8 +9286,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             pages.load(std::sync::atomic::Ordering::Relaxed),
-            1,
-            "a spent deadline stops before the second page"
+            0,
+            "a spent deadline stops before the first page"
         );
         assert!(!feed_read.finished);
         let pages = std::sync::atomic::AtomicUsize::new(0);
