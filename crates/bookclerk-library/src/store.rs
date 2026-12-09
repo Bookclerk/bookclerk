@@ -7862,6 +7862,7 @@ pub(crate) mod listing_reads;
 pub(crate) mod notifications;
 pub(crate) mod overrides;
 pub(crate) mod pacing;
+pub(crate) mod person_records;
 pub(crate) mod playback;
 pub(crate) mod playback_request;
 pub(crate) mod player_cards;
@@ -7922,6 +7923,7 @@ pub use follows::{
 };
 pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
 pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
+pub use person_records::{PersonLink, PersonOutboxPage, PersonReceipt};
 pub use recording_tracks::{
     default_track, group_by_track, wish_satisfied, HeldTracks, RecordingKind, RecordingTrack,
     TrackGroup, TrackWork, WorkRecording,

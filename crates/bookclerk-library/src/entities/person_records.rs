@@ -1,0 +1,39 @@
+//! SeaORM entity for `person_records`: the newest version of each record
+//! of a person's own state this install holds (`store::person_records`).
+
+use sea_orm::entity::prelude::*;
+
+/// One record of one person.
+#[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+#[sea_orm(table_name = "person_records")]
+pub struct Model {
+    /// The person (`users.id`).
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub user_id: i64,
+    /// `progress`, `bookmark`, `title_state`, `follow` or `exclusion`.
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub kind: String,
+    /// What the record is about within its kind (a catalog id or the
+    /// strongest identifier).
+    #[sea_orm(primary_key, auto_increment = false)]
+    pub record_key: String,
+    /// The version: a hybrid logical clock written so text order is
+    /// version order.
+    pub version: String,
+    /// The record as JSON.
+    pub body: String,
+    /// The local row it applied to, once resolved.
+    pub target: Option<String>,
+    /// The link it came over; empty for a local write.
+    pub via_link: String,
+    /// 0 waiting for its row, 1 written, 2 known but not carried into a row.
+    pub applied: i64,
+    /// RFC 3339 time of the last write.
+    pub updated_at: String,
+}
+
+/// Declared SeaORM relations (none).
+#[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+pub enum Relation {}
+
+impl ActiveModelBehavior for ActiveModel {}

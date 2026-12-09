@@ -142,3 +142,4 @@ Build and agent conventions for this repository live in
 - [Diagnostics MCP server](adr/diagnostics-mcp.md): agents a member approves read diagnostics through a read-only MCP server, with untrusted report text kept apart and cleaned
 - [Series and contributor identity](adr/entity-identity.md): a series or a person joins another record only through a store id or a work they share, never by name alone
 - [Global catalog](adr/global-catalog.md): a shared catalog of book facts, Open Library's dumps as Parquet files in R2 plus a D1 overlay of node contributions, read by identifier through the CDN
+- [State that follows the person](adr/person-state.md): a person's progress, bookmarks, ratings, follows and taste choices travel to every library their account is linked to; events stay in their library

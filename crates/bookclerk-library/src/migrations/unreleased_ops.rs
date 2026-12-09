@@ -582,6 +582,86 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_patron_follows_entity ON patron_follows(entity_kind, entity_id)",
     ),
+    // A person's own state that follows them across linked libraries
+    // (docs/adr/person-state.md, `store::person_records`). `person_links`
+    // binds each link the state goes over to one local user
+    // (`library:<id>` on a branch, `node:<id>` on a library), with how far
+    // this side has pulled the other's records.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_links (
+        link_id TEXT PRIMARY KEY NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        pulled_after INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_person_links_user ON person_links(user_id)",
+    ),
+    // The newest version of each record held for a person: `version` is
+    // the sortable hybrid logical clock, `body` the record as JSON,
+    // `target` the local row it applied to, `via_link` the link it came
+    // over (empty for a local write) and `applied` 0 while it waits for
+    // its row, 1 once written, 2 when known but not carried into a row.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_records (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('progress', 'bookmark', 'title_state', 'follow', 'exclusion')),
+        record_key TEXT NOT NULL,
+        version TEXT NOT NULL,
+        body TEXT NOT NULL,
+        target TEXT,
+        via_link TEXT NOT NULL DEFAULT '',
+        applied INTEGER NOT NULL DEFAULT 0 CHECK (applied IN (0, 1, 2)),
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, kind, record_key)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_person_records_target ON person_records(user_id, kind, target)",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_person_records_applied ON person_records(applied, version)",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_person_records_via ON person_records(via_link)",
+    ),
+    // Records waiting to go out on one link, written with the record.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        link_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        record_key TEXT NOT NULL,
+        created_at TEXT NOT NULL
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_person_outbox_link ON person_outbox(link_id, id)",
+    ),
+    // Local writes to a linked person's state not yet turned into records.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_changes (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        local_ref TEXT NOT NULL,
+        changed_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, kind, local_ref)
+    )",
+    ),
+    // The global catalog id of a local work, edition, series or
+    // contributor (docs/adr/global-catalog.md), once the catalog assigned
+    // one: the `catalog_id` slot of the data model, kept beside the rows.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS entity_catalog_ids (
+        target_kind TEXT NOT NULL CHECK (target_kind IN ('work', 'edition', 'series', 'contributor')),
+        target_id TEXT NOT NULL,
+        catalog_id TEXT NOT NULL UNIQUE,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (target_kind, target_id)
+    )",
+    ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS listening_progress (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

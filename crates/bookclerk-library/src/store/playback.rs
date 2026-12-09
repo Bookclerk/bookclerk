@@ -23,10 +23,12 @@ use bookclerk_plugin_abi::{DbType, DbValue, TypedDbStatement};
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 
+use super::person_records::person_change;
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::control_plane::{batch, bump, bump_if_any, read_paged, LiveTopic};
 use crate::entities::{bookmarks, editions, expressions, playback_progress, playback_sessions};
 use crate::error::{LibraryError, Result};
+use bookclerk_node_proto::PersonKind;
 
 /// The longest position or duration the player stores: sixty days, far
 /// past any recording, and small enough that sums of two stay exact in
@@ -752,6 +754,20 @@ impl LibraryStore {
             )));
         }
         statements.push(bump(LiveTopic::Playback));
+        statements.push(person_change(
+            user_id,
+            PersonKind::Progress,
+            edition_id,
+            &now,
+        ));
+        if let Some(work_id) = work_id {
+            statements.push(person_change(
+                user_id,
+                PersonKind::TitleState,
+                work_id,
+                &now,
+            ));
+        }
         let operation_id = format!("playback-progress-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
@@ -789,6 +805,7 @@ impl LibraryStore {
                 vec![batch::int(user_id), batch::text(edition_id)],
             ),
             bump(LiveTopic::Playback),
+            person_change(user_id, PersonKind::Progress, edition_id, &now_str()),
         ];
         let operation_id = format!("playback-progress-delete-{}", uuid::Uuid::new_v4());
         let reply = self
@@ -865,6 +882,7 @@ impl LibraryStore {
                 ],
             ),
             bump(LiveTopic::Playback),
+            person_change(new.user_id, PersonKind::Progress, new.edition_id, &now),
         ];
         let operation_id = format!("playback-open-{id}");
         self.execute_host_batch(batch::request(&operation_id, statements))
@@ -1034,6 +1052,20 @@ impl LibraryStore {
                 finished_here_probe(session.user_id, &session.edition_id, &now),
             )
         });
+        statements.push(person_change(
+            session.user_id,
+            PersonKind::Progress,
+            &session.edition_id,
+            &now,
+        ));
+        if let Some(work_id) = work_id {
+            statements.push(person_change(
+                session.user_id,
+                PersonKind::TitleState,
+                work_id,
+                &now,
+            ));
+        }
         let operation_id = format!("playback-sync-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
@@ -1171,7 +1203,7 @@ impl LibraryStore {
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_str();
         let cap = i64::try_from(MAX_BOOKMARKS_PER_EDITION).unwrap_or(i64::MAX);
-        let statements = vec![
+        let mut statements = vec![
             // The topic's row is written first, so two additions from
             // different database sessions queue on it and the second
             // counts the first's bookmark: the cap holds across nodes.
@@ -1195,6 +1227,7 @@ impl LibraryStore {
                 ],
             ),
         ];
+        statements.push(person_change(user_id, PersonKind::Bookmark, &id, &now));
         let operation_id = format!("bookmark-add-{id}");
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
@@ -1248,6 +1281,7 @@ impl LibraryStore {
                 ],
             ),
             bump(LiveTopic::Playback),
+            person_change(user_id, PersonKind::Bookmark, id, &now),
         ];
         let operation_id = format!("bookmark-edit-{}", uuid::Uuid::new_v4());
         let reply = self
@@ -1275,6 +1309,7 @@ impl LibraryStore {
                 vec![batch::text(id), batch::int(user_id)],
             ),
             bump(LiveTopic::Playback),
+            person_change(user_id, PersonKind::Bookmark, id, &now_str()),
         ];
         let operation_id = format!("bookmark-delete-{}", uuid::Uuid::new_v4());
         let reply = self

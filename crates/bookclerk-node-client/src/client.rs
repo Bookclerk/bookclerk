@@ -1557,6 +1557,64 @@ impl HostClientHandle {
         }
     }
 
+    /// `person.push`: sends records of this branch Owner's own state to the
+    /// library, for the user who owns this node there
+    /// (`bookclerk_node_proto::PersonRecord`).
+    ///
+    /// # Returns
+    ///
+    /// How many records the library applied and how many it already held
+    /// at that version or newer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OwnerCallError`]; `Refused` when the library does not
+    /// count this node as a branch, `Unavailable` when it refuses the batch
+    /// or cannot be reached.
+    pub async fn person_push(
+        &self,
+        records: Vec<bookclerk_node_proto::PersonRecord>,
+    ) -> Result<(u32, u32), OwnerCallError> {
+        match self.catalog_call(Body::PersonPush { records }).await? {
+            Body::PersonApplied { applied, stale } => Ok((applied, stale)),
+            _ => Err(OwnerCallError::Unavailable),
+        }
+    }
+
+    /// `person.pull`: the records of the person's state the library has
+    /// for this branch, after dropping those up to `after` (the `next` of
+    /// the last page this branch stored). A page that breaks
+    /// `bookclerk_node_proto::person_records_problem`, or whose cursor goes
+    /// back, is refused as [`OwnerCallError::Unavailable`].
+    ///
+    /// # Returns
+    ///
+    /// The records, the cursor to confirm once they are stored, and
+    /// whether more wait.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OwnerCallError`]; `Refused` when the library does not
+    /// count this node as a branch.
+    pub async fn person_pull(
+        &self,
+        after: u64,
+        now_ms: u64,
+    ) -> Result<(Vec<bookclerk_node_proto::PersonRecord>, u64, bool), OwnerCallError> {
+        match self.catalog_call(Body::PersonPull { after }).await? {
+            Body::PersonRecords {
+                records,
+                next,
+                more,
+            } if next >= after
+                && bookclerk_node_proto::person_records_problem(&records, now_ms).is_none() =>
+            {
+                Ok((records, next, more))
+            }
+            _ => Err(OwnerCallError::Unavailable),
+        }
+    }
+
     /// `copy.grant`: asks the library for the copy it holds of the edition
     /// named by its store listing, for this node's owner, and opens the
     /// sealed token (bound to this node and the copy).

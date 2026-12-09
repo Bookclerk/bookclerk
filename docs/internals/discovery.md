@@ -571,8 +571,17 @@ fetch that finished while it ranked had its follow-up ranking folded into the
 running job, so the job ranks again, up to three passes in all.
 
 Ratings have no event. Discover weighs a book's own rating, but ratings
-change only when a Libation library is imported, and the next daily refresh
-picks that import up.
+change only when a Libation library is imported or arrive from a linked
+library (below), and the next daily refresh picks them up.
+
+A person's state from a linked library or branch
+([State that follows the person](../adr/person-state.md)) needs nothing
+of its own here. A received record is written through the same store
+writes the web app uses (progress, bookmarks, title state, follows and
+taste exclusions), so a follow still publishes `follow_changed` and an
+exclusion still moves the taste choices. Discover on each library reads
+the person's state from that library's own tables, and no vector or
+event crosses a link.
 
 ## Metadata gap-fill (Open Library compliance)
 

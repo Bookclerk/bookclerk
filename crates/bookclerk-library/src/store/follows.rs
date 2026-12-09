@@ -19,11 +19,13 @@ use uuid::Uuid;
 
 use super::entity_pages::{EntityRef, PersonRole};
 use super::library_model::find_chunked_paged;
+use super::person_records::{follow_ref, subject_change};
 use super::store_entities::StoreEntityKey;
 use super::{DiscoverSubject, LibraryStore};
 use crate::control_plane::batch;
 use crate::entities::{entity_merges, patron_follows, store_listings, works};
 use crate::error::{LibraryError, Result};
+use bookclerk_node_proto::PersonKind;
 
 /// Most follows one person keeps; a follow past it is refused.
 pub const MAX_FOLLOWS: usize = 500;
@@ -393,6 +395,13 @@ impl LibraryStore {
                 (created_at, Some(previous.wish_track.clone()))
             }
         };
+        self.note_person_change(subject_change(
+            subject,
+            PersonKind::Follow,
+            &follow_ref(choice.kind, &entity.id),
+            &now,
+        ))
+        .await?;
         self.publish_follow_changed(&subject_key, choice.kind, &entity.id, true)
             .await;
         Ok(Some(FollowSet {
@@ -445,6 +454,13 @@ impl LibraryStore {
             .map_err(LibraryError::from_db_err)?
             .rows_affected;
         if removed > 0 {
+            self.note_person_change(subject_change(
+                subject,
+                PersonKind::Follow,
+                &follow_ref(kind, &survivor),
+                &now_rfc3339(),
+            ))
+            .await?;
             self.publish_follow_changed(&subject_key, kind, &survivor, false)
                 .await;
         }

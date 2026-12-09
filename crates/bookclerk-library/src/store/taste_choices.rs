@@ -21,12 +21,14 @@ use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 use sha2::{Digest, Sha256};
 
 use super::discover::DiscoverSubject;
+use super::person_records::subject_change;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::control_plane::batch;
 use crate::entities::{
     discover_taste_axis_choices, discover_taste_exclusions, discover_taste_settings,
 };
 use crate::error::{LibraryError, Result};
+use bookclerk_node_proto::PersonKind;
 
 /// Most characters a patron's name for an axis may have.
 pub const MAX_TASTE_AXIS_NAME_CHARS: usize = 60;
@@ -614,6 +616,12 @@ impl LibraryStore {
         };
         let mut statements = vec![change];
         statements.extend(touch_settings(&key, &now));
+        statements.extend(subject_change(
+            subject,
+            PersonKind::Exclusion,
+            work_id.as_str(),
+            &now,
+        ));
         let operation_id = format!("taste-exclusion-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
@@ -693,12 +701,17 @@ impl LibraryStore {
         self.forget_taste_choices(&subject.key()).await?;
         if rebuild {
             let now = now_str();
+            let mut statements = touch_settings(&subject.key(), &now);
+            // Each work no longer left out follows the person as taken back.
+            statements.extend(
+                before
+                    .excluded
+                    .iter()
+                    .filter_map(|work| subject_change(subject, PersonKind::Exclusion, work, &now)),
+            );
             let operation_id = format!("taste-choices-reset-{}", uuid::Uuid::new_v4());
-            self.execute_host_batch(batch::request(
-                &operation_id,
-                touch_settings(&subject.key(), &now),
-            ))
-            .await?;
+            self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
         }
         Ok(rebuild)
     }

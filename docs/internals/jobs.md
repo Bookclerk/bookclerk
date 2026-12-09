@@ -623,7 +623,9 @@ timer. It sleeps until the first of:
    `commit_signal` module) signals the topics of the tables it changed:
    `jobs`, `domain_events`, `event_deliveries`, the control-plane tables
    (instances, deployments, placements, installs, versions, schemas,
-   nodes and configuration documents) or the library-link tables. A
+   nodes and configuration documents), the library-link tables or the
+   person-record tables (`person_changes`, `person_outbox`; topic
+   `person`, which wakes a branch's person sync). A
    statement that changed no rows, and a row-lock update such as
    `UPDATE nodes SET heartbeat_at = heartbeat_at`, signal nothing; a
    write whose table cannot be read off the statement signals every topic.

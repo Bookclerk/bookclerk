@@ -1,4 +1,4 @@
-//! Replays the checked-in `node_frame`, `node_account_bundle`,
+//! Replays the checked-in `node_frame`, `node_account_bundle`, `person_records`,
 //! `shared_branch_bootstrap`,
 //! `clerk_authorization`, `clerk_authorize`, `clerk_token_request`,
 //! `clerk_token_answer`, `clerk_socket_frame`, `copy_range`, `copy_answer`
@@ -19,6 +19,10 @@ mod oracle;
 /// The `node_account_bundle` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/node_account_bundle.rs"]
 mod bundle_oracle;
+
+/// The `person_records` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/person_records.rs"]
+mod person_oracle;
 
 /// The `shared_branch_bootstrap` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/shared_branch_bootstrap.rs"]
@@ -206,6 +210,27 @@ fn node_account_bundle_corpus_keeps_every_invariant() {
     // runs, and bundles it refuses.
     assert!(accepted > 0, "no corpus bundle parsed");
     assert!(refused > 0, "every corpus bundle parsed");
+}
+
+#[test]
+#[allow(clippy::expect_used)]
+fn person_records_corpus_keeps_every_invariant() {
+    let (mut accepted, mut refused) = (0usize, 0usize);
+    for path in corpus_files("person_records") {
+        let data = std::fs::read(&path).expect("read corpus file");
+        person_oracle::check(&data);
+        let parsed = bookclerk_node_proto::parse_person_records(&data, person_oracle::NOW_MS);
+        // A seed's name says whether the batch is refused.
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        assert_eq!(parsed.is_ok(), !name.ends_with("_refused"), "{name}");
+        if parsed.is_ok() {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(accepted > 0, "no corpus batch parsed");
+    assert!(refused > 0, "every corpus batch parsed");
 }
 
 #[test]

@@ -950,6 +950,9 @@ pub async fn record_node_left(store: &LibraryStore, node_id: &str) -> Result<boo
     // the revoke is finished by its retry. Titles it shared stop being
     // shared; their files stay here.
     super::branch_catalog::detach_branch_titles(store, node_id, super::DETACHED_LEFT).await?;
+    // Its person's state stops travelling over it; what only it brought
+    // here goes with it.
+    store.forget_person_link(&format!("node:{node_id}")).await?;
     {
         use crate::entities::node_status;
         let probe = node_status::Entity::find().filter(node_status::Column::NodeId.eq(node_id));
@@ -1411,6 +1414,9 @@ pub async fn revoke_node_credential(
         .ok_or_else(not_found)?;
     // A revoked branch is one that left: it holds nothing here any more.
     super::branch_catalog::detach_branch_titles(store, node_id, super::DETACHED_LEFT).await?;
+    // Its person's state stops travelling over it; what only it brought
+    // here goes with it.
+    store.forget_person_link(&format!("node:{node_id}")).await?;
     tracing::info!(node_id, "revoked branch node credential");
     notify_all_nodes(
         store,

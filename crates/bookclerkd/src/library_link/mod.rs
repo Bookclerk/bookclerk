@@ -63,6 +63,7 @@ pub mod host_jobs;
 pub mod join;
 pub mod keeper;
 pub(crate) mod library_copies;
+pub mod person_sync;
 pub mod remote_bindings;
 pub mod requests;
 pub mod window;
@@ -512,6 +513,13 @@ pub async fn leave_link(
     };
     // Only the node the owner was told about is left.
     let left = leave_library_link(&library, library_id, Some(&link.remote_node_id)).await?;
+    if left.is_some() {
+        // The person's state stops travelling over the link; what only it
+        // brought here goes with it.
+        library
+            .forget_person_link(&format!("library:{library_id}"))
+            .await?;
+    }
     // A client already running for a newer join of this library is kept.
     let run = {
         let mut running = running();
@@ -953,6 +961,17 @@ async fn start_clients(
             }
             .run(link_shutdown.clone()),
         )));
+        // The link's person sync (this install's person's listening,
+        // bookmarks, ratings, follows and exclusions, both ways) stops with
+        // its client the same way.
+        let person_sync = AbortOnDrop(Some(bookclerk_config::task::spawn(
+            person_sync::PersonSync {
+                library: library.clone(),
+                library_id: library_id.clone(),
+                handle: handle.clone(),
+            }
+            .run(link_shutdown.clone()),
+        )));
         // The link's interlibrary requests (the library asking this branch
         // for a book it listed) stop with its client the same way.
         let request_taker = AbortOnDrop(Some(bookclerk_config::task::spawn(
@@ -1025,13 +1044,14 @@ async fn start_clients(
             let _ = link_stop.send(true);
             // All exit before a client for a new enrollment can start, so
             // one library never has two consent supervisors (or two catalog
-            // syncs, answerers, request takers, window readers or sign-in
-            // pushers). They wind down side by side, so the client's exit
+            // syncs, answerers, person syncs, request takers, window readers
+            // or sign-in pushers). They wind down side by side, so the client's exit
             // waits for the slowest of them only.
             let (
                 mut supervisor,
                 mut catalog_sync,
                 mut catalog_answers,
+                mut person_sync,
                 mut request_taker,
                 mut window_reader,
                 mut sign_ins,
@@ -1039,6 +1059,7 @@ async fn start_clients(
                 supervisor,
                 catalog_sync,
                 catalog_answers,
+                person_sync,
                 request_taker,
                 window_reader,
                 sign_ins,
@@ -1057,6 +1078,11 @@ async fn start_clients(
                 async {
                     if let Some(catalog_answers) = catalog_answers.0.take() {
                         join_or_abort(catalog_answers).await;
+                    }
+                },
+                async {
+                    if let Some(person_sync) = person_sync.0.take() {
+                        join_or_abort(person_sync).await;
                     }
                 },
                 async {

@@ -35,23 +35,23 @@ use crate::entities::{
     copy_grants, credits, discover_call_slots, discover_taste_axis_choices,
     discover_taste_exclusions, discover_taste_settings, domain_events, edition_acquisitions,
     edition_chapters, edition_copies, edition_enrich_attempts, edition_files, edition_identifiers,
-    editions, embeddings, encrypted_secrets, entity_merges, event_deliveries, event_outbox_stats,
-    expressions, holdings, ignored_titles, ingest_batches, ingest_members, intake_items,
-    job_secret_handoffs, job_temp_paths, jobs, library_identity, library_links, link_copy_files,
-    link_imports, link_requests, listening_progress, listing_offers, metadata_claims,
-    node_credentials, node_enrollment_links, node_upload_sessions, nodes, notifications,
-    notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
+    editions, embeddings, encrypted_secrets, entity_catalog_ids, entity_merges, event_deliveries,
+    event_outbox_stats, expressions, holdings, ignored_titles, ingest_batches, ingest_members,
+    intake_items, job_secret_handoffs, job_temp_paths, jobs, library_identity, library_links,
+    link_copy_files, link_imports, link_requests, listening_progress, listing_offers,
+    metadata_claims, node_credentials, node_enrollment_links, node_upload_sessions, nodes,
+    notifications, notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
     notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
     notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
     operator_sessions, patron_controls, patron_follows, patron_scope_keys, patron_scopes,
-    pending_joins, playback_progress, playback_sessions, player_card_tokens, player_cards,
-    player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments, plugin_installs,
-    plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements, plugin_schemas,
-    plugin_versions, plugin_webhooks, portal_identities, portal_sessions, recovery_codes,
-    recovery_notices, recovery_policy, remote_plugin_consents, resolution_conflicts,
-    resolution_overrides, saved_filters, security_audit_events, series, series_entries,
-    series_identifiers, store_listings, title_request_sources, title_requests, user_invites,
-    user_preferences, user_title_state, user_work_tags, users, webauthn_challenges,
+    pending_joins, person_links, person_records, playback_progress, playback_sessions,
+    player_card_tokens, player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors,
+    plugin_deployments, plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv,
+    plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks, portal_identities,
+    portal_sessions, recovery_codes, recovery_notices, recovery_policy, remote_plugin_consents,
+    resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
+    series_entries, series_identifiers, store_listings, title_request_sources, title_requests,
+    user_invites, user_preferences, user_title_state, user_work_tags, users, webauthn_challenges,
     webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
     work_text_parts, works,
 };
@@ -63,6 +63,14 @@ use crate::store::LibraryStore;
 /// Every other table of the library schema is copied; a test checks that
 /// the two lists together cover the schema.
 pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
+    (
+        "person_outbox",
+        "transient: a link that binds again queues every record of its person",
+    ),
+    (
+        "person_changes",
+        "transient: local writes not yet turned into records, read again from their rows",
+    ),
     ("discover_candidates", "derived: Discover jobs refetch it"),
     (
         "store_entities",
@@ -310,6 +318,9 @@ macro_rules! copied_entities {
         $each!(title_request_sources);
         $each!(user_title_state);
         $each!(patron_follows);
+        $each!(person_links);
+        $each!(person_records);
+        $each!(entity_catalog_ids);
         $each!(user_work_tags);
         // A patron's corrections to their taste profile are theirs, not
         // derived: the taste is rebuilt from them.

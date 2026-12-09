@@ -2,7 +2,9 @@
 
 - **Status:** Accepted (2026-11-11), amended 2026-11-13 (clerks are
   not nodes; see [Kinds of install](#kinds-of-install)) and 2026-11-23
-  (the keeper refreshes ahead of expiry; see [Accounts](#accounts)). Step 1,
+  (the keeper refreshes ahead of expiry; see [Accounts](#accounts)), and
+  2026-12-09 (a person's own state follows the person; see
+  [State that follows the person](person-state.md)). Step 1,
   per-library plugin state on a branch, step 2, own library first, step 3,
   accounts that follow the person (with one refresh keeper per
   single-keeper account), step 4,
@@ -86,6 +88,11 @@ explicitly for a copy.
   subscribers. If event delivery to branches is ever built, a delivery
   is leased to that library's deployment on the branch node and runs in
   that link's sandbox, never in the branch's own plugins.
+- A person's own state is not an event. Their progress, bookmarks,
+  ratings, follows and taste choices travel over the links that bind them
+  as person records, and each library writes them through its own store
+  writes, so its own events fire
+  ([State that follows the person](person-state.md)).
 - A job belongs to the library that queued it, runs only in that link's
   worker, and is never re-routed to another link.
 

@@ -291,6 +291,27 @@ pub(crate) async fn is_trusted_branch(store: &LibraryStore, row: &nodes::Model) 
         .is_some_and(|user| UserStatus::parse(&user.status) == Some(UserStatus::Active)))
 }
 
+/// The person a trusted branch acts for: the user who owns its node row,
+/// or `None` when `node_id` is not a branch this library trusts
+/// ([`is_trusted_branch`]).
+///
+/// # Errors
+///
+/// Returns the read error.
+pub async fn trusted_branch_owner(store: &LibraryStore, node_id: &str) -> Result<Option<i64>> {
+    let Some(node) = nodes::Entity::find_by_id(node_id.to_string())
+        .one(store.db())
+        .await
+        .map_err(LibraryError::Orm)?
+    else {
+        return Ok(None);
+    };
+    if !is_trusted_branch(store, &node).await? {
+        return Ok(None);
+    }
+    Ok(node.owner_user_id)
+}
+
 /// The branches this library trusts, by node id.
 ///
 /// # Errors
