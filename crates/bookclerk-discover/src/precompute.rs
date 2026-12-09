@@ -1879,6 +1879,12 @@ async fn store_feed_list(
 /// 30 days.
 const FEED_MAX_REFRESH_HOURS: u32 = 720;
 
+/// How long a store feed's cached answer is kept: the longest refresh
+/// interval honoured ([`FEED_MAX_REFRESH_HOURS`]), so pruning never drops
+/// an answer Discover may still reuse.
+/// The two are checked equal in a test.
+pub const FEED_CALL_MAX_AGE: chrono::Duration = chrono::Duration::hours(720);
+
 /// How long `feed`'s last answer stays fresh: the interval it declared
 /// (capped at [`FEED_MAX_REFRESH_HOURS`]), never less than a day.
 fn feed_refresh_age(feed: &bookclerk_library::StoreFeed) -> chrono::Duration {
@@ -8378,7 +8384,13 @@ mod tests {
                     .unwrap()
                     .unwrap();
                 let cutoff = Utc::now() + chrono::Duration::hours(1);
-                assert_eq!(library.prune_discover_store_calls(cutoff).await.unwrap(), 2);
+                assert_eq!(
+                    library
+                        .prune_discover_store_calls(cutoff, cutoff)
+                        .await
+                        .unwrap(),
+                    2
+                );
                 library
                     .put_discover_store_call(&key, "one", &deals)
                     .await
@@ -8826,6 +8838,8 @@ mod tests {
         /// answers one title (another call that succeeds); otherwise the
         /// search answers nothing.
         fail_later_pages: bool,
+        /// The refresh interval the feed declares, in hours.
+        refresh_hours: Option<u32>,
     }
 
     #[async_trait::async_trait]
@@ -8919,6 +8933,7 @@ mod tests {
                 feed_id: "top".into(),
                 title: "Top listens".into(),
                 kind: bookclerk_plugin_abi::FeedKind::Bestseller,
+                refresh_every_hours: self.refresh_hours,
                 attribution: bookclerk_plugin_abi::FeedAttribution {
                     label: "The Lists".into(),
                     url: None,
@@ -8974,6 +8989,7 @@ mod tests {
             no_feeds: false,
             emptied: std::sync::Arc::default(),
             fail_later_pages: false,
+            refresh_hours: None,
         }));
         let none = HashSet::new();
         let mut feeds = Vec::new();
@@ -9044,6 +9060,7 @@ mod tests {
             no_feeds: false,
             emptied: std::sync::Arc::default(),
             fail_later_pages: false,
+            refresh_hours: None,
         };
         let feed = bookclerk_library::StoreFeed {
             store_key: "test:lists".into(),
@@ -9091,6 +9108,7 @@ mod tests {
             no_feeds: false,
             emptied: std::sync::Arc::default(),
             fail_later_pages: false,
+            refresh_hours: None,
         }));
         let opts = RecommendOptions::default();
         fetch_subject_candidates(&library, &registry, &subject, &opts)
@@ -9146,6 +9164,7 @@ mod tests {
             no_feeds: true,
             emptied: std::sync::Arc::default(),
             fail_later_pages: false,
+            refresh_hours: None,
         }));
         let opts = RecommendOptions::default();
         for _ in 0..2 {
@@ -9170,6 +9189,7 @@ mod tests {
             no_feeds: false,
             emptied: emptied.clone(),
             fail_later_pages: false,
+            refresh_hours: None,
         }));
         let opts = RecommendOptions::default();
         fetch_subject_candidates(&library, &registry, &subject, &opts)
@@ -9185,7 +9205,10 @@ mod tests {
         emptied.store(true, std::sync::atomic::Ordering::SeqCst);
         // Age the cached answer out, as a day later would.
         library
-            .prune_discover_store_calls(Utc::now() + chrono::Duration::hours(1))
+            .prune_discover_store_calls(
+                Utc::now() + chrono::Duration::hours(1),
+                Utc::now() + chrono::Duration::hours(1),
+            )
             .await
             .unwrap();
         let store = FeedStore {
@@ -9195,6 +9218,7 @@ mod tests {
             no_feeds: false,
             emptied: emptied.clone(),
             fail_later_pages: false,
+            refresh_hours: None,
         };
         let pages = std::sync::atomic::AtomicUsize::new(0);
         let hits = read_feed_hits(&library, None, &store, &feeds[0], 1, &pages)
@@ -9218,6 +9242,7 @@ mod tests {
             no_feeds: false,
             emptied: std::sync::Arc::default(),
             fail_later_pages: true,
+            refresh_hours: None,
         };
         let genres = vec!["Mystery".to_string()];
         let plan = FetchPlan {
@@ -9243,5 +9268,62 @@ mod tests {
             .map(|p| p.candidate.title.as_str())
             .collect();
         assert_eq!(titles, ["Found by genre"]);
+    }
+    #[tokio::test]
+    async fn a_weekly_feed_answer_outlives_the_daily_prune() {
+        let (library, alice) = two_member_library().await;
+        let subject = DiscoverSubject::User(alice.user_id.unwrap());
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FeedStore {
+            listed: std::sync::Arc::default(),
+            read: read.clone(),
+            endless: false,
+            no_feeds: false,
+            emptied: std::sync::Arc::default(),
+            fail_later_pages: false,
+            refresh_hours: Some(168),
+        }));
+        let opts = RecommendOptions::default();
+        fetch_subject_candidates(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 1);
+        // The daily prune a day and a bit later, as the discover job runs
+        // it: the weekly feed's answer is still in its interval and stays.
+        let later = Utc::now() + chrono::Duration::hours(25);
+        library
+            .prune_discover_store_calls(later - STORE_CALL_MAX_AGE, later - FEED_CALL_MAX_AGE)
+            .await
+            .unwrap();
+        let feeds = library.store_feeds(&opts.region).await.unwrap();
+        let week = chrono::Duration::hours(168);
+        let kept = library
+            .get_discover_store_call(&feeds[0].call_key, week)
+            .await
+            .unwrap();
+        assert_eq!(kept.map(|hits| hits.len()), Some(9));
+        // Past the longest interval honoured, it goes too.
+        let much_later = Utc::now() + FEED_CALL_MAX_AGE + chrono::Duration::hours(1);
+        library
+            .prune_discover_store_calls(
+                much_later - STORE_CALL_MAX_AGE,
+                much_later - FEED_CALL_MAX_AGE,
+            )
+            .await
+            .unwrap();
+        let gone = library
+            .get_discover_store_call(&feeds[0].call_key, FEED_CALL_MAX_AGE)
+            .await
+            .unwrap();
+        assert!(gone.is_none());
+    }
+
+    #[test]
+    fn the_feed_cache_is_kept_as_long_as_the_longest_interval_honoured() {
+        assert_eq!(
+            FEED_CALL_MAX_AGE,
+            chrono::Duration::hours(i64::from(FEED_MAX_REFRESH_HOURS))
+        );
     }
 }

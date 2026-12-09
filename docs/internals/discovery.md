@@ -1931,7 +1931,8 @@ least 1.25 times as much (`HEADING_MARGIN`). So a small change in taste
 does not swap the rows' headings. A wish can only keep its shelf while
 it is one of the four newest wishes asked of the stores
 (`WISHLIST_SEED_LIMIT`), since only those bring titles for its row. The CLI's `discover recommend` still
-partitions, as before: each title lands on one shelf.
+partitions, as before: each title lands on one shelf, except that a store
+feed shelf keeps the titles on its list that earlier shelves took.
 
 ## Wishlist (no approval flow)
 
@@ -2658,7 +2659,10 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    durable allowance before it is asked for, and new feed reads stop once
    the store fetch's 20-second deadline has passed. A page that fails
    fails the whole read, so part of a list is never stored as the list;
-   the last answer stays. A feed the store answers with no audio entries
+   the last answer stays, and the fetch counts as incomplete, so the
+   feed's saved candidates are kept beside the other answers. The daily
+   prune of `discover_store_calls` keeps an answer whose call key a
+   `store_feeds` row names for 30 days, the longest interval honoured. A feed the store answers with no audio entries
    is stored as an empty answer, so its old entries leave the shelf at
    once. Each audio entry becomes a candidate whose origin is
    `on {feed title}` and whose `rank_hint` is its list rank. Print and

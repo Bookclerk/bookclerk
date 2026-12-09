@@ -1126,8 +1126,9 @@ impl<'a> FeedBuilder<'a> {
 
     /// Adds the shelf of a store feed, unless it is hidden: the titles on
     /// the list in its own rank order, at most `layout.depth`. Its first
-    /// places are not given to fresh titles and no series is capped, so
-    /// the shelf reads as the list does; wished titles still show on the
+    /// places are not given to fresh titles, titles earlier shelves took
+    /// stay (in a partitioned layout too) and no series is capped, so the
+    /// shelf reads as the list does; wished titles still show on the
     /// wishlist alone.
     fn push_feed(&mut self, feed: &FeedShelf) {
         if shelf_is_disabled(&feed.id, self.disabled) {
@@ -1138,7 +1139,9 @@ impl<'a> FeedBuilder<'a> {
             .iter()
             .filter(|r| {
                 let key = recommendation_map_key(r);
-                !self.wished.contains(&key) && !self.fills_up(&key)
+                // Not `fills_up`: a feed keeps titles earlier shelves took,
+                // in the partitioned layout too.
+                !self.wished.contains(&key)
             })
             .filter_map(|r| feed.rank_of(r).map(|rank| (rank, r)))
             .collect();
@@ -2508,6 +2511,39 @@ mod tests {
             .unwrap();
         assert_eq!(shelf.title, "Top deals");
         assert_eq!(shelf.subtitle.as_deref(), Some("Chirp"));
+    }
+
+    #[test]
+    fn partitioned_feed_shelves_keep_titles_earlier_shelves_took() {
+        let recs: Vec<Recommendation> = (0..4_u8)
+            .map(|n| Recommendation {
+                candidate_source: Some("chirp".into()),
+                candidate_product_id: Some(format!("p{n}")),
+                ..rec(&format!("Deal {n}"), f64::from(n), &["author"])
+            })
+            .collect();
+        let top = chirp_feed("top-deals", &["p0", "p1", "p2", "p3"]);
+        let free = chirp_feed("free-deals", &["p3", "p2"]);
+        let built = build_discover_feed_with(
+            &recs,
+            &ShelfTaste::default(),
+            ShelfLayout {
+                min_items: 1,
+                ..ShelfLayout::partitioned(5)
+            },
+            &[],
+            &[],
+            &[top, free],
+        );
+        // The author shelf took every title first; both lists keep theirs.
+        assert_eq!(
+            titles(&built, "feed:chirp:top-deals"),
+            ["Deal 0", "Deal 1", "Deal 2", "Deal 3"]
+        );
+        assert_eq!(
+            titles(&built, "feed:chirp:free-deals"),
+            ["Deal 3", "Deal 2"]
+        );
     }
 
     #[test]

@@ -17,10 +17,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::OnConflict;
+use sea_orm::sea_query::{OnConflict, Query};
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::NotSet, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter,
-    QueryOrder, QuerySelect,
+    ActiveModelTrait, ActiveValue::NotSet, ActiveValue::Set, ColumnTrait, Condition, EntityTrait,
+    QueryFilter, QueryOrder, QuerySelect,
 };
 
 use bookclerk_plugin_abi::TypedDbStatement;
@@ -33,7 +33,7 @@ use crate::control_plane::{batch, sea_probe, Bump, LiveTopic};
 use crate::entities::{
     discover_candidates, discover_feed_parts, discover_feeds, discover_fetches,
     discover_store_call_hits, discover_store_calls, discover_taste_generations,
-    discover_taste_parts, discover_tastes, portal_identities, users,
+    discover_taste_parts, discover_tastes, portal_identities, store_feeds, users,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{portal_prefs_key, user_prefs_key, OPERATOR_PREFS_KEY};
@@ -1812,7 +1812,20 @@ impl LibraryStore {
         Ok(())
     }
 
-    /// Deletes cached storefront answers fetched before `cutoff`.
+    /// Deletes cached storefront answers fetched before `cutoff`, except a
+    /// store feed's answer, kept until `feed_cutoff`.
+    ///
+    /// A feed may declare a refresh interval longer than the daily
+    /// `cutoff` (up to a month), and Discover reuses its answer for that
+    /// long; an answer whose call key a stored feed descriptor
+    /// (`store_feeds`) names therefore goes only once it is older than
+    /// `feed_cutoff`, the longest interval honoured. The answer of a feed
+    /// the store no longer lists goes at `cutoff` like any other.
+    ///
+    /// # Arguments
+    ///
+    /// * `cutoff` - Answers fetched before this go.
+    /// * `feed_cutoff` - A store feed's answers fetched before this go.
     ///
     /// # Returns
     ///
@@ -1821,22 +1834,44 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn prune_discover_store_calls(&self, cutoff: DateTime<Utc>) -> Result<u64> {
+    pub async fn prune_discover_store_calls(
+        &self,
+        cutoff: DateTime<Utc>,
+        feed_cutoff: DateTime<Utc>,
+    ) -> Result<u64> {
         // The hits first, so a backend that does not enforce the cascade
         // keeps no orphans either.
         let cutoff_text = cutoff.to_rfc3339();
+        let feed_cutoff_text = feed_cutoff.to_rfc3339();
         let operation_id = format!("discover-store-call-prune-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(
             &operation_id,
             vec![batch::exec(
                 "DELETE FROM discover_store_call_hits WHERE call_key IN \
-                 (SELECT call_key FROM discover_store_calls WHERE fetched_at < ?)",
-                vec![batch::text(&cutoff_text)],
+                 (SELECT call_key FROM discover_store_calls WHERE \
+                 (fetched_at < ? AND call_key NOT IN (SELECT call_key FROM store_feeds)) \
+                 OR fetched_at < ?)",
+                vec![batch::text(&cutoff_text), batch::text(&feed_cutoff_text)],
             )],
         ))
         .await?;
         let res = discover_store_calls::Entity::delete_many()
-            .filter(discover_store_calls::Column::FetchedAt.lt(cutoff.to_rfc3339()))
+            .filter(
+                Condition::any()
+                    .add(
+                        Condition::all()
+                            .add(discover_store_calls::Column::FetchedAt.lt(cutoff_text))
+                            .add(
+                                discover_store_calls::Column::CallKey.not_in_subquery(
+                                    Query::select()
+                                        .column(store_feeds::Column::CallKey)
+                                        .from(store_feeds::Entity)
+                                        .to_owned(),
+                                ),
+                            ),
+                    )
+                    .add(discover_store_calls::Column::FetchedAt.lt(feed_cutoff_text)),
+            )
             .exec(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
@@ -2899,14 +2934,14 @@ mod tests {
             .is_none());
         assert_eq!(
             store
-                .prune_discover_store_calls(Utc::now() - day)
+                .prune_discover_store_calls(Utc::now() - day, Utc::now() - day)
                 .await
                 .unwrap(),
             0
         );
         assert_eq!(
             store
-                .prune_discover_store_calls(Utc::now() + day)
+                .prune_discover_store_calls(Utc::now() + day, Utc::now() + day)
                 .await
                 .unwrap(),
             1

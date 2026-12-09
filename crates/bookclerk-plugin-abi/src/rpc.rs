@@ -24,8 +24,8 @@ use crate::generated::{
     read_cli_invoke_reply, read_cli_schema, read_cli_schema_reply, read_config_option,
     read_database_adapter_config, read_diagnose_reply, read_download_results_reply,
     read_entity_listing_reply, read_event_poll_reply, read_expand_candidates_params,
-    read_external_user_reply, read_feed_list_reply, read_feed_page_reply, read_fetch_title_params,
-    read_invocation, read_list_contributor_params, read_list_deals_params, read_list_series_params,
+    read_external_user_reply, read_fetch_title_params, read_invocation,
+    read_list_contributor_params, read_list_deals_params, read_list_series_params,
     read_login_complete_params, read_login_params, read_login_reply, read_login_start_reply,
     read_media_download_params, read_metadata_chapters_params, read_metadata_chapters_reply,
     read_metadata_lookup_params, read_metadata_records_reply, read_metadata_search_params,
@@ -5202,6 +5202,89 @@ macro_rules! reply_result {
     };
 }
 
+/// Decodes a `listFeeds` reply, counting the feeds before reading them.
+///
+/// Each pointer is followed once: a workerd reply is read with a
+/// traversal budget the size of the message, so reading the list a second
+/// time to count it would exhaust the budget on a valid reply.
+///
+/// # Errors
+///
+/// Returns `LimitExceeded` for more than [`crate::MAX_FEEDS`] feeds, the
+/// guest's own error, or `unavailable` for a malformed message.
+fn decode_feed_list_reply(
+    reply: crate::plugin_capnp::feed_list_reply::Reader<'_>,
+) -> Result<FeedList> {
+    match reply.which().map_err(from_capnp)? {
+        crate::plugin_capnp::feed_list_reply::Ok(list) => {
+            let feeds = list.and_then(|l| l.get_feeds()).map_err(from_capnp)?;
+            let count = feeds.len();
+            if usize::try_from(count).map_or(true, |n| n > crate::MAX_FEEDS) {
+                return Err(PluginError::new(
+                    crate::PluginErrorCode::LimitExceeded,
+                    format!(
+                        "listFeeds named {count} feeds; at most {} are allowed",
+                        crate::MAX_FEEDS
+                    ),
+                ));
+            }
+            let feeds = feeds
+                .iter()
+                .map(crate::read_feed_descriptor)
+                .collect::<capnp::Result<Vec<_>>>()
+                .map_err(from_capnp)?;
+            Ok(FeedList { feeds })
+        }
+        crate::plugin_capnp::feed_list_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
+    }
+}
+
+/// Decodes a `readFeed` reply, counting the entries before reading them.
+///
+/// Each pointer is followed once, for the reason given on
+/// [`decode_feed_list_reply`].
+///
+/// # Errors
+///
+/// Returns `LimitExceeded` for more than [`crate::MAX_FEED_PAGE`] entries,
+/// the guest's own error, or `unavailable` for a malformed message.
+fn decode_feed_page_reply(
+    reply: crate::plugin_capnp::feed_page_reply::Reader<'_>,
+) -> Result<FeedPage> {
+    match reply.which().map_err(from_capnp)? {
+        crate::plugin_capnp::feed_page_reply::Ok(page) => {
+            let page = page.map_err(from_capnp)?;
+            let entries = page.get_entries().map_err(from_capnp)?;
+            let count = entries.len();
+            if usize::try_from(count).map_or(true, |n| n > crate::MAX_FEED_PAGE) {
+                return Err(PluginError::new(
+                    crate::PluginErrorCode::LimitExceeded,
+                    format!(
+                        "readFeed sent {count} entries; at most {} are allowed",
+                        crate::MAX_FEED_PAGE
+                    ),
+                ));
+            }
+            let entries = entries
+                .iter()
+                .map(crate::read_feed_entry)
+                .collect::<capnp::Result<Vec<_>>>()
+                .map_err(from_capnp)?;
+            // `$optional` text: empty means absent.
+            let text = |t: capnp::Result<capnp::text::Reader<'_>>| -> Result<Option<String>> {
+                let s = t.and_then(|t| Ok(t.to_str()?)).map_err(from_capnp)?;
+                Ok((!s.is_empty()).then(|| s.to_owned()))
+            };
+            Ok(FeedPage {
+                list_date: text(page.get_list_date())?,
+                entries,
+                next_cursor: text(page.get_next_cursor())?,
+            })
+        }
+        crate::plugin_capnp::feed_page_reply::Err(err) => Err(read_error(err.map_err(from_capnp)?)),
+    }
+}
+
 /// Cap'n Proto client for [`ContentSource`].
 #[derive(Clone)]
 pub struct ContentSourceClient {
@@ -5363,22 +5446,7 @@ impl ContentSource for ContentSourceClient {
             .promise
             .await
             .map_err(|err| unimplemented_as("listFeeds", err))?;
-        let reply = reply_result!(reply);
-        // Count before decoding: a list over the bound is refused without
-        // reading each descriptor.
-        if let Ok(crate::plugin_capnp::feed_list_reply::Ok(Ok(list))) = reply.which() {
-            let count = list.get_feeds().map_err(from_capnp)?.len();
-            if usize::try_from(count).map_or(true, |n| n > crate::MAX_FEEDS) {
-                return Err(PluginError::new(
-                    crate::PluginErrorCode::LimitExceeded,
-                    format!(
-                        "listFeeds named {count} feeds; at most {} are allowed",
-                        crate::MAX_FEEDS
-                    ),
-                ));
-            }
-        }
-        read_feed_list_reply(reply).map_err(from_capnp)?
+        decode_feed_list_reply(reply_result!(reply))
     }
     async fn read_feed(&self, params: ReadFeedParams) -> Result<FeedPage> {
         let mut req = self.client.read_feed_request();
@@ -5388,22 +5456,7 @@ impl ContentSource for ContentSourceClient {
             .promise
             .await
             .map_err(|err| unimplemented_as("readFeed", err))?;
-        let reply = reply_result!(reply);
-        // Count before decoding: a page over the bound is refused without
-        // reading each entry.
-        if let Ok(crate::plugin_capnp::feed_page_reply::Ok(Ok(page))) = reply.which() {
-            let count = page.get_entries().map_err(from_capnp)?.len();
-            if usize::try_from(count).map_or(true, |n| n > crate::MAX_FEED_PAGE) {
-                return Err(PluginError::new(
-                    crate::PluginErrorCode::LimitExceeded,
-                    format!(
-                        "readFeed sent {count} entries; at most {} are allowed",
-                        crate::MAX_FEED_PAGE
-                    ),
-                ));
-            }
-        }
-        read_feed_page_reply(reply).map_err(from_capnp)?
+        decode_feed_page_reply(reply_result!(reply))
     }
     async fn quality_offers(&self, params: QualityOffersParams) -> Result<QualityOffersResult> {
         let mut req = self.client.quality_offers_request();
@@ -9273,6 +9326,67 @@ mod tests {
                 ..crate::FeedPage::default()
             })
         }
+    }
+
+    /// A feed reply decodes under a traversal budget the size of its own
+    /// message, the budget the workerd bridge reads replies with: no
+    /// pointer is followed twice.
+    #[test]
+    fn feed_replies_decode_within_a_message_sized_traversal_budget() {
+        fn tight(bytes: &[u8]) -> capnp::message::Reader<capnp::serialize::OwnedSegments> {
+            let mut opts = capnp::message::ReaderOptions::new();
+            opts.traversal_limit_in_words(Some(bytes.len() / 8 + 16));
+            capnp::serialize::read_message(&mut std::io::Cursor::new(bytes), opts).unwrap()
+        }
+        let feed = |id: &str| crate::FeedDescriptor {
+            feed_id: id.into(),
+            title: format!("List {id}"),
+            kind: crate::FeedKind::Bestseller,
+            attribution: crate::FeedAttribution {
+                label: "Lists".into(),
+                url: Some("https://lists.example".into()),
+            },
+            ..crate::FeedDescriptor::default()
+        };
+        let list = crate::FeedList {
+            feeds: vec![feed("a"), feed("b"), feed("c")],
+        };
+        let mut message = capnp::message::Builder::new_default();
+        crate::write_feed_list_reply(
+            message.init_root::<crate::plugin_capnp::feed_list_reply::Builder<'_>>(),
+            &Ok(list.clone()),
+        )
+        .unwrap();
+        let bytes = capnp::serialize::write_message_to_words(&message);
+        let reader = tight(&bytes);
+        let decoded = decode_feed_list_reply(reader.get_root().unwrap()).unwrap();
+        assert_eq!(decoded, list);
+
+        let page = crate::FeedPage {
+            list_date: Some("2026-12-06".into()),
+            entries: (1..=20)
+                .map(|rank| crate::FeedEntry {
+                    rank,
+                    hit: crate::CatalogHit {
+                        product_id: format!("p{rank}"),
+                        title: format!("Book {rank}"),
+                        ..crate::CatalogHit::default()
+                    },
+                    ..crate::FeedEntry::default()
+                })
+                .collect(),
+            next_cursor: Some("p2".into()),
+        };
+        let mut message = capnp::message::Builder::new_default();
+        crate::write_feed_page_reply(
+            message.init_root::<crate::plugin_capnp::feed_page_reply::Builder<'_>>(),
+            &Ok(page.clone()),
+        )
+        .unwrap();
+        let bytes = capnp::serialize::write_message_to_words(&message);
+        let reader = tight(&bytes);
+        let decoded = decode_feed_page_reply(reader.get_root().unwrap()).unwrap();
+        assert_eq!(decoded, page);
     }
 
     /// A feed list or page over its bound is refused from its length,
