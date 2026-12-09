@@ -23,8 +23,11 @@ network grant (`[observability] store = true`).
   and runs it in DataFusion with DDL, DML and `SET` refused and a 128 MiB
   memory cap.
 - Retention deletes files older than each table's days once an hour.
-- The host keeps the store running rather than asleep, and the store
-  writes what it holds on shutdown.
+- The host keeps the store running rather than asleep. When the host
+  stops it (SIGTERM on Unix), the store spends up to four seconds writing
+  what it holds while its bucket still answers (`src/main.rs`). On
+  Windows the host stops a guest by closing its transport, so rows not
+  yet paged out are lost there.
 
 Setup, the settings, the tables and the query routes are in
 [Observability](../../../../docs/server/observability.md#the-local-store).

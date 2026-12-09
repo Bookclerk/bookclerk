@@ -162,8 +162,10 @@ New records wait in memory, where queries already see them, and are
 written as one zstd-compressed Parquet file per table and hour under
 `<table>/<yyyy>/<mm>/<dd>/<hh>/` in the folder. Files older than their
 table's retention are deleted once an hour. A store stays running rather
-than sleep, so what it holds in memory is not lost, and writes what it
-holds when it stops.
+than sleep, so what it holds in memory is not lost. When the daemon stops
+it on Linux or macOS, the store spends up to 4 seconds writing what it
+holds before it exits. On Windows the daemon stops a guest by closing its
+connection, so records not yet written are lost there.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |

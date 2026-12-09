@@ -17,14 +17,38 @@ pub const PLUGIN_ID: &str = "store";
 /// The `[[buckets]]` binding the store writes its files to.
 pub const FILES_BINDING: &str = "FILES";
 
+/// The store slot a worker and its [`StoreHandle`]s share.
+type Slot = Rc<RefCell<Option<Rc<Store>>>>;
+
 /// The plugin's root; holds the store across opens.
 #[derive(Default)]
 pub struct StoreWorker {
     /// The store, made on the first open.
-    store: RefCell<Option<Rc<Store>>>,
+    store: Slot,
+}
+
+/// A way to reach the worker's store from outside the RPC session, so the
+/// process can write what the store holds when it is told to stop.
+#[derive(Clone)]
+pub struct StoreHandle(Slot);
+
+impl StoreHandle {
+    /// Pages out every table of the store, if one was opened.
+    pub async fn flush(&self) {
+        let store = self.0.borrow().clone();
+        if let Some(store) = store {
+            store.flush(now_ms()).await;
+        }
+    }
 }
 
 impl StoreWorker {
+    /// A handle on the store this worker opens.
+    #[must_use]
+    pub fn handle(&self) -> StoreHandle {
+        StoreHandle(Rc::clone(&self.store))
+    }
+
     /// The store, made (with its background tick) on first use and handed
     /// the new bucket and settings after.
     fn store(&self, bindings: &mut Bindings) -> Rc<Store> {
@@ -71,10 +95,7 @@ impl PluginWorker for StoreWorker {
     }
 
     async fn shutdown(&self) -> Result<(), PluginError> {
-        let store = self.store.borrow().clone();
-        if let Some(store) = store {
-            store.flush(now_ms()).await;
-        }
+        self.handle().flush().await;
         Ok(())
     }
 }
@@ -101,6 +122,8 @@ mod tests {
         local
             .run_until(async {
                 let worker = StoreWorker::default();
+                let handle = worker.handle();
+                handle.flush().await;
                 let first = worker
                     .open(Invocation::default(), bindings(&serde_json::json!({})))
                     .await
@@ -128,6 +151,11 @@ mod tests {
                     .expect("query");
                 assert_eq!(answer.rows, b"[[0]]");
                 worker.shutdown().await.expect("shutdown");
+                handle.flush().await;
+                assert!(Rc::ptr_eq(
+                    &handle.0.borrow().clone().expect("handle store"),
+                    &store
+                ));
             })
             .await;
     }
