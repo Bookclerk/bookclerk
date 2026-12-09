@@ -316,18 +316,23 @@ fn bake_covers(config: &Config, list: &std::path::Path, base: &str) -> anyhow::R
     Ok(())
 }
 
+/// Longest `--bake-finish` waits for the guests it started (the database
+/// guest among them) to stop before it checks the SQLite side files.
+const GUEST_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Turns the seeded files dir into the template the demo image ships.
 ///
 /// Strips the install's own state from the library
 /// ([`strip_install_state`]: it refuses a library holding any sealed secret
-/// or session), then deletes what every container must make for itself
-/// ([`clear_install_files`]). Run it after bookclerkd has stopped.
+/// or session), stops the guests it started so the database guest
+/// checkpoints its WAL, then deletes what every container must make for
+/// itself ([`clear_install_files`]). Run it after bookclerkd has stopped.
 ///
 /// # Errors
 ///
-/// Returns an error when the library cannot be opened or stripped, a file
-/// cannot be removed, or a SQLite side file that still holds data is found
-/// (it would carry writes the copy cannot see).
+/// Returns an error when the library cannot be opened or stripped, a guest
+/// does not stop in time, a file cannot be removed, or the rollback journal
+/// or WAL still holds data (it would carry writes the copy cannot see).
 async fn bake_finish(config: &Config) -> anyhow::Result<()> {
     let paths = config.paths().clone();
     {
@@ -341,6 +346,12 @@ async fn bake_finish(config: &Config) -> anyhow::Result<()> {
             "bookclerk-demo-seed: stripped {} library identity row(s), {} lease(s), {} heartbeat(s)",
             stripped.identity_rows, stripped.leases, stripped.node_status
         );
+    }
+    // The database guest checkpoints its WAL and closes the library only
+    // when it is stopped, so the side files are checked after that.
+    let left = bookclerk_plugin_host::stop_all_vats(GUEST_STOP_GRACE).await;
+    if left > 0 {
+        bail!("{left} plugin guest(s) did not stop; the library may still have writes in its WAL");
     }
     clear_install_files(&paths.files_dir, &paths.cache_dir)?;
     eprintln!("bookclerk-demo-seed: the files dir is ready to bake");

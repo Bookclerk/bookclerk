@@ -1255,8 +1255,15 @@ pub fn parse_mode(mut args: impl Iterator<Item = String>) -> anyhow::Result<Mode
 }
 
 /// SQLite side files next to `library.db` that a finished bake must not
-/// carry with data in them.
-const SQLITE_SIDE_FILES: [&str; 3] = ["library.db-journal", "library.db-wal", "library.db-shm"];
+/// carry with data in them: each holds writes `library.db` may not have yet.
+const SQLITE_SIDE_FILES: [&str; 2] = ["library.db-journal", "library.db-wal"];
+
+/// SQLite's shared-memory index of the WAL next to `library.db`.
+///
+/// It only indexes `library.db-wal` and never holds a write of its own, so
+/// it is removed whatever its size once the WAL is empty. The SQLite guest
+/// keeps it, at its full size, when its last connection closes.
+const SQLITE_WAL_INDEX: &str = "library.db-shm";
 
 /// Deletes the files a seeded files dir holds that every demo container
 /// must make for itself, so the dir can be baked into the image.
@@ -1265,7 +1272,8 @@ const SQLITE_SIDE_FILES: [&str; 3] = ["library.db-journal", "library.db-wal", "l
 /// its own), the URL-signing keys of the covers and samples caches
 /// (`covers/token.key` and `samples/token.key` under the cache dir), `logs/`, each plugin's `session-*` dirs under
 /// `plugin-state/`, any joined library's plugin state
-/// (`plugin-state/link-*`), and empty SQLite side files. Anything already absent
+/// (`plugin-state/link-*`), empty SQLite side files, and the WAL index
+/// (`library.db-shm`, which is meaningless without a WAL). Anything already absent
 /// counts as removed.
 ///
 /// # Arguments
@@ -1275,9 +1283,9 @@ const SQLITE_SIDE_FILES: [&str; 3] = ["library.db-journal", "library.db-wal", "l
 ///
 /// # Errors
 ///
-/// Returns an error when a file cannot be removed, or when a SQLite side
-/// file still holds data: it would carry writes the copied `library.db`
-/// cannot see, so bookclerkd must stop first.
+/// Returns an error when a file cannot be removed, or when the rollback
+/// journal or the WAL still holds data: it would carry writes the copied
+/// `library.db` cannot see, so bookclerkd must stop first.
 pub fn clear_install_files(files_dir: &Path, cache_dir: &Path) -> anyhow::Result<()> {
     remove_file_if_present(&bookclerk_library::master_key_path(files_dir))?;
     for cache in ["covers", "samples"] {
@@ -1313,6 +1321,7 @@ pub fn clear_install_files(files_dir: &Path, cache_dir: &Path) -> anyhow::Result
         }
         remove_file_if_present(&path)?;
     }
+    remove_file_if_present(&files_dir.join(SQLITE_WAL_INDEX))?;
     Ok(())
 }
 
