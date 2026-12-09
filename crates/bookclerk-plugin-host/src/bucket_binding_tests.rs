@@ -216,6 +216,28 @@ async fn a_destination_that_is_not_deployed_is_unavailable() {
     assert_eq!(err.code, PluginErrorCode::Unavailable);
 }
 
+#[tokio::test]
+async fn the_node_registry_is_held_weakly() {
+    let registry = Arc::new(tokio::sync::RwLock::new(
+        crate::DestinationRegistry::default(),
+    ));
+    let backends = Arc::downgrade(&registry);
+    assert!(
+        backends.backend(DEST).await.is_none(),
+        "nothing is deployed under the id"
+    );
+    // A binding must not keep the registry (and the guests in it) alive.
+    drop(registry);
+    assert_eq!(backends.strong_count(), 0);
+    let bucket = BucketDestination::new(
+        Arc::new(backends),
+        DEST.to_string(),
+        BucketPrefix::parse("p").expect("prefix"),
+    );
+    let err = bucket.head("k").await.map(drop).expect_err("registry gone");
+    assert_eq!(err.code, PluginErrorCode::Unavailable);
+}
+
 #[test]
 fn only_approved_and_mapped_bindings_are_handed_out() {
     let manifest = PluginManifest::parse(

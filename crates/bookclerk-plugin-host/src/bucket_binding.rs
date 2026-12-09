@@ -40,10 +40,19 @@ pub trait BucketBackends: Send + Sync {
     async fn backend(&self, destination: &str) -> Option<Arc<dyn StorageBackend>>;
 }
 
+/// The node's destination registry, held weakly.
+///
+/// Guests registered in the registry keep their bucket backends (in their
+/// session and in the starter that wakes them on demand), so a strong
+/// reference would form a cycle that keeps the registry, and every guest
+/// process in it, alive after the host lets go of it. Once the registry is
+/// gone every lookup answers `None` (`unavailable`).
 #[async_trait]
-impl BucketBackends for Arc<tokio::sync::RwLock<crate::DestinationRegistry>> {
+impl BucketBackends for std::sync::Weak<tokio::sync::RwLock<crate::DestinationRegistry>> {
     async fn backend(&self, destination: &str) -> Option<Arc<dyn StorageBackend>> {
-        self.read().await.destination_backend(destination)
+        let registry = self.upgrade()?;
+        let backend = registry.read().await.destination_backend(destination);
+        backend
     }
 }
 

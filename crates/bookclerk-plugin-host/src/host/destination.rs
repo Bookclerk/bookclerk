@@ -801,8 +801,9 @@ mod registry_tests {
         assert!(registry.destination_backend("drop").is_none());
         assert!(registry.destination_backend("missing").is_none());
         let shared = Arc::new(tokio::sync::RwLock::new(registry));
-        assert!(shared.backend("books").await.is_some());
-        assert!(shared.backend("drop").await.is_none());
+        let weak = Arc::downgrade(&shared);
+        assert!(weak.backend("books").await.is_some());
+        assert!(weak.backend("drop").await.is_none());
     }
 
     #[tokio::test]
