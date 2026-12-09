@@ -53,14 +53,14 @@ const KIND_WEIGHT: f32 = 1.0;
 ///
 /// Format 3 left authors and series out of a book that has genres or a
 /// description. Format 4 embeds the whole description, in pieces
-/// ([`CHUNK_MARK`]), where format 3 kept its first 1,200 characters.
+/// (`CHUNK_MARK`), where format 3 kept its first 1,200 characters.
 pub const EMBED_TEXT_FORMAT: u32 = 4;
 
 /// What parts the pieces of a book's text ([`embed_text`]): each piece is
 /// embedded on its own and the book's text vector is their mean
 /// ([`KindPlan`]). Like [`KIND_MARK`], a control character no store sends
 /// and the model is never shown.
-pub const CHUNK_MARK: char = '\u{1f}';
+pub(crate) const CHUNK_MARK: char = '\u{1f}';
 
 /// Most characters of a description in one piece of a book's text. A
 /// model reads at most 512 tokens of a text, about 2,000 characters of
@@ -215,8 +215,8 @@ pub struct EmbedFields<'a> {
 /// The text embedded for a book: each known field on its own line.
 ///
 /// A description longer than a model reads is cut at sentence ends into
-/// pieces ([`description_chunks`]), and each piece is embedded after the
-/// title and genre line, parted by [`CHUNK_MARK`]; the book's text vector
+/// pieces (`description_chunks`), and each piece is embedded after the
+/// title and genre line, parted by `CHUNK_MARK`; the book's text vector
 /// is the pieces' mean ([`KindPlan`]). So the end of a long synopsis
 /// counts as much as its start, where a model would otherwise stop at its
 /// token limit.
@@ -368,7 +368,7 @@ pub fn text_and_kind(text: &str) -> (&str, Option<&str>) {
 /// 29 nearest their own genre, and a search still finds a book by what
 /// its synopsis says.
 ///
-/// A text in pieces ([`CHUNK_MARK`]) has each piece embedded, and its
+/// A text in pieces (`CHUNK_MARK`) has each piece embedded, and its
 /// text vector is the pieces' vectors at length 1 each, added and made
 /// length 1, before the kind is added.
 #[derive(Debug, Clone, PartialEq, Eq)]
