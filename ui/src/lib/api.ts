@@ -4299,10 +4299,20 @@ export interface TasteRadarExample {
  */
 export type TasteAxisProvenance = "own" | "library" | "mixed";
 
-/** One axis of a taste radar, with the book placed on it. */
+/**
+ * One axis of a taste radar, with the book placed on it: a broad group of
+ * the viewer's interests, or one interest when the taste has six or fewer.
+ * Its numbers are those of the group's interest the book adds most to.
+ */
 export interface TasteRadarAxis {
   /** What identifies the axis in the viewer's taste profile. */
   id: string;
+  /** The id of the interest the book adds most to, as My Taste lists it. */
+  interest: string;
+  /** What that interest is called. */
+  interest_name: string;
+  /** How many interests the axis joins, 1 or more. */
+  interests: number;
   /**
    * What the axis's works share and the viewer's other works lack: a
    * genre, a series, a phrase from their descriptions, or "Like" and a
@@ -4335,11 +4345,11 @@ export interface TasteRadarAxis {
    * two equally weighted works give 0.5 and eight give 0.8.
    */
   confidence: number;
-  /** How many books and wishes make the axis. */
+  /** How many books and wishes make the axis, over all of its interests. */
   books: number;
   /** Whose works make the axis. */
   provenance: TasteAxisProvenance;
-  /** The works of the axis nearest the book that the viewer may see, nearest first. */
+  /** The works of `interest` nearest the book that the viewer may see, nearest first. */
   examples: TasteRadarExample[];
 }
 
@@ -4452,6 +4462,16 @@ export interface MyTasteAxis {
   works: TasteWork[];
 }
 
+/** A broad group of the viewer's interests: one axis of the taste radar. */
+export interface MyTasteGroup {
+  /** The radar's axis id for the group. */
+  id: string;
+  /** What the profile calls the group. */
+  name: string;
+  /** The ids of its interests in {@link MyTaste.axes}, heaviest first. */
+  axes: string[];
+}
+
 /** What the My Taste routes answer. */
 export interface MyTaste {
   /** `ready` when `axes` holds the viewer's taste; otherwise why it is empty. */
@@ -4466,8 +4486,10 @@ export interface MyTaste {
   library_prior: TasteLibraryPrior;
   /** Whether any of the taste shown comes from the library's shelves. */
   uses_library: boolean;
-  /** The axes, the one that weighs most first. */
+  /** The axes, the one that weighs most first: the viewer's fine interests. */
   axes: MyTasteAxis[];
+  /** The broad groups the axes are joined into, as the taste radar draws them. */
+  groups: MyTasteGroup[];
   /** How many of the viewer's works are on no axis yet. */
   unplaced: number;
   /** The works the viewer left out. */

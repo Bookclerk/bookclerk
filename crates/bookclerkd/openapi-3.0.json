@@ -71457,6 +71457,7 @@
           "library_prior",
           "uses_library",
           "axes",
+          "groups",
           "unplaced",
           "excluded"
         ],
@@ -71504,7 +71505,14 @@
             "items": {
               "$ref": "#/components/schemas/MyTasteAxis"
             },
-            "description": "The axes, the one that weighs most first."
+            "description": "The axes, the one that weighs most first: the caller's fine\ninterests, each of which a ranking reads."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MyTasteGroup"
+            },
+            "description": "The broad groups the axes are joined into, the heaviest first, as\nthe taste radar draws them. A taste of no more axes than a radar\ndraws has each axis a group of its own."
           },
           "unplaced": {
             "type": "integer",
@@ -71611,6 +71619,38 @@
               "$ref": "#/components/schemas/TasteWork"
             },
             "description": "Up to 24 of its works the caller may see, heaviest first."
+          }
+        }
+      },
+      "MyTasteGroup": {
+        "type": "object",
+        "description": "One broad group of the caller's interests: what the taste radar draws\nas one axis.",
+        "required": [
+          "id",
+          "name",
+          "axes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "What identifies the group: the radar's axis id for it.",
+            "example": "gr_8a1f0c2d3e"
+          },
+          "name": {
+            "type": "string",
+            "description": "What the profile calls the group. A caller who may not see the\nwork it is named after gets a name that does not carry its title.",
+            "example": "Fantasy"
+          },
+          "axes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of its interests in [`MyTaste::axes`], heaviest first.",
+            "example": [
+              "ax_3f9c1d2e4a",
+              "ax_7b2e9f0c1d"
+            ]
           }
         }
       },
@@ -81177,9 +81217,12 @@
       },
       "RadarAxis": {
         "type": "object",
-        "description": "One axis of a radar, with the book placed on it.",
+        "description": "One axis of a radar, with the book placed on it: a broad group of the\ncaller's fine interests ([`bookclerk_discover::ProfileGroup`]), or one\ninterest when the taste has no more than a radar draws. The numbers\nare those of the group's interest the book adds most to (`interest`).",
         "required": [
           "id",
+          "interest",
+          "interest_name",
+          "interests",
           "name",
           "score",
           "importance_factor",
@@ -81193,8 +81236,24 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "What identifies the axis in the caller's profile, and across\nrevisions of it while the work at its middle stays.",
+            "description": "What identifies the axis in the caller's profile, and across\nrevisions of it while the interest it is made of (for a broad\ngroup, its heaviest interest) keeps its id: `gr_` and ten hex\ndigits for a broad group (any taste of more than six interests,\neven a group of one), an interest's `ax_` id otherwise.",
             "example": "ax_3f9c1d2e4a"
+          },
+          "interest": {
+            "type": "string",
+            "description": "The id of the fine interest of the axis the book adds most to, as\nMy Taste lists it: the one whose numbers are given.",
+            "example": "ax_3f9c1d2e4a"
+          },
+          "interest_name": {
+            "type": "string",
+            "description": "What that interest is called, as My Taste names it.",
+            "example": "Cosy mysteries"
+          },
+          "interests": {
+            "type": "integer",
+            "description": "How many fine interests the axis joins, 1 or more.",
+            "example": 3,
+            "minimum": 0
           },
           "name": {
             "type": "string",
@@ -81233,7 +81292,7 @@
           },
           "books": {
             "type": "integer",
-            "description": "How many books and wishes make the axis.",
+            "description": "How many books and wishes make the axis, over all of its\ninterests.",
             "example": 9,
             "minimum": 0
           },
@@ -81250,7 +81309,7 @@
             "items": {
               "$ref": "#/components/schemas/RadarExample"
             },
-            "description": "The works of the axis nearest the book asked about that the\ncaller may see, nearest first, without that book itself."
+            "description": "The works of `interest` nearest the book asked about that the\ncaller may see, nearest first, without that book itself."
           }
         }
       },
@@ -85547,7 +85606,7 @@
             "items": {
               "$ref": "#/components/schemas/RadarAxis"
             },
-            "description": "One to six axes, the one that weighs most in the caller's taste\nfirst. Empty unless `state` is `ready`."
+            "description": "One to six axes, the one that weighs most in the caller's taste\nfirst: the broad groups of a taste of more than six interests.\nEmpty unless `state` is `ready`."
           },
           "ranked_by": {
             "type": "string",
