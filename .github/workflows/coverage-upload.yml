@@ -279,6 +279,28 @@ jobs:
           override_build: ${{ github.event.workflow_run.id }}
           override_build_url: ${{ github.event.workflow_run.html_url }}
 
+      - name: Upload catalog
+        if: steps.target.outputs.upload == 'true' && hashFiles('coverage-upload/catalog.lcov') != ''
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          files: coverage-upload/catalog.lcov
+          flags: catalog
+          disable_search: true
+          # This checkout is the default branch, not the commit measured:
+          # its file list and contents would make Codecov drop new files
+          # and mark the wrong lines as non-code. Send no file list (the
+          # reports are already repository-relative) and no line fixes.
+          network_filter: coverage-upload-sends-no-file-list/
+          disable_file_fixes: true
+          use_oidc: true
+          version: v11.3.1
+          fail_ci_if_error: false
+          override_commit: ${{ github.event.workflow_run.head_sha }}
+          override_branch: ${{ steps.target.outputs.branch }}
+          override_pr: ${{ steps.target.outputs.pr }}
+          override_build: ${{ github.event.workflow_run.id }}
+          override_build_url: ${{ github.event.workflow_run.html_url }}
+
       - name: Upload collector
         if: steps.target.outputs.upload == 'true' && hashFiles('coverage-upload/collector.lcov') != ''
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -400,6 +422,23 @@ jobs:
           override_build: ${{ github.event.workflow_run.id }}
           override_build_url: ${{ github.event.workflow_run.html_url }}
 
+      - name: Upload catalog test results
+        if: steps.target.outputs.upload == 'true' && hashFiles('coverage-upload/catalog.junit.xml') != ''
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          report_type: test_results
+          files: coverage-upload/catalog.junit.xml
+          flags: catalog
+          disable_search: true
+          use_oidc: true
+          version: v11.3.1
+          fail_ci_if_error: false
+          override_commit: ${{ github.event.workflow_run.head_sha }}
+          override_branch: ${{ steps.target.outputs.branch }}
+          override_pr: ${{ steps.target.outputs.pr }}
+          override_build: ${{ github.event.workflow_run.id }}
+          override_build_url: ${{ github.event.workflow_run.html_url }}
+
       - name: Upload collector test results
         if: steps.target.outputs.upload == 'true' && hashFiles('coverage-upload/collector.junit.xml') != ''
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -484,7 +523,7 @@ jobs:
           with open(sys.argv[1], "w", encoding="utf-8") as fh:
               json.dump(config, fh)
           PY
-          for bundle in ui site demo collector; do
+          for bundle in ui site demo collector catalog; do
             if [ -d "coverage-upload/bundles/$bundle" ]; then
               tools/codecov/node_modules/.bin/bundle-analyzer "coverage-upload/bundles/$bundle" \
                 --bundle-name="$bundle" --config-file "$RUNNER_TEMP/codecov-bundles.json" \

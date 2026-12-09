@@ -124,6 +124,7 @@ jobs:
       check_site_audit: ${{ steps.resolve.outputs.check_site_audit }}
       check_collector_test: ${{ steps.resolve.outputs.check_collector_test }}
       check_demo_test: ${{ steps.resolve.outputs.check_demo_test }}
+      check_catalog_test: ${{ steps.resolve.outputs.check_catalog_test }}
       check_release: ${{ steps.resolve.outputs.check_release }}
       check_envelope: ${{ steps.resolve.outputs.check_envelope }}
       check_needs_cargo: ${{ steps.resolve.outputs.check_needs_cargo }}
@@ -2088,6 +2089,7 @@ jobs:
             tools/site/audit/package-lock.json
             tools/diagnostics-collector/package-lock.json
             tools/demo/package-lock.json
+            tools/catalog/package-lock.json
 
       - name: Website tests
         if: needs.plan.outputs.check_site_test == 'true'
@@ -2131,8 +2133,17 @@ jobs:
           CI_WORKER_STARTUP: "1"
         run: python3 scripts/ci-exec.py run demo_test
 
-      # One artifact for the Workers that ran: site/, collector/ and demo/,
-      # each with its JUnit report. Failed tests still upload their results.
+      - name: Global catalog tests
+        if: needs.plan.outputs.check_catalog_test == 'true'
+        env:
+          CI_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          CI_BUNDLE_DIR: ${{ runner.temp }}/bundles
+          CI_WORKER_STARTUP: "1"
+        run: python3 scripts/ci-exec.py run catalog_test
+
+      # One artifact for the Workers that ran: site/, collector/, demo/ and
+      # catalog/, each with its JUnit report. Failed tests still upload their
+      # results.
       - name: Upload the Workers coverage reports
         if: ${{ !cancelled() && !inputs.private-head }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

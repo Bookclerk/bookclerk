@@ -229,6 +229,20 @@ class ScenarioTests(unittest.TestCase):
             labels, ["npm ci (tools/demo)", "tsc (tools/demo)", "oxlint (tools/demo)", "npm test (tools/demo)"]
         )
 
+    def test_catalog_only_runs_its_tests(self) -> None:
+        p = plan("tools/catalog/inflate.ts", "tools/catalog/corpus/ol_dump/work.txt")
+        self.assertFalse(p.full_suite, p.reasons)
+        self.assertEqual(sorted(p.checks), ["catalog_test", "lint"])
+        self.assertEqual({j for j, on in p.jobs.items() if on}, {"check", "site"})
+
+    def test_catalog_test_type_checks_before_testing(self) -> None:
+        art = artifact(plan("tools/catalog/worker.ts"))
+        labels = [c.label for _, c in planned_commands(art, "catalog_test", CTX)]
+        self.assertEqual(
+            labels,
+            ["npm ci (tools/catalog)", "tsc (tools/catalog)", "oxlint (tools/catalog)", "npm test (tools/catalog)"],
+        )
+
     def test_openapi_change_runs_the_demo_tests(self) -> None:
         p = plan("crates/bookclerkd/openapi.json")
         self.assertIn("demo_test", p.checks)
@@ -1038,6 +1052,7 @@ class CoverageCommandTests(unittest.TestCase):
             ("tools/site/build.ts", "site_test", "site"),
             ("tools/demo/src/app.ts", "demo_test", "demo"),
             ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
+            ("tools/catalog/worker.ts", "catalog_test", "catalog"),
         ):
             with self.subTest(check=check), self.env():
                 cmds = commands(plan(path), check)
@@ -1230,6 +1245,7 @@ class BundleCommandTests(unittest.TestCase):
                 ("tools/site/build.ts", "site_audit", "site"),
                 ("tools/demo/src/app.ts", "demo_test", "demo"),
                 ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
+                ("tools/catalog/worker.ts", "catalog_test", "catalog"),
             ):
                 with self.subTest(check=check):
                     cmds = commands(plan(path), check)

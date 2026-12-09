@@ -643,7 +643,7 @@ class WorkflowContractTests(unittest.TestCase):
         for step in upload:
             self.assertIn("!inputs.private-head", step["if"], step["with"]["name"])
         node = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/setup-node@"))
-        for lock in ("tools/site/package-lock.json", "tools/site/audit/package-lock.json", "tools/diagnostics-collector/package-lock.json", "tools/demo/package-lock.json"):
+        for lock in ("tools/site/package-lock.json", "tools/site/audit/package-lock.json", "tools/diagnostics-collector/package-lock.json", "tools/demo/package-lock.json", "tools/catalog/package-lock.json"):
             self.assertIn(lock, node["with"]["cache-dependency-path"])
 
     def test_fail_fast_job_is_merge_group_only_and_alone_can_cancel(self) -> None:

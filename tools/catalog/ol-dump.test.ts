@@ -1,0 +1,144 @@
+// Open Library dump parsing: records from the seed lines and skip reasons.
+
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+
+import { mediaKind, parseDumpLine } from "./ol-dump.ts";
+import { seed } from "./test-support/fuzz.ts";
+
+/**
+ * A dump line from its JSON body.
+ *
+ * @param type - Dump type.
+ * @param key - Record key.
+ * @param body - Record JSON.
+ * @returns The line.
+ */
+function line(type: string, key: string, body: unknown): string {
+  return `${type}\t${key}\t3\t2020-01-01T00:00:00\t${JSON.stringify(body)}`;
+}
+
+describe("parseDumpLine", () => {
+  it("reads an edition's fields and identifiers", () => {
+    const result = parseDumpLine(
+      line("/type/edition", "/books/OL1M", {
+        title: "  A Title ",
+        subtitle: "Sub",
+        publishers: ["P", "P", 3],
+        physical_format: "Audio CD",
+        number_of_pages: 320,
+        works: [{ key: "/works/OL2W" }, { key: "/authors/OL3A" }],
+        authors: [{ key: "/authors/OL3A" }],
+        languages: [{ key: "/languages/eng" }, { key: "/languages/english" }],
+        covers: [12, -1, "x"],
+        isbn_13: ["9780306406157"],
+        isbn_10: ["0306406152", "bad"],
+        oclc_numbers: ["ocm0042"],
+        lccn: ["85-2"],
+        identifiers: { amazon: ["b00abc1234"] },
+      }),
+    );
+    assert.ok(result.ok);
+    assert.deepEqual(result.record, {
+      type: "edition",
+      olid: "OL1M",
+      revision: 3,
+      title: "A Title",
+      subtitle: "Sub",
+      publishers: ["P"],
+      physicalFormat: "Audio CD",
+      media: "audio",
+      pages: 320,
+      works: ["OL2W"],
+      authors: ["OL3A"],
+      languages: ["eng"],
+      covers: [12],
+      identifiers: [
+        { scheme: "olid", value: "OL1M" },
+        { scheme: "isbn", value: "9780306406157" },
+        { scheme: "oclc", value: "42" },
+        { scheme: "lccn", value: "85000002" },
+        { scheme: "asin", value: "B00ABC1234" },
+      ],
+    });
+  });
+
+  it("reads works, authors, redirects and deletes from the seed lines", () => {
+    const work = parseDumpLine(seed("ol_dump", "work.txt"));
+    assert.ok(work.ok && work.record.type === "work" && work.record.authors.length > 0);
+    const author = parseDumpLine(seed("ol_dump", "author.txt"));
+    assert.ok(author.ok && author.record.type === "author" && author.record.name !== "");
+    assert.deepEqual(parseDumpLine(seed("ol_dump", "redirect.txt")), {
+      ok: true,
+      record: { type: "redirect", olid: "OL100W", target: "OL200W" },
+    });
+    assert.deepEqual(parseDumpLine(seed("ol_dump", "delete.txt")), {
+      ok: true,
+      record: { type: "delete", olid: "OL300M" },
+    });
+    const audio = parseDumpLine(seed("ol_dump", "edition-audio.txt"));
+    assert.ok(audio.ok && audio.record.type === "edition" && audio.record.media === "audio");
+  });
+
+  it("gives a reason for every skipped line", () => {
+    assert.deepEqual(parseDumpLine("x".repeat(1_000_001)), { ok: false, reason: "too_long" });
+    assert.deepEqual(parseDumpLine("a\tb"), { ok: false, reason: "fields" });
+    assert.deepEqual(parseDumpLine(line("/type/page", "/books/OL1M", {})), {
+      ok: false,
+      reason: "type",
+    });
+    assert.deepEqual(parseDumpLine(line("/type/edition", "/works/OL1W", {})), {
+      ok: false,
+      reason: "key",
+    });
+    assert.deepEqual(
+      parseDumpLine(line("/type/edition", "/books/OL1M", {}).replace("\t3\t", "\t0\t")),
+      {
+        ok: false,
+        reason: "revision",
+      },
+    );
+    assert.deepEqual(parseDumpLine(line("/type/edition", "/books/OL1M", []).replace("[]", "{")), {
+      ok: false,
+      reason: "json",
+    });
+    assert.deepEqual(parseDumpLine(line("/type/edition", "/books/OL1M", [])), {
+      ok: false,
+      reason: "json",
+    });
+    assert.deepEqual(
+      parseDumpLine(line("/type/redirect", "/works/OL1W", { location: "/works/OL1W" })),
+      {
+        ok: false,
+        reason: "json",
+      },
+    );
+    assert.deepEqual(
+      parseDumpLine(line("/type/redirect", "/works/OL1W", { location: "/books/OL2M" })),
+      {
+        ok: false,
+        reason: "json",
+      },
+    );
+  });
+
+  it("cuts long text without splitting a surrogate pair", () => {
+    const title = "a".repeat(1999) + "\u{1F600}" + "b";
+    const result = parseDumpLine(line("/type/author", "/authors/OL1A", { name: title }));
+    assert.ok(result.ok && result.record.type === "author");
+    assert.equal(result.record.name, "a".repeat(1999));
+  });
+});
+
+describe("mediaKind", () => {
+  it("reads common physical formats", () => {
+    assert.equal(mediaKind("Audio CD"), "audio");
+    assert.equal(mediaKind("MP3 CD"), "audio");
+    assert.equal(mediaKind("ebook"), "ebook");
+    assert.equal(mediaKind("Electronic resource"), "ebook");
+    assert.equal(mediaKind("Paperback"), "print");
+    assert.equal(mediaKind("Hardcover"), "print");
+    assert.equal(mediaKind("Microfiche"), undefined);
+    assert.equal(mediaKind(undefined), undefined);
+  });
+});

@@ -1,0 +1,186 @@
+# ADR: Global catalog
+
+- **Status:** Accepted
+- **Date:** 2026-12-09
+- **Related:** [Library data model](library-data-model.md),
+  [Library catalog network](library-catalog-network.md),
+  [Metadata claims and file sync](metadata-claims-and-file-sync.md),
+  [Series and contributor identity](entity-identity.md),
+  [Untrusted-input fuzzing](untrusted-input-fuzzing.md)
+
+## Context
+
+Every Bookclerk install resolves the same books again: it asks Open
+Library and the stores which works, expressions and editions an ISBN or
+ASIN belongs to, and caches the answers as claims. That repeats work,
+loads Open Library's API (1 request a second per anonymous client, and
+bulk use is meant to go through its dumps), and leaves `catalog_id`, the
+global id the [data model](library-data-model.md) reserves, unassigned.
+
+A shared catalog fixes that, but it has to:
+
+- hold facts about books for every media kind (print, ebook, audio,
+  podcasts), never holdings, prices or anyone's library;
+- start from Open Library's monthly dumps (about 9.2 GB of editions,
+  2.9 GB of works and 0.5 GB of authors, gzip) and grow with facts that
+  nodes have already resolved;
+- cost little to run, since it serves free installs;
+- reveal as little as possible about what any library holds;
+- resist poisoning by a node that sends false facts;
+- reach nodes only through a plugin, so the host gains no special case.
+
+## Decision
+
+### Service
+
+The catalog is a Cloudflare Worker in `tools/catalog`, named
+`bookclerk-catalog`, served under `api.bookclerk.app/catalog/`. The
+shared API host leaves room for later APIs split by path. The Worker is
+not deployed yet: no deploy workflow exists until the catalog's Cloudflare
+account is settled, and no import runs before then.
+
+### Catalog ids
+
+A catalog id is 128 random bits written as a type letter (`W` work, `X`
+expression, `E` edition, `P` person, `S` series) and 26 Crockford base32
+characters. Its first 12 bits name one of 4,096 buckets. A work's
+expressions and editions are minted in the work's bucket, so the records
+of one work live in the same files. Ids are minted once and kept across
+imports.
+
+### Storage: Parquet bases in R2, a D1 overlay
+
+The read-only bases, Open Library and Podcast Index, are Apache Parquet
+files in R2, served through the CDN and read with HTTP range requests by
+[hyparquet](https://github.com/hyparam/hyparquet), a dependency-free
+JavaScript reader. A lookup never runs the Worker.
+
+D1 holds only the mutable overlay: node contributions, merges, reviews
+and the credit ledger. The Worker exports overlay changes to R2 every hour
+as small Parquet delta files, so nodes read the base plus recent deltas
+from the CDN as well.
+
+Alternatives considered:
+
+- **All of it in D1.** A full identifier index is about 80 to 100 million
+  rows (one or two databases), but every lookup then runs the Worker
+  (about $15 to $20 a month at 10,000 nodes instead of near zero), a full
+  load writes about 100 million rows (about $100), and the Worker would
+  see each exact identifier.
+- **SQLite files read over HTTP** (sqlite-wasm-http). Standard indexes,
+  but three to five sequential requests per lookup, SQLite WASM on every
+  node, and a library with few users.
+- **A format of our own** (per-bucket files plus 65,536 hash-prefix
+  files). Works, but is code to write and maintain that Parquet already
+  provides.
+- **A managed database** (Turso, Neon) or a VPS. About $40 to $60 a month
+  at launch, or an operations burden, against a few dollars for R2.
+
+### Identifier index
+
+Identifiers are normalized to one spelling before anything else touches
+them: ISBN-10s become ISBN-13s and both check digits are verified, OCLC
+numbers lose their `ocm`/`ocn`/`(OCoLC)` prefixes and leading zeros, LCCNs
+follow the Library of Congress normalization, and Open Library keys and
+ASINs keep one case.
+
+The index key is the first 16 bytes of SHA-256 over `scheme:value`. Rows
+(key, scheme, catalog id) are sorted by key and split into 4,096 files by
+the key's first 12 bits, in row groups of 1,500 rows. A file's footer
+holds each row group's key range, so a reader:
+
+1. fetches the footer once (about 6 KB for a full-size file) and caches
+   it;
+2. reads the one row group whose range covers the key (about 55 KB);
+3. reads the record from the record file of the id's bucket.
+
+Each request reveals a shard and a row group, a group of about 1,500
+identifiers, never the identifier itself.
+
+### Open Library import
+
+A monthly Workflow imports the dumps. One step cannot decode a whole dump
+within its CPU limit, and the runtime's `DecompressionStream` cannot stop
+and resume, so the import uses its own resumable gzip decoder
+(`inflate.ts`). It decodes a byte range at a time and stops only at DEFLATE
+block boundaries, returning a checkpoint (the next block's bit offset, the
+last 32 KiB of output, the running CRC-32 and size) that the next step
+resumes from.
+
+Dump lines go through a sans-IO parser (`ol-dump.ts`) that keeps only
+the fields the catalog uses, caps every string at 2,000 characters and
+every list at 64 items, validates every key and identifier, and maps
+Open Library's free-text `physical_format` to print, ebook or audio. Print
+editions are kept in full.
+
+Measured on a 40 MB slice of a real editions dump (184,569 editions):
+
+| Step | Result |
+| --- | --- |
+| Decoding | about 70 MB of text a second |
+| Identifiers | 2.26 per edition |
+| Index size | 36.9 bytes a row (about 4.8 GB for the full dump) |
+| Records | about 115 bytes an edition (about 6.3 GB) |
+| Index write | 2 s per 416,000 rows with hyparquet-writer |
+| Lookup | 55 KB read after the footer, about 5 ms to decode |
+
+DuckDB writes the same files about twelve times faster, but needs a job
+outside Workers; the Workflow writes them itself.
+
+### Contributions, trust and access
+
+Nodes send signed batches of typed claims (allowlisted fields, first-party
+store sources only). A claim becomes a published value once independent
+accounts corroborate it, and a node's weight ramps up over 30 days and is
+cut when its claims are contradicted. Access tiers follow vested facts
+over 90 days, with no penalty for taking more than giving: the Open
+Library base and a baseline allowance are free to every install, and
+credit raises limits. The catalog plugin has its own Ed25519 key, not the
+node's identity. No IP addresses are stored. A paid API, if offered,
+sells rate and support, not the data.
+
+### Data and licensing
+
+- Book facts are published under CC0, as Open Library's are.
+  Descriptions and reviews keep their own terms.
+- Patron reviews and ratings are opt-in per patron, under a pen name,
+  CC BY 4.0. They land on the edition and roll up to the expression and
+  work; aggregates show only with at least five raters.
+- Taste signals are opt-in per patron, asked in Discover, and leave the
+  node only noised and under one-time tokens.
+- Store descriptions are chosen by fixed rules: language, level,
+  corroborated publisher copy, untruncated, then store rank.
+- Transcripts are never shared; they stay on the node. Embeddings and
+  fingerprints may be shared later.
+- Covers and samples are links to public media that the node fetches,
+  never hotlinked.
+- Podcast Index's weekly feeds dump is imported. Episodes come from nodes.
+- v1 looks up identifiers only. Search by meaning over embeddings may come
+  later; there is no text search on titles.
+- Catalog packs (bulk downloads) are not part of v1: R2 has no egress
+  fees and CDN hits never reach the bucket, so nodes look books up
+  instead.
+
+### Node side
+
+Nodes reach the catalog through a first-party `catalog` plugin: a
+metadata provider that looks identifiers up and subscribes to edition
+events to contribute what the node has resolved. Its ABI additions land
+in the plugin contract and all three SDKs together.
+
+## Consequences
+
+- Running costs stay near R2's free tier at launch: storage beyond 10 GB
+  is a few cents a month, and CDN cache hits are not bucket reads.
+- Updates to the base wait for the monthly import; node contributions
+  appear within an hour through the overlay deltas.
+- Every untrusted boundary here (dump lines, gzip data, identifiers, and
+  later contribution batches and the plugin's reads) ships with fuzz
+  tests in the Worker's own language, checked against an independent
+  oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts` and
+  `identifiers.ts` against independent checks of their output.
+- Lookups take a cached footer and one or two range requests. A cold
+  footer adds one request per shard.
+- The licensing questions (the CC0 publication, descriptions, reviews and
+  the reuse of Open Library and Podcast Index data) go to legal review
+  with the contributor agreement.

@@ -70,6 +70,8 @@ flag_management:
       paths: [tools/site/]
     - name: demo
       paths: [tools/demo/]
+    - name: catalog
+      paths: [tools/catalog/]
     - name: collector
       paths: [tools/diagnostics-collector/]
     - name: python-sdk

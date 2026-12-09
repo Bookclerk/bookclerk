@@ -1,0 +1,8 @@
+# Cloudflare Worker for the Bookclerk global catalog
+# (docs/adr/global-catalog.md). Not deployed yet: there is no deploy
+# workflow, and none is added until the catalog's Cloudflare account is
+# settled. When it is, the Worker serves api.bookclerk.app/catalog/*.
+name = "bookclerk-catalog"
+main = "worker.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
