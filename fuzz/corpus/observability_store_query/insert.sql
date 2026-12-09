@@ -1,0 +1,1 @@
+INSERT INTO logs SELECT * FROM logs

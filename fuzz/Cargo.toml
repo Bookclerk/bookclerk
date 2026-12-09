@@ -28,9 +28,13 @@ chrono = "0.4"
 bookclerk-plugin-abi = { path = "../crates/bookclerk-plugin-abi", features = ["host"] }
 bookclerk-plugin-manifest = { path = "../crates/bookclerk-plugin-manifest" }
 bookclerk-observability = { path = "../crates/bookclerk-observability" }
-# observability_store_file reads store files as the store plugin does.
+# observability_store_file reads store files as the store plugin does;
+# observability_store_query runs queries as it does.
 bookclerk-plugin-observability-store = { path = "../crates/bookclerk-plugins/optional/observability-store" }
 bytes = "1"
+# observability_store_query reads statements with DataFusion's sqlparser,
+# the independent oracle for the read-only refusal.
+datafusion = { version = "56", default-features = false, features = ["sql", "datetime_expressions", "string_expressions", "regex_expressions", "unicode_expressions"] }
 bookclerk-db-exec = { path = "../crates/bookclerk-db-exec" }
 bookclerk-mp4 = { path = "../crates/bookclerk-mp4" }
 bookclerk-workerd = { path = "../crates/bookclerk-workerd" }
@@ -286,6 +290,13 @@ bench = false
 [[bin]]
 name = "observability_store_file"
 path = "fuzz_targets/observability_store_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "observability_store_query"
+path = "fuzz_targets/observability_store_query.rs"
 test = false
 doc = false
 bench = false

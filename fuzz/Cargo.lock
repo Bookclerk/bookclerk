@@ -855,6 +855,7 @@ dependencies = [
  "bytes",
  "capnp",
  "chrono",
+ "datafusion",
  "hmac",
  "html-escape",
  "http",

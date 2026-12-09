@@ -1,0 +1,1 @@
+SELECT name, count(*) FROM spans GROUP BY name

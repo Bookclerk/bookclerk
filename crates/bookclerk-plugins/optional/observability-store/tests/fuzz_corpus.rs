@@ -1,6 +1,7 @@
-//! Replays the checked-in `observability_store_file` fuzz corpus in PR CI
-//! (no libFuzzer required), so a stored file that once broke the reader
-//! stays handled (`docs/adr/untrusted-input-fuzzing.md`).
+//! Replays the checked-in `observability_store_file` and
+//! `observability_store_query` fuzz corpora in PR CI (no libFuzzer
+//! required), so a stored file or a query that once broke the store stays
+//! handled (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! `UPDATE_FUZZ_SEEDS=1` rewrites the generated seeds; without it the test
 //! fails when a generated seed no longer matches its file.
@@ -27,19 +28,27 @@ use prost::Message;
 #[path = "../../../../../fuzz/oracles/observability_store_file.rs"]
 mod oracle;
 
-/// The fuzz target's name.
+#[path = "../../../../../fuzz/oracles/observability_store_query.rs"]
+mod query_oracle;
+
+/// The stored-file fuzz target's name.
 const TARGET: &str = "observability_store_file";
 
-/// `fuzz/corpus/observability_store_file`.
-fn corpus_dir() -> PathBuf {
+/// The query fuzz target's name.
+const QUERY_TARGET: &str = "observability_store_query";
+
+/// `fuzz/corpus/<target>`.
+fn corpus_dir(target: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../fuzz/corpus")
-        .join(TARGET)
+        .join(target)
 }
 
-/// Regular files directly under the corpus folder, confined to it.
-fn corpus_files() -> Vec<PathBuf> {
-    let dir = corpus_dir().canonicalize().expect("canonicalize corpus");
+/// Regular files directly under `target`'s corpus folder, confined to it.
+fn corpus_files(target: &str) -> Vec<PathBuf> {
+    let dir = corpus_dir(target)
+        .canonicalize()
+        .expect("canonicalize corpus");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
         .expect("fuzz corpus")
         .map(|entry| entry.expect("entry").path())
@@ -178,7 +187,7 @@ fn observability_store_file_seeds_are_current() {
         ("junk.bin", seed(Table::Metrics, b"PAR1 not a file PAR1")),
     ];
     for (name, bytes) in seeds {
-        let path = corpus_dir().join(name);
+        let path = corpus_dir(TARGET).join(name);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &bytes).expect("write seed");
         }
@@ -194,9 +203,130 @@ fn observability_store_file_seeds_are_current() {
 /// Runs every corpus file through the shared oracle.
 #[test]
 fn fuzz_corpus_observability_store_file_holds_invariants() {
-    let files = corpus_files();
+    let files = corpus_files(TARGET);
     assert!(!files.is_empty(), "no {TARGET} seed");
     for path in files {
         oracle::check(&std::fs::read(&path).expect("read"));
     }
+}
+
+/// Seeds: reads of each table, an aggregate, a join, a query past the row
+/// cap, `EXPLAIN`, `DESCRIBE`, writes, DDL, `COPY`, `SET`, a transaction,
+/// two statements, a table the store does not keep, a qualified name, a
+/// table function, a control character in a column name and broken SQL.
+#[test]
+fn observability_store_query_seeds_are_current() {
+    let seeds: [(&str, &str); 22] = [
+        ("logs.sql", "SELECT time, body FROM logs ORDER BY 1 DESC"),
+        (
+            "spans.sql",
+            "SELECT name, count(*) FROM spans GROUP BY name",
+        ),
+        (
+            "metrics.sql",
+            "SELECT name, avg(value) AS mean FROM metrics GROUP BY 1",
+        ),
+        (
+            "join.sql",
+            "SELECT l.body, s.name FROM logs l JOIN spans s ON l.trace_id = s.trace_id",
+        ),
+        (
+            "many_rows.sql",
+            "SELECT * FROM (VALUES (1), (2), (3), (4), (5), (6)) AS t(n)",
+        ),
+        (
+            "cte.sql",
+            "WITH recent AS (SELECT * FROM logs) SELECT count(*) FROM recent",
+        ),
+        ("explain.sql", "EXPLAIN SELECT * FROM logs"),
+        ("describe.sql", "DESCRIBE logs"),
+        ("insert.sql", "INSERT INTO logs SELECT * FROM logs"),
+        (
+            "explain_analyze_insert.sql",
+            "EXPLAIN ANALYZE INSERT INTO logs SELECT * FROM logs",
+        ),
+        ("delete.sql", "DELETE FROM spans"),
+        ("create.sql", "CREATE TABLE logs2 AS SELECT * FROM logs"),
+        ("drop.sql", "DROP TABLE metrics"),
+        ("copy.sql", "COPY logs TO '/tmp/out.parquet'"),
+        ("set.sql", "SET datafusion.execution.batch_size = 1"),
+        ("begin.sql", "BEGIN TRANSACTION"),
+        ("two.sql", "SELECT 1; SELECT 2"),
+        (
+            "unknown_table.sql",
+            "SELECT * FROM information_schema.tables",
+        ),
+        ("qualified.sql", "SELECT * FROM public.logs"),
+        (
+            "table_function.sql",
+            "SELECT * FROM generate_series(1, 1000000000)",
+        ),
+        ("control_column.sql", "SELECT 1 AS \"a\u{7}b\""),
+        ("broken.sql", "SELECT FROM WHERE ((("),
+    ];
+    for (name, sql) in seeds {
+        let path = corpus_dir(QUERY_TARGET).join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(corpus_dir(QUERY_TARGET)).expect("corpus folder");
+            std::fs::write(&path, sql).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            sql.as_bytes(),
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+/// Runs every query corpus file through the shared oracle.
+#[test]
+fn fuzz_corpus_observability_store_query_holds_invariants() {
+    let files = corpus_files(QUERY_TARGET);
+    assert!(!files.is_empty(), "no {QUERY_TARGET} seed");
+    for path in files {
+        query_oracle::check(&std::fs::read(&path).expect("read"));
+    }
+}
+
+/// Admission refuses what the store does not keep and writes; the corpus
+/// oracle checks the rest.
+#[test]
+fn query_admission_refuses_unknown_tables_and_writes() {
+    use bookclerk_plugin_observability_store::query::referenced_tables;
+    assert!(referenced_tables("SELECT * FROM information_schema.tables").is_err());
+    assert!(referenced_tables("SELECT * FROM public.logs").is_err());
+    assert!(referenced_tables("SELECT * FROM users").is_err());
+    assert!(referenced_tables("SELECT 1; SELECT 2").is_err());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    for sql in [
+        "INSERT INTO logs SELECT * FROM logs",
+        "EXPLAIN ANALYZE INSERT INTO logs SELECT * FROM logs",
+        "CREATE TABLE copy AS SELECT * FROM logs",
+        "SET datafusion.execution.batch_size = 1",
+    ] {
+        let tables = referenced_tables(sql).unwrap_or_default();
+        let tables = tables
+            .into_iter()
+            .map(|table| (table, Vec::new()))
+            .collect();
+        let answer = runtime.block_on(bookclerk_plugin_observability_store::query::run(
+            sql, tables, 4,
+        ));
+        assert!(answer.is_err(), "{sql} ran");
+    }
+    let sql = "SELECT time, body FROM logs l JOIN spans s ON l.trace_id = s.trace_id";
+    let tables = referenced_tables(sql)
+        .expect("a read of two kept tables is admitted")
+        .into_iter()
+        .map(|table| (table, Vec::new()))
+        .collect();
+    let answer = runtime
+        .block_on(bookclerk_plugin_observability_store::query::run(
+            sql, tables, 4,
+        ))
+        .expect("a read runs");
+    assert_eq!(answer.columns, ["time", "body"]);
 }

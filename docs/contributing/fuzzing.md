@@ -66,6 +66,7 @@ boundary extends it.
 | `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
 | `observability_query_reply` | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps and the truncated flag, before the web API and CLI show it | `bookclerk-plugin-abi::observability::checked_query_rows` |
 | `observability_store_file` | A Parquet file a local observability store reads back from its `FILES` bucket to answer a query: its columns, time column and values | `bookclerk-plugin-observability-store::files::read_parquet` |
+| `observability_store_query` | The SQL an operator sends a local observability store through `POST /api/observability/query`: the tables it may name, the read-only refusal and the answer's columns and rows | `bookclerk-plugin-observability-store::query::referenced_tables`, `run` |
 | `observability_settings` | The library's `observability` settings document an operator sends to `PUT /api/config/domains/core.observability`: its tables, options, rates, levels, destination names and routes | `bookclerk-observability::parse_settings` |
 | `otlp_response` | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers | `bookclerk-plugin-sdk::otlp::otlp_outcome` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
@@ -683,6 +684,16 @@ only that. The others check:
   back to a file that reads to the same number of rows and writes the same
   bytes again. The shared oracle is
   `fuzz/oracles/observability_store_file.rs`, replayed from
+  `bookclerk-plugin-observability-store`.
+- **`observability_store_query`**: the bytes of a query (UTF-8, lossily
+  decoded, at most the ABI's SQL limit). The store admits it only when it
+  is one statement naming `logs`, `spans` or `metrics` alone, then runs it
+  over empty tables of the real schemas. A statement that `sqlparser`
+  reads as anything but a query, `EXPLAIN` of a read or `DESCRIBE` must be
+  refused, and an answer must carry 1 to the column cap of names without
+  control characters and a JSON array of at most four rows, each as wide
+  as the columns, within the reply cap. The shared oracle is
+  `fuzz/oracles/observability_store_query.rs`, replayed from
   `bookclerk-plugin-observability-store`.
 - **`observability_settings`**: the bytes of a settings document. It is
   accepted exactly when an independent reading of the JSON value agrees:
