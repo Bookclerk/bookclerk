@@ -440,7 +440,10 @@ async fn run_subject_candidates(
         tracing::warn!(subject = %subject.key(), error = %err, "could not queue the discover ranking");
     }
     let pruned = library
-        .prune_discover_store_calls(Utc::now() - bookclerk_discover::STORE_CALL_MAX_AGE)
+        .prune_discover_store_calls(
+            Utc::now() - bookclerk_discover::STORE_CALL_MAX_AGE,
+            Utc::now() - bookclerk_discover::FEED_CALL_MAX_AGE,
+        )
         .await
         .unwrap_or(0);
     // The shared listing pool keeps every store record until it passes its

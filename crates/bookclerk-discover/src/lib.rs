@@ -42,6 +42,7 @@ mod stored_taste;
 mod taste_axes;
 #[cfg(test)]
 mod taste_eval;
+mod taste_interests;
 mod taste_profile;
 mod title_meta;
 mod ttl_cache;
@@ -92,8 +93,9 @@ pub use precompute::{
     fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,
     refresh_subject_taste, store_key, stored_subject_feed, stored_subject_feed_state, FeedStanding,
     FeedWindow, FetchReport, OwnedIdentities, RankReport, StoredSubjectFeed, SubjectTaste,
-    HOUSEHOLD_BLEND_WEIGHT, OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION, STARTER_GENRES,
-    STARTER_GENRE_MIN_SEEDS, STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT, STORE_FETCH_DEADLINE,
+    FEED_CALL_MAX_AGE, HOUSEHOLD_BLEND_WEIGHT, OWN_TASTE_THRESHOLD, RANKING_POLICY_VERSION,
+    STARTER_GENRES, STARTER_GENRE_MIN_SEEDS, STORE_CALL_MAX_AGE, STORE_CALL_TIMEOUT,
+    STORE_FETCH_DEADLINE,
 };
 pub use purchase::{
     best_purchase_hint, best_purchase_hint_preferring, format_money_label,
@@ -122,11 +124,12 @@ pub use taste_axes::{
     axis_centroid, cluster, name_axes, taste_fit, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS,
     MAX_AXIS_SEEDS, MAX_TASTE_AXES, MIN_TASTE_AXES, RADAR_MIN_AXES, WISH_SEED_WEIGHT,
 };
+pub use taste_interests::{broad_split, interests, MAX_FINE_INTERESTS};
 pub use taste_profile::{
     stored_profile, vector_stamp, AxisCalibration, AxisDraft, AxisFit, BookFit, Evidence,
-    FitUnavailable, ProfileAxis, ProfileMember, ProfileSeed, ProfileSpace, Reference, SeedCoverage,
-    SemanticProfile, Spread, StoredProfile, CALIBRATION_VERSION, IMPORTANCE_LEAST, IMPORTANCE_MOST,
-    SEMANTIC_PROFILE_FORMAT,
+    FitUnavailable, ProfileAxis, ProfileGroup, ProfileMember, ProfileSeed, ProfileSpace, Reference,
+    SeedCoverage, SemanticProfile, Spread, StoredProfile, CALIBRATION_VERSION, IMPORTANCE_LEAST,
+    IMPORTANCE_MOST, MAX_PROFILE_SEEDS, SEMANTIC_PROFILE_FORMAT,
 };
 pub use title_meta::{
     check_title_meta_query, plan_found_cover, plan_title_meta_fill, resolve_title_meta,

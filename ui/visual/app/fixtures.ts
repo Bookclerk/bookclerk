@@ -1133,6 +1133,9 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         ranked_by: TASTE_AXES[0].id,
         axes: TASTE_AXES.map((axis, i) => ({
           id: axis.id,
+          interest: axis.id,
+          interest_name: i === 1 ? "Space operas" : axis.name,
+          interests: 1,
           // The owner's own name for the axis, as My Taste shows it.
           name: i === 1 ? "Space operas" : axis.name,
           score: axis.score,
@@ -1175,6 +1178,12 @@ function signedIn(viewer: "owner" | "operator"): Routes {
             title: book.title,
             evidence: i === 2 ? ["wished"] : ["finished", "held"],
           })),
+        })),
+        // Six interests or fewer: one group per interest, as the radar draws them.
+        groups: TASTE_AXES.map((axis, i) => ({
+          id: axis.id,
+          name: i === 1 ? "Space operas" : axis.name,
+          axes: [axis.id],
         })),
         unplaced: 1,
         excluded: [{ work_id: BOOKS[5]?.id ?? "w-x", title: BOOKS[5]?.title ?? "", evidence: [] }],

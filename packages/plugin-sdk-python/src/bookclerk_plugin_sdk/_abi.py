@@ -478,7 +478,7 @@ the default entrypoint (`event`, `job`) are declared separately.
 Ordinal-ordered ``Entrypoint`` wire names (index = Cap'n Proto ordinal).
 """
 
-PORTAL_AUTH_MODES: tuple[str, ...] = ("unspecified", "password", "oauth")
+PORTAL_AUTH_MODES: tuple[str, ...] = ("unspecified", "password", "oauth", "none")
 """Portal Accounts connect mode for storefronts.
 
 Ordinal-ordered ``PortalAuthMode`` wire names (index = Cap'n Proto ordinal).
@@ -578,6 +578,12 @@ EXPLICITNESSS: tuple[str, ...] = ("unknown", "clean", "explicit")
 can hide explicit editions; `unknown` and `clean` editions stay visible.
 
 Ordinal-ordered ``Explicitness`` wire names (index = Cap'n Proto ordinal).
+"""
+
+FEED_KINDS: tuple[str, ...] = ("unspecified", "bestseller", "deals", "editorial", "award")
+"""What kind of list a feed is, so the host can word and place its shelf.
+
+Ordinal-ordered ``FeedKind`` wire names (index = Cap'n Proto ordinal).
 """
 
 OFFERED_CODECS: tuple[str, ...] = ("unknown", "aac", "alac", "flac", "mp3", "opus", "vorbis", "eac3", "ac4")
@@ -858,6 +864,7 @@ __all__ = [
     "PRICE_LOOKUPS",
     "ABRIDGEMENTS",
     "EXPLICITNESSS",
+    "FEED_KINDS",
     "OFFERED_CODECS",
     "OFFERED_AAC_PROFILES",
     "INVOCATION_PURPOSES",

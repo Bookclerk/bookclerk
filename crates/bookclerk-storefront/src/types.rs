@@ -588,6 +588,46 @@ pub struct EntityPage {
     pub total: Option<u32>,
 }
 
+/// One page of a store feed to read (`readFeed`).
+#[derive(Debug, Clone)]
+pub struct FeedQuery {
+    /// The feed's id, as the store's `listFeeds` declared it.
+    pub feed_id: String,
+    /// Marketplace / catalog region (`us`, `uk`, …); empty for the
+    /// store's default.
+    pub region: String,
+    /// The cursor the previous page handed back; empty for the first page.
+    pub cursor: String,
+    /// Entries per page; 0 is the store's default.
+    pub limit: u32,
+}
+
+/// One ranked book on a store feed.
+#[derive(Debug, Clone)]
+pub struct FeedHit {
+    /// 1-based position on the list; ties share a rank.
+    pub rank: u32,
+    /// The position on the previous edition of the list, when the feed
+    /// says.
+    pub previous_rank: Option<u32>,
+    /// How many editions of the list the book has been on, when the feed
+    /// says.
+    pub weeks_on_list: Option<u32>,
+    /// The book, with whatever ids the feed carries.
+    pub hit: CatalogHit,
+}
+
+/// A store's answer to a [`FeedQuery`], already validated.
+#[derive(Debug, Clone, Default)]
+pub struct FeedHits {
+    /// The list's own date (`YYYY-MM-DD`), when the feed has one.
+    pub list_date: Option<String>,
+    /// The page's entries in rank order.
+    pub entries: Vec<FeedHit>,
+    /// The cursor for the next page; `None` on the last page.
+    pub next_cursor: Option<String>,
+}
+
 /// URL + optional live price for one storefront edition.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SourcePurchaseHint {

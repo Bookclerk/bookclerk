@@ -542,7 +542,7 @@ export type Entrypoint = (typeof ENTRYPOINTS)[number];
  *
  * Ordinal-ordered `PortalAuthMode` wire names (index = Cap'n Proto ordinal).
  */
-export const PORTAL_AUTH_MODES = ["unspecified", "password", "oauth"] as const;
+export const PORTAL_AUTH_MODES = ["unspecified", "password", "oauth", "none"] as const;
 
 /** Union of `PORTAL_AUTH_MODES` wire names. */
 export type PortalAuthMode = (typeof PORTAL_AUTH_MODES)[number];
@@ -698,6 +698,16 @@ export const EXPLICITNESSS = ["unknown", "clean", "explicit"] as const;
 
 /** Union of `EXPLICITNESSS` wire names. */
 export type Explicitness = (typeof EXPLICITNESSS)[number];
+
+/**
+ * What kind of list a feed is, so the host can word and place its shelf.
+ *
+ * Ordinal-ordered `FeedKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const FEED_KINDS = ["unspecified", "bestseller", "deals", "editorial", "award"] as const;
+
+/** Union of `FEED_KINDS` wire names. */
+export type FeedKind = (typeof FEED_KINDS)[number];
 
 /**
  * Audio codec of a stream a store offers (`QualityOffer.codec`). Spelled as

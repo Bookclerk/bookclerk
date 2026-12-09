@@ -210,6 +210,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.feed_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "One ContentSource.listFeeds / readFeed reply: few enough feeds with unique valid ids and bounded text, codes and https attribution links; no more entries than the page asked for, ranks from 1 in order, a YYYY-MM-DD list date and a bounded next cursor that moves on"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.metadata_file_record]
 crate = "bookclerk-plugin-abi"
 boundary = "A metadata-file dialect's parse reply: what a sidecar says, its field list, credit roles, text and list caps, dates and chapter order, against the dialect's declared fields"

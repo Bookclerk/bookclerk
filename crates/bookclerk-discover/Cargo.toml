@@ -33,6 +33,8 @@ uuid.workspace = true
 utoipa.workspace = true
 
 [dev-dependencies]
+# Test fixtures such as backdating a cached store call.
+bookclerk-library = { workspace = true, features = ["test-support"] }
 bookclerk-db-testkit.workspace = true
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 sea-orm.workspace = true

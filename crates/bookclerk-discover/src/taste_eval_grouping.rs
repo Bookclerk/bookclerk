@@ -4,7 +4,7 @@
 //! previous build, a deeper list of fine interests with broad groups over
 //! them, and new interests found from recent works.
 //!
-//! Every grouping goes through [`profile_of_groups`], so the scales, names
+//! Every grouping goes through [`profile_of_floored`], so the scales, names
 //! and fits are the install's and only the grouping differs.
 //!
 //! The test is ignored: it is a measuring run, not a guard. It always
@@ -29,7 +29,7 @@ use super::{cases, float, parse_fixture, space, Case, Dice, Fixture, TOP};
 use crate::taste_axes::{
     apart, cluster, groups_of, settle, splits, unit, AxisBook, AxisSeed, AXIS_MIN_WORKS,
 };
-use crate::taste_profile::{profile_of_groups, Evidence, SemanticProfile};
+use crate::taste_profile::{profile_of_floored, Evidence, ScaleFloor, SemanticProfile};
 
 /// Most works the coverage start groups with the merge step.
 const START_SEEDS: usize = 400;
@@ -114,7 +114,7 @@ impl Grouping {
     /// What the report calls it.
     fn name(self) -> &'static str {
         match self {
-            Self::Today => "G0 today",
+            Self::Today => "G0 six axes",
             Self::Coverage => "G1 coverage start, k-means over all",
             Self::PlusPlus => "G2 k-means++ over all",
             Self::Warm => "G3 warm start",
@@ -794,6 +794,17 @@ fn group(
 /// * `previous` - The previous build of this taste, which warm groupings
 ///   start from.
 fn build(fixture: &Fixture, seeds: &[Seed], grouping: Grouping, previous: Option<&Built>) -> Built {
+    build_floored(fixture, seeds, grouping, previous, ScaleFloor::NotSiblings)
+}
+
+/// [`build`] with each axis's scale ending at `floor`.
+fn build_floored(
+    fixture: &Fixture,
+    seeds: &[Seed],
+    grouping: Grouping,
+    previous: Option<&Built>,
+    floor: ScaleFloor,
+) -> Built {
     let started = Instant::now();
     let dated = grouping == Grouping::Emerging;
     let axis_seeds: Vec<AxisSeed> = seeds
@@ -830,7 +841,7 @@ fn build(fixture: &Fixture, seeds: &[Seed], grouping: Grouping, previous: Option
         .map(Built::centres)
         .filter(|centres| !centres.is_empty());
     let wanted = axis_seeds.len();
-    let profile = profile_of_groups(
+    let profile = profile_of_floored(
         &space(),
         axis_seeds,
         books,
@@ -838,6 +849,7 @@ fn build(fixture: &Fixture, seeds: &[Seed], grouping: Grouping, previous: Option
         None,
         wanted,
         |seeds| group(seeds, grouping, centres.as_deref(), &recent, subject),
+        floor,
     );
     let groups: Vec<BTreeSet<String>> = profile
         .axes
@@ -877,6 +889,15 @@ struct Ranked {
     /// Whether the small interest is among the ten best, when there is
     /// one.
     minority: Option<f64>,
+    /// The share of the books of the taste's kinds whose aggregate fit
+    /// passes the similar bar ([`super::SIMILAR`]).
+    own_similar: f64,
+    /// The share of the books of other kinds that pass it.
+    other_similar: f64,
+    /// The share of the books of the taste's kinds with any fit above 0.
+    own_fitting: f64,
+    /// The share of the books of other kinds with any fit above 0.
+    other_fitting: f64,
 }
 
 /// Ranks every book that is no seed for `built` and measures the ten
@@ -912,6 +933,17 @@ fn rank(fixture: &Fixture, case: &Case, built: &Built) -> Ranked {
             .then_with(|| fixture.items[a.0].id.cmp(&fixture.items[b.0].id))
     });
     let top: Vec<usize> = scored.iter().take(TOP).map(|(book, ..)| *book).collect();
+    // Of the books whose kinds are known, the share of the taste's own
+    // kinds (or of the others) whose aggregate fit is above `bar`.
+    let share = |of_taste: bool, bar: f32| {
+        let judged: Vec<&(usize, f32, f32)> = scored
+            .iter()
+            .filter(|(book, ..)| !fixture.items[*book].kinds.is_empty())
+            .filter(|(book, ..)| relevant(*book) == of_taste)
+            .collect();
+        let passing = judged.iter().filter(|(_, fit, _)| *fit > bar).count();
+        float(passing) / float(judged.len().max(1))
+    };
     let most = pool.iter().filter(|book| relevant(**book)).count().min(TOP);
     let gain = |places: &mut dyn Iterator<Item = usize>| -> f64 {
         places.map(|place| 1.0 / (float(place) + 2.0).log2()).sum()
@@ -943,6 +975,10 @@ fn rank(fixture: &Fixture, case: &Case, built: &Built) -> Ranked {
                     .any(|book| fixture.items[*book].kinds.contains(&kind)),
             ))
         }),
+        own_similar: share(true, super::SIMILAR),
+        other_similar: share(false, super::SIMILAR),
+        own_fitting: share(true, 0.0),
+        other_fitting: share(false, 0.0),
     }
 }
 
@@ -1069,8 +1105,9 @@ fn by_kind(fixture: &Fixture) -> Vec<(&'static str, Vec<usize>)> {
 fn ranked_cells(all: &[Ranked]) -> String {
     let n = float(all.len().max(1));
     let minorities: Vec<f64> = all.iter().filter_map(|m| m.minority).collect();
+    let mean = |of: fn(&Ranked) -> f64| all.iter().map(of).sum::<f64>() / n;
     format!(
-        "{:.3} | {:.3} | {:.2} | {}",
+        "{:.3} | {:.3} | {:.2} | {} | {:.2} / {:.2} | {:.2} / {:.2}",
         all.iter().map(|m| m.ndcg).sum::<f64>() / n,
         all.iter().map(|m| m.recall).sum::<f64>() / n,
         all.iter().map(|m| m.interests).sum::<f64>() / n,
@@ -1081,7 +1118,11 @@ fn ranked_cells(all: &[Ranked]) -> String {
                 "{:.2}",
                 minorities.iter().sum::<f64>() / float(minorities.len())
             )
-        }
+        },
+        mean(|m| m.own_similar),
+        mean(|m| m.other_similar),
+        mean(|m| m.own_fitting),
+        mean(|m| m.other_fitting),
     )
 }
 
@@ -1096,12 +1137,12 @@ fn ranking_table(
     writeln!(report, "\n### {title}\n").unwrap();
     writeln!(
         report,
-        "| Family | Grouping | Cases | NDCG@10 | Recall@10 | Interests | Small interest | Axes (mean) | Broad (mean) |"
+        "| Family | Grouping | Cases | NDCG@10 | Recall@10 | Interests | Small interest | Similar: own / other | Any fit: own / other | Axes (mean) | Broad (mean) |"
     )
     .unwrap();
     writeln!(
         report,
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     )
     .unwrap();
     let all_cases = cases(fixture);
@@ -1133,6 +1174,56 @@ fn ranking_table(
                 broad / n,
             )
             .unwrap();
+        }
+    }
+}
+
+/// Ranking and similarity measures of the plain cases of `fixture` for
+/// the six axes and fine interests, with each way a scale can end.
+fn floors_table(report: &mut String, title: &str, fixture: &Fixture, scale: &Scale) {
+    writeln!(report, "\n### {title}: where a scale ends\n").unwrap();
+    writeln!(
+        report,
+        "| Family | Grouping | Scale ends | Cases | NDCG@10 | Recall@10 | Interests | Small interest | Similar: own / other | Any fit: own / other |"
+    )
+    .unwrap();
+    writeln!(
+        report,
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    )
+    .unwrap();
+    let all_cases = cases(fixture);
+    let families: BTreeSet<&str> = all_cases.iter().map(|case| case.family).collect();
+    let floors = [
+        (ScaleFloor::Others, "other interests"),
+        (ScaleFloor::NotSiblings, "other interests, not siblings"),
+        (ScaleFloor::OwnBand, "own band"),
+    ];
+    for grouping in [Grouping::Today, Grouping::TwoLevel] {
+        for (floor, floor_name) in floors {
+            for family in families.iter().copied().chain(std::iter::once("all")) {
+                let chosen: Vec<&Case> = all_cases
+                    .iter()
+                    .filter(|case| family == "all" || case.family == family)
+                    .take(scale.cases)
+                    .collect();
+                let measured: Vec<Ranked> = chosen
+                    .iter()
+                    .map(|case| {
+                        let built =
+                            build_floored(fixture, &plain(&case.seeds), grouping, None, floor);
+                        rank(fixture, case, &built)
+                    })
+                    .collect();
+                writeln!(
+                    report,
+                    "| {family} | {} | {floor_name} | {} | {} |",
+                    grouping.name(),
+                    chosen.len(),
+                    ranked_cells(&measured),
+                )
+                .unwrap();
+            }
         }
     }
 }
@@ -1382,12 +1473,12 @@ fn large_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], s
     .unwrap();
     writeln!(
         report,
-        "| Seed works | Grouping | Tastes | NDCG@10 | Recall@10 | Interests | Small interest | Axes | Build (ms) |"
+        "| Seed works | Grouping | Tastes | NDCG@10 | Recall@10 | Interests | Small interest | Similar: own / other | Any fit: own / other | Axes | Build (ms) |"
     )
     .unwrap();
     writeln!(
         report,
-        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     )
     .unwrap();
     let kinds = by_kind(fixture);
@@ -1565,6 +1656,7 @@ fn measure(run7: &Fixture, open: Option<Read<'_>>, sub: Option<Read<'_>>, scale:
         scale,
     );
     jitter_table(&mut report, run7, &Grouping::ALL, scale);
+    floors_table(&mut report, "Run 7 fixture", run7, scale);
     if let Some(read) = open {
         let long: BTreeSet<String> = read("long.txt").lines().map(str::to_string).collect();
         let formats: Vec<(&str, Fixture)> = [
@@ -1604,10 +1696,14 @@ fn measure(run7: &Fixture, open: Option<Read<'_>>, sub: Option<Read<'_>>, scale:
         .unwrap();
         writeln!(
             report,
-            "| Format | Grouping | Cases | NDCG@10 | Recall@10 | Interests | Small interest |"
+            "| Format | Grouping | Cases | NDCG@10 | Recall@10 | Interests | Small interest | Similar: own / other | Any fit: own / other |"
         )
         .unwrap();
-        writeln!(report, "| --- | --- | --- | --- | --- | --- | --- |").unwrap();
+        writeln!(
+            report,
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+        )
+        .unwrap();
         for (label, fixture) in &formats {
             long_table(
                 &mut report,
@@ -1635,6 +1731,7 @@ fn measure(run7: &Fixture, open: Option<Read<'_>>, sub: Option<Read<'_>>, scale:
             scale,
         );
         jitter_table(&mut report, &sub, &Grouping::ALL, scale);
+        floors_table(&mut report, "Sub-genres", &sub, scale);
         growth_table(&mut report, &sub, &Grouping::ALL, scale);
         new_interest_table(&mut report, &sub, &Grouping::ALL, scale);
         large_table(&mut report, &sub, &Grouping::ALL, scale.large_sub);

@@ -1,11 +1,59 @@
 // Bookclerk global catalog Worker (docs/adr/global-catalog.md).
 //
-// Served under api.bookclerk.app/catalog/ once deployed. This first version
-// answers health checks only; lookups read the static Parquet files in R2
-// through the CDN and never reach the Worker.
+// Served under api.bookclerk.app/catalog/ once deployed. Every read goes
+// through here: a catalog plugin posts up to 50 key prefixes with its access
+// token, the request counts against the token's key under its tier's rate
+// limit, and the answer comes from the Parquet files in the private R2
+// bucket through Cloudflare's cache.
+
+import { importSecret, verifyToken, type Tier } from "./access.ts";
+import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
+import {
+  FooterCache,
+  lookupPrefixes,
+  MANIFEST_KEY,
+  parseManifest,
+  r2Blocks,
+  type BlockReader,
+  type Manifest,
+} from "./storage.ts";
 
 /** Path prefix the Worker serves under on the shared API host. */
 export const BASE_PATH = "/catalog";
+
+/** Path of the batched lookup. */
+export const LOOKUP_PATH = `${BASE_PATH}/v1/lookup`;
+
+/** Seconds a manifest is trusted before it is read again. */
+const MANIFEST_TTL = 300;
+
+/** A rate-limiting binding. */
+export interface RateLimiter {
+  /** Counts one request against a key; success is false once over the limit. */
+  limit(options: { key: string }): Promise<{ success: boolean }>;
+}
+
+/** The Worker's bindings. */
+export interface Env {
+  /** The private catalog bucket. */
+  readonly CATALOG: R2Bucket;
+  /** The token signing secret, at least 32 characters. */
+  readonly TOKEN_SECRET: string;
+  /** Rate limit for basic tokens. */
+  readonly LIMIT_BASIC: RateLimiter;
+  /** Rate limit for contributor tokens. */
+  readonly LIMIT_CONTRIBUTOR: RateLimiter;
+  /** Rate limit for steward tokens. */
+  readonly LIMIT_STEWARD: RateLimiter;
+}
+
+/** What a request handler needs besides the bindings; tests replace it. */
+export interface Deps {
+  /** Reads file blocks. */
+  readonly readBlock: BlockReader;
+  /** Current time, whole seconds since the Unix epoch. */
+  readonly now: () => number;
+}
 
 /** Headers on every response. */
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
@@ -31,13 +79,172 @@ function reply(body: string, status: number, extra: Record<string, string> = {})
 }
 
 /**
+ * A JSON response with the security headers.
+ *
+ * @param value - The body.
+ * @param status - HTTP status.
+ * @returns The response.
+ */
+function json(value: unknown, status: number): Response {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { "content-type": "application/json", ...SECURITY_HEADERS },
+  });
+}
+
+/**
+ * Bytes as lowercase hex.
+ *
+ * @param bytes - The bytes.
+ * @returns The hex text.
+ */
+function hex(bytes: Uint8Array): string {
+  let out = "";
+  for (const byte of bytes) out += byte.toString(16).padStart(2, "0");
+  return out;
+}
+
+/** The rate limit each tier counts against. */
+const LIMITS: Readonly<Record<Tier, (env: Env) => RateLimiter>> = {
+  basic: (env) => env.LIMIT_BASIC,
+  contributor: (env) => env.LIMIT_CONTRIBUTOR,
+  steward: (env) => env.LIMIT_STEWARD,
+};
+
+/** Signing keys imported in this isolate, by secret. */
+const secrets = new Map<string, Promise<CryptoKey>>();
+
+/** Footers parsed in this isolate. */
+const footers = new FooterCache();
+
+/** The manifest last read, and when. */
+let manifestCache: { manifest: Manifest | undefined; at: number } | undefined;
+
+/**
+ * The live manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param env - Bindings.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed;
+ *   either answer is kept for MANIFEST_TTL seconds, so a missing manifest
+ *   does not cost a bucket read per request.
+ */
+async function liveManifest(env: Env, now: number): Promise<Manifest | undefined> {
+  if (manifestCache !== undefined && now - manifestCache.at < MANIFEST_TTL)
+    return manifestCache.manifest;
+  const manifest = await readManifest(env);
+  manifestCache = { manifest, at: now };
+  return manifest;
+}
+
+/**
+ * Reads and validates the manifest.
+ *
+ * @param env - Bindings.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function readManifest(env: Env): Promise<Manifest | undefined> {
+  const object = await env.CATALOG.get(MANIFEST_KEY);
+  if (object === null) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = await object.json();
+  } catch {
+    return undefined;
+  }
+  return parseManifest(parsed);
+}
+
+/**
+ * Answers a batched lookup.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response.
+ */
+async function lookup(request: Request, env: Env, deps: Deps): Promise<Response> {
+  let secret = secrets.get(env.TOKEN_SECRET);
+  if (secret === undefined) {
+    secret = importSecret(env.TOKEN_SECRET);
+    secrets.set(env.TOKEN_SECRET, secret);
+  }
+  const now = deps.now();
+  const token = await verifyToken(await secret, request.headers.get("authorization"), now);
+  if (token === undefined)
+    return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
+  const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
+  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
+    return reply("expected application/json\n", 415);
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > MAX_BODY) return reply("body too large\n", 413);
+  const body = await readCapped(request, MAX_BODY);
+  if (body === undefined) return reply("body too large\n", 413);
+  const parsed = parseLookupRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveManifest(env, now);
+  if (manifest === undefined) return reply("catalog not loaded\n", 503);
+  const results = await lookupPrefixes(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  const rows: Record<string, [string, number, string][]> = {};
+  for (const [prefix, found] of results)
+    rows[formatPrefix(prefix)] = found.map((r) => [hex(r.key), r.scheme, hex(r.cid)]);
+  return json({ generation: manifest.generation, rows }, 200);
+}
+
+/**
+ * Reads a request body as text, stopping once it passes a cap, so a body
+ * without a Content-Length is never buffered whole.
+ *
+ * @param request - The request.
+ * @param cap - Most bytes read.
+ * @returns The body, or undefined when it is longer than cap.
+ */
+export async function readCapped(request: Request, cap: number): Promise<string | undefined> {
+  if (request.body === null) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.length;
+    if (length > cap) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/**
  * Handles one request.
  *
  * @param request - The request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock; the deployed Worker's by default.
  * @returns The response.
  */
-export function handle(request: Request): Response {
+export async function handle(
+  request: Request,
+  env: Env,
+  deps: Deps = {
+    readBlock: r2Blocks(env.CATALOG, caches.default),
+    now: () => Math.floor(Date.now() / 1000),
+  },
+): Promise<Response> {
   const url = new URL(request.url);
+  if (url.pathname === LOOKUP_PATH) {
+    if (request.method !== "POST") return reply("method not allowed\n", 405, { allow: "POST" });
+    return lookup(request, env, deps);
+  }
   if (request.method !== "GET" && request.method !== "HEAD")
     return reply("method not allowed\n", 405, { allow: "GET, HEAD" });
   switch (url.pathname) {
@@ -51,7 +258,9 @@ export function handle(request: Request): Response {
 }
 
 export default {
-  fetch(request: Request): Response {
-    return handle(request);
+  fetch(request: Request, env: Env): Promise<Response> {
+    return handle(request, env);
   },
-} satisfies ExportedHandler;
+} satisfies ExportedHandler<Env>;
+
+export { OpenLibraryImport } from "./import-workflow.ts";

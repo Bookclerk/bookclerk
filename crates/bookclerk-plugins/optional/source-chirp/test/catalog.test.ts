@@ -17,15 +17,18 @@ import type {
 
 import type { CatalogAudiobook } from "../src/client.ts";
 import { GRAPHQL_URL, installFake, json, type FakeChirp } from "./fake-chirp.ts";
+import { PluginError } from "./sdk.ts";
 
 const {
   DEFAULT_SEARCH_LIMIT,
   catalogDetail,
   expandCandidates,
   languageFetchLimit,
-  listDeals,
+  listFeeds,
   listSeries,
   purchaseAnswers,
+  readFeed,
+  FEED_PAGE_MAX,
   searchCatalog,
 } = await import("../src/catalog.ts");
 const { ChirpClient, slugCandidates } = await import("../src/client.ts");
@@ -380,7 +383,7 @@ test("empty requests answer without calling the store", async () => {
   assert.deepEqual(await searchCatalog(client(), search({ query: "  " })), []);
   const seed = { source: "chirp", productId: "1", title: "Title", limit: 0 };
   assert.deepEqual(await expandCandidates(client(), seed as never), []);
-  assert.deepEqual(await listDeals(client(), 0), []);
+  assert.equal(listFeeds().feeds.length, 2);
   assert.equal(await catalogDetail(client(), "B08G9PRS1K"), null);
   assert.equal(await catalogDetail(client(), "1".repeat(21)), null);
   assert.equal(fake.seen.length, 0);
@@ -414,22 +417,98 @@ test("a title detail carries its sample and an unknown id is none", async () => 
   assert.equal(await catalogDetail(client(), "999999999"), null);
 });
 
-test("deals take top deals, then free titles, each product once", async () => {
+test("a feed page holds at most the host's page bound", async () => {
+  const many = Array.from({ length: FEED_PAGE_MAX + 5 }, (_, i) => ({ id: String(i + 1) }));
+  fake = installFake(() => ({ data: { freeDeals: many } }));
+  for (const limit of [0, FEED_PAGE_MAX + 1]) {
+    const page = await readFeed(client(), { feedId: "free-deals", region: "", cursor: "", limit });
+    assert.equal(page.entries.length, FEED_PAGE_MAX, `limit ${limit}`);
+    assert.equal(page.nextCursor, String(FEED_PAGE_MAX), `limit ${limit}`);
+  }
+  const rest = await readFeed(client(), {
+    feedId: "free-deals",
+    region: "",
+    cursor: String(FEED_PAGE_MAX),
+    limit: 0,
+  });
+  assert.deepEqual(
+    rest.entries.map((e) => e.rank),
+    [201, 202, 203, 204, 205],
+  );
+  assert.equal(rest.nextCursor, undefined, "the last page names no next one");
+  await assert.rejects(
+    readFeed(client(), { feedId: "free-deals", region: "", cursor: "x", limit: 0 }),
+    (err: unknown) => err instanceof PluginError && err.code === "invalid_cursor",
+  );
+});
+
+test("a malformed deal list fails the feed read instead of reading empty", async () => {
+  fake = installFake(() => ({ data: { freeDeals: [{ id: "1" }, {}] } }));
+  await assert.rejects(
+    readFeed(client(), { feedId: "free-deals", region: "", cursor: "", limit: 0 }),
+  );
+  fake = installFake(() => ({ data: { topDealsAudiobooks: null } }));
+  await assert.rejects(
+    readFeed(client(), { feedId: "top-deals", region: "", cursor: "", limit: 0 }),
+  );
+  fake = installFake(() => ({ data: { freeDeals: [] } }));
+  const empty = await readFeed(client(), {
+    feedId: "free-deals",
+    region: "",
+    cursor: "",
+    limit: 0,
+  });
+  assert.equal(empty.entries.length, 0);
+});
+
+test("deal feeds rank each product once, in Chirp's order", async () => {
   fake = installFake((seen) => {
     if (seen.operation === "BookclerkTopDeals") {
-      assert.equal(seen.variables["count"], 3);
-      return { data: { topDealsAudiobooks: [{ id: "1" }, { id: "2" }] } };
+      assert.equal(seen.variables["count"], 40);
+      return { data: { topDealsAudiobooks: [{ id: "1" }, { id: "2" }, { id: "1" }] } };
     }
     assert.equal(seen.operation, "BookclerkFreeDeals");
     return { data: { freeDeals: [{ id: "2" }, { id: "3" }, { id: "4" }] } };
   });
-  const hits = await listDeals(client(), 3);
+  const top = await readFeed(client(), { feedId: "top-deals", region: "us", cursor: "", limit: 0 });
   assert.deepEqual(
-    hits.map((h) => [h.productId, h.origin]),
+    top.entries.map((e) => [e.rank, e.hit.productId, e.hit.origin]),
     [
-      ["1", "chirp top deals"],
-      ["2", "chirp top deals"],
-      ["3", "chirp free deals"],
+      [1, "1", "chirp top deals"],
+      [2, "2", "chirp top deals"],
+    ],
+  );
+  assert.equal(top.nextCursor, undefined);
+  const free = await readFeed(client(), { feedId: "free-deals", region: "", cursor: "", limit: 2 });
+  assert.deepEqual(
+    free.entries.map((e) => [e.rank, e.hit.productId]),
+    [
+      [1, "2"],
+      [2, "3"],
+    ],
+  );
+  assert.equal(free.nextCursor, "2", "a page that leaves products names the next one");
+  const freeRest = await readFeed(client(), {
+    feedId: "free-deals",
+    region: "",
+    cursor: "2",
+    limit: 2,
+  });
+  assert.deepEqual(
+    freeRest.entries.map((e) => [e.rank, e.hit.productId]),
+    [[3, "4"]],
+  );
+  assert.equal(freeRest.nextCursor, undefined);
+  await assert.rejects(
+    readFeed(client(), { feedId: "nope", region: "", cursor: "", limit: 0 }),
+    (err: unknown) => err instanceof PluginError && err.code === "not_found",
+  );
+  const feeds = listFeeds().feeds;
+  assert.deepEqual(
+    feeds.map((f) => [f.feedId, f.kind, f.attribution.label]),
+    [
+      ["top-deals", "deals", "Chirp"],
+      ["free-deals", "deals", "Chirp"],
     ],
   );
 });

@@ -4,12 +4,12 @@
  * Exports the `storefront` entrypoint `plugin.toml` declares: sign-in with
  * email and password, paged library scans (hash deltas in the `SCAN_STATE`
  * database), streamed title downloads, and the public catalog (search,
- * detail, Discover candidates, batched purchase lookups and deals). This
+ * detail, Discover candidates, batched purchase lookups and deal feeds). This
  * module only reads the instance's settings and hands each call to its
  * module.
  */
 import { BookclerkEntrypoint, FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, StorefrontEntrypoint, decodeExtensibleConfig, scanDeltaMigrationsFor, } from "@bookclerk/plugin-sdk/workerd";
-import { DEFAULT_LIST_DEALS_LIMIT, ID, catalogDetail, expandCandidates, listDeals, listSeries, purchaseAnswers, searchCatalog, } from "./catalog.js";
+import { ID, catalogDetail, expandCandidates, listFeeds, listSeries, purchaseAnswers, readFeed, searchCatalog, } from "./catalog.js";
 import { ChirpClient, graphqlUrl } from "./client.js";
 import { fetchTitle, login, scan } from "./library.js";
 /** `storefront` entrypoint: one line per storefront method. */
@@ -91,9 +91,22 @@ export class Storefront extends StorefrontEntrypoint {
     listSeries(params) {
         return listSeries(this.#catalog(), params);
     }
-    /** @inheritDoc */
-    listDeals(params) {
-        return listDeals(this.#catalog(), params.limit ?? DEFAULT_LIST_DEALS_LIMIT);
+    /**
+     * Chirp's deal feeds.
+     *
+     * @returns Its top deals and its free titles.
+     */
+    listFeeds() {
+        return Promise.resolve(listFeeds());
+    }
+    /**
+     * One deal feed, whole, in Chirp's order.
+     *
+     * @param params - Which feed.
+     * @returns The page.
+     */
+    readFeed(params) {
+        return readFeed(this.#catalog(), params);
     }
 }
 /** Identity the host merges over `plugin.toml`, and the scan state schema. */
@@ -130,6 +143,8 @@ export default class ChirpPlugin extends BookclerkEntrypoint {
                 seriesListing: true,
                 contributorListing: false,
                 relatedListing: true,
+                // Its top deals and free titles, each a Discover shelf.
+                feeds: true,
             },
         });
     }

@@ -1,10 +1,13 @@
 // Global catalog ids (docs/adr/global-catalog.md#catalog-ids).
 //
-// A catalog id is 128 random bits written as a type letter and 26 Crockford
+// A catalog id is 128 bits written as a type letter and 26 Crockford
 // base32 characters, for example `E0F3K…`. The first 12 bits name one of
 // 4,096 buckets; records of one bucket live in the same files, and a work's
 // expressions and editions are minted in the work's bucket so they stay
-// together.
+// together. Records first seen from nodes get random ids (mintId); records
+// an import brings in get ids derived from their own source key alone
+// (derivedId), so a rebuilt base gives every record the id it had before,
+// even when Open Library has moved an edition to another work.
 
 /** The kind of record a catalog id names, by its type letter. */
 export type CatalogKind = "work" | "expression" | "edition" | "person" | "series";
@@ -120,4 +123,69 @@ export function parseId(text: string): CatalogId | undefined {
     value >>= 8n;
   }
   return { kind, bytes };
+}
+
+/** Domain prefix of the hashes derived ids come from. */
+const DERIVED_DOMAIN = "bookclerk-catalog:";
+
+/**
+ * First 16 bytes of SHA-256 over the domain prefix and a source key.
+ *
+ * @param source - Source key, such as `ol:OL1M`.
+ * @returns The 16 bytes.
+ */
+async function sourceHash(source: string): Promise<Uint8Array> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(DERIVED_DOMAIN + source),
+  );
+  return new Uint8Array(digest, 0, 16);
+}
+
+/**
+ * The id of a record an import brings in, derived from its source key: the
+ * first 16 bytes of SHA-256 over `bookclerk-catalog:<source>`, with the
+ * bucket bits taken from another key's hash when the record belongs with
+ * one (an edition with its work).
+ *
+ * @param kind - What the id names.
+ * @param source - The record's source key, such as `ol:OL1M`.
+ * @param bucketSource - Source key whose bucket the id shares, such as the
+ *   edition's work `ol:OL1W`; the id's own bucket when omitted.
+ * @returns The id; the same inputs always give the same id.
+ */
+export async function derivedId(
+  kind: CatalogKind,
+  source: string,
+  bucketSource?: string,
+): Promise<CatalogId> {
+  const bytes = await sourceHash(source);
+  if (bucketSource !== undefined) {
+    const bucket = bucketOf(await sourceHash(bucketSource));
+    bytes[0] = bucket >> 4;
+    bytes[1] = ((bucket & 0x0f) << 4) | ((bytes[1] ?? 0) & 0x0f);
+  }
+  return { kind, bytes };
+}
+
+/**
+ * Id of an Open Library edition, in a bucket of its own: Open Library moves
+ * editions between works and merges works, and the id must not change when
+ * it does.
+ *
+ * @param olid - The edition's id, such as `OL1M`.
+ * @returns The id.
+ */
+export function openLibraryEditionId(olid: string): Promise<CatalogId> {
+  return derivedId("edition", `ol:${olid}`);
+}
+
+/**
+ * Id of an Open Library work.
+ *
+ * @param olid - The work's id, such as `OL1W`.
+ * @returns The id.
+ */
+export function openLibraryWorkId(olid: string): Promise<CatalogId> {
+  return derivedId("work", `ol:${olid}`);
 }

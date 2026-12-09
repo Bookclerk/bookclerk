@@ -110,14 +110,21 @@ All 71 tastes, reduced vectors (what the test prints):
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | One centroid | 0.917 | 0.933 | 0.89 | 0.58 | 0.76 | 0.000 | n/a | n/a |
 | Previous axes | 0.942 | 0.954 | 0.81 | 0.54 | 0.80 | 0.192 | 0.70 | 0.04 |
-| Profile | 0.956 | 0.965 | 0.89 | 0.88 | 0.76 | 0.000 | 0.53 | 0.03 |
-| Profile, fits added | 0.958 | 0.967 | 0.88 | 0.83 | 0.76 | 0.000 | 0.53 | 0.03 |
-| Profile, best + 0.15 of second | 0.958 | 0.967 | 0.88 | 0.83 | 0.76 | 0.000 | 0.53 | 0.03 |
-| Profile, row varied by interest | 0.955 | 0.965 | 0.95 | 0.92 | 0.77 | 0.000 | 0.53 | 0.03 |
-| Profile, plain cosine to the nearest axis | 0.945 | 0.957 | 0.82 | 0.75 | 0.84 | 0.000 | n/a | n/a |
-| Background of the invented corpus | 0.959 | 0.967 | 0.85 | 0.75 | 0.77 | 0.000 | 0.76 | 0.07 |
-| Background of real books, every kind | 0.955 | 0.964 | 0.80 | 0.58 | 0.80 | 0.000 | 0.44 | 0.10 |
-| Background of real books, the taste's kinds | 0.914 | 0.928 | 0.75 | 0.46 | 0.79 | 0.000 | 0.31 | 0.17 |
+| Profile | 0.954 | 0.965 | 0.91 | 0.92 | 0.75 | 0.000 | 0.55 | 0.05 |
+| Profile, fits added | 0.958 | 0.968 | 0.89 | 0.83 | 0.75 | 0.000 | 0.55 | 0.05 |
+| Profile, best + 0.15 of second | 0.956 | 0.967 | 0.89 | 0.88 | 0.75 | 0.000 | 0.55 | 0.05 |
+| Profile, row varied by interest | 0.955 | 0.966 | 0.96 | 0.96 | 0.77 | 0.000 | 0.55 | 0.05 |
+| Profile, plain cosine to the nearest axis | 0.942 | 0.955 | 0.82 | 0.75 | 0.82 | 0.000 | n/a | n/a |
+| Background of the invented corpus | 0.958 | 0.967 | 0.86 | 0.75 | 0.78 | 0.000 | 0.77 | 0.07 |
+| Background of real books, every kind | 0.958 | 0.967 | 0.81 | 0.54 | 0.79 | 0.000 | 0.45 | 0.10 |
+| Background of real books, the taste's kinds | 0.914 | 0.932 | 0.77 | 0.42 | 0.79 | 0.000 | 0.29 | 0.15 |
+
+The profile rows are of fine interests ([Other groupings](#other-groupings))
+on scales whose sibling interests do not set each other's lower end
+([Where a scale ends](#where-a-scale-ends)). The six axes they replaced
+measured NDCG@10 0.965, with 0.53 of the taste's own kinds and 0.03 of
+other kinds reading as similar and a small interest seen 0.88 of the
+time.
 
 With the model's full vectors the profile reaches NDCG 0.971 against
 0.966 for the previous axes and 0.948 for one centroid, with the small
@@ -556,12 +563,12 @@ with the default model. With fine interests
 `grouping_variants` in
 `crates/bookclerk-discover/src/taste_eval_grouping.rs` is an ignored test
 that builds taste profiles with other ways of grouping a taste's works
-into axes, through the install's own scales, names and fits, and
-compares them with today's ([Taste axes](discovery.md#taste-axes)):
+into axes, through the install's own scales, names and fits
+([Taste axes](discovery.md#taste-axes)):
 
 | Grouping | What it does |
 | --- | --- |
-| G0 today | Merges the 400 heaviest seed works, then settles |
+| G0 six axes | Merges the 400 heaviest seed works into at most six axes, then settles: how an install grouped before G4 |
 | G1 | K-means over every seed work, started from a spread of 400 |
 | G2 | K-means over every seed work, started k-means++ style |
 | G3 | G1, started from the axes of the previous build |
@@ -590,7 +597,7 @@ On the Open Library works (bekko-a8m / harrier-270m-q4):
 
 | Grouping | NDCG@10 | Small interest seen | Same groups under 0.01 jitter | New kind found |
 | --- | --- | --- | --- | --- |
-| G0 today | 0.995 / 1.000 | 0.62 / 0.57 | 0.80 | 0.05 / 0.00 |
+| G0 six axes | 0.995 / 1.000 | 0.62 / 0.57 | 0.80 | 0.05 / 0.00 |
 | G1 | 0.994 / 0.999 | 0.81 / 0.86 | 0.69 / 0.65 | 0.33 / 0.24 |
 | G2 | 0.991 / 0.995 | 0.79 / 0.90 | 0.56 / 0.58 | 0.05 / 0.14 |
 | G3 | 0.994 / 0.999 | 0.81 / 0.86 | 1.00 | 0 |
@@ -598,13 +605,50 @@ On the Open Library works (bekko-a8m / harrier-270m-q4):
 | G4E | 0.993 / 0.999 | 0.81 / 0.86 | 1.00 | 0.19 / 0.29 |
 
 Warm starts (G3, G4) keep the same groups when vectors move, and see a
-small interest more often than today, at a cost of under 0.002 of
+small interest more often than G0, at a cost of under 0.002 of
 NDCG. At 2,000 seed works G4 keeps NDCG@10 at 1.000 / 0.974, where
-today's grouping gives 1.000 / 0.914 and G1 and G3 give 1.000 / 0.816;
+G0 gives 1.000 / 0.914 and G1 and G3 give 1.000 / 0.816;
 G4 builds such a profile in 380 / 680 ms on an 8-core desktop. G4E
 raised no false new interests but found only 19% / 29% of real ones.
-Seven broad kinds sit near the NDCG ceiling, so none of these is
-adopted yet: a fixture of sub-genres decides it.
+
+On the sub-genre fixture (7,269 works in 20 kinds), at 5,000 seed works
+G4 keeps NDCG@10 at 1.000 / 1.000, where G1, G2 and G3 fall to 0.28 to
+0.44 and G0 gives 1.000 / 0.979. G4 keeps the same groups
+under jitter every time (G0 0.85 / 0.82), sees a small interest
+0.83 / 0.87 of the time (G0 0.59 / 0.65), and builds in 709 /
+1,226 ms. G4E finds 62% / 48% of new kinds with no false ones, still
+short of the 80% wanted. G4 is what an install now groups by
+(`taste_interests.rs`); the harness keeps its own copy of each grouping
+so their numbers stay comparable.
+
+The ranking tables also give how many books read as similar (an
+aggregate fit above 0.25): of the taste's own kinds and of other kinds,
+and with any fit above 0.
+
+## Where a scale ends
+
+An axis's scale, built from the taste's own works, ends at the bottom
+where the works of the taste's other interests sit. Fine interests split
+one kind of book into several, and each then ended where its siblings'
+works sit: books of its own kind read as unrelated. The harness's
+`floors_table` compares three ends, on the sub-genre fixture (bekko-a8m /
+harrier-270m-q4, all cases):
+
+| Grouping | Scale ends | NDCG@10 | Small interest | Similar: own kinds | Similar: other kinds |
+| --- | --- | --- | --- | --- | --- |
+| Six axes (before) | Other interests | 1.000 / 1.000 | 0.59 / 0.65 | 0.70 / 0.74 | 0.02 / 0.12 |
+| Fine interests | Other interests | 1.000 / 1.000 | 0.83 / 0.87 | 0.60 / 0.64 | 0.01 / 0.10 |
+| Fine interests | Other interests, not siblings | 1.000 / 1.000 | 0.70 / 0.72 | 0.77 / 0.92 | 0.01 / 0.19 |
+| Fine interests | Own band | 1.000 / 1.000 | 0.62 / 0.65 | 0.82 / 1.00 | 0.02 / 0.32 |
+
+A sibling is an interest whose centre sits at least as close to the axis
+as a further book of the axis's kind is expected to. Leaving siblings out
+is what an install does (calibration 4): the taste's own kinds read as
+similar more often than before on both models, at the cost of the
+neighbouring sub-genres harrier-270m-q4 reads as close (0.19 of other
+kinds against 0.12). A taste of eight books of one kind gains most: 0.79
+/ 0.96 of its kind read as similar, against 0.28 / 0.29. The scale's own
+band alone reads too much of other kinds as similar on harrier-270m-q4.
 
 ## Cost
 
@@ -624,8 +668,8 @@ The test fails when, over all 71 tastes on the committed fixture:
 - a book's score moves at all with the candidates on offer;
 - the profile's NDCG@10 falls to that of one centroid, to 0.94, or more
   than 0.01 under the previous axes;
-- more than 0.10 of books of other kinds read as similar, or fewer than
-  0.30 of the taste's own kinds do;
+- more than 0.10 of books of other kinds read as similar, or no more
+  than 0.53 of the taste's own kinds do;
 - the profile's NDCG@10 is more than 0.01 under the same profile
   measured against the invented corpus, more of other kinds read as
   similar, or the small interest is seen less often;

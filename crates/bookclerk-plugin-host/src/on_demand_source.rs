@@ -90,6 +90,8 @@ struct Identity {
     answers_contributor_listing: bool,
     /// Whether the store answers a product's related list.
     answers_related_listing: bool,
+    /// Whether the store publishes ranked feeds.
+    answers_feeds: bool,
     /// The declared `[acquire]` pace.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
 }
@@ -117,6 +119,7 @@ impl Identity {
             answers_contributor_listing: guest
                 .answers_entity_listing(bookclerk_source::EntityKind::Contributor),
             answers_related_listing: guest.answers_related_listing(),
+            answers_feeds: guest.answers_feeds(),
             acquire_pace: guest.acquire_pace(),
         }
     }
@@ -418,6 +421,31 @@ impl ContentSource for OnDemandSource {
         }
         let (guest, _busy) = self.awake().await?;
         guest.list_entity(query).await
+    }
+
+    fn answers_feeds(&self) -> bool {
+        self.identity.answers_feeds
+    }
+
+    async fn list_feeds(
+        &self,
+    ) -> bookclerk_source::Result<Vec<bookclerk_plugin_abi::FeedDescriptor>> {
+        if !self.identity.answers_feeds {
+            return Ok(Vec::new());
+        }
+        let (guest, _busy) = self.awake().await?;
+        guest.list_feeds().await
+    }
+
+    async fn read_feed(
+        &self,
+        query: &bookclerk_source::FeedQuery,
+    ) -> bookclerk_source::Result<Option<bookclerk_source::FeedHits>> {
+        if !self.identity.answers_feeds {
+            return Ok(None);
+        }
+        let (guest, _busy) = self.awake().await?;
+        guest.read_feed(query).await
     }
 
     async fn quality_offers(
