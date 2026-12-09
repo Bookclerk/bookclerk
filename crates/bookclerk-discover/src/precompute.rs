@@ -1883,9 +1883,9 @@ async fn store_feed_list(
 const FEED_MAX_REFRESH_HOURS: u32 = 720;
 
 /// How long a store feed's cached answer is kept: the longest refresh
-/// interval honoured ([`FEED_MAX_REFRESH_HOURS`]) plus the shelf grace
-/// ([`FEED_SHELF_GRACE`]), so pruning never drops an answer Discover may
-/// still reuse or show. The sum is checked in a test.
+/// interval honoured (30 days) plus the shelf grace (48 hours), so
+/// pruning never drops an answer Discover may still reuse or show. The sum
+/// is checked in a test.
 pub const FEED_CALL_MAX_AGE: chrono::Duration = chrono::Duration::hours(768);
 
 /// How long `feed`'s last answer stays fresh: the interval it declared
