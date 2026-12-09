@@ -82,7 +82,7 @@ use bookclerk_node_proto::{
 };
 use futures::stream::{SplitSink, SplitStream};
 use futures::{SinkExt as _, StreamExt as _};
-use rand::{Rng as _, RngCore as _};
+use rand::RngExt as _;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -611,7 +611,10 @@ impl Shared {
             .await
             .ok_or(WriteBackError::Unavailable)?;
         let mut ephemeral = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(ephemeral.as_mut_slice());
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            ephemeral.as_mut_slice(),
+        );
         let sealed_value = seal_secret_update(
             &conn.owner_box_key,
             &ephemeral,
@@ -1049,7 +1052,10 @@ impl HostClientHandle {
             accounts,
         };
         let mut ephemeral = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(ephemeral.as_mut_slice());
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            ephemeral.as_mut_slice(),
+        );
         let sealed = seal_account_offer(&conn.owner_box_key, &ephemeral, &bundle)
             .map_err(|_| OwnerCallError::Unavailable)?;
         drop(ephemeral);
@@ -1148,7 +1154,10 @@ impl HostClientHandle {
             accounts: vec![account],
         };
         let mut ephemeral = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(ephemeral.as_mut_slice());
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            ephemeral.as_mut_slice(),
+        );
         let sealed = seal_account_offer(&conn.owner_box_key, &ephemeral, &bundle)
             .map_err(|_| OwnerCallError::Unavailable)?;
         drop(ephemeral);
@@ -1925,7 +1934,7 @@ impl<R: HostJobRunner> HostClient<R> {
             }
             let jitter_ms = u64::try_from(backoff.as_millis() / 4).unwrap_or(0);
             let delay =
-                backoff + Duration::from_millis(rand::thread_rng().gen_range(0..=jitter_ms.max(1)));
+                backoff + Duration::from_millis(rand::rng().random_range(0..=jitter_ms.max(1)));
             backoff = (backoff * 2).min(timing.backoff_max);
             tokio::select! {
                 () = tokio::time::sleep(delay) => {}

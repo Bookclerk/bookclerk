@@ -51,7 +51,6 @@ use bookclerk_node_proto::{
     LibraryFrame, WindowCopy, COPY_AUTH_SCHEME, MAX_COPY_FILE_BYTES, MAX_FRAME_BYTES,
 };
 use bookclerk_storage::{ByteRange, StorageBackend};
-use rand::RngCore as _;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use zeroize::Zeroize as _;
 
@@ -208,7 +207,10 @@ pub(super) async fn grant(
             } => (opened, copy, files),
         };
     let mut ephemeral = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut ephemeral);
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        &mut ephemeral,
+    );
     let sealed = seal_copy_token(
         &host.box_public_key,
         &ephemeral,

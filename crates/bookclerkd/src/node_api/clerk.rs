@@ -38,7 +38,6 @@ use bookclerk_node_proto::{
     ClerkUser, CLERK_CLIENT_ID, CLERK_CODE_TTL_SECS, CLERK_IDLE_DAYS, CLERK_SCOPE,
 };
 pub(crate) use bookclerk_node_proto::{clerk_request_problem, parse_clerk_query};
-use rand::RngCore as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -376,7 +375,10 @@ pub async fn post_clerk_consent(
 /// a session token.
 fn random_token() -> Zeroizing<String> {
     let mut raw = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(raw.as_mut_slice());
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        raw.as_mut_slice(),
+    );
     Zeroizing::new(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_slice()))
 }
 

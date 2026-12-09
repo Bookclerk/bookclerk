@@ -31,7 +31,6 @@ use bookclerk_node_proto::{
     OwnerInfo, AUTHORIZE_PATH, BRANCH_CLIENT_ID, BRANCH_SCOPE, ENROLL_OAUTH_PATH, INFO_PATH,
     MAX_ACCOUNT_BUNDLE_BYTES, SHARED_BRANCH_OFFER_PARAM,
 };
-use rand::RngCore as _;
 use tokio::sync::watch;
 use zeroize::Zeroizing;
 
@@ -158,7 +157,10 @@ impl std::fmt::Debug for BranchAuthorization {
 /// 32 random bytes as base64url without padding (43 characters).
 pub(crate) fn random_token() -> Zeroizing<String> {
     let mut raw = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(raw.as_mut_slice());
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        raw.as_mut_slice(),
+    );
     Zeroizing::new(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_slice()))
 }
 
@@ -627,7 +629,10 @@ pub async fn announce_leaving(
 /// A fresh plain id for the leaving connection's incarnation.
 fn uuid_like() -> String {
     let mut raw = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut raw);
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        &mut raw,
+    );
     raw.iter().map(|b| format!("{b:02x}")).collect()
 }
 

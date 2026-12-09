@@ -353,7 +353,6 @@ fn reconcile_answer(
     id: String,
     own: CarriedAccount,
 ) -> Frame {
-    use rand::RngCore as _;
     let bundle = AccountBundle {
         v: ACCOUNT_BUNDLE_VERSION,
         library_id: library_id.to_owned(),
@@ -361,7 +360,10 @@ fn reconcile_answer(
         accounts: vec![own],
     };
     let mut ephemeral = zeroize::Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(ephemeral.as_mut_slice());
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        ephemeral.as_mut_slice(),
+    );
     match seal_account_reconcile(&host.box_public_key, &ephemeral, &bundle) {
         Ok(sealed) => {
             tracing::info!(node_id = %host.node_id, "answered a branch's first pushed sign-in with this library's newer one");

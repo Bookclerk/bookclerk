@@ -108,10 +108,10 @@ fn label_stem_for_diagnostics(label: &str) -> String {
 /// the same policy label always receive distinct Package SIDs.
 #[must_use]
 pub fn unique_profile_moniker(label: &str) -> String {
-    use rand::RngCore;
+    use rand::Rng;
 
     let mut bytes = [0u8; 8];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     let suffix: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     // "bc." + stem + "." + 16 hex ≤ 64
     const PREFIX: &str = "bc.";

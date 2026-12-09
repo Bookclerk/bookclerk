@@ -613,9 +613,11 @@ async fn sealed_connections(
         accounts,
     };
     let ephemeral = {
-        use rand::RngCore as _;
         let mut raw = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(raw.as_mut_slice());
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            raw.as_mut_slice(),
+        );
         raw
     };
     let sealed = match seal_account_bundle(box_public_key, &ephemeral, &bundle) {
@@ -719,9 +721,11 @@ async fn shared_branch_answer(
     };
     drop(dek);
     let ephemeral = {
-        use rand::RngCore as _;
         let mut raw = Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(raw.as_mut_slice());
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            raw.as_mut_slice(),
+        );
         raw
     };
     let sealed = match seal_shared_branch_bootstrap(&request.box_public_key, &ephemeral, &bootstrap)
@@ -1631,9 +1635,12 @@ pub async fn post_branch_consent(
     }
     let code = {
         use base64::Engine as _;
-        use rand::RngCore as _;
+
         let mut raw = zeroize::Zeroizing::new([0u8; 32]);
-        rand::rngs::OsRng.fill_bytes(raw.as_mut_slice());
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            raw.as_mut_slice(),
+        );
         zeroize::Zeroizing::new(
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_slice()),
         )

@@ -16,7 +16,6 @@
 
 use crate::EntityKind;
 use chrono::{SecondsFormat, Utc};
-use rand::RngCore as _;
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QueryTrait};
 use serde::{Deserialize, Serialize};
@@ -65,8 +64,14 @@ impl LibraryLinkKeys {
     pub fn generate() -> Self {
         let mut sign_seed = Zeroizing::new([0u8; KEY_LEN]);
         let mut box_secret = Zeroizing::new([0u8; KEY_LEN]);
-        rand::rngs::OsRng.fill_bytes(sign_seed.as_mut_slice());
-        rand::rngs::OsRng.fill_bytes(box_secret.as_mut_slice());
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            sign_seed.as_mut_slice(),
+        );
+        rand::Rng::fill_bytes(
+            &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+            box_secret.as_mut_slice(),
+        );
         Self {
             sign_seed,
             box_secret,

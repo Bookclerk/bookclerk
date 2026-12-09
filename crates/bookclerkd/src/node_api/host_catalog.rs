@@ -23,7 +23,6 @@ use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{
     seal_upload_token, Body, CatalogTitle, Frame, OfferedFile, CATALOG_ITEM,
 };
-use rand::RngCore as _;
 use zeroize::Zeroize as _;
 
 use super::work::{error, HostContext};
@@ -198,7 +197,10 @@ pub(super) async fn offer(
                 super::uploads::discard_received(&host.state, library, session).await;
             }
             let mut ephemeral = [0u8; 32];
-            rand::rngs::OsRng.fill_bytes(&mut ephemeral);
+            rand::Rng::fill_bytes(
+                &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+                &mut ephemeral,
+            );
             let sealed = seal_upload_token(
                 &host.box_public_key,
                 &ephemeral,

@@ -38,7 +38,6 @@ use bookclerk_player_api::wire::{
     STATUS_APP,
 };
 use bookclerk_player_api::COMPATIBLE_SERVER_VERSION;
-use rand::RngCore as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -71,7 +70,10 @@ const LANGUAGE: &str = "en-us";
 /// token or a code, the one shape `parse_card_token` reads back.
 fn random_token() -> Zeroizing<String> {
     let mut raw = Zeroizing::new([0u8; 32]);
-    rand::rngs::OsRng.fill_bytes(raw.as_mut_slice());
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        raw.as_mut_slice(),
+    );
     Zeroizing::new(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw.as_slice()))
 }
 
@@ -835,7 +837,10 @@ pub(crate) async fn post_player_password(
             .into_response();
     }
     let mut random = Zeroizing::new([0u8; PASSWORD_SYMBOLS]);
-    rand::rngs::OsRng.fill_bytes(random.as_mut_slice());
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        random.as_mut_slice(),
+    );
     let secret = Zeroizing::new(format_player_password(&random));
     let Some(normalized) = normalize_player_password(&secret).map(Zeroizing::new) else {
         // A generated password always reads back.

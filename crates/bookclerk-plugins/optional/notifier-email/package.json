@@ -14,12 +14,12 @@
     "@react-email/render": "2.3.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-email": "6.11.16"
+    "react-email": "6.11.18"
   },
   "devDependencies": {
     "@bookclerk/plugin-sdk": "file:../../../../packages/plugin-sdk",
-    "@types/node": "26.6.6",
-    "@types/react": "19.3.0",
+    "@types/node": "26.6.11",
+    "@types/react": "19.3.3",
     "esbuild": "0.28.2",
     "typescript": "7.0.2"
   },

@@ -49,7 +49,6 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit},
     XChaCha20Poly1305, XNonce,
 };
-use rand::Rng;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::error::{LibraryError, Result};
@@ -324,7 +323,7 @@ impl MasterKey {
     /// Mints a fresh 32-byte DEK from the OS CSPRNG.
     fn random() -> Result<Self> {
         Ok(Self {
-            bytes: rand::rngs::OsRng.gen(),
+            bytes: rand::RngExt::random(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng)),
         })
     }
 
@@ -1524,7 +1523,8 @@ fn derive_wrapping_key(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
     let params = ArgonParams::new(KDF_M_COST, KDF_T_COST, KDF_P_COST, Some(32))
         .map_err(|e| LibraryError::Other(anyhow::anyhow!("argon2 params: {e}")))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
-    let mut key: [u8; 32] = rand::rngs::OsRng.gen();
+    let mut key: [u8; 32] =
+        rand::RngExt::random(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng));
     argon2
         .hash_password_into(password.as_bytes(), salt, &mut key)
         .map_err(|e| LibraryError::Other(anyhow::anyhow!("argon2 hash: {e}")))?;
@@ -1533,8 +1533,8 @@ fn derive_wrapping_key(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
 
 /// Fills `len` bytes from the OS CSPRNG (salts, nonces, temp-file suffixes).
 fn random_bytes(len: usize) -> Vec<u8> {
-    let mut rng = rand::rngs::OsRng;
-    (0..len).map(|_| rng.gen()).collect()
+    let mut rng = rand::rand_core::UnwrapErr(rand::rngs::SysRng);
+    (0..len).map(|_| rand::RngExt::random(&mut rng)).collect()
 }
 
 /// Exclusive create for first mint (fails with AlreadyExists on race).
@@ -1572,7 +1572,9 @@ pub(crate) fn write_secret_file_atomic(path: &Path, bytes: &[u8]) -> Result<()> 
     let tmp = parent.join(format!(
         ".{file_name}.tmp-{}-{}",
         std::process::id(),
-        u32::from_le_bytes(rand::rngs::OsRng.gen())
+        u32::from_le_bytes(rand::RngExt::random(&mut rand::rand_core::UnwrapErr(
+            rand::rngs::SysRng
+        )))
     ));
     {
         let mut opts = std::fs::OpenOptions::new();

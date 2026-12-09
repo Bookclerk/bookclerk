@@ -814,13 +814,13 @@ fn write_owner_only_file_under(
 ///
 /// Returns an error when the directory cannot be created exclusively.
 pub fn workerd_state_dir(plugin_root: &Path) -> Result<PathBuf> {
-    use rand::RngCore;
+    use rand::Rng;
 
     let base = workerd_state_base(plugin_root);
     fs::create_dir_all(&base).with_context(|| format!("create {}", base.display()))?;
     let base = bookclerk_sandbox::canonicalize(&base)
         .with_context(|| format!("canonicalize state base {}", base.display()))?;
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     for _ in 0..64 {
         let mut nonce = [0u8; SESSION_NONCE_HEX / 2];
         rng.fill_bytes(&mut nonce);

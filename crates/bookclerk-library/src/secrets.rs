@@ -41,7 +41,6 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
 };
 use chrono::Utc;
-use rand::Rng;
 use sea_orm::sea_query::OnConflict;
 use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
@@ -343,7 +342,9 @@ fn derive_key(password: &str, salt: &[u8]) -> Result<[u8; 32]> {
 
 /// Fills an `N`-byte array from the OS CSPRNG (salt and nonce generation).
 fn random_bytes_array<const N: usize>() -> [u8; N] {
-    std::array::from_fn(|_| rand::rngs::OsRng.gen::<u8>())
+    std::array::from_fn(|_| {
+        rand::RngExt::random::<u8>(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng))
+    })
 }
 
 /// Encrypt `plaintext` with Argon2id key derivation + XChaCha20-Poly1305 (legacy).
