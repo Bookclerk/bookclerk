@@ -135,6 +135,7 @@ pub(crate) struct MyTasteGroup {
     #[schema(example = "Fantasy")]
     name: String,
     /// The ids of its interests in [`MyTaste::axes`], heaviest first.
+    #[schema(example = json!(["ax_3f9c1d2e4a", "ax_7b2e9f0c1d"]))]
     axes: Vec<String>,
 }
 
