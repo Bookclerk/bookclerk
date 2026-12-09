@@ -7872,6 +7872,7 @@ pub(crate) mod player_cards;
 pub(crate) mod player_catalog;
 pub(crate) mod plugin_databases;
 pub(crate) mod plugin_kv;
+mod preferences_request;
 pub(crate) mod recording_tracks;
 pub(crate) mod recovery_codes;
 pub(crate) mod recovery_requests;
@@ -7927,6 +7928,7 @@ pub use follows::{
 };
 pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
 pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
+pub use preferences_request::{parse_preferences_patch, PatchPreferencesBody};
 pub use recording_tracks::{
     default_track, group_by_track, wish_satisfied, HeldTracks, RecordingKind, RecordingTrack,
     TrackGroup, TrackWork, WorkRecording,

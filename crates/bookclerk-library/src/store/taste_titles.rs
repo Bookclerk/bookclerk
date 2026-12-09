@@ -525,6 +525,18 @@ impl LibraryStore {
         let work_ids: Vec<String> = by_work.keys().cloned().collect();
         let works = self.works_by_ids(&work_ids).await?;
         let primary_series = self.primary_series(&work_ids).await?;
+        // The newest purchase of any of a work's listings, whichever
+        // listing represents it.
+        let newest_purchase: BTreeMap<String, String> = by_work
+            .iter()
+            .filter_map(|(work, candidates)| {
+                let newest = candidates
+                    .iter()
+                    .filter_map(|c| c.purchased_at.clone())
+                    .max()?;
+                Some((work.clone(), newest))
+            })
+            .collect();
         let reps: BTreeMap<String, HeldListing> = by_work
             .into_iter()
             .filter_map(|(work, mut candidates)| {
@@ -615,7 +627,10 @@ impl LibraryStore {
                 published_at: place.edition.published_at.clone(),
                 is_abridged: place.abridged,
                 is_podcast: is_podcast_kind(&work.kind) || work.parent_work_id.is_some(),
-                purchased_at: rep.purchased_at.as_deref().map(parse_dt),
+                purchased_at: newest_purchase
+                    .get(&work_id)
+                    .map(String::as_str)
+                    .map(parse_dt),
                 acquired: rep.acquired,
                 holders,
                 is_finished: false,

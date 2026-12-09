@@ -62,7 +62,7 @@ use crate::models::TasteTitle;
 /// have no finished build of this layout reads its titles from the model
 /// and is rebuilt; bump it when [`TasteTitle`] gains, loses or renames a
 /// field, or a field is derived another way.
-pub const TASTE_ROWS_LAYOUT: i64 = 1;
+pub const TASTE_ROWS_LAYOUT: i64 = 2;
 
 /// The `discover_input_revisions` key under which the layout of the last
 /// finished build of the rows is kept (0 when there was none).

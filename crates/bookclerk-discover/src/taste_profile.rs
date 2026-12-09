@@ -333,8 +333,9 @@ pub struct ProfileAxis {
     #[serde(skip, default = "usual_importance")]
     pub importance: f32,
     /// Whether the axis is a new interest: every one of its works is
-    /// among the taste's newest `NEW_SIGNALS` (20) signals, in a taste of at
-    /// least twice as many works. My Taste marks it "new" until enough newer
+    /// among the taste's newest `NEW_SIGNALS` (20) signals, in a taste with
+    /// at least as many works again older than those. A taste with fewer
+    /// dated works than that has none. My Taste marks it "new" until enough newer
     /// signals arrive. Left out of the stored text when false, so a
     /// profile without new interests reads and digests as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1975,6 +1976,15 @@ pub(crate) fn profile_of_floored(
     // alone. Such works sit together whatever they are about, so they
     // are left out while the works something is known of are at least
     // half of the taste.
+    // Whether the taste has a history older than its newest signals: as
+    // many works again past them, counted before any is left out below. A
+    // work with no date sits past every dated one, so a taste of fewer
+    // dated works than that, or none, has no history and nothing is new.
+    let history = axis_seeds
+        .iter()
+        .filter(|seed| seed.age >= NEW_SIGNALS)
+        .count()
+        >= NEW_SIGNALS;
     let known: Vec<bool> = books.iter().map(AxisBook::says_something).collect();
     let mut unplaced: Vec<ProfileMember> = Vec::new();
     let (axis_seeds, books): (Vec<AxisSeed>, Vec<AxisBook>) =
@@ -2048,12 +2058,12 @@ pub(crate) fn profile_of_floored(
     let mut profile =
         SemanticProfile::assemble_floored(space, drafts, unplaced, reference, coverage, floor);
     // An interest is new while all of its works are among the newest
-    // signals; in a taste of fewer than twice as many works, none is.
+    // signals, in a taste with a history past them.
     let ages: HashMap<&str, usize> = axis_seeds
         .iter()
         .map(|seed| (seed.work_id.as_str(), seed.age))
         .collect();
-    if axis_seeds.len() >= 2 * NEW_SIGNALS {
+    if history {
         for axis in &mut profile.axes {
             axis.new = axis.members.iter().all(|member| {
                 ages.get(member.work_id.as_str())
@@ -2221,23 +2231,41 @@ mod tests {
         let text = serde_json::to_string(&profile).unwrap();
         assert_eq!(text.matches("\"new\":true").count(), 1);
         assert!(!text.contains("\"new\":false"));
-        // In a taste of fewer than twice the newest signals, nothing is new.
-        let few: Vec<AxisSeed> = seeds[20..].to_vec();
+        // In a taste without as many works again past the newest, nothing
+        // is new.
+        let split = |seeds: &[AxisSeed]| -> Vec<Vec<usize>> {
+            let n = seeds.len();
+            vec![(0..5).collect(), (5..n - 4).collect(), (n - 4..n).collect()]
+        };
         let small = profile_of_groups(
             &space(),
-            few,
-            books[20..].to_vec(),
+            seeds[25..].to_vec(),
+            books[25..].to_vec(),
             &|_| vec![Evidence::Held],
             None,
-            wanted - 20,
-            |seeds: &[AxisSeed]| {
-                vec![
-                    (0..10).collect(),
-                    (10..20).collect(),
-                    (20..seeds.len()).collect(),
-                ]
-            },
+            wanted - 25,
+            split,
         );
+        assert!(small.axes.iter().all(|axis| !axis.new));
+        // A taste with no dates (every work as new as the others) has
+        // nothing new either.
+        let undated: Vec<AxisSeed> = seeds
+            .iter()
+            .map(|seed| AxisSeed {
+                age: 0,
+                ..seed.clone()
+            })
+            .collect();
+        let flat = profile_of_groups(
+            &space(),
+            undated,
+            books.clone(),
+            &|_| vec![Evidence::Held],
+            None,
+            wanted,
+            kinds,
+        );
+        assert!(flat.axes.iter().all(|axis| !axis.new));
         assert!(small.axes.iter().all(|axis| !axis.new));
     }
 

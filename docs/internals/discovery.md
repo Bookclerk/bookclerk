@@ -910,9 +910,10 @@ The weights add up: a finished book in the library counts 3.5.
 **The newest signals count most.** When the profile is built, each seed
 weight is multiplied by `1 / log2(2 + n)`, where `n` is the number of
 seed works with a newer signal (`recency` in `taste_interests.rs`). A
-work's signal is its newest purchase, listen or open wish
-(`profile_seeds` in `precompute.rs`); works of one moment share a place,
-and works with no date share the oldest. The newest work counts in full,
+work's signal is its newest purchase (of any of its listings), listen
+or open wish (`profile_seeds` in `precompute.rs`); a patron's wishes are
+dated by their own wishing alone. Works of one moment share a place, and
+works with no date share the oldest. The newest work counts in full,
 the third newest half, and one a thousand signals back about a tenth.
 There is no fixed window of "recent": a person who reads a book a year
 and one who reads a book a day both have their newest books count most.
@@ -1039,7 +1040,7 @@ the taste's one centroid.
 | A later build | Starts from the stored interests; a fresh split replaces them only when it holds 1.2 times as well |
 | Recency weight | `1 / log2(2 + n)`, `n` the seed works with a newer signal |
 | New interests | Among works weighing 1.5 times the median by recency; held at the 1-in-20 bar; at least 2 works, 0.8 times the median tightness; at 30, the two most alike interests join |
-| New badge | Every work of the interest is among the newest 20 signals, in a taste of at least 40 works |
+| New badge | Every work of the interest is among the newest 20 signals, and at least 20 other works are older than those |
 | Broad groups | 3 to 6 over more than 6 interests; otherwise each interest is its own |
 | Fewer than 2 seed works with a vector | No axes; a model's ranking gives no similarity points |
 | Order | The interest (and the broad group) with the most weight first |
@@ -1785,8 +1786,11 @@ The tables:
 | `DELETE /api/discover/taste/choices` | Forgets every choice |
 
 **New interests.** An interest all of whose works are among the
-taste's newest 20 signals, in a taste of at least 40 works, is marked
-**New** (`new` on the axis; `ProfileAxis::new`). The mark is set when
+taste's newest 20 signals is marked
+**New** (`new` on the axis; `ProfileAxis::new`), when at least 20 other
+works are older than those signals. A work with no date counts as older
+than every dated one, so a taste with fewer than 20 dated works, or
+none, marks nothing new. The mark is set when
 the profile is built and goes once about ten newer signals have come
 in. It is stored only when set, so a profile without one is stored as
 before.

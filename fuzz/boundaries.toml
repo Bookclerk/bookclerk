@@ -778,6 +778,13 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.preferences_request]
+crate = "bookclerk-library"
+boundary = "What a signed-in caller sends PATCH /api/preferences: the views, sorts, language, theme, shelf and store lists and My Taste chart"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.follow_request]
 crate = "bookclerk-library"
 boundary = "What a patron sends the follow routes: the bodies of PUT /api/follows/{kind}/{id} and POST /api/series/{id}/wish, and the id in their paths"

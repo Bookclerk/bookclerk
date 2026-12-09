@@ -689,7 +689,8 @@ pub struct TasteTitle {
     pub is_abridged: bool,
     /// Whether the work is a podcast show or episode.
     pub is_podcast: bool,
-    /// The newest purchase date of the representative listing's holders.
+    /// The newest purchase date of any listing of the work, whichever
+    /// listing represents it.
     pub purchased_at: Option<DateTime<Utc>>,
     /// Whether the representative edition has files at a destination.
     pub acquired: bool,

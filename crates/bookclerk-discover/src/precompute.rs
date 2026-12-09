@@ -682,15 +682,6 @@ pub async fn load_subject_taste(
     let open_wishes = library
         .list_title_requests(Some(RequestStatus::Open))
         .await?;
-    // When each wished work was last wished for; a taste reads it for the
-    // works it keeps.
-    let mut wished_at: HashMap<String, DateTime<Utc>> = HashMap::new();
-    for wish in open_wishes.iter().filter(|wish| !wish.work_id.is_empty()) {
-        let at = wished_at
-            .entry(wish.work_id.clone())
-            .or_insert(wish.created_at);
-        *at = (*at).max(wish.created_at);
-    }
     let hidden = match &scope {
         Some(scope) => {
             // A wished work is asked about too: a wish for a book the
@@ -859,7 +850,8 @@ pub async fn load_subject_taste(
             household,
             all_listening,
             wishes,
-            wished_at,
+            // The library's taste dates a wish by anyone's.
+            wish_times(open_wishes.iter()),
             linked,
             owned,
         ));
@@ -949,6 +941,8 @@ pub async fn load_subject_taste(
     // Every wish of theirs that may shape the taste; only the newest few
     // are also asked of the stores.
     let wish_work_ids = wished_works(&mut open_wishes.iter().filter(|r| own_wish(r)), &barred);
+    // Their wishes are dated by their own wishing alone.
+    let wished_at = wish_times(open_wishes.iter().filter(|r| own_wish(r)));
     let wishes: Vec<_> = open_wishes
         .into_iter()
         .filter(own_wish)
@@ -3500,6 +3494,19 @@ pub(crate) fn profile_seeds(
         seed.age = ages.get(work).copied().unwrap_or(undated);
     }
     seeds
+}
+
+/// When each work of `wishes` was last wished for: the newest of the
+/// wishes that name it.
+fn wish_times<'a>(
+    wishes: impl Iterator<Item = &'a bookclerk_library::TitleRequestRecord>,
+) -> HashMap<String, DateTime<Utc>> {
+    let mut times: HashMap<String, DateTime<Utc>> = HashMap::new();
+    for wish in wishes.filter(|wish| !wish.work_id.is_empty()) {
+        let at = times.entry(wish.work_id.clone()).or_insert(wish.created_at);
+        *at = (*at).max(wish.created_at);
+    }
+    times
 }
 
 /// How many seed works have a newer signal than each dated one: 0 for

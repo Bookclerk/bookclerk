@@ -634,7 +634,8 @@ the newest. Results (bekko-a8m / harrier-270m-q4):
 
 A new kind is found as its own interest 92% to 100% of the time, where
 G4 found 0% to 10% and G4E up to 62%. G4R keeps the same groups under
-jitter every time, and 99% to 100% of interest ids survive growth.
+jitter every time, and as the taste grows 99% to 100% of its groups keep
+at least half of their works.
 Looser settings of the finder (the bar at 1 in 10 of the groups' own
 works) raised false new interests to 10% to 17%; a tighter gathering
 (1.0 times the median tightness) found only 67% on Run 7.

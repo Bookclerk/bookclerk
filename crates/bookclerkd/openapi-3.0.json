@@ -75226,7 +75226,7 @@
       },
       "PatchPreferencesBody": {
         "type": "object",
-        "description": "Partial preferences update; omitted fields keep their stored values.",
+        "description": "A partial preferences update: each field left out (or, but for\n`discover_language`, given as `null`) keeps its stored value. Keys the\nbody names besides these are ignored.",
         "properties": {
           "default_view": {
             "type": "string",
@@ -75260,7 +75260,7 @@
           },
           "discover_language": {
             "type": "string",
-            "description": "Present + value sets language; present + `null` clears to browser default;\nomitted leaves unchanged.",
+            "description": "Present with a value sets the language; present as `null` clears\nit to the browser's; left out leaves it unchanged.",
             "example": "de",
             "nullable": true
           },
@@ -75277,7 +75277,7 @@
           },
           "theme": {
             "type": "string",
-            "description": "Replacement appearance preference when set (`system`, `light`, `dark`).",
+            "description": "Replacement appearance preference when set (`system`, `light`,\n`dark`).",
             "example": "dark",
             "nullable": true
           },

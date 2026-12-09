@@ -1146,7 +1146,6 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           confidence: axis.books / (axis.books + 2),
           books: axis.books,
           provenance: "own",
-          new: false,
           examples: BOOKS.slice(i, i + 2).map((book) => ({
             work_id: book.id,
             title: book.title,

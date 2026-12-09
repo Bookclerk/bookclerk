@@ -1,7 +1,8 @@
-import { useEffect, useId, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { Check, CircleMinus, Pencil, RotateCcw, Undo2, X } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
+import { PreferencesContext } from "@/components/preferencesContext";
 import { TasteChart } from "@/components/TasteChart";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -144,24 +145,33 @@ export function TastePage({
   const [chart, setChart] = useState<TasteChartKind>("treemap");
   const [savingChart, setSavingChart] = useState(false);
 
+  // The chart is read on arrival and again whenever Preferences closes,
+  // where it can also be changed. A choice made here while a read is
+  // pending wins over that read.
+  const preferencesOpen = useContext(PreferencesContext)?.preferencesOpen ?? false;
+  const choseChart = useRef(false);
   useEffect(() => {
+    if (preferencesOpen) return;
     let current = true;
+    choseChart.current = false;
     fetchPreferences()
       .then((prefs) => {
-        if (current) setChart(prefs.taste_chart);
+        if (current && !choseChart.current) setChart(prefs.taste_chart);
       })
       .catch(() => {
-        // The default chart stands; the taste itself still loads.
+        // The chart shown stands; the taste itself still loads.
       });
     return () => {
       current = false;
     };
-  }, []);
+  }, [preferencesOpen]);
 
   /** Shows `next` at once and saves it as the viewer's chart. */
   async function chooseChart(next: TasteChartKind) {
     const prev = chart;
+    choseChart.current = true;
     setChart(next);
+    setError(null);
     setSavingChart(true);
     try {
       setChart((await patchPreferences({ taste_chart: next })).taste_chart);
