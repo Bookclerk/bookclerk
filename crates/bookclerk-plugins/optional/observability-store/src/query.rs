@@ -1,0 +1,388 @@
+//! Runs one read-only SQL query over the store's tables with DataFusion.
+//!
+//! [`referenced_tables`] reads which of `logs`, `spans` and `metrics` the
+//! query names, so the store loads only those; [`run`] registers the loaded
+//! rows and runs the query with DDL, DML and statements refused, a memory
+//! cap and a row limit, then writes the answer as the JSON array of arrays
+//! the ABI's `ObservabilityRows` carries.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use bookclerk_plugin_sdk::{
+    ObservabilityRows, PluginError, MAX_OBSERVABILITY_QUERY_COLUMNS,
+    MAX_OBSERVABILITY_QUERY_COLUMN_BYTES, MAX_OBSERVABILITY_QUERY_REPLY_BYTES,
+};
+use datafusion::arrow::array::{Array, ArrayRef, AsArray};
+use datafusion::arrow::datatypes::{
+    DataType, Float16Type, Float32Type, Float64Type, Int16Type, Int32Type, Int64Type, Int8Type,
+    UInt16Type, UInt32Type, UInt64Type, UInt8Type,
+};
+use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
+use datafusion::common::TableReference;
+use datafusion::datasource::MemTable;
+use datafusion::execution::context::SQLOptions;
+use datafusion::execution::runtime_env::RuntimeEnvBuilder;
+use datafusion::prelude::{SessionConfig, SessionContext};
+
+use crate::schema::Table;
+
+/// Most memory one query's operators may hold (sorts, joins, aggregates).
+pub const QUERY_MEMORY_BYTES: usize = 128 * 1024 * 1024;
+
+/// Room left in the reply for the closing bracket.
+const REPLY_SLACK: usize = 16;
+
+/// A session that refuses anything but reads, with the memory cap.
+fn session() -> Result<SessionContext, PluginError> {
+    let config = SessionConfig::new()
+        .with_target_partitions(1)
+        .with_information_schema(false);
+    let runtime = RuntimeEnvBuilder::new()
+        .with_memory_limit(QUERY_MEMORY_BYTES, 1.0)
+        .build_arc()
+        .map_err(|err| PluginError::internal(format!("query engine: {err}")))?;
+    Ok(SessionContext::new_with_config_rt(config, runtime))
+}
+
+/// The options every query runs under: no DDL, no DML, no `SET`.
+fn read_only() -> SQLOptions {
+    SQLOptions::new()
+        .with_allow_ddl(false)
+        .with_allow_dml(false)
+        .with_allow_statements(false)
+}
+
+/// Which of the store's tables `sql` reads.
+///
+/// # Errors
+///
+/// `invalid_params` when the SQL does not parse, is more than one
+/// statement, or names a table the store does not keep.
+pub fn referenced_tables(sql: &str) -> Result<BTreeSet<Table>, PluginError> {
+    let ctx = session()?;
+    let state = ctx.state();
+    let dialect = state.config().options().sql_parser.dialect;
+    let statement = state
+        .sql_to_statement(sql, &dialect)
+        .map_err(|err| PluginError::invalid_params(err.to_string()))?;
+    let references = state
+        .resolve_table_references(&statement)
+        .map_err(|err| PluginError::invalid_params(err.to_string()))?;
+    let mut tables = BTreeSet::new();
+    for reference in references {
+        let table = match &reference {
+            TableReference::Bare { table } => Table::from_name(table),
+            TableReference::Partial { .. } | TableReference::Full { .. } => None,
+        };
+        let table = table.ok_or_else(|| {
+            PluginError::invalid_params(format!(
+                "no table `{reference}`; the store keeps logs, spans and metrics"
+            ))
+        })?;
+        tables.insert(table);
+    }
+    Ok(tables)
+}
+
+/// Runs `sql` over `tables` and answers at most `max_rows` rows.
+///
+/// # Arguments
+///
+/// * `sql` - One read-only query.
+/// * `tables` - The rows of every table the query reads.
+/// * `max_rows` - Most rows to answer; more set `truncated`.
+///
+/// # Returns
+///
+/// The answer's columns and rows, `truncated` when rows were left out.
+///
+/// # Errors
+///
+/// `invalid_params` when the query does not plan or run (an unknown
+/// column, a write, a type error) or answers too many columns.
+pub async fn run(
+    sql: &str,
+    tables: BTreeMap<Table, Vec<RecordBatch>>,
+    max_rows: usize,
+) -> Result<ObservabilityRows, PluginError> {
+    let ctx = session()?;
+    for table in Table::ALL {
+        let batches = tables.get(&table).cloned().unwrap_or_default();
+        let provider = MemTable::try_new(table.schema(), vec![batches])
+            .map_err(|err| PluginError::internal(err.to_string()))?;
+        ctx.register_table(table.name(), Arc::new(provider))
+            .map_err(|err| PluginError::internal(err.to_string()))?;
+    }
+    let frame = ctx
+        .sql_with_options(sql, read_only())
+        .await
+        .map_err(|err| PluginError::invalid_params(err.to_string()))?;
+    let frame = frame
+        .limit(0, Some(max_rows.saturating_add(1)))
+        .map_err(|err| PluginError::invalid_params(err.to_string()))?;
+    let schema = frame.schema().as_arrow().clone();
+    let batches = frame
+        .collect()
+        .await
+        .map_err(|err| PluginError::invalid_params(err.to_string()))?;
+    let column_cap = usize::try_from(MAX_OBSERVABILITY_QUERY_COLUMNS).unwrap_or(usize::MAX);
+    if schema.fields().is_empty() || schema.fields().len() > column_cap {
+        return Err(PluginError::invalid_params(format!(
+            "a query answers 1 to {column_cap} columns"
+        )));
+    }
+    let columns = schema
+        .fields()
+        .iter()
+        .map(|field| column_name(field.name()))
+        .collect();
+    let byte_cap = usize::try_from(MAX_OBSERVABILITY_QUERY_REPLY_BYTES).unwrap_or(usize::MAX);
+    let (rows, truncated) = rows_json(&batches, max_rows, byte_cap)?;
+    Ok(ObservabilityRows {
+        columns,
+        rows,
+        truncated,
+    })
+}
+
+/// A column name the host accepts: no control characters, not empty, at
+/// most [`MAX_OBSERVABILITY_QUERY_COLUMN_BYTES`] bytes.
+fn column_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        let c = if c.is_control() { '\u{fffd}' } else { c };
+        if out.len() + c.len_utf8() > MAX_OBSERVABILITY_QUERY_COLUMN_BYTES {
+            break;
+        }
+        out.push(c);
+    }
+    if out.is_empty() {
+        out.push('?');
+    }
+    out
+}
+
+/// Writes up to `max_rows` rows as a JSON array of arrays of at most
+/// `byte_cap` bytes; the flag says whether rows were left out.
+fn rows_json(
+    batches: &[RecordBatch],
+    max_rows: usize,
+    byte_cap: usize,
+) -> Result<(Vec<u8>, bool), PluginError> {
+    let mut out = Vec::from(&b"["[..]);
+    let mut written = 0usize;
+    let options = FormatOptions::default().with_null("null");
+    let mut row_bytes = Vec::new();
+    for batch in batches {
+        let formatters = batch
+            .columns()
+            .iter()
+            .map(|column| ArrayFormatter::try_new(column.as_ref(), &options))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| PluginError::internal(err.to_string()))?;
+        for row in 0..batch.num_rows() {
+            if written == max_rows {
+                return Ok((close(out), true));
+            }
+            row_bytes.clear();
+            row_bytes.push(b'[');
+            for (i, column) in batch.columns().iter().enumerate() {
+                if i > 0 {
+                    row_bytes.push(b',');
+                }
+                write_cell(&mut row_bytes, column, &formatters[i], row)?;
+            }
+            row_bytes.push(b']');
+            let separator = usize::from(written > 0);
+            if out.len() + separator + row_bytes.len() + REPLY_SLACK > byte_cap {
+                return Ok((close(out), true));
+            }
+            if separator == 1 {
+                out.push(b',');
+            }
+            out.extend_from_slice(&row_bytes);
+            written += 1;
+        }
+    }
+    Ok((close(out), false))
+}
+
+/// Closes the outer array.
+fn close(mut out: Vec<u8>) -> Vec<u8> {
+    out.push(b']');
+    out
+}
+
+/// Writes one cell as a JSON value: numbers and booleans as themselves,
+/// non-finite floats and everything else (timestamps, lists, structs) as
+/// the text Arrow formats them to.
+fn write_cell(
+    out: &mut Vec<u8>,
+    column: &ArrayRef,
+    formatter: &ArrayFormatter<'_>,
+    row: usize,
+) -> Result<(), PluginError> {
+    if column.is_null(row) {
+        out.extend_from_slice(b"null");
+        return Ok(());
+    }
+    let number = match column.data_type() {
+        DataType::Boolean => {
+            let value = column.as_boolean().value(row);
+            out.extend_from_slice(if value { b"true" } else { b"false" });
+            return Ok(());
+        }
+        DataType::Int8 => Some(serde_json::Value::from(
+            column.as_primitive::<Int8Type>().value(row),
+        )),
+        DataType::Int16 => Some(serde_json::Value::from(
+            column.as_primitive::<Int16Type>().value(row),
+        )),
+        DataType::Int32 => Some(serde_json::Value::from(
+            column.as_primitive::<Int32Type>().value(row),
+        )),
+        DataType::Int64 => Some(serde_json::Value::from(
+            column.as_primitive::<Int64Type>().value(row),
+        )),
+        DataType::UInt8 => Some(serde_json::Value::from(
+            column.as_primitive::<UInt8Type>().value(row),
+        )),
+        DataType::UInt16 => Some(serde_json::Value::from(
+            column.as_primitive::<UInt16Type>().value(row),
+        )),
+        DataType::UInt32 => Some(serde_json::Value::from(
+            column.as_primitive::<UInt32Type>().value(row),
+        )),
+        DataType::UInt64 => Some(serde_json::Value::from(
+            column.as_primitive::<UInt64Type>().value(row),
+        )),
+        DataType::Float16 => float(f64::from(column.as_primitive::<Float16Type>().value(row))),
+        DataType::Float32 => float(f64::from(column.as_primitive::<Float32Type>().value(row))),
+        DataType::Float64 => float(column.as_primitive::<Float64Type>().value(row)),
+        _ => None,
+    };
+    let value = match number {
+        Some(value) => value,
+        None => serde_json::Value::String(formatter.value(row).to_string()),
+    };
+    serde_json::to_writer(out, &value).map_err(|err| PluginError::internal(err.to_string()))
+}
+
+/// A finite float as a JSON number; `None` for NaN and infinities, which
+/// are written as text.
+fn float(value: f64) -> Option<serde_json::Value> {
+    serde_json::Number::from_f64(value).map(serde_json::Value::Number)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::decode::{decode, tests::logs_request, tests::metrics_request};
+    use bookclerk_plugin_abi::observability::{checked_query_rows, QueryCell};
+
+    /// The logs table with rows at `times`.
+    fn logs(times: &[u64]) -> BTreeMap<Table, Vec<RecordBatch>> {
+        let records: Vec<(u64, &str)> = times.iter().map(|t| (*t, "hello")).collect();
+        let batch = decode(Table::Logs, &logs_request(&records)).expect("decode");
+        BTreeMap::from([(Table::Logs, vec![batch])])
+    }
+
+    #[test]
+    fn references_name_only_store_tables() {
+        let tables = referenced_tables(
+            "WITH recent AS (SELECT * FROM logs) SELECT * FROM recent JOIN spans USING (trace_id)",
+        )
+        .expect("tables");
+        assert_eq!(tables, BTreeSet::from([Table::Logs, Table::Spans]));
+        assert!(referenced_tables("SELECT * FROM users").is_err());
+        assert!(referenced_tables("SELECT * FROM other.logs").is_err());
+        assert!(referenced_tables("SELECT 1; SELECT 2").is_err());
+        assert!(referenced_tables("SELEC").is_err());
+        assert_eq!(
+            referenced_tables("SELECT 1").expect("none"),
+            BTreeSet::new()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_query_answers_rows_the_host_accepts() {
+        let rows = run(
+            "SELECT time, body, severity_number, plugin FROM logs ORDER BY time",
+            logs(&[2, 1]),
+            10,
+        )
+        .await
+        .expect("run");
+        assert_eq!(rows.columns, ["time", "body", "severity_number", "plugin"]);
+        assert!(!rows.truncated);
+        let checked = checked_query_rows(&rows, 10).expect("accepted");
+        assert_eq!(checked.rows.len(), 2);
+        assert_eq!(
+            checked.rows[0][0],
+            QueryCell::Text("1970-01-01T00:00:00.000000001Z".into())
+        );
+        assert_eq!(checked.rows[0][1], QueryCell::Text("hello".into()));
+        assert_eq!(checked.rows[0][2], QueryCell::Number(9.into()));
+    }
+
+    #[tokio::test]
+    async fn rows_past_the_limit_are_left_out() {
+        let rows = run("SELECT time FROM logs", logs(&[1, 2, 3]), 2)
+            .await
+            .expect("run");
+        assert!(rows.truncated);
+        assert_eq!(checked_query_rows(&rows, 2).expect("ok").rows.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn writes_and_settings_are_refused() {
+        for sql in [
+            "CREATE TABLE t (a INT)",
+            "INSERT INTO logs (body) VALUES ('x')",
+            "SET datafusion.execution.batch_size = 1",
+            "DROP TABLE logs",
+        ] {
+            let err = run(sql, logs(&[1]), 10).await.expect_err(sql);
+            assert_eq!(
+                err.code,
+                bookclerk_plugin_sdk::PluginErrorCode::InvalidParams,
+                "{sql}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_tables_and_aggregates_work() {
+        let rows = run("SELECT count(*) AS n FROM spans", BTreeMap::new(), 10)
+            .await
+            .expect("run");
+        assert_eq!(rows.rows, b"[[0]]");
+        let metrics = decode(Table::Metrics, &metrics_request(100)).expect("decode");
+        let rows = run(
+            "SELECT kind, value, monotonic, CAST('NaN' AS DOUBLE) AS nan, \
+             arrow_cast(1, 'Int8') AS small FROM metrics WHERE name = 'requests'",
+            BTreeMap::from([(Table::Metrics, vec![metrics])]),
+            10,
+        )
+        .await
+        .expect("run");
+        assert_eq!(
+            String::from_utf8(rows.rows).expect("utf8"),
+            r#"[["sum",7.0,true,"NaN",1]]"#
+        );
+    }
+
+    #[test]
+    fn replies_stop_at_the_byte_cap() {
+        let batch = logs(&[1, 2, 3]).remove(&Table::Logs).expect("logs");
+        let (bytes, truncated) = rows_json(std::slice::from_ref(&batch[0]), 10, 300).expect("rows");
+        assert!(truncated);
+        assert!(bytes.len() <= 300);
+        assert!(serde_json::from_slice::<serde_json::Value>(&bytes).is_ok());
+        assert_eq!(column_name(""), "?");
+        assert_eq!(column_name("a\nb"), "a\u{fffd}b");
+        assert_eq!(column_name(&"é".repeat(200)).len(), 256);
+    }
+}
