@@ -659,6 +659,13 @@ input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.embed_text]
+crate = "bookclerk-discover"
+boundary = "The text a book is embedded from: a store's title, genre line and description, cut into pieces at sentence ends and parted by control characters"
+input_from = "store"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.shelf_request]
 crate = "bookclerk-discover"
 boundary = "What a patron sends a Discover shelf's See all route: the shelf id path part and the offset, limit and sort query parameters of GET /api/discover/shelves/{shelf_id}"

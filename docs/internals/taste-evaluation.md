@@ -524,6 +524,88 @@ line, which is also part of the text the model read.
 To measure another export: `BOOKCLERK_SEARCH_EVAL_FIXTURE=<file>` with
 the same six-field rows (`work`, `candidate` and `query`).
 
+## Whole descriptions
+
+Text format 4 embeds a book's whole description where format 3 kept its
+first 1,200 characters (see
+[Vector spaces](discovery.md#vector-spaces)). It was measured in
+December 2026 on 2,817 Open Library works of seven kinds (fantasy,
+science fiction, mystery, historical fiction, war, memoir, romance),
+embedded with two model packs. Their median description is 608
+characters, and 386 run past 1,200. Three texts were compared: format 3,
+the whole description left to the model (which stops at 512 tokens), and
+the whole description in sentence pieces of at most 1,600 characters
+whose vectors are averaged (format 4).
+
+| Text | All 129 tastes, NDCG@10 (bekko-a8m / harrier-270m-q4) | 14 tastes of long descriptions only, interests found |
+| --- | --- | --- |
+| First 1,200 characters (format 3) | 0.995 / 1.000 | 0.89 / 0.89 |
+| Whole, cut by the model at 512 tokens | 0.995 / 1.000 | 0.93 / 0.89 |
+| Whole, in averaged pieces (format 4) | 0.994 / 1.000 | 0.93 / 0.89 |
+
+Ranking quality did not move: on these works the kind of book is clear
+from the first 1,200 characters. The pieces are kept because they are
+the only text that reads the end of a long synopsis at all, and the
+tastes built from long descriptions alone found more of their interests
+with the default model. With fine interests
+([Other groupings](#other-groupings)) the same 14 tastes found 0.96 /
+0.93 of them, against 0.93 / 0.89 for format 3.
+
+## Other groupings
+
+`grouping_variants` in
+`crates/bookclerk-discover/src/taste_eval_grouping.rs` is an ignored test
+that builds taste profiles with other ways of grouping a taste's works
+into axes, through the install's own scales, names and fits, and
+compares them with today's ([Taste axes](discovery.md#taste-axes)):
+
+| Grouping | What it does |
+| --- | --- |
+| G0 today | Merges the 400 heaviest seed works, then settles |
+| G1 | K-means over every seed work, started from a spread of 400 |
+| G2 | K-means over every seed work, started k-means++ style |
+| G3 | G1, started from the axes of the previous build |
+| G4 | G3 with up to 30 fine interests (2 works or more each) and 3 to 6 broad groups merged from them |
+| G4E | G4 with dated evidence: a tight group of recent works that fit their axis poorly becomes a new interest |
+
+It reads fixtures of book vectors made with real models
+(`crates/bookclerk-discover/scripts/taste_grouping_fixture.py` builds them from Open
+Library) from the folder `BOOKCLERK_TASTE_GROUPING_DIR` names, and
+writes its report where `BOOKCLERK_TASTE_GROUPING_REPORT` says (both
+absolute paths):
+
+```bash
+BOOKCLERK_TASTE_GROUPING_DIR=$PWD/target/taste-grouping/out/bekko-a8m \
+BOOKCLERK_TASTE_GROUPING_REPORT=$PWD/target/taste-grouping/bekko-a8m.md \
+  cargo test --release -p bookclerk-discover --lib grouping_variants -- --ignored --nocapture
+```
+
+With `BOOKCLERK_TASTE_GROUPING_SUB_DIR` it also measures a sub-genre
+fixture (`sub.tsv` and `sub-kinds.tsv`, built with
+`TASTE_FIXTURE_SET=sub`): twenty close kinds, such as vampires beside
+werewolves and time travel beside dystopias, each work listed with its
+kind, and tastes of up to 5,000 seed works.
+
+On the Open Library works (bekko-a8m / harrier-270m-q4):
+
+| Grouping | NDCG@10 | Small interest seen | Same groups under 0.01 jitter | New kind found |
+| --- | --- | --- | --- | --- |
+| G0 today | 0.995 / 1.000 | 0.62 / 0.57 | 0.80 | 0.05 / 0.00 |
+| G1 | 0.994 / 0.999 | 0.81 / 0.86 | 0.69 / 0.65 | 0.33 / 0.24 |
+| G2 | 0.991 / 0.995 | 0.79 / 0.90 | 0.56 / 0.58 | 0.05 / 0.14 |
+| G3 | 0.994 / 0.999 | 0.81 / 0.86 | 1.00 | 0 |
+| G4 | 0.993 / 0.999 | 0.81 / 0.86 | 1.00 | 0.10 / 0.00 |
+| G4E | 0.993 / 0.999 | 0.81 / 0.86 | 1.00 | 0.19 / 0.29 |
+
+Warm starts (G3, G4) keep the same groups when vectors move, and see a
+small interest more often than today, at a cost of under 0.002 of
+NDCG. At 2,000 seed works G4 keeps NDCG@10 at 1.000 / 0.974, where
+today's grouping gives 1.000 / 0.914 and G1 and G3 give 1.000 / 0.816;
+G4 builds such a profile in 380 / 680 ms on an 8-core desktop. G4E
+raised no false new interests but found only 19% / 29% of real ones.
+Seven broad kinds sit near the NDCG ceiling, so none of these is
+adopted yet: a fixture of sub-genres decides it.
+
 ## Cost
 
 On one core of a cloud machine, in a test build:

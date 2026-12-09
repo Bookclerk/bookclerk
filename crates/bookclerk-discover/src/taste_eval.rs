@@ -62,6 +62,9 @@ use crate::embed::cosine;
 use crate::taste_axes::{axis_centroid, cluster, AxisBook, AxisScale, AxisSeed};
 use crate::taste_profile::{profile_of, varied_order, Evidence, Reference, SemanticProfile};
 
+#[path = "taste_eval_grouping.rs"]
+mod grouping;
+
 /// The exported vectors and tastes.
 const FIXTURE: &str = include_str!("taste_eval_run7.tsv");
 
@@ -283,6 +286,25 @@ struct Case {
     minority: Option<&'static str>,
 }
 
+/// The kinds the fixture's books are of: those of [`KINDS`] in its
+/// order, then any other kind (a measuring fixture's own, such as
+/// sub-genres) in the order its books first name it.
+fn kinds_in(fixture: &Fixture) -> Vec<&'static str> {
+    let mut kinds: Vec<&'static str> = KINDS
+        .iter()
+        .map(|(kind, _)| *kind)
+        .filter(|kind| fixture.items.iter().any(|item| item.kinds.contains(kind)))
+        .collect();
+    for item in &fixture.items {
+        for kind in &item.kinds {
+            if !kinds.contains(kind) {
+                kinds.push(kind);
+            }
+        }
+    }
+    kinds
+}
+
 /// The cases: every family for several draws of seeds.
 fn cases(fixture: &Fixture) -> Vec<Case> {
     // Books whose genre line names exactly one kind seed a taste.
@@ -295,9 +317,9 @@ fn cases(fixture: &Fixture) -> Vec<Case> {
             .map(|(at, _)| at)
             .collect()
     };
-    let kinds: Vec<(&'static str, Vec<usize>)> = KINDS
-        .iter()
-        .map(|(kind, _)| (*kind, of_kind(kind)))
+    let kinds: Vec<(&'static str, Vec<usize>)> = kinds_in(fixture)
+        .into_iter()
+        .map(|kind| (kind, of_kind(kind)))
         .filter(|(_, books)| books.len() >= 16)
         .collect();
     assert!(kinds.len() >= 4, "the fixture has books of four kinds");
