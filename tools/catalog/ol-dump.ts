@@ -1,0 +1,336 @@
+// Open Library dump lines to catalog records
+// (docs/adr/global-catalog.md#open-library-import).
+//
+// A dump line is five tab-separated fields: type, key, revision,
+// last_modified and the record's JSON. The dump is untrusted input, so this
+// parser is sans-IO (one line in, one record or a reason out), caps every
+// string and list, and keeps only the fields the catalog uses.
+
+import { normalize, type Identifier, type Scheme } from "./identifiers.ts";
+
+/** Longest line the parser reads, in UTF-16 code units. */
+export const MAX_LINE = 1_000_000;
+
+/** Longest kept string, in code units; longer strings are cut at a code point. */
+export const MAX_TEXT = 2_000;
+
+/** Most items kept from any list. */
+export const MAX_ITEMS = 64;
+
+/** How an edition is published. */
+export type MediaKind = "print" | "ebook" | "audio";
+
+/** An Open Library edition. */
+export interface EditionRecord {
+  /** Record type. */
+  readonly type: "edition";
+  /** Open Library id, such as `OL1M`. */
+  readonly olid: string;
+  /** Open Library revision. */
+  readonly revision: number;
+  /** Title, possibly empty. */
+  readonly title: string;
+  /** Subtitle, when present. */
+  readonly subtitle?: string;
+  /** Publisher names. */
+  readonly publishers: readonly string[];
+  /** Publication date as written. */
+  readonly publishDate?: string;
+  /** Physical format as written. */
+  readonly physicalFormat?: string;
+  /** Media kind, when the physical format says. */
+  readonly media?: MediaKind;
+  /** Page count. */
+  readonly pages?: number;
+  /** Work ids (`OL1W`). */
+  readonly works: readonly string[];
+  /** Author ids (`OL1A`). */
+  readonly authors: readonly string[];
+  /** Language codes (`eng`). */
+  readonly languages: readonly string[];
+  /** Open Library cover ids. */
+  readonly covers: readonly number[];
+  /** Normalized identifiers, its own Open Library id included. */
+  readonly identifiers: readonly Identifier[];
+}
+
+/** An Open Library work. */
+export interface WorkRecord {
+  /** Record type. */
+  readonly type: "work";
+  /** Open Library id, such as `OL1W`. */
+  readonly olid: string;
+  /** Open Library revision. */
+  readonly revision: number;
+  /** Title, possibly empty. */
+  readonly title: string;
+  /** Author ids (`OL1A`). */
+  readonly authors: readonly string[];
+  /** Subject headings. */
+  readonly subjects: readonly string[];
+}
+
+/** An Open Library author. */
+export interface AuthorRecord {
+  /** Record type. */
+  readonly type: "author";
+  /** Open Library id, such as `OL1A`. */
+  readonly olid: string;
+  /** Open Library revision. */
+  readonly revision: number;
+  /** Name, possibly empty. */
+  readonly name: string;
+}
+
+/** A merged record pointing at its survivor. */
+export interface RedirectRecord {
+  /** Record type. */
+  readonly type: "redirect";
+  /** The retired id. */
+  readonly olid: string;
+  /** The id it now points at. */
+  readonly target: string;
+}
+
+/** A deleted record. */
+export interface DeleteRecord {
+  /** Record type. */
+  readonly type: "delete";
+  /** The deleted id. */
+  readonly olid: string;
+}
+
+/** Any record the parser yields. */
+export type DumpRecord = EditionRecord | WorkRecord | AuthorRecord | RedirectRecord | DeleteRecord;
+
+/** Why a line was skipped. */
+export type SkipReason = "too_long" | "fields" | "type" | "key" | "revision" | "json";
+
+/** Result of parsing one line. */
+export type ParseResult =
+  | { readonly ok: true; readonly record: DumpRecord }
+  | { readonly ok: false; readonly reason: SkipReason };
+
+/** Id letter each key path carries. */
+const PATH_LETTER: Readonly<Record<string, string>> = { books: "M", works: "W", authors: "A" };
+
+/** Dump types the catalog reads, by the key prefix each must carry. */
+const TYPE_PREFIX: ReadonlyMap<string, string> = new Map([
+  ["/type/edition", "/books/"],
+  ["/type/work", "/works/"],
+  ["/type/author", "/authors/"],
+  ["/type/redirect", ""],
+  ["/type/delete", ""],
+]);
+
+/**
+ * Cuts a string to MAX_TEXT code units without splitting a surrogate pair,
+ * and trims it.
+ *
+ * @param value - Untrusted value.
+ * @returns The text, or undefined when the value is not a non-empty string.
+ */
+function text(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  let s = value.trim();
+  if (s.length > MAX_TEXT) {
+    let end = MAX_TEXT;
+    const last = s.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+    s = s.slice(0, end).trimEnd();
+  }
+  return s === "" ? undefined : s;
+}
+
+/**
+ * Up to MAX_ITEMS items of a list, each mapped and the failures dropped.
+ *
+ * @param value - Untrusted value.
+ * @param map - Maps one item, undefined to drop it.
+ * @returns The kept items, without duplicates.
+ */
+function list<T>(value: unknown, map: (item: unknown) => T | undefined): T[] {
+  if (!Array.isArray(value)) return [];
+  const out: T[] = [];
+  for (const item of value) {
+    const mapped = map(item);
+    if (mapped !== undefined && !out.includes(mapped)) out.push(mapped);
+    if (out.length >= MAX_ITEMS) break;
+  }
+  return out;
+}
+
+/** Open Library id pattern for each id letter. */
+const OLID_PATTERN: Readonly<Record<"M" | "W" | "A", RegExp>> = {
+  M: /^OL[1-9]\d{0,9}M$/,
+  W: /^OL[1-9]\d{0,9}W$/,
+  A: /^OL[1-9]\d{0,9}A$/,
+};
+
+/**
+ * An Open Library id from a `{"key": "/authors/OL1A"}` reference or a bare key.
+ *
+ * @param value - Untrusted value.
+ * @param prefix - Path prefix the key must carry.
+ * @param suffix - Id letter the key must end with.
+ * @returns The bare id, or undefined.
+ */
+function ref(value: unknown, prefix: string, suffix: "M" | "W" | "A"): string | undefined {
+  const key =
+    typeof value === "object" && value !== null && "key" in value
+      ? (value as { key: unknown }).key
+      : value;
+  if (typeof key !== "string") return undefined;
+  const m = /^\/(books|works|authors|languages)\/([A-Za-z0-9]{1,16})$/.exec(key);
+  if (m === null || `/${m[1]}/` !== prefix) return undefined;
+  const id = m[2] ?? "";
+  if (prefix === "/languages/") return /^[a-z]{3}$/.test(id) ? id : undefined;
+  return OLID_PATTERN[suffix].test(id) ? id : undefined;
+}
+
+/**
+ * Media kind from Open Library's free-text physical format.
+ *
+ * @param format - The physical format.
+ * @returns The kind, or undefined when the format does not say.
+ */
+export function mediaKind(format: string | undefined): MediaKind | undefined {
+  if (format === undefined) return undefined;
+  // A CD-ROM is software or an ebook, not audio; it says nothing certain.
+  if (/cd-?rom/i.test(format)) return undefined;
+  if (/audio|\bcd\b|cassette|mp3|audible|sound ?recording/i.test(format)) return "audio";
+  if (/e-?book|electronic|kindle|epub|pdf|online|digital/i.test(format)) return "ebook";
+  if (
+    /paperback|hardcover|hardback|book|mass market|board|library binding|spiral|leather|print|pamphlet/i.test(
+      format,
+    )
+  ) {
+    return "print";
+  }
+  return undefined;
+}
+
+/**
+ * Identifiers of an edition from its isbn_13, isbn_10, oclc_numbers, lccn
+ * and identifiers.amazon fields, normalized, plus its own Open Library id.
+ *
+ * @param json - The edition's JSON object.
+ * @param olid - Its Open Library id.
+ * @returns The identifiers, without duplicates.
+ */
+function editionIdentifiers(json: Record<string, unknown>, olid: string): Identifier[] {
+  const out: Identifier[] = [{ scheme: "olid", value: olid }];
+  const add = (scheme: Scheme, values: unknown): void => {
+    for (const raw of list(values, text)) {
+      if (out.length >= MAX_ITEMS) return;
+      const id = normalize(scheme, raw);
+      if (id !== undefined && !out.some((o) => o.scheme === id.scheme && o.value === id.value))
+        out.push(id);
+    }
+  };
+  add("isbn", json["isbn_13"]);
+  add("isbn", json["isbn_10"]);
+  add("oclc", json["oclc_numbers"]);
+  add("lccn", json["lccn"]);
+  const ids = json["identifiers"];
+  if (typeof ids === "object" && ids !== null)
+    add("asin", (ids as Record<string, unknown>)["amazon"]);
+  return out;
+}
+
+/**
+ * Parses one dump line.
+ *
+ * @param line - One line without its newline.
+ * @returns The record, or why the line was skipped.
+ */
+export function parseDumpLine(line: string): ParseResult {
+  if (line.length > MAX_LINE) return { ok: false, reason: "too_long" };
+  const fields = line.split("\t");
+  if (fields.length !== 5) return { ok: false, reason: "fields" };
+  const [type = "", key = "", revisionText = "", , body = ""] = fields;
+  const prefix = TYPE_PREFIX.get(type);
+  if (prefix === undefined) return { ok: false, reason: "type" };
+  const keyMatch = /^\/(books|works|authors)\/(OL[1-9]\d{0,9}([MWA]))$/.exec(key);
+  if (keyMatch === null || (prefix !== "" && `/${keyMatch[1]}/` !== prefix))
+    return { ok: false, reason: "key" };
+  // The id's letter must match its path: books are M, works W, authors A.
+  if (PATH_LETTER[keyMatch[1] ?? ""] !== keyMatch[3]) return { ok: false, reason: "key" };
+  const olid = keyMatch[2] ?? "";
+  if (!/^[1-9]\d{0,8}$/.test(revisionText)) return { ok: false, reason: "revision" };
+  const revision = Number(revisionText);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return { ok: false, reason: "json" };
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    return { ok: false, reason: "json" };
+  const json = parsed as Record<string, unknown>;
+  switch (type) {
+    case "/type/delete":
+      return { ok: true, record: { type: "delete", olid } };
+    case "/type/redirect": {
+      const target = ref(json["location"], `/${keyMatch[1]}/`, olid.slice(-1) as "M" | "W" | "A");
+      if (target === undefined || target === olid) return { ok: false, reason: "json" };
+      return { ok: true, record: { type: "redirect", olid, target } };
+    }
+    case "/type/author":
+      return {
+        ok: true,
+        record: { type: "author", olid, revision, name: text(json["name"]) ?? "" },
+      };
+    case "/type/work":
+      return {
+        ok: true,
+        record: {
+          type: "work",
+          olid,
+          revision,
+          title: text(json["title"]) ?? "",
+          authors: list(json["authors"], (a) =>
+            typeof a === "object" && a !== null
+              ? ref((a as { author?: unknown }).author, "/authors/", "A")
+              : undefined,
+          ),
+          subjects: list(json["subjects"], text),
+        },
+      };
+    default: {
+      const subtitle = text(json["subtitle"]);
+      const publishDate = text(json["publish_date"]);
+      const physicalFormat = text(json["physical_format"]);
+      const media = mediaKind(physicalFormat);
+      const pagesValue = json["number_of_pages"];
+      const pages =
+        Number.isInteger(pagesValue) &&
+        (pagesValue as number) > 0 &&
+        (pagesValue as number) < 100_000
+          ? (pagesValue as number)
+          : undefined;
+      return {
+        ok: true,
+        record: {
+          type: "edition",
+          olid,
+          revision,
+          title: text(json["title"]) ?? "",
+          ...(subtitle === undefined ? {} : { subtitle }),
+          publishers: list(json["publishers"], text),
+          ...(publishDate === undefined ? {} : { publishDate }),
+          ...(physicalFormat === undefined ? {} : { physicalFormat }),
+          ...(media === undefined ? {} : { media }),
+          ...(pages === undefined ? {} : { pages }),
+          works: list(json["works"], (w) => ref(w, "/works/", "W")),
+          authors: list(json["authors"], (a) => ref(a, "/authors/", "A")),
+          languages: list(json["languages"], (l) => ref(l, "/languages/", "M")),
+          covers: list(json["covers"], (c) =>
+            Number.isInteger(c) && (c as number) > 0 ? (c as number) : undefined,
+          ),
+          identifiers: editionIdentifiers(json, olid),
+        },
+      };
+    }
+  }
+}

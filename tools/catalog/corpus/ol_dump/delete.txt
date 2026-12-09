@@ -1,0 +1,1 @@
+/type/delete	/books/OL300M	5	2020-01-01T00:00:00.000000	{"key": "/books/OL300M", "type": {"key": "/type/delete"}, "revision": 5}

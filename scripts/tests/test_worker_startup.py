@@ -110,7 +110,7 @@ class ConfigTest(unittest.TestCase):
 
     def test_repository_file(self) -> None:
         config = ws.parse_config((ROOT / ws.CONFIG_FILE).read_text(encoding="utf-8"))
-        self.assertEqual(set(config.workers), {"site", "collector", "demo"})
+        self.assertEqual(set(config.workers), {"site", "collector", "demo", "catalog"})
         for worker in config.workers.values():
             self.assertTrue((ROOT / worker.path / "wrangler.toml").is_file() or (ROOT / worker.path / "wrangler.jsonc").is_file(), worker.path)
 
@@ -173,7 +173,7 @@ class WiringTest(unittest.TestCase):
         from ci_plan import execute
 
         with mock.patch.dict(os.environ, {execute.WORKER_STARTUP_ENV: "1"}):
-            for worker in ("site", "collector", "demo"):
+            for worker in ("site", "collector", "demo", "catalog"):
                 self.assertEqual(
                     execute._worker_startup(worker)[0].argv, ["python3", "scripts/worker_startup.py", "profile", "--worker", worker]
                 )

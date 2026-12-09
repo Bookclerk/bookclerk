@@ -1,0 +1,1 @@
+/type/redirect	/works/OL100W	2	2020-01-01T00:00:00.000000	{"key": "/works/OL100W", "location": "/works/OL200W", "type": {"key": "/type/redirect"}, "revision": 2}

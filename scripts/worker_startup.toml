@@ -27,3 +27,7 @@ path = "tools/demo"
 limit_ms = 100
 # The container image is not built: only the Worker's script counts.
 extra_args = ["--containers-rollout=none"]
+
+[workers.catalog]
+path = "tools/catalog"
+limit_ms = 100

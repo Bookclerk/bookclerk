@@ -106,11 +106,11 @@ updates:
         patterns:
           - "*"
 
-  # The three Cloudflare Workers: the diagnostics collector, the hosted demo
-  # (Containers library) and the bookclerk.app website. Their tooling
-  # (wrangler, @cloudflare/vitest-plugin, @cloudflare/workers-types, vitest
-  # and @vitest/coverage-v8, which peers on the exact vitest release) has to
-  # move together in all three lockfiles. A separate vitest group still let
+  # The Cloudflare Workers: the diagnostics collector, the hosted demo
+  # (Containers library), the bookclerk.app website and the global catalog.
+  # Their tooling (wrangler, @cloudflare/vitest-plugin,
+  # @cloudflare/workers-types, vitest and @vitest/coverage-v8, which peers on
+  # the exact vitest release) has to move together in all four lockfiles. A separate vitest group still let
   # vitest and @vitest/coverage-v8 arrive in two pull requests that each
   # failed `npm ci` (#1473 and #1476, #1687 and #1694); in the tooling group
   # every package of a directory is resolved in one pull request.
@@ -119,6 +119,7 @@ updates:
       - "/tools/diagnostics-collector"
       - "/tools/demo"
       - "/tools/site"
+      - "/tools/catalog"
     multi-ecosystem-group: tooling
     patterns: ["*"]
     cooldown:

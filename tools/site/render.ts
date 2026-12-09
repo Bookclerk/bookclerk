@@ -260,6 +260,7 @@ export const NAV: NavSpec[] = [
       "adr/entity-identity",
       "adr/observability-destinations",
       "adr/storefront-feeds",
+      "adr/global-catalog",
     ],
   },
 ];
