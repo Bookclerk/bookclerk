@@ -285,6 +285,11 @@ pub struct AxisSeed {
     pub weight: f64,
     /// The work's vector, any length above zero.
     pub vector: Vec<f32>,
+    /// How many seed works have a newer signal: 0 for the newest. New
+    /// interests are looked for among the newest works
+    /// ([`crate::taste_interests::interests`]); the merge step reads no
+    /// age.
+    pub age: usize,
 }
 
 /// The works' unit vectors with what they all share taken out: each less
@@ -1070,6 +1075,7 @@ mod tests {
     /// A seed pointing along `vector`.
     fn seed(work_id: &str, weight: f64, vector: [f32; 3]) -> AxisSeed {
         AxisSeed {
+            age: 0,
             work_id: work_id.to_string(),
             weight,
             vector: vector.to_vec(),
@@ -1165,6 +1171,7 @@ mod tests {
         let mut seeds = three_bunches();
         seeds.push(seed("zero", 9.0, [0.0, 0.0, 0.0]));
         seeds.push(AxisSeed {
+            age: 0,
             work_id: "short".into(),
             weight: 0.1,
             vector: vec![1.0, 0.0],
@@ -1209,6 +1216,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(at, position)| AxisSeed {
+                age: 0,
                 work_id: works[*position]["title"].as_str().unwrap().to_string(),
                 weight: if at < light { 0.5 } else { WISH_SEED_WEIGHT },
                 vector: serde_json::from_value(works[*position]["vector"].clone()).unwrap(),
@@ -1233,6 +1241,7 @@ mod tests {
             .filter_map(|work| {
                 let title = work["title"].as_str().unwrap();
                 (!branch.contains(&title)).then(|| AxisSeed {
+                    age: 0,
                     work_id: title.to_string(),
                     weight: if wishes.contains(&title) {
                         WISH_SEED_WEIGHT
@@ -1430,6 +1439,7 @@ mod tests {
             let mut vector = vec![3.0, 0.0, 0.0, 0.0, lean];
             vector[theme] = 1.0;
             AxisSeed {
+                age: 0,
                 work_id: id.into(),
                 weight,
                 vector,

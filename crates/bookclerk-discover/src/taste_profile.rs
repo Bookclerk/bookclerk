@@ -36,7 +36,7 @@ use crate::error::Result;
 use crate::taste_axes::{
     name_axes, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS, MAX_TASTE_AXES, MIN_TASTE_AXES,
 };
-use crate::taste_interests::{broad_split, interests};
+use crate::taste_interests::{broad_split, interests, recency, NEW_SIGNALS};
 
 /// The most seed works a profile is built from: the heaviest. Every work
 /// of a taste counts up to it; past it, the lightest are left out.
@@ -49,7 +49,7 @@ pub const MAX_PROFILE_SEEDS: usize = 10_000;
 /// again. 2: fine interests by k-means started from the stored ones,
 /// joined into broad groups, where 1 split the 400 heaviest works into at
 /// most six axes.
-const PROFILE_GROUPING: u32 = 2;
+const PROFILE_GROUPING: u32 = 3;
 
 /// Format of the stored profile this release writes and reads. A profile
 /// of another format does not decode and the taste is built again.
@@ -171,6 +171,11 @@ pub struct ProfileSeed {
     pub weight: f64,
     /// What it is evidence of, each kind once, in [`Evidence`]'s order.
     pub evidence: Vec<Evidence>,
+    /// How many seed works have a newer signal: 0 for the work bought,
+    /// listened to or wished for last. Works with no date share the
+    /// oldest place. The profile weighs a work by
+    /// `taste_interests::recency` of this beside `weight`.
+    pub age: usize,
 }
 
 impl ProfileSeed {
@@ -327,6 +332,14 @@ pub struct ProfileAxis {
     /// revision.
     #[serde(skip, default = "usual_importance")]
     pub importance: f32,
+    /// Whether the axis is a new interest: every one of its works is
+    /// among the taste's newest `NEW_SIGNALS` (20) signals, in a taste with
+    /// at least as many works again older than those. A taste with fewer
+    /// dated works than that has none. My Taste marks it "new" until enough newer
+    /// signals arrive. Left out of the stored text when false, so a
+    /// profile without new interests reads and digests as before.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub new: bool,
 }
 
 /// The least a person's choice can make an axis count
@@ -1008,6 +1021,7 @@ impl SemanticProfile {
                     far,
                     strength,
                     calibration,
+                    new: false,
                     importance: 1.0,
                 }
             })
@@ -1150,6 +1164,7 @@ impl SemanticProfile {
                     reference: None,
                 },
                 importance: 1.0,
+                new: false,
             })
             .collect();
         profile.revision = profile.digest();
@@ -1731,9 +1746,14 @@ impl ProfileInputs {
         space: &VectorSpace,
         seeds: &BTreeMap<String, ProfileSeed>,
     ) -> Result<Self> {
-        let mut heaviest: Vec<(&String, &ProfileSeed)> =
-            seeds.iter().filter(|(_, seed)| seed.weight > 0.0).collect();
-        heaviest.sort_by(|a, b| b.1.weight.total_cmp(&a.1.weight).then_with(|| a.0.cmp(b.0)));
+        // A work counts by its evidence and by how new its signal is:
+        // the newest count most.
+        let mut heaviest: Vec<(&String, &ProfileSeed, f64)> = seeds
+            .iter()
+            .filter(|(_, seed)| seed.weight > 0.0)
+            .map(|(id, seed)| (id, seed, seed.weight * recency(seed.age)))
+            .collect();
+        heaviest.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| a.0.cmp(b.0)));
         heaviest.truncate(MAX_PROFILE_SEEDS);
         let wanted = heaviest.len();
         if wanted < MIN_TASTE_AXES * AXIS_MIN_WORKS {
@@ -1743,7 +1763,7 @@ impl ProfileInputs {
                 books: Vec::new(),
             });
         }
-        let ids: Vec<String> = heaviest.iter().map(|(id, _)| (*id).clone()).collect();
+        let ids: Vec<String> = heaviest.iter().map(|(id, ..)| (*id).clone()).collect();
         let stored = library.vectors(VECTOR_KIND_WORK, space, &ids).await?;
         // A vector made by an earlier release's text format is of another
         // kind of space: the work counts as not embedded yet, so the profile
@@ -1757,10 +1777,11 @@ impl ProfileInputs {
             .collect();
         let axis_seeds: Vec<AxisSeed> = heaviest
             .iter()
-            .filter_map(|(id, seed)| {
+            .filter_map(|(id, seed, weight)| {
                 Some(AxisSeed {
+                    age: seed.age,
                     work_id: (*id).clone(),
-                    weight: seed.weight,
+                    weight: *weight,
                     vector: bytes_to_vector(stored.get(*id).filter(|_| current.contains(*id))?),
                 })
             })
@@ -1800,8 +1821,9 @@ impl ProfileInputs {
         ];
         lines.extend(self.axis_seeds.iter().zip(&self.books).map(|(seed, book)| {
             format!(
-                "profile seed {} {} {:?} {:?} {:?} {:?}",
+                "profile seed {} {} {} {:?} {:?} {:?} {:?}",
                 seed.work_id,
+                seed.age,
                 vector_stamp(&seed.vector),
                 book.title,
                 book.genres,
@@ -1954,6 +1976,15 @@ pub(crate) fn profile_of_floored(
     // alone. Such works sit together whatever they are about, so they
     // are left out while the works something is known of are at least
     // half of the taste.
+    // Whether the taste has a history older than its newest signals: as
+    // many works again past them, counted before any is left out below. A
+    // work with no date sits past every dated one, so a taste of fewer
+    // dated works than that, or none, has no history and nothing is new.
+    let history = axis_seeds
+        .iter()
+        .filter(|seed| seed.age >= NEW_SIGNALS)
+        .count()
+        >= NEW_SIGNALS;
     let known: Vec<bool> = books.iter().map(AxisBook::says_something).collect();
     let mut unplaced: Vec<ProfileMember> = Vec::new();
     let (axis_seeds, books): (Vec<AxisSeed>, Vec<AxisBook>) =
@@ -2024,8 +2055,22 @@ pub(crate) fn profile_of_floored(
                 .collect(),
         })
         .collect();
-    let profile =
+    let mut profile =
         SemanticProfile::assemble_floored(space, drafts, unplaced, reference, coverage, floor);
+    // An interest is new while all of its works are among the newest
+    // signals, in a taste with a history past them.
+    let ages: HashMap<&str, usize> = axis_seeds
+        .iter()
+        .map(|seed| (seed.work_id.as_str(), seed.age))
+        .collect();
+    if history {
+        for axis in &mut profile.axes {
+            axis.new = axis.members.iter().all(|member| {
+                ages.get(member.work_id.as_str())
+                    .is_some_and(|age| *age < NEW_SIGNALS)
+            });
+        }
+    }
     // A broad group is named from all of its axes' works, the heaviest
     // axis's first, beside the other groups.
     let position: HashMap<&str, usize> = axis_seeds
@@ -2125,6 +2170,103 @@ mod tests {
             revision: "r1".into(),
             packs: "en".into(),
         }
+    }
+
+    #[test]
+    fn an_interest_of_only_the_newest_works_is_new() {
+        // Four kinds of ten older works, then a kind of four of the
+        // newest, each kind along its own direction.
+        let mut seeds: Vec<AxisSeed> = Vec::new();
+        for kind in 0..5_usize {
+            let size = if kind == 4 { 4 } else { 10 };
+            for nth in 0..size {
+                let mut vector = vec![0.0_f32; 8];
+                vector[kind] = 1.0;
+                vector[5 + nth % 3] = 0.1;
+                seeds.push(AxisSeed {
+                    work_id: format!("k{kind}-{nth}"),
+                    weight: 1.0,
+                    vector,
+                    age: if kind == 4 { nth } else { 20 + kind * 10 + nth },
+                });
+            }
+        }
+        let books: Vec<AxisBook> = seeds
+            .iter()
+            .map(|seed| AxisBook {
+                title: seed.work_id.clone(),
+                genres: Some(format!("Kind {}", &seed.work_id[1..2])),
+                weight: 1.0,
+                ..AxisBook::default()
+            })
+            .collect();
+        let kinds = |seeds: &[AxisSeed]| -> Vec<Vec<usize>> {
+            (0..5)
+                .map(|kind| {
+                    (0..seeds.len())
+                        .filter(|at| seeds[*at].work_id.starts_with(&format!("k{kind}-")))
+                        .collect()
+                })
+                .collect()
+        };
+        let wanted = seeds.len();
+        let profile = profile_of_groups(
+            &space(),
+            seeds.clone(),
+            books.clone(),
+            &|_| vec![Evidence::Held],
+            None,
+            wanted,
+            kinds,
+        );
+        let new: Vec<bool> = profile.axes.iter().map(|axis| axis.new).collect();
+        let newest = profile
+            .axes
+            .iter()
+            .find(|axis| axis.members.iter().all(|m| m.work_id.starts_with("k4-")))
+            .expect("the newest kind is an axis");
+        assert!(newest.new, "{new:?}");
+        assert_eq!(new.iter().filter(|new| **new).count(), 1);
+        // The flag is stored only when set.
+        let text = serde_json::to_string(&profile).unwrap();
+        assert_eq!(text.matches("\"new\":true").count(), 1);
+        assert!(!text.contains("\"new\":false"));
+        // In a taste without as many works again past the newest, nothing
+        // is new.
+        let split = |seeds: &[AxisSeed]| -> Vec<Vec<usize>> {
+            let n = seeds.len();
+            vec![(0..5).collect(), (5..n - 4).collect(), (n - 4..n).collect()]
+        };
+        let small = profile_of_groups(
+            &space(),
+            seeds[25..].to_vec(),
+            books[25..].to_vec(),
+            &|_| vec![Evidence::Held],
+            None,
+            wanted - 25,
+            split,
+        );
+        assert!(small.axes.iter().all(|axis| !axis.new));
+        // A taste with no dates (every work as new as the others) has
+        // nothing new either.
+        let undated: Vec<AxisSeed> = seeds
+            .iter()
+            .map(|seed| AxisSeed {
+                age: 0,
+                ..seed.clone()
+            })
+            .collect();
+        let flat = profile_of_groups(
+            &space(),
+            undated,
+            books.clone(),
+            &|_| vec![Evidence::Held],
+            None,
+            wanted,
+            kinds,
+        );
+        assert!(flat.axes.iter().all(|axis| !axis.new));
+        assert!(small.axes.iter().all(|axis| !axis.new));
     }
 
     /// A member that counts `weight`.

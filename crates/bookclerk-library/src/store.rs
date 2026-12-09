@@ -35,8 +35,8 @@ use crate::error::{LibraryError, Result};
 use crate::models::{
     user_prefs_key, AccountRecord, AcquireStatus, AcquireStatusCounts, GlobalQueueEntry,
     ListeningProgressRecord, OidcClientRecord, PortalIdentity, QueueWisher, RequestStatus,
-    StoredPasskey, TitleRequestRecord, TitleRequestSourceRecord, UserPreferences, UserRecord,
-    UserRole, UserStatus,
+    StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord, UserPreferences,
+    UserRecord, UserRole, UserStatus,
 };
 use crate::wishlist_merge::apply_merged_sources;
 use library_model::{holding_from_book, listing_from_book, WorkEnrichment};
@@ -6688,6 +6688,7 @@ impl LibraryStore {
         discover_language: Option<&str>,
         discover_excluded_sources: &[String],
         theme: &str,
+        taste_chart: TasteChart,
     ) -> Result<UserPreferences> {
         let now = now_str();
         let shelves_json =
@@ -6718,6 +6719,7 @@ impl LibraryStore {
             am.discover_language = Set(language);
             am.discover_excluded_sources_json = Set(excluded_json);
             am.theme = Set(appearance);
+            am.taste_chart = Set(taste_chart.as_str().to_string());
             am.updated_at = Set(now);
             am.update(&self.db).await.map_err(LibraryError::Orm)?
         } else {
@@ -6732,6 +6734,7 @@ impl LibraryStore {
                 discover_language: Set(language),
                 discover_excluded_sources_json: Set(excluded_json),
                 theme: Set(appearance),
+                taste_chart: Set(taste_chart.as_str().to_string()),
                 updated_at: Set(now),
             };
             am.insert(&self.db).await.map_err(LibraryError::Orm)?
@@ -7494,6 +7497,7 @@ fn map_user_preferences(m: user_preferences::Model) -> UserPreferences {
         discover_language: m.discover_language.filter(|s| !s.trim().is_empty()),
         discover_excluded_sources,
         theme: crate::normalize_theme(&m.theme),
+        taste_chart: TasteChart::from_stored(&m.taste_chart),
         updated_at: parse_dt(&m.updated_at),
     }
 }
@@ -7868,6 +7872,7 @@ pub(crate) mod player_cards;
 pub(crate) mod player_catalog;
 pub(crate) mod plugin_databases;
 pub(crate) mod plugin_kv;
+mod preferences_request;
 pub(crate) mod recording_tracks;
 pub(crate) mod recovery_codes;
 pub(crate) mod recovery_requests;
@@ -7923,6 +7928,7 @@ pub use follows::{
 };
 pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
 pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
+pub use preferences_request::{parse_preferences_patch, PatchPreferencesBody};
 pub use recording_tracks::{
     default_track, group_by_track, wish_satisfied, HeldTracks, RecordingKind, RecordingTrack,
     TrackGroup, TrackWork, WorkRecording,

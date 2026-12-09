@@ -964,3 +964,10 @@ name = "traceparent"
 path = "fuzz_targets/traceparent.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "preferences_request"
+path = "fuzz_targets/preferences_request.rs"
+test = false
+doc = false
+bench = false

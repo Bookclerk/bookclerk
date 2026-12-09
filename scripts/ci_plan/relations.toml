@@ -258,6 +258,8 @@ paths = [
     "fuzz/oracles/follow_request.rs",
     "fuzz/corpus/taste_request/**",
     "fuzz/oracles/taste_request.rs",
+    "fuzz/corpus/preferences_request/**",
+    "fuzz/oracles/preferences_request.rs",
     "fuzz/corpus/pace_request/**",
     "fuzz/oracles/pace_request.rs",
     "fuzz/corpus/account_mail_request/**",

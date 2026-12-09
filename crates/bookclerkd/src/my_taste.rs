@@ -119,6 +119,11 @@ pub(crate) struct MyTasteAxis {
     books: usize,
     /// Whose works make the axis.
     provenance: AxisProvenance,
+    /// Whether the axis is a new interest: all of its works are among the
+    /// caller's newest signals. The page marks it "new" until newer
+    /// signals push it back.
+    #[schema(example = false)]
+    new: bool,
     /// Up to 24 of its works the caller may see, heaviest first.
     works: Vec<TasteWork>,
 }
@@ -448,6 +453,7 @@ async fn my_taste(
                     confidence: axis.confidence(),
                     books: axis.support(),
                     provenance: provenance(axis),
+                    new: axis.new,
                     works: listed
                         .iter()
                         .filter_map(|member| shown_work(member))

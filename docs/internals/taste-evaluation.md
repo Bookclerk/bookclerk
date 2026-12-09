@@ -574,6 +574,7 @@ into axes, through the install's own scales, names and fits
 | G3 | G1, started from the axes of the previous build |
 | G4 | G3 with up to 30 fine interests (2 works or more each) and 3 to 6 broad groups merged from them |
 | G4E | G4 with dated evidence: a tight group of recent works that fit their axis poorly becomes a new interest |
+| G4R | What an install groups by now: G4 with recency weights and the new-interest finder (`taste_interests::interests`) |
 
 It reads fixtures of book vectors made with real models
 (`crates/bookclerk-discover/scripts/taste_grouping_fixture.py` builds them from Open
@@ -620,6 +621,24 @@ under jitter every time (G0 0.85 / 0.82), sees a small interest
 short of the 80% wanted. G4 is what an install now groups by
 (`taste_interests.rs`); the harness keeps its own copy of each grouping
 so their numbers stay comparable.
+
+`recency_variants`, also ignored and run the same way, compares G4 with
+G4R on Run 7 and the exports. Seeds are dated in fixture order, the last
+the newest. Results (bekko-a8m / harrier-270m-q4):
+
+| Fixture | New kind found, G4R | False new interest, G4R | Interests after growth, G4 → G4R |
+| --- | --- | --- | --- |
+| Run 7 | 0.92 | 0.00 | — |
+| Open Library | 0.95 / 1.00 | 0.05 / 0.05 | 14.9 → 19.0 / 11.0 → 15.9 |
+| Sub-genres | 0.98 / 0.95 | 0.12 / 0.08 | 6.0 → 6.3 / 10.8 → 11.9 |
+
+A new kind is found as its own interest 92% to 100% of the time, where
+G4 found 0% to 10% and G4E up to 62%. G4R keeps the same groups under
+jitter every time, and as the taste grows 99% to 100% of its groups keep
+at least half of their works.
+Looser settings of the finder (the bar at 1 in 10 of the groups' own
+works) raised false new interests to 10% to 17%; a tighter gathering
+(1.0 times the median tightness) found only 67% on Run 7.
 
 The ranking tables also give how many books read as similar (an
 aggregate fit above 0.25): of the taste's own kinds and of other kinds,

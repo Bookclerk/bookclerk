@@ -11,6 +11,8 @@ import {
   type CatalogSortDir,
   type PortalSource,
   type ShelfKindInfo,
+  type TasteChart,
+  TASTE_CHARTS,
 } from "@/lib/api";
 import {
   CATALOG_LANGUAGE_ALL,
@@ -27,6 +29,8 @@ import {
   type ShelvesListener,
 } from "@/components/preferencesContext";
 import { ThemePreferenceControl, useTheme } from "@/components/ThemeProvider";
+import { CHART_LABEL } from "@/lib/tasteChart";
+import { useTasteChartState, type TasteChartState } from "@/components/tasteChartState";
 import type { ThemePreference } from "@/lib/theme";
 
 const LANG_BROWSER = "__browser__";
@@ -46,6 +50,7 @@ export function PreferencesProvider({
   onDefaultViewChange?: (view: AppView) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const tasteChart = useTasteChartState();
   const shelvesListener = useRef<ShelvesListener | null>(null);
 
   const setOnShelvesChange = useCallback((fn: ShelvesListener | null) => {
@@ -57,6 +62,7 @@ export function PreferencesProvider({
       value={{
         openPreferences: () => setOpen(true),
         preferencesOpen: open,
+        tasteChart,
       }}
     >
       <ShelvesChangeRegistrationContext.Provider value={setOnShelvesChange}>
@@ -68,6 +74,7 @@ export function PreferencesProvider({
         defaultView={defaultView}
         onDefaultViewChange={onDefaultViewChange}
         onDisabledShelvesChange={() => shelvesListener.current?.()}
+        tasteChart={tasteChart}
       />
     </PreferencesContext.Provider>
   );
@@ -79,12 +86,14 @@ function PreferencesDialog({
   defaultView,
   onDefaultViewChange,
   onDisabledShelvesChange,
+  tasteChart,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultView: AppView;
   onDefaultViewChange?: (view: AppView) => void;
   onDisabledShelvesChange?: () => void;
+  tasteChart: TasteChartState;
 }) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -102,6 +111,7 @@ function PreferencesDialog({
   const { preference: themePref, setPreference: setThemePreference } = useTheme();
   const [theme, setTheme] = useState<ThemePreference>(themePref);
 
+  const loadTasteChart = tasteChart.load;
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
@@ -127,6 +137,7 @@ function PreferencesDialog({
         setEnabledSources(sources);
         setTheme(prefs.theme);
         setThemePreference(prefs.theme);
+        loadTasteChart();
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : "Failed to load preferences");
@@ -138,7 +149,7 @@ function PreferencesDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, setThemePreference]);
+  }, [open, setThemePreference, loadTasteChart]);
 
   useEffect(() => {
     if (!open) return;
@@ -170,6 +181,18 @@ function PreferencesDialog({
       setError(err instanceof Error ? err.message : "Failed to save appearance");
       setTheme(prev);
       setThemePreference(prev);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function onTasteChartSelect(next: TasteChart) {
+    setBusy(true);
+    setError(null);
+    try {
+      await tasteChart.choose(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save the chart");
     } finally {
       setBusy(false);
     }
@@ -319,6 +342,27 @@ function PreferencesDialog({
                     onClick={() => void onDefaultViewSelect(id)}
                   >
                     {label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-base font-semibold text-ink">My taste chart</h3>
+              <p className="text-sm text-ink/70">
+                How My taste draws your interests in their groups. You can also switch it on that
+                page.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {TASTE_CHARTS.map((chart) => (
+                  <Button
+                    key={chart}
+                    variant={tasteChart.chart === chart ? "secondary" : "ghost"}
+                    disabled={busy}
+                    aria-pressed={tasteChart.chart === chart}
+                    onClick={() => void onTasteChartSelect(chart)}
+                  >
+                    {CHART_LABEL[chart]}
                   </Button>
                 ))}
               </div>

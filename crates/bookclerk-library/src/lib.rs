@@ -151,11 +151,11 @@ pub use models::{
     JobState, JobTempPath, JobTrigger, ListeningProgressRecord, OidcClientRecord,
     OperatorSessionRecord, PendingWakeProgress, PortalIdentity, PortalSessionKind,
     PortalSessionRecord, PublishDomainEventOutcome, PublishDomainEventSpec, QueueWisher,
-    RequestStatus, SecurityAuditEvent, StoredPasskey, StorefrontAllowance, TasteHolder, TasteTitle,
-    TitleRequestRecord, TitleRequestSourceRecord, UserIntegrationHint, UserInviteRecord,
-    UserListeningHint, UserPreferences, UserPresenceExtras, UserRecord, UserRole, UserSsoPicture,
-    UserStatus, UserTitleState, WishlistPurchaseHint, WishlistStoreEdition, WorkRecord,
-    CORE_EVENTS_QUEUE, EDITION_ACQUIRE_CHANGED, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
+    RequestStatus, SecurityAuditEvent, StoredPasskey, StorefrontAllowance, TasteChart, TasteHolder,
+    TasteTitle, TitleRequestRecord, TitleRequestSourceRecord, UserIntegrationHint,
+    UserInviteRecord, UserListeningHint, UserPreferences, UserPresenceExtras, UserRecord, UserRole,
+    UserSsoPicture, UserStatus, UserTitleState, WishlistPurchaseHint, WishlistStoreEdition,
+    WorkRecord, CORE_EVENTS_QUEUE, EDITION_ACQUIRE_CHANGED, EVENT_DELIVERY_DEFAULT_RETENTION_SECS,
     EVENT_DELIVERY_MAX_ATTEMPTS, EVENT_RESOURCE_CLASS_NETWORK, EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS,
     FOLLOW_CHANGED, HOST_CONSUMER_PREFIX, INGEST_BATCH_FINISHED, JOB_PAYLOAD_VERSION,
     LISTENING_SYNCED, MAX_QUEUE_NAME_LEN, MAX_QUEUE_WISHERS, NODE_QUEUE_PREFIX, OPERATOR_PREFS_KEY,
@@ -303,6 +303,7 @@ pub use store::{
     parse_follow_request, parse_series_wish_request, FollowEntityId, FollowRequest,
     SeriesWishRequest, MAX_FOLLOW_ID_BYTES, MAX_TRACK_KEY_BYTES,
 };
+pub use store::{parse_preferences_patch, PatchPreferencesBody};
 pub use store::{
     parse_taste_axis_request, parse_taste_radar_request, parse_taste_settings_request,
     AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,

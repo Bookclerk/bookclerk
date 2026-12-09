@@ -1,7 +1,11 @@
-import { useEffect, useId, useState } from "react";
+import { useContext, useEffect, useId, useState } from "react";
 import { Check, CircleMinus, Pencil, RotateCcw, Undo2, X } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
+import { PreferencesContext } from "@/components/preferencesContext";
+import { TasteChart } from "@/components/TasteChart";
+import { useTasteChartState } from "@/components/tasteChartState";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -14,6 +18,7 @@ import {
   type AuthRole,
   type MyTaste,
   type MyTasteAxis,
+  type TasteChart as TasteChartKind,
   type TasteEvidence,
   type TasteImportance,
   type TasteWork,
@@ -136,6 +141,27 @@ export function TastePage({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  // The chart is shared with Preferences, where it can also be changed;
+  // outside the app's provider (a story) the page keeps its own.
+  const sharedChart = useContext(PreferencesContext)?.tasteChart;
+  const ownChart = useTasteChartState();
+  const charts = sharedChart ?? ownChart;
+  const chart = charts.chart;
+  const savingChart = charts.saving;
+  const loadChart = charts.load;
+  useEffect(() => {
+    loadChart();
+  }, [loadChart]);
+
+  /** Shows `next` at once and saves it as the viewer's chart. */
+  async function chooseChart(next: TasteChartKind) {
+    setError(null);
+    try {
+      await charts.choose(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the chart");
+    }
+  }
 
   useEffect(() => {
     let current = true;
@@ -219,32 +245,42 @@ export function TastePage({
             ) : !ready ? (
               <p className="text-sm text-ink/70">{emptyMessage(taste.state)}</p>
             ) : (
-              <ul className="space-y-5">
-                {shownGroups(taste).map((group) => (
-                  <li key={group.id} className="space-y-2">
-                    {group.title ? (
-                      <h2 className="font-display text-lg font-semibold text-ink">{group.title}</h2>
-                    ) : null}
-                    <ul className="space-y-3">
-                      {group.axes.map((axis) => (
-                        <li key={axis.id}>
-                          <AxisCard
-                            axis={axis}
-                            busy={busy}
-                            onRename={(name) => change(() => updateTasteAxis(axis.id, { name }))}
-                            onImportance={(importance) =>
-                              void change(() => updateTasteAxis(axis.id, { importance }))
-                            }
-                            onLeaveOut={(work) =>
-                              void change(() => setTasteExclusion(work.work_id, true))
-                            }
-                          />
-                        </li>
-                      ))}
-                    </ul>
-                  </li>
-                ))}
-              </ul>
+              <>
+                <TasteChart
+                  taste={taste}
+                  chart={chart}
+                  busy={savingChart}
+                  onChart={(next) => void chooseChart(next)}
+                />
+                <ul className="space-y-5">
+                  {shownGroups(taste).map((group) => (
+                    <li key={group.id} className="space-y-2">
+                      {group.title ? (
+                        <h2 className="font-display text-lg font-semibold text-ink">
+                          {group.title}
+                        </h2>
+                      ) : null}
+                      <ul className="space-y-3">
+                        {group.axes.map((axis) => (
+                          <li key={axis.id}>
+                            <AxisCard
+                              axis={axis}
+                              busy={busy}
+                              onRename={(name) => change(() => updateTasteAxis(axis.id, { name }))}
+                              onImportance={(importance) =>
+                                void change(() => updateTasteAxis(axis.id, { importance }))
+                              }
+                              onLeaveOut={(work) =>
+                                void change(() => setTasteExclusion(work.work_id, true))
+                              }
+                            />
+                          </li>
+                        ))}
+                      </ul>
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
             {ready && taste.unplaced > 0 ? (
               <p className="text-sm text-ink/70">
@@ -460,7 +496,14 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
           </form>
         ) : (
           <div className="min-w-0">
-            <h3 className="font-display text-base font-semibold text-ink">{axis.name}</h3>
+            <h3 className="flex items-center gap-2 font-display text-base font-semibold text-ink">
+              {axis.name}
+              {axis.new ? (
+                <span title="All of its books are among your newest">
+                  <Badge className="bg-teal/15 text-ink normal-case tracking-normal">New</Badge>
+                </span>
+              ) : null}
+            </h3>
             {axis.renamed ? (
               <p className="text-xs text-ink/70">Discover calls it “{axis.profile_name}”</p>
             ) : null}
