@@ -6,7 +6,11 @@ import { describe, it } from "vitest";
 import { compareBytes } from "./identifiers.ts";
 import {
   coveringRowGroups,
+  keyPrefix,
   lookupIndex,
+  lookupPrefix,
+  PREFIX_COUNT,
+  prefixShard,
   readIndexFooter,
   writeIndexFile,
   type IndexRow,
@@ -80,6 +84,34 @@ describe("identifier index files", () => {
     assert.deepEqual(await lookupIndex(file, metadata, new Uint8Array(16).fill(0)), []);
     const covering = coveringRowGroups(metadata, new Uint8Array(16).fill(255));
     assert.ok(covering.length <= 1);
+  });
+
+  it("answers a prefix with exactly the rows under it", async () => {
+    // Crowd a few prefixes so each spans row groups, as a dense shard would.
+    const crowded = [0x12345, 0x12346, 0xfffff, 0];
+    const dense: IndexRow[] = [...rows];
+    for (const prefix of crowded) {
+      for (let i = 0; i < 700; i++) {
+        const key = bytes16(rand);
+        key[0] = prefix >>> 12;
+        key[1] = (prefix >>> 4) & 0xff;
+        key[2] = ((prefix & 0xf) << 4) | ((key[2] ?? 0) & 0x0f);
+        dense.push({ key, scheme: 1, cid: bytes16(rand) });
+      }
+    }
+    const { file } = countingFile(writeIndexFile(dense, 500));
+    const metadata = await readIndexFooter(file);
+    for (const prefix of [...crowded, ...dense.slice(0, 20).map((r) => keyPrefix(r.key))]) {
+      // Oracle: a plain filter over every row.
+      const expected = dense.filter((r) => keyPrefix(r.key) === prefix).length;
+      const found = await lookupPrefix(file, metadata, prefix);
+      assert.equal(found.length, expected, `prefix ${prefix.toString(16)}`);
+      assert.ok(found.every((r) => keyPrefix(r.key) === prefix));
+    }
+    await assert.rejects(lookupPrefix(file, metadata, PREFIX_COUNT), RangeError);
+    await assert.rejects(lookupPrefix(file, metadata, -1), RangeError);
+    assert.equal(prefixShard(0xfffff), 4095);
+    assert.equal(prefixShard(0x12345), 0x123);
   });
 
   it("refuses keys and ids that are not 16 bytes", () => {
