@@ -187,8 +187,9 @@ sees the name:
 - Kinds are `title`, `person` and `series`, stored as scheme codes 16, 18
   and 20 (one more for the phonetic key), above the identifier schemes.
 - People and series get folds of their own before hashing. A person's
-  life dates are dropped, `Last, First` becomes `First Last`, and runs of
-  initials join, so "Tolkien, J. R. R., 1892-1973", "J.R.R. Tolkien" and
+  life dates are dropped, `Last, First` becomes `First Last`, leading
+  articles stay (a leading "A" or "L" is usually an initial, as in
+  "A. A. Milne"), and runs of initials join, so "Tolkien, J. R. R., 1892-1973", "J.R.R. Tolkien" and
   "JRR Tolkien" are one name. A series loses the numbering after it
   ("Discworld ; 12", "Harry Potter #3") and a last word "series"; a list
   item that is only numbering ("v. 3") gets no key.
@@ -232,7 +233,9 @@ kind code and catalog id:
   initial. Each reading is searched and the matches merged.
 - A sound match codes the words typed so far, but leaves off the end of
   the last word where a later letter could still change its code (c, s,
-  t, p, d, g, h, as in "th" or "ce"); with less than two settled letters
+  t, p, d, g, h, as in "th" or "ce"), and also tries the last word as
+  typed, since words with digits or other scripts keep their spelling
+  ("apol" may grow into "apollo13"); with less than two settled letters
   of a single word it matches the spelling instead.
 - One request reads at most four row groups (about 280 KB), so a broad
   prefix with a rare kind returns what those groups hold rather than

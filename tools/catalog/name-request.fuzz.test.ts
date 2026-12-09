@@ -147,6 +147,9 @@ describe("parseNameRequest fuzz", () => {
     const initials = parseNameRequest('{"prefix":"J.R.R. T"}');
     assert.ok(initials.ok);
     assert.deepEqual(initials.request.keys, ["j r r t", "jrrt", "jrr t"]);
+    const milne = parseNameRequest('{"prefix":"A. A. Mil","kind":"person"}');
+    assert.ok(milne.ok);
+    assert.deepEqual(milne.request.keys, ["a a mil", "aa mil"]);
     const series = parseNameRequest('{"prefix":"39","kind":"series"}');
     assert.ok(series.ok);
     assert.deepEqual(series.request.keys, ["39"]);
@@ -154,7 +157,7 @@ describe("parseNameRequest fuzz", () => {
     assert.ok(sound.ok);
     assert.deepEqual(sound.request, {
       set: "sounds",
-      keys: ["tlkn"],
+      keys: ["tlkn", "tolkein"],
       limit: MAX_NAME_RESULTS,
     });
     const short = parseNameRequest('{"prefix":"Th","match":"sound","kind":"title"}');

@@ -11,7 +11,7 @@ import {
   nameKeys,
   normalizeName,
   phoneticName,
-  soundPrefix,
+  soundPrefixes,
 } from "./names.ts";
 import { rng } from "./test-support/fuzz.ts";
 
@@ -78,6 +78,10 @@ describe("kindName", () => {
     assert.equal(kindName("person", "Twain, Mark, 1835-1910."), "mark twain");
     assert.equal(kindName("person", "Smith, John, b. 1950"), "john smith");
     assert.equal(kindName("person", "Le Guin, Ursula K."), "ursula k le guin");
+    // A leading initial that is also an article stays.
+    assert.equal(kindName("person", "A. A. Milne"), "aa milne");
+    assert.equal(kindName("person", "AA Milne"), "aa milne");
+    assert.equal(kindName("person", "L. M. Montgomery"), "lm montgomery");
     // A single letter inside another script's word is not an initial.
     assert.equal(kindName("person", "жa b"), "жa b");
     assert.equal(kindName("person", "1900-1980"), "1900 1980");
@@ -123,10 +127,10 @@ describe("nameKeys", () => {
   });
 });
 
-describe("soundPrefix", () => {
+describe("soundPrefixes", () => {
   it("is a prefix of the phonetic form of every name the typing can grow into", () => {
     const rand = rng(41);
-    const letters = "aeiouckhstnpgxqzwrdyv";
+    const letters = "aeiouckhstnpgxqzwrdyv13";
     const word = (): string =>
       Array.from({ length: 1 + Math.floor(rand() * 9) }, () =>
         letters.charAt(Math.floor(rand() * letters.length)),
@@ -138,20 +142,21 @@ describe("soundPrefix", () => {
       if (full === undefined) continue;
       const cut = normalizeName(full.slice(0, 1 + Math.floor(rand() * full.length)));
       if (cut === undefined || !full.startsWith(cut)) continue;
-      const key = soundPrefix(cut);
-      if (key === undefined) continue;
+      const keys = soundPrefixes(cut);
+      if (keys.length === 0) continue;
       assert.ok(
-        phoneticName(full).startsWith(key),
-        `${JSON.stringify(cut)} -> ${JSON.stringify(key)} vs ${JSON.stringify(full)} -> ${phoneticName(full)}`,
+        keys.some((key) => phoneticName(full).startsWith(key)),
+        `${JSON.stringify(cut)} -> ${JSON.stringify(keys)} vs ${JSON.stringify(full)} -> ${phoneticName(full)}`,
       );
     }
   });
 
   it("drops a short unfinished word and keeps other scripts", () => {
-    assert.equal(soundPrefix("th"), undefined);
-    assert.equal(soundPrefix("tho"), "0");
-    assert.equal(soundPrefix("tolkien j"), "tlkn ");
-    assert.equal(soundPrefix("tolkien"), "tlkn");
-    assert.equal(soundPrefix("война"), "война");
+    assert.deepEqual(soundPrefixes("th"), []);
+    assert.deepEqual(soundPrefixes("tho"), ["0", "tho"]);
+    assert.deepEqual(soundPrefixes("tolkien j"), ["tlkn "]);
+    assert.deepEqual(soundPrefixes("tolkien"), ["tlkn", "tolkien"]);
+    assert.deepEqual(soundPrefixes("apol"), ["apl", "apol"]);
+    assert.deepEqual(soundPrefixes("война"), ["война"]);
   });
 });

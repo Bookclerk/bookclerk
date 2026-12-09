@@ -15,7 +15,7 @@ import {
   joinInitials,
   NAME_KINDS,
   normalizeName,
-  soundPrefix,
+  soundPrefixes,
   type KindCode,
   type NameKind,
 } from "./names.ts";
@@ -97,11 +97,11 @@ export function parseNameRequest(body: string): NameParse {
   }
   const plain = normalizeName(prefix);
   if (plain === undefined) return { ok: false, reason: "prefix" };
-  const spellings = prefixSpellings(nameKind, plain);
+  const spellings = prefixSpellings(nameKind, prefix, plain);
   let set: NameSet = "names";
   let keys = spellings;
   if (match === "sound") {
-    const sounds = spellings.map(soundPrefix).filter((k): k is string => k !== undefined);
+    const sounds = spellings.flatMap(soundPrefixes);
     // Too little typed to say how it sounds: match the spelling instead.
     if (sounds.length > 0) {
       set = "sounds";
@@ -131,15 +131,19 @@ export function parseNameRequest(body: string): NameParse {
  * "jrr t") or as one more initial ("J. R" reads "jr").
  *
  * @param kind - The requested kind, if any.
+ * @param prefix - The typed text.
  * @param plain - The normalized prefix.
  * @returns The spellings, plain first, without duplicates.
  */
-function prefixSpellings(kind: NameKind | undefined, plain: string): string[] {
-  const out = [plain];
-  if (kind === undefined || kind === "person") {
-    out.push(joinInitials(plain));
-    const last = / ([a-z])$/.exec(plain);
-    if (last !== null) out.push(`${joinInitials(plain.slice(0, -2))} ${last[1] ?? ""}`);
+function prefixSpellings(kind: NameKind | undefined, prefix: string, plain: string): string[] {
+  const out = kind === "person" ? [] : [plain];
+  // People keep a leading "A" or "L": it is usually an initial.
+  const person =
+    kind === undefined || kind === "person" ? normalizeName(prefix, "keep") : undefined;
+  if (person !== undefined) {
+    out.push(person, joinInitials(person));
+    const last = / ([a-z])$/.exec(person);
+    if (last !== null) out.push(`${joinInitials(person.slice(0, -2))} ${last[1] ?? ""}`);
   }
   return [...new Set(out)];
 }

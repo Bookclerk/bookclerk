@@ -100,10 +100,12 @@ function cap(text: string, max: number): string {
  * name normalizes to itself.
  *
  * @param text - Untrusted text.
+ * @param articles - Whether leading articles are dropped; "drop" unless
+ *   the name is a person's.
  * @returns Lowercase words separated by single spaces, or undefined when
  *   nothing is left.
  */
-export function normalizeName(text: string): string | undefined {
+export function normalizeName(text: string, articles: Articles = "drop"): string | undefined {
   let s = cap(text, MAX_INPUT)
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
@@ -123,9 +125,16 @@ export function normalizeName(text: string): string | undefined {
   }
   if (s === "") return undefined;
   const words = s.split(" ");
-  while (words.length > 1 && ARTICLES.has(words[0] ?? "")) words.shift();
+  if (articles === "drop") while (words.length > 1 && ARTICLES.has(words[0] ?? "")) words.shift();
   return words.join(" ");
 }
+
+/**
+ * Whether normalizeName drops leading articles: titles and series drop
+ * them; people keep them, since a person's leading "A" or "L" is usually an
+ * initial ("A. A. Milne", "L. M. Montgomery").
+ */
+export type Articles = "drop" | "keep";
 
 /** Letters treated as vowels by the phonetic key. */
 const VOWELS = new Set(["a", "e", "i", "o", "u", "y"]);
@@ -217,7 +226,7 @@ export function kindName(kind: NameKind, text: string): string | undefined {
       let raw = cap(text, MAX_INPUT).replace(LIFE_DATES, "");
       const parts = raw.split(",");
       if (parts.length === 2) raw = `${parts[1] ?? ""} ${parts[0] ?? ""}`;
-      const normalized = normalizeName(raw);
+      const normalized = normalizeName(raw, "keep");
       return normalized === undefined ? undefined : joinInitials(normalized);
     }
     case "series": {
@@ -250,18 +259,27 @@ export function joinInitials(normalized: string): string {
  * would be left; the words before it are complete and coded whole. A last word in another script or with digits is kept as typed,
  * as phoneticName keeps such words.
  *
+ * A last ASCII word may also grow into a word with digits or another
+ * script ("apol" into "apollo13"), which phoneticName keeps as written, so
+ * the prefix with the last word as typed is a key prefix too.
+ *
  * @param normalized - The normalized prefix.
- * @returns The key prefix, or undefined when nothing settled is left (one
- *   short word typed so far).
+ * @returns The key prefixes, phonetic first; empty when nothing settled is
+ *   left (one short word typed so far).
  */
-export function soundPrefix(normalized: string): string | undefined {
+export function soundPrefixes(normalized: string): string[] {
   const words = normalized.split(" ");
   const last = words.pop() ?? "";
   const done = words.map((word) => (/^[a-z]+$/.test(word) ? wordCode(word) : word));
-  if (!/^[a-z]+$/.test(last)) return [...done, last].join(" ");
+  const literal = [...done, last].join(" ");
+  if (!/^[a-z]+$/.test(last)) return [literal];
   const stem = last.replace(/[cstpdgh]+$/, "");
-  if (stem.length >= 2) return [...done, wordCode(stem)].join(" ");
-  return done.length === 0 ? undefined : `${done.join(" ")} `;
+  if (stem.length >= 2) {
+    const coded = [...done, wordCode(stem)].join(" ");
+    return coded === literal ? [coded] : [coded, literal];
+  }
+  // The unfinished word is too short to code; any word may follow.
+  return done.length === 0 ? [] : [`${done.join(" ")} `];
 }
 
 /**
