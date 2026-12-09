@@ -2638,26 +2638,43 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
 [Feeds](../plugins/abi.md#feeds)). The store fetch (`fetch_one_store` in
 `bookclerk-discover`) refreshes them:
 
-1. It asks `listFeeds` when the stored list for that store and region is
-   older than a day, keeps the feeds whose regions are empty or name the
-   region, and replaces the store's rows in `store_feeds` in one batch
-   (title, subtitle, kind, attribution and list position). Rows are kept
-   per storefront instance, so two instances of one plugin with different
-   settings keep their own feeds; when both publish the same feed id they
-   share its shelf. A failed call keeps the stored list.
+1. It asks `listFeeds` when the store's last answer for that region is
+   older than a day (`store_feed_lists` keeps its time, so an answer that
+   named no feeds is not asked again either), keeps the feeds whose
+   regions are empty or name the region, and replaces the store's rows in
+   `store_feeds` in one batch (title, subtitle, kind, attribution, refresh
+   interval and list position). Naming the feeds is a store call: it is
+   reserved against the durable allowance and counts against the fetch's
+   budget. Rows are kept per storefront instance, so two instances of one
+   plugin with different settings keep their own feeds; when both publish
+   the same feed id they share its shelf. A failed call keeps the stored
+   list.
 2. It reads each feed through the store-call cache like any other store
-   call (one call key per feed and region, reused for a day), up to 100
-   entries. Each page is a call: a feed reads no more pages than the
-   fetch's call budget has room for, and every page is reserved against
-   the durable allowance before it is asked for. Each audio entry becomes a candidate whose origin is
+   call (one call key per feed and region), up to 100 entries. A feed's
+   answer is reused for as long as its `refreshEveryHours` says (never
+   under a day, at most 30 days); a feed that declares none is read
+   daily. Each page is a call: a feed reads no more pages than the
+   fetch's call budget has room for, every page is reserved against the
+   durable allowance before it is asked for, and new feed reads stop once
+   the store fetch's 20-second deadline has passed. A page that fails
+   fails the whole read, so part of a list is never stored as the list;
+   the last answer stays. A feed the store answers with no audio entries
+   is stored as an empty answer, so its old entries leave the shelf at
+   once. Each audio entry becomes a candidate whose origin is
    `on {feed title}` and whose `rank_hint` is its list rank. Print and
-   ebook entries are skipped until the identifier bridge lands.
+   ebook entries are skipped until feed entries are matched as works.
 
-The rank job then builds one shelf per stored feed, `feed:<plugin key>:<feed id>`,
-titled with the feed's title and subtitled with its publisher. A
-recommendation sits on the shelf when its card's edition, or any of the
-store editions merged into the card, is an entry of the feed answered in
-the last three days; its place is the lowest rank among them. The shelf
+The `discover recommend` CLI path, which ranks without the stored pool,
+reads the same feeds straight from each store that answers them and
+builds the same shelves.
+
+The rank job then builds one shelf per stored feed,
+`feed:<storefront id>:<feed id>` (the storefront's plugin id, as in
+`from_<store>`, such as `feed:chirp:top-deals`), titled with the feed's
+title and subtitled with its publisher. A recommendation sits on the
+shelf when its card's edition, or any of the store editions merged into
+the card, is an entry of the feed's last answer, as long as that answer
+is no older than the feed's refresh interval plus two days; its place is the lowest rank among them. The shelf
 keeps the list's order: no series cap and no reordering for the first
 screen (the first six titles may repeat a title an earlier shelf opened
 with), also when a patron's scope drops cards and the other shelves'
@@ -2684,7 +2701,7 @@ retired `chirp_deals` preference still hides Chirp's two deal feeds.
 | Because you like {Genre} | `genre` | Category/subject overlap from finished titles |
 | Similar to your books and wishes | `similar_taste` | Titles that fit the taste by meaning, in order of that fit alone (a liked author or narrator does not move a title up this shelf), at most two by one author. One taste axis takes at most half of the row while titles of another axis fit at least 85% as well |
 | Popular in {Genre} | `starter_genre` (`starter_genre:fantasy`, …; a label in a non-Latin script also carries eight hex digits of its hash, so two such genres never share an id) | Genre browse: the genres the taste leans to, and the starter genres while it is thin |
-| {Feed title}, subtitled with its publisher | `feed` (`feed:<plugin key>:<feed id>`, such as `feed:chirp:top-deals`) | A list a storefront publishes, in the list's own rank order; see [store feed shelves](#store-feed-shelves) |
+| {Feed title}, subtitled with its publisher | `feed` (`feed:<storefront id>:<feed id>`, such as `feed:chirp:top-deals`) | A list a storefront publishes, in the list's own rank order; see [store feed shelves](#store-feed-shelves) |
 | Picked for you on {Store} | `from_store` (`from_audible`, …) | Titles no personal shelf took, under the store where they cost the person least, ordered by their fit to the taste by meaning (the fit the radar shows), equal fits in ranking order |
 | Top picks for you | `top_picks` | Fallback when every other shelf is empty |
 

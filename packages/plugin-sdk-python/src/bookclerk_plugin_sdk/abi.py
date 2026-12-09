@@ -5367,9 +5367,11 @@ class FeedAttribution(TypedDict):
     """Who publishes a feed's list, as its shelf credits it.
 
     Attributes:
-        label: The credit line shown under the shelf heading ("Data from ...").
-        url: Absolute `https://` URL of the list's own page, linked from the credit.
-            Omitted when absent (wire zero value).
+        label: The credit line shown under the shelf heading ("Data from ...") as its
+            subtitle.
+        url: Absolute `https://` URL (with a host) of the list's own page. The host
+            stores it with the feed; Discover does not link it yet. Omitted when absent
+            (wire zero value).
     """
 
     label: str
@@ -5383,19 +5385,22 @@ class FeedDescriptor(TypedDict):
         feedId: The store's stable id for the feed, unique within the plugin (for
             example `hardcover-fiction`); the host keys the shelf by it. Never empty.
         title: Shelf heading, as readers know the list.
-        subtitle: One-line description under the heading. Omitted when absent (wire zero
+        subtitle: One-line description of the list. The host stores it; a feed shelf's
+            subtitle is the attribution label for now. Omitted when absent (wire zero
             value).
         kind: What kind of list it is.
         regions: Region / marketplace codes the feed is published for (`us`, `de`, ...);
             empty when it is not regional.
         languages: Content language codes the list's books are mostly in; empty when
             mixed or unknown.
-        refreshEveryHours: How often the list changes, in hours; the host reads it no
-            more often than this and never more than once a day. 0 means daily. Omitted
-            when absent (wire zero value).
+        refreshEveryHours: How often the list changes, in hours: the host reads the list
+            again after this long, at least daily and at most every 30 days (longer is
+            read as 30 days). Absent or 0 means daily. Omitted when absent (wire zero
+            value).
         attribution: The credit the shelf shows.
-        mediaKinds: Carriers the list's entries are (print, ebook, audio). The host
-            bridges print and ebook entries to audiobook editions by identifiers.
+        mediaKinds: Carriers the list's entries are (print, ebook, audio). For now the
+            host shows only audio entries and skips print and ebook ones; matching them
+            to works across formats comes later.
     """
 
     feedId: str

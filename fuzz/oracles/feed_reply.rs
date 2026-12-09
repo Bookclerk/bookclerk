@@ -60,7 +60,7 @@ fn descriptor_kept(feed: &FeedDescriptor) -> bool {
             .attribution
             .url
             .as_ref()
-            .is_none_or(|u| u.len() <= MAX_FEED_URL_BYTES && u.get(..8) == Some("https://"))
+            .is_none_or(|u| u.len() <= MAX_FEED_URL_BYTES && url_kept(u))
         && kinds_ok
 }
 
@@ -75,8 +75,19 @@ fn list_kept(list: &FeedList) -> bool {
         })
 }
 
-/// A list date restated: empty, or four digits, a dash, a month 01-12, a
-/// dash and a day 01-31.
+/// An attribution URL restated: `https://`, then a host that ends at the
+/// first `/`, `?`, `#` or the end and is not empty.
+fn url_kept(url: &str) -> bool {
+    if url.get(..8) != Some("https://") {
+        return false;
+    }
+    let rest = &url[8..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    end > 0
+}
+
+/// A list date restated: empty, or four digits, a dash, two-digit month and
+/// day, naming a day the calendar has (chrono checks it).
 fn date_kept(date: &str) -> bool {
     if date.is_empty() {
         return true;
@@ -89,9 +100,11 @@ fn date_kept(date: &str) -> bool {
     };
     matches!(
         parts.as_slice(),
-        [y, m, d] if number(y, 4).is_some()
-            && number(m, 2).is_some_and(|m| (1..=12).contains(&m))
-            && number(d, 2).is_some_and(|d| (1..=31).contains(&d))
+        [y, m, d] if matches!(
+            (number(y, 4), number(m, 2), number(d, 2)),
+            (Some(y), Some(m), Some(d))
+                if i32::try_from(y).is_ok_and(|y| chrono::NaiveDate::from_ymd_opt(y, m, d).is_some())
+        )
     )
 }
 

@@ -2338,7 +2338,8 @@ struct CatalogCapabilities {
   # shows it ("listeners also enjoyed", "you might also like") and nothing
   # else. The host's catalog fill asks only stores that declare it for the
   # related lists of the books the library holds or wishes for.
-  relatedListing @7 :Bool;  # True when `listFeeds` and `readFeed` answer: the store offers ranked
+  relatedListing @7 :Bool;
+  # True when `listFeeds` and `readFeed` answer: the store offers ranked
   # lists of books (bestsellers, deals, editors' picks) that the host shows
   # as Discover shelves. The host asks only stores that declare it.
   feeds @8 :Bool;
@@ -2352,9 +2353,11 @@ enum PortalAuthMode {
   password @1;
   # Browser sign-in through `loginStart`, `loginRequest` and
   # `loginComplete`, served on the library's own origin (`SignInOffer`).
-  oauth @2;  # No sign-in at all: a catalog-only storefront, such as one that only
-  # serves feeds. The host shows it no Accounts card and never asks it to
-  # log in, scan, fetch or revoke an account.
+  oauth @2;
+  # No sign-in at all: a catalog-only storefront, such as one that only
+  # serves feeds. The Accounts page offers it no card and the portal
+  # sign-in routes refuse it. An account stored before the plugin turned
+  # to `none` is still revoked when it is removed.
   none @3;
 }
 
@@ -3492,9 +3495,11 @@ enum FeedKind {
 
 # Who publishes a feed's list, as its shelf credits it.
 struct FeedAttribution {
-  # The credit line shown under the shelf heading ("Data from ...").
+  # The credit line shown under the shelf heading ("Data from ...") as its
+  # subtitle.
   label @0 :Text;
-  # Absolute `https://` URL of the list's own page, linked from the credit.
+  # Absolute `https://` URL (with a host) of the list's own page. The host
+  # stores it with the feed; Discover does not link it yet.
   url @1 :Text $optional;
 }
 
@@ -3505,7 +3510,8 @@ struct FeedDescriptor {
   feedId @0 :Text;
   # Shelf heading, as readers know the list.
   title @1 :Text;
-  # One-line description under the heading.
+  # One-line description of the list. The host stores it; a feed shelf's
+  # subtitle is the attribution label for now.
   subtitle @2 :Text $optional;
   # What kind of list it is.
   kind @3 :FeedKind;
@@ -3515,13 +3521,15 @@ struct FeedDescriptor {
   # Content language codes the list's books are mostly in; empty when mixed
   # or unknown.
   languages @5 :List(Text);
-  # How often the list changes, in hours; the host reads it no more often
-  # than this and never more than once a day. 0 means daily.
+  # How often the list changes, in hours: the host reads the list again
+  # after this long, at least daily and at most every 30 days (longer is
+  # read as 30 days). Absent or 0 means daily.
   refreshEveryHours @6 :UInt32 $optional;
   # The credit the shelf shows.
   attribution @7 :FeedAttribution;
-  # Carriers the list's entries are (print, ebook, audio). The host bridges
-  # print and ebook entries to audiobook editions by identifiers.
+  # Carriers the list's entries are (print, ebook, audio). For now the host
+  # shows only audio entries and skips print and ebook ones; matching them
+  # to works across formats comes later.
   mediaKinds @8 :List(MediaKind);
 }
 

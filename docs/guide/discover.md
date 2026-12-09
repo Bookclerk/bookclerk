@@ -21,7 +21,8 @@ Discover shows rows of suggestions, each with its reason, for example:
 - **Popular in** a genre your books and wishes lean to (or a few common
   genres while Discover is still learning your taste), ranked for you.
 - **Picked for you on** a store: the rest of your matches, each under the
-  store where it costs you least.
+  store where it costs you least. When no store has a price for a book
+  yet, it sits under the store Discover found it at.
 - **Store lists**: a list a store publishes, such as Chirp's deals, in the
   store's own order (number 1 first) rather than ordered for you.
 

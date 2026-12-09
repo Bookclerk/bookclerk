@@ -1380,7 +1380,7 @@ only that. The others check:
 - **`shelf_request`**: an input is the shelf id, a zero byte, then the
   raw query string. The oracle splits and percent-decodes the query
   itself. A request is accepted exactly when the id is 1 to 200 bytes of
-  ASCII lowercase letters, digits, `:`, `_` or `-`, no parameter of
+  ASCII lowercase letters, digits, `:`, `_`, `-` or `.`, no parameter of
   `offset`, `limit` and `sort` is given twice, `offset` and `limit` are 1
   to 6 ASCII digits, `offset` is at most 10,000 and `sort` is one of the
   five orders; `limit` is cut to 1 to 96. A refusal names the first rule

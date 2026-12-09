@@ -1682,9 +1682,12 @@ deals, an editors' list. A storefront publishes feeds by declaring
    the reply), `title`, optional `subtitle`, `kind` (`bestseller`,
    `deals`, `editorial` or `award`), the `regions` and `languages` it
    covers (empty means any), `refreshEveryHours` (how often the list
-   changes; absent means daily), `attribution` (`{ label, url? }`, shown
-   with the list, the URL `https://` only) and `mediaKinds` (the carriers
-   its entries name, such as `print` for a newspaper list). Answer only
+   changes; absent means daily; the host reads the list again after that
+   long, at least daily and at most every 30 days), `attribution` (`{ label, url? }`, shown
+   with the list, the URL `https://` with a host only; for now the host
+   stores the URL but does not link it yet, and a feed shelf shows the
+   label, not the subtitle) and `mediaKinds` (the carriers its entries
+   name, such as `print` for a newspaper list). Answer only
    the feeds the current settings turn on.
 2. `readFeed` takes `{ feedId, region, cursor, limit }` and returns a
    `FeedPage`: `listDate` (`YYYY-MM-DD`, the list's own date, when it has
@@ -1706,7 +1709,7 @@ over its bound (title 256 bytes, other text 512 bytes, URLs 2,048 bytes,
 at most 64 region or language codes of 16 bytes each), and a page when it
 carries more entries than it asked for or than `MAX_FEED_PAGE` (200),
 has a rank of 0 or a rank lower than the one before it, a `listDate`
-that is not a date, or a `nextCursor` over 512 bytes or equal to the
+that is not a real calendar date, or a `nextCursor` over 512 bytes or equal to the
 cursor it was sent. Each hit is then checked like any catalog hit. Fail
 with `rate_limited` when the source throttles. The SDK defaults fail
 with `unsupported`.
@@ -1723,11 +1726,13 @@ Discover reads feeds during its daily store fetch (see
 [store feed shelves](../internals/discovery.md#store-feed-shelves)): it
 asks `listFeeds` at most once a day per store and region, keeps the feeds
 whose `regions` are empty or name the library's region, and reads each
-one from its first page, up to 100 entries over at most five pages. A
+one from its first page, up to 100 entries over at most five pages, again
+once its `refreshEveryHours` have passed. A page that fails fails the
+whole read; the last answer stays. A
 store that declares `catalog.feeds` is not asked `listDeals`. Each feed
 becomes its own shelf in rank order. For now only `audio` entries reach a
-shelf; print and ebook entries wait for the identifier bridge (see the
-[storefront feeds ADR](../adr/storefront-feeds.md)).
+shelf; print and ebook entries are skipped until feed entries are matched
+as works (see the [storefront feeds ADR](../adr/storefront-feeds.md)).
 
 #### Declaring media
 

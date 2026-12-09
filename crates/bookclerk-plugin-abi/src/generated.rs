@@ -203,8 +203,9 @@ pub enum PortalAuthMode {
     /// `loginComplete`, served on the library's own origin (`SignInOffer`).
     Oauth,
     /// No sign-in at all: a catalog-only storefront, such as one that only
-    /// serves feeds. The host shows it no Accounts card and never asks it to
-    /// log in, scan, fetch or revoke an account.
+    /// serves feeds. The Accounts page offers it no card and the portal
+    /// sign-in routes refuse it. An account stored before the plugin turned
+    /// to `none` is still revoked when it is removed.
     None,
 }
 
@@ -3597,10 +3598,12 @@ pub struct EntityListing {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedAttribution {
-    /// The credit line shown under the shelf heading ("Data from ...").
+    /// The credit line shown under the shelf heading ("Data from ...") as its
+    /// subtitle.
     #[serde(default)]
     pub label: String,
-    /// Absolute `https://` URL of the list's own page, linked from the credit.
+    /// Absolute `https://` URL (with a host) of the list's own page. The host
+    /// stores it with the feed; Discover does not link it yet.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
@@ -3617,7 +3620,8 @@ pub struct FeedDescriptor {
     /// Shelf heading, as readers know the list.
     #[serde(default)]
     pub title: String,
-    /// One-line description under the heading.
+    /// One-line description of the list. The host stores it; a feed shelf's
+    /// subtitle is the attribution label for now.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
@@ -3632,16 +3636,18 @@ pub struct FeedDescriptor {
     /// or unknown.
     #[serde(default)]
     pub languages: Vec<String>,
-    /// How often the list changes, in hours; the host reads it no more often
-    /// than this and never more than once a day. 0 means daily.
+    /// How often the list changes, in hours: the host reads the list again
+    /// after this long, at least daily and at most every 30 days (longer is
+    /// read as 30 days). Absent or 0 means daily.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_every_hours: Option<u32>,
     /// The credit the shelf shows.
     #[serde(default)]
     pub attribution: FeedAttribution,
-    /// Carriers the list's entries are (print, ebook, audio). The host bridges
-    /// print and ebook entries to audiobook editions by identifiers.
+    /// Carriers the list's entries are (print, ebook, audio). For now the host
+    /// shows only audio entries and skips print and ebook ones; matching them
+    /// to works across formats comes later.
     #[serde(default)]
     pub media_kinds: Vec<MediaKind>,
 }

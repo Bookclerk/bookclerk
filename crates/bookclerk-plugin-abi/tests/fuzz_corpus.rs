@@ -3921,6 +3921,18 @@ fn feed_reply_seeds_are_current() {
                 }],
             },
         ),
+        (
+            "list_hostless_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https:///lists".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
     ];
     let pages: Vec<(&str, u8, &str, FeedPage)> = vec![
         ("page_first.bin", 2, "", first.clone()),
@@ -3950,6 +3962,24 @@ fn feed_reply_seeds_are_current() {
             "",
             FeedPage {
                 list_date: Some("2026-13-40".into()),
+                ..first.clone()
+            },
+        ),
+        (
+            "page_not_a_leap_day.bin",
+            0,
+            "",
+            FeedPage {
+                list_date: Some("2026-02-29".into()),
+                ..first.clone()
+            },
+        ),
+        (
+            "page_leap_day.bin",
+            0,
+            "",
+            FeedPage {
+                list_date: Some("2024-02-29".into()),
                 ..first.clone()
             },
         ),

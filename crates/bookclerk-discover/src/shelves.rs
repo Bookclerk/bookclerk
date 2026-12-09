@@ -282,7 +282,7 @@ pub fn shelf_is_disabled(shelf_id: &str, disabled: &[String]) -> bool {
 /// publishes (see `docs/adr/storefront-feeds.md`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FeedShelf {
-    /// Shelf id, `feed:<plugin key>:<feed id>`.
+    /// Shelf id, `feed:<storefront id>:<feed id>`.
     pub id: String,
     /// The feed's title.
     pub title: String,
@@ -294,10 +294,12 @@ pub struct FeedShelf {
 }
 
 impl FeedShelf {
-    /// The shelf id of feed `feed_id` of the storefront `plugin_key`.
+    /// The shelf id of feed `feed_id` of the storefront whose plugin id is
+    /// `source` (`chirp`), as `from_<source>` names its store shelf. Both
+    /// parts are slugs, so the id is one a See all request can name.
     #[must_use]
-    pub fn shelf_id(plugin_key: &str, feed_id: &str) -> String {
-        format!("feed:{plugin_key}:{feed_id}")
+    pub fn shelf_id(source: &str, feed_id: &str) -> String {
+        format!("feed:{source}:{feed_id}")
     }
 
     /// The best rank on this list of any store edition of `r`, if any is
@@ -2433,7 +2435,7 @@ mod tests {
     /// A feed shelf of `chirp` listing `products` in that order.
     fn chirp_feed(feed_id: &str, products: &[&str]) -> FeedShelf {
         FeedShelf {
-            id: FeedShelf::shelf_id("first-party:chirp", feed_id),
+            id: FeedShelf::shelf_id("chirp", feed_id),
             title: "Top deals".into(),
             subtitle: Some("Chirp".into()),
             ranks: products
@@ -2480,7 +2482,7 @@ mod tests {
         let shelf = built
             .shelves
             .iter()
-            .find(|s| s.id == "feed:first-party:chirp:top-deals");
+            .find(|s| s.id == "feed:chirp:top-deals");
         // DISCOVER needs more titles than five.
         assert!(shelf.is_none());
 
@@ -2496,13 +2498,13 @@ mod tests {
             std::slice::from_ref(&feed),
         );
         assert_eq!(
-            titles(&built, "feed:first-party:chirp:top-deals"),
+            titles(&built, "feed:chirp:top-deals"),
             ["Deal 3", "Other edition", "Deal 0", "Deal 2", "Deal 1"]
         );
         let shelf = built
             .shelves
             .iter()
-            .find(|s| s.id == "feed:first-party:chirp:top-deals")
+            .find(|s| s.id == "feed:chirp:top-deals")
             .unwrap();
         assert_eq!(shelf.title, "Top deals");
         assert_eq!(shelf.subtitle.as_deref(), Some("Chirp"));
@@ -2510,25 +2512,22 @@ mod tests {
 
     #[test]
     fn feed_shelves_hide_by_kind_by_id_and_by_the_old_deals_shelf() {
+        assert!(shelf_is_disabled("feed:chirp:top-deals", &["feed".into()]));
         assert!(shelf_is_disabled(
-            "feed:first-party:chirp:top-deals",
-            &["feed".into()]
+            "feed:chirp:top-deals",
+            &["feed:chirp:top-deals".into()]
         ));
         assert!(shelf_is_disabled(
-            "feed:first-party:chirp:top-deals",
-            &["feed:first-party:chirp:top-deals".into()]
-        ));
-        assert!(shelf_is_disabled(
-            "feed:first-party:chirp:free-deals",
+            "feed:chirp:free-deals",
             &["chirp_deals".into()]
         ));
         assert!(!shelf_is_disabled(
-            "feed:first-party:chirp:bestsellers",
+            "feed:chirp:bestsellers",
             &["chirp_deals".into()]
         ));
         assert!(!shelf_is_disabled(
-            "feed:first-party:chirp:top-deals",
-            &["feed:first-party:chirp:free-deals".into()]
+            "feed:chirp:top-deals",
+            &["feed:chirp:free-deals".into()]
         ));
     }
 

@@ -183,8 +183,10 @@ pub struct Recommendation {
     /// Categories/subjects copied from the taste seed that produced this hit.
     #[schema(example = "Science Fiction & Fantasy > Science Fiction")]
     pub seed_categories: Option<String>,
-    /// Stable shelf-kind tags for prefs (`finish_series`, `author`, `feed`, …).
+    /// Stable shelf-kind tags for prefs (`finish_series`, `author`, …).
     /// Dynamic shelf titles stay in `build_discover_feed`; membership uses these.
+    /// Store feed shelves are the exception: a card sits on one by the
+    /// feed's ranks of its store editions, and carries no `feed` tag.
     #[serde(default)]
     #[schema(example = json!(["finish_series", "author"]))]
     pub categories: Vec<String>,
@@ -475,7 +477,7 @@ pub async fn recommend(
     opts: &RecommendOptions,
 ) -> Result<Vec<Recommendation>> {
     let books = household_taste(library).await?;
-    let mut recs = recommend_all(library, registry, &books, opts).await?;
+    let (mut recs, _) = recommend_all(library, registry, &books, opts).await?;
     recs.truncate(opts.limit);
     Ok(recs)
 }
@@ -502,7 +504,7 @@ pub async fn recommend_feed(
 ) -> Result<crate::shelves::DiscoverFeed> {
     // One library read serves both the candidates and the shelf taste.
     let books = household_taste(library).await?;
-    let recs = recommend_all(library, registry, &books, opts).await?;
+    let (recs, feeds) = recommend_all(library, registry, &books, opts).await?;
     let listening = load_listening(library, opts).await?;
     let taste = shelf_taste(&books, &TasteWeights::new(), &listening);
     Ok(feed_from_recommendations(
@@ -511,7 +513,7 @@ pub async fn recommend_feed(
         opts,
         crate::shelves::ShelfLayout::partitioned(opts.limit.clamp(12, 48)),
         &[],
-        &[],
+        &feeds,
     ))
 }
 
@@ -638,7 +640,8 @@ async fn load_listening(
     ListeningSignal::load(library, rows).await
 }
 
-/// Full scored candidate pool (not truncated) used by flat list + shelves.
+/// Full scored candidate pool (not truncated) used by flat list + shelves,
+/// and one shelf per feed the stores publish.
 ///
 /// `books` is the library as the caller read it, so one call reads it once.
 async fn recommend_all(
@@ -646,12 +649,13 @@ async fn recommend_all(
     registry: &SourceRegistry,
     books: &[TasteTitle],
     opts: &RecommendOptions,
-) -> Result<Vec<Recommendation>> {
+) -> Result<(Vec<Recommendation>, Vec<crate::shelves::FeedShelf>)> {
     let (owned_asins, owned_isbns, owned_product_keys) = owned_identity_sets(books);
 
     let listening = load_listening(library, opts).await?;
     let seeds = select_taste_seeds(books, &engagement_by_book(&listening));
     let mut candidates = Vec::new();
+    let mut feeds = Vec::new();
     if opts.fetch_storefront_candidates && !seeds.is_empty() {
         let fetch_opts = CandidateFetchOptions {
             region: opts.region.clone(),
@@ -661,17 +665,17 @@ async fn recommend_all(
             ..CandidateFetchOptions::default()
         };
         candidates = gather_storefront_candidates(
-            library,
             registry,
             &seeds,
             &owned_asins,
             &owned_isbns,
             &owned_product_keys,
             &fetch_opts,
+            &mut feeds,
         )
         .await?;
     }
-    rank_candidates(
+    let recs = rank_candidates(
         library,
         registry,
         &reader_languages(books),
@@ -680,7 +684,8 @@ async fn recommend_all(
         candidates,
         opts,
     )
-    .await
+    .await?;
+    Ok((recs, feeds))
 }
 
 /// Strongest listening engagement per book uuid (rows without a book are skipped).

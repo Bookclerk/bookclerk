@@ -16,6 +16,9 @@ pub struct Model {
     /// storefront may publish different feeds.
     #[sea_orm(primary_key, auto_increment = false)]
     pub store_key: String,
+    /// Storefront plugin id (`chirp`), the candidates' `source`; it names
+    /// the feed's shelf.
+    pub source: String,
     /// PluginKey of the storefront that publishes the feed.
     pub plugin_key: String,
     /// Marketplace the storefront was asked about (`us`, `uk`, …).
@@ -36,6 +39,9 @@ pub struct Model {
     pub attribution_label: String,
     /// The publisher's page for the list (`https://` only), when given.
     pub attribution_url: Option<String>,
+    /// How often the list changes, in hours, as the storefront declared it
+    /// (`refreshEveryHours`); `None` means daily.
+    pub refresh_hours: Option<i64>,
     /// SHA-256 hex key of the cached store call holding the entries.
     pub call_key: String,
     /// RFC 3339 time of the `listFeeds` answer this row comes from.

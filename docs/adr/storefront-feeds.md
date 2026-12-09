@@ -53,7 +53,10 @@ Constraints:
    the other editions of the same work, and storefronts price the audio
    ids they return. Each link is a claim through the claims resolver. An
    entry nothing resolves stays off the shelf until a later pass finds
-   it.
+   it. This step is deferred: today only audio entries reach a shelf,
+   matched by store edition, and print and ebook entries are skipped.
+   The later step records entries as works through the book model, with
+   one shelf per format.
 6. **Store lists move onto feeds.** A storefront publishes its deals and
    charts as feeds; `listDeals` stays in the append-only schema but is
    superseded.
@@ -64,11 +67,12 @@ Constraints:
   needs no change per source.
 - A catalog-only storefront needs only `health`, `listFeeds` and
   `readFeed`; the SDK defaults refuse the rest.
-- Lists of print books only reach the shelf as far as the identifier
-  bridge reaches. With Open Library as the only free work grouping,
+- Until decision 5 lands, lists of print books reach no shelf. After it,
+  they reach the shelf as far as the identifier lookup reaches. With Open Library as the only free work grouping,
   coverage starts partial.
 - Feed entries travel through Discover's store-call cache (one call per
-  feed a day, the rank kept as the hit's rank hint); only the feed
+  feed per refresh interval, at least daily, the rank kept as the hit's
+  rank hint); only the feed
   descriptors get a table of their own (`store_feeds`). A shelf matches
   recommendations to entries by store edition, so cards that merge several
   editions keep their place.

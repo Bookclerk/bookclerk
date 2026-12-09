@@ -444,12 +444,16 @@ export function listFeeds(): FeedList {
   return { feeds: FEEDS.map((feed) => ({ ...feed })) };
 }
 
+/** Most entries one feed page holds: the host's `MAX_FEED_PAGE`. */
+export const FEED_PAGE_MAX = 200;
+
 /**
  * One feed as a single page, in Chirp's order: each product once, ranked
  * from 1.
  *
  * @param client - The API client.
- * @param params - Which feed, and how many entries at most (`0` for all).
+ * @param params - Which feed, and how many entries at most (`0` for the
+ *   default, {@link FEED_PAGE_MAX}; a larger limit is cut to it).
  * @returns The page.
  * @throws PluginError `not_found` for a feed Chirp does not publish.
  */
@@ -468,7 +472,7 @@ export async function readFeed(client: ChirpClient, params: ReadFeedParams): Pro
     default:
       throw PluginError.fromWire("not_found", `no feed ${params.feedId}`);
   }
-  const limit = params.limit > 0 ? params.limit : Number.MAX_SAFE_INTEGER;
+  const limit = params.limit > 0 ? Math.min(params.limit, FEED_PAGE_MAX) : FEED_PAGE_MAX;
   const seen = new Set<string>();
   const entries: FeedPage["entries"] = [];
   for (const book of books) {

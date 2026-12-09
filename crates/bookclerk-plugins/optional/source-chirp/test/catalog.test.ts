@@ -28,6 +28,7 @@ const {
   listSeries,
   purchaseAnswers,
   readFeed,
+  FEED_PAGE_MAX,
   searchCatalog,
 } = await import("../src/catalog.ts");
 const { ChirpClient, slugCandidates } = await import("../src/client.ts");
@@ -414,6 +415,15 @@ test("a title detail carries its sample and an unknown id is none", async () => 
   assert.equal(hit?.origin, "details");
   assert.equal(hit?.sampleUrl, "https://audio.chirpbooks.com/audio/1/2.m4a?Expires=1&Signature=x");
   assert.equal(await catalogDetail(client(), "999999999"), null);
+});
+
+test("a feed page holds at most the host's page bound", async () => {
+  const many = Array.from({ length: FEED_PAGE_MAX + 5 }, (_, i) => ({ id: String(i + 1) }));
+  fake = installFake(() => ({ data: { freeDeals: many } }));
+  for (const limit of [0, FEED_PAGE_MAX + 1]) {
+    const page = await readFeed(client(), { feedId: "free-deals", region: "", cursor: "", limit });
+    assert.equal(page.entries.length, FEED_PAGE_MAX, `limit ${limit}`);
+  }
 });
 
 test("deal feeds rank each product once, in Chirp's order", async () => {

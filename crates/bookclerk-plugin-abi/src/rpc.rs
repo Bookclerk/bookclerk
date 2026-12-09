@@ -5363,7 +5363,22 @@ impl ContentSource for ContentSourceClient {
             .promise
             .await
             .map_err(|err| unimplemented_as("listFeeds", err))?;
-        read_feed_list_reply(reply_result!(reply)).map_err(from_capnp)?
+        let reply = reply_result!(reply);
+        // Count before decoding: a list over the bound is refused without
+        // reading each descriptor.
+        if let Ok(crate::plugin_capnp::feed_list_reply::Ok(Ok(list))) = reply.which() {
+            let count = list.get_feeds().map_err(from_capnp)?.len();
+            if usize::try_from(count).map_or(true, |n| n > crate::MAX_FEEDS) {
+                return Err(PluginError::new(
+                    crate::PluginErrorCode::LimitExceeded,
+                    format!(
+                        "listFeeds named {count} feeds; at most {} are allowed",
+                        crate::MAX_FEEDS
+                    ),
+                ));
+            }
+        }
+        read_feed_list_reply(reply).map_err(from_capnp)?
     }
     async fn read_feed(&self, params: ReadFeedParams) -> Result<FeedPage> {
         let mut req = self.client.read_feed_request();
@@ -5373,7 +5388,22 @@ impl ContentSource for ContentSourceClient {
             .promise
             .await
             .map_err(|err| unimplemented_as("readFeed", err))?;
-        read_feed_page_reply(reply_result!(reply)).map_err(from_capnp)?
+        let reply = reply_result!(reply);
+        // Count before decoding: a page over the bound is refused without
+        // reading each entry.
+        if let Ok(crate::plugin_capnp::feed_page_reply::Ok(Ok(page))) = reply.which() {
+            let count = page.get_entries().map_err(from_capnp)?.len();
+            if usize::try_from(count).map_or(true, |n| n > crate::MAX_FEED_PAGE) {
+                return Err(PluginError::new(
+                    crate::PluginErrorCode::LimitExceeded,
+                    format!(
+                        "readFeed sent {count} entries; at most {} are allowed",
+                        crate::MAX_FEED_PAGE
+                    ),
+                ));
+            }
+        }
+        read_feed_page_reply(reply).map_err(from_capnp)?
     }
     async fn quality_offers(&self, params: QualityOffersParams) -> Result<QualityOffersResult> {
         let mut req = self.client.quality_offers_request();
@@ -9222,6 +9252,48 @@ mod tests {
                 assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
                 let err = plain.read_feed(params).await.expect_err("unsupported");
                 assert_eq!(err.code, PluginErrorCode::Unsupported, "{err}");
+            })
+            .await;
+    }
+
+    /// A storefront that answers more feeds or entries than the bounds.
+    struct FloodStore;
+
+    #[async_trait::async_trait(?Send)]
+    impl ContentSource for FloodStore {
+        async fn list_feeds(&self) -> Result<crate::FeedList> {
+            Ok(crate::FeedList {
+                feeds: vec![crate::FeedDescriptor::default(); crate::MAX_FEEDS + 1],
+            })
+        }
+
+        async fn read_feed(&self, _params: crate::ReadFeedParams) -> Result<crate::FeedPage> {
+            Ok(crate::FeedPage {
+                entries: vec![crate::FeedEntry::default(); crate::MAX_FEED_PAGE + 1],
+                ..crate::FeedPage::default()
+            })
+        }
+    }
+
+    /// A feed list or page over its bound is refused from its length,
+    /// before its items are decoded.
+    #[tokio::test(flavor = "current_thread")]
+    async fn feed_replies_over_their_bounds_are_refused_before_decoding() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let client = ContentSourceClient {
+                    client: capnp_rpc::new_client(ContentSourceServer {
+                        inner: Arc::new(FloodStore),
+                    }),
+                };
+                let err = client.list_feeds().await.expect_err("too many feeds");
+                assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
+                let err = client
+                    .read_feed(crate::ReadFeedParams::default())
+                    .await
+                    .expect_err("too many entries");
+                assert_eq!(err.code, PluginErrorCode::LimitExceeded, "{err}");
             })
             .await;
     }

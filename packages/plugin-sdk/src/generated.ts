@@ -3684,10 +3684,14 @@ export type EntityListingReply =
 
 /** Who publishes a feed's list, as its shelf credits it. */
 export interface FeedAttribution {
-  /** The credit line shown under the shelf heading ("Data from ..."). */
+  /**
+   * The credit line shown under the shelf heading ("Data from ...") as its
+   * subtitle.
+   */
   label: string;
   /**
-   * Absolute `https://` URL of the list's own page, linked from the credit.
+   * Absolute `https://` URL (with a host) of the list's own page. The host
+   * stores it with the feed; Discover does not link it yet.
    * Omitted when absent (wire zero value).
    */
   url?: string;
@@ -3703,7 +3707,8 @@ export interface FeedDescriptor {
   /** Shelf heading, as readers know the list. */
   title: string;
   /**
-   * One-line description under the heading.
+   * One-line description of the list. The host stores it; a feed shelf's
+   * subtitle is the attribution label for now.
    * Omitted when absent (wire zero value).
    */
   subtitle?: string;
@@ -3720,16 +3725,18 @@ export interface FeedDescriptor {
    */
   languages: string[];
   /**
-   * How often the list changes, in hours; the host reads it no more often
-   * than this and never more than once a day. 0 means daily.
+   * How often the list changes, in hours: the host reads the list again
+   * after this long, at least daily and at most every 30 days (longer is
+   * read as 30 days). Absent or 0 means daily.
    * Omitted when absent (wire zero value).
    */
   refreshEveryHours?: number;
   /** The credit the shelf shows. */
   attribution: FeedAttribution;
   /**
-   * Carriers the list's entries are (print, ebook, audio). The host bridges
-   * print and ebook entries to audiobook editions by identifiers.
+   * Carriers the list's entries are (print, ebook, audio). For now the host
+   * shows only audio entries and skips print and ebook ones; matching them
+   * to works across formats comes later.
    */
   mediaKinds: MediaKind[];
 }

@@ -54,7 +54,8 @@ pub enum FeedField {
     Languages,
     /// `attribution.label` was empty or over [`MAX_FEED_TEXT_BYTES`].
     AttributionLabel,
-    /// `attribution.url` was over [`MAX_FEED_URL_BYTES`] or not `https://`.
+    /// `attribution.url` was over [`MAX_FEED_URL_BYTES`] or not `https://`
+    /// with a host.
     AttributionUrl,
     /// `mediaKinds` named `unspecified` or a kind twice.
     MediaKinds,
@@ -221,7 +222,7 @@ fn descriptor_fault(feed: &FeedDescriptor) -> Option<FeedField> {
         .attribution
         .url
         .as_deref()
-        .is_some_and(|url| url.len() > MAX_FEED_URL_BYTES || !url.starts_with("https://"))
+        .is_some_and(|url| url.len() > MAX_FEED_URL_BYTES || !attribution_url_ok(url))
     {
         return Some(FeedField::AttributionUrl);
     }
@@ -260,8 +261,31 @@ pub fn validate_feed_list(list: &FeedList) -> Result<(), FeedReplyError> {
     Ok(())
 }
 
-/// Whether `date` is `YYYY-MM-DD` with a month of 1 to 12 and a day of 1 to
-/// 31 (the calendar itself is not checked).
+/// Whether `url` is `https://` followed by a host: the part before the
+/// first `/`, `?` or `#` is not empty.
+fn attribution_url_ok(url: &str) -> bool {
+    url.strip_prefix("https://").is_some_and(|rest| {
+        rest.bytes()
+            .take_while(|b| !matches!(b, b'/' | b'?' | b'#'))
+            .count()
+            > 0
+    })
+}
+
+/// Days in `month` (1 to 12) of `year`, by the Gregorian calendar.
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Whether `date` is `YYYY-MM-DD` and a real calendar date (a month of 1 to
+/// 12, a day that month has, leap years counted).
 fn list_date_ok(date: &str) -> bool {
     let bytes = date.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
@@ -277,10 +301,12 @@ fn list_date_ok(date: &str) -> bool {
                     .fold(0_u32, |n, b| n * 10 + u32::from(b - b'0'))
             })
     };
-    matches!(
-        (digits(0..4), digits(5..7), digits(8..10)),
-        (Some(_), Some(1..=12), Some(1..=31))
-    )
+    match (digits(0..4), digits(5..7), digits(8..10)) {
+        (Some(year), Some(month @ 1..=12), Some(day)) => {
+            (1..=days_in_month(year, month)).contains(&day)
+        }
+        _ => false,
+    }
 }
 
 /// Checks one `readFeed` page against the request it answers.
@@ -557,6 +583,16 @@ mod tests {
                 },
             ),
             (
+                FeedField::AttributionUrl,
+                FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https:///lists".into()),
+                    },
+                    ..feed("a")
+                },
+            ),
+            (
                 FeedField::MediaKinds,
                 FeedDescriptor {
                     media_kinds: vec![MediaKind::Print, MediaKind::Print],
@@ -616,6 +652,9 @@ mod tests {
             "26-12-06",
             "2026/12/06",
             "2026-1a-06",
+            "2026-02-29",
+            "2100-02-29",
+            "2026-04-31",
         ] {
             let dated = FeedPage {
                 list_date: Some(date.into()),
@@ -626,6 +665,13 @@ mod tests {
                 Err(FeedReplyError::ListDate),
                 "{date}"
             );
+        }
+        for date in ["2024-02-29", "2000-02-29", "2026-12-31"] {
+            let dated = FeedPage {
+                list_date: Some(date.into()),
+                ..page(&[1])
+            };
+            assert_eq!(validate_feed_page(&dated, "", 0), Ok(()), "{date}");
         }
         let long = FeedPage {
             next_cursor: Some("c".repeat(MAX_FEED_CURSOR_BYTES + 1)),

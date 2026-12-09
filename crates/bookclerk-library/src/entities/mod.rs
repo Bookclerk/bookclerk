@@ -151,6 +151,7 @@ pub mod series_identifiers;
 pub mod storage_scan_generations;
 pub mod storage_scan_rows;
 pub mod store_entities;
+pub mod store_feed_lists;
 pub mod store_feeds;
 pub mod store_listings;
 pub mod taste_row_marks;

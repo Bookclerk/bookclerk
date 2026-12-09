@@ -11,7 +11,7 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
 use super::{parse_dt, LibraryStore};
 use crate::control_plane::batch;
-use crate::entities::store_feeds;
+use crate::entities::{store_feed_lists, store_feeds};
 use crate::error::{LibraryError, Result};
 
 /// One feed a storefront publishes in one marketplace.
@@ -20,6 +20,8 @@ pub struct StoreFeed {
     /// The storefront instance that publishes it: its plugin instance id,
     /// or its PluginKey when it has none.
     pub store_key: String,
+    /// Storefront plugin id (`chirp`), the candidates' `source`.
+    pub source: String,
     /// PluginKey of the storefront that publishes it.
     pub plugin_key: String,
     /// Marketplace the storefront was asked about (`us`, `uk`, …).
@@ -36,6 +38,9 @@ pub struct StoreFeed {
     pub attribution_label: String,
     /// The publisher's page for the list (`https://` only), when given.
     pub attribution_url: Option<String>,
+    /// How often the list changes, in hours, as the storefront declared it;
+    /// `None` means daily.
+    pub refresh_hours: Option<u32>,
     /// Key of the cached store call that holds the feed's entries.
     pub call_key: String,
     /// When the storefront named the feed.
@@ -53,6 +58,8 @@ impl LibraryStore {
     /// * `marketplace` - The marketplace it was asked about.
     /// * `feeds` - Its current feeds, in its order; each must name the
     ///   same `store_key` and `marketplace`. Empty removes them all.
+    /// * `listed_at` - When the storefront answered, kept even when it
+    ///   named no feeds ([`Self::store_feeds_listed_at`]).
     ///
     /// # Errors
     ///
@@ -63,6 +70,7 @@ impl LibraryStore {
         store_key: &str,
         marketplace: &str,
         feeds: &[StoreFeed],
+        listed_at: DateTime<Utc>,
     ) -> Result<()> {
         if feeds
             .iter()
@@ -72,18 +80,35 @@ impl LibraryStore {
                 "a store feed names another storefront or marketplace".into(),
             ));
         }
-        let mut statements = vec![batch::exec(
-            "DELETE FROM store_feeds WHERE store_key = ? AND marketplace = ?",
-            vec![batch::text(store_key), batch::text(marketplace)],
-        )];
+        let mut statements = vec![
+            batch::exec(
+                "DELETE FROM store_feeds WHERE store_key = ? AND marketplace = ?",
+                vec![batch::text(store_key), batch::text(marketplace)],
+            ),
+            batch::exec(
+                "DELETE FROM store_feed_lists WHERE store_key = ? AND marketplace = ?",
+                vec![batch::text(store_key), batch::text(marketplace)],
+            ),
+            batch::exec(
+                "INSERT INTO store_feed_lists (store_key, marketplace, listed_at) \
+                 VALUES (?, ?, ?)",
+                vec![
+                    batch::text(store_key),
+                    batch::text(marketplace),
+                    batch::text(&listed_at.to_rfc3339()),
+                ],
+            ),
+        ];
         for (position, feed) in feeds.iter().enumerate() {
             let position = i64::try_from(position).unwrap_or(i64::MAX);
             statements.push(batch::exec(
-                "INSERT INTO store_feeds (store_key, plugin_key, marketplace, feed_id, position, \
-                 title, subtitle, kind, attribution_label, attribution_url, call_key, listed_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO store_feeds (store_key, source, plugin_key, marketplace, feed_id, \
+                 position, title, subtitle, kind, attribution_label, attribution_url, \
+                 refresh_hours, call_key, listed_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 vec![
                     batch::text(store_key),
+                    batch::text(&feed.source),
                     batch::text(&feed.plugin_key),
                     batch::text(marketplace),
                     batch::text(&feed.feed_id),
@@ -93,6 +118,7 @@ impl LibraryStore {
                     batch::text(&feed.kind),
                     batch::text(&feed.attribution_label),
                     batch::text_opt(feed.attribution_url.as_deref()),
+                    batch::int_opt(feed.refresh_hours.map(i64::from)),
                     batch::text(&feed.call_key),
                     batch::text(&feed.listed_at.to_rfc3339()),
                 ],
@@ -144,10 +170,33 @@ impl LibraryStore {
     }
 }
 
+impl LibraryStore {
+    /// When the storefront instance `store_key` last answered `listFeeds`
+    /// in `marketplace`, whether or not it named any feeds; `None` when it
+    /// never has.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn store_feeds_listed_at(
+        &self,
+        store_key: &str,
+        marketplace: &str,
+    ) -> Result<Option<DateTime<Utc>>> {
+        let row =
+            store_feed_lists::Entity::find_by_id((store_key.to_string(), marketplace.to_string()))
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?;
+        Ok(row.map(|m| parse_dt(&m.listed_at)))
+    }
+}
+
 /// The [`StoreFeed`] a stored row reads as.
 fn feed_of(m: store_feeds::Model) -> StoreFeed {
     StoreFeed {
         store_key: m.store_key,
+        source: m.source,
         plugin_key: m.plugin_key,
         marketplace: m.marketplace,
         feed_id: m.feed_id,
@@ -156,6 +205,7 @@ fn feed_of(m: store_feeds::Model) -> StoreFeed {
         kind: m.kind,
         attribution_label: m.attribution_label,
         attribution_url: m.attribution_url,
+        refresh_hours: m.refresh_hours.and_then(|h| u32::try_from(h).ok()),
         call_key: m.call_key,
         listed_at: parse_dt(&m.listed_at),
     }
@@ -169,6 +219,7 @@ mod tests {
     fn feed(plugin_key: &str, feed_id: &str) -> StoreFeed {
         StoreFeed {
             store_key: plugin_key.into(),
+            source: "lists".into(),
             plugin_key: plugin_key.into(),
             marketplace: "us".into(),
             feed_id: feed_id.into(),
@@ -177,9 +228,15 @@ mod tests {
             kind: "bestseller".into(),
             attribution_label: "The Times".into(),
             attribution_url: Some("https://lists.example/".into()),
+            refresh_hours: Some(168),
             call_key: format!("key-{feed_id}"),
             listed_at: parse_dt("2026-12-09T00:00:00+00:00"),
         }
+    }
+
+    /// The time the tests' storefronts answer `listFeeds`.
+    fn at() -> DateTime<Utc> {
+        parse_dt("2026-12-09T00:00:00+00:00")
     }
 
     #[tokio::test]
@@ -193,7 +250,7 @@ mod tests {
                 ..feed("lists", feed_id)
             };
             store
-                .replace_store_feeds("instance-a", "us", &[of("instance-a", "top")])
+                .replace_store_feeds("instance-a", "us", &[of("instance-a", "top")], at())
                 .await
                 .unwrap();
             store
@@ -201,6 +258,7 @@ mod tests {
                     "instance-b",
                     "us",
                     &[of("instance-b", "top"), of("instance-b", "new")],
+                    at(),
                 )
                 .await
                 .unwrap();
@@ -210,7 +268,7 @@ mod tests {
             assert_eq!(b.len(), 2);
             assert_eq!(store.store_feeds("us").await.unwrap().len(), 3);
             let refused = store
-                .replace_store_feeds("instance-a", "us", &[of("instance-b", "top")])
+                .replace_store_feeds("instance-a", "us", &[of("instance-b", "top")], at())
                 .await;
             assert!(matches!(refused, Err(LibraryError::Invalid(_))));
         }
@@ -227,11 +285,12 @@ mod tests {
                     "b:store",
                     "us",
                     &[feed("b:store", "z"), feed("b:store", "a")],
+                    at(),
                 )
                 .await
                 .unwrap();
             store
-                .replace_store_feeds("a:store", "us", &[feed("a:store", "x")])
+                .replace_store_feeds("a:store", "us", &[feed("a:store", "x")], at())
                 .await
                 .unwrap();
             let all = store.store_feeds("us").await.unwrap();
@@ -244,14 +303,14 @@ mod tests {
             assert!(store.store_feeds("uk").await.unwrap().is_empty());
 
             store
-                .replace_store_feeds("b:store", "us", &[feed("b:store", "a")])
+                .replace_store_feeds("b:store", "us", &[feed("b:store", "a")], at())
                 .await
                 .unwrap();
             let b = store.store_feeds_of("b:store", "us").await.unwrap();
             assert_eq!(b, [feed("b:store", "a")]);
 
             store
-                .replace_store_feeds("b:store", "us", &[])
+                .replace_store_feeds("b:store", "us", &[], at())
                 .await
                 .unwrap();
             assert!(store
@@ -260,9 +319,18 @@ mod tests {
                 .unwrap()
                 .is_empty());
             assert_eq!(store.store_feeds("us").await.unwrap().len(), 1);
+            // An answer naming no feeds is still remembered as an answer.
+            assert_eq!(
+                store.store_feeds_listed_at("b:store", "us").await.unwrap(),
+                Some(at())
+            );
+            assert_eq!(
+                store.store_feeds_listed_at("b:store", "uk").await.unwrap(),
+                None
+            );
 
             let wrong = store
-                .replace_store_feeds("a:store", "us", &[feed("b:store", "a")])
+                .replace_store_feeds("a:store", "us", &[feed("b:store", "a")], at())
                 .await;
             assert!(matches!(wrong, Err(LibraryError::Invalid(_))), "{wrong:?}");
         }

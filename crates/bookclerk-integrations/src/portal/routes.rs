@@ -558,9 +558,10 @@ struct PasswordLoginBody {
     security(("portalSession" = [])),
     responses(
         (status = 200, description = "The account was connected.", body = SourceConnected),
-        (status = 400, description = "No deployed source has that id, the source signs in through OAuth, or the store or the library database refused the step (the body carries its message).", body = PortalErrorBody, examples(
+        (status = 400, description = "No deployed source has that id, the source signs in through OAuth or has no sign-in, or the store or the library database refused the step (the body carries its message).", body = PortalErrorBody, examples(
             ("unknown_source" = (summary = "No deployed source has that id or alias.", value = json!({"error": "unknown source"}))),
             ("oauth_source" = (summary = "The source signs in through OAuth.", value = json!({"error": "this source uses OAuth; call /oauth/start instead"}))),
+            ("no_sign_in" = (summary = "The source is catalog-only and has no sign-in.", value = json!({"error": "this source has no sign-in"}))),
             ("store_refused" = (summary = "The store rejected the email or password.", value = json!({"error": "internal: authentication error: oauth/token failed (401 Unauthorized): {\"error\":\"invalid_grant\"}"}))),
             ("library_failed" = (summary = "The library database refused the step.", value = json!({"error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"}))),
         )),
@@ -656,9 +657,10 @@ async fn source_password_login(
     security(("portalSession" = [])),
     responses(
         (status = 200, description = "The browser login URL.", body = OAuthStartUrl),
-        (status = 400, description = "No deployed source has that id, the source signs in with a password, the store produced no login URL in time, the login stopped before it produced one, or the library database refused the step.", body = PortalErrorBody, examples(
+        (status = 400, description = "No deployed source has that id, the source signs in with a password or has no sign-in, the store produced no login URL in time, the login stopped before it produced one, or the library database refused the step.", body = PortalErrorBody, examples(
             ("unknown_source" = (summary = "No deployed source has that id or alias.", value = json!({"error": "unknown source"}))),
             ("password_source" = (summary = "The source signs in with a password.", value = json!({"error": "this source uses password login; call /login instead"}))),
+            ("no_sign_in" = (summary = "The source is catalog-only and has no sign-in.", value = json!({"error": "this source has no sign-in"}))),
             ("url_timeout" = (summary = "The store produced no login URL within five seconds.", value = json!({"error": "timed out waiting for OAuth login URL"}))),
             ("login_stopped" = (summary = "The store login failed before it produced a URL.", value = json!({"error": "OAuth login URL channel closed"}))),
             ("library_failed" = (summary = "The library database refused the step.", value = json!({"error": "ORM / database plugin error: Execution Error: error returned from database: database is locked"}))),
