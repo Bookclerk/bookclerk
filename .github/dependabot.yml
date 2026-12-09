@@ -125,17 +125,30 @@ updates:
       default-days: 7
 
   # Small tool directories: Lighthouse and axe-core for the website's CI
-  # audit, Prettier and markdownlint for the `lint` check, the Codecov Bundle
-  # Analysis uploader, and the TypeScript plugin SDK (@bookclerk/plugin-sdk),
-  # whose dependencies are all build and test tooling.
+  # audit, Prettier and markdownlint for the `lint` check, and the Codecov
+  # Bundle Analysis uploader.
   - package-ecosystem: npm
     directories:
       - "/tools/site/audit"
       - "/tools/lint"
       - "/tools/codecov"
-      - "/packages/plugin-sdk"
     multi-ecosystem-group: tooling
     patterns: ["*"]
+    cooldown:
+      default-days: 7
+
+  # The TypeScript plugin SDK (@bookclerk/plugin-sdk), whose dependencies are
+  # all build and test tooling. Its API reference is built with TypeDoc,
+  # which drives the TypeScript compiler API and peers on TypeScript 6.0 at
+  # most; TypeScript 7 (the native compiler) broke `npm ci` here (#1772).
+  # Lift the ignore once a TypeDoc release accepts TypeScript 7.
+  - package-ecosystem: npm
+    directory: "/packages/plugin-sdk"
+    multi-ecosystem-group: tooling
+    patterns: ["*"]
+    ignore:
+      - dependency-name: typescript
+        versions: [">=7"]
     cooldown:
       default-days: 7
 

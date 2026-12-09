@@ -90,6 +90,12 @@ type for two reasons:
   minor or patch update, so a minor and patch group left each such action
   in a pull request of its own.
 
+One update is ignored there: TypeScript 7 in `packages/plugin-sdk`. The
+SDK's API reference is built with TypeDoc, which drives the TypeScript
+compiler API and accepts TypeScript 6.0 at most, so TypeScript 7 broke
+`npm ci` in that directory. The other directories already use TypeScript 7.
+Lift the ignore in `.github/dependabot.yml` once TypeDoc accepts it.
+
 The email notifier has its own pull request because its `modules/index.js`
 bundles React and React Email with esbuild. An update there usually needs
 `npm run build` in that directory, committed to the pull request, before the
