@@ -413,6 +413,7 @@ export function gzipHeader(bytes: Uint8Array): number | undefined {
   if (flags & 4) {
     if (bytes.length < pos + 2) return undefined;
     pos += 2 + ((bytes[pos] ?? 0) | ((bytes[pos + 1] ?? 0) << 8));
+    if (pos > bytes.length) return undefined; // the extra field is not all here yet
   }
   for (const flag of [8, 16]) {
     if (flags & flag) {

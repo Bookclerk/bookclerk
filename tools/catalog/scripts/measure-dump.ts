@@ -5,7 +5,7 @@
 //
 // Usage: npm run measure -- <ol_dump_editions_*.txt.gz> [max MB of input]
 
-import { readFileSync } from "node:fs";
+import { openSync, readSync, closeSync } from "node:fs";
 
 import { indexKey, SCHEMES } from "../identifiers.ts";
 import { gzipHeader, inflateRange, startCheckpoint } from "../inflate.ts";
@@ -20,7 +20,31 @@ import {
 
 const [path, maxMbText = "40"] = process.argv.slice(2);
 if (path === undefined) throw new Error("usage: measure-dump.ts <dump.txt.gz> [max MB]");
-const gz = readFileSync(path).subarray(0, Number(maxMbText) * 1_000_000);
+// Read only the sample's prefix: a full dump is larger than readFileSync allows.
+const gz = readPrefix(path, Number(maxMbText) * 1_000_000);
+
+/**
+ * Reads at most `limit` bytes from the start of a file.
+ *
+ * @param file - The file to read.
+ * @param limit - The most bytes to read.
+ * @returns The bytes read, fewer than `limit` when the file is shorter.
+ */
+function readPrefix(file: string, limit: number): Uint8Array {
+  const buffer = new Uint8Array(limit);
+  const fd = openSync(file, "r");
+  try {
+    let filled = 0;
+    while (filled < limit) {
+      const read = readSync(fd, buffer, filled, limit - filled, filled);
+      if (read === 0) break;
+      filled += read;
+    }
+    return buffer.subarray(0, filled);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 // Decode in 4 MiB ranges, as an import step would.
 const decodeStart = performance.now();

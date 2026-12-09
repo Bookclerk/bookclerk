@@ -113,6 +113,14 @@ describe("inflate fuzz", () => {
     assert.equal(gzipHeader(good.subarray(0, 11)), undefined);
   });
 
+  it("waits for the whole gzip extra field", () => {
+    // FEXTRA declaring 100 bytes, with only 2 of them present.
+    const truncated = Buffer.from([0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 3, 100, 0, 1, 2]);
+    assert.equal(gzipHeader(truncated), undefined);
+    const whole = Buffer.concat([truncated, Buffer.alloc(98)]);
+    assert.equal(gzipHeader(whole), 112);
+  });
+
   it("matches zlib on valid streams decoded in ranges", () => {
     const strategies = [
       constants.Z_DEFAULT_STRATEGY,
