@@ -7580,6 +7580,15 @@ fn postgres_tests_enabled() -> bool {
 /// Requires `BOOKCLERK_TEST_POSTGRES_URL`. Setup failures are fatal so a
 /// required CI job cannot pass without exercising the serialization slot.
 pub(crate) async fn postgres_test_store() -> LibraryStore {
+    postgres_test_store_with_default_isolation(None).await
+}
+
+/// Opens a disposable Postgres database, as [`postgres_test_store`] does,
+/// whose sessions default to `isolation` (a `default_transaction_isolation`
+/// value such as `repeatable read`) when one is given.
+pub(crate) async fn postgres_test_store_with_default_isolation(
+    isolation: Option<&str>,
+) -> LibraryStore {
     let url = std::env::var("BOOKCLERK_TEST_POSTGRES_URL").unwrap_or_else(|_| {
         panic!(
             "BOOKCLERK_TEST_POSTGRES_URL is required to run postgres job-queue tests \
@@ -7609,6 +7618,17 @@ pub(crate) async fn postgres_test_store() -> LibraryStore {
         ))
         .await
         .expect("create disposable postgres database");
+    if let Some(isolation) = isolation {
+        admin
+            .execute_raw(sea_orm::Statement::from_string(
+                backend,
+                format!(
+                    "ALTER DATABASE {db_name} SET default_transaction_isolation = '{isolation}'"
+                ),
+            ))
+            .await
+            .expect("set the disposable database's default isolation");
+    }
 
     let mut opt = sea_orm::ConnectOptions::new(postgres_url_with_db(&url, &db_name));
     opt.max_connections(8);
@@ -10254,3 +10274,6 @@ fn listing_text_changes_only_for_a_set_field_that_differs() {
         assert!(changed.changes(&row), "{changed:?}");
     }
 }
+
+#[path = "txn_lock_tests.rs"]
+mod txn_lock_tests;

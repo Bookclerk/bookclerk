@@ -3356,9 +3356,53 @@ pub async fn execute_typed_envelope(
         caps,
         session,
         true,
-        &envelope.commit_notices,
+        EnvelopeHints::of(envelope),
     )
     .await
+}
+
+/// What an envelope asks of its transaction besides the statements: the
+/// commit notices to publish, the named locks to take before the first
+/// statement, and the statements that are skip-locked claims.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct EnvelopeHints<'a> {
+    /// Wake-up hints published when the transaction commits.
+    notices: &'a [DbCommitNotice],
+    /// Locks taken before the first statement ([`crate::locks`]).
+    locks: &'a [bookclerk_plugin_abi::TxnLockName],
+    /// Wire indexes of the skip-locked claim statements.
+    skip_locked: &'a [u32],
+}
+
+impl<'a> EnvelopeHints<'a> {
+    /// The hints `envelope` carries.
+    fn of(envelope: &'a AdapterExecuteRequest) -> Self {
+        Self {
+            notices: &envelope.commit_notices,
+            locks: &envelope.locks,
+            skip_locked: &envelope.skip_locked_statements,
+        }
+    }
+
+    /// Whether the statement at wire index `index` is a skip-locked claim.
+    fn skips_locked(&self, index: usize) -> bool {
+        u32::try_from(index).is_ok_and(|i| self.skip_locked.contains(&i))
+    }
+
+    /// `lowered` with the skip-locked clause when statement `index` is a
+    /// claim ([`crate::locks::lower_skip_locked`]).
+    fn lower_claim(
+        &self,
+        backend: sea_orm::DatabaseBackend,
+        index: usize,
+        lowered: String,
+    ) -> Result<String, DbErr> {
+        if self.skips_locked(index) {
+            crate::locks::lower_skip_locked(backend, lowered)
+        } else {
+            Ok(lowered)
+        }
+    }
 }
 
 /// True when `envelope` may stream its rows as the engine produces them:
@@ -3368,6 +3412,7 @@ pub async fn execute_typed_envelope(
 #[must_use]
 pub fn streams_incrementally(envelope: &AdapterExecuteRequest) -> bool {
     envelope.guest_receipt.is_absent()
+        && envelope.locks.is_empty()
         && !envelope.request.statements.is_empty()
         && envelope.request.statements.iter().all(|stmt| {
             let select = match stmt.kind {
@@ -3446,7 +3491,7 @@ pub async fn execute_typed_envelope_streamed(
             &envelope.proofs,
             true,
             Some(sink),
-            &envelope.commit_notices,
+            EnvelopeHints::of(envelope),
         )
     })
     .await;
@@ -3517,7 +3562,7 @@ async fn execute_typed_on_session_proofs(
     caps: impl Into<ExecCaps>,
     session: AtomicSession,
     require_stamped: bool,
-    notices: &[DbCommitNotice],
+    hints: EnvelopeHints<'_>,
 ) -> Result<ExecuteReply, DbErr> {
     reject_nonportable_text(req)?;
     if guest_receipt.is_absent() {
@@ -3543,7 +3588,7 @@ async fn execute_typed_on_session_proofs(
                 stamped,
                 require_stamped,
                 None,
-                notices,
+                hints,
             )
         })
         .await;
@@ -3572,7 +3617,7 @@ async fn execute_typed_on_session_proofs(
         Some(guest_hash),
         stamped,
         require_stamped,
-        notices,
+        hints,
     )
     .await
 }
@@ -3612,7 +3657,7 @@ where
         guest_hash,
         &envelope.proofs,
         true,
-        &[],
+        EnvelopeHints::default(),
     )
     .await
 }
@@ -3633,7 +3678,7 @@ async fn execute_typed_on_session_then_proofs<F>(
     guest_hash: Option<String>,
     stamped: &[ResolvedStatement],
     require_stamped: bool,
-    notices: &[DbCommitNotice],
+    hints: EnvelopeHints<'_>,
 ) -> Result<ExecuteReply, DbErr>
 where
     F: FnOnce(ExecuteReply) -> Result<Vec<TypedDbStatement>, DbErr>,
@@ -3660,7 +3705,7 @@ where
             stamped,
             require_stamped,
             None,
-            notices,
+            hints,
         )
     })
     .await;
@@ -3734,6 +3779,7 @@ pub async fn execute_typed_on_txn_envelope(
                 engine,
                 txn,
                 &envelope.request,
+                EnvelopeHints::of(envelope),
                 timing_source,
                 caps,
                 session,
@@ -3810,6 +3856,7 @@ where
             engine,
             conn,
             &envelope.request,
+            EnvelopeHints::of(envelope),
             timing_source,
             caps,
             session,
@@ -4122,6 +4169,7 @@ async fn execute_typed_join_body<C>(
     engine: PhysicalEngine,
     txn: &C,
     req: &ExecuteRequest,
+    hints: EnvelopeHints<'_>,
     timing_source: &str,
     caps: ExecCaps,
     session: AtomicSession,
@@ -4143,7 +4191,15 @@ where
     let mut statements = Vec::with_capacity(req.statements.len());
     let skip_guest_on_prior = !guest_receipt.is_absent();
     let mut budget = BatchByteBudget::new(caps);
-    for (stmt, proof) in req.statements.iter().zip(proofs.iter()) {
+    // Inside the open transaction (and the savepoint, on a handle), before
+    // the batch's first statement; held until the transaction ends. The
+    // wait is bounded by this request's deadline like any statement.
+    if !hints.locks.is_empty() {
+        session.check(AtomicInterruptPhase::BetweenStatements)?;
+        bound_statement_by_deadline(txn, backend, &session).await?;
+        crate::locks::acquire_txn_locks(txn, hints.locks).await?;
+    }
+    for (idx, (stmt, proof)) in req.statements.iter().zip(proofs.iter()).enumerate() {
         session.check(AtomicInterruptPhase::BetweenStatements)?;
         bound_statement_by_deadline(txn, backend, &session).await?;
         let stmt_caps = budget.statement_caps();
@@ -4167,6 +4223,7 @@ where
                 Some(&env),
             )
             .map_err(|err| DbErr::Custom(err.to_string()))?;
+            let lowered = hints.lower_claim(backend, idx, lowered)?;
             if stmt.kind.wrap_select_limit() {
                 cap_query_sql(&lowered, row_cap)
             } else {
@@ -4346,7 +4403,7 @@ async fn execute_typed_body<F>(
     stamped: &[ResolvedStatement],
     require_stamped: bool,
     sink: Option<&bookclerk_plugin_abi::ExecuteStreamWriter>,
-    notices: &[DbCommitNotice],
+    hints: EnvelopeHints<'_>,
 ) -> Result<ExecuteReply, DbErr>
 where
     F: FnOnce(ExecuteReply) -> Result<Vec<TypedDbStatement>, DbErr>,
@@ -4363,7 +4420,7 @@ where
         stamped,
         require_stamped,
         sink,
-        notices,
+        hints,
     )))
     .await
 }
@@ -4386,7 +4443,7 @@ async fn execute_typed_body_in_scope<F>(
     stamped: &[ResolvedStatement],
     require_stamped: bool,
     sink: Option<&bookclerk_plugin_abi::ExecuteStreamWriter>,
-    notices: &[DbCommitNotice],
+    hints: EnvelopeHints<'_>,
 ) -> Result<ExecuteReply, DbErr>
 where
     F: FnOnce(ExecuteReply) -> Result<Vec<TypedDbStatement>, DbErr>,
@@ -4438,6 +4495,16 @@ where
         return Err(DbErr::Custom(fault));
     }
     if backend == sea_orm::DatabaseBackend::Postgres {
+        // A batch that names locks relies on each statement taking a fresh
+        // snapshot after the lock (protocol 4), so it runs `READ COMMITTED`
+        // even where the role or database defaults to a stricter level.
+        if !hints.locks.is_empty() {
+            let sql = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
+            if let Err(err) = txn.execute_raw(Statement::from_string(backend, sql)).await {
+                let _ = txn.rollback().await;
+                return Err(err);
+            }
+        }
         if let Some(ms) = remaining_deadline_ms(session.deadline_unix_ms) {
             let sql = format!("SET LOCAL statement_timeout = '{ms}ms'");
             if let Err(err) = txn.execute_raw(Statement::from_string(backend, sql)).await {
@@ -4445,6 +4512,14 @@ where
                 return Err(err);
             }
         }
+    }
+    // Named locks come before the first statement, so the statements that
+    // follow (each with a fresh snapshot under `READ COMMITTED`) see every
+    // commit the lock waited for.
+    if let Err(err) = crate::locks::acquire_txn_locks(&txn, hints.locks).await {
+        let _ = txn.rollback().await;
+        let _ = take_txn_fault();
+        return Err(err);
     }
     if let Some(sink) = sink {
         // Streamed statements carry wire indices, so a batch the adapter
@@ -4473,6 +4548,14 @@ where
     // first, and skipping their remaining selectors would break replay.
     let skip_guest_on_prior = then.is_some();
     let mut budget = BatchByteBudget::new(caps);
+    // The wire index of each statement the adapter runs: a host schema
+    // statement the edge expanded into several keeps its wire index for
+    // all of them.
+    let wire_index: Vec<usize> = schema_groups
+        .iter()
+        .enumerate()
+        .flat_map(|(wire, group)| std::iter::repeat_n(wire, *group))
+        .collect();
     for (idx, stmt) in req.statements.iter().enumerate() {
         if let Err(err) = session.check(AtomicInterruptPhase::BetweenStatements) {
             let _ = txn.rollback().await;
@@ -4506,12 +4589,16 @@ where
                 canonical.trim(),
                 proof,
                 Some(&env),
-            ) {
+            )
+            .map_err(|err| DbErr::Custom(err.to_string()))
+            .and_then(|sql| {
+                hints.lower_claim(backend, wire_index.get(idx).copied().unwrap_or(idx), sql)
+            }) {
                 Ok(sql) => sql,
                 Err(err) => {
                     let _ = txn.rollback().await;
                     let _ = take_txn_fault();
-                    return Err(DbErr::Custom(err.to_string()));
+                    return Err(err);
                 }
             };
             if stmt.kind.wrap_select_limit() {
@@ -4754,7 +4841,7 @@ where
     }
     // Last before COMMIT: the server delivers these only if it commits.
     if let Err(err) =
-        crate::notify::publish_commit_notices(&txn, backend, notices, &statements).await
+        crate::notify::publish_commit_notices(&txn, backend, hints.notices, &statements).await
     {
         let _ = txn.rollback().await;
         let _ = take_txn_fault();

@@ -657,7 +657,8 @@ fn abort_answer(err: PluginError, rollback: Rollback) -> PluginError {
 /// # Errors
 ///
 /// `not_found` for a handle this session cannot use, `invalid_params` for a
-/// statement that is not a `SELECT` on a view or snapshot,
+/// statement that is not a `SELECT` on a view or snapshot, or for locks or
+/// claims on one,
 /// `deadline_exceeded` on a transaction whose lifetime passed,
 /// `transaction_aborted` or `internal` as above, and the engine's error
 /// otherwise.
@@ -668,6 +669,13 @@ pub async fn guest_execute_on_handle(
 ) -> Result<ExecuteReply> {
     match target(scope, id).await? {
         HandleTarget::Snapshot(txn_id, is_snapshot) => {
+            // A read never writes, so it has nothing to exclude; a lock
+            // taken on a view would also only pin a reader.
+            if !request.locks.is_empty() || !request.skip_locked_statements.is_empty() {
+                return Err(PluginError::invalid_params(
+                    "a read view or snapshot takes no transaction locks or claims",
+                ));
+            }
             if let Some(stmt) = request
                 .request
                 .statements

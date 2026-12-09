@@ -76,6 +76,7 @@ pub mod db;
 pub mod db_execute;
 pub mod db_execute_many;
 pub mod db_handles;
+pub mod db_locks;
 pub mod db_notify;
 mod db_rpc;
 pub mod db_stream;
@@ -202,6 +203,7 @@ pub use db_handles::{
     FIRST_PARTY_MAX_SESSION_HANDLES, HOST_MAX_SNAPSHOT_MILLIS, HOST_MAX_TRANSACTION_MILLIS,
     MAX_HANDLE_ID_BYTES,
 };
+pub use db_locks::TxnLockName;
 pub use db_notify::{DbCommitNotice, DbNotifications, DbSubscriptionId, SubscriptionChannel};
 pub use db_value::{db_type_from_declared, normalize_db_value_for_column, DbType, DbValue};
 pub use error::{LimitExceeded, PluginError, PluginErrorCode, Result, REFRESH_KEPT_ELSEWHERE};
