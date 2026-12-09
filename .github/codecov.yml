@@ -41,7 +41,7 @@ comment:
   require_bundle_changes: true
   bundle_change_threshold: "1Kb"
 
-# Bundle sizes of the web UI and the three Workers
+# Bundle sizes of the web UI and the Workers
 # (docs/contributing/ci.md#bundle-sizes). Informational during the trial,
 # like the coverage statuses: a change past the threshold warns.
 bundle_analysis:

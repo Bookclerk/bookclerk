@@ -899,7 +899,7 @@ Prettier and markdownlint-cli2) and runs both from the repository root:
   docs (see [Writing docs](writing-docs.md#markdown-lint)).
 
 Each language's own linter runs in its own check: oxlint in `ui`, the
-TypeScript SDK and the three Workers, and `ruff check` plus
+TypeScript SDK and the Workers, and `ruff check` plus
 `ruff format --check` in `python_sdk`.
 
 The `plugin_sdk_abi` and `python_sdk` checks build the `bookclerk-db-testkit`
