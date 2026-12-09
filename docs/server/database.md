@@ -1571,8 +1571,9 @@ can join its edition; values already known are never overwritten.
 - The `jobs` table is the durable daemon queue (see
   [Jobs](../internals/jobs.md)).
 - Domain events use a durable outbox with fenced deliveries, per-node
-  catalogs, and portable `bookclerk_slots` (no PostgreSQL advisory
-  locks).
+  catalogs, and a named transaction lock per plugin and class for the
+  in-flight cap (see
+  [Locks and claims](../plugins/sql-contract/v2.md#locks-and-claims)).
 - Isolated plugin binding databases are registered in `plugin_databases`.
   Plugins own their own DDL inside those units.
 

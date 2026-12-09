@@ -6,8 +6,12 @@
   minimums stop following D1, and transactions move to adapter-held
   handles. The host-private `begin` and `AdapterTransaction` are gone
   (2026-12-08): transactions are `plugin.capnp` handles reached through
-  named `LibraryStore` store transactions. The rest of this record still
-  describes the runtime until the other v2 pull requests land.
+  named `LibraryStore` store transactions. Job admission, scratch
+  reservations and event claims take named transaction locks instead of
+  slot rows (2026-12-09; see
+  [Locks and claims](../plugins/sql-contract/v2.md#locks-and-claims)), so
+  "Portable concurrency" no longer holds for them. The rest of this record
+  still describes the runtime until the other v2 pull requests land.
 - **Date:** 2026-09-04
 - **Supersedes:** thin-adapter wording in this ADR (2026-08-21). Domain
   ownership is unchanged; physical SQL realization belongs to adapters

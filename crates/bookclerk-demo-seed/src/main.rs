@@ -21,7 +21,7 @@ use std::time::Duration;
 use anyhow::{bail, Context};
 use bookclerk_config::Config;
 use bookclerk_demo_seed::{
-    best_match, clear_install_files, committed_records, covers, deploy_on_node, distinct_records,
+    best_match, committed_records, covers, deploy_on_node, distinct_records, finish_install_files,
     lookups, merge_records, parse_mode, records_json, search_query, seed, Lookup, Mode, Seeded,
     StoreRecords, EXTRA_PLUGINS, STOREFRONTS,
 };
@@ -316,18 +316,23 @@ fn bake_covers(config: &Config, list: &std::path::Path, base: &str) -> anyhow::R
     Ok(())
 }
 
+/// Longest `--bake-finish` waits for the guests it started (the database
+/// guest among them) to stop before it checks the SQLite side files.
+const GUEST_STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Turns the seeded files dir into the template the demo image ships.
 ///
 /// Strips the install's own state from the library
 /// ([`strip_install_state`]: it refuses a library holding any sealed secret
-/// or session), then deletes what every container must make for itself
-/// ([`clear_install_files`]). Run it after bookclerkd has stopped.
+/// or session), stops the guests it started so the database guest
+/// checkpoints its WAL, then deletes what every container must make for
+/// itself ([`clear_install_files`]). Run it after bookclerkd has stopped.
 ///
 /// # Errors
 ///
-/// Returns an error when the library cannot be opened or stripped, a file
-/// cannot be removed, or a SQLite side file that still holds data is found
-/// (it would carry writes the copy cannot see).
+/// Returns an error when the library cannot be opened or stripped, a guest
+/// does not stop in time, a file cannot be removed, or the rollback journal
+/// or WAL still holds data (it would carry writes the copy cannot see).
 async fn bake_finish(config: &Config) -> anyhow::Result<()> {
     let paths = config.paths().clone();
     {
@@ -342,7 +347,7 @@ async fn bake_finish(config: &Config) -> anyhow::Result<()> {
             stripped.identity_rows, stripped.leases, stripped.node_status
         );
     }
-    clear_install_files(&paths.files_dir, &paths.cache_dir)?;
+    finish_install_files(&paths.files_dir, &paths.cache_dir, GUEST_STOP_GRACE).await?;
     eprintln!("bookclerk-demo-seed: the files dir is ready to bake");
     Ok(())
 }

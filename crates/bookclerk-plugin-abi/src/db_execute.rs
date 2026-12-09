@@ -518,6 +518,16 @@ pub struct DbCapabilities {
     /// statements instead of one per set. Results are the same either way.
     #[serde(default)]
     pub bulk_insert: bool,
+    /// Transaction locks map to engine locks (PostgreSQL advisory locks), so
+    /// transactions naming different locks write at the same time. Locks
+    /// are honoured either way ([`crate::db_locks`]).
+    #[serde(default)]
+    pub native_transaction_locks: bool,
+    /// Skip-locked claims pass over candidates another transaction holds
+    /// (PostgreSQL `FOR UPDATE SKIP LOCKED`). Claims are correct either way
+    /// ([`crate::db_locks::claim_subquery_end`]).
+    #[serde(default)]
+    pub skip_locked_claims: bool,
 }
 
 impl DbCapabilities {
@@ -808,6 +818,8 @@ impl DbCapabilities {
             max_adapter_handles: crate::FIRST_PARTY_MAX_ADAPTER_HANDLES,
             max_parameter_sets: crate::FIRST_PARTY_MAX_PARAMETER_SETS,
             bulk_insert: true,
+            native_transaction_locks: false,
+            skip_locked_claims: false,
         }
     }
 
@@ -820,6 +832,8 @@ impl DbCapabilities {
             max_function_args: POSTGRES_MAX_FUNCTION_ARGS,
             max_schema_columns: POSTGRES_MAX_SCHEMA_COLUMNS,
             max_pattern_bytes: SQLITE_MAX_PATTERN_BYTES,
+            native_transaction_locks: true,
+            skip_locked_claims: true,
             ..Self::advertised_sqlite()
         }
     }

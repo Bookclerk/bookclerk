@@ -546,6 +546,7 @@ async fn conditional_update_zero_rows_is_ok_execute() {
             receipt_select_index: None,
         },
         expected_hash: "hash".into(),
+        locks: Vec::new(),
     };
     let result = super::interpret_typed_exec(&compiled, &reply, "hash");
     assert_eq!(result.status, atomic_status::OK);
@@ -612,12 +613,10 @@ async fn leftover_physical_sqlite_glob_lowers_like_case_sensitivity() {
 }
 
 #[tokio::test]
-async fn serialization_slot_bump_is_monotonic() {
+async fn in_process_lock_writes_no_slot_row() {
     let db = mem_db().await;
-    crate::sql_plan::lock_serialization_slot(&db, true, "job-queue")
-        .await
-        .unwrap();
-    crate::sql_plan::lock_serialization_slot(&db, true, "job-queue")
+    let locks = [crate::sql_plan::job_queue_lock()];
+    crate::sql_plan::lock_in_process(&db, true, &locks)
         .await
         .unwrap();
     let rows = sea_orm::ConnectionTrait::query_all_raw(
@@ -629,9 +628,7 @@ async fn serialization_slot_bump_is_monotonic() {
     )
     .await
     .unwrap();
-    assert_eq!(rows.len(), 1);
-    let bump = crate::column_read::only_column::<i64>(&rows[0]).unwrap();
-    assert!(bump >= 2, "two locks must bump twice, got {bump}");
+    assert!(rows.is_empty(), "a named lock writes no slot row");
 }
 
 #[test]
@@ -910,6 +907,7 @@ async fn postgres_plan_exceeds_max_binds_is_rejected() {
         ),
         selection: super::AtomicSelection::default(),
         expected_hash: String::new(),
+        locks: Vec::new(),
     };
     let err = super::validate_plan(&compiled, &caps).unwrap_err();
     assert!(err.to_string().contains("maxBinds"), "{err}");

@@ -100,6 +100,16 @@ export interface AdapterBatchRequest {
   statements: AdapterBatchStatement[];
   /** Receipt hint; `guestLen` `0` means the batch carries no guest receipt. */
   receipt: AdapterReceipt;
+  /**
+   * Named transaction locks to take before the first statement
+   * (`AdapterExecuteRequest.locks`); absent or empty when none.
+   */
+  locks?: readonly string[];
+  /**
+   * Indexes of {@link AdapterBatchRequest.statements} that are skip-locked
+   * claims (`AdapterExecuteRequest.skipLockedStatements`).
+   */
+  skipLockedStatements?: readonly number[];
 }
 
 /**
@@ -118,6 +128,32 @@ export interface AdapterTransaction {
    * @returns The statement's result (rows only when `resultSelection` is `rows`).
    */
   run(statement: AdapterBatchStatement): Promise<StatementResult>;
+  /**
+   * Runs one skip-locked claim (`AdapterExecuteRequest.skipLockedStatements`);
+   * optional. An engine with row locks lets the claim's candidate subquery
+   * pass over rows another transaction holds (PostgreSQL `FOR UPDATE SKIP
+   * LOCKED` before the subquery's closing parenthesis). Without it the runner
+   * calls {@link AdapterTransaction.run}, which is also correct: the claim is
+   * one statement either way.
+   *
+   * @param statement - Canonical claim statement to lower and execute.
+   * @returns The statement's result.
+   */
+  runSkipLocked?(statement: AdapterBatchStatement): Promise<StatementResult>;
+  /**
+   * Takes named transaction locks, held until the transaction ends; called
+   * once, before the first statement, when the request names any. An
+   * adapter whose engine lets two transactions write at once implements it
+   * (one engine lock per name, taken in a fixed order); an adapter whose
+   * transactions already exclude every other writer (one writer, as on
+   * SQLite) implements it as a no-op, since its writer lock meets every
+   * name. Without it a request that names locks is refused with
+   * `unsupported` rather than run unlocked.
+   *
+   * @param names - The lock names, as the host sent them.
+   * @returns Resolves once every lock is held.
+   */
+  lock?(names: readonly string[]): Promise<void>;
   /**
    * Commits the transaction.
    *
@@ -215,7 +251,7 @@ export interface StreamedStatement {
 
 /**
  * True when a batch can stream while it runs: it carries no guest receipt
- * and every statement is a `SELECT` returning rows, so there is nothing to
+ * and no transaction locks, and every statement is a `SELECT` returning rows, so there is nothing to
  * commit and no tentative result to hide. Everything else commits first.
  *
  * @param request - The adapter request.
@@ -224,6 +260,7 @@ export interface StreamedStatement {
 export function streamsIncrementally(request: AdapterBatchRequest): boolean {
   return (
     request.receipt.guestLen === 0 &&
+    (request.locks ?? []).length === 0 &&
     request.statements.length > 0 &&
     request.statements.every((s) => s.kind === "select" && s.resultSelection === "rows")
   );
@@ -549,6 +586,12 @@ async function inTransaction<T>(
  * Runs the wrapped statements and the receipt finalize on an open
  * transaction, without committing.
  *
+ * The request's transaction locks are taken first, through
+ * {@link AdapterTransaction.lock} (a request with locks is refused with
+ * `unsupported` when the adapter does not offer it), and each
+ * skip-locked claim runs through {@link AdapterTransaction.runSkipLocked}
+ * when the adapter offers it.
+ *
  * After the prior-receipt `SELECT`, a completed receipt for this operation
  * skips the remaining guest work (its results are padded so the wrap shape
  * stays intact) and the host replays the stored reply.
@@ -564,7 +607,7 @@ async function inTransaction<T>(
  */
 export async function runAdapterBatch(
   request: AdapterBatchRequest,
-  txn: Pick<AdapterTransaction, "run" | "runMany">,
+  txn: Pick<AdapterTransaction, "run" | "runMany" | "lock" | "runSkipLocked">,
   options: AdapterBatchOptions,
 ): Promise<ExecuteReply> {
   const started = Date.now();
@@ -572,8 +615,22 @@ export async function runAdapterBatch(
   const guestLen = request.receipt.guestLen;
   const guestHash = request.receipt.guestHash;
   const statements: StatementResult[] = [];
-  for (const statement of request.statements) {
-    statements.push(await runStatement(txn, statement));
+  const locks = request.locks ?? [];
+  if (locks.length > 0) {
+    if (txn.lock === undefined) {
+      throw PluginError.fromWire(
+        "unsupported",
+        "this adapter takes no transaction locks (AdapterTransaction.lock)",
+      );
+    }
+    await txn.lock(locks);
+  }
+  const skipLocked = new Set(request.skipLockedStatements ?? []);
+  for (const [index, statement] of request.statements.entries()) {
+    const runClaim = skipLocked.has(index) ? txn.runSkipLocked : undefined;
+    statements.push(
+      await (runClaim !== undefined ? runClaim.call(txn, statement) : runStatement(txn, statement)),
+    );
     if (guestLen > 0 && shouldSkipRemainingGuestWork(statements, total, guestHash)) {
       while (statements.length < total) {
         statements.push(affected(0));

@@ -41,6 +41,8 @@ _CAPS = {
     "maxAdapterHandles": 32,
     "maxParameterSets": 10000,
     "bulkInsert": True,
+    "nativeTransactionLocks": False,
+    "skipLockedClaims": False,
 }
 
 

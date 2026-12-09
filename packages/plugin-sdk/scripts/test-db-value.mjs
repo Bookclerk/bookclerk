@@ -539,6 +539,8 @@ const caps = {
   maxAdapterHandles: 33,
   maxParameterSets: 1234,
   bulkInsert: true,
+  nativeTransactionLocks: true,
+  skipLockedClaims: true,
 };
 assert.deepEqual(decodeDbCapabilitiesReply(encodeDbCapabilitiesReply({ ok: caps })), caps);
 try {

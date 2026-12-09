@@ -204,7 +204,8 @@ and diagnostics are still TOML and environment settings.
 - `concurrency` is the number of local delivery workers **and** the
   library-wide cap on `running` deliveries per
   `(plugin_id, resource_class)`. Claims still filter by loaded plugin
-  ids, and a portable `bookclerk_slots` row keeps that count.
+  ids, and a named transaction lock per plugin and class keeps that
+  count.
 
 See [Jobs](../internals/jobs.md) and [Managing plugins](plugins.md).
 

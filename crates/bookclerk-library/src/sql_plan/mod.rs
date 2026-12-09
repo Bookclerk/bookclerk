@@ -16,9 +16,9 @@ mod guest_stream;
 pub mod host_ir;
 mod interpret;
 mod link;
+mod locks;
 mod named;
 mod reply;
-mod slots;
 #[cfg(any(test, feature = "test-support"))]
 mod vectors_typed;
 
@@ -35,7 +35,8 @@ pub use host_ir::AtomicSelection;
 
 pub use exec::{
     execute_compiled_on, execute_compiled_on_capped, execute_compiled_on_with_caps,
-    execute_typed_on, execute_typed_on_binding, execute_typed_on_session, AtomicSession,
+    execute_typed_on, execute_typed_on_binding, execute_typed_on_session,
+    execute_typed_on_session_with, AtomicSession, TxnConcurrency,
 };
 pub(crate) use exec::{execute_sql_on, execute_typed_on_open, query_sql_on};
 pub use guest_receipt::{expired_receipt_prune, RECEIPT_PRUNE_BATCH, RECEIPT_REPLAY_HOURS};
@@ -86,8 +87,8 @@ pub(crate) fn write_credits_statements(
     statements.pop();
     statements.into_iter().map(named::typed).collect()
 }
+pub use locks::{event_inflight_lock, job_queue_lock, lock_in_process, JOB_QUEUE_LOCK};
 pub use reply::{validate_execute_reply, validate_streamed_execute_reply};
-pub use slots::{event_inflight_slot, lock_serialization_slot, JOB_QUEUE_SLOT};
 #[cfg(any(test, feature = "test-support"))]
 pub use vectors_typed::{
     run_typed_conn_vectors, run_typed_contract_vectors, run_typed_request_vectors,
@@ -105,6 +106,9 @@ pub struct CompiledAtomic {
     /// Domain receipt hash (SHA-256 hex) bound into the receipt SQL and
     /// compared on receipt replay. Never sent as the wire `request_hash`.
     pub expected_hash: String,
+    /// Named transaction locks the adapter takes before the first statement
+    /// (`AdapterExecuteRequest.locks`); empty when the plan needs none.
+    pub locks: Vec<bookclerk_plugin_abi::TxnLockName>,
 }
 
 impl CompiledAtomic {
@@ -682,6 +686,7 @@ mod limits_tests {
                 receipt_select_index: None,
             },
             expected_hash: String::new(),
+            locks: Vec::new(),
         }
     }
 

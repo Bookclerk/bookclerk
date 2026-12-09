@@ -48,7 +48,8 @@ first import (`core.events`; see [configuration](../server/configuration.md) and
 [ADR: Control plane](../adr/control-plane.md)). `[events.concurrency]` is both the
 local worker count **and** the
 library-wide max `running` deliveries per `(plugin_id, resource_class)`
-(serialized with a portable `bookclerk_slots` row).
+(serialized with a named transaction lock per plugin and class; see
+[Locks and claims](../plugins/sql-contract/v2.md#locks-and-claims)).
 `EventResult::suspended` may set `wakeOnEventType` / `wakeOnFilterJson`; the
 host derives wake grants from declared subscriptions (schema versions plus the
 intersection of `sub.filter` and the requested filter — requested keys only
@@ -528,9 +529,13 @@ A database plugin swap takes the write permit so it cannot observe an idle
 worker that is about to claim. Admission waits up to 15s for a read permit
 and returns `503` if a swap holds the lock too long.
 
-Admission, claim, and scratch-quota updates take a write lock on a
-`bookclerk_slots` row (`job-queue`) so `COUNT` then `INSERT` cannot
-exceed `max_pending` under `READ COMMITTED` on every required backend. The required `postgres job queue` CI job runs those
+Admission and scratch-quota updates name the `job-queue` transaction lock
+(see [Locks and claims](../plugins/sql-contract/v2.md#locks-and-claims)),
+so `COUNT` then `INSERT` cannot exceed `max_pending` under
+`READ COMMITTED` on every required backend; the lock writes no row. A
+claim is a skip-locked claim on the job's state and lease generation: on
+PostgreSQL a claimer passes over a job another claimer holds instead of
+waiting for it. The required `postgres job queue` CI job runs those
 concurrency tests against a disposable multi-connection database
 (`BOOKCLERK_TEST_POSTGRES_URL` + `BOOKCLERK_REQUIRE_POSTGRES_TESTS=1`).
 They are `#[ignore]` in the default workspace suite so a missing Postgres
