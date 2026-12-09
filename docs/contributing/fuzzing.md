@@ -2225,6 +2225,12 @@ The tests and corpora live in `tools/catalog/` (see the
     and codes ASCII words in a small alphabet. A person's or series'
     spelling keeps the charset and cap, and a person's leaves no two
     single-letter words side by side.
+- **Autocomplete bodies** (`parseNameRequest` in `name-request.ts`). It
+  reads the body of an autocomplete request.
+  - Test and corpus: `name-request.fuzz.test.ts`, `corpus/name_request/`.
+  - Oracle: an independent validator of the body's fields, which accepts
+    exactly what the parser accepts (a prefix that folds to nothing may
+    only be refused for its prefix), and the key's charset and cap.
 - **Access tokens** (`verifyToken` in `access.ts`). It reads a catalog
   plugin's `Authorization` header.
   - Test and corpus: `access.fuzz.test.ts`, `corpus/access_token/` (seeds

@@ -15,8 +15,10 @@
 //    objects per partition rather than thousands.
 // 3. Partition: each of 256 steps reads its slice of every merged run,
 //    sorts it, and writes its 16 index shards under `index/<generation>/`.
-// 4. Publish: the manifest is rewritten to name the new generation, and
-//    the scratch objects are deleted.
+// 4. Names: the name runs each decoding step wrote beside its index run
+//    become the sorted autocomplete files (name-import.ts).
+// 5. Publish: the manifest is rewritten to name the new generation and
+//    list its files, and the scratch objects are deleted.
 //
 // A first step claims the generation for this import, and refuses one that
 // another import claimed, that is live, or that already has index files:
@@ -46,7 +48,16 @@ import {
   unpackRows,
   validOffsets,
 } from "./index-runs.ts";
-import { nameKeys, type NameKind } from "./names.ts";
+import {
+  nameGroups,
+  nameMergeStep,
+  namePartitionStep,
+  namePlanStep,
+  nameScratchPath,
+} from "./name-import.ts";
+import type { NameFile } from "./name-files.ts";
+import { buildNameRun, NAME_SETS, type NameEntry, type NameSet } from "./name-runs.ts";
+import { NAME_KINDS, nameForms, nameKeys, type NameKind } from "./names.ts";
 import { parseDumpLine, type SkipReason } from "./ol-dump.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
@@ -241,6 +252,8 @@ export interface DecodeResult {
   readonly rows: number;
   /** Partition offsets of this step's run (index-runs.ts). */
   readonly offsets: number[];
+  /** Bytes of this step's name run of each set, in NAME_SETS order. */
+  readonly nameSizes: number[];
   /** Lines skipped in this step, by reason. */
   readonly skipped: SkipCounts;
 }
@@ -364,31 +377,42 @@ export const MAX_ALTERNATE_NAMES = 8;
 /** Most series statements of one edition that get keys. */
 export const MAX_SERIES = 8;
 
+/** What one dump line gave the index and the autocomplete files. */
+interface LineRows {
+  /** What the line was. */
+  readonly kind: "edition" | "person";
+  /** Its index rows. */
+  readonly rows: IndexRow[];
+  /** Its entries for the set sorted by name. */
+  readonly names: NameEntry[];
+  /** Its entries for the set sorted by phonetic code. */
+  readonly sounds: NameEntry[];
+}
+
 /**
- * Pushes the name keys of some names onto rows, all pointing at one id.
+ * Adds the name keys and autocomplete entries of some names, all pointing
+ * at one id.
  *
- * @param rows - Rows to add to.
+ * @param out - Rows and entries to add to.
  * @param kind - What the names name.
  * @param names - The names; duplicates add duplicate rows, which the run
- *   sort folds.
- * @param cid - The id the rows point at.
+ *   sorts fold.
+ * @param cid - The id they point at.
  */
 async function pushNames(
-  rows: IndexRow[],
+  out: LineRows,
   kind: NameKind,
   names: Iterable<string>,
   cid: Uint8Array,
 ): Promise<void> {
-  for (const name of new Set(names))
-    for (const { key, scheme } of await nameKeys(kind, name)) rows.push({ key, scheme, cid });
-}
-
-/** What one dump line gave the index. */
-interface LineRows {
-  /** What the line was. */
-  readonly kind: "edition" | "person";
-  /** Its rows. */
-  readonly rows: IndexRow[];
+  const code = NAME_KINDS[kind];
+  for (const name of new Set(names)) {
+    const forms = nameForms(kind, name);
+    if (forms === undefined) continue;
+    for (const { key, scheme } of await nameKeys(kind, name)) out.rows.push({ key, scheme, cid });
+    out.names.push({ key: forms.normalized, name: "", kind: code, cid });
+    out.sounds.push({ key: forms.phonetic, name: forms.normalized, kind: code, cid });
+  }
 }
 
 /**
@@ -414,17 +438,17 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
     return undefined;
   }
   const record = parsed.record;
-  const rows: IndexRow[] = [];
   switch (record.type) {
     case "author": {
+      const out: LineRows = { kind: "person", rows: [], names: [], sounds: [] };
       const cid = (await openLibraryPersonId(record.olid)).bytes;
       await pushNames(
-        rows,
+        out,
         "person",
         [record.name, ...record.alternateNames.slice(0, MAX_ALTERNATE_NAMES)],
         cid,
       );
-      return { kind: "person", rows };
+      return out;
     }
     case "edition":
       break;
@@ -433,6 +457,7 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
     case "delete":
       return undefined;
   }
+  const out: LineRows = { kind: "edition", rows: [], names: [], sounds: [] };
   const cid = (await openLibraryEditionId(record.olid)).bytes;
   for (const row of await Promise.all(
     record.identifiers.map(async (id) => ({
@@ -441,15 +466,15 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
       cid,
     })),
   ))
-    rows.push(row);
+    out.rows.push(row);
   const work = record.works[0];
-  if (work === undefined) return { kind: "edition", rows };
+  if (work === undefined) return out;
   const workCid = (await openLibraryWorkId(work)).bytes;
   const titles = [record.title];
   if (record.subtitle !== undefined) titles.push(`${record.title} ${record.subtitle}`);
-  await pushNames(rows, "title", titles, workCid);
-  await pushNames(rows, "series", record.series.slice(0, MAX_SERIES), workCid);
-  return { kind: "edition", rows };
+  await pushNames(out, "title", titles, workCid);
+  await pushNames(out, "series", record.series.slice(0, MAX_SERIES), workCid);
+  return out;
 }
 
 /**
@@ -566,6 +591,7 @@ export async function decodeStep(
   // decoded text as one string.
   const decoder = new TextDecoder();
   const rows: IndexRow[] = [];
+  const entries: Record<NameSet, NameEntry[]> = { names: [], sounds: [] };
   let editions = 0;
   let people = 0;
   while (start < end) {
@@ -577,12 +603,20 @@ export async function decodeStep(
         if (found.kind === "edition") editions++;
         else people++;
         for (const row of found.rows) rows.push(row);
+        for (const entry of found.names) entries.names.push(entry);
+        for (const entry of found.sounds) entries.sounds.push(entry);
       }
     }
     start = stop + 1;
   }
   const run = buildRun(rows);
   await store.put(scratchPath(generation, "run", step), run.bytes);
+  const nameSizes: number[] = [];
+  for (const set of NAME_SETS) {
+    const nameRun = buildNameRun(entries[set]);
+    await store.put(nameScratchPath(generation, set, "run", step), nameRun);
+    nameSizes.push(nameRun.length);
+  }
   await store.put(
     scratchPath(generation, "state", step),
     encodeState({ checkpoint, carry, skipping }),
@@ -592,6 +626,7 @@ export async function decodeStep(
     editions,
     people,
     rows: run.bytes.length / ROW_BYTES,
+    nameSizes,
     offsets: run.offsets,
     skipped,
   };
@@ -751,17 +786,19 @@ export async function partitionStep(
  * @param store - The bucket.
  * @param generation - The generation built.
  * @param partitionSizes - Each partition step's shard sizes, by partition.
+ * @param names - Each set's name files, in key order.
  * @throws RangeError when there is not one size per shard.
  */
 export async function publishStep(
   store: Store,
   generation: string,
   partitionSizes: readonly number[][],
+  names: Readonly<Record<NameSet, readonly NameFile[]>> = { names: [], sounds: [] },
 ): Promise<void> {
   const indexSizes = partitionSizes.flat();
   if (partitionSizes.length !== PARTITIONS || indexSizes.length !== INDEX_SHARDS)
     throw new RangeError("one size per index shard is needed");
-  const manifest = { version: 1, generation, indexSizes };
+  const manifest = { version: 1, generation, indexSizes, names };
   await store.put(MANIFEST_KEY, new TextEncoder().encode(JSON.stringify(manifest)));
 }
 
@@ -827,6 +864,7 @@ export async function runImport(
   const { generation } = params;
   await step.do("check generation", () => checkGenerationStep(store, generation, owner));
   const runs: number[][] = [];
+  const nameSizes: number[][] = [];
   let editions = 0;
   let people = 0;
   let rows = 0;
@@ -843,6 +881,7 @@ export async function runImport(
         decodeStep(store, dump, generation, n, limits, first),
       );
       runs.push(result.offsets);
+      nameSizes.push(result.nameSizes);
       editions += result.editions;
       people += result.people;
       rows += result.rows;
@@ -859,7 +898,33 @@ export async function runImport(
   for (let p = 0; p < PARTITIONS; p++) {
     sizes.push(await step.do(`partition ${p}`, () => partitionStep(store, generation, p, merged)));
   }
-  await step.do("publish", () => publishStep(store, generation, sizes));
+  const names: Partial<Record<NameSet, NameFile[]>> = {};
+  for (const [s, set] of NAME_SETS.entries()) {
+    const merged: number[] = [];
+    for (const [g, { first, sizes: group }] of nameGroups(
+      nameSizes.map((n) => n[s] ?? 0),
+    ).entries())
+      merged.push(
+        await step.do(`merge ${set} ${g}`, () =>
+          nameMergeStep(store, generation, set, g, first, group),
+        ),
+      );
+    const parts = await step.do(`plan ${set}`, () => namePlanStep(store, generation, set, merged));
+    const files: NameFile[] = [];
+    for (let p = 0; p < parts; p++)
+      files.push(
+        ...(await step.do(`partition ${set} ${p}`, () =>
+          namePartitionStep(store, generation, set, p),
+        )),
+      );
+    names[set] = files;
+  }
+  await step.do("publish", () =>
+    publishStep(store, generation, sizes, {
+      names: names.names ?? [],
+      sounds: names.sounds ?? [],
+    }),
+  );
   for (let n = 0; ; n++) {
     if (await step.do(`cleanup ${n}`, () => cleanupStep(store, generation))) break;
   }

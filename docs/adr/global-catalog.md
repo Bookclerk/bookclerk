@@ -209,13 +209,46 @@ author's name and up to 8 alternate names (pen names, other spellings)
 from the authors dump, pointing at the author's person id.
 
 Prefix search for autocomplete cannot use hashed keys, so it gets a second
-layout in the same bucket: Parquet files of (normalized name, kind,
-catalog id) sorted by name, split into about 1,000 files, plus a small list
-of each file's first name that the Worker caches. A keystroke costs one
-cached footer and one row group (about 74 KB). A second set sorted by
-phonetic code serves misspelled prefixes. On the sample the two take about
-90 bytes a name, 5 to 6 GB at full scale. These queries carry the typed
+layout in the same bucket: Parquet files of (key, name, kind, catalog id)
+sorted by key as UTF-8 bytes, 60,000 rows a file in row groups of 1,500,
+under `names/<generation>/`. The `names` set's key is the normalized name;
+the `sounds` set's key is its phonetic code, with the normalized name
+beside it, and serves misspelled prefixes. The manifest lists each file's
+path, first key and size, so the Worker picks the file a prefix falls in
+without a request, reads its footer once, and reads only the row groups
+whose key statistics can hold the prefix: one cached range read of about
+70 KB per keystroke. On the sample the two sets take about 90 bytes a
+name, 5 to 6 GB at full scale.
+
+A node asks with `POST /catalog/v1/names` and a body such as
+`{"prefix": "tolki", "kind": "person", "match": "sound", "limit": 20}`
+(kind and match optional; at most 50 results), with the same token and
+rate limit as lookups. The answer lists each match as its normalized name,
+kind code and catalog id:
+
+- A prefix that may be a person's is also read with its initials joined,
+  as people's names are keyed ("J. R. R. Tolk" reads "jrr tolk"), and a
+  last single letter is tried both as the next word and as one more
+  initial. Each reading is searched and the matches merged.
+- A sound match codes the words typed so far, but leaves off the end of
+  the last word where a later letter could still change its code (c, s,
+  t, p, d, g, h, as in "th" or "ce"); with less than two settled letters
+  of a single word it matches the spelling instead.
+- One request reads at most four row groups (about 280 KB), so a broad
+  prefix with a rare kind returns what those groups hold rather than
+  reading a large part of a set. These requests carry the typed
 text, so unlike hashed lookups the Worker sees them; they are not logged.
+
+The import builds the files from name runs: each decoding step writes one
+run per set beside its index run, sorted by key, with the name forms of
+every name key it emitted. After the index phases, merge steps merge each
+set's runs (16 and at most 32 MB at a time) and write each merged run's
+sparse index (every 256th key and its byte offset). A plan step per set
+reads only the sparse indexes, picks keys that split the set into 128
+parts of about equal size, and writes each part's byte range in each
+merged run. Each partition step then fetches its ranges, merges them and
+writes its part's files. On the full dumps this adds about 30,000 bucket
+requests and 500 steps.
 
 D1, FST dictionaries, trigram indexes and static site search were
 considered and rejected: D1 would cost $7.50 to $20 a month plus about
@@ -270,7 +303,7 @@ by hand with a generation name, the URL of one dated editions dump and,
 optionally, the authors dump of the same date; never a `latest` link, so
 every range it reads comes from the same file. The authors dump is decoded
 after the editions dump, its steps numbered on from theirs, and its runs
-merge with the editions' runs. It runs in three phases:
+merge with the editions' runs. It runs in these phases:
 
 1. **Decode.** Each step fetches 8 MB of the gzip dump from the previous
    step's checkpoint, decodes about 16 MB of text, parses the lines, and
@@ -288,8 +321,10 @@ merge with the editions' runs. It runs in three phases:
    bits) of every merged run, merges the sorted slices the same way, caps
    very common name keys, and writes its 16 index files under
    `index/<generation>/`.
-4. **Publish.** The manifest is rewritten to name the new generation and
-   list the files' sizes, then the scratch objects are deleted.
+4. **Names.** The name runs become the autocomplete files (see
+   [Name index](#name-index)).
+5. **Publish.** The manifest is rewritten to name the new generation and
+   list its files, then the scratch objects are deleted.
 
 A first step claims the generation for its Workflow instance with a
 write that succeeds only if no claim exists (`claims/<generation>.json`,
@@ -297,8 +332,9 @@ kept after the import), so two imports started with the same name cannot
 both build it. Before claiming, on every attempt, it refuses a generation
 that is live or already has index files, because the Worker caches a
 generation's files as immutable by path. With title keys the whole
-import makes about 100,000 bucket and fetch requests, within the Worker's
-raised subrequest limit of 200,000, and stays near 4,000 steps.
+import makes about 100,000 bucket and fetch requests, and with the
+authors dump and the autocomplete files about 140,000, within the
+Worker's raised subrequest limit of 200,000; it stays near 4,700 steps.
 
 A full pass is about 2 CPU-hours, mostly hashing identifiers and parsing
 JSON: cents at Workers' CPU pricing. To keep it there and to keep the CDN

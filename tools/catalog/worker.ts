@@ -8,8 +8,10 @@
 
 import { importSecret, verifyToken, type Tier } from "./access.ts";
 import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
+import { MAX_NAME_BODY, parseNameRequest } from "./name-request.ts";
 import {
   FooterCache,
+  lookupNames,
   lookupPrefixes,
   MANIFEST_KEY,
   parseManifest,
@@ -23,6 +25,9 @@ export const BASE_PATH = "/catalog";
 
 /** Path of the batched lookup. */
 export const LOOKUP_PATH = `${BASE_PATH}/v1/lookup`;
+
+/** Path of autocomplete requests. */
+export const NAMES_PATH = `${BASE_PATH}/v1/names`;
 
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
@@ -164,23 +169,9 @@ async function readManifest(env: Env): Promise<Manifest | undefined> {
  * @returns The response.
  */
 async function lookup(request: Request, env: Env, deps: Deps): Promise<Response> {
-  let secret = secrets.get(env.TOKEN_SECRET);
-  if (secret === undefined) {
-    secret = importSecret(env.TOKEN_SECRET);
-    secrets.set(env.TOKEN_SECRET, secret);
-  }
   const now = deps.now();
-  const token = await verifyToken(await secret, request.headers.get("authorization"), now);
-  if (token === undefined)
-    return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
-  const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
-  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
-  if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
-    return reply("expected application/json\n", 415);
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY) return reply("body too large\n", 413);
-  const body = await readCapped(request, MAX_BODY);
-  if (body === undefined) return reply("body too large\n", 413);
+  const body = await authorizedBody(request, env, now, MAX_BODY);
+  if (body instanceof Response) return body;
   const parsed = parseLookupRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveManifest(env, now);
@@ -190,6 +181,67 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   for (const [prefix, found] of results)
     rows[formatPrefix(prefix)] = found.map((r) => [hex(r.key), r.scheme, hex(r.cid)]);
   return json({ generation: manifest.generation, rows }, 200);
+}
+
+/**
+ * Checks a POST's token, rate limit and content type, then reads its body.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param now - Current time in seconds.
+ * @param cap - Longest body accepted, in bytes.
+ * @returns The body, or the refusal to send.
+ */
+async function authorizedBody(
+  request: Request,
+  env: Env,
+  now: number,
+  cap: number,
+): Promise<string | Response> {
+  let secret = secrets.get(env.TOKEN_SECRET);
+  if (secret === undefined) {
+    secret = importSecret(env.TOKEN_SECRET);
+    secrets.set(env.TOKEN_SECRET, secret);
+  }
+  const token = await verifyToken(await secret, request.headers.get("authorization"), now);
+  if (token === undefined)
+    return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
+  const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
+  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
+    return reply("expected application/json\n", 415);
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > cap) return reply("body too large\n", 413);
+  const body = await readCapped(request, cap);
+  if (body === undefined) return reply("body too large\n", 413);
+  return body;
+}
+
+/**
+ * Answers an autocomplete request. The typed text is used and dropped,
+ * never logged.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: each entry as [name, kind code, catalog id hex].
+ */
+async function names(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_NAME_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseNameRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveManifest(env, now);
+  if (manifest === undefined) return reply("catalog not loaded\n", 503);
+  const found = await lookupNames(parsed.request, manifest, deps.readBlock, footers);
+  return json(
+    {
+      generation: manifest.generation,
+      entries: found.map((e) => [e.name === "" ? e.key : e.name, e.kind, hex(e.cid)]),
+    },
+    200,
+  );
 }
 
 /**
@@ -241,9 +293,9 @@ export async function handle(
   },
 ): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname === LOOKUP_PATH) {
+  if (url.pathname === LOOKUP_PATH || url.pathname === NAMES_PATH) {
     if (request.method !== "POST") return reply("method not allowed\n", 405, { allow: "POST" });
-    return lookup(request, env, deps);
+    return url.pathname === LOOKUP_PATH ? lookup(request, env, deps) : names(request, env, deps);
   }
   if (request.method !== "GET" && request.method !== "HEAD")
     return reply("method not allowed\n", 405, { allow: "GET, HEAD" });

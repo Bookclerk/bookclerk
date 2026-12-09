@@ -28,6 +28,9 @@ export const NAME_KINDS = {
 /** One kind of name. */
 export type NameKind = keyof typeof NAME_KINDS;
 
+/** A kind's exact scheme code, as name entries store it. */
+export type KindCode = (typeof NAME_KINDS)[NameKind];
+
 /** Which key of a name a row holds. */
 export type NameMatch = "exact" | "phonetic";
 
@@ -215,8 +218,7 @@ export function kindName(kind: NameKind, text: string): string | undefined {
       const parts = raw.split(",");
       if (parts.length === 2) raw = `${parts[1] ?? ""} ${parts[0] ?? ""}`;
       const normalized = normalizeName(raw);
-      if (normalized === undefined) return undefined;
-      return normalized.replace(/(?<=^| )([a-z]) (?=[a-z](?: |$))/g, "$1");
+      return normalized === undefined ? undefined : joinInitials(normalized);
     }
     case "series": {
       const normalized = normalizeName(cap(text, MAX_INPUT).replace(SERIES_NUMBER, ""));
@@ -224,6 +226,42 @@ export function kindName(kind: NameKind, text: string): string | undefined {
       return normalized.endsWith(" series") ? normalized.slice(0, -" series".length) : normalized;
     }
   }
+}
+
+/**
+ * Joins runs of single-letter ASCII words into one word, as people's
+ * initials are keyed: "j r r tolkien" becomes "jrr tolkien".
+ *
+ * @param normalized - A normalized name.
+ * @returns The name with its initials joined.
+ */
+export function joinInitials(normalized: string): string {
+  return normalized.replace(/(?<=^| )([a-z]) (?=[a-z](?: |$))/g, "$1");
+}
+
+/**
+ * The phonetic key prefix of a partly typed name: every name whose
+ * phonetic form starts with it may be what is being typed.
+ *
+ * The phonetic code of a word depends on letters after it (c before e,
+ * th, sch, dg, a silent initial k before n), so the last word, which may be
+ * unfinished, is coded without the letters at its end that a later letter
+ * could change (c, s, t, p, d, g, h), and dropped when fewer than two letters
+ * would be left; the words before it are complete and coded whole. A last word in another script or with digits is kept as typed,
+ * as phoneticName keeps such words.
+ *
+ * @param normalized - The normalized prefix.
+ * @returns The key prefix, or undefined when nothing settled is left (one
+ *   short word typed so far).
+ */
+export function soundPrefix(normalized: string): string | undefined {
+  const words = normalized.split(" ");
+  const last = words.pop() ?? "";
+  const done = words.map((word) => (/^[a-z]+$/.test(word) ? wordCode(word) : word));
+  if (!/^[a-z]+$/.test(last)) return [...done, last].join(" ");
+  const stem = last.replace(/[cstpdgh]+$/, "");
+  if (stem.length >= 2) return [...done, wordCode(stem)].join(" ");
+  return done.length === 0 ? undefined : `${done.join(" ")} `;
 }
 
 /**
@@ -249,15 +287,37 @@ async function hashKey(label: string): Promise<Uint8Array> {
  * @returns The keys, exact first; empty when the name normalizes to nothing.
  */
 export async function nameKeys(kind: NameKind, text: string): Promise<NameKey[]> {
-  const normalized = kindName(kind, text);
-  if (normalized === undefined) return [];
+  const forms = nameForms(kind, text);
+  if (forms === undefined) return [];
   const code = NAME_KINDS[kind];
   return [
-    { key: await hashKey(`name:${kind}:${normalized}`), scheme: code, match: "exact" },
+    { key: await hashKey(`name:${kind}:${forms.normalized}`), scheme: code, match: "exact" },
     {
-      key: await hashKey(`name:${kind}~:${phoneticName(normalized)}`),
+      key: await hashKey(`name:${kind}~:${forms.phonetic}`),
       scheme: code + 1,
       match: "phonetic",
     },
   ];
+}
+
+/** The two spellings a name is keyed and sorted under. */
+export interface NameForms {
+  /** The kind's spelling (kindName). */
+  readonly normalized: string;
+  /** Its phonetic form (phoneticName). */
+  readonly phonetic: string;
+}
+
+/**
+ * A name's keyed spelling and its phonetic form, as nameKeys hashes them
+ * and the autocomplete files sort them.
+ *
+ * @param kind - What the name names.
+ * @param text - Untrusted text.
+ * @returns The forms, or undefined when the name normalizes to nothing.
+ */
+export function nameForms(kind: NameKind, text: string): NameForms | undefined {
+  const normalized = kindName(kind, text);
+  if (normalized === undefined) return undefined;
+  return { normalized, phonetic: phoneticName(normalized) };
 }

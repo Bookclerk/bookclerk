@@ -5,7 +5,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { indexKey } from "./identifiers.ts";
-import { kindName, NAME_KINDS, nameKeys, normalizeName, phoneticName } from "./names.ts";
+import {
+  kindName,
+  NAME_KINDS,
+  nameKeys,
+  normalizeName,
+  phoneticName,
+  soundPrefix,
+} from "./names.ts";
+import { rng } from "./test-support/fuzz.ts";
 
 describe("normalizeName", () => {
   it("folds case, accents, punctuation and leading articles", () => {
@@ -112,5 +120,38 @@ describe("nameKeys", () => {
 
   it("is empty for a name that normalizes to nothing", async () => {
     assert.deepEqual(await nameKeys("series", "!!"), []);
+  });
+});
+
+describe("soundPrefix", () => {
+  it("is a prefix of the phonetic form of every name the typing can grow into", () => {
+    const rand = rng(41);
+    const letters = "aeiouckhstnpgxqzwrdyv";
+    const word = (): string =>
+      Array.from({ length: 1 + Math.floor(rand() * 9) }, () =>
+        letters.charAt(Math.floor(rand() * letters.length)),
+      ).join("");
+    for (let i = 0; i < 20_000; i++) {
+      const full = normalizeName(
+        Array.from({ length: 1 + Math.floor(rand() * 3) }, word).join(" "),
+      );
+      if (full === undefined) continue;
+      const cut = normalizeName(full.slice(0, 1 + Math.floor(rand() * full.length)));
+      if (cut === undefined || !full.startsWith(cut)) continue;
+      const key = soundPrefix(cut);
+      if (key === undefined) continue;
+      assert.ok(
+        phoneticName(full).startsWith(key),
+        `${JSON.stringify(cut)} -> ${JSON.stringify(key)} vs ${JSON.stringify(full)} -> ${phoneticName(full)}`,
+      );
+    }
+  });
+
+  it("drops a short unfinished word and keeps other scripts", () => {
+    assert.equal(soundPrefix("th"), undefined);
+    assert.equal(soundPrefix("tho"), "0");
+    assert.equal(soundPrefix("tolkien j"), "tlkn ");
+    assert.equal(soundPrefix("tolkien"), "tlkn");
+    assert.equal(soundPrefix("война"), "война");
   });
 });

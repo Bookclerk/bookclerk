@@ -23,6 +23,10 @@ plugin. The design is in the
 | `ids.ts` | Catalog ids: minting, text form, buckets |
 | `identifiers.ts` | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN) and index keys |
 | `names.ts` | Name normalization and the exact and phonetic keys of the name index |
+| `name-request.ts` | Sans-IO parser for autocomplete request bodies |
+| `name-runs.ts` | Sorted name entries the import writes between steps, with sparse indexes |
+| `name-files.ts` | The autocomplete files as Parquet: writing and prefix reads by row group |
+| `name-import.ts` | The import's autocomplete phases: merge, plan, partition |
 | `ol-dump.ts` | Sans-IO parser for Open Library dump lines |
 | `inflate.ts` | Resumable gzip decoder that stops at DEFLATE block boundaries |
 | `parquet-index.ts` | The identifier index as Parquet files: writing and lookups by row group |

@@ -1,0 +1,309 @@
+// The import's autocomplete phases
+// (docs/adr/global-catalog.md#name-index).
+//
+// Each decoding step writes one name run per set beside its index run.
+// After the index phases:
+//
+// 1. Merge: each step merges up to MERGE_GROUP name runs of one set, and at
+//    most MERGE_BYTES of them, and writes the merged run with its sparse
+//    index.
+// 2. Plan: one step per set reads every merged run's sparse index, picks
+//    split keys for NAME_PARTITIONS parts, and writes the byte range of
+//    each part in each merged run as a plan object.
+// 3. Partition: each step reads its part of every merged run, merges the
+//    slices and writes the part's name files under `names/<generation>/`.
+//
+// Steps are plain functions over a Store, like ol-import.ts's.
+
+import { MERGE_BYTES, MERGE_GROUP, type Store } from "./ol-import.ts";
+import { nameFiles, type NameFile } from "./name-files.ts";
+import {
+  decodeSparse,
+  encodeSparse,
+  keyRange,
+  mergeNameRuns,
+  sparseIndex,
+  sparseRange,
+  splitKeys,
+  type NameSet,
+} from "./name-runs.ts";
+
+/** Parts each set is split into by its plan. */
+export const NAME_PARTITIONS = 128;
+
+/** Name slices a partition step fetches at once. */
+const FETCH_CONCURRENCY = 16;
+
+/**
+ * Key of a scratch object of the name phases.
+ *
+ * @param generation - The generation being built.
+ * @param set - The set.
+ * @param kind - `run` of a decoding step, `merged` run or its `sparse`
+ *   index of a merge step, or the set's `plan`.
+ * @param step - The step's number; 0 for the plan.
+ * @returns The object key, under `import/<generation>/`.
+ */
+export function nameScratchPath(
+  generation: string,
+  set: NameSet,
+  kind: "run" | "merged" | "sparse" | "plan",
+  step: number,
+): string {
+  return `import/${generation}/${set}-${kind}/${step.toString().padStart(5, "0")}.bin`;
+}
+
+/**
+ * Key of a name file.
+ *
+ * @param generation - The generation.
+ * @param set - The set.
+ * @param part - The plan's part.
+ * @param file - The file's number within the part.
+ * @returns The key.
+ */
+export function nameFilePath(generation: string, set: NameSet, part: number, file: number): string {
+  return `names/${generation}/${set}/${part.toString().padStart(3, "0")}-${file.toString().padStart(3, "0")}.parquet`;
+}
+
+/** A merge step's share of the name runs. */
+export interface NameGroup {
+  /** The first decoding step it merges. */
+  readonly first: number;
+  /** Sizes in bytes of its runs, one per decoding step from `first`. */
+  readonly sizes: readonly number[];
+}
+
+/**
+ * Splits the decoding steps' name runs of one set into merge groups, in
+ * order: a group closes once it holds MERGE_GROUP runs or the next run
+ * would take it past `budget` bytes.
+ *
+ * @param sizes - Each decoding step's run size, by step.
+ * @param budget - Most bytes in one group; MERGE_BYTES unless a test needs less.
+ * @returns The groups.
+ */
+export function nameGroups(sizes: readonly number[], budget: number = MERGE_BYTES): NameGroup[] {
+  const groups: NameGroup[] = [];
+  let first = 0;
+  let current: number[] = [];
+  let bytes = 0;
+  sizes.forEach((size, step) => {
+    if (current.length > 0 && (current.length >= MERGE_GROUP || bytes + size > budget)) {
+      groups.push({ first, sizes: current });
+      first = step;
+      current = [];
+      bytes = 0;
+    }
+    current.push(size);
+    bytes += size;
+  });
+  if (current.length > 0) groups.push({ first, sizes: current });
+  return groups;
+}
+
+/**
+ * One name merge step.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation being built.
+ * @param set - The set.
+ * @param group - This step's group number.
+ * @param first - The group's first decoding step.
+ * @param sizes - Its runs' sizes.
+ * @returns The merged run's size in bytes.
+ * @throws Error when a run is missing or the wrong length.
+ */
+export async function nameMergeStep(
+  store: Store,
+  generation: string,
+  set: NameSet,
+  group: number,
+  first: number,
+  sizes: readonly number[],
+): Promise<number> {
+  const parts = await Promise.all(
+    sizes.map(async (size, i) => {
+      const step = first + i;
+      if (size === 0) return new Uint8Array(0);
+      const bytes = await store.get(nameScratchPath(generation, set, "run", step));
+      if (bytes === undefined || bytes.length !== size)
+        throw new Error(`${set} run of step ${step} is missing or the wrong length`);
+      return bytes;
+    }),
+  );
+  const merged = mergeNameRuns(parts);
+  parts.length = 0;
+  await store.put(nameScratchPath(generation, set, "merged", group), merged);
+  await store.put(
+    nameScratchPath(generation, set, "sparse", group),
+    encodeSparse(sparseIndex(merged)),
+  );
+  return merged.length;
+}
+
+/** A set's plan: split keys and each part's byte range in each merged run. */
+export interface NamePlan {
+  /** Split keys as hex; part p holds keys in [split p - 1, split p). */
+  readonly splits: string[];
+  /** ranges[part][run] = [start, end) bytes of that merged run. */
+  readonly ranges: [number, number][][];
+}
+
+/**
+ * Bytes as lowercase hex.
+ *
+ * @param bytes - The bytes.
+ * @returns The hex.
+ */
+function toHex(bytes: Uint8Array): string {
+  let out = "";
+  for (const b of bytes) out += b.toString(16).padStart(2, "0");
+  return out;
+}
+
+/**
+ * Hex back to bytes.
+ *
+ * @param hex - Lowercase hex of even length.
+ * @returns The bytes.
+ * @throws Error when the text is not such hex.
+ */
+function fromHex(hex: string): Uint8Array {
+  if (!/^(?:[0-9a-f]{2})*$/.test(hex)) throw new Error("malformed name plan");
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+  return out;
+}
+
+/**
+ * The plan step of one set: reads every merged run's sparse index, picks
+ * the split keys and writes the plan.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation being built.
+ * @param set - The set.
+ * @param sizes - Each merged run's size in bytes.
+ * @param parts - Parts to split into; NAME_PARTITIONS unless a test needs fewer.
+ * @returns The number of parts planned (fewer when there are few names).
+ * @throws Error when a sparse index is missing.
+ */
+export async function namePlanStep(
+  store: Store,
+  generation: string,
+  set: NameSet,
+  sizes: readonly number[],
+  parts: number = NAME_PARTITIONS,
+): Promise<number> {
+  const indexes = await Promise.all(
+    sizes.map(async (_, group) => {
+      const bytes = await store.get(nameScratchPath(generation, set, "sparse", group));
+      if (bytes === undefined) throw new Error(`${set} sparse index ${group} is missing`);
+      return decodeSparse(bytes);
+    }),
+  );
+  const splits = splitKeys(indexes, parts);
+  const bounds = [undefined, ...splits, undefined];
+  const ranges: [number, number][][] = [];
+  for (let p = 0; p + 1 < bounds.length; p++)
+    ranges.push(
+      indexes.map((points, run) => sparseRange(points, sizes[run] ?? 0, bounds[p], bounds[p + 1])),
+    );
+  const plan: NamePlan = { splits: splits.map(toHex), ranges };
+  await store.put(
+    nameScratchPath(generation, set, "plan", 0),
+    new TextEncoder().encode(JSON.stringify(plan)),
+  );
+  return ranges.length;
+}
+
+/**
+ * Reads and checks a set's plan.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation being built.
+ * @param set - The set.
+ * @returns The split keys and ranges.
+ * @throws Error when the plan is missing or malformed.
+ */
+async function readPlan(
+  store: Store,
+  generation: string,
+  set: NameSet,
+): Promise<{ splits: Uint8Array[]; ranges: [number, number][][] }> {
+  const bytes = await store.get(nameScratchPath(generation, set, "plan", 0));
+  if (bytes === undefined) throw new Error(`${set} plan is missing`);
+  let plan: unknown;
+  try {
+    plan = JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new Error("malformed name plan");
+  }
+  const { splits, ranges } = (plan ?? {}) as Partial<NamePlan>;
+  const whole = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0;
+  if (
+    !Array.isArray(splits) ||
+    !splits.every((k) => typeof k === "string") ||
+    !Array.isArray(ranges) ||
+    !ranges.every(
+      (part) =>
+        Array.isArray(part) &&
+        part.every(
+          (r) => Array.isArray(r) && r.length === 2 && whole(r[0]) && whole(r[1]) && r[0] <= r[1],
+        ),
+    )
+  )
+    throw new Error("malformed name plan");
+  return { splits: splits.map(fromHex), ranges };
+}
+
+/**
+ * One name partition step: reads its part of every merged run, merges the
+ * slices, and writes the part's name files.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation being built.
+ * @param set - The set.
+ * @param part - The plan's part.
+ * @param fileRows - Rows per name file; the default unless a test needs fewer.
+ * @returns The part's files, in order.
+ * @throws Error when the plan or a slice is missing.
+ */
+export async function namePartitionStep(
+  store: Store,
+  generation: string,
+  set: NameSet,
+  part: number,
+  fileRows?: number,
+): Promise<NameFile[]> {
+  const { splits, ranges } = await readPlan(store, generation, set);
+  const low = part === 0 ? undefined : splits[part - 1];
+  const high = splits[part];
+  const slices = (ranges[part] ?? [])
+    .map(([start, end], run) => ({ run, start, end }))
+    .filter(({ start, end }) => end > start);
+  const parts: Uint8Array[] = [];
+  for (let i = 0; i < slices.length; i += FETCH_CONCURRENCY) {
+    const fetched = await Promise.all(
+      slices.slice(i, i + FETCH_CONCURRENCY).map(async ({ run, start, end }) => {
+        const bytes = await store.get(nameScratchPath(generation, set, "merged", run), {
+          offset: start,
+          length: end - start,
+        });
+        if (bytes === undefined || bytes.length !== end - start)
+          throw new Error(`${set} merged run ${run} is missing or short`);
+        return keyRange(bytes, low, high);
+      }),
+    );
+    parts.push(...fetched);
+  }
+  const merged = mergeNameRuns(parts);
+  parts.length = 0;
+  const files: NameFile[] = [];
+  for (const { first, bytes } of nameFiles(merged, fileRows)) {
+    const path = nameFilePath(generation, set, part, files.length);
+    await store.put(path, bytes);
+    files.push({ path, first, size: bytes.length });
+  }
+  return files;
+}

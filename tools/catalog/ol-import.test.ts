@@ -9,7 +9,8 @@ import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
 import { openLibraryEditionId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
 import { crc32, InflateError } from "./inflate.ts";
 import { capNameRows, packRows, sortPacked } from "./index-runs.ts";
-import { nameKeys } from "./names.ts";
+import { buildNameRun, decodeNameRun, type NameEntry, type NameSet } from "./name-runs.ts";
+import { NAME_KINDS, nameForms, nameKeys, type KindCode, type NameKind } from "./names.ts";
 import { parseDumpLine } from "./ol-dump.ts";
 import {
   checkGenerationStep,
@@ -257,6 +258,83 @@ async function expectedRows(text: string): Promise<Uint8Array> {
 }
 
 /**
+ * The oracle for the autocomplete files: every name of the dump as an
+ * entry of each set, sorted and without duplicates.
+ *
+ * @param text - The dump.
+ * @returns Each set's entries.
+ */
+async function expectedNames(text: string): Promise<Record<NameSet, NameEntry[]>> {
+  const out: Record<NameSet, NameEntry[]> = { names: [], sounds: [] };
+  const add = (kind: NameKind, names: string[], cid: Uint8Array): void => {
+    for (const name of names) {
+      const forms = nameForms(kind, name);
+      if (forms === undefined) continue;
+      out.names.push({ key: forms.normalized, name: "", kind: NAME_KINDS[kind], cid });
+      out.sounds.push({ key: forms.phonetic, name: forms.normalized, kind: NAME_KINDS[kind], cid });
+    }
+  };
+  for (const line of text.split("\n")) {
+    const parsed = parseDumpLine(line);
+    if (!parsed.ok) continue;
+    const r = parsed.record;
+    if (r.type === "author") {
+      add(
+        "person",
+        [r.name, ...r.alternateNames.slice(0, MAX_ALTERNATE_NAMES)],
+        (await openLibraryPersonId(r.olid)).bytes,
+      );
+    } else if (r.type === "edition" && r.works[0] !== undefined) {
+      const work = (await openLibraryWorkId(r.works[0])).bytes;
+      add(
+        "title",
+        [r.title, ...(r.subtitle === undefined ? [] : [`${r.title} ${r.subtitle}`])],
+        work,
+      );
+      add("series", r.series.slice(0, MAX_SERIES), work);
+    }
+  }
+  return {
+    names: decodeNameRun(buildNameRun(out.names)),
+    sounds: decodeNameRun(buildNameRun(out.sounds)),
+  };
+}
+
+/**
+ * Every entry of a published set, read back from its name files.
+ *
+ * @param store - The bucket.
+ * @param set - The set.
+ * @returns The entries, in file order.
+ */
+async function publishedNames(store: MemoryStore, set: NameSet): Promise<NameEntry[]> {
+  const manifest = parseManifest(
+    JSON.parse(new TextDecoder().decode(store.objects.get(MANIFEST_KEY))),
+  );
+  assert.ok(manifest);
+  const out: NameEntry[] = [];
+  for (const listed of manifest.names[set]) {
+    const bytes = store.objects.get(listed.path);
+    assert.equal(bytes?.length, listed.size);
+    const buffer = bytes!.slice().buffer;
+    const file = {
+      byteLength: listed.size,
+      slice: async (s: number, e?: number): Promise<ArrayBuffer> => buffer.slice(s, e),
+    };
+    const rows = await parquetReadObjects({ file, utf8: false });
+    assert.equal(rows[0]?.["key"], listed.first);
+    for (const row of rows)
+      out.push({
+        key: row["key"] as string,
+        name: row["name"] as string,
+        kind: row["kind"] as KindCode,
+        cid: row["cid"] as Uint8Array,
+      });
+  }
+  return out;
+}
+
+/**
  * Every row of a published generation, read back from its index files.
  *
  * @param store - The bucket.
@@ -316,6 +394,12 @@ describe("Open Library import", () => {
     const expected = await expectedRows(text + authors);
     assert.equal(summary.rows >= expected.length / 33, true);
     assert.deepEqual(await publishedRows(store), expected);
+    const expectedSets = await expectedNames(text + authors);
+    assert.ok(expectedSets.names.some((e) => e.kind === NAME_KINDS.person));
+    assert.ok(expectedSets.names.some((e) => e.kind === NAME_KINDS.series));
+    for (const set of ["names", "sounds"] as const)
+      assert.deepEqual(await publishedNames(store, set), expectedSets[set], set);
+    assert.ok(names.includes("plan sounds") && names.includes("partition names 1"));
     assert.ok(names.includes("publish") && names.includes("partition 255"));
     // More runs than one merge group, so partitions read several merged runs.
     assert.ok(names.includes("merge 1"), `${summary.steps} steps`);
