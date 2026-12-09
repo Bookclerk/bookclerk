@@ -1039,6 +1039,7 @@ mod tests {
             max_batch_records: 100,
             max_record_bytes: 1 << 16,
             flush_interval: 10,
+            store: false,
         };
         let installed: DestinationsByName<_> = [
             ("otlp".to_string(), table(&ObservabilitySignalKind::ALL)),

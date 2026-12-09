@@ -662,6 +662,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
             ["max_batch_records", int(observability, "max_batch_records", 10_000)],
             ["max_record_bytes", int(observability, "max_record_bytes", 256 * 1024)],
             ["flush_interval", int(observability, "flush_interval", 10)],
+            ["store", trueOnly(observability, "store")],
           ])
         : undefined,
     ],

@@ -1299,6 +1299,7 @@ _OBSERVABILITY_KEYS = (
     "max_batch_records",
     "max_record_bytes",
     "flush_interval",
+    "store",
 )
 """Keys an ``[observability]`` table may carry."""
 
@@ -1438,6 +1439,13 @@ def _validate_observability(m: dict[str, Any]) -> None:
         raise ValueError(
             "plugin.toml: an observability destination binds a database or bucket only "
             "with no network access"
+        )
+    store = table.get("store")
+    if store is not None and not isinstance(store, bool):
+        raise ValueError("plugin.toml: `[observability].store` must be a boolean")
+    if store is True and (not m.get("buckets") or reaches_network):
+        raise ValueError(
+            "plugin.toml: an observability store binds a bucket and reaches no network"
         )
 
 

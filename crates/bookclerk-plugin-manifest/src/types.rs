@@ -540,6 +540,12 @@ pub struct ObservabilityManifest {
     /// [`MAX_OBSERVABILITY_FLUSH_SECONDS`].
     #[serde(default = "default_observability_flush_seconds")]
     pub flush_interval: u32,
+    /// Whether the plugin is a local store: the host routes every signal
+    /// whose `persist` setting is on to it (without naming it in the
+    /// settings document) and sends it observability queries. A store
+    /// binds at least one bucket and reaches no network.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub store: bool,
 }
 
 impl ObservabilityManifest {
@@ -3112,6 +3118,11 @@ impl PluginManifest {
             return Err(Error::message(
                 "plugin.toml: an observability destination binds a database or bucket only \
                  with no network access",
+            ));
+        }
+        if table.store && (self.buckets.is_empty() || self.reaches_network()) {
+            return Err(Error::message(
+                "plugin.toml: an observability store binds a bucket and reaches no network",
             ));
         }
         Ok(())
