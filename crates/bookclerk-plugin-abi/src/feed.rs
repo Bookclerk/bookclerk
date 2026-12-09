@@ -55,7 +55,7 @@ pub enum FeedField {
     /// `attribution.label` was empty or over [`MAX_FEED_TEXT_BYTES`].
     AttributionLabel,
     /// `attribution.url` was over [`MAX_FEED_URL_BYTES`] or not `https://`
-    /// with a host.
+    /// with a host (an optional port, no user info).
     AttributionUrl,
     /// `mediaKinds` named `unspecified` or a kind twice.
     MediaKinds,
@@ -261,15 +261,47 @@ pub fn validate_feed_list(list: &FeedList) -> Result<(), FeedReplyError> {
     Ok(())
 }
 
-/// Whether `url` is `https://` followed by a host: the part before the
-/// first `/`, `?` or `#` is not empty.
+/// Whether `url` is `https://` followed by a real authority.
+///
+/// The authority is the part before the first `/`, `?` or `#`. It must be
+/// a host, optionally followed by `:` and one to five digits of port, and
+/// carry no user info (`@`). The host is either one or more ASCII letters,
+/// digits, `-` and `.`, or a bracketed IP literal (`[` then hex digits, `:`
+/// and `.`, then `]`). So `https://:443`, `https://@example.com` and
+/// `https://[]` are refused.
 fn attribution_url_ok(url: &str) -> bool {
-    url.strip_prefix("https://").is_some_and(|rest| {
-        rest.bytes()
-            .take_while(|b| !matches!(b, b'/' | b'?' | b'#'))
-            .count()
-            > 0
-    })
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = if let Some(literal) = authority.strip_prefix('[') {
+        let Some((inside, after)) = literal.split_once(']') else {
+            return false;
+        };
+        let inside_ok = !inside.is_empty()
+            && inside
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'));
+        if !inside_ok {
+            return false;
+        }
+        (inside, after)
+    } else {
+        let split = authority.find(':').unwrap_or(authority.len());
+        let (name, after) = authority.split_at(split);
+        let name_ok = name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'));
+        if !name_ok {
+            return false;
+        }
+        (name, after)
+    };
+    let port_ok = port.is_empty()
+        || port.strip_prefix(':').is_some_and(|digits| {
+            (1..=5).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+        });
+    !host.is_empty() && port_ok
 }
 
 /// Days in `month` (1 to 12) of `year`, by the Gregorian calendar.
@@ -715,5 +747,36 @@ mod tests {
         assert_eq!(decode_feed_page_bytes(&bytes).expect("decode page"), one);
         assert!(decode_feed_list_bytes(b"short").is_err());
         assert!(decode_feed_page_bytes(b"short").is_err());
+    }
+    #[test]
+    fn attribution_urls_need_a_real_host() {
+        for good in [
+            "https://lists.example",
+            "https://lists.example:8443/fiction?week=1#top",
+            "https://[2001:db8::1]/lists",
+            "https://[::1]:443",
+            "https://a#b",
+        ] {
+            assert!(attribution_url_ok(good), "{good}");
+        }
+        for bad in [
+            "https://",
+            "https://:443",
+            "https://:443/lists",
+            "https://user@lists.example",
+            "https://@lists.example",
+            "https://[]",
+            "https://[::1",
+            "https://[::1]]",
+            "https://[::1]x",
+            "https://lists.example:",
+            "https://lists.example:123456",
+            "https://lists.example:1:2",
+            "https://lists example",
+            "https://bücher.example",
+            "http://lists.example",
+        ] {
+            assert!(!attribution_url_ok(bad), "{bad}");
+        }
     }
 }

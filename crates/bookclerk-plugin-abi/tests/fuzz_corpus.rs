@@ -3933,6 +3933,42 @@ fn feed_reply_seeds_are_current() {
                 }],
             },
         ),
+        (
+            "list_port_only_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://:443/lists".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_userinfo_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://user@lists.example".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_ip_literal_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://[2001:db8::1]:8443/lists".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
     ];
     let pages: Vec<(&str, u8, &str, FeedPage)> = vec![
         ("page_first.bin", 2, "", first.clone()),

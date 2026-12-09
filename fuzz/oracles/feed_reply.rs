@@ -75,15 +75,21 @@ fn list_kept(list: &FeedList) -> bool {
         })
 }
 
-/// An attribution URL restated: `https://`, then a host that ends at the
-/// first `/`, `?`, `#` or the end and is not empty.
+/// The attribution URL rule restated with a regular expression: `https://`,
+/// then a host name of letters, digits, `-` and `.`, or a bracketed IP
+/// literal of hex digits, `:` and `.`, then an optional port of one to five
+/// digits, then the end or a `/`, `?` or `#`. No user info.
 fn url_kept(url: &str) -> bool {
-    if url.get(..8) != Some("https://") {
-        return false;
-    }
-    let rest = &url[8..];
-    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    end > 0
+    static AUTHORITY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    AUTHORITY
+        .get_or_init(|| {
+            #[allow(clippy::expect_used)] // A fixed pattern that compiles.
+            regex::Regex::new(
+                r"^https://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:[/?#]|$)",
+            )
+            .expect("the authority pattern compiles")
+        })
+        .is_match(url)
 }
 
 /// A list date restated: empty, or four digits, a dash, two-digit month and

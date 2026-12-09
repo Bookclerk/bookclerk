@@ -1687,11 +1687,18 @@ async fn fetch_one_store(
                 tracing::debug!(store = %id, error = %err, "empty feed cache write failed");
             }
         }
-        if let Some(answer) = answer {
-            complete &= answer.complete;
-            let hits = answer.candidates;
-            answered += usize::from(!hits.is_empty());
-            out.extend(hits.into_iter().filter(|p| keep(p)));
+        match answer {
+            Some(answer) => {
+                complete &= answer.complete;
+                let hits = answer.candidates;
+                answered += usize::from(!hits.is_empty());
+                out.extend(hits.into_iter().filter(|p| keep(p)));
+            }
+            // A feed the store failed to read (any page) leaves this fetch
+            // incomplete, so the feed's saved candidates stay until a read
+            // succeeds instead of giving way to the other answers.
+            None if asked => complete = false,
+            None => {}
         }
     }
     // What the subject follows, from the pool: no store call, and the
@@ -8815,6 +8822,10 @@ mod tests {
         no_feeds: bool,
         /// `readFeed` answers the list with no entries.
         emptied: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        /// `readFeed` fails every page after the first, and a genre search
+        /// answers one title (another call that succeeds); otherwise the
+        /// search answers nothing.
+        fail_later_pages: bool,
     }
 
     #[async_trait::async_trait]
@@ -8879,6 +8890,23 @@ mod tests {
             true
         }
 
+        async fn search_catalog(
+            &self,
+            _opts: &CatalogSearchOpts,
+        ) -> bookclerk_source::Result<Vec<CatalogHit>> {
+            if !self.fail_later_pages {
+                return Ok(Vec::new());
+            }
+            Ok(vec![CatalogHit {
+                product_id: "found".into(),
+                title: "Found by genre".into(),
+                work_kind: bookclerk_source::records::WorkKind::Book,
+                expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+                media_kind: bookclerk_source::records::MediaKind::Audio,
+                ..CatalogHit::default()
+            }])
+        }
+
         async fn list_feeds(
             &self,
         ) -> bookclerk_source::Result<Vec<bookclerk_plugin_abi::FeedDescriptor>> {
@@ -8905,6 +8933,9 @@ mod tests {
         ) -> bookclerk_source::Result<Option<bookclerk_source::FeedHits>> {
             self.read.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(query.feed_id, "top");
+            if self.fail_later_pages && !query.cursor.is_empty() {
+                return Err(bookclerk_source::SourceError::api("page two failed"));
+            }
             let hit = |n: u32, media_kind| bookclerk_source::FeedHit {
                 rank: n,
                 previous_rank: None,
@@ -8942,6 +8973,7 @@ mod tests {
             endless: false,
             no_feeds: false,
             emptied: std::sync::Arc::default(),
+            fail_later_pages: false,
         }));
         let none = HashSet::new();
         let mut feeds = Vec::new();
@@ -9011,6 +9043,7 @@ mod tests {
             endless: true,
             no_feeds: false,
             emptied: std::sync::Arc::default(),
+            fail_later_pages: false,
         };
         let feed = bookclerk_library::StoreFeed {
             store_key: "test:lists".into(),
@@ -9057,6 +9090,7 @@ mod tests {
             endless: false,
             no_feeds: false,
             emptied: std::sync::Arc::default(),
+            fail_later_pages: false,
         }));
         let opts = RecommendOptions::default();
         fetch_subject_candidates(&library, &registry, &subject, &opts)
@@ -9111,6 +9145,7 @@ mod tests {
             endless: false,
             no_feeds: true,
             emptied: std::sync::Arc::default(),
+            fail_later_pages: false,
         }));
         let opts = RecommendOptions::default();
         for _ in 0..2 {
@@ -9134,6 +9169,7 @@ mod tests {
             endless: false,
             no_feeds: false,
             emptied: emptied.clone(),
+            fail_later_pages: false,
         }));
         let opts = RecommendOptions::default();
         fetch_subject_candidates(&library, &registry, &subject, &opts)
@@ -9158,6 +9194,7 @@ mod tests {
             endless: false,
             no_feeds: false,
             emptied: emptied.clone(),
+            fail_later_pages: false,
         };
         let pages = std::sync::atomic::AtomicUsize::new(0);
         let hits = read_feed_hits(&library, None, &store, &feeds[0], 1, &pages)
@@ -9169,5 +9206,42 @@ mod tests {
             .unwrap();
         let cached = library.get_discover_store_call(&key, day).await.unwrap();
         assert_eq!(cached.map(|hits| hits.len()), Some(0));
+    }
+    #[tokio::test]
+    async fn a_feed_whose_later_page_fails_leaves_the_fetch_incomplete() {
+        let (library, _alice) = two_member_library().await;
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let store = FeedStore {
+            listed: std::sync::Arc::default(),
+            read: read.clone(),
+            endless: true,
+            no_feeds: false,
+            emptied: std::sync::Arc::default(),
+            fail_later_pages: true,
+        };
+        let genres = vec!["Mystery".to_string()];
+        let plan = FetchPlan {
+            seeds: &[],
+            taste_genres: &[],
+            starter_genres: &genres,
+            region: "us",
+            budget: 6,
+            allowance: None,
+            exclude_series_sets: false,
+            followed: None,
+        };
+        let fetched = fetch_one_store(&library, &store, &plan).await;
+        // The second page was asked for and failed.
+        assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // The genre search answered, but the failed feed keeps the fetch
+        // incomplete, so the feed's saved candidates are not replaced.
+        assert!(fetched.answered);
+        assert!(!fetched.complete);
+        let titles: Vec<&str> = fetched
+            .candidates
+            .iter()
+            .map(|p| p.candidate.title.as_str())
+            .collect();
+        assert_eq!(titles, ["Found by genre"]);
     }
 }
