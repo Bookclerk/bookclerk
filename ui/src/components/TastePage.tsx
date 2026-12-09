@@ -509,12 +509,9 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
             <h3 className="flex items-center gap-2 font-display text-base font-semibold text-ink">
               {axis.name}
               {axis.new ? (
-                <Badge
-                  className="bg-teal/15 text-ink normal-case tracking-normal"
-                  title="All of its books are among your newest"
-                >
-                  New
-                </Badge>
+                <span title="All of its books are among your newest">
+                  <Badge className="bg-teal/15 text-ink normal-case tracking-normal">New</Badge>
+                </span>
               ) : null}
             </h3>
             {axis.renamed ? (
