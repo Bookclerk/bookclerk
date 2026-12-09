@@ -231,6 +231,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.observability_query_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "A local store's query reply (column names and rows of typed cells, checked against the column, row and byte caps before the host serves them)"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.observability_settings]
 crate = "bookclerk-observability"
 boundary = "The library's observability settings document an operator sends: its tables, options, rates, levels, destination names and routes"
