@@ -83,9 +83,6 @@ const NAME_NEAR: f64 = 0.05;
 /// works less its share among the person's other works.
 const NAME_MIN_DISTINCT: f64 = 0.2;
 
-/// Characters of a description read for phrases: what is embedded of it.
-const PHRASE_DESCRIPTION_CHARS: usize = crate::embed::EMBED_DESCRIPTION_MAX_CHARS;
-
 /// Words a description phrase may not hold.
 const STOPWORDS: [&str; 62] = [
     "a", "an", "the", "of", "and", "or", "in", "on", "to", "for", "with", "by", "from", "at", "is",
@@ -734,30 +731,11 @@ impl AxisBook {
     }
 }
 
-/// The words of a description, as much of it as is embedded, without
-/// its markup.
+/// The words of a description as it is embedded: markup removed and as
+/// many pieces as are embedded ([`crate::embed::description_chunks`]).
 fn description_words(description: &str) -> Vec<String> {
-    let mut text = String::new();
-    let mut kept = 0usize;
-    let mut in_tag = false;
-    for c in description.chars() {
-        match c {
-            '<' => in_tag = true,
-            '>' if in_tag => {
-                in_tag = false;
-                text.push(' ');
-                kept += 1;
-            }
-            _ if in_tag => {}
-            _ => {
-                text.push(c);
-                kept += 1;
-            }
-        }
-        if kept >= PHRASE_DESCRIPTION_CHARS {
-            break;
-        }
-    }
+    let text =
+        crate::embed::description_chunks(&crate::embed::plain_description(description)).join(" ");
     text.split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’'))
         .map(|word| word.trim_matches(['\'', '’']))
         .filter(|word| !word.is_empty())

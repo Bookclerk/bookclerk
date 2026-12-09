@@ -341,20 +341,25 @@ fn kmeans(points: &[Vec<f32>], centres: Vec<Vec<f32>>, min_works: usize) -> Vec<
 /// closer it sits to its own group's centre than to the nearest other
 /// (the simplified silhouette), averaged. 0 for one group.
 fn score(points: &[Vec<f32>], assigned: &[usize]) -> f64 {
-    let centres: Vec<Vec<f32>> = centres_of(points, assigned).into_iter().flatten().collect();
-    if centres.len() < 2 {
+    // A group whose works cancel out has no centre: its works score 0.
+    let centres = centres_of(points, assigned);
+    if centres.iter().flatten().count() < 2 {
         return 0.0;
     }
     let total: f64 = points
         .iter()
         .zip(assigned)
         .map(|(point, own)| {
-            let a = 1.0 - f64::from(dot(&centres[*own], point));
+            let Some(Some(mine)) = centres.get(*own) else {
+                return 0.0;
+            };
+            let a = 1.0 - f64::from(dot(mine, point));
             let b = centres
                 .iter()
                 .enumerate()
                 .filter(|(group, _)| group != own)
-                .map(|(_, centre)| 1.0 - f64::from(dot(centre, point)))
+                .filter_map(|(_, centre)| centre.as_ref())
+                .map(|centre| 1.0 - f64::from(dot(centre, point)))
                 .fold(f64::INFINITY, f64::min);
             let widest = a.max(b);
             if widest > 0.0 && b.is_finite() {
@@ -639,6 +644,7 @@ fn emerge(
     if tightness(&vectors) < median {
         return assigned;
     }
+    let before = assigned.clone();
     let new = groups;
     for at in &candidates {
         assigned[*at] = new;
@@ -670,7 +676,14 @@ fn emerge(
                 .flatten()
                 .filter(|group| cost[new] >= RESPLIT_MARGIN * cost[*group])
         });
-        let Some(freed) = freed else { break };
+        let Some(freed) = freed else {
+            // A full level whose cheapest group outweighs the newcomer
+            // keeps its groups: the new interest is not taken.
+            if live.len() > limits.most {
+                return before;
+            }
+            break;
+        };
         let centres = centres_of(&points.vectors, &assigned);
         for at in 0..points.len() {
             if assigned[at] != freed {
@@ -723,6 +736,10 @@ fn group(
     recent: &HashMap<String, bool>,
     subject: u64,
 ) -> Vec<Vec<usize>> {
+    // Today's grouping is the install's, with no check of its own.
+    if grouping == Grouping::Today {
+        return cluster(seeds);
+    }
     let points = Points::of(seeds);
     if points.len() < AXIS_MIN_WORKS {
         return Vec::new();
@@ -1274,8 +1291,9 @@ fn new_interest_table(
         let mut total = 0;
         for at in 0..kinds.len().min(scale.kinds) {
             for draw in 0..3_u64 {
-                let mut dice =
-                    Dice((0xbeef_u64 << 16) ^ (u64::try_from(at).unwrap_or(0) << 4) ^ draw | 1);
+                let mut dice = Dice(
+                    ((0xbeef_u64 << 16) ^ (u64::try_from(at).unwrap_or(0) << 4) ^ (draw << 1)) | 1,
+                );
                 let old: Vec<Seed> = (0..3)
                     .flat_map(|i| {
                         let books = &kinds[(at + i) % kinds.len()].1;
@@ -1374,7 +1392,12 @@ fn large_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], s
                 let (a, a_books) = &kinds[at];
                 let (b, b_books) = &kinds[(at + 1) % kinds.len()];
                 let (c, c_books) = &kinds[(at + 2) % kinds.len()];
-                let mut dice = Dice(0x1a2b_3c4d ^ u64::try_from(*size + draw).unwrap_or(0) | 1);
+                let mut dice = Dice(
+                    (0x1a2b_3c4d
+                        ^ (u64::try_from(*size).unwrap_or(0) << 4)
+                        ^ (u64::try_from(draw).unwrap_or(0) << 1))
+                        | 1,
+                );
                 let mut seeds: Vec<(usize, f64)> = dice
                     .draw(a_books, 15)
                     .into_iter()

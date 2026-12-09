@@ -74,11 +74,6 @@ const EMBED_CHUNK_CHARS: usize = 1600;
 /// characters.
 const EMBED_MAX_CHUNKS: usize = 16;
 
-/// Most characters of a description that are embedded
-/// ([`EMBED_CHUNK_CHARS`] times [`EMBED_MAX_CHUNKS`]); also what axis
-/// naming reads of it.
-pub(crate) const EMBED_DESCRIPTION_MAX_CHARS: usize = EMBED_CHUNK_CHARS * EMBED_MAX_CHUNKS;
-
 /// How long a text vector may go unused before it is pruned.
 pub const TEXT_VECTOR_MAX_AGE: chrono::Duration = chrono::Duration::days(14);
 
@@ -235,17 +230,20 @@ pub struct EmbedFields<'a> {
 /// it is.
 #[must_use]
 pub fn embed_text(fields: &EmbedFields<'_>) -> String {
-    let present = |field: Option<&str>| {
+    // The marks that part a text are never part of a field, so a store
+    // that sends one cannot cut a book's text where it is not cut.
+    let unmarked = |field: &str| {
         field
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(str::to_string)
+            .replace([KIND_MARK, CHUNK_MARK], " ")
+            .trim()
+            .to_string()
     };
+    let present = |field: Option<&str>| field.map(unmarked).filter(|text| !text.is_empty());
     let description = fields
         .description
         .map(plain_description)
         .filter(|text| !text.is_empty());
-    let mut parts = vec![fields.title.trim().to_string()];
+    let mut parts = vec![unmarked(fields.title)];
     if present(fields.genres).is_none() && description.is_none() {
         parts.extend(present(fields.authors));
         parts.extend(present(fields.series));
@@ -273,7 +271,7 @@ pub fn embed_text(fields: &EmbedFields<'_>) -> String {
 /// while they fit; a sentence longer than a piece is cut at a space
 /// where it has one, else at the length. Whatever follows the last piece
 /// is left out.
-fn description_chunks(description: &str) -> Vec<String> {
+pub(crate) fn description_chunks(description: &str) -> Vec<String> {
     let mut chunks: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut current_chars = 0usize;
@@ -493,9 +491,11 @@ fn with_kind(mut text: Vec<f32>, kind: &[f32]) -> Vec<f32> {
 
 /// A description as the model reads it: markup dropped (everything
 /// between `<` and `>`), the common entities decoded, and runs of white
-/// space made one space. Stores send descriptions as HTML, and the tags
-/// would otherwise use up the characters a description is cut to.
-fn plain_description(description: &str) -> String {
+/// space and control characters made one space. Stores send descriptions
+/// as HTML, and the tags would otherwise fill the pieces a description is
+/// cut into; a control character could be taken for a mark that parts a
+/// text.
+pub(crate) fn plain_description(description: &str) -> String {
     let mut text = String::with_capacity(description.len());
     let mut in_tag = false;
     for c in description.chars() {
@@ -505,6 +505,7 @@ fn plain_description(description: &str) -> String {
                 in_tag = false;
                 text.push(' ');
             }
+            _ if !in_tag && c.is_control() => text.push(' '),
             _ if !in_tag => text.push(c),
             _ => {}
         }
@@ -1296,10 +1297,13 @@ mod tests {
         assert_eq!(chunks.concat(), solid);
 
         // A description past what is embedded keeps its first pieces.
-        let huge = "x".repeat(EMBED_DESCRIPTION_MAX_CHARS * 2);
+        let huge = "x".repeat((EMBED_CHUNK_CHARS * EMBED_MAX_CHUNKS) * 2);
         let chunks = description_chunks(&huge);
         assert_eq!(chunks.len(), EMBED_MAX_CHUNKS);
-        assert_eq!(chunks.concat(), "x".repeat(EMBED_DESCRIPTION_MAX_CHARS));
+        assert_eq!(
+            chunks.concat(),
+            "x".repeat(EMBED_CHUNK_CHARS * EMBED_MAX_CHUNKS)
+        );
         let many = vec!["A short one."; 10_000].join(" ");
         assert_eq!(description_chunks(&many).len(), EMBED_MAX_CHUNKS);
         assert!(description_chunks("").is_empty());
@@ -1350,6 +1354,18 @@ mod tests {
         let mean = mean_of(&[vec![2.0, 0.0], vec![0.0, 0.0], vec![1.0]]);
         assert_eq!(mean, vec![1.0, 0.0]);
         assert!(mean_of(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_mark_a_store_sends_does_not_cut_the_text() {
+        let text = embed_text(&EmbedFields {
+            title: "Foo\u{1f}",
+            genres: Some("Science\u{1e}Fiction"),
+            description: Some("One.\u{1f}Two."),
+            ..EmbedFields::default()
+        });
+        assert_eq!(text, "Foo\nScience Fiction\nOne. Two.\u{1e}Science Fiction");
+        assert_eq!(KindPlan::of(&[text]).texts().len(), 2);
     }
 
     #[test]

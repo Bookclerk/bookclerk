@@ -43,7 +43,8 @@ pub struct RadarRequest {
     /// Its genres or categories, as one line.
     #[schema(example = "Science Fiction, Classics")]
     pub genres: Option<String>,
-    /// Its synopsis; only the first 1,200 characters are read.
+    /// Its synopsis, embedded whole in pieces; the text fields take at
+    /// most 16,384 bytes together.
     #[schema(example = "An envoy is sent to a planet of perpetual winter.")]
     pub description: Option<String>,
 }

@@ -11,8 +11,8 @@ Steps (each cached in the work folder, so a rerun skips what is done):
   4. export  - writes <out>/<model>/{v3,t1,t2}.tsv and long.txt in the
                harness's six-field format, int8 hex vectors.
 
-usage: build_fixture.py <work dir> <out dir> <embed binary> <models dir> <onnxruntime lib> <model id>...
-       build_fixture.py fetch-sub <work dir>
+usage: taste_grouping_fixture.py <work dir> <out dir> <embed binary> <models dir> <onnxruntime lib> <model id>...
+       taste_grouping_fixture.py fetch-sub <work dir>
 
 With TASTE_FIXTURE_SET=sub the script builds the sub-genre fixture instead:
 twenty close kinds (time travel beside dystopias, vampires beside
@@ -30,6 +30,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from typing import Any, Callable
 
 UA = {"User-Agent": "taste-eval/0.1 (research script)"}
 # The harness's kinds (taste_eval.rs KINDS) and the words that name them.
@@ -65,8 +66,8 @@ WANT_PER_KIND = 420
 CHUNK_CHARS = 1600
 # Seconds each detail thread waits between requests (Open Library asks
 # identified clients to stay near three requests a second).
-DETAIL_PAUSE = 0.0
-THREADS = 4
+DETAIL_PAUSE = 0.6
+THREADS = 2
 WORKS_FILE = "works.json"
 
 # The sub-genre set: close kinds in five families, each its own kind.
@@ -104,7 +105,7 @@ if SUB:
     WORKS_FILE = "works-sub.json"
 
 
-def get(url):
+def get(url: str) -> Any:
     for attempt in range(4):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=40) as r:
@@ -114,12 +115,12 @@ def get(url):
     return None
 
 
-def kinds_of(line):
+def kinds_of(line: str) -> list[str]:
     line = line.lower()
     return [k for k, words in KINDS if any(w in line for w in words)]
 
 
-def clean(desc):
+def clean(desc: Any) -> str:
     if isinstance(desc, dict):
         desc = desc.get("value")
     if not desc:
@@ -132,7 +133,7 @@ def clean(desc):
     return desc
 
 
-def fetch(work):
+def fetch(work: str) -> list[dict[str, Any]]:
     path = os.path.join(work, WORKS_FILE)
     if os.path.exists(path):
         return json.load(open(path))
@@ -152,7 +153,7 @@ def fetch(work):
             print(kind, subject, len(works), file=sys.stderr)
     single = [w for w in works.values() if len(w["kinds"]) == 1]
 
-    def detail(w):
+    def detail(w: dict[str, Any]) -> dict[str, Any]:
         d = get(f"https://openlibrary.org{w['key']}.json") or {}
         time.sleep(DETAIL_PAUSE)
         w["description"] = clean(d.get("description"))
@@ -180,7 +181,11 @@ def fetch(work):
     return out
 
 
-def fetch_sub_details(path, single, detail):
+def fetch_sub_details(
+    path: str,
+    single: list[dict[str, Any]],
+    detail: Callable[[dict[str, Any]], dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Details for the sub-genre set, a kind at a time until it has enough.
 
     Asks only for as many works as a kind still needs (with room for the
@@ -189,7 +194,7 @@ def fetch_sub_details(path, single, detail):
     """
     names = {w.lower() for kind, _, subjects in SUB_KINDS for w in [kind] + [x.replace("_", " ") for x in subjects]}
 
-    def foreign(subject):
+    def foreign(subject: str) -> bool:
         low = subject.lower()
         return any(name in low for name in names)
 
@@ -218,41 +223,57 @@ def fetch_sub_details(path, single, detail):
     return out
 
 
-def chunks(desc):
-    sentences = re.split(r"(?<=[.!?])\s+", desc)
-    parts, cur = [], ""
-    for s in sentences:
-        while len(s) > CHUNK_CHARS:
+CHUNK_MOST = 16
+
+
+def chunks(desc: str) -> list[str]:
+    """Pieces of a description, cut as `description_chunks` in embed.rs cuts.
+
+    Whole sentences while they fit in CHUNK_CHARS; a longer sentence is cut
+    at a space in the piece's second half, else at the length; at most
+    CHUNK_MOST pieces.
+    """
+    sentences = [x for x in re.split(r"(?<=[.!?]) ", desc) if x.strip()]
+    parts: list[str] = []
+    cur = ""
+    for sentence in sentences:
+        rest = sentence.strip()
+        while rest and len(parts) < CHUNK_MOST:
+            joined = len(rest) if not cur else len(cur) + 1 + len(rest)
+            if joined <= CHUNK_CHARS:
+                cur = rest if not cur else cur + " " + rest
+                break
             if cur:
                 parts.append(cur)
                 cur = ""
-            parts.append(s[:CHUNK_CHARS])
-            s = s[CHUNK_CHARS:]
-        if len(cur) + len(s) + 1 > CHUNK_CHARS and cur:
-            parts.append(cur)
-            cur = s
-        else:
-            cur = (cur + " " + s).strip()
-    if cur:
+                continue
+            cut = rest[:CHUNK_CHARS].rfind(" ")
+            if cut < CHUNK_CHARS // 2:
+                cut = min(CHUNK_CHARS, len(rest))
+            parts.append(rest[:cut].rstrip())
+            rest = rest[cut:].lstrip()
+        if len(parts) >= CHUNK_MOST:
+            break
+    if cur and len(parts) < CHUNK_MOST:
         parts.append(cur)
-    return parts or [""]
+    return parts[:CHUNK_MOST] or [""]
 
 
-def unit(v):
+def unit(v: list[float]) -> list[float]:
     n = math.sqrt(sum(x * x for x in v))
     return [x / n for x in v] if n > 0 else v
 
 
-def add(a, b):
+def add(a: list[float], b: list[float]) -> list[float]:
     return [x + y for x, y in zip(a, b)]
 
 
-def hexed(v):
+def hexed(v: list[float]) -> str:
     m = max(abs(x) for x in v) or 1.0
     return "".join("%02x" % (round(x / m * 127) & 0xFF) for x in v)
 
 
-def main():
+def main() -> None:
     if sys.argv[1:2] == ["fetch-sub"]:
         os.makedirs(sys.argv[2], exist_ok=True)
         fetch(sys.argv[2])
@@ -263,7 +284,7 @@ def main():
     texts = []
     index = {}
 
-    def want(t):
+    def want(t: str) -> int:
         if t not in index:
             index[t] = len(texts)
             texts.append(t)

@@ -81306,7 +81306,7 @@
           },
           "description": {
             "type": "string",
-            "description": "Its synopsis; only the first 1,200 characters are read.",
+            "description": "Its synopsis, embedded whole in pieces; the text fields take at\nmost 16,384 bytes together.",
             "example": "An envoy is sent to a planet of perpetual winter.",
             "nullable": true
           }
