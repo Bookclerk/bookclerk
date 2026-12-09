@@ -64,6 +64,39 @@ const MIN_SCORE: f64 = 0.05;
 /// for them; it takes three to make a shape.
 const BROAD_LEAST: usize = 3;
 
+/// How many times the median recency weight ([`recency`]) a work must
+/// weigh to be looked at as the start of a new interest.
+const NEWER: f64 = 1.5;
+
+/// Where the bar for "held by a group" sits among the groups' own works:
+/// they are sorted by how alike each is to its group's centre, and the
+/// one `1 / LOOSE_SHARE` of the way up is the bar. A new work under it
+/// sits further from every group than all but that share of the groups'
+/// own works sit from theirs.
+const LOOSE_SHARE: usize = 20;
+
+/// How tightly a new interest's works must sit together, as a share of
+/// the median group's tightness; a loose work joins the newest one when
+/// it is that alike to it.
+const REACH: f64 = 0.8;
+
+/// How many of a taste's newest signals all of an interest's works must
+/// be among for it to be new. Once about half as many newer signals have
+/// come in, it is not.
+pub const NEW_SIGNALS: usize = 20;
+
+/// How much a work counts for how new its signal is: `1 / log2(2 + age)`,
+/// 1 for the newest work and falling slowly, so the newest signals weigh
+/// most without a fixed window of "recent".
+///
+/// # Arguments
+///
+/// * `age` - How many seed works have a newer signal.
+#[must_use]
+pub fn recency(age: usize) -> f64 {
+    1.0 / (2.0 + count(age)).log2()
+}
+
 /// The seed works prepared for grouping: unit length, with what they all
 /// share taken out.
 struct Points {
@@ -411,6 +444,12 @@ pub fn interests(seeds: &[AxisSeed], previous: Option<&[Vec<f32>]>) -> Vec<Vec<u
             warm
         }
     };
+    let fresh: Vec<f64> = points
+        .seed
+        .iter()
+        .map(|at| recency(seeds[*at].age))
+        .collect();
+    let assigned = sprout(&points.vectors, &assigned, &fresh);
     let mut groups: Vec<Vec<usize>> = crate::taste_axes::groups_of(&assigned)
         .into_iter()
         .filter(|members| members.len() >= AXIS_MIN_WORKS)
@@ -433,6 +472,183 @@ pub fn interests(seeds: &[AxisSeed], previous: Option<&[Vec<f32>]>) -> Vec<Vec<u
     // A stable sort: equal weights keep the order of their first works.
     groups.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
     groups
+}
+
+/// How tightly a set of unit vectors sits together: their mean pairwise
+/// dot product; 0 for fewer than two.
+fn tightness(vectors: &[&[f32]]) -> f64 {
+    let m = vectors.len();
+    if m < 2 {
+        return 0.0;
+    }
+    let dims = vectors[0].len();
+    let mut sum = vec![0.0_f64; dims];
+    for vector in vectors {
+        for (into, x) in sum.iter_mut().zip(*vector) {
+            *into += f64::from(*x);
+        }
+    }
+    let squared: f64 = sum.iter().map(|x| x * x).sum();
+    (squared - count(m)) / (count(m) * count(m - 1))
+}
+
+/// The best likeness of `vector` to any of `centres`; minus infinity
+/// when there are none.
+fn best(centres: &[Option<Vec<f32>>], vector: &[f32]) -> f32 {
+    centres
+        .iter()
+        .flatten()
+        .map(|centre| dot(centre, vector))
+        .fold(f32::NEG_INFINITY, f32::max)
+}
+
+/// Finds new interests among the newest works, then fits the split into
+/// [`MAX_FINE_INTERESTS`].
+///
+/// The newest works are those that weigh [`NEWER`] times the median by
+/// recency. Those no group holds (less alike to every group's centre,
+/// taken without them, than the bar of [`LOOSE_SHARE`]) are gathered,
+/// newest first, with the loose works alike to them; a gathering of at
+/// least [`AXIS_MIN_WORKS`] works that sits [`REACH`] times as tightly
+/// as the median group, and whose middle no group holds either, becomes
+/// a group of its own. A split of more than [`MAX_FINE_INTERESTS`]
+/// groups then joins its two closest groups until it fits. When every
+/// work is as new as the others, nothing is new and only the fit is done.
+///
+/// # Arguments
+///
+/// * `points` - The works' vectors, unit length, the shared mean out.
+/// * `assigned` - The split, a group number per work.
+/// * `fresh` - The recency weight of each work ([`recency`]).
+///
+/// # Returns
+///
+/// A group number per work, consecutive from 0.
+fn sprout(points: &[Vec<f32>], assigned: &[usize], fresh: &[f64]) -> Vec<usize> {
+    let mut assigned = compact(assigned);
+    let groups = groups_in(&assigned);
+    let mut by_fresh: Vec<f64> = fresh.to_vec();
+    by_fresh.sort_by(f64::total_cmp);
+    let median_fresh = by_fresh.get(by_fresh.len() / 2).copied().unwrap_or(0.0);
+    let newest: Vec<usize> = (0..points.len())
+        .filter(|at| fresh[*at] >= NEWER * median_fresh)
+        .collect();
+    if newest.len() >= AXIS_MIN_WORKS {
+        // Where the groups point without their newest works, and how
+        // alike their other works are to them.
+        let mut settled = assigned.clone();
+        for at in &newest {
+            settled[*at] = groups;
+        }
+        let mut centres = centres_of(points, &settled);
+        centres.truncate(groups);
+        let mut own: Vec<f32> = (0..points.len())
+            .filter(|at| settled[*at] < groups)
+            .filter_map(|at| Some(dot(centres[settled[at]].as_ref()?, &points[at])))
+            .collect();
+        own.sort_by(f32::total_cmp);
+        let bar = own.get(own.len() / LOOSE_SHARE).copied().unwrap_or(1.0);
+        let mut tight: Vec<f64> = (0..groups)
+            .map(|group| {
+                (0..points.len())
+                    .filter(|at| settled[*at] == group)
+                    .map(|at| points[at].as_slice())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|vectors| vectors.len() >= 2)
+            .map(|vectors| tightness(&vectors))
+            .collect();
+        tight.sort_by(f64::total_cmp);
+        let median = tight.get(tight.len() / 2).copied().unwrap_or(0.0);
+        // The newest works no group holds, newest first.
+        let mut loose: Vec<usize> = newest
+            .into_iter()
+            .filter(|at| best(&centres, &points[*at]) < bar)
+            .collect();
+        loose.sort_by(|a, b| fresh[*b].total_cmp(&fresh[*a]).then_with(|| a.cmp(b)));
+        let mut next = groups;
+        while let Some(&anchor) = loose.first() {
+            let near: Vec<usize> = loose
+                .iter()
+                .copied()
+                .filter(|at| f64::from(dot(&points[anchor], &points[*at])) >= REACH * median)
+                .collect();
+            loose.retain(|at| !near.contains(at));
+            let vectors: Vec<&[f32]> = near.iter().map(|at| points[*at].as_slice()).collect();
+            let mut sum = vec![0.0_f32; points[anchor].len()];
+            for vector in &vectors {
+                for (into, x) in sum.iter_mut().zip(*vector) {
+                    *into += x;
+                }
+            }
+            let held = unit(&sum).map_or(f32::INFINITY, |middle| best(&centres, &middle));
+            if near.len() < AXIS_MIN_WORKS || tightness(&vectors) < REACH * median || held >= bar {
+                continue;
+            }
+            for at in near {
+                assigned[at] = next;
+            }
+            next += 1;
+        }
+        // A group the new interests took nearly all of: its last works
+        // join the group they are most like rather than fall out of the
+        // taste.
+        let mut sizes = vec![0_usize; next];
+        for group in &assigned {
+            sizes[*group] += 1;
+        }
+        let remnants: Vec<usize> = (0..groups)
+            .filter(|group| sizes[*group] > 0 && sizes[*group] < AXIS_MIN_WORKS)
+            .collect();
+        if !remnants.is_empty() && sizes.iter().any(|size| *size >= AXIS_MIN_WORKS) {
+            let mut centres = centres_of(points, &assigned);
+            for (group, centre) in centres.iter_mut().enumerate() {
+                if sizes.get(group).is_none_or(|size| *size < AXIS_MIN_WORKS) {
+                    *centre = None;
+                }
+            }
+            for at in 0..points.len() {
+                if !remnants.contains(&assigned[at]) {
+                    continue;
+                }
+                let mut closest: Option<(usize, f32)> = None;
+                for (group, centre) in centres.iter().enumerate() {
+                    let Some(centre) = centre else { continue };
+                    let alike = dot(centre, &points[at]);
+                    if closest.is_none_or(|(_, most)| alike > most) {
+                        closest = Some((group, alike));
+                    }
+                }
+                if let Some((group, _)) = closest {
+                    assigned[at] = group;
+                }
+            }
+        }
+    }
+    // A full split joins its two closest groups until it fits.
+    while groups_in(&assigned) > MAX_FINE_INTERESTS {
+        let now = compact(&assigned);
+        let centres = centres_of(points, &now);
+        let mut closest: Option<(usize, usize, f32)> = None;
+        for (a, ca) in centres.iter().enumerate() {
+            let Some(ca) = ca else { continue };
+            for (b, cb) in centres.iter().enumerate().skip(a + 1) {
+                let Some(cb) = cb else { continue };
+                let alike = dot(ca, cb);
+                if closest.is_none_or(|(.., most)| alike > most) {
+                    closest = Some((a, b, alike));
+                }
+            }
+        }
+        let Some((into, from, _)) = closest else {
+            break;
+        };
+        assigned = now
+            .into_iter()
+            .map(|group| if group == from { into } else { group })
+            .collect();
+    }
+    compact(&assigned)
 }
 
 /// Joins fine interests into broad groups: the merge step on where they
@@ -521,6 +737,7 @@ mod tests {
         for theme in 0..themes {
             for nth in 0..each {
                 seeds.push(AxisSeed {
+                    age: 0,
                     work_id: format!("t{theme}-{nth:02}"),
                     weight: 1.0 + f64::from(u32::try_from(nth % 3).unwrap_or(0)),
                     vector: toward(dims, theme, themes + nth % (dims - themes), 0.15),
@@ -605,6 +822,118 @@ mod tests {
         let grouped: usize = groups.iter().map(Vec::len).sum();
         assert_eq!(grouped, seeds.len(), "every work joins an interest");
         assert!(groups.len() >= 6 && groups.len() <= MAX_FINE_INTERESTS);
+    }
+
+    /// Where each group of `seeds` points: the sum of its works' vectors.
+    fn sums(seeds: &[AxisSeed], groups: &[Vec<usize>], dims: usize) -> Vec<Vec<f32>> {
+        groups
+            .iter()
+            .map(|members| {
+                let mut sum = vec![0.0_f32; dims];
+                for m in members {
+                    for (into, x) in sum.iter_mut().zip(&seeds[*m].vector) {
+                        *into += x;
+                    }
+                }
+                sum
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_newest_signal_counts_most_and_older_ones_fall_slowly() {
+        assert!((recency(0) - 1.0).abs() < 1e-12);
+        assert!((recency(2) - 0.5).abs() < 1e-12);
+        assert!(recency(10) > recency(11));
+        assert!(recency(1_000) > 0.09);
+    }
+
+    #[test]
+    fn a_tight_group_of_the_newest_works_becomes_an_interest_of_its_own() {
+        let dims = 20;
+        let mut seeds = themed(4, 8, dims);
+        for (at, seed) in seeds.iter_mut().enumerate() {
+            seed.age = 5 + at;
+        }
+        let stored = sums(&seeds, &interests(&seeds, None), dims);
+        // Five works of a fifth kind, the newest of the taste.
+        for nth in 0..5 {
+            seeds.push(AxisSeed {
+                age: nth,
+                work_id: format!("t4-{nth:02}"),
+                weight: 1.0,
+                vector: toward(dims, 4, 5 + nth, 0.15),
+            });
+        }
+        let groups = interests(&seeds, Some(&stored));
+        let found = themes(&seeds, &groups);
+        assert!(
+            found.contains(&BTreeSet::from(["t4".to_string()])),
+            "the new kind is an interest: {found:?}"
+        );
+        for theme in &found {
+            assert_eq!(theme.len(), 1, "a group mixes kinds: {theme:?}");
+        }
+    }
+
+    #[test]
+    fn a_work_the_new_interest_leaves_alone_joins_another_group() {
+        let dims = 8;
+        let unit_toward = |axis: usize, lean: usize| {
+            let mut vector = toward(dims, axis, lean, 0.15);
+            let length = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+            vector.iter_mut().for_each(|x| *x /= length);
+            vector
+        };
+        // Four old works of one kind; one old work of another kind shares
+        // a group with three of the newest works, of a third kind.
+        let mut points: Vec<Vec<f32>> = (0..4).map(|nth| unit_toward(0, 3 + nth)).collect();
+        let mut assigned = vec![0; 4];
+        let mut fresh = vec![1.0; 4];
+        // The other kind leans a little toward the first.
+        points.push(unit_toward(1, 0));
+        assigned.push(1);
+        fresh.push(1.0);
+        for nth in 0..3 {
+            points.push(unit_toward(2, 3 + nth));
+            assigned.push(1);
+            fresh.push(10.0);
+        }
+        let split = sprout(&points, &assigned, &fresh);
+        assert_eq!(
+            split[5], split[6],
+            "the newest works are one interest: {split:?}"
+        );
+        assert_eq!(split[5], split[7]);
+        assert_ne!(split[5], split[0]);
+        // The old work they left is not alone in a group of one.
+        assert_eq!(split[4], split[0], "the left work joined the old kind");
+        assert_eq!(groups_in(&split), 2);
+    }
+
+    #[test]
+    fn a_split_past_the_most_interests_joins_its_closest_groups() {
+        let groups = MAX_FINE_INTERESTS + 1;
+        let dims = groups + 1;
+        let mut points: Vec<Vec<f32>> = Vec::new();
+        let mut assigned: Vec<usize> = Vec::new();
+        for group in 0..groups {
+            for _ in 0..2 {
+                // The last two groups lean toward each other.
+                let lean = if group + 2 >= groups { groups } else { group };
+                let mut vector = toward(dims, group, lean, 0.9);
+                let length = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+                vector.iter_mut().for_each(|x| *x /= length);
+                points.push(vector);
+                assigned.push(group);
+            }
+        }
+        let fresh = vec![1.0; points.len()];
+        let fitted = sprout(&points, &assigned, &fresh);
+        assert_eq!(groups_in(&fitted), MAX_FINE_INTERESTS);
+        let last = points.len() - 1;
+        assert_eq!(fitted[last], fitted[last - 2], "the two closest joined");
+        assert_ne!(fitted[0], fitted[2]);
     }
 
     #[test]

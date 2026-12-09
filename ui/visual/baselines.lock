@@ -84,9 +84,9 @@ desktop/app--library-series--dark.png 848049e0f6fa4ec963639f501ae41f9472039bc9
 
 desktop/app--library-series--light.png 848049e0f6fa4ec963639f501ae41f9472039bc9
 
-desktop/app--my-taste--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+desktop/app--my-taste--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
-desktop/app--my-taste--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+desktop/app--my-taste--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
 desktop/app--narrator-page--dark.png f50db2d06c63708a0b632d4861d4a5774276a784
 
@@ -360,6 +360,10 @@ desktop/discover-mytaste--from-the-librarys-shelves--dark.png 4979b12439c033db62
 
 desktop/discover-mytaste--from-the-librarys-shelves--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
+desktop/discover-mytaste--new-interest--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+desktop/discover-mytaste--new-interest--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
 desktop/discover-mytaste--renamed-counting-more--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
 desktop/discover-mytaste--renamed-counting-more--light.png 4979b12439c033db62c5079877121c66f9f1306a
@@ -367,6 +371,18 @@ desktop/discover-mytaste--renamed-counting-more--light.png 4979b12439c033db62c50
 desktop/discover-mytaste--strongest--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
 desktop/discover-mytaste--strongest--light.png 4979b12439c033db62c5079877121c66f9f1306a
+
+desktop/discover-mytastechart--bubbles--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+desktop/discover-mytastechart--bubbles--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+desktop/discover-mytastechart--sunburst--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+desktop/discover-mytastechart--sunburst--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+desktop/discover-mytastechart--treemap--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+desktop/discover-mytastechart--treemap--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
 desktop/discover-tasteradar--four-axes--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
@@ -764,13 +780,13 @@ phone/app--library-series--dark.png 848049e0f6fa4ec963639f501ae41f9472039bc9
 
 phone/app--library-series--light.png 848049e0f6fa4ec963639f501ae41f9472039bc9
 
-phone/app--my-taste--dark.png 4979b12439c033db62c5079877121c66f9f1306a
+phone/app--my-taste--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
-phone/app--my-taste--full--dark.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--my-taste--full--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
-phone/app--my-taste--full--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+phone/app--my-taste--full--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
-phone/app--my-taste--light.png 4979b12439c033db62c5079877121c66f9f1306a
+phone/app--my-taste--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
 phone/app--narrator-page--dark.png f50db2d06c63708a0b632d4861d4a5774276a784
 
@@ -1116,6 +1132,10 @@ phone/discover-mytaste--from-the-librarys-shelves--dark.png 4979b12439c033db62c5
 
 phone/discover-mytaste--from-the-librarys-shelves--light.png 4979b12439c033db62c5079877121c66f9f1306a
 
+phone/discover-mytaste--new-interest--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+phone/discover-mytaste--new-interest--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
 phone/discover-mytaste--renamed-counting-more--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
 phone/discover-mytaste--renamed-counting-more--light.png 4979b12439c033db62c5079877121c66f9f1306a
@@ -1123,6 +1143,18 @@ phone/discover-mytaste--renamed-counting-more--light.png 4979b12439c033db62c5079
 phone/discover-mytaste--strongest--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 
 phone/discover-mytaste--strongest--light.png 4979b12439c033db62c5079877121c66f9f1306a
+
+phone/discover-mytastechart--bubbles--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+phone/discover-mytastechart--bubbles--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+phone/discover-mytastechart--sunburst--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+phone/discover-mytastechart--sunburst--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+phone/discover-mytastechart--treemap--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
+
+phone/discover-mytastechart--treemap--light.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
 phone/discover-tasteradar--four-axes--dark.png 4979b12439c033db62c5079877121c66f9f1306a
 

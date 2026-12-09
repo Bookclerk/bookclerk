@@ -467,6 +467,29 @@ fn fuzz_corpus_follow_request_replays() {
     assert!(refused > 0, "every follow_request seed was accepted");
 }
 
+/// The `preferences_request` oracle, shared with the fuzz target: a
+/// preferences body is accepted exactly when it is one object that gives
+/// each of its keys, written once, a value of the documented type.
+#[path = "../../../fuzz/oracles/preferences_request.rs"]
+mod preferences_request_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_preferences_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("preferences_request") {
+        if preferences_request_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no preferences_request seed was accepted");
+    assert!(refused > 0, "every preferences_request seed was accepted");
+}
+
 /// The `taste_request` oracle, shared with the fuzz target: a radar, axis
 /// or taste settings body is accepted exactly when it has the documented
 /// shape and bounds, and an axis or work id exactly when it has the

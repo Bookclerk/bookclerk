@@ -453,6 +453,10 @@ pub struct SubjectTaste {
     /// [`crate::taste_axes::WISH_SEED_WEIGHT`] when the taste's axes are
     /// found.
     pub wish_work_ids: Vec<String>,
+    /// When each work of `wish_work_ids` was last wished for: the newest
+    /// open wish naming it. How new a seed's signal is weighs it
+    /// (`profile_seeds`).
+    pub wished_at: HashMap<String, DateTime<Utc>>,
     /// Lowercase storefront ids the subject has an account with.
     pub linked_sources: HashSet<String>,
     /// Identifiers of every title the library holds, read with the taste so
@@ -497,6 +501,7 @@ impl SubjectTaste {
             wish_titles: Vec::new(),
             wish_title_works: Vec::new(),
             wish_work_ids: Vec::new(),
+            wished_at: HashMap::new(),
             linked_sources: HashSet::new(),
             owned,
         }
@@ -507,6 +512,7 @@ impl SubjectTaste {
         books: Vec<TasteTitle>,
         listening: Vec<ListeningSignal>,
         wish_work_ids: Vec<String>,
+        wished_at: HashMap<String, DateTime<Utc>>,
         linked_sources: HashSet<String>,
         owned: OwnedIdentities,
     ) -> Self {
@@ -519,6 +525,7 @@ impl SubjectTaste {
             wish_titles: Vec::new(),
             wish_title_works: Vec::new(),
             wish_work_ids,
+            wished_at,
             linked_sources,
             owned,
         }
@@ -843,6 +850,8 @@ pub async fn load_subject_taste(
             household,
             all_listening,
             wishes,
+            // The library's taste dates a wish by anyone's.
+            wish_times(open_wishes.iter()),
             linked,
             owned,
         ));
@@ -888,6 +897,19 @@ pub async fn load_subject_taste(
                 || listened.contains(b.work_id.as_str())
                 || stated.contains(b.work_id.as_str())
         });
+    // Their books are dated by their own purchases: another patron's
+    // newer purchase of the same work does not make it recent for them.
+    // A book on no linked account (listened or stated) carries no
+    // purchase date of theirs. The household's books keep the
+    // household's dates.
+    for book in &mut own {
+        book.purchased_at = book
+            .holders
+            .iter()
+            .filter(|h| held.contains(&(h.plugin_key.clone(), h.account_id.clone())))
+            .filter_map(|h| h.purchased_at)
+            .max();
+    }
     // The rest of the household's books carry the household's state, as
     // they do in a household taste.
     bookclerk_library::apply_user_states(&mut rest, &states, &[]);
@@ -932,6 +954,8 @@ pub async fn load_subject_taste(
     // Every wish of theirs that may shape the taste; only the newest few
     // are also asked of the stores.
     let wish_work_ids = wished_works(&mut open_wishes.iter().filter(|r| own_wish(r)), &barred);
+    // Their wishes are dated by their own wishing alone.
+    let wished_at = wish_times(open_wishes.iter().filter(|r| own_wish(r)));
     let wishes: Vec<_> = open_wishes
         .into_iter()
         .filter(own_wish)
@@ -970,6 +994,7 @@ pub async fn load_subject_taste(
             // They have no wish of their own, and another patron's is
             // not theirs.
             Vec::new(),
+            HashMap::new(),
             linked_sources,
             owned,
         ));
@@ -1006,6 +1031,7 @@ pub async fn load_subject_taste(
         wish_titles,
         wish_title_works,
         wish_work_ids,
+        wished_at,
         linked_sources,
         owned,
     })
@@ -3413,6 +3439,7 @@ pub(crate) fn profile_seeds(
                     ProfileSeed {
                         weight,
                         evidence: Vec::new(),
+                        age: 0,
                     },
                 )
             })
@@ -3454,7 +3481,60 @@ pub(crate) fn profile_seeds(
             Evidence::Wished
         });
     }
+    // How new each seed's signal is: its newest purchase, listen or wish.
+    let mut newest: HashMap<String, DateTime<Utc>> = HashMap::new();
+    let mut saw = |work: &str, at: Option<DateTime<Utc>>| {
+        let Some(at) = at.filter(|_| seeds.contains_key(work)) else {
+            return;
+        };
+        let slot = newest.entry(work.to_string()).or_insert(at);
+        *slot = (*slot).max(at);
+    };
+    for book in &taste.books {
+        saw(&book.work_id, book.purchased_at);
+    }
+    for row in &taste.listening {
+        if let Some(work) = &row.work_id {
+            saw(work, row.last_listened_at);
+        }
+    }
+    for work in &taste.wish_work_ids {
+        saw(work, taste.wished_at.get(work).copied());
+    }
+    let ages = seed_ages(&newest);
+    let undated = newest.len();
+    for (work, seed) in &mut seeds {
+        seed.age = ages.get(work).copied().unwrap_or(undated);
+    }
     seeds
+}
+
+/// When each work of `wishes` was last wished for: the newest of the
+/// wishes that name it.
+fn wish_times<'a>(
+    wishes: impl Iterator<Item = &'a bookclerk_library::TitleRequestRecord>,
+) -> HashMap<String, DateTime<Utc>> {
+    let mut times: HashMap<String, DateTime<Utc>> = HashMap::new();
+    for wish in wishes.filter(|wish| !wish.work_id.is_empty()) {
+        let at = times.entry(wish.work_id.clone()).or_insert(wish.created_at);
+        *at = (*at).max(wish.created_at);
+    }
+    times
+}
+
+/// How many seed works have a newer signal than each dated one: 0 for
+/// the newest; works of one moment share a place.
+///
+/// # Arguments
+///
+/// * `newest` - The time of each dated work's newest signal.
+fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<String, usize> {
+    let mut times: Vec<DateTime<Utc>> = newest.values().copied().collect();
+    times.sort_unstable_by(|a, b| b.cmp(a));
+    newest
+        .iter()
+        .map(|(work, at)| (work.clone(), times.partition_point(|time| time > at)))
+        .collect()
 }
 
 /// Version of the rules a ranking scores by beside the profile: how
@@ -3582,9 +3662,10 @@ impl BuildInputs {
         line(&text);
         for (work, seed) in &seeds {
             line(&format!(
-                "seed {work} {:016x} {:?}",
+                "seed {work} {:016x} {:?} {}",
                 seed.weight.to_bits(),
-                seed.evidence
+                seed.evidence,
+                seed.age
             ));
         }
         let mut wishes: Vec<&String> = taste.wish_work_ids.iter().collect();
@@ -4231,6 +4312,44 @@ fn subject_feed_of(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_seed_is_as_old_as_the_number_of_newer_signals() {
+        let at = |minutes: i64| {
+            DateTime::<Utc>::from_timestamp(1_800_000_000 + minutes * 60, 0).expect("a time")
+        };
+        let wishes: Vec<String> = ["w-old", "w-new", "w-tie-a", "w-tie-b", "w-undated"]
+            .iter()
+            .map(|w| (*w).to_string())
+            .collect();
+        let wished_at: HashMap<String, DateTime<Utc>> = [
+            ("w-old", at(0)),
+            ("w-new", at(30)),
+            ("w-tie-a", at(20)),
+            ("w-tie-b", at(20)),
+            // A time of a work that is no seed is not read.
+            ("not-a-seed", at(99)),
+        ]
+        .into_iter()
+        .map(|(work, time)| (work.to_string(), time))
+        .collect();
+        let taste = SubjectTaste::household(
+            Vec::new(),
+            Vec::new(),
+            wishes,
+            wished_at,
+            HashSet::new(),
+            OwnedIdentities::default(),
+        );
+        let seeds = profile_seeds(&DiscoverSubject::Operator, &taste);
+        let age = |work: &str| seeds[work].age;
+        assert_eq!(age("w-new"), 0);
+        assert_eq!(age("w-tie-a"), 1);
+        assert_eq!(age("w-tie-b"), 1, "works of one moment share a place");
+        assert_eq!(age("w-old"), 3);
+        assert_eq!(age("w-undated"), 4, "a work with no date is oldest");
+        assert!(!seeds.contains_key("not-a-seed"));
+    }
+
     /// A queue entry for one recording of `work`, holding the wish `uuid`.
     fn track_entry(work: &str, kind: &str, uuid: &str) -> GlobalQueueEntry {
         GlobalQueueEntry {
@@ -4705,6 +4824,64 @@ mod tests {
         // One axis, or none: the order stays.
         profile.axes.truncate(1);
         assert_eq!(by_interest(books.clone(), work, &profile), books);
+    }
+
+    #[tokio::test]
+    async fn a_member_dates_a_shared_book_by_their_own_purchase() {
+        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+            .await
+            .unwrap();
+        for (account, product, bought) in [
+            ("alice@example.com", "a1", "2020-01-01T00:00:00Z"),
+            ("bob@example.com", "b1", "2026-01-01T00:00:00Z"),
+        ] {
+            library
+                .upsert_account("libro", account, "us", None, true, "libro")
+                .await
+                .unwrap();
+            let mut book =
+                bookclerk_library::NewBook::minimal(product, account, "us", "Shared Book");
+            book.source = "libro".into();
+            book.plugin_key = "libro".into();
+            book.asin = None;
+            book.isbn = Some("9780000000011".into());
+            book.authors = Some("Ann Author".into());
+            book.purchased_at = Some(bought.parse().unwrap());
+            library.upsert_book(&book).await.unwrap();
+        }
+        let alice = library
+            .upsert_portal_identity("oidc", "alice", Some("Alice"))
+            .await
+            .unwrap();
+        library
+            .link_account(alice.id, "libro", "alice@example.com", "libro")
+            .await
+            .unwrap();
+        let household = library.taste_titles().await.unwrap();
+        assert_eq!(household.len(), 1, "one work on both accounts");
+        let bob_bought = Some("2026-01-01T00:00:00Z".parse().unwrap());
+        assert_eq!(household[0].purchased_at, bob_bought);
+
+        let opts = RecommendOptions::default();
+        let user = alice.user_id.unwrap();
+        let own = load_subject_taste(&library, &DiscoverSubject::User(user), &opts)
+            .await
+            .unwrap();
+        let shared = own
+            .books
+            .iter()
+            .find(|book| book.work_id == household[0].work_id)
+            .unwrap();
+        // Bob's newer purchase does not make it recent for Alice.
+        assert_eq!(
+            shared.purchased_at,
+            Some("2020-01-01T00:00:00Z".parse().unwrap())
+        );
+        // The household's taste dates it by anyone's purchase.
+        let operator = load_subject_taste(&library, &DiscoverSubject::Operator, &opts)
+            .await
+            .unwrap();
+        assert_eq!(operator.books[0].purchased_at, bob_bought);
     }
 
     #[tokio::test]

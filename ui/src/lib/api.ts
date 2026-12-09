@@ -2288,6 +2288,24 @@ export interface UserPreferences {
   discover_excluded_sources: string[];
   /** Appearance: `system` follows the OS (fallback light); `light` / `dark` pin it. */
   theme: ThemePreference;
+  /** The chart My Taste draws the taste as. */
+  taste_chart: TasteChart;
+}
+
+/** A chart My Taste can draw a taste as. */
+export type TasteChart = "treemap" | "sunburst" | "bubbles";
+
+/** The charts My Taste offers, in the order its switcher lists them. */
+export const TASTE_CHARTS: readonly TasteChart[] = ["treemap", "sunburst", "bubbles"];
+
+/**
+ * The chart a stored or sent value names.
+ *
+ * @param raw - The value as the server sent it.
+ * @returns The chart, the treemap for anything unknown.
+ */
+export function normalizeTasteChart(raw: unknown): TasteChart {
+  return TASTE_CHARTS.find((chart) => chart === raw) ?? "treemap";
 }
 
 /**
@@ -2861,6 +2879,7 @@ function parsePreferencesBody(body: {
   discover_language?: string | null;
   discover_excluded_sources?: string[];
   theme?: string;
+  taste_chart?: string;
 }): UserPreferences {
   return {
     default_view: normalizeView(body.default_view),
@@ -2877,6 +2896,7 @@ function parsePreferencesBody(body: {
       ? body.discover_excluded_sources.filter((x): x is string => typeof x === "string")
       : [],
     theme: normalizeThemePreference(body.theme),
+    taste_chart: normalizeTasteChart(body.taste_chart),
   };
 }
 
@@ -2910,6 +2930,7 @@ export async function patchPreferences(body: {
   discover_language?: string | null;
   discover_excluded_sources?: string[];
   theme?: ThemePreference;
+  taste_chart?: TasteChart;
 }): Promise<UserPreferences> {
   const res = await fetchWithTimeout(
     "/api/preferences",
@@ -4458,6 +4479,8 @@ export interface MyTasteAxis {
   books: number;
   /** Whose works make the axis. */
   provenance: TasteAxisProvenance;
+  /** Whether the axis is a new interest: all of its works are among the viewer's newest signals. */
+  new: boolean;
   /** Up to 24 of its works the viewer may see, heaviest first. */
   works: TasteWork[];
 }

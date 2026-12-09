@@ -136,6 +136,7 @@ boundary extends it.
 | `player_request` | What a player app sends the `/player` API: the bodies of `POST /player/login`, session syncs, offline sessions, progress changes and bookmarks, card tokens (`Authorization: Bearer` or `?token=`), list and detail queries, author, series and file ids in paths, and the browser sign-in's queries | `bookclerk-player-api::request`, `ids`, `oauth` |
 | `player_socket` | Text frames a player app sends on the live socket, `GET /player/socket.io/` (Engine.IO 4 and Socket.IO 5 over a websocket) | `bookclerk-player-api::socket::parse_client_frame` |
 | `taste_request` | What a patron sends the taste routes: the bodies of `POST /api/discover/taste/radar`, `PATCH /api/discover/taste/axes/{axis_id}` and `PATCH /api/discover/taste`, and the axis and work ids in their paths | `bookclerk-library::parse_taste_radar_request`, `parse_taste_axis_request`, `parse_taste_settings_request`, `TasteAxisId::parse`, `TasteWorkId::parse` |
+| `preferences_request` | What a signed-in caller sends `PATCH /api/preferences`: the views, sorts, language, theme, shelf and store lists and My Taste chart | `bookclerk-library::parse_preferences_patch` (the route reads the same type with the JSON extractor) |
 | `follow_request` | What a patron sends the follow routes: the bodies of `PUT /api/follows/{kind}/{id}` and `POST /api/series/{id}/wish`, and the id in their paths (also of `DELETE /api/follows/{kind}/{id}`) | `bookclerk-library::parse_follow_request`, `parse_series_wish_request`, `FollowEntityId::parse` (the routes read the same request types with the JSON extractor) |
 | `work_tags_request` | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags` | `bookclerk-library::parse_work_tags_request` |
 | `collections_request` | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document | `bookclerk-library::control_plane::parse_collections_request` |
@@ -1412,6 +1413,19 @@ only that. The others check:
   ASCII letters, digits or underscores, and 1 to 64 ASCII letters, digits
   or hyphens. A refused body is `Invalid`. The shared oracle is
   `fuzz/oracles/taste_request.rs`, replayed from `bookclerk-library`.
+- **`preferences_request`**: reads the body as an untyped JSON object,
+  entry by entry. It is accepted exactly when it is one object that writes
+  none of the keys it reads twice and gives each a value of its type: `null` or a
+  string for `default_view`, `discover_sort`, `discover_sort_dir`,
+  `theme` and `discover_language` (present at all, a change), `null` or a
+  list of strings for `disabled_shelves` and `discover_excluded_sources`,
+  and `null`, `treemap`, `sunburst` or `bubbles` for `taste_chart`. Other
+  keys are ignored, however often written: their values are skipped as
+  JSON without being read, so bytes in their strings that are not UTF-8
+  refuse nothing, as in the route's JSON reader. A refused body is
+  `Invalid`.
+  The shared oracle is `fuzz/oracles/preferences_request.rs`, replayed
+  from `bookclerk-library`.
 - **`follow_request`**: the first byte picks a follow body, a series wish
   body or an id. The oracle reads a body key by key as untyped JSON
   values. A follow body takes only `notify` (`null` or a boolean, on
