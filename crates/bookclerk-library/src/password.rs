@@ -4,7 +4,6 @@ use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
-use rand::rngs::OsRng;
 
 use crate::error::{LibraryError, Result};
 
@@ -22,7 +21,14 @@ use crate::error::{LibraryError, Result};
 ///
 /// Returns [`LibraryError::Other`] when hashing fails.
 pub fn hash_password(password: &str) -> Result<String> {
-    let salt = SaltString::generate(&mut OsRng);
+    // 16 bytes is the salt length password-hash's own generator uses.
+    let mut salt_bytes = [0u8; 16];
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        &mut salt_bytes,
+    );
+    let salt = SaltString::encode_b64(&salt_bytes)
+        .map_err(|e| LibraryError::Other(anyhow::anyhow!("argon2 salt: {e}")))?;
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .map(|h| h.to_string())

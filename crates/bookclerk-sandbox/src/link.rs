@@ -789,7 +789,7 @@ mod windows {
     use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
     use std::ptr;
 
-    use rand::RngCore;
+    use rand::Rng;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{
         CloseHandle, DuplicateHandle, SetHandleInformation, HANDLE, HANDLE_FLAGS,
@@ -810,7 +810,7 @@ mod windows {
 
     fn random_pipe_name(kind: &str) -> String {
         let mut nonce = [0u8; 8];
-        rand::thread_rng().fill_bytes(&mut nonce);
+        rand::rng().fill_bytes(&mut nonce);
         format!(r"\\.\pipe\bc-{kind}-{}", hex_encode(&nonce))
     }
 
@@ -884,7 +884,7 @@ mod windows {
     /// replace the thread's last-error. A later `GetLastError` is not the pipe
     /// status.
     fn is_win32(err: &windows::core::Error, code: u32) -> bool {
-        err.code() == windows::core::HRESULT::from_win32(code)
+        err.code() == windows::core::HRESULT::from(windows::core::WIN32_ERROR(code))
     }
 
     /// Complete `ConnectNamedPipe` after the client `CreateFile` has connected.

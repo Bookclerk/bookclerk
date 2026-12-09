@@ -229,7 +229,10 @@ struct Staged {
 /// A unique hidden path beside `target` for its new contents.
 fn staging_path(target: &Path) -> PathBuf {
     let mut suffix = [0u8; 8];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut suffix);
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        &mut suffix,
+    );
     let hex: String = suffix.iter().map(|b| format!("{b:02x}")).collect();
     target.with_file_name(format!(".{}.shared-branch-{hex}", file_name(target)))
 }

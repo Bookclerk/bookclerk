@@ -22,7 +22,6 @@
 
 use crate::EntityKind;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use rand::RngCore;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
@@ -660,7 +659,10 @@ pub async fn mint_enrollment_link(
     active_user(store, for_user_id).await?;
 
     let mut raw = Zeroizing::new([0u8; SECRET_BYTES]);
-    rand::rngs::OsRng.fill_bytes(raw.as_mut());
+    rand::Rng::fill_bytes(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        raw.as_mut(),
+    );
     let secret = EnrollmentSecret(Zeroizing::new(base64_url(raw.as_ref())));
     // Known to the log and diagnostics scrubber before anything can print
     // the returned token or the enrollment URL that carries it.
