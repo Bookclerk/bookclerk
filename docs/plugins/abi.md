@@ -469,7 +469,10 @@ The rules:
 - **Scope.** The host joins each key to the operator's folder and calls
   the destination's storage backend itself, the one the library writes
   books with. A listed key outside the folder is left out. A destination
-  that is not deployed on the node answers `unavailable`.
+  that is not deployed on the node answers `unavailable`. Buckets come
+  from the daemon's deployed destinations, so only sessions the daemon
+  runs get them; a plugin's `cli` entrypoint, run by the `bookclerk`
+  command in its own process, gets no bucket.
 - **Operations.** `head`, `list`, `get` (optionally a byte range), `put`
   and `delete`. A `put` streams; it can't stage, carry a SHA-256 or be
   conditional (each answers `unsupported`), and `copy` is `unsupported`. A page holds at most
