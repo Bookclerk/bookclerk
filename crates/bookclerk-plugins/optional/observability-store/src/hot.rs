@@ -61,6 +61,18 @@ impl HotTable {
         self.oldest_ms.get_or_insert(now_ms);
     }
 
+    /// Whether a page-out of this table is in flight.
+    #[must_use]
+    pub fn is_paging(&self) -> bool {
+        self.paging.is_some()
+    }
+
+    /// Whether rows wait to be paged out.
+    #[must_use]
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     /// Bytes held in memory, pending and in flight.
     #[must_use]
     pub fn bytes(&self) -> usize {

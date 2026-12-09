@@ -39,6 +39,12 @@ pub const TICK: Duration = Duration::from_secs(30);
 const RETENTION_EVERY_MS: u64 = 3_600_000;
 /// Most compressed file bytes one query may read.
 pub const MAX_QUERY_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Most decoded bytes of file rows one query may hold before it runs:
+/// compressed files can expand many times over, and DataFusion's memory
+/// cap does not count its inputs.
+pub const MAX_QUERY_DECODED_BYTES: usize = 256 * 1024 * 1024;
+/// How often [`Store::flush`] looks again while a page-out is in flight.
+const FLUSH_POLL: Duration = Duration::from_millis(20);
 /// Longest a query may run, inside the host's 30-second call deadline, so
 /// a runaway query stops rather than hold up the batches behind it.
 pub const QUERY_DEADLINE: Duration = Duration::from_secs(25);
@@ -303,11 +309,9 @@ impl Store {
             ));
         }
         let mut tables = BTreeMap::new();
-        let mut file_bytes = 0u64;
+        let mut budget = ReadBudget::default();
         for table in query::referenced_tables(&request.sql)? {
-            let rows = self
-                .table_rows(table, start, end, now, &mut file_bytes)
-                .await?;
+            let rows = self.table_rows(table, start, end, now, &mut budget).await?;
             tables.insert(table, rows);
         }
         let max_rows = usize::try_from(request.max_rows).unwrap_or(usize::MAX);
@@ -328,7 +332,7 @@ impl Store {
         start: i64,
         end: i64,
         now: u64,
-        file_bytes: &mut u64,
+        budget: &mut ReadBudget,
     ) -> Result<Vec<RecordBatch>, PluginError> {
         let snapshot = self
             .hot
@@ -361,12 +365,12 @@ impl Store {
                         && !(name.writer == self.writer && name.seq >= next_seq)
                 });
                 if wanted_file && !snapshot.paging_keys.contains(&key) {
-                    *file_bytes = file_bytes.saturating_add(size);
+                    budget.file_bytes = budget.file_bytes.saturating_add(size);
                     wanted.push(key);
                 }
             }
         }
-        if *file_bytes > MAX_QUERY_FILE_BYTES {
+        if budget.file_bytes > MAX_QUERY_FILE_BYTES {
             return Err(PluginError::invalid_params(format!(
                 "the range holds more than {} MiB of files; narrow it",
                 MAX_QUERY_FILE_BYTES / (1024 * 1024)
@@ -379,16 +383,39 @@ impl Store {
             let batches = read_parquet(table, &key, bytes)
                 .map_err(|err| PluginError::internal(err.to_string()))?;
             for batch in &batches {
-                rows.push(filter(table, batch, start, end)?);
+                let kept = filter(table, batch, start, end)?;
+                budget.decoded_bytes = budget
+                    .decoded_bytes
+                    .saturating_add(kept.get_array_memory_size());
+                rows.push(kept);
+            }
+            if budget.decoded_bytes > MAX_QUERY_DECODED_BYTES {
+                return Err(PluginError::invalid_params(format!(
+                    "the range's files decode to more than {} MiB; narrow it",
+                    MAX_QUERY_DECODED_BYTES / (1024 * 1024)
+                )));
             }
         }
         Ok(rows)
     }
 
-    /// Pages out every table, as the guest shuts down.
+    /// Pages out every table, as the guest stops: waits for a page-out
+    /// already in flight, then writes what is still pending, until nothing
+    /// is left or a write fails. The caller bounds how long this may take.
     pub async fn flush(&self, now: u64) {
         for table in Table::ALL {
-            let _ = self.page_out(table, now).await;
+            loop {
+                let (paging, pending) = self
+                    .hot
+                    .borrow()
+                    .get(&table)
+                    .map_or((false, false), |hot| (hot.is_paging(), hot.has_pending()));
+                if paging {
+                    tokio::time::sleep(FLUSH_POLL).await;
+                } else if !pending || self.page_out(table, now).await.is_err() {
+                    break;
+                }
+            }
         }
     }
 
@@ -416,6 +443,15 @@ impl Store {
             detail: message(&detail),
         }
     }
+}
+
+/// What one query has read so far, against its caps.
+#[derive(Default)]
+struct ReadBudget {
+    /// Compressed bytes of the files it will read.
+    file_bytes: u64,
+    /// Decoded bytes of the file rows it keeps.
+    decoded_bytes: usize,
 }
 
 /// Keeps the rows of a batch in range, as a plugin error on failure.

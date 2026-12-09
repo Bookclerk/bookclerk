@@ -39,6 +39,9 @@ struct Objects {
     /// Whether a listing yields once before answering, so another task can
     /// run in the middle of a query.
     yield_on_list: Cell<bool>,
+    /// Whether a put yields once before writing, so another task can run
+    /// while a page-out is in flight.
+    yield_on_put: Cell<bool>,
 }
 
 /// An in-memory bucket that lists two keys a page.
@@ -99,6 +102,9 @@ impl Destination for MemoryBucket {
         mut body: Pin<Box<dyn AsyncRead + Send>>,
         _options: WriteOptions,
     ) -> Result<PutResult, PluginError> {
+        if self.0.yield_on_put.get() {
+            tokio::task::yield_now().await;
+        }
         if self.0.fail_puts.get() {
             return Err(PluginError::unavailable("bucket down"));
         }
@@ -305,6 +311,37 @@ async fn a_page_out_during_a_query_does_not_count_rows_twice() {
     assert_eq!(
         rows(&store, "SELECT count(*) FROM logs").await,
         [[QueryCell::Number(2.into())]]
+    );
+}
+
+#[tokio::test]
+async fn a_flush_waits_for_a_page_out_in_flight_and_writes_what_came_after() {
+    let (store, objects) = store();
+    store
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS - 3, "a")])),
+            NOW_MS,
+        )
+        .await;
+    // The tick's page-out is writing when the stop arrives, and more rows
+    // came in meanwhile.
+    objects.yield_on_put.set(true);
+    let (paged, ()) = tokio::join!(store.page_out(Table::Logs, NOW_MS), async {
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS - 2, "b"), (NOW_NS - 1, "c")])),
+                NOW_MS,
+            )
+            .await;
+        store.flush(NOW_MS).await;
+    });
+    paged.expect("page out");
+    assert_eq!(keys(&objects).len(), 2, "both page-outs wrote a file");
+    assert_eq!(
+        rows(&store, "SELECT count(*) FROM logs").await,
+        [[QueryCell::Number(3.into())]]
     );
 }
 

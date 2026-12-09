@@ -212,9 +212,9 @@ and `logs` the same way. Both need the operator or an Administrator,
 since stored records can name people, books and paths.
 
 Queries can only read: a write, `CREATE`, `DROP` or `SET` is refused. A
-query reads at most 64 MiB of files and uses at most 128 MiB of memory
-for sorts and joins; a range that holds more files is refused, so narrow
-it. An answer is at most 480 KiB, and `truncated` says when rows were
+query reads at most 64 MiB of files, holding at most 256 MiB of their
+rows in range, and uses at most 128 MiB of memory for sorts and joins; a
+range that holds more is refused, so narrow it. An answer is at most 480 KiB, and `truncated` says when rows were
 left out. A query reads the store on the node that answers it.
 
 ## Settings

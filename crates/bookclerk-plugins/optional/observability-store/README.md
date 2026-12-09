@@ -19,8 +19,8 @@ network grant (`[observability] store = true`).
   started after it read memory, so a page-out running alongside it cannot
   count rows twice.
 - `query` (`src/query.rs`) loads the tables a query names, from memory
-  and from the files whose range overlaps the request (at most 64 MiB),
-  and runs it in DataFusion with DDL, DML and `SET` refused and a 128 MiB
+  and from the files whose range overlaps the request (at most 64 MiB of
+  files that decode to at most 256 MiB of rows in range), and runs it in DataFusion with DDL, DML and `SET` refused and a 128 MiB
   memory cap.
 - Retention deletes files older than each table's days once an hour.
 - The host keeps the store running rather than asleep. When the host
