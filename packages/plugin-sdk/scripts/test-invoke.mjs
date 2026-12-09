@@ -269,6 +269,9 @@ class Storefront extends StorefrontEntrypoint {
   }
   async listFeeds() {
     calls.storefront.push(["listFeeds"]);
+    if (calls.feedsMissing) {
+      return {};
+    }
     return {
       feeds: [
         {
@@ -286,6 +289,9 @@ class Storefront extends StorefrontEntrypoint {
   }
   async readFeed(params) {
     calls.storefront.push(["readFeed", params.feedId, params.cursor]);
+    if (params.feedId === "missing") {
+      return {};
+    }
     return {
       listDate: "2026-12-06",
       entries: [
@@ -1304,6 +1310,25 @@ function decodeReply(reply, resultsCodec, caps) {
   assert.equal(page.value.entries[0].rank, 1);
   assert.equal(page.value.entries[0].weeksOnList, 4);
   assert.equal(page.value.entries[0].hit.identifiers[0].value, "9780000000001");
+
+  // A page without an entries list is refused, not read as an empty last
+  // page; a list without feeds is refused too.
+  const noEntries = decodeReply(
+    await invoke("ContentSource", "readFeed", W.ContentSourceReadFeedParamsCodec, {
+      params: { feedId: "missing", region: "us", cursor: "", limit: 0 },
+    }),
+    W.ContentSourceReadFeedResultsCodec,
+  );
+  assert.equal(noEntries.kind, "err");
+  assert.equal(noEntries.value.code, "internal");
+  calls.feedsMissing = true;
+  const noFeeds = decodeReply(
+    await invoke("ContentSource", "listFeeds", W.ContentSourceListFeedsParamsCodec, {}),
+    W.ContentSourceListFeedsResultsCodec,
+  );
+  calls.feedsMissing = false;
+  assert.equal(noFeeds.kind, "err");
+  assert.equal(noFeeds.value.code, "internal");
 }
 
 {

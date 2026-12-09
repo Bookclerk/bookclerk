@@ -516,15 +516,18 @@ pub fn build_discover_feed(
 ///
 /// Shelves come in a fixed order: the wishlist, the two series shelves,
 /// the subject's wishes, similar taste, authors, narrators, genres, the
-/// genres the stores were browsed by, one shelf per store, and deals. Each
-/// shelf takes, by its own test, the best titles up to `layout.depth`; the
-/// first `layout.first_screen` places of a row skip titles an earlier row
-/// opens with, so the top of the page never repeats a title, while further
-/// places may. A shelf with fewer than `layout.min_items` titles is left
-/// out, except the wishlist and the series shelves. A wished title shows
-/// on the wishlist shelf alone. Shelves other than the series shelves and
-/// the wishlist keep at most [`SERIES_CAP`] titles of one series; those
-/// rotate between series instead. Every title not wished appears on the
+/// genres the stores were browsed by, the store feeds (`feeds`), one shelf
+/// per store, and deals. Each shelf takes, by its own test, the best
+/// titles up to `layout.depth`; the first `layout.first_screen` places of
+/// a row skip titles an earlier row opens with, so the top of the page
+/// never repeats a title, while further places may. A shelf with fewer
+/// than `layout.min_items` titles is left out, except the wishlist and the
+/// series shelves. A wished title shows on the wishlist shelf alone.
+/// Shelves other than the series shelves and the wishlist keep at most
+/// [`SERIES_CAP`] titles of one series; those rotate between series
+/// instead. A feed shelf follows its list instead: in rank order, its
+/// first places may repeat an earlier row's, it keeps titles earlier
+/// shelves took, and no series is capped. Every title not wished appears on the
 /// shelf of the store where it costs the subject least (member price on
 /// stores they have an account with, list price elsewhere, its own store
 /// when no price is known).

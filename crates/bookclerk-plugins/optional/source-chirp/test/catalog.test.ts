@@ -423,7 +423,23 @@ test("a feed page holds at most the host's page bound", async () => {
   for (const limit of [0, FEED_PAGE_MAX + 1]) {
     const page = await readFeed(client(), { feedId: "free-deals", region: "", cursor: "", limit });
     assert.equal(page.entries.length, FEED_PAGE_MAX, `limit ${limit}`);
+    assert.equal(page.nextCursor, String(FEED_PAGE_MAX), `limit ${limit}`);
   }
+  const rest = await readFeed(client(), {
+    feedId: "free-deals",
+    region: "",
+    cursor: String(FEED_PAGE_MAX),
+    limit: 0,
+  });
+  assert.deepEqual(
+    rest.entries.map((e) => e.rank),
+    [201, 202, 203, 204, 205],
+  );
+  assert.equal(rest.nextCursor, undefined, "the last page names no next one");
+  await assert.rejects(
+    readFeed(client(), { feedId: "free-deals", region: "", cursor: "x", limit: 0 }),
+    (err: unknown) => err instanceof PluginError && err.code === "invalid_cursor",
+  );
 });
 
 test("a malformed deal list fails the feed read instead of reading empty", async () => {
@@ -471,6 +487,18 @@ test("deal feeds rank each product once, in Chirp's order", async () => {
       [2, "3"],
     ],
   );
+  assert.equal(free.nextCursor, "2", "a page that leaves products names the next one");
+  const freeRest = await readFeed(client(), {
+    feedId: "free-deals",
+    region: "",
+    cursor: "2",
+    limit: 2,
+  });
+  assert.deepEqual(
+    freeRest.entries.map((e) => [e.rank, e.hit.productId]),
+    [[3, "4"]],
+  );
+  assert.equal(freeRest.nextCursor, undefined);
   await assert.rejects(
     readFeed(client(), { feedId: "nope", region: "", cursor: "", limit: 0 }),
     (err: unknown) => err instanceof PluginError && err.code === "not_found",

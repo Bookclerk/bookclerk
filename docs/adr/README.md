@@ -116,7 +116,8 @@ a later change supersedes one, its **Status** says so.
   share, never by name alone, and a store id merges what names made.
 - [Storefront feeds](storefront-feeds.md): storefronts publish ranked
   lists as feeds, a catalog-only storefront has no sign-in, and each feed
-  is a Discover shelf in list order reached through identifiers only.
+  with audiobook entries is a Discover shelf in list order (print and
+  ebook lists make no shelf until cross-format matching lands).
 - [Global catalog](global-catalog.md): a shared catalog of book facts,
   Open Library's dumps as Parquet files in R2 plus a D1 overlay of node
   contributions, read by identifier through the CDN.

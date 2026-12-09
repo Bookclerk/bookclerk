@@ -319,7 +319,9 @@ pub async fn gather_storefront_candidates(
 /// the daemon's page and entry caps), while `remote_calls` stays under
 /// `max_calls`: each feed's audio entries
 /// as catalog hits (origin `on {title}`, rank as `rank_hint`) and its
-/// shelf. Failed calls are logged and skipped.
+/// shelf. Failed calls are logged and skipped, and a feed read only in
+/// part (a failed page, or a budget that ran out with a cursor left) is
+/// dropped.
 async fn read_store_feeds(
     source: &dyn bookclerk_source::ContentSource,
     region: &str,
@@ -345,7 +347,13 @@ async fn read_store_feeds(
         let mut ranks = HashMap::new();
         let mut hits = Vec::new();
         let mut cursor = String::new();
-        let mut failed = false;
+        // Audio entries read, compilations included: the entry cap counts
+        // them as the daemon does, before compilations are left out.
+        let mut audio = 0usize;
+        // Whether the read reached the feed's end, its entry cap or the
+        // page cap; a page that failed or a budget that ran out with a
+        // cursor left does not.
+        let mut finished = false;
         // Pages in order while the budget lasts, within the same page and
         // entry caps as the daemon: a feed whose first pages hold no audio
         // can still fill a shelf from later ones.
@@ -362,20 +370,24 @@ async fn read_store_feeds(
             };
             let read = match source.read_feed(&query).await {
                 Ok(Some(read)) => read,
-                Ok(None) => break,
+                Ok(None) => {
+                    finished = true;
+                    break;
+                }
                 Err(err) => {
                     tracing::debug!(source = %id, error = %err, "source readFeed failed");
-                    failed = true;
                     break;
                 }
             };
             for entry in read.entries {
-                if hits.len() >= crate::precompute::FEED_MAX_ENTRIES {
+                if audio >= crate::precompute::FEED_MAX_ENTRIES {
                     break;
                 }
-                if entry.hit.media_kind != bookclerk_source::records::MediaKind::Audio
-                    || looks_like_compilation(&entry.hit.title)
-                {
+                if entry.hit.media_kind != bookclerk_source::records::MediaKind::Audio {
+                    continue;
+                }
+                audio += 1;
+                if looks_like_compilation(&entry.hit.title) {
                     continue;
                 }
                 let mut hit = entry.hit;
@@ -388,12 +400,20 @@ async fn read_store_feeds(
                 hits.push(hit);
             }
             match read.next_cursor {
-                Some(next) if hits.len() < crate::precompute::FEED_MAX_ENTRIES => cursor = next,
-                _ => break,
+                Some(next) if audio < crate::precompute::FEED_MAX_ENTRIES => {
+                    cursor = next;
+                    // The page cap ends every read, the daemon's too.
+                    finished = page + 1 == crate::precompute::FEED_MAX_PAGES;
+                }
+                _ => {
+                    finished = true;
+                    break;
+                }
             }
         }
-        // A list read only in part is not shown, as on the daemon.
-        if failed {
+        // A list read only in part (a failed page, or a budget that left a
+        // cursor unread) is not shown, as on the daemon.
+        if !finished {
             continue;
         }
         let shelf = crate::shelves::FeedShelf {

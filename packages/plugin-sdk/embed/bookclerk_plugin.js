@@ -15084,6 +15084,20 @@ var okFileBytes = (value) => {
   }
   return okValue({ bytes: value });
 };
+var okFeedList = (value) => {
+  const v = value ?? {};
+  if (!Array.isArray(v.feeds)) {
+    throw PluginError.fromWire("internal", "listFeeds must return an object with a feeds list");
+  }
+  return okPass(value);
+};
+var okFeedPage = (value) => {
+  const v = value ?? {};
+  if (!Array.isArray(v.entries)) {
+    throw PluginError.fromWire("internal", "readFeed must return an object with an entries list");
+  }
+  return okPass(value);
+};
 var okAiModels = (value) => {
   const v = value ?? {};
   if (!Array.isArray(v.models)) {
@@ -15437,8 +15451,8 @@ var METHODS = {
     refreshCredentials: withParams("storefront", "refreshCredentials", ContentSourceRefreshCredentialsParamsCodec, ContentSourceRefreshCredentialsResultsCodec, okPass),
     listSeries: withParams("storefront", "listSeries", ContentSourceListSeriesParamsCodec, ContentSourceListSeriesResultsCodec, okPass),
     listContributor: withParams("storefront", "listContributor", ContentSourceListContributorParamsCodec, ContentSourceListContributorResultsCodec, okPass),
-    listFeeds: withoutParams("storefront", "listFeeds", ContentSourceListFeedsParamsCodec, ContentSourceListFeedsResultsCodec, okPass),
-    readFeed: withParams("storefront", "readFeed", ContentSourceReadFeedParamsCodec, ContentSourceReadFeedResultsCodec, okPass)
+    listFeeds: withoutParams("storefront", "listFeeds", ContentSourceListFeedsParamsCodec, ContentSourceListFeedsResultsCodec, okFeedList),
+    readFeed: withParams("storefront", "readFeed", ContentSourceReadFeedParamsCodec, ContentSourceReadFeedResultsCodec, okFeedPage)
   },
   Destination: {
     head: spec({
@@ -18224,10 +18238,13 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
     return Promise.reject(unsupported("listFeeds"));
   }
   /**
-   * One page of one feed `listFeeds` named, in list order. Each entry's
-   * identifiers and `mediaKind` are what the host resolves it by; titles are
-   * shown, never matched. The host asks only a store that declares
-   * `catalog.feeds` in `describe()`; the default rejects as unsupported.
+   * One page of one feed `listFeeds` named, in list order. The host
+   * resolves an audio entry by its identifiers first and, when none
+   * matches, by a unique title and credited-author match; a print or
+   * ebook entry would be matched to other formats by identifiers only (not
+   * done yet, so such entries make no shelf today). The host asks only a
+   * store that declares `catalog.feeds` in `describe()`; the default
+   * rejects as unsupported.
    *
    * @param _params - Feed id, region, cursor and page size.
    * @returns The list date, the page's entries and the next cursor.

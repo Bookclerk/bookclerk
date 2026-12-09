@@ -448,14 +448,18 @@ export function listFeeds(): FeedList {
 export const FEED_PAGE_MAX = 200;
 
 /**
- * One feed as a single page, in Chirp's order: each product once, ranked
- * from 1.
+ * One page of a feed, in Chirp's order: each product once, ranked from 1
+ * across pages. Chirp answers the whole list in one call; a page that
+ * stops before its end names the next one by a cursor holding how many
+ * products came before it.
  *
  * @param client - The API client.
- * @param params - Which feed, and how many entries at most (`0` for the
- *   default, {@link FEED_PAGE_MAX}; a larger limit is cut to it).
- * @returns The page.
- * @throws PluginError `not_found` for a feed Chirp does not publish.
+ * @param params - Which feed, the cursor from the last page (`""` for the
+ *   first), and how many entries at most (`0` for the default,
+ *   {@link FEED_PAGE_MAX}; a larger limit is cut to it).
+ * @returns The page, with `nextCursor` while products remain.
+ * @throws PluginError `not_found` for a feed Chirp does not publish, and
+ *   `invalid_cursor` for a cursor this function did not give.
  */
 export async function readFeed(client: ChirpClient, params: ReadFeedParams): Promise<FeedPage> {
   let books: CatalogAudiobook[];
@@ -472,14 +476,25 @@ export async function readFeed(client: ChirpClient, params: ReadFeedParams): Pro
     default:
       throw PluginError.fromWire("not_found", `no feed ${params.feedId}`);
   }
+  let skip = 0;
+  if (params.cursor !== "") {
+    if (!/^[1-9][0-9]{0,8}$/.test(params.cursor)) {
+      throw PluginError.fromWire("invalid_cursor", "not a Chirp feed cursor");
+    }
+    skip = Number(params.cursor);
+  }
   const limit = params.limit > 0 ? Math.min(params.limit, FEED_PAGE_MAX) : FEED_PAGE_MAX;
   const seen = new Set<string>();
   const entries: FeedPage["entries"] = [];
   for (const book of books) {
-    if (entries.length >= limit) break;
     if (seen.has(book.id)) continue;
     seen.add(book.id);
-    entries.push({ rank: entries.length + 1, hit: catalogHit(book, origin) });
+    // `seen.size` is this product's rank in the whole list.
+    if (seen.size <= skip) continue;
+    if (entries.length >= limit) {
+      return { entries, nextCursor: String(skip + entries.length) };
+    }
+    entries.push({ rank: seen.size, hit: catalogHit(book, origin) });
   }
   return { entries };
 }

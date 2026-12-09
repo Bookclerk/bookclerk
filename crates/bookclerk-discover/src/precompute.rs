@@ -1602,7 +1602,15 @@ async fn fetch_one_store(
     // The ranked lists the store publishes, each one cached answer. Naming
     // them may cost a call, made before the others.
     let (feeds, listed, feeds_known) = if source.answers_feeds() {
-        store_feed_list(library, store.allowance, source, key, region).await
+        store_feed_list(
+            library,
+            store.allowance,
+            source,
+            key,
+            region,
+            budget.saturating_sub(calls),
+        )
+        .await
     } else {
         (Vec::new(), false, true)
     };
@@ -1631,9 +1639,14 @@ async fn fetch_one_store(
     // A store that publishes feeds publishes its deals as one; `listDeals`
     // is asked only of the others.
     if !source.answers_feeds() {
-        let (answer, asked) = cached_or_call(library, &store, &mut cache, &deal_key, || {
-            source.list_deals(32)
-        })
+        let (answer, asked) = cached_or_call(
+            library,
+            &store,
+            &mut cache,
+            &deal_key,
+            STORE_CALL_TIMEOUT,
+            || source.list_deals(32),
+        )
         .await;
         calls += usize::from(asked);
         if let Some(answer) = answer {
@@ -1669,8 +1682,18 @@ async fn fetch_one_store(
         let finished = std::sync::atomic::AtomicBool::new(false);
         let emptied = std::sync::atomic::AtomicBool::new(false);
         let deadline = started + STORE_FETCH_DEADLINE;
-        let (answer, asked) =
-            cached_or_call(library, &store, &mut cache, &feed.call_key, || async {
+        // Each page has its own STORE_CALL_TIMEOUT and starts only before
+        // the deadline, so the read as a whole ends within the time left
+        // plus one call.
+        let read_timeout =
+            deadline.saturating_duration_since(std::time::Instant::now()) + STORE_CALL_TIMEOUT;
+        let (answer, asked) = cached_or_call(
+            library,
+            &store,
+            &mut cache,
+            &feed.call_key,
+            read_timeout,
+            || async {
                 let read = read_feed_hits(
                     library,
                     store.allowance,
@@ -1694,8 +1717,9 @@ async fn fetch_one_store(
                         "feed read stopped before its end",
                     ))
                 }
-            })
-            .await;
+            },
+        )
+        .await;
         calls += if asked {
             pages.load(std::sync::atomic::Ordering::Relaxed).max(1)
         } else {
@@ -1711,6 +1735,7 @@ async fn fetch_one_store(
                 .await
             {
                 tracing::debug!(store = %id, error = %err, "empty feed cache write failed");
+                complete = false;
             }
         }
         match answer {
@@ -1757,9 +1782,14 @@ async fn fetch_one_store(
         }
         let (answer, asked) = match ask {
             Ask::Seed(seed) => {
-                cached_or_call(library, &store, &mut cache, &key, || {
-                    source.expand_candidates(&seed.seed, 24)
-                })
+                cached_or_call(
+                    library,
+                    &store,
+                    &mut cache,
+                    &key,
+                    STORE_CALL_TIMEOUT,
+                    || source.expand_candidates(&seed.seed, 24),
+                )
                 .await
             }
             Ask::Genre(genre) => {
@@ -1772,9 +1802,14 @@ async fn fetch_one_store(
                     field: Some(CatalogSearchField::Genre),
                     language: None,
                 };
-                cached_or_call(library, &store, &mut cache, &key, || {
-                    source.search_catalog(&search)
-                })
+                cached_or_call(
+                    library,
+                    &store,
+                    &mut cache,
+                    &key,
+                    STORE_CALL_TIMEOUT,
+                    || source.search_catalog(&search),
+                )
                 .await
             }
         };
@@ -1820,14 +1855,16 @@ fn feed_origin(title: &str) -> String {
 }
 
 /// The feeds `source` publishes in `region`: the stored list while it is
-/// younger than [`STORE_CALL_MAX_AGE`], otherwise the store's `listFeeds`
-/// answer, stored for the next fetch. A failed call keeps the stored list.
+/// younger than [`STORE_CALL_MAX_AGE`] (twice that when `budget_left`, the
+/// calls this fetch may still make, is one or none), otherwise the store's
+/// `listFeeds` answer, stored for the next fetch. A failed call keeps the
+/// stored list.
 ///
 /// # Returns
 ///
 /// The feeds, whether the store was called, and whether the list is known:
-/// false when the stored list could not be read and no new one was
-/// published, or when a new answer could not be stored (the stored list is
+/// false when no stored list could be read (or the store never published
+/// one) and no new one was published, or when a new answer could not be stored (the stored list is
 /// returned then, the one ranking reads). An unknown list leaves the fetch
 /// incomplete, so the saved candidates stay.
 async fn store_feed_list(
@@ -1836,8 +1873,14 @@ async fn store_feed_list(
     source: &dyn ContentSource,
     key: &str,
     region: &str,
+    budget_left: usize,
 ) -> (Vec<bookclerk_library::StoreFeed>, bool, bool) {
     let plugin_key = source.plugin_key();
+    // The last answer's time, kept even when it named no feeds, so a store
+    // without any is not asked again on every fetch. It is read before the
+    // rows: a list published between the two reads is then newer than the
+    // time, never older, so stale rows are never taken for a fresh list.
+    let listed_at = library.store_feeds_listed_at(key, region).await;
     // A failed read is not an empty list: the store is asked again when
     // the allowance permits, and otherwise the list stays unknown.
     let stored = match library.store_feeds_of(key, region).await {
@@ -1847,11 +1890,7 @@ async fn store_feed_list(
             None
         }
     };
-    let known = stored.is_some();
-    let now = Utc::now();
-    // The last answer's time, kept even when it named no feeds, so a store
-    // without any is not asked again on every fetch.
-    let listed_at = match library.store_feeds_listed_at(key, region).await {
+    let listed_at = match listed_at {
         Ok(at) => at,
         Err(err) => {
             tracing::debug!(store = %source.id(), error = %err, "store feed list read failed");
@@ -1861,8 +1900,21 @@ async fn store_feed_list(
                 .map(|feed| feed.listed_at)
         }
     };
+    // The stored list is known only when the store published one: rows,
+    // or the time of an answer that named no feeds. A store never listed
+    // has no list to fall back on.
+    let known = stored.is_some() && listed_at.is_some();
+    let now = Utc::now();
     let stored_or_none = |stored: Option<Vec<_>>| stored.unwrap_or_default();
-    if known && listed_at.is_some_and(|at| at + STORE_CALL_MAX_AGE > now) {
+    // A fetch with room for one call at most keeps a list up to twice as
+    // old, so it can spend that call on a feed page instead of naming the
+    // feeds again on every fetch.
+    let max_age = if budget_left <= 1 {
+        STORE_CALL_MAX_AGE * 2
+    } else {
+        STORE_CALL_MAX_AGE
+    };
+    if known && listed_at.is_some_and(|at| at + max_age > now) {
         return (stored_or_none(stored), false, true);
     }
     // Naming the feeds is a store call like any other: reserved against
@@ -2113,10 +2165,10 @@ async fn read_feed_hits(
             cursor: std::mem::take(&mut cursor),
             limit: 0,
         };
-        let read = match source.read_feed(&query).await {
-            Ok(Some(read)) => read,
+        let read = match tokio::time::timeout(STORE_CALL_TIMEOUT, source.read_feed(&query)).await {
+            Ok(Ok(Some(read))) => read,
             // The store no longer has the feed: nothing more to read.
-            Ok(None) => {
+            Ok(Ok(None)) => {
                 return Ok(FeedRead {
                     hits,
                     finished: true,
@@ -2124,7 +2176,9 @@ async fn read_feed_hits(
             }
             // A later page that fails leaves the list partial: the whole
             // read fails, so a part of it is never stored as the feed.
-            Err(err) => return Err(err),
+            Ok(Err(err)) => return Err(err),
+            // A page that takes too long fails the read like any page error.
+            Err(_) => return Err(bookclerk_source::SourceError::api("feed page timed out")),
         };
         for entry in read.entries {
             if hits.len() >= FEED_MAX_ENTRIES {
@@ -2426,8 +2480,10 @@ struct StoreRef<'a> {
     region: &'a str,
 }
 
-/// Returns a cached answer, or makes the call (with [`STORE_CALL_TIMEOUT`]),
-/// resolves its titles into the listing pool and caches the listings.
+/// Returns a cached answer, or makes the call (within `timeout`: one
+/// [`STORE_CALL_TIMEOUT`] for a single call; a paged feed read times each
+/// page itself), resolves its titles into the listing pool and caches the
+/// listings.
 ///
 /// Either way the candidates are read back from the pool, so a cached and
 /// a fresh answer give the same fields, and a price another subject's
@@ -2440,13 +2496,15 @@ struct StoreRef<'a> {
 /// failure is logged, not cached. An empty answer is returned but not cached either, since it may
 /// be a guest failure the adapter softened, so the next subject asks again.
 /// An answer with titles that could not be placed in the pool is returned
-/// without them, marked incomplete, and not cached. When the durable
+/// without them, marked incomplete, and not cached; an answer whose cache
+/// write failed is marked incomplete too. When the durable
 /// allowance prevents repeating an uncached call, the answer is incomplete.
 async fn cached_or_call<F, Fut>(
     library: &LibraryStore,
     store: &StoreRef<'_>,
     cache: &mut AnswerCache,
     key: &str,
+    timeout: Duration,
     call: F,
 ) -> (Option<StoreAnswer>, bool)
 where
@@ -2473,7 +2531,10 @@ where
             );
         }
     }
-    (call_and_pool(library, store, cache, key, call).await, true)
+    (
+        call_and_pool(library, store, cache, key, timeout, call).await,
+        true,
+    )
 }
 
 /// The store-call half of [`cached_or_call`]: makes the call, resolves its
@@ -2487,6 +2548,7 @@ async fn call_and_pool<F, Fut>(
     store: &StoreRef<'_>,
     cache: &mut AnswerCache,
     key: &str,
+    timeout: Duration,
     call: F,
 ) -> Option<StoreAnswer>
 where
@@ -2494,7 +2556,7 @@ where
     Fut: std::future::Future<Output = bookclerk_source::Result<Vec<CatalogHit>>>,
 {
     let id = store.id;
-    let hits = match tokio::time::timeout(STORE_CALL_TIMEOUT, call()).await {
+    let hits = match tokio::time::timeout(timeout, call()).await {
         Ok(Ok(hits)) => hits,
         Ok(Err(err)) => {
             tracing::debug!(store = %id, error = %err, "discover store call failed");
@@ -2538,9 +2600,13 @@ where
     // empty one, and neither is one with titles the resolver could not place
     // this time, so the store is asked again next time.
     let cacheable = !call_hits.is_empty() && recorded.unresolved == 0;
+    // An answer that could not be cached is incomplete: the write may have
+    // cleared the last cached answer, so the saved candidates stay.
+    let mut written = true;
     if cacheable {
         if let Err(err) = library.put_discover_store_call(key, id, &call_hits).await {
             tracing::debug!(store = %id, error = %err, "discover store cache write failed");
+            written = false;
         }
     }
     match cache.pool(library, &call_hits, Reread::All).await {
@@ -2553,7 +2619,7 @@ where
             }
             Some(StoreAnswer {
                 candidates: found.unwrap_or_default(),
-                complete: recorded.unresolved == 0,
+                complete: recorded.unresolved == 0 && written,
             })
         }
         Err(err) => {
@@ -9135,6 +9201,7 @@ mod tests {
     #[tokio::test]
     async fn the_cli_candidate_path_follows_feed_pages_within_its_budget() {
         let gather = |fail_later_pages: bool,
+                      max_remote_calls: usize,
                       read: std::sync::Arc<std::sync::atomic::AtomicUsize>| async move {
             let mut registry = SourceRegistry::new();
             registry.register(std::sync::Arc::new(FeedStore {
@@ -9156,7 +9223,7 @@ mod tests {
                 &none,
                 &none,
                 &crate::candidates::CandidateFetchOptions {
-                    max_remote_calls: 3,
+                    max_remote_calls,
                     ..crate::candidates::CandidateFetchOptions::default()
                 },
                 &mut feeds,
@@ -9166,12 +9233,21 @@ mod tests {
             feeds
         };
         let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let feeds = gather(false, read.clone()).await;
-        // listFeeds, then two pages: the budget of three calls ends it.
+        let feeds = gather(false, 3, read.clone()).await;
+        // listFeeds, then two pages: the budget of three calls ends it
+        // with a cursor left, so the prefix is not shown.
         assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(feeds.is_empty(), "a list the budget stopped is not shown");
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let feeds = gather(false, 100, read.clone()).await;
+        // The page cap ends every read, the daemon's too.
+        assert_eq!(
+            read.load(std::sync::atomic::Ordering::SeqCst),
+            FEED_MAX_PAGES
+        );
         assert_eq!(feeds.len(), 1);
         let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let feeds = gather(true, read.clone()).await;
+        let feeds = gather(true, 100, read.clone()).await;
         assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert!(feeds.is_empty(), "a list read only in part is not shown");
     }
@@ -9418,16 +9494,29 @@ mod tests {
         let cached = library.get_discover_store_call(&key, day).await.unwrap();
         assert_eq!(cached.map(|hits| hits.len()), Some(9));
 
+        // The list has a shelf before the store empties it.
+        let has_shelf = || async {
+            rank_subject_feed(&library, &registry, &subject, &opts)
+                .await
+                .unwrap();
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .unwrap()
+                .feed
+                .shelves
+                .iter()
+                .any(|s| s.id == "feed:lists:top")
+        };
+        assert!(has_shelf().await, "the list has a shelf");
+
         // The store empties the list; the next read stores it empty.
         emptied.store(true, std::sync::atomic::Ordering::SeqCst);
-        // Age the cached answer out, as a day later would.
+        // The cached answer is due for a refresh, as a day later, but
+        // still within the shelf's grace: only the empty answer removes it.
         library
-            .prune_discover_store_calls(
-                Utc::now() + chrono::Duration::hours(1),
-                Utc::now() + chrono::Duration::hours(1),
-            )
-            .await
-            .unwrap();
+            .backdate_discover_store_call_for_test(&key, Utc::now() - chrono::Duration::hours(25))
+            .await;
         let store = FeedStore {
             listed: std::sync::Arc::default(),
             read: std::sync::Arc::default(),
@@ -9457,6 +9546,7 @@ mod tests {
             .unwrap();
         let cached = library.get_discover_store_call(&key, day).await.unwrap();
         assert_eq!(cached.map(|hits| hits.len()), Some(0));
+        assert!(!has_shelf().await, "the emptied list has no shelf");
     }
     #[tokio::test]
     async fn a_feed_read_stopped_before_its_end_keeps_the_old_answer() {

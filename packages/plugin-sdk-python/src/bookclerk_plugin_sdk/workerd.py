@@ -3176,9 +3176,12 @@ class StorefrontEntrypoint(NamedEntrypoint):
     async def readFeed(self, _params: abi.ReadFeedParams) -> abi.FeedPage:
         """One page of one feed ``listFeeds`` named, in list order.
 
-        Each entry's identifiers and ``mediaKind`` are what the host resolves
-        it by; titles are shown, never matched. The host asks only a store
-        that declares ``catalog.feeds``; the default raises unsupported
+        The host resolves an audio entry by its identifiers first and, when
+        none matches, by a unique title and credited-author match; a print
+        or ebook entry would be matched to other formats by identifiers only
+        (not done yet, so such entries make no shelf today). The host asks
+        only a store that declares ``catalog.feeds``; the default raises
+        unsupported
         (``ReadFeedParams`` → ``FeedPage``).
         """
         raise _unsupported("readFeed")

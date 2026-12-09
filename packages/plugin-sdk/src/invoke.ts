@@ -344,6 +344,38 @@ const okFileBytes = (value: unknown) => {
   return okValue({ bytes: value });
 };
 /**
+ * Passes a storefront's `listFeeds` return through as `FeedList`, refusing
+ * one without a `feeds` list: a missing list would read as a store that
+ * offers no feeds.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the list.
+ * @throws {PluginError} `internal` when `value` has no `feeds` list.
+ */
+const okFeedList = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { feeds?: unknown };
+  if (!Array.isArray(v.feeds)) {
+    throw PluginError.fromWire("internal", "listFeeds must return an object with a feeds list");
+  }
+  return okPass<R>(value);
+};
+/**
+ * Passes a storefront's `readFeed` return through as `FeedPage`, refusing
+ * one without an `entries` list: a missing list would read as the feed's
+ * last page with nothing on it, and clear its stored entries.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the page.
+ * @throws {PluginError} `internal` when `value` has no `entries` list.
+ */
+const okFeedPage = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { entries?: unknown };
+  if (!Array.isArray(v.entries)) {
+    throw PluginError.fromWire("internal", "readFeed must return an object with an entries list");
+  }
+  return okPass<R>(value);
+};
+/**
  * Wraps a model plugin's `models` return as `AiModelList`. The Rust client
  * checks every model.
  *
@@ -1014,14 +1046,14 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       "listFeeds",
       W.ContentSourceListFeedsParamsCodec,
       W.ContentSourceListFeedsResultsCodec,
-      okPass,
+      okFeedList,
     ),
     readFeed: withParams(
       "storefront",
       "readFeed",
       W.ContentSourceReadFeedParamsCodec,
       W.ContentSourceReadFeedResultsCodec,
-      okPass,
+      okFeedPage,
     ),
   },
   Destination: {

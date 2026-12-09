@@ -2653,8 +2653,12 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
 `bookclerk-discover`) refreshes them:
 
 1. It asks `listFeeds` when the store's last answer for that region is
-   older than a day (`store_feed_lists` keeps its time, so an answer that
-   named no feeds is not asked again either), keeps the feeds whose
+   older than a day, or two days when the fetch has room for one call at
+   most, so that call can go to a feed page instead of naming the feeds on
+   every daily fetch (`store_feed_lists` keeps its time, so an answer that
+   named no feeds is not asked again either; the time is read before the
+   rows, so a list published between the two reads never makes old rows
+   look fresh), keeps the feeds whose
    regions are empty or name the region, and replaces the store's rows in
    `store_feeds` in one batch (title, subtitle, kind, attribution, refresh
    interval and list position). Naming the feeds is a store call: it is
@@ -2662,9 +2666,10 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    budget. Rows are kept per storefront instance, so two instances of one
    plugin with different settings keep their own feeds; when both publish
    the same feed id they share its shelf. A failed call keeps the stored
-   list. A stored list that cannot be read is not taken as empty: the
-   store is asked again when the allowance permits, and while the list
-   stays unknown, or when a new answer cannot be stored (the stored list
+   list. A stored list that cannot be read is not taken as empty, and a
+   store that never answered `listFeeds` has no stored list: the store is
+   asked again when the allowance permits, and while the list stays
+   unknown, or when a new answer cannot be stored (the stored list
    is used then, the one ranking reads), the fetch counts as incomplete.
    Descriptors are read in keyset pages within the database plugin's
    result limits.
@@ -2676,7 +2681,9 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    fetch's call budget has room for, every page is reserved against the
    durable allowance before it is asked for, and new feed reads stop once
    the store fetch's 20-second deadline has passed (checked again before
-   each later page). A page that fails fails the whole read, so a failed
+   each later page). Each page has its own 10-second store-call timeout,
+   so a read ends within the time left plus one call. A page that fails
+   or times out fails the whole read, so a failed
    read never stores part of a list: the last answer stays, and the fetch
    counts as incomplete, so the feed's saved candidates are kept beside
    the other answers. A read the fetch's call budget, the allowance or
@@ -2689,15 +2696,18 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    plus the shelf grace. A feed the budget or the deadline leaves unread
    also leaves the fetch incomplete. A feed the store answers to its last
    page with no audio entries is stored as an empty answer, so its old
-   entries leave the shelf at once. Each audio entry becomes a candidate whose origin is
+   entries leave the shelf at once. A store answer whose cache write fails
+   leaves the fetch incomplete too, so the saved candidates stay. Each audio entry becomes a candidate whose origin is
    `on {feed title}` and whose `rank_hint` is its list rank. Print and
    ebook entries are skipped until feed entries are matched as works.
 
 The `discover recommend` CLI path, which ranks without the stored pool,
 reads the same feeds straight from each store that answers them and
 builds the same shelves. It follows each feed's pages while its call
-budget lasts, within the same page and entry caps, leaves out a feed
-whose later page fails, and asks the storefronts even when the library
+budget lasts, within the same page and entry caps (audio entries count
+toward the 100-entry cap before compilations are left out, as on the
+daemon), leaves out a feed whose page fails or whose budget runs out with
+a cursor left, and asks the storefronts even when the library
 has no taste seeds yet (feeds and deals need none).
 
 The rank job then builds one shelf per stored feed,
