@@ -3503,9 +3503,9 @@ struct FeedAttribution {
   # The credit line shown under the shelf heading ("Data from ...") as its
   # subtitle.
   label @0 :Text;
-  # Absolute `https://` URL of the list's own page: a host name or bracketed
-  # IP literal, an optional port, no user info. The host stores it with the
-  # feed; Discover does not link it yet.
+  # Absolute `https://` URL of the list's own page: a host name (no IP
+  # literal), an optional port up to 65535, no user info. The host stores
+  # it with the feed; Discover does not link it yet.
   url @1 :Text $optional;
 }
 

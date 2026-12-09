@@ -1654,6 +1654,9 @@ async fn fetch_one_store(
     for feed in &feeds {
         let can_ask = calls < budget && started.elapsed() < STORE_FETCH_DEADLINE;
         if !can_ask && !cache.holds(&feed.call_key) {
+            // A feed the budget or the deadline left unread keeps the
+            // fetch incomplete, so its saved candidates stay.
+            complete = false;
             continue;
         }
         // Every page is a call: the feed reads no more pages than the
@@ -1880,10 +1883,10 @@ async fn store_feed_list(
 const FEED_MAX_REFRESH_HOURS: u32 = 720;
 
 /// How long a store feed's cached answer is kept: the longest refresh
-/// interval honoured ([`FEED_MAX_REFRESH_HOURS`]), so pruning never drops
-/// an answer Discover may still reuse.
-/// The two are checked equal in a test.
-pub const FEED_CALL_MAX_AGE: chrono::Duration = chrono::Duration::hours(720);
+/// interval honoured ([`FEED_MAX_REFRESH_HOURS`]) plus the shelf grace
+/// ([`FEED_SHELF_GRACE`]), so pruning never drops an answer Discover may
+/// still reuse or show. The sum is checked in a test.
+pub const FEED_CALL_MAX_AGE: chrono::Duration = chrono::Duration::hours(768);
 
 /// How long `feed`'s last answer stays fresh: the interval it declared
 /// (capped at [`FEED_MAX_REFRESH_HOURS`]), never less than a day.
@@ -8840,6 +8843,9 @@ mod tests {
         fail_later_pages: bool,
         /// The refresh interval the feed declares, in hours.
         refresh_hours: Option<u32>,
+        /// `listFeeds` also names a second feed, `next`, with the same
+        /// entries.
+        second_feed: bool,
     }
 
     #[async_trait::async_trait]
@@ -8929,9 +8935,9 @@ mod tests {
             if self.no_feeds {
                 return Ok(Vec::new());
             }
-            Ok(vec![bookclerk_plugin_abi::FeedDescriptor {
-                feed_id: "top".into(),
-                title: "Top listens".into(),
+            let feed = |id: &str, title: &str| bookclerk_plugin_abi::FeedDescriptor {
+                feed_id: id.into(),
+                title: title.into(),
                 kind: bookclerk_plugin_abi::FeedKind::Bestseller,
                 refresh_every_hours: self.refresh_hours,
                 attribution: bookclerk_plugin_abi::FeedAttribution {
@@ -8939,7 +8945,12 @@ mod tests {
                     url: None,
                 },
                 ..Default::default()
-            }])
+            };
+            let mut feeds = vec![feed("top", "Top listens")];
+            if self.second_feed {
+                feeds.push(feed("next", "Next listens"));
+            }
+            Ok(feeds)
         }
 
         async fn read_feed(
@@ -8947,7 +8958,7 @@ mod tests {
             query: &bookclerk_source::FeedQuery,
         ) -> bookclerk_source::Result<Option<bookclerk_source::FeedHits>> {
             self.read.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            assert_eq!(query.feed_id, "top");
+            assert!(query.feed_id == "top" || (self.second_feed && query.feed_id == "next"));
             if self.fail_later_pages && !query.cursor.is_empty() {
                 return Err(bookclerk_source::SourceError::api("page two failed"));
             }
@@ -8990,6 +9001,7 @@ mod tests {
             emptied: std::sync::Arc::default(),
             fail_later_pages: false,
             refresh_hours: None,
+            second_feed: false,
         }));
         let none = HashSet::new();
         let mut feeds = Vec::new();
@@ -9061,6 +9073,7 @@ mod tests {
             emptied: std::sync::Arc::default(),
             fail_later_pages: false,
             refresh_hours: None,
+            second_feed: false,
         };
         let feed = bookclerk_library::StoreFeed {
             store_key: "test:lists".into(),
@@ -9109,6 +9122,7 @@ mod tests {
             emptied: std::sync::Arc::default(),
             fail_later_pages: false,
             refresh_hours: None,
+            second_feed: false,
         }));
         let opts = RecommendOptions::default();
         fetch_subject_candidates(&library, &registry, &subject, &opts)
@@ -9165,6 +9179,7 @@ mod tests {
             emptied: std::sync::Arc::default(),
             fail_later_pages: false,
             refresh_hours: None,
+            second_feed: false,
         }));
         let opts = RecommendOptions::default();
         for _ in 0..2 {
@@ -9190,6 +9205,7 @@ mod tests {
             emptied: emptied.clone(),
             fail_later_pages: false,
             refresh_hours: None,
+            second_feed: false,
         }));
         let opts = RecommendOptions::default();
         fetch_subject_candidates(&library, &registry, &subject, &opts)
@@ -9219,6 +9235,7 @@ mod tests {
             emptied: emptied.clone(),
             fail_later_pages: false,
             refresh_hours: None,
+            second_feed: false,
         };
         let pages = std::sync::atomic::AtomicUsize::new(0);
         let hits = read_feed_hits(&library, None, &store, &feeds[0], 1, &pages)
@@ -9243,6 +9260,7 @@ mod tests {
             emptied: std::sync::Arc::default(),
             fail_later_pages: true,
             refresh_hours: None,
+            second_feed: false,
         };
         let genres = vec!["Mystery".to_string()];
         let plan = FetchPlan {
@@ -9283,6 +9301,7 @@ mod tests {
             emptied: std::sync::Arc::default(),
             fail_later_pages: false,
             refresh_hours: Some(168),
+            second_feed: false,
         }));
         let opts = RecommendOptions::default();
         fetch_subject_candidates(&library, &registry, &subject, &opts)
@@ -9320,10 +9339,46 @@ mod tests {
     }
 
     #[test]
-    fn the_feed_cache_is_kept_as_long_as_the_longest_interval_honoured() {
+    fn the_feed_cache_is_kept_for_the_longest_interval_and_its_grace() {
         assert_eq!(
             FEED_CALL_MAX_AGE,
-            chrono::Duration::hours(i64::from(FEED_MAX_REFRESH_HOURS))
+            chrono::Duration::hours(i64::from(FEED_MAX_REFRESH_HOURS)) + FEED_SHELF_GRACE
         );
+    }
+    #[tokio::test]
+    async fn a_feed_the_budget_leaves_unread_leaves_the_fetch_incomplete() {
+        let (library, _alice) = two_member_library().await;
+        let store = FeedStore {
+            listed: std::sync::Arc::default(),
+            read: std::sync::Arc::default(),
+            endless: false,
+            no_feeds: false,
+            emptied: std::sync::Arc::default(),
+            fail_later_pages: false,
+            refresh_hours: None,
+            second_feed: true,
+        };
+        let plan = |budget| FetchPlan {
+            seeds: &[],
+            taste_genres: &[],
+            starter_genres: &[],
+            region: "us",
+            budget,
+            allowance: None,
+            exclude_series_sets: false,
+            followed: None,
+        };
+        let first = fetch_one_store(&library, &store, &plan(6)).await;
+        assert!(first.answered && first.complete);
+        // A day later both answers are gone; the list of feeds is not.
+        let later = Utc::now() + chrono::Duration::hours(1);
+        library
+            .prune_discover_store_calls(later, later)
+            .await
+            .unwrap();
+        // One call reads `top`; `next` is left unread.
+        let fetched = fetch_one_store(&library, &store, &plan(1)).await;
+        assert!(fetched.answered);
+        assert!(!fetched.complete);
     }
 }

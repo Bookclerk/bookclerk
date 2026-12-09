@@ -3958,6 +3958,42 @@ fn feed_reply_seeds_are_current() {
             },
         ),
         (
+            "list_port_over_range_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://lists.example:99999/".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_port_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://lists.example:8443/fiction".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
+            "list_bad_ip_literal_attribution.bin",
+            FeedList {
+                feeds: vec![FeedDescriptor {
+                    attribution: FeedAttribution {
+                        label: "Lists".into(),
+                        url: Some("https://[::::]/".into()),
+                    },
+                    ..feed("a")
+                }],
+            },
+        ),
+        (
             "list_ip_literal_attribution.bin",
             FeedList {
                 feeds: vec![FeedDescriptor {

@@ -2662,7 +2662,9 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    the last answer stays, and the fetch counts as incomplete, so the
    feed's saved candidates are kept beside the other answers. The daily
    prune of `discover_store_calls` keeps an answer whose call key a
-   `store_feeds` row names for 30 days, the longest interval honoured. A feed the store answers with no audio entries
+   `store_feeds` row names for 32 days, the longest interval honoured
+   plus the shelf grace. A feed the budget or the deadline leaves unread
+   also leaves the fetch incomplete. A feed the store answers with no audio entries
    is stored as an empty answer, so its old entries leave the shelf at
    once. Each audio entry becomes a candidate whose origin is
    `on {feed title}` and whose `rank_hint` is its list rank. Print and

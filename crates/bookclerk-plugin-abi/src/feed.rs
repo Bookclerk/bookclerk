@@ -264,44 +264,33 @@ pub fn validate_feed_list(list: &FeedList) -> Result<(), FeedReplyError> {
 /// Whether `url` is `https://` followed by a real authority.
 ///
 /// The authority is the part before the first `/`, `?` or `#`. It must be
-/// a host, optionally followed by `:` and one to five digits of port, and
-/// carry no user info (`@`). The host is either one or more ASCII letters,
-/// digits, `-` and `.`, or a bracketed IP literal (`[` then hex digits, `:`
-/// and `.`, then `]`). So `https://:443`, `https://@example.com` and
-/// `https://[]` are refused.
+/// a host name, optionally followed by `:` and a port of one to five
+/// digits no greater than 65535, with no user info (`@`). The host name is
+/// one or more labels separated by `.`, each 1 to 63 ASCII letters, digits
+/// and `-`. IP literals in brackets are not accepted: a list's page has a
+/// name. So `https://:443`, `https://@example.com`, `https://a..b`,
+/// `https://[::1]` and `https://example.com:99999` are refused.
 fn attribution_url_ok(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let (host, port) = if let Some(literal) = authority.strip_prefix('[') {
-        let Some((inside, after)) = literal.split_once(']') else {
-            return false;
-        };
-        let inside_ok = !inside.is_empty()
-            && inside
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'));
-        if !inside_ok {
-            return false;
-        }
-        (inside, after)
-    } else {
-        let split = authority.find(':').unwrap_or(authority.len());
-        let (name, after) = authority.split_at(split);
-        let name_ok = name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'));
-        if !name_ok {
-            return false;
-        }
-        (name, after)
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
     };
-    let port_ok = port.is_empty()
-        || port.strip_prefix(':').is_some_and(|digits| {
-            (1..=5).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
-        });
-    !host.is_empty() && port_ok
+    let host_ok = host.split('.').all(|label| {
+        (1..=63).contains(&label.len())
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    });
+    let port_ok = port.is_none_or(|digits| {
+        (1..=5).contains(&digits.len())
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && digits.parse::<u32>().is_ok_and(|n| n <= 65_535)
+    });
+    host_ok && port_ok
 }
 
 /// Days in `month` (1 to 12) of `year`, by the Gregorian calendar.
@@ -753,8 +742,8 @@ mod tests {
         for good in [
             "https://lists.example",
             "https://lists.example:8443/fiction?week=1#top",
-            "https://[2001:db8::1]/lists",
-            "https://[::1]:443",
+            "https://lists.example:65535",
+            "https://192.0.2.1/lists",
             "https://a#b",
         ] {
             assert!(attribution_url_ok(good), "{good}");
@@ -766,9 +755,14 @@ mod tests {
             "https://user@lists.example",
             "https://@lists.example",
             "https://[]",
-            "https://[::1",
-            "https://[::1]]",
-            "https://[::1]x",
+            "https://[::1]",
+            "https://[::::]/",
+            "https://[2001:db8::1]/lists",
+            "https://lists.example:65536",
+            "https://lists.example:99999/",
+            "https://a..b",
+            "https://.a",
+            "https://a.",
             "https://lists.example:",
             "https://lists.example:123456",
             "https://lists.example:1:2",

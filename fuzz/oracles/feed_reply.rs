@@ -76,20 +76,23 @@ fn list_kept(list: &FeedList) -> bool {
 }
 
 /// The attribution URL rule restated with a regular expression: `https://`,
-/// then a host name of letters, digits, `-` and `.`, or a bracketed IP
-/// literal of hex digits, `:` and `.`, then an optional port of one to five
-/// digits, then the end or a `/`, `?` or `#`. No user info.
+/// then a host name of dot-separated labels of 1 to 63 letters, digits and
+/// `-`, then an optional port of one to five digits no greater than 65535,
+/// then the end or a `/`, `?` or `#`. No user info, no IP literal.
 fn url_kept(url: &str) -> bool {
     static AUTHORITY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    AUTHORITY
-        .get_or_init(|| {
-            #[allow(clippy::expect_used)] // A fixed pattern that compiles.
-            regex::Regex::new(
-                r"^https://(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?(?:[/?#]|$)",
-            )
-            .expect("the authority pattern compiles")
-        })
-        .is_match(url)
+    let pattern = AUTHORITY.get_or_init(|| {
+        #[allow(clippy::expect_used)] // A fixed pattern that compiles.
+        regex::Regex::new(
+            r"^https://[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63})*(?::([0-9]{1,5}))?(?:[/?#]|$)",
+        )
+        .expect("the authority pattern compiles")
+    });
+    pattern.captures(url).is_some_and(|found| {
+        found
+            .get(1)
+            .is_none_or(|port| port.as_str().parse::<u32>().is_ok_and(|n| n <= 65_535))
+    })
 }
 
 /// A list date restated: empty, or four digits, a dash, two-digit month and

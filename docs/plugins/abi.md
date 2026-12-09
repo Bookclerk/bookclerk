@@ -1684,8 +1684,8 @@ deals, an editors' list. A storefront publishes feeds by declaring
    covers (empty means any), `refreshEveryHours` (how often the list
    changes; absent means daily; the host reads the list again after that
    long, at least daily and at most every 30 days), `attribution` (`{ label, url? }`, shown
-   with the list, the URL `https://` with a host name or bracketed IP, an optional port
-   and no user info; for now the host
+   with the list, the URL `https://` with a host name (no bracketed IP literal), an
+   optional port up to 65535 and no user info; for now the host
    stores the URL but does not link it yet, and a feed shelf shows the
    label, not the subtitle) and `mediaKinds` (the carriers its entries
    name, such as `print` for a newspaper list). Answer only

@@ -5369,9 +5369,10 @@ class FeedAttribution(TypedDict):
     Attributes:
         label: The credit line shown under the shelf heading ("Data from ...") as its
             subtitle.
-        url: Absolute `https://` URL of the list's own page: a host name or bracketed IP
-            literal, an optional port, no user info. The host stores it with the feed;
-            Discover does not link it yet. Omitted when absent (wire zero value).
+        url: Absolute `https://` URL of the list's own page: a host name (no IP
+            literal), an optional port up to 65535, no user info. The host stores it
+            with the feed; Discover does not link it yet. Omitted when absent (wire zero
+            value).
     """
 
     label: str
