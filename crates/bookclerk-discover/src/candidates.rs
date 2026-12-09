@@ -315,8 +315,9 @@ pub async fn gather_storefront_candidates(
     Ok(by_key.into_values().collect())
 }
 
-/// Reads the feeds `source` publishes for `region`, the first page of each,
-/// while `remote_calls` stays under `max_calls`: each feed's audio entries
+/// Reads the feeds `source` publishes for `region`, page by page (at most
+/// the daemon's page and entry caps), while `remote_calls` stays under
+/// `max_calls`: each feed's audio entries
 /// as catalog hits (origin `on {title}`, rank as `rank_hint`) and its
 /// shelf. Failed calls are logged and skipped.
 async fn read_store_feeds(
@@ -341,37 +342,59 @@ async fn read_store_feeds(
         if *remote_calls >= max_calls {
             break;
         }
-        *remote_calls += 1;
-        let query = bookclerk_source::FeedQuery {
-            feed_id: feed.feed_id.clone(),
-            region: region.to_string(),
-            cursor: String::new(),
-            limit: 0,
-        };
-        let page = match source.read_feed(&query).await {
-            Ok(Some(page)) => page,
-            Ok(None) => continue,
-            Err(err) => {
-                tracing::debug!(source = %id, error = %err, "source readFeed failed");
-                continue;
-            }
-        };
         let mut ranks = HashMap::new();
         let mut hits = Vec::new();
-        for entry in page.entries {
-            if entry.hit.media_kind != bookclerk_source::records::MediaKind::Audio
-                || looks_like_compilation(&entry.hit.title)
-            {
-                continue;
+        let mut cursor = String::new();
+        let mut failed = false;
+        // Pages in order while the budget lasts, within the same page and
+        // entry caps as the daemon: a feed whose first pages hold no audio
+        // can still fill a shelf from later ones.
+        for page in 0..crate::precompute::FEED_MAX_PAGES {
+            if page > 0 && *remote_calls >= max_calls {
+                break;
             }
-            let mut hit = entry.hit;
-            hit.origin = format!("on {}", feed.title);
-            hit.rank_hint = Some(entry.rank);
-            ranks
-                .entry((id.to_string(), hit.product_id.clone()))
-                .and_modify(|r: &mut u32| *r = (*r).min(entry.rank))
-                .or_insert(entry.rank);
-            hits.push(hit);
+            *remote_calls += 1;
+            let query = bookclerk_source::FeedQuery {
+                feed_id: feed.feed_id.clone(),
+                region: region.to_string(),
+                cursor: std::mem::take(&mut cursor),
+                limit: 0,
+            };
+            let read = match source.read_feed(&query).await {
+                Ok(Some(read)) => read,
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::debug!(source = %id, error = %err, "source readFeed failed");
+                    failed = true;
+                    break;
+                }
+            };
+            for entry in read.entries {
+                if hits.len() >= crate::precompute::FEED_MAX_ENTRIES {
+                    break;
+                }
+                if entry.hit.media_kind != bookclerk_source::records::MediaKind::Audio
+                    || looks_like_compilation(&entry.hit.title)
+                {
+                    continue;
+                }
+                let mut hit = entry.hit;
+                hit.origin = format!("on {}", feed.title);
+                hit.rank_hint = Some(entry.rank);
+                ranks
+                    .entry((id.to_string(), hit.product_id.clone()))
+                    .and_modify(|r: &mut u32| *r = (*r).min(entry.rank))
+                    .or_insert(entry.rank);
+                hits.push(hit);
+            }
+            match read.next_cursor {
+                Some(next) if hits.len() < crate::precompute::FEED_MAX_ENTRIES => cursor = next,
+                _ => break,
+            }
+        }
+        // A list read only in part is not shown, as on the daemon.
+        if failed {
+            continue;
         }
         let shelf = crate::shelves::FeedShelf {
             id: crate::shelves::FeedShelf::shelf_id(source.id(), &feed.feed_id),

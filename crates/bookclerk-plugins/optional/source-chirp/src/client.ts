@@ -393,6 +393,22 @@ export function readCatalogList(value: unknown): CatalogAudiobook[] {
 }
 
 /**
+ * A list of catalog titles read strictly, for a ranked list read whole: a
+ * genuine empty array is an empty list, and anything else that is not a
+ * list of titles is an error, so a list Chirp changed the shape of never
+ * reads as an empty one.
+ *
+ * @param value - The JSON value, if any.
+ * @returns The titles.
+ * @throws PluginError `unavailable` when `value` is not an array or an entry is
+ *   not a catalog title.
+ */
+export function readCatalogListStrict(value: unknown): CatalogAudiobook[] {
+  if (!Array.isArray(value)) throw shapeError("the list is not an array");
+  return value.map(readCatalogAudiobook);
+}
+
+/**
  * `value` without its `undefined` fields, so optional fields are absent
  * rather than present and undefined.
  *
@@ -806,21 +822,23 @@ export class ChirpClient {
    *
    * @param count - How many, held to 1..40.
    * @returns The titles.
+   * @throws PluginError `unavailable` when the answer is not a list of titles.
    */
   async topDeals(count: number): Promise<CatalogAudiobook[]> {
     const n = Math.min(40, Math.max(1, count));
     const answer = await this.graphql("BookclerkTopDeals", Q.TOP_DEALS, { count: n }, false);
-    return readCatalogList(pointer(answer, "data", "topDealsAudiobooks"));
+    return readCatalogListStrict(pointer(answer, "data", "topDealsAudiobooks"));
   }
 
   /**
    * Chirp's free titles.
    *
    * @returns The titles.
+   * @throws PluginError `unavailable` when the answer is not a list of titles.
    */
   async freeDeals(): Promise<CatalogAudiobook[]> {
     const answer = await this.graphql("BookclerkFreeDeals", Q.FREE_DEALS, {}, false);
-    return readCatalogList(pointer(answer, "data", "freeDeals"));
+    return readCatalogListStrict(pointer(answer, "data", "freeDeals"));
   }
 }
 

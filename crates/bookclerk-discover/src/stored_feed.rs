@@ -555,8 +555,9 @@ pub fn queue_digest(queue: &[bookclerk_library::GlobalQueueEntry]) -> String {
 
 /// A digest of the store feed shelves a ranking read: 16 hex characters
 /// over each shelf's id, title and subtitle and its ranks by store
-/// edition, in id and edition order, so the order they were read in does
-/// not matter.
+/// edition. Shelves count in the order given (the order they are shown
+/// in); each shelf's ranks count in edition order, so the map's own order
+/// does not matter.
 ///
 /// # Arguments
 ///
@@ -568,10 +569,10 @@ pub fn queue_digest(queue: &[bookclerk_library::GlobalQueueEntry]) -> String {
 #[must_use]
 pub fn feed_shelves_digest(feeds: &[crate::shelves::FeedShelf]) -> String {
     use sha2::Digest as _;
-    let mut shelves: Vec<&crate::shelves::FeedShelf> = feeds.iter().collect();
-    shelves.sort_by(|a, b| a.id.cmp(&b.id));
     let mut digest = sha2::Sha256::new();
-    for shelf in shelves {
+    // Shelves are hashed in the order given, the order they are shown in,
+    // so a store that reorders its feeds moves the digest.
+    for shelf in feeds {
         for part in [
             shelf.id.as_str(),
             shelf.title.as_str(),
@@ -974,7 +975,7 @@ mod tests {
     /// The feed shelves digest moves with a rank or a heading and not with
     /// the order shelves were read in.
     #[test]
-    fn the_feed_shelves_digest_moves_with_ranks_only() {
+    fn the_feed_shelves_digest_moves_with_ranks_and_shelf_order() {
         let shelf = |id: &str, ranks: &[(&str, u32)]| crate::shelves::FeedShelf {
             id: id.into(),
             title: format!("List {id}"),
@@ -987,7 +988,24 @@ mod tests {
         let a = shelf("feed:chirp:a", &[("p1", 1), ("p2", 2)]);
         let b = shelf("feed:chirp:b", &[("p3", 1)]);
         let digest = feed_shelves_digest(&[a.clone(), b.clone()]);
-        assert_eq!(feed_shelves_digest(&[b.clone(), a.clone()]), digest);
+        assert_ne!(
+            feed_shelves_digest(&[b.clone(), a.clone()]),
+            digest,
+            "reordered shelves are shown in another order"
+        );
+        let reordered_ranks = crate::shelves::FeedShelf {
+            ranks: {
+                let mut entries: Vec<_> = a.ranks.iter().map(|(k, v)| (k.clone(), *v)).collect();
+                entries.reverse();
+                entries.into_iter().collect()
+            },
+            ..a.clone()
+        };
+        assert_eq!(
+            feed_shelves_digest(&[reordered_ranks, b.clone()]),
+            digest,
+            "the rank map's own order does not matter"
+        );
         let swapped = shelf("feed:chirp:a", &[("p1", 2), ("p2", 1)]);
         assert_ne!(feed_shelves_digest(&[swapped, b.clone()]), digest);
         let renamed = crate::shelves::FeedShelf {

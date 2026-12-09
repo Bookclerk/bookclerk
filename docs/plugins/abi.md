@@ -1701,8 +1701,12 @@ Each entry is `{ rank, previousRank?, weeksOnList?, hit }`. `rank` is
 1-based and ties share a rank; `hit` is a `CatalogHit` with whatever
 identifiers the list carries (ISBN, ASIN, Open Library ids) and its
 `mediaKind` (a print list's entries are `print`). Leave `rankHint` at 0:
-the feed's own rank is the order. The host never matches an entry by its
-title.
+the feed's own rank is the order. The shelf places an entry by its store
+edition (your storefront and `productId`). An audio entry is recorded as
+a catalog listing like any search hit, so the catalog resolver joins it
+to a work by its identifiers or, with none that match, by a unique title
+and author match. Matching print and ebook entries to audio editions goes
+by identifiers only and is not done yet.
 
 The host refuses the whole reply when a list names more than
 `MAX_FEEDS` (32) feeds, repeats a `feedId`, or has a descriptor field

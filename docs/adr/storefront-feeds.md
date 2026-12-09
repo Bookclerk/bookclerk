@@ -71,8 +71,8 @@ Constraints:
   they reach the shelf as far as the identifier lookup reaches. With Open Library as the only free work grouping,
   coverage starts partial.
 - Feed entries travel through Discover's store-call cache (one call per
-  feed per refresh interval, at least daily, the rank kept as the hit's
-  rank hint); only the feed
+  feed per refresh interval: no more often than daily, using the declared
+  interval up to 30 days; the rank kept as the hit's rank hint); only the feed
   descriptors get a table of their own (`store_feeds`). A shelf matches
   recommendations to entries by store edition, so cards that merge several
   editions keep their place.

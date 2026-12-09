@@ -656,7 +656,9 @@ async fn recommend_all(
     let seeds = select_taste_seeds(books, &engagement_by_book(&listening));
     let mut candidates = Vec::new();
     let mut feeds = Vec::new();
-    if opts.fetch_storefront_candidates && !seeds.is_empty() {
+    // A library with no taste seeds yet still asks the storefronts: their
+    // feeds and deals need no seed.
+    if opts.fetch_storefront_candidates {
         let fetch_opts = CandidateFetchOptions {
             region: opts.region.clone(),
             seed_limit: opts.storefront_seed_limit,

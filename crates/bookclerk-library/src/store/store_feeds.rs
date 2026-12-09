@@ -7,8 +7,9 @@
 //! `rank_hint` (see `docs/adr/storefront-feeds.md`).
 
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
+use super::keyset::read_keyset;
 use super::{parse_dt, LibraryStore};
 use crate::control_plane::batch;
 use crate::entities::{store_feed_lists, store_feeds};
@@ -133,23 +134,31 @@ impl LibraryStore {
     /// The feeds every storefront instance publishes in `marketplace`, by
     /// storefront and instance, then in each instance's own order.
     ///
+    /// Read in keyset pages within the database plugin's result limits, so
+    /// many feeds with long attribution URLs still read on the smallest
+    /// profile; a short list takes one page.
+    ///
     /// # Errors
     ///
     /// Returns the database error.
     pub async fn store_feeds(&self, marketplace: &str) -> Result<Vec<StoreFeed>> {
-        let rows = store_feeds::Entity::find()
-            .filter(store_feeds::Column::Marketplace.eq(marketplace))
-            .order_by_asc(store_feeds::Column::PluginKey)
-            .order_by_asc(store_feeds::Column::StoreKey)
-            .order_by_asc(store_feeds::Column::Position)
-            .all(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
+        let rows = read_keyset(
+            self,
+            store_feeds::Entity::find().filter(store_feeds::Column::Marketplace.eq(marketplace)),
+            &[
+                store_feeds::Column::PluginKey,
+                store_feeds::Column::StoreKey,
+                store_feeds::Column::Position,
+                store_feeds::Column::FeedId,
+            ],
+        )
+        .await?;
         Ok(rows.into_iter().map(feed_of).collect())
     }
 
     /// The feeds the storefront instance `store_key` publishes in
-    /// `marketplace`, in its order.
+    /// `marketplace`, in its order, read in keyset pages as
+    /// [`LibraryStore::store_feeds`] reads them.
     ///
     /// # Errors
     ///
@@ -159,13 +168,14 @@ impl LibraryStore {
         store_key: &str,
         marketplace: &str,
     ) -> Result<Vec<StoreFeed>> {
-        let rows = store_feeds::Entity::find()
-            .filter(store_feeds::Column::StoreKey.eq(store_key))
-            .filter(store_feeds::Column::Marketplace.eq(marketplace))
-            .order_by_asc(store_feeds::Column::Position)
-            .all(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
+        let rows = read_keyset(
+            self,
+            store_feeds::Entity::find()
+                .filter(store_feeds::Column::StoreKey.eq(store_key))
+                .filter(store_feeds::Column::Marketplace.eq(marketplace)),
+            &[store_feeds::Column::Position, store_feeds::Column::FeedId],
+        )
+        .await?;
         Ok(rows.into_iter().map(feed_of).collect())
     }
 }
@@ -271,6 +281,37 @@ mod tests {
                 .replace_store_feeds("instance-a", "us", &[of("instance-b", "top")], at())
                 .await;
             assert!(matches!(refused, Err(LibraryError::Invalid(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn many_feeds_with_long_urls_read_under_every_profile() {
+        for profile in crate::test_support::Profile::ALL {
+            let store = crate::test_support::sqlite::memory(profile)
+                .await
+                .into_store();
+            let long = format!("https://lists.example/{}", "a".repeat(2000));
+            for instance in ["instance-a", "instance-b"] {
+                let feeds: Vec<StoreFeed> = (0..32)
+                    .map(|n| StoreFeed {
+                        store_key: instance.into(),
+                        attribution_url: Some(long.clone()),
+                        ..feed("lists", &format!("feed-{n:02}"))
+                    })
+                    .collect();
+                store
+                    .replace_store_feeds(instance, "us", &feeds, at())
+                    .await
+                    .unwrap();
+            }
+            let all = store.store_feeds("us").await.unwrap();
+            assert_eq!(all.len(), 64, "{profile:?}");
+            assert_eq!(all[0].store_key, "instance-a");
+            assert_eq!(all[0].feed_id, "feed-00");
+            assert_eq!(all[63].store_key, "instance-b");
+            assert_eq!(all[63].feed_id, "feed-31");
+            let b = store.store_feeds_of("instance-b", "us").await.unwrap();
+            assert_eq!(b.len(), 32, "{profile:?}");
         }
     }
 

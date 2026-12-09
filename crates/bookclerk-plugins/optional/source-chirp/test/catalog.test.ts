@@ -426,6 +426,25 @@ test("a feed page holds at most the host's page bound", async () => {
   }
 });
 
+test("a malformed deal list fails the feed read instead of reading empty", async () => {
+  fake = installFake(() => ({ data: { freeDeals: [{ id: "1" }, {}] } }));
+  await assert.rejects(
+    readFeed(client(), { feedId: "free-deals", region: "", cursor: "", limit: 0 }),
+  );
+  fake = installFake(() => ({ data: { topDealsAudiobooks: null } }));
+  await assert.rejects(
+    readFeed(client(), { feedId: "top-deals", region: "", cursor: "", limit: 0 }),
+  );
+  fake = installFake(() => ({ data: { freeDeals: [] } }));
+  const empty = await readFeed(client(), {
+    feedId: "free-deals",
+    region: "",
+    cursor: "",
+    limit: 0,
+  });
+  assert.equal(empty.entries.length, 0);
+});
+
 test("deal feeds rank each product once, in Chirp's order", async () => {
   fake = installFake((seen) => {
     if (seen.operation === "BookclerkTopDeals") {

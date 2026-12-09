@@ -38,7 +38,8 @@ series page). Series / author signals from any seed can still query Chirp or
 Magento when the catalog has a match. GraphicAudio series-set SKUs are
 **included by default**; set `exclude_graphicaudio_series_sets = true` to drop
 them. Lists a store publishes as [feeds](#store-feed-shelves), such as
-Chirp's top and free deals, are read once a day in the store fetch.
+Chirp's top and free deals, are read in the store fetch once per the
+interval each feed declares (daily at most often, 30 days at the longest).
 
 Listening taste is **optional** and **provider-agnostic**. Integrations that
 support listening sync (Audiobookshelf today; third-party plugins via capability
@@ -279,7 +280,8 @@ operator, a household user, or a portal identity) has a **subject key**
    them) and the wishlist queue it read (`queue`, a digest of every
    queue entry with its store editions and prices) and the store feed
    shelves it read (`feeds`, a digest of each feed's heading and the
-   ranks of the store editions it lists). A
+   ranks of the store editions it lists, in shelf order, so reordered
+   feeds count as a change). A
    ranking first reads the stored feed: when
    its `inputs` equal the input revisions as they stand now (all five,
    the library's and the catalog's included), the active taste is still
@@ -2652,7 +2654,12 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    budget. Rows are kept per storefront instance, so two instances of one
    plugin with different settings keep their own feeds; when both publish
    the same feed id they share its shelf. A failed call keeps the stored
-   list.
+   list. A stored list that cannot be read is not taken as empty: the
+   store is asked again when the allowance permits, and while the list
+   stays unknown, or when a new answer cannot be stored (the stored list
+   is used then, the one ranking reads), the fetch counts as incomplete.
+   Descriptors are read in keyset pages within the database plugin's
+   result limits.
 2. It reads each feed through the store-call cache like any other store
    call (one call key per feed and region), up to 100 entries. A feed's
    answer is reused for as long as its `refreshEveryHours` says (never
@@ -2660,22 +2667,30 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    daily. Each page is a call: a feed reads no more pages than the
    fetch's call budget has room for, every page is reserved against the
    durable allowance before it is asked for, and new feed reads stop once
-   the store fetch's 20-second deadline has passed. A page that fails
-   fails the whole read, so part of a list is never stored as the list;
-   the last answer stays, and the fetch counts as incomplete, so the
-   feed's saved candidates are kept beside the other answers. The daily
+   the store fetch's 20-second deadline has passed (checked again before
+   each later page). A page that fails fails the whole read, so a failed
+   read never stores part of a list: the last answer stays, and the fetch
+   counts as incomplete, so the feed's saved candidates are kept beside
+   the other answers. A read the page budget, the allowance or the
+   deadline stops with pages left is different: the entries read so far
+   (the top of the list) are stored as the answer, and the fetch counts
+   as incomplete, so the saved candidates stay too. The daily
    prune of `discover_store_calls` keeps an answer whose call key a
    `store_feeds` row names for 32 days, the longest interval honoured
    plus the shelf grace. A feed the budget or the deadline leaves unread
-   also leaves the fetch incomplete. A feed the store answers with no audio entries
-   is stored as an empty answer, so its old entries leave the shelf at
-   once. Each audio entry becomes a candidate whose origin is
+   also leaves the fetch incomplete. A feed the store answers to its last
+   page with no audio entries is stored as an empty answer, so its old
+   entries leave the shelf at once; an empty read stopped before the last
+   page stores nothing and keeps the old answer. Each audio entry becomes a candidate whose origin is
    `on {feed title}` and whose `rank_hint` is its list rank. Print and
    ebook entries are skipped until feed entries are matched as works.
 
 The `discover recommend` CLI path, which ranks without the stored pool,
 reads the same feeds straight from each store that answers them and
-builds the same shelves.
+builds the same shelves. It follows each feed's pages while its call
+budget lasts, within the same page and entry caps, leaves out a feed
+whose later page fails, and asks the storefronts even when the library
+has no taste seeds yet (feeds and deals need none).
 
 The rank job then builds one shelf per stored feed,
 `feed:<storefront id>:<feed id>` (the storefront's plugin id, as in

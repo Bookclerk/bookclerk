@@ -260,11 +260,7 @@ pub fn shelf_is_disabled(shelf_id: &str, disabled: &[String]) -> bool {
         // Chirp's deals were one shelf, `chirp_deals`, before stores
         // published feeds; a patron who hid it keeps Chirp's deal feeds
         // hidden.
-        if d == "chirp_deals"
-            && id.starts_with("feed:")
-            && id.contains("chirp")
-            && (id.ends_with(":top-deals") || id.ends_with(":free-deals"))
-        {
+        if d == "chirp_deals" && (id == "feed:chirp:top-deals" || id == "feed:chirp:free-deals") {
             return true;
         }
         if d == "from_store" && id.starts_with("from_") {
@@ -2565,6 +2561,10 @@ mod tests {
             "feed:chirp:top-deals",
             &["feed:chirp:free-deals".into()]
         ));
+        assert!(
+            !shelf_is_disabled("feed:chirp_books:top-deals", &["chirp_deals".into()]),
+            "another storefront whose id starts with chirp keeps its deals"
+        );
     }
 
     /// Titles with no series, so the series rule does not limit them.

@@ -3528,9 +3528,10 @@ struct FeedDescriptor {
   # Content language codes the list's books are mostly in; empty when mixed
   # or unknown.
   languages @5 :List(Text);
-  # How often the list changes, in hours: the host reads the list again
-  # after this long, at least daily and at most every 30 days (longer is
-  # read as 30 days). Absent or 0 means daily.
+  # How often the list changes, in hours: the host reuses its last answer
+  # for this long before reading the list again. The host honours 24 to
+  # 720 hours: shorter is read as 24 (never more often than daily), longer
+  # as 720 (30 days). Absent or 0 means 24.
   refreshEveryHours @6 :UInt32 $optional;
   # The credit the shelf shows.
   attribution @7 :FeedAttribution;
@@ -3578,9 +3579,13 @@ struct FeedEntry {
   previousRank @1 :UInt32 $optional;
   # Weeks (or editions) the book has been on the list; 0 when unknown.
   weeksOnList @2 :UInt32 $optional;
-  # The book as the list describes it. Its identifiers (ISBN, ASIN, Open
-  # Library ids) and `mediaKind` are what the host resolves it by; titles
-  # are shown, never matched.
+  # The book as the list describes it. The shelf places it by its store
+  # edition (this storefront and `productId`). An audio entry is recorded
+  # as a catalog listing like any search hit, so the catalog resolver
+  # joins it to a work by its identifiers (ISBN, ASIN, Open Library ids)
+  # or, with none that match, by a unique title and author match. Matching
+  # print or ebook entries to audio editions goes by identifiers only and
+  # is not done yet.
   hit @3 :CatalogHit;
 }
 

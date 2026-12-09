@@ -17,10 +17,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::{OnConflict, Query};
+use sea_orm::sea_query::OnConflict;
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::NotSet, ActiveValue::Set, ColumnTrait, Condition, EntityTrait,
-    QueryFilter, QueryOrder, QuerySelect,
+    ActiveModelTrait, ActiveValue::NotSet, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter,
+    QueryOrder, QuerySelect,
 };
 
 use bookclerk_plugin_abi::TypedDbStatement;
@@ -33,7 +33,7 @@ use crate::control_plane::{batch, sea_probe, Bump, LiveTopic};
 use crate::entities::{
     discover_candidates, discover_feed_parts, discover_feeds, discover_fetches,
     discover_store_call_hits, discover_store_calls, discover_taste_generations,
-    discover_taste_parts, discover_tastes, portal_identities, store_feeds, users,
+    discover_taste_parts, discover_tastes, portal_identities, users,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{portal_prefs_key, user_prefs_key, OPERATOR_PREFS_KEY};
@@ -1859,43 +1859,36 @@ impl LibraryStore {
         cutoff: DateTime<Utc>,
         feed_cutoff: DateTime<Utc>,
     ) -> Result<u64> {
-        // The hits first, so a backend that does not enforce the cascade
-        // keeps no orphans either.
+        // The call rows first, by one reading of `store_feeds`; then every
+        // hit whose call row is gone, so a backend that does not enforce
+        // the cascade keeps no orphans either. The second statement reads
+        // only the call rows, never `store_feeds` again, so a feed listing
+        // that changes between the two statements cannot take the hits of
+        // a call row the first kept. A store answer's hits are written only
+        // while its call row stands, so a hit with no call row is always an
+        // orphan.
         let cutoff_text = cutoff.to_rfc3339();
         let feed_cutoff_text = feed_cutoff.to_rfc3339();
         let operation_id = format!("discover-store-call-prune-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(
-            &operation_id,
-            vec![batch::exec(
-                "DELETE FROM discover_store_call_hits WHERE call_key IN \
-                 (SELECT call_key FROM discover_store_calls WHERE \
-                 (fetched_at < ? AND call_key NOT IN (SELECT call_key FROM store_feeds)) \
-                 OR fetched_at < ?)",
-                vec![batch::text(&cutoff_text), batch::text(&feed_cutoff_text)],
-            )],
-        ))
-        .await?;
-        let res = discover_store_calls::Entity::delete_many()
-            .filter(
-                Condition::any()
-                    .add(
-                        Condition::all()
-                            .add(discover_store_calls::Column::FetchedAt.lt(cutoff_text))
-                            .add(
-                                discover_store_calls::Column::CallKey.not_in_subquery(
-                                    Query::select()
-                                        .column(store_feeds::Column::CallKey)
-                                        .from(store_feeds::Entity)
-                                        .to_owned(),
-                                ),
-                            ),
-                    )
-                    .add(discover_store_calls::Column::FetchedAt.lt(feed_cutoff_text)),
-            )
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(res.rows_affected)
+        let reply = self
+            .execute_host_batch(batch::request(
+                &operation_id,
+                vec![
+                    batch::exec(
+                        "DELETE FROM discover_store_calls WHERE \
+                         (fetched_at < ? AND call_key NOT IN (SELECT call_key FROM store_feeds)) \
+                         OR fetched_at < ?",
+                        vec![batch::text(&cutoff_text), batch::text(&feed_cutoff_text)],
+                    ),
+                    batch::exec(
+                        "DELETE FROM discover_store_call_hits WHERE call_key NOT IN \
+                         (SELECT call_key FROM discover_store_calls)",
+                        vec![],
+                    ),
+                ],
+            ))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0))
     }
 
     /// Stores (or replaces) one subject's ranked feed.
