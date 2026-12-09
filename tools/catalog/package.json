@@ -1,0 +1,28 @@
+{
+  "name": "bookclerk-catalog",
+  "private": true,
+  "description": "Bookclerk global catalog Worker",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "measure": "node scripts/measure-dump.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
+    "lint": "oxlint --deny-warnings",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.9.1",
+    "@cloudflare/workers-types": "^5.20261123.1",
+    "@types/node": "^26.6.6",
+    "@vitest/coverage-v8": "^5.1.1",
+    "oxlint": "^1.95.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1",
+    "wrangler": "^4.167.0"
+  }
+}
