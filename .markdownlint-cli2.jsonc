@@ -36,8 +36,6 @@
     "**/tests/fixtures/**",
     // Generated: regenerate, never hand-edit.
     "docs/server/cli-reference.md",
-    // Harness reports (crates/bookclerk-discover taste_eval_grouping.rs).
-    "eval-data/**/report.md",
     // Website page templates: Mustache sections ({{#demo}}) sit between
     // Markdown blocks, so block-spacing rules misread them.
     "tools/site/src/*.md",

@@ -84,7 +84,7 @@ const NAME_NEAR: f64 = 0.05;
 const NAME_MIN_DISTINCT: f64 = 0.2;
 
 /// Characters of a description read for phrases: what is embedded of it.
-const PHRASE_DESCRIPTION_CHARS: usize = 1200;
+const PHRASE_DESCRIPTION_CHARS: usize = crate::embed::EMBED_DESCRIPTION_MAX_CHARS;
 
 /// Words a description phrase may not hold.
 const STOPWORDS: [&str; 62] = [
@@ -734,9 +734,11 @@ impl AxisBook {
     }
 }
 
-/// The words of the start of a description, without its markup.
+/// The words of a description, as much of it as is embedded, without
+/// its markup.
 fn description_words(description: &str) -> Vec<String> {
     let mut text = String::new();
+    let mut kept = 0usize;
     let mut in_tag = false;
     for c in description.chars() {
         match c {
@@ -744,11 +746,15 @@ fn description_words(description: &str) -> Vec<String> {
             '>' if in_tag => {
                 in_tag = false;
                 text.push(' ');
+                kept += 1;
             }
             _ if in_tag => {}
-            _ => text.push(c),
+            _ => {
+                text.push(c);
+                kept += 1;
+            }
         }
-        if text.chars().count() >= PHRASE_DESCRIPTION_CHARS {
+        if kept >= PHRASE_DESCRIPTION_CHARS {
             break;
         }
     }

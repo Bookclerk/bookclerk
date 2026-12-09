@@ -662,9 +662,17 @@ A row is one of two kinds:
   once for the whole library.
 
 The text of a work and of a candidate is built the same way (text
-format 3): title, genres and the first 1,200 characters of the
-description, with its markup removed first (tags dropped, common
-entities decoded) so tags do not use up the 1,200. Authors and series
+format 4): title, genres and the whole description, with its markup
+removed first (tags dropped, common entities decoded). A model reads at
+most 512 tokens of a text, so a description longer than 1,600
+characters is cut at sentence ends into pieces of at most 1,600
+characters, each embedded after the title and genre line; the book's
+text vector is the pieces' vectors added at length 1 each and made
+length 1. A description is embedded in at most 16 pieces (25,600
+characters), which bounds what one malformed record costs; store
+synopses run to a few thousand characters. Format 3 kept only the first
+1,200 characters, which left the end of a long synopsis out (see
+[Whole descriptions](taste-evaluation.md#whole-descriptions)). Authors and series
 are left out of a book that has genres or a description: the ranking
 already adds points for a liked author on its own, and a name in the
 vector counted the author a second time. Measured on two models, taking
@@ -1008,7 +1016,7 @@ make a shape.
 **Names.** An axis is named by what its works share and the person's
 other works lack, whatever genre a store files them under. A name is a
 genre label, a series, or a phrase of two to four words from the works'
-descriptions (their first 1,200 characters, markup removed, with no
+descriptions (as much as is embedded, markup removed, with no
 common word or number in it), such as "generation ship". Its distinctiveness is the share of the axis's works that
 carry it less the share of the other axes' works that do, each work
 counted by its weight: the wishes that make an axis name it, not the
