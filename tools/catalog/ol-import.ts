@@ -336,8 +336,9 @@ export function decodeState(bytes: Uint8Array): DecodeState {
 /**
  * Index rows of one dump line: one per identifier of an edition, plus the
  * exact and phonetic keys of its title (and of its title with its
- * subtitle). Title keys point at the edition's work when it names one, so
- * the partition sort folds the editions of a work into one row per title.
+ * subtitle). Title keys point at the edition's work, so the partition sort
+ * folds the editions of a work into one row per title; an edition that
+ * names no work gets no title keys.
  *
  * @param line - The line.
  * @param skipped - Skip counts to add to.
@@ -359,13 +360,16 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<IndexRow[] |
       cid,
     })),
   );
+  // Title rows hold work ids only, so a row's scheme alone says what its id
+  // names; an edition without a work gets none.
   const work = record.works[0];
-  const titleCid = work === undefined ? cid : (await openLibraryWorkId(work)).bytes;
+  if (work === undefined) return rows;
+  const workCid = (await openLibraryWorkId(work)).bytes;
   const titles = new Set([record.title]);
   if (record.subtitle !== undefined) titles.add(`${record.title} ${record.subtitle}`);
   for (const title of titles)
     for (const { key, scheme } of await nameKeys("title", title))
-      rows.push({ key, scheme, cid: titleCid });
+      rows.push({ key, scheme, cid: workCid });
   return rows;
 }
 

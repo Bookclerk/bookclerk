@@ -189,8 +189,11 @@ sees the name:
 - A node hashes the name itself and sends the 20-bit prefixes of both
   keys. It ranks what comes back exact before phonetic, then checks the
   candidates against their records.
-- Title keys point at the work when the edition names one, so the import
-  keeps one row per title and work however many editions share it. A name
+- A name key's rows hold work ids (titles and series) or person ids
+  (people), so the scheme alone says what an id names. Title keys point at
+  the edition's work, and the import keeps one row per title and work
+  however many editions share it; an edition that names no work gets no
+  title keys. A name
   key keeps at most 256 rows, so a title as common as "Poems" cannot put
   thousands of rows behind one lookup.
 

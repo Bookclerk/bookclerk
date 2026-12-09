@@ -166,7 +166,9 @@ function dumpText(count: number, seed: number): string {
       // A shared title folds into one row per work.
       const title = rand() < 0.2 ? "The Common Title" : `${word()} ${word()} é`;
       const subtitle = rand() < 0.2 ? `,"subtitle":"${word()}"` : "";
-      const body = `{"title":"${title}"${subtitle},"works":[{"key":"/works/OL${1 + Math.floor(rand() * 50)}W"}],"lccn":["${n}"]${isbn}}`;
+      const works =
+        rand() < 0.1 ? "" : `"works":[{"key":"/works/OL${1 + Math.floor(rand() * 50)}W"}],`;
+      const body = `{"title":"${title}"${subtitle},${works}"lccn":["${n}"]${isbn}}`;
       lines.push(`/type/edition\t/books/OL${n}M\t2\t2020-01-01\t${body}`);
     }
   }
@@ -189,13 +191,14 @@ async function expectedRows(text: string): Promise<Uint8Array> {
     for (const id of record.identifiers)
       rows.push({ key: await indexKey(id), scheme: SCHEMES[id.scheme], cid });
     const work = record.works[0];
-    const titleCid = work === undefined ? cid : (await openLibraryWorkId(work)).bytes;
+    if (work === undefined) continue;
+    const workCid = (await openLibraryWorkId(work)).bytes;
     for (const title of new Set([
       record.title,
       ...(record.subtitle === undefined ? [] : [`${record.title} ${record.subtitle}`]),
     ]))
       for (const { key, scheme } of await nameKeys("title", title))
-        rows.push({ key, scheme, cid: titleCid });
+        rows.push({ key, scheme, cid: workCid });
   }
   return capNameRows(sortPacked(packRows(rows)));
 }
