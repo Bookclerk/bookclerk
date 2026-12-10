@@ -37,6 +37,7 @@ mod diagnostics_lookup;
 mod discover_events;
 mod discover_jobs;
 mod download_requests;
+mod edition_lookup;
 mod embedding;
 mod entity_pages;
 mod event_worker;
