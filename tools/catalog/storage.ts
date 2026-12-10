@@ -21,6 +21,7 @@ import type { NameRequest } from "./name-request.ts";
 import type { NameEntry, NameSet, RunSet } from "./name-runs.ts";
 import { formatPrefix } from "./lookup-request.ts";
 import { recordAnswers, type RecordAnswer } from "./records.ts";
+import { readVectorPrefix, type VectorModel, type VectorRow } from "./vector-files.ts";
 import { lookupPrefix, prefixShard, readIndexFooter, type IndexRow } from "./parquet-index.ts";
 
 /** Bytes per cached block. */
@@ -360,6 +361,56 @@ export async function lookupRecords(
         entries.push(e);
     }
     results.set(prefix, { records: recordAnswers(entries), truncated: budget.stopped === true });
+  }
+  return results;
+}
+
+/** Row groups the vectors route may read for each prefix it is sent. */
+export const VECTOR_GROUPS_PER_PREFIX = 2;
+
+/** What the vectors route found under one prefix. */
+export interface PrefixVectors {
+  /** The vectors, in key order. */
+  readonly vectors: VectorRow[];
+  /** True when the read stopped at its budget with vectors possibly left unread. */
+  readonly truncated: boolean;
+}
+
+/**
+ * Answers a batch of 20-bit work id prefixes from one model's vector
+ * files: every vector whose work id starts with each prefix. Each prefix
+ * reads at most VECTOR_GROUPS_PER_PREFIX row groups of its own.
+ *
+ * @param prefixes - Validated prefixes, the first 20 bits of work ids.
+ * @param model - The model's files.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns The vectors under each prefix, and whether each read was cut short.
+ */
+export async function lookupVectors(
+  prefixes: readonly number[],
+  model: VectorModel,
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<Map<number, PrefixVectors>> {
+  const results = new Map<number, PrefixVectors>();
+  for (const prefix of prefixes) {
+    const budget: ReadBudget = { groups: VECTOR_GROUPS_PER_PREFIX };
+    const key = formatPrefix(prefix);
+    const vectors: VectorRow[] = [];
+    for (const i of prefixFiles(model.files, key)) {
+      if (budget.groups <= 0) {
+        budget.stopped = true;
+        break;
+      }
+      const listed = model.files[i];
+      if (listed === undefined) continue;
+      const file = blockFile(listed.path, listed.size, readBlock);
+      const metadata = await footers.get(listed.path, file);
+      for (const row of await readVectorPrefix(file, metadata, key, model.dims, budget))
+        vectors.push(row);
+    }
+    results.set(prefix, { vectors, truncated: budget.stopped === true });
   }
   return results;
 }
