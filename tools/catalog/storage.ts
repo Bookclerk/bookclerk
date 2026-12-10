@@ -9,7 +9,16 @@
 
 import type { AsyncBuffer, FileMetaData } from "hyparquet";
 
-import { INDEX_SHARDS } from "./identifiers.ts";
+import { compareBytes, INDEX_SHARDS } from "./identifiers.ts";
+import {
+  MAX_NAME_GROUPS,
+  prefixFiles,
+  readNamePrefix,
+  type NameFile,
+  type ReadBudget,
+} from "./name-files.ts";
+import type { NameRequest } from "./name-request.ts";
+import type { NameEntry, NameSet } from "./name-runs.ts";
 import { lookupPrefix, prefixShard, readIndexFooter, type IndexRow } from "./parquet-index.ts";
 
 /** Bytes per cached block. */
@@ -27,6 +36,44 @@ export interface Manifest {
   readonly generation: string;
   /** Size in bytes of each index shard's file, by shard; 0 when the shard is empty. */
   readonly indexSizes: readonly number[];
+  /** Each autocomplete set's files, in key order (name-import.ts). */
+  readonly names: Readonly<Record<NameSet, readonly NameFile[]>>;
+}
+
+/** UTF-8 encoder: name files sort by UTF-8 bytes. */
+const utf8 = new TextEncoder();
+
+/**
+ * Validates one set's file list.
+ *
+ * @param value - Untrusted value.
+ * @param generation - The manifest's generation; every path must be under it.
+ * @param set - The set; every path must be in its folder.
+ * @returns The files, or undefined when malformed: each needs a path under
+ *   the generation's folder for the set, a string first key and a positive
+ *   size, and first keys must not fall.
+ */
+function parseNameFiles(value: unknown, generation: string, set: NameSet): NameFile[] | undefined {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const out: NameFile[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { path, first, size } = item as Record<string, unknown>;
+    if (
+      typeof path !== "string" ||
+      !path.startsWith(`names/${generation}/${set}/`) ||
+      !/^names\/[a-z0-9-]{1,40}\/(?:names|sounds)\/\d{3}-\d{3}\.parquet$/.test(path)
+    )
+      return undefined;
+    if (typeof first !== "string" || first.length > 4096) return undefined;
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0) return undefined;
+    const previous = out[out.length - 1];
+    if (previous !== undefined && compareBytes(utf8.encode(previous.first), utf8.encode(first)) > 0)
+      return undefined;
+    out.push({ path, first, size });
+  }
+  return out;
 }
 
 /**
@@ -37,13 +84,23 @@ export interface Manifest {
  */
 export function parseManifest(value: unknown): Manifest | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { version, generation, indexSizes } = value as Record<string, unknown>;
+  const { version, generation, indexSizes, names } = value as Record<string, unknown>;
   if (version !== 1 || typeof generation !== "string" || !GENERATION_PATTERN.test(generation))
     return undefined;
   if (!Array.isArray(indexSizes) || indexSizes.length !== INDEX_SHARDS) return undefined;
   if (!indexSizes.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0))
     return undefined;
-  return { generation, indexSizes: indexSizes as number[] };
+  if (names !== undefined && (typeof names !== "object" || names === null || Array.isArray(names)))
+    return undefined;
+  const sets = (names ?? {}) as Record<string, unknown>;
+  const byName = parseNameFiles(sets["names"], generation, "names");
+  const bySound = parseNameFiles(sets["sounds"], generation, "sounds");
+  if (byName === undefined || bySound === undefined) return undefined;
+  return {
+    generation,
+    indexSizes: indexSizes as number[],
+    names: { names: byName, sounds: bySound },
+  };
 }
 
 /**
@@ -179,4 +236,54 @@ export async function lookupPrefixes(
     results.set(prefix, await lookupPrefix(file, await footers.get(path, file), prefix));
   }
   return results;
+}
+
+/**
+ * Answers an autocomplete request from the live generation: for each key
+ * the request reads as, reads the files the key can be in, in order,
+ * within one budget of MAX_NAME_GROUPS row groups for the whole request,
+ * so a broad prefix with a rare kind cannot make one request read a large
+ * part of a set.
+ *
+ * @param request - The validated request.
+ * @param manifest - The live manifest.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns Matching entries in key order without duplicates, at most
+ *   request.limit; fewer when the budget ran out first.
+ */
+export async function lookupNames(
+  request: NameRequest,
+  manifest: Manifest,
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<NameEntry[]> {
+  const files = manifest.names[request.set];
+  const keep = (e: NameEntry): boolean => request.kind === undefined || e.kind === request.kind;
+  const budget: ReadBudget = { groups: MAX_NAME_GROUPS };
+  const found = new Map<string, NameEntry>();
+  for (const key of request.keys) {
+    let count = 0;
+    for (const i of prefixFiles(files, key)) {
+      if (count >= request.limit || budget.groups <= 0) break;
+      const listed = files[i];
+      if (listed === undefined) continue;
+      const file = blockFile(listed.path, listed.size, readBlock);
+      const metadata = await footers.get(listed.path, file);
+      for (const e of await readNamePrefix(
+        file,
+        metadata,
+        key,
+        request.limit - count,
+        budget,
+        keep,
+      )) {
+        count++;
+        found.set(`${e.key}\u0000${e.name}\u0000${e.kind}\u0000${e.cid.join(",")}`, e);
+      }
+    }
+  }
+  return [...found.values()]
+    .sort((a, b) => compareBytes(utf8.encode(a.key), utf8.encode(b.key)))
+    .slice(0, request.limit);
 }

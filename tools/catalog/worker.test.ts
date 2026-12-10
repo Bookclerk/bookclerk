@@ -7,9 +7,20 @@ import { describe, it } from "vitest";
 import { importSecret, signToken, type Tier } from "./access.ts";
 import { INDEX_SHARDS } from "./identifiers.ts";
 import { keyPrefix, prefixShard, writeIndexFile, type IndexRow } from "./parquet-index.ts";
-import { BLOCK, indexPath, MANIFEST_KEY } from "./storage.ts";
+import { nameFiles } from "./name-files.ts";
+import { nameFilePath } from "./name-import.ts";
+import { buildNameRun, type NameEntry } from "./name-runs.ts";
+import { NAME_KINDS } from "./names.ts";
+import { BLOCK, indexPath, MANIFEST_KEY, parseManifest } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
-import worker, { handle, LOOKUP_PATH, readCapped, type Deps, type Env } from "./worker.ts";
+import worker, {
+  handle,
+  LOOKUP_PATH,
+  NAMES_PATH,
+  readCapped,
+  type Deps,
+  type Env,
+} from "./worker.ts";
 
 /** Signing secret used throughout. */
 const SECRET = "s".repeat(40);
@@ -48,8 +59,31 @@ const rows: IndexRow[] = Array.from({ length: 3000 }, () => {
 const shard = 0x123;
 const generation = "ol-2026-12-01";
 const file = new Uint8Array(writeIndexFile(rows, 500));
-const files = new Map([[indexPath(generation, shard), file]]);
+const files = new Map<string, Uint8Array>([[indexPath(generation, shard), file]]);
 const sizes = Array.from({ length: INDEX_SHARDS }, (_, i) => (i === shard ? file.length : 0));
+
+// Autocomplete files: titles and people by spelling, over two small files.
+const entries: NameEntry[] = [
+  ...["hobbit", "hobbit and the lord", "holes", "home", "tolkien"].map((key, i) => ({
+    key,
+    name: "",
+    kind: NAME_KINDS.title,
+    cid: Uint8Array.from({ length: 16 }, () => i),
+  })),
+  { key: "jrr tolkien", name: "", kind: NAME_KINDS.person, cid: new Uint8Array(16).fill(9) },
+  { key: "tolkien", name: "", kind: NAME_KINDS.person, cid: new Uint8Array(16).fill(8) },
+];
+const nameList = [...nameFiles(buildNameRun(entries), 3)].map(({ first, bytes }, i) => {
+  const path = nameFilePath(generation, "names", 0, i);
+  files.set(path, bytes);
+  return { path, first, size: bytes.length };
+});
+const manifestJson = {
+  version: 1,
+  generation,
+  indexSizes: sizes,
+  names: { names: nameList, sounds: [] },
+};
 
 /**
  * Bindings over the in-memory files, with a limiter that refuses one key.
@@ -57,7 +91,7 @@ const sizes = Array.from({ length: INDEX_SHARDS }, (_, i) => (i === shard ? file
  * @param manifest - Manifest JSON, or null for none.
  * @returns The bindings.
  */
-function env(manifest: unknown = { version: 1, generation, indexSizes: sizes }): Env {
+function env(manifest: unknown = manifestJson): Env {
   const limiter = {
     limit: async ({ key }: { key: string }) => ({ success: key !== "over" }),
   };
@@ -248,5 +282,69 @@ describe("worker", () => {
     const lower = (await bearer()).replace("Bearer ", "bearer ");
     const response = await handle(lookupRequest({ prefixes: ["00000"] }, lower), env(), deps);
     assert.equal(response.status, 200);
+  });
+
+  it("answers autocomplete by prefix, kind and limit", async () => {
+    const ask = async (body: unknown): Promise<Response> =>
+      handle(
+        new Request(`https://api.bookclerk.app${NAMES_PATH}`, {
+          method: "POST",
+          headers: { authorization: await bearer("plugin-4"), "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        env(),
+        deps,
+      );
+    const all = await ask({ prefix: "Ho" });
+    assert.equal(all.status, 200);
+    const got = (await all.json()) as { entries: [string, number, string][] };
+    assert.deepEqual(
+      got.entries.map((e) => e[0]),
+      ["hobbit", "hobbit and the lord", "holes", "home"],
+    );
+    const people = (await (await ask({ prefix: "J.R.R. T", kind: "person" })).json()) as {
+      entries: [string, number, string][];
+    };
+    assert.deepEqual(people.entries, [["jrr tolkien", NAME_KINDS.person, "09".repeat(16)]]);
+    const titles = (await (await ask({ prefix: "tolkien", kind: "title" })).json()) as {
+      entries: [string, number, string][];
+    };
+    assert.deepEqual(
+      titles.entries.map((e) => e[1]),
+      [NAME_KINDS.title],
+    );
+    const limited = (await (await ask({ prefix: "h", limit: 2 })).json()) as {
+      entries: unknown[];
+    };
+    assert.equal(limited.entries.length, 2);
+    const sounds = (await (await ask({ prefix: "hobbit", match: "sound" })).json()) as {
+      entries: unknown[];
+    };
+    assert.deepEqual(sounds.entries, []);
+    assert.equal((await ask({ prefix: "!!" })).status, 400);
+    const get = await handle(new Request(`https://api.bookclerk.app${NAMES_PATH}`), env(), deps);
+    assert.equal(get.status, 405);
+  });
+
+  it("validates the manifest's name files", () => {
+    const with_ = (names: unknown): unknown => ({ ...manifestJson, names });
+    assert.ok(parseManifest(with_(undefined)));
+    assert.deepEqual(parseManifest(with_(undefined))?.names, { names: [], sounds: [] });
+    const good = { path: `names/${generation}/names/000-000.parquet`, first: "a", size: 1 };
+    assert.ok(parseManifest(with_({ names: [good] })));
+    for (const bad of [
+      3,
+      null,
+      [],
+      { names: 3 },
+      { names: [null] },
+      { names: [{ ...good, path: `names/other/names/000-000.parquet` }] },
+      { sounds: [good] },
+      { names: [{ ...good, path: `names/${generation}/names/../x.parquet` }] },
+      { names: [{ ...good, first: 3 }] },
+      { names: [{ ...good, size: 0 }] },
+      { names: [{ ...good, first: "b" }, good] },
+    ])
+      assert.equal(parseManifest(with_(bad)), undefined, JSON.stringify(bad));
   });
 });

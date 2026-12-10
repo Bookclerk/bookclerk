@@ -92,6 +92,110 @@ export function sortPacked(packed: Uint8Array): Uint8Array {
 }
 
 /**
+ * Compares two packed rows in sortPacked's order: key, then catalog id,
+ * then scheme.
+ *
+ * @param a - Rows holding the first.
+ * @param ai - Byte offset of the first.
+ * @param b - Rows holding the second.
+ * @param bi - Byte offset of the second.
+ * @returns Negative, zero or positive.
+ */
+function compareRowsAt(a: Uint8Array, ai: number, b: Uint8Array, bi: number): number {
+  for (let i = 0; i < KEY_BYTES; i++) {
+    const d = (a[ai + i] ?? 0) - (b[bi + i] ?? 0);
+    if (d !== 0) return d;
+  }
+  for (let i = KEY_BYTES + 1; i < ROW_BYTES; i++) {
+    const d = (a[ai + i] ?? 0) - (b[bi + i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return (a[ai + KEY_BYTES] ?? 0) - (b[bi + KEY_BYTES] ?? 0);
+}
+
+/**
+ * Merges sorted row sets into one sorted set without duplicates, holding
+ * only the inputs and the output (a sort of their concatenation would
+ * hold about twice as much).
+ *
+ * @param parts - Packed rows, each sorted as sortPacked sorts.
+ * @returns The merged rows.
+ * @throws RangeError when a part is not a whole number of rows or is not sorted.
+ */
+export function mergeSorted(parts: readonly Uint8Array[]): Uint8Array {
+  const live = parts.filter((p) => p.length > 0);
+  for (const p of live)
+    if (p.length % ROW_BYTES !== 0) throw new RangeError("not a whole number of rows");
+  const total = live.reduce((n, p) => n + p.length, 0);
+  const pos = live.map(() => 0);
+  // A binary min-heap of part numbers, ordered by each part's next row.
+  const heap: number[] = [];
+  const less = (x: number, y: number): boolean => {
+    const c = compareRowsAt(live[x] as Uint8Array, pos[x] ?? 0, live[y] as Uint8Array, pos[y] ?? 0);
+    return c < 0 || (c === 0 && x < y);
+  };
+  const swap = (i: number, j: number): void => {
+    const t = heap[i] as number;
+    heap[i] = heap[j] as number;
+    heap[j] = t;
+  };
+  const down = (start: number): void => {
+    let i = start;
+    for (;;) {
+      const l = 2 * i + 1;
+      const r = l + 1;
+      let m = i;
+      if (l < heap.length && less(heap[l] as number, heap[m] as number)) m = l;
+      if (r < heap.length && less(heap[r] as number, heap[m] as number)) m = r;
+      if (m === i) return;
+      swap(i, m);
+      i = m;
+    }
+  };
+  for (let i = 0; i < live.length; i++) heap.push(i);
+  for (let i = Math.floor(heap.length / 2) - 1; i >= 0; i--) down(i);
+  const out = new Uint8Array(total);
+  let written = 0;
+  while (heap.length > 0) {
+    const x = heap[0] as number;
+    const part = live[x] as Uint8Array;
+    const at = pos[x] ?? 0;
+    if (written === 0 || compareRowsAt(out, written - ROW_BYTES, part, at) !== 0) {
+      if (written > 0 && compareRowsAt(out, written - ROW_BYTES, part, at) > 0)
+        throw new RangeError("a part is not sorted");
+      out.set(part.subarray(at, at + ROW_BYTES), written);
+      written += ROW_BYTES;
+    }
+    const next = at + ROW_BYTES;
+    pos[x] = next;
+    if (next >= part.length) {
+      heap[0] = heap[heap.length - 1] as number;
+      heap.pop();
+    }
+    down(0);
+  }
+  return written === total ? out : out.slice(0, written);
+}
+
+/**
+ * Partition offsets of sorted rows.
+ *
+ * @param bytes - Sorted rows.
+ * @returns The run: the rows and where each partition starts.
+ */
+export function runFromSorted(bytes: Uint8Array): Run {
+  const offsets = new Array<number>(PARTITIONS + 1).fill(0);
+  const count = bytes.length / ROW_BYTES;
+  // Count rows per partition, then turn the counts into starting offsets.
+  for (let i = 0; i < count; i++) {
+    const p = bytes[i * ROW_BYTES] ?? 0;
+    offsets[p + 1] = (offsets[p + 1] ?? 0) + 1;
+  }
+  for (let p = 1; p <= PARTITIONS; p++) offsets[p] = (offsets[p] ?? 0) + (offsets[p - 1] ?? 0);
+  return { bytes, offsets };
+}
+
+/**
  * Builds a run from one step's rows.
  *
  * @param rows - The step's rows, in any order.
@@ -109,16 +213,7 @@ export function buildRun(rows: readonly IndexRow[]): Run {
  * @throws RangeError when the length is not a whole number of rows.
  */
 export function runFromPacked(packed: Uint8Array): Run {
-  const bytes = sortPacked(packed);
-  const offsets = new Array<number>(PARTITIONS + 1).fill(0);
-  const count = bytes.length / ROW_BYTES;
-  // Count rows per partition, then turn the counts into starting offsets.
-  for (let i = 0; i < count; i++) {
-    const p = bytes[i * ROW_BYTES] ?? 0;
-    offsets[p + 1] = (offsets[p + 1] ?? 0) + 1;
-  }
-  for (let p = 1; p <= PARTITIONS; p++) offsets[p] = (offsets[p] ?? 0) + (offsets[p - 1] ?? 0);
-  return { bytes, offsets };
+  return runFromSorted(sortPacked(packed));
 }
 
 /**
@@ -136,6 +231,55 @@ export function validOffsets(offsets: unknown): offsets is number[] {
     if (p > 0 && value < (offsets[p - 1] as number)) return false;
   }
   return true;
+}
+
+/** Lowest scheme code of a name key (names.ts NAME_KINDS); identifiers sit below it. */
+export const FIRST_NAME_SCHEME = 16;
+
+/**
+ * Most rows kept under one name key. A very common title ("Poems") or its
+ * phonetic code would otherwise put thousands of rows behind one lookup.
+ */
+export const MAX_NAME_ROWS = 256;
+
+/**
+ * Drops the rows of a name key past the first `max`, keeping identifier
+ * rows whole.
+ *
+ * @param sorted - Sorted rows (sortPacked), so a key's rows are adjacent.
+ * @param max - Most rows per name key.
+ * @returns The rows kept, still sorted; `sorted` itself when none is dropped.
+ */
+export function capNameRows(sorted: Uint8Array, max: number = MAX_NAME_ROWS): Uint8Array {
+  if (sorted.length % ROW_BYTES !== 0) throw new RangeError("not a whole number of rows");
+  const keep: [number, number][] = [];
+  let runStart = 0;
+  let count = 0;
+  let dropped = false;
+  for (let at = 0; at < sorted.length; at += ROW_BYTES) {
+    const sameKey =
+      at > 0 &&
+      compareBytes(
+        sorted.subarray(at - ROW_BYTES, at - ROW_BYTES + KEY_BYTES),
+        sorted.subarray(at, at + KEY_BYTES),
+      ) === 0;
+    count = sameKey ? count + 1 : 1;
+    const isName = (sorted[at + KEY_BYTES] ?? 0) >= FIRST_NAME_SCHEME;
+    if (isName && count > max) {
+      if (at > runStart) keep.push([runStart, at]);
+      runStart = at + ROW_BYTES;
+      dropped = true;
+    }
+  }
+  if (!dropped) return sorted;
+  if (sorted.length > runStart) keep.push([runStart, sorted.length]);
+  const out = new Uint8Array(keep.reduce((n, [a, b]) => n + b - a, 0));
+  let written = 0;
+  for (const [a, b] of keep) {
+    out.set(sorted.subarray(a, b), written);
+    written += b - a;
+  }
+  return out;
 }
 
 /** Where one index shard's rows sit in a partition's sorted rows. */

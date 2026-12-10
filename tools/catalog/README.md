@@ -22,11 +22,16 @@ plugin. The design is in the
 | `storage.ts` | The manifest and index files in the private bucket, read in cached blocks |
 | `ids.ts` | Catalog ids: minting, text form, buckets |
 | `identifiers.ts` | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN) and index keys |
+| `names.ts` | Name normalization and the exact and phonetic keys of the name index |
+| `name-request.ts` | Sans-IO parser for autocomplete request bodies |
+| `name-runs.ts` | Sorted name entries the import writes between steps, with sparse indexes |
+| `name-files.ts` | The autocomplete files as Parquet: writing and prefix reads by row group |
+| `name-import.ts` | The import's autocomplete phases: merge, plan, partition |
 | `ol-dump.ts` | Sans-IO parser for Open Library dump lines |
 | `inflate.ts` | Resumable gzip decoder that stops at DEFLATE block boundaries |
 | `parquet-index.ts` | The identifier index as Parquet files: writing and lookups by row group |
 | `index-runs.ts` | Packed, sorted index rows the import writes between steps |
-| `ol-import.ts` | The Open Library import's steps: decode, partition, publish |
+| `ol-import.ts` | The Open Library import's steps: decode (editions, then authors), merge, partition, publish |
 | `import-workflow.ts` | The import as a Workflow, over the bucket and HTTP range reads |
 | `scripts/measure-dump.ts` | Measures decoding, parsing and the index on a dump sample |
 
