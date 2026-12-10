@@ -1105,4 +1105,14 @@ async fn unfollowing_after_a_merge_drops_the_follow_held_under_the_old_id() {
             .any(|r| r.record.kind() == PersonKind::Follow && r.record.is_tombstone()),
         "{gone:?}"
     );
+    // The branch drops the follow it sent.
+    deliver(&branch, "lib-b", "library:lib-l", b_user, &gone.records)
+        .await
+        .unwrap();
+    branch.apply_pending_person_records(None).await.unwrap();
+    assert!(branch
+        .list_follows(&DiscoverSubject::User(b_user))
+        .await
+        .unwrap()
+        .is_empty());
 }

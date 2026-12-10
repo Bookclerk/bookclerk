@@ -27,6 +27,11 @@ use crate::entities::{entity_merges, patron_follows, store_listings, works};
 use crate::error::{LibraryError, Result};
 use bookclerk_node_proto::PersonKind;
 
+/// Most ids an unfollow marks inside its own batch (two statements each,
+/// beside the delete, well under the smallest statement limit a profile
+/// allows).
+const MARKERS_PER_REMOVAL: usize = 40;
+
 /// Most follows one person keeps; a follow past it is refused.
 pub const MAX_FOLLOWS: usize = 500;
 
@@ -465,28 +470,53 @@ impl LibraryStore {
         )];
         // A marker for every id the follow may have crossed a link under
         // (a record held for an id merged since names that id), so each
-        // linked library drops it. The survivor's goes in the batch; the
-        // rest follow in small batches.
+        // linked library drops it. They go in the removal's own batch, so
+        // a stop cannot leave the delete without them; past what one batch
+        // holds (a follow merged dozens of times), the rest are written
+        // before the batch as well as after it.
         let now = now_rfc3339();
-        statements.extend(subject_change(
-            subject,
-            PersonKind::Follow,
-            &follow_ref(kind, &survivor),
-            &now,
-        ));
+        let mut marked = vec![survivor.as_str()];
+        marked.extend(
+            ids.iter()
+                .filter(|alias| **alias != survivor)
+                .map(String::as_str),
+        );
+        let (inline, extra) = marked.split_at(marked.len().min(MARKERS_PER_REMOVAL));
+        let extra_markers = || -> Vec<Vec<_>> {
+            extra
+                .chunks(20)
+                .map(|chunk| {
+                    chunk
+                        .iter()
+                        .flat_map(|alias| {
+                            subject_change(
+                                subject,
+                                PersonKind::Follow,
+                                &follow_ref(kind, alias),
+                                &now,
+                            )
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        for markers in extra_markers() {
+            self.note_person_change(markers).await?;
+        }
+        for alias in inline {
+            statements.extend(subject_change(
+                subject,
+                PersonKind::Follow,
+                &follow_ref(kind, alias),
+                &now,
+            ));
+        }
         let operation_id = format!("follow-remove-{}", Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
         let removed = batch::rows_affected(&reply, 0);
-        let others: Vec<&String> = ids.iter().filter(|alias| **alias != survivor).collect();
-        for chunk in others.chunks(20) {
-            let markers = chunk
-                .iter()
-                .flat_map(|alias| {
-                    subject_change(subject, PersonKind::Follow, &follow_ref(kind, alias), &now)
-                })
-                .collect();
+        for markers in extra_markers() {
             self.note_person_change(markers).await?;
         }
         if removed > 0 {
