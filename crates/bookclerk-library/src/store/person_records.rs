@@ -81,6 +81,11 @@ const APPLY_SKIPPED: i64 = 2;
 /// The marker a local write adds for a person's state, in the write's own
 /// batch, when the person exchanges state over any link.
 ///
+/// Two statements: the first gives a marker already there a new token, the
+/// second adds one when there is none. A pass that turned the marker into
+/// a record deletes it only while it still carries the token that pass
+/// read, so a write that lands during the pass leaves its marker behind.
+///
 /// # Arguments
 ///
 /// * `user_id` - The person.
@@ -93,18 +98,33 @@ pub(crate) fn person_change(
     kind: PersonKind,
     local_ref: &str,
     now: &str,
-) -> TypedDbStatement {
-    batch::exec(
-        "INSERT OR IGNORE INTO person_changes (user_id, kind, local_ref, changed_at) \
-         SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM person_links WHERE user_id = ?)",
-        vec![
-            batch::int(user_id),
-            batch::text(kind.as_str()),
-            batch::text(local_ref),
-            batch::text(now),
-            batch::int(user_id),
-        ],
-    )
+) -> [TypedDbStatement; 2] {
+    let token = uuid::Uuid::new_v4().to_string();
+    [
+        batch::exec(
+            "UPDATE person_changes SET token = ?, changed_at = ? \
+             WHERE user_id = ? AND kind = ? AND local_ref = ?",
+            vec![
+                batch::text(&token),
+                batch::text(now),
+                batch::int(user_id),
+                batch::text(kind.as_str()),
+                batch::text(local_ref),
+            ],
+        ),
+        batch::exec(
+            "INSERT OR IGNORE INTO person_changes (user_id, kind, local_ref, changed_at, token) \
+             SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM person_links WHERE user_id = ?)",
+            vec![
+                batch::int(user_id),
+                batch::text(kind.as_str()),
+                batch::text(local_ref),
+                batch::text(now),
+                batch::text(&token),
+                batch::int(user_id),
+            ],
+        ),
+    ]
 }
 
 /// The marker for a Discover subject's write: only a first-party user's
@@ -114,10 +134,10 @@ pub(crate) fn subject_change(
     kind: PersonKind,
     local_ref: &str,
     now: &str,
-) -> Option<TypedDbStatement> {
+) -> Vec<TypedDbStatement> {
     match subject {
-        DiscoverSubject::User(user_id) => Some(person_change(*user_id, kind, local_ref, now)),
-        DiscoverSubject::Operator | DiscoverSubject::Portal(_) => None,
+        DiscoverSubject::User(user_id) => person_change(*user_id, kind, local_ref, now).into(),
+        DiscoverSubject::Operator | DiscoverSubject::Portal(_) => Vec::new(),
     }
 }
 
@@ -126,15 +146,18 @@ pub(crate) fn subject_change(
 /// record is already current produces nothing then.
 fn seed_changes(user_id: i64, now: &str) -> Vec<TypedDbStatement> {
     let subject = DiscoverSubject::User(user_id).key();
+    let token = uuid::Uuid::new_v4().to_string();
     let by_user = |kind: PersonKind, column: &str, table: &str| {
         batch::exec(
             &format!(
-                "INSERT OR IGNORE INTO person_changes (user_id, kind, local_ref, changed_at) \
-                 SELECT user_id, ?, {column}, ? FROM {table} WHERE user_id = ?"
+                "INSERT OR IGNORE INTO person_changes \
+                 (user_id, kind, local_ref, changed_at, token) \
+                 SELECT user_id, ?, {column}, ?, ? FROM {table} WHERE user_id = ?"
             ),
             vec![
                 batch::text(kind.as_str()),
                 batch::text(now),
+                batch::text(&token),
                 batch::int(user_id),
             ],
         )
@@ -144,23 +167,25 @@ fn seed_changes(user_id: i64, now: &str) -> Vec<TypedDbStatement> {
         by_user(PersonKind::Bookmark, "id", "bookmarks"),
         by_user(PersonKind::TitleState, "work_id", "user_title_state"),
         batch::exec(
-            "INSERT OR IGNORE INTO person_changes (user_id, kind, local_ref, changed_at) \
-             SELECT ?, ?, entity_kind || ':' || entity_id, ? FROM patron_follows \
+            "INSERT OR IGNORE INTO person_changes (user_id, kind, local_ref, changed_at, token) \
+             SELECT ?, ?, entity_kind || ':' || entity_id, ?, ? FROM patron_follows \
              WHERE subject_key = ?",
             vec![
                 batch::int(user_id),
                 batch::text(PersonKind::Follow.as_str()),
                 batch::text(now),
+                batch::text(&token),
                 batch::text(&subject),
             ],
         ),
         batch::exec(
-            "INSERT OR IGNORE INTO person_changes (user_id, kind, local_ref, changed_at) \
-             SELECT ?, ?, work_id, ? FROM discover_taste_exclusions WHERE subject_key = ?",
+            "INSERT OR IGNORE INTO person_changes (user_id, kind, local_ref, changed_at, token) \
+             SELECT ?, ?, work_id, ?, ? FROM discover_taste_exclusions WHERE subject_key = ?",
             vec![
                 batch::int(user_id),
                 batch::text(PersonKind::Exclusion.as_str()),
                 batch::text(now),
+                batch::text(&token),
                 batch::text(&subject),
             ],
         ),
@@ -309,7 +334,15 @@ fn same_state(a: &PersonState, b: &PersonState) -> bool {
                 state: y,
                 ..
             },
-        ) => i == j && x == y,
+        ) => {
+            // The runtime describes the recording, not the person's state.
+            i == j
+                && match (x, y) {
+                    (Some(x), Some(y)) => x.position_ms == y.position_ms && x.title == y.title,
+                    (None, None) => true,
+                    _ => false,
+                }
+        }
         (PersonState::TitleState { state: x, .. }, PersonState::TitleState { state: y, .. }) => {
             match (x, y) {
                 (Some(x), Some(y)) => {
@@ -390,12 +423,12 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub(crate) async fn note_person_change(&self, marker: Option<TypedDbStatement>) -> Result<()> {
-        let Some(marker) = marker else {
+    pub(crate) async fn note_person_change(&self, marker: Vec<TypedDbStatement>) -> Result<()> {
+        if marker.is_empty() {
             return Ok(());
-        };
+        }
         let operation_id = format!("person-change-{}", uuid::Uuid::new_v4());
-        self.execute_host_batch(batch::request(&operation_id, vec![marker]))
+        self.execute_host_batch(batch::request(&operation_id, marker))
             .await?;
         Ok(())
     }
@@ -736,6 +769,11 @@ impl LibraryStore {
                     state: Some(BookmarkState {
                         position_ms: mark.position.get(),
                         title: truncate_text(mark.title.trim(), MAX_BOOKMARK_TITLE_BYTES),
+                        runtime_ms: self
+                            .playback_edition(&mark.edition_id)
+                            .await?
+                            .and_then(|edition| edition.runtime)
+                            .map(|runtime| runtime.get()),
                     }),
                 },
                 // Gone: the tombstone names the edition the held record
@@ -851,9 +889,11 @@ impl LibraryStore {
 
     /// Turns local writes into records: for each change marker, reads the
     /// person's row as it stands, and when it differs from the newest
-    /// record held for that row, stores a record with a newer version and
-    /// queues it on every link of the person. Markers of a person with no
-    /// link are dropped.
+    /// record held for that row, stores a record versioned by the write's
+    /// time (and later than the record the row was last written from) and
+    /// queues it on every link of the person. A received record that is
+    /// newer still and waits to be written keeps its place. Markers of a
+    /// person with no link are dropped.
     ///
     /// # Arguments
     ///
@@ -871,7 +911,7 @@ impl LibraryStore {
         let markers = bookclerk_db_exec::query_canonical(
             self.db(),
             &format!(
-                "SELECT user_id, kind, local_ref, changed_at FROM person_changes \
+                "SELECT user_id, kind, local_ref, changed_at, token FROM person_changes \
                  ORDER BY changed_at, user_id, kind, local_ref LIMIT {PERSON_CHANGES_PAGE}"
             ),
             [],
@@ -883,15 +923,23 @@ impl LibraryStore {
             let user_id = int_col(marker, "user_id")?;
             let kind_text = text_col(marker, "kind")?;
             let local_ref = text_col(marker, "local_ref")?;
-            let changed_at = text_col(marker, "changed_at")?;
+            let token = text_col(marker, "token")?;
+            // The write's own time versions it, so the newer of a local
+            // write and a record that crossed meanwhile wins.
+            let written_ms = chrono::DateTime::parse_from_rfc3339(&text_col(marker, "changed_at")?)
+                .ok()
+                .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
+                .map_or(now_ms, |at| at.min(now_ms));
+            // Only the marker this pass read: a write since gave it a new
+            // token, and its state is turned into a record next pass.
             let mut statements = vec![batch::exec(
                 "DELETE FROM person_changes \
-                 WHERE user_id = ? AND kind = ? AND local_ref = ? AND changed_at = ?",
+                 WHERE user_id = ? AND kind = ? AND local_ref = ? AND token = ?",
                 vec![
                     batch::int(user_id),
                     batch::text(&kind_text),
                     batch::text(&local_ref),
-                    batch::text(&changed_at),
+                    batch::text(&token),
                 ],
             )];
             if let Some(kind) = PersonKind::parse(&kind_text) {
@@ -906,7 +954,13 @@ impl LibraryStore {
                 };
                 if let (true, Some(current)) = (changed, current) {
                     if let Some(record_key) = current.key() {
-                        let hlc = Hlc::next(newest.map(|n| &n.hlc), now_ms, origin);
+                        // Later than the record the row was last written
+                        // from (the write follows it), but not forced past
+                        // a received record still waiting to be written:
+                        // when that one is newer, the guarded write below
+                        // keeps it and it lands on the row next.
+                        let base = held.iter().find(|held| held.applied == APPLY_DONE);
+                        let hlc = Hlc::next(base.map(|n| &n.hlc), written_ms, origin);
                         statements.extend(record_write(
                             user_id,
                             &record_key,
@@ -1030,6 +1084,11 @@ impl LibraryStore {
     /// Returns the database error.
     pub async fn apply_pending_person_records(&self, user_id: Option<i64>) -> Result<usize> {
         let mut written = 0;
+        // Rows with a local write not yet turned into a record: a record
+        // must not overwrite it before it is versioned, so a record for
+        // such a row waits until the next pass (by then the write is a
+        // record of its own, and the newer of the two wins).
+        let marked = self.marked_rows(user_id).await?;
         // Records that still wait for their book stay pending, so the pass
         // pages past them in (version, user, kind, key) order.
         let mut after: Option<(String, i64, String, String)> = None;
@@ -1072,12 +1131,48 @@ impl LibraryStore {
                     text_col(last, "record_key")?,
                 ));
             }
-            written += self.apply_person_rows(&rows).await?;
+            written += self.apply_person_rows(&rows, &marked).await?;
             if u64::try_from(rows.len()).unwrap_or(u64::MAX) < PERSON_APPLY_PAGE {
                 break;
             }
         }
         Ok(written)
+    }
+
+    /// The rows (person, kind, local ref) that carry a change marker now.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn marked_rows(&self, user_id: Option<i64>) -> Result<BTreeSet<(i64, String, String)>> {
+        let rows = match user_id {
+            Some(user_id) => {
+                bookclerk_db_exec::query_canonical(
+                    self.db(),
+                    "SELECT user_id, kind, local_ref FROM person_changes WHERE user_id = ?",
+                    [Value::from(user_id)],
+                )
+                .await
+            }
+            None => {
+                bookclerk_db_exec::query_canonical(
+                    self.db(),
+                    "SELECT user_id, kind, local_ref FROM person_changes",
+                    [],
+                )
+                .await
+            }
+        }
+        .map_err(orm)?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    int_col(row, "user_id")?,
+                    text_col(row, "kind")?,
+                    text_col(row, "local_ref")?,
+                ))
+            })
+            .collect()
     }
 
     /// Writes one page of pending records (see
@@ -1086,7 +1181,11 @@ impl LibraryStore {
     /// # Returns
     ///
     /// How many records were written.
-    async fn apply_person_rows(&self, rows: &[sea_orm::QueryResult]) -> Result<usize> {
+    async fn apply_person_rows(
+        &self,
+        rows: &[sea_orm::QueryResult],
+        marked: &BTreeSet<(i64, String, String)>,
+    ) -> Result<usize> {
         let mut written = 0;
         for row in rows {
             let user = int_col(row, "user_id")?;
@@ -1101,6 +1200,16 @@ impl LibraryStore {
                 Resolved::Bookmark { edition, bookmark } => (Some(bookmark), Some(edition)),
                 Resolved::NotCarried => (None, None),
             };
+            if let Some(target) = &target {
+                let key = (
+                    user,
+                    record.state.kind().as_str().to_string(),
+                    target.clone(),
+                );
+                if marked.contains(&key) {
+                    continue;
+                }
+            }
             let outcome = match target {
                 Some(target) => {
                     let newer = self
@@ -1266,6 +1375,33 @@ impl LibraryStore {
         Ok(None)
     }
 
+    /// Whether a position measured on a recording of `runtime_ms` fits the
+    /// local edition `edition_id`: true when either runtime is unknown or
+    /// they differ by at most the tolerance (1%, at least a minute).
+    ///
+    /// # Returns
+    ///
+    /// `None` when the edition is gone.
+    async fn runtime_fits(
+        &self,
+        edition_id: &str,
+        runtime_ms: Option<u64>,
+    ) -> Result<Option<bool>> {
+        let Some(other) = runtime_ms else {
+            return Ok(Some(true));
+        };
+        let Some(edition) = self.playback_edition(edition_id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(edition.runtime.is_none_or(|runtime| {
+            let own = runtime.get();
+            let tolerance = (own.max(other) * RUNTIME_TOLERANCE_PERMILLE)
+                .div_ceil(1000)
+                .max(60_000);
+            own.abs_diff(other) <= tolerance
+        })))
+    }
+
     /// Where a record lands here; `None` while what it names is unknown.
     async fn resolve_target(&self, state: &PersonState) -> Result<Option<Resolved>> {
         Ok(match state {
@@ -1275,18 +1411,11 @@ impl LibraryStore {
                 };
                 // A position is carried only onto an edition of the same
                 // runtime.
-                let fits = match state.and_then(|s| s.duration_ms) {
-                    Some(duration) => match self.playback_edition(&found).await? {
-                        Some(edition) => edition.runtime.is_none_or(|runtime| {
-                            let own = runtime.get();
-                            let tolerance = (own.max(duration) * RUNTIME_TOLERANCE_PERMILLE)
-                                .div_ceil(1000)
-                                .max(60_000);
-                            own.abs_diff(duration) <= tolerance
-                        }),
-                        None => return Ok(None),
-                    },
-                    None => true,
+                let Some(fits) = self
+                    .runtime_fits(&found, state.and_then(|s| s.duration_ms))
+                    .await?
+                else {
+                    return Ok(None);
                 };
                 Some(if fits {
                     Resolved::Here(found)
@@ -1295,14 +1424,28 @@ impl LibraryStore {
                 })
             }
             PersonState::Bookmark {
-                edition, bookmark, ..
+                edition,
+                bookmark,
+                state,
             } => {
                 let Some(found) = self.resolve_edition(edition, true).await? else {
                     return Ok(None);
                 };
-                Some(Resolved::Bookmark {
-                    edition: found,
-                    bookmark: bookmark.clone(),
+                // A position is carried only onto an edition of the same
+                // runtime; a removal always is.
+                let Some(fits) = self
+                    .runtime_fits(&found, state.as_ref().and_then(|s| s.runtime_ms))
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                Some(if fits {
+                    Resolved::Bookmark {
+                        edition: found,
+                        bookmark: bookmark.clone(),
+                    }
+                } else {
+                    Resolved::NotCarried
                 })
             }
             PersonState::TitleState { work, .. } | PersonState::Exclusion { work, .. } => {
@@ -1433,7 +1576,7 @@ impl LibraryStore {
         let now = now_str();
         let position = i64::try_from(mark.position_ms).unwrap_or(i64::MAX);
         let title = truncate_text(mark.title.trim(), MAX_BOOKMARK_TITLE_BYTES);
-        let statements = vec![
+        let mut statements = vec![
             batch::exec(
                 "INSERT OR IGNORE INTO bookmarks \
                  (id, user_id, edition_id, position_ms, title, created_at, updated_at) \
@@ -1459,9 +1602,14 @@ impl LibraryStore {
                     batch::int(user_id),
                 ],
             ),
-            person_change(user_id, PersonKind::Bookmark, bookmark_id, &now),
             bump(LiveTopic::Playback),
         ];
+        statements.extend(person_change(
+            user_id,
+            PersonKind::Bookmark,
+            bookmark_id,
+            &now,
+        ));
         let operation_id = format!("bookmark-put-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;

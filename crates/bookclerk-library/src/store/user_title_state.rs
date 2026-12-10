@@ -63,7 +63,7 @@ impl LibraryStore {
         if bump_index.is_some() {
             statements.extend(super::library_index::browse_bump(None));
         }
-        statements.push(person_change(
+        statements.extend(person_change(
             user_id,
             PersonKind::TitleState,
             work_id,
@@ -132,7 +132,7 @@ impl LibraryStore {
             );
             statements.extend(super::library_index::browse_bump(Some(existing_work)));
         }
-        statements.push(person_change(
+        statements.extend(person_change(
             user_id,
             PersonKind::TitleState,
             work_id,

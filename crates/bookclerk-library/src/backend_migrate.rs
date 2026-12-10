@@ -44,16 +44,16 @@ use crate::entities::{
     notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
     notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
     operator_sessions, patron_controls, patron_follows, patron_scope_keys, patron_scopes,
-    pending_joins, person_links, person_records, playback_progress, playback_sessions,
-    player_card_tokens, player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors,
-    plugin_deployments, plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv,
-    plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks, portal_identities,
-    portal_sessions, recovery_codes, recovery_notices, recovery_policy, remote_plugin_consents,
-    resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
-    series_entries, series_identifiers, store_listings, title_request_sources, title_requests,
-    user_invites, user_preferences, user_title_state, user_work_tags, users, webauthn_challenges,
-    webauthn_credentials, window_book_parts, window_books, work_identifiers, work_tags,
-    work_text_parts, works,
+    pending_joins, person_changes, person_links, person_outbox, person_records, playback_progress,
+    playback_sessions, player_card_tokens, player_cards, player_passwords, plugin_artifacts,
+    plugin_cron_cursors, plugin_deployments, plugin_installs, plugin_instance_defaults,
+    plugin_instances, plugin_kv, plugin_placements, plugin_schemas, plugin_versions,
+    plugin_webhooks, portal_identities, portal_sessions, recovery_codes, recovery_notices,
+    recovery_policy, remote_plugin_consents, resolution_conflicts, resolution_overrides,
+    saved_filters, security_audit_events, series, series_entries, series_identifiers,
+    store_listings, title_request_sources, title_requests, user_invites, user_preferences,
+    user_title_state, user_work_tags, users, webauthn_challenges, webauthn_credentials,
+    window_book_parts, window_books, work_identifiers, work_tags, work_text_parts, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
@@ -63,14 +63,6 @@ use crate::store::LibraryStore;
 /// Every other table of the library schema is copied; a test checks that
 /// the two lists together cover the schema.
 pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
-    (
-        "person_outbox",
-        "transient: a link that binds again queues every record of its person",
-    ),
-    (
-        "person_changes",
-        "transient: local writes not yet turned into records, read again from their rows",
-    ),
     ("discover_candidates", "derived: Discover jobs refetch it"),
     (
         "store_entities",
@@ -328,6 +320,10 @@ macro_rules! copied_entities {
         $each!(patron_follows);
         $each!(person_links);
         $each!(person_records);
+        // What waits to cross a link: the outbox keeps its ids, which the
+        // other side's pull cursor counts in.
+        $each!(person_outbox);
+        $each!(person_changes);
         $each!(entity_catalog_ids);
         $each!(user_work_tags);
         // A patron's corrections to their taste profile are theirs, not

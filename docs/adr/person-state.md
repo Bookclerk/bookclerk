@@ -65,7 +65,9 @@ as their store connections already do.
   (`entity_catalog_ids`), then the identifiers. Titles are never used.
 - Progress and bookmarks carry over only to an edition matched by ASIN or
   OpenLibrary edition whose runtime is within 1% (at least one minute).
-  Otherwise the record waits.
+  A progress record carries the player's runtime and a bookmark the
+  runtime of its edition for this check. Otherwise the record is kept but
+  not written onto that edition.
 - A record whose book, series or person is not known yet waits in
   `person_records` and is written when a later pass resolves it.
 
@@ -90,7 +92,19 @@ as their store connections already do.
   (`person_changes`) in the same batch, only for a person with a link. A
   pass turns markers into records. A marker produces nothing when the
   local state read back equals the newest record for that row, which is
-  what stops an applied record from echoing back.
+  what stops an applied record from echoing back. Every write gives the
+  marker a new token, and a pass deletes only the marker whose token it
+  read, so a write that lands during a pass is turned into a record on
+  the next one.
+- A record made from a local write is versioned by the time of the
+  write, and later than the record the row was last written from. Before
+  a library or branch stores received records it turns its pending local
+  writes into records, and a received record is not written onto a row
+  that still carries a marker. So a local write and a record that crossed
+  meanwhile settle by version: the newer of the two wins on both sides.
+  On a first link, existing state is marked with the time of binding.
+- A backend migration copies the queued records and the markers with
+  the links and records, so nothing waiting to cross is lost.
 - Every stored record is queued in `person_outbox` for each of the
   person's links except the one it came over. So a clerk, a branch and a
   library converge through any hop: a second copy of a record is not

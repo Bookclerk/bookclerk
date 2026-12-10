@@ -8,8 +8,10 @@
 //! | `person.pull` | `person.records {records, next, more}` or `error {code: "refused"}` |
 //!
 //! The person is the authenticated node's owner; records name no user. A
-//! pushed batch is checked whole before anything is written, stored in one
-//! store transaction, and then written into the person's own tables, so
+//! pushed batch is checked whole before anything is written; the person's
+//! local writes are turned into records first, so a pushed record wins only
+//! when it is newer. Each record is stored in its own guarded batch and
+//! then written into the person's own tables, so
 //! this library's own events and taste counters move. A pull first turns
 //! the person's local changes into records, then answers what waits for
 //! this branch after dropping what the branch confirmed.
@@ -52,6 +54,11 @@ pub(super) async fn push(
     }
     let link = node_link(&host.node_id);
     library.bind_person_link(&link, owner).await?;
+    // Local writes become records first, so a pushed record replaces one
+    // only when it is newer than the write.
+    library
+        .materialize_person_changes(&origin(library).await?, now_ms())
+        .await?;
     let receipt = library
         .receive_person_records(&link, owner, records)
         .await?;

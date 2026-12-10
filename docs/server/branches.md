@@ -507,6 +507,9 @@ separate switch.
   position or bookmark carries over only to the same edition (same ASIN
   or OpenLibrary edition) whose runtime is within 1%. A record for a book,
   series or person the receiver does not know yet waits until it does.
+- **Changes on both sides.** When the same thing changes on two installs
+  while they are apart, the later change wins on both once they talk
+  again.
 - **What stays.** Listening sessions, imported listening from other
   servers, store accounts and other members' state never cross.
 - **Leaving.** Leaving the library or revoking the branch stops the

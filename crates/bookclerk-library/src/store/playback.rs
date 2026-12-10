@@ -754,14 +754,14 @@ impl LibraryStore {
             )));
         }
         statements.push(bump(LiveTopic::Playback));
-        statements.push(person_change(
+        statements.extend(person_change(
             user_id,
             PersonKind::Progress,
             edition_id,
             &now,
         ));
         if let Some(work_id) = work_id {
-            statements.push(person_change(
+            statements.extend(person_change(
                 user_id,
                 PersonKind::TitleState,
                 work_id,
@@ -799,14 +799,19 @@ impl LibraryStore {
     ///
     /// Returns the database error.
     pub async fn delete_playback_progress(&self, user_id: i64, edition_id: &str) -> Result<bool> {
-        let statements = vec![
+        let mut statements = vec![
             batch::exec(
                 "DELETE FROM playback_progress WHERE user_id = ? AND edition_id = ?",
                 vec![batch::int(user_id), batch::text(edition_id)],
             ),
             bump(LiveTopic::Playback),
-            person_change(user_id, PersonKind::Progress, edition_id, &now_str()),
         ];
+        statements.extend(person_change(
+            user_id,
+            PersonKind::Progress,
+            edition_id,
+            &now_str(),
+        ));
         let operation_id = format!("playback-progress-delete-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
@@ -832,7 +837,7 @@ impl LibraryStore {
         let id = uuid::Uuid::new_v4().to_string();
         let now = now_str();
         let client_name = truncated(new.client_name.trim(), MAX_PLAYER_NAME_BYTES);
-        let statements = vec![
+        let mut statements = vec![
             batch::exec(
                 "INSERT OR IGNORE INTO playback_progress \
                  (user_id, edition_id, position_ms, is_finished, started_at, updated_at) \
@@ -882,8 +887,13 @@ impl LibraryStore {
                 ],
             ),
             bump(LiveTopic::Playback),
-            person_change(new.user_id, PersonKind::Progress, new.edition_id, &now),
         ];
+        statements.extend(person_change(
+            new.user_id,
+            PersonKind::Progress,
+            new.edition_id,
+            &now,
+        ));
         let operation_id = format!("playback-open-{id}");
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
@@ -1052,14 +1062,14 @@ impl LibraryStore {
                 finished_here_probe(session.user_id, &session.edition_id, &now),
             )
         });
-        statements.push(person_change(
+        statements.extend(person_change(
             session.user_id,
             PersonKind::Progress,
             &session.edition_id,
             &now,
         ));
         if let Some(work_id) = work_id {
-            statements.push(person_change(
+            statements.extend(person_change(
                 session.user_id,
                 PersonKind::TitleState,
                 work_id,
@@ -1227,7 +1237,7 @@ impl LibraryStore {
                 ],
             ),
         ];
-        statements.push(person_change(user_id, PersonKind::Bookmark, &id, &now));
+        statements.extend(person_change(user_id, PersonKind::Bookmark, &id, &now));
         let operation_id = format!("bookmark-add-{id}");
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
@@ -1265,7 +1275,7 @@ impl LibraryStore {
     ) -> Result<Option<Bookmark>> {
         let now = now_str();
         let title = title.map(|title| truncated(title.trim(), MAX_BOOKMARK_TITLE_BYTES));
-        let statements = vec![
+        let mut statements = vec![
             batch::exec(
                 "UPDATE bookmarks SET position_ms = COALESCE(?, position_ms), \
                  title = COALESCE(?, title), updated_at = ? WHERE id = ? AND user_id = ?",
@@ -1281,8 +1291,8 @@ impl LibraryStore {
                 ],
             ),
             bump(LiveTopic::Playback),
-            person_change(user_id, PersonKind::Bookmark, id, &now),
         ];
+        statements.extend(person_change(user_id, PersonKind::Bookmark, id, &now));
         let operation_id = format!("bookmark-edit-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
@@ -1303,14 +1313,14 @@ impl LibraryStore {
     ///
     /// Returns the database error.
     pub async fn delete_bookmark(&self, user_id: i64, id: &str) -> Result<bool> {
-        let statements = vec![
+        let mut statements = vec![
             batch::exec(
                 "DELETE FROM bookmarks WHERE id = ? AND user_id = ?",
                 vec![batch::text(id), batch::int(user_id)],
             ),
             bump(LiveTopic::Playback),
-            person_change(user_id, PersonKind::Bookmark, id, &now_str()),
         ];
+        statements.extend(person_change(user_id, PersonKind::Bookmark, id, &now_str()));
         let operation_id = format!("bookmark-delete-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))

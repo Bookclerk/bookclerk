@@ -647,6 +647,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         kind TEXT NOT NULL,
         local_ref TEXT NOT NULL,
         changed_at TEXT NOT NULL,
+        token TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (user_id, kind, local_ref)
     )",
     ),

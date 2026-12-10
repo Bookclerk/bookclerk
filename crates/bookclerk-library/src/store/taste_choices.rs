@@ -707,7 +707,7 @@ impl LibraryStore {
                 before
                     .excluded
                     .iter()
-                    .filter_map(|work| subject_change(subject, PersonKind::Exclusion, work, &now)),
+                    .flat_map(|work| subject_change(subject, PersonKind::Exclusion, work, &now)),
             );
             let operation_id = format!("taste-choices-reset-{}", uuid::Uuid::new_v4());
             self.execute_host_batch(batch::request(&operation_id, statements))

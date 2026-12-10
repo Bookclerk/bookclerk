@@ -109,6 +109,10 @@ pub fn check(data: &[u8]) {
                 if let Some(state) = state {
                     assert!(state.position_ms <= MAX_PERSON_MS, "position accepted");
                     assert!(
+                        state.runtime_ms.unwrap_or(0) <= MAX_PERSON_MS,
+                        "bookmark runtime accepted"
+                    );
+                    assert!(
                         state.title.len() <= MAX_BOOKMARK_TITLE_BYTES
                             && !state.title.chars().any(char::is_control),
                         "bookmark title accepted"

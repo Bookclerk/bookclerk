@@ -388,6 +388,11 @@ pub struct BookmarkState {
     /// The person's note, at most [`MAX_BOOKMARK_TITLE_BYTES`].
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// The runtime of the recording the position is on, in milliseconds,
+    /// when the sender knows it. A receiver whose edition runs longer or
+    /// shorter (beyond the progress tolerance) does not carry the bookmark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_ms: Option<u64>,
 }
 
 /// The person's own state for a work.
@@ -583,7 +588,9 @@ impl PersonState {
                 }
                 edition.problem(b'E').or_else(|| {
                     state.as_ref().and_then(|state| {
-                        if state.position_ms > MAX_PERSON_MS {
+                        if state.position_ms > MAX_PERSON_MS
+                            || state.runtime_ms.is_some_and(|r| r > MAX_PERSON_MS)
+                        {
                             Some("bad_position")
                         } else if !is_text(&state.title, MAX_BOOKMARK_TITLE_BYTES, true) {
                             Some("bad_title")
@@ -954,6 +961,7 @@ mod tests {
                 state: Some(BookmarkState {
                     position_ms,
                     title: title.into(),
+                    runtime_ms: None,
                 }),
             })
         };

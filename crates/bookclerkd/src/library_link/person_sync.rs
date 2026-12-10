@@ -176,6 +176,12 @@ impl PersonSync {
                 .map_err(|err| anyhow::anyhow!("person.pull: {err:?}"))?;
             if !records.is_empty() {
                 pulled += records.len();
+                // Writes made since the push become records first, so a
+                // pulled record replaces one only when it is newer.
+                self.library
+                    .materialize_person_changes(&origin, now_ms())
+                    .await
+                    .context("reading the person's changes")?;
                 self.library
                     .receive_person_records(&link_id, person, &records)
                     .await
