@@ -119,9 +119,10 @@ pub(crate) struct MyTasteAxis {
     books: usize,
     /// Whose works make the axis.
     provenance: AxisProvenance,
-    /// Whether the axis is a new interest: all of its works are among the
-    /// caller's newest signals. The page marks it "new" until newer
-    /// signals push it back.
+    /// Whether the axis is a new interest: all of its works first showed
+    /// up among the caller's newest, and the profile built before did not
+    /// already hold most of them. The page marks it "new" until newer
+    /// works push it back.
     #[schema(example = false)]
     new: bool,
     /// Up to 24 of its works the caller may see, heaviest first.
