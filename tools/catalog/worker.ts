@@ -207,8 +207,12 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
   const results = await lookupRecords(parsed.request.prefixes, manifest, deps.readBlock, footers);
   const out: Record<string, RecordAnswer[]> = {};
-  for (const [prefix, found] of results) out[formatPrefix(prefix)] = found;
-  return json({ generation: manifest.generation, records: out }, 200);
+  const truncated: string[] = [];
+  for (const [prefix, found] of results) {
+    out[formatPrefix(prefix)] = found.records;
+    if (found.truncated) truncated.push(formatPrefix(prefix));
+  }
+  return json({ generation: manifest.generation, records: out, truncated }, 200);
 }
 
 /**

@@ -61,7 +61,15 @@ import type { NameFile } from "./name-files.ts";
 import { buildNameRun, RUN_SETS, type NameEntry, type NameSet, type RunSet } from "./name-runs.ts";
 import { NAME_KINDS, nameForms, nameKeys, type NameKind } from "./names.ts";
 import { parseDumpLine, type SkipReason } from "./ol-dump.ts";
-import { editionData, personData, RECORD_KINDS, recordKey, workData } from "./records.ts";
+import {
+  editionData,
+  LINK_NAME,
+  personData,
+  RECORD_KINDS,
+  recordJson,
+  recordKey,
+  workData,
+} from "./records.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
 
@@ -543,12 +551,9 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
     case "author": {
       const out: LineRows = { kind: "person", rows: [], names: [], sounds: [], records: [] };
       const cid = (await openLibraryPersonId(record.olid)).bytes;
-      out.records.push({
-        key: recordKey(cid),
-        name: JSON.stringify(personData(record)),
-        kind: RECORD_KINDS.person,
-        cid,
-      });
+      const json = recordJson(personData(record));
+      if (json !== undefined)
+        out.records.push({ key: recordKey(cid), name: json, kind: RECORD_KINDS.person, cid });
       await pushNames(
         out,
         "person",
@@ -561,12 +566,9 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
       const out: LineRows = { kind: "work", rows: [], names: [], sounds: [], records: [] };
       const cid = (await openLibraryWorkId(record.olid)).bytes;
       const authors = await Promise.all(record.authors.map(openLibraryPersonId));
-      out.records.push({
-        key: recordKey(cid),
-        name: JSON.stringify(workData(record, authors)),
-        kind: RECORD_KINDS.work,
-        cid,
-      });
+      const json = recordJson(workData(record, authors));
+      if (json !== undefined)
+        out.records.push({ key: recordKey(cid), name: json, kind: RECORD_KINDS.work, cid });
       return out;
     }
     case "edition":
@@ -589,16 +591,18 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
   const work = record.works[0];
   const workId = work === undefined ? undefined : await openLibraryWorkId(work);
   const authors = await Promise.all(record.authors.map(openLibraryPersonId));
-  out.records.push({
-    key: recordKey(cid),
-    name: JSON.stringify(editionData(record, workId, authors)),
-    kind: RECORD_KINDS.edition,
-    cid,
-  });
+  const json = recordJson(editionData(record, workId, authors));
+  if (json !== undefined)
+    out.records.push({ key: recordKey(cid), name: json, kind: RECORD_KINDS.edition, cid });
   if (workId === undefined) return out;
   const workCid = workId.bytes;
   // The work lists its editions: imported editions are not in its bucket.
-  out.records.push({ key: recordKey(workCid), name: "", kind: RECORD_KINDS.editionOf, cid });
+  out.records.push({
+    key: recordKey(workCid),
+    name: LINK_NAME,
+    kind: RECORD_KINDS.editionOf,
+    cid,
+  });
   const titles = [record.title];
   if (record.subtitle !== undefined) titles.push(`${record.title} ${record.subtitle}`);
   await pushNames(out, "title", titles, workCid);

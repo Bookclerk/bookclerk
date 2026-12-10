@@ -282,10 +282,17 @@ async function expectedRecords(text: string): Promise<NameEntry[]> {
       const work = r.works[0] === undefined ? undefined : await openLibraryWorkId(r.works[0]);
       const data = editionData(r, work, await persons(r.authors));
       out.push({ key: recordKey(cid), name: JSON.stringify(data), kind: 1, cid });
-      if (work !== undefined) out.push({ key: recordKey(work.bytes), name: "", kind: 4, cid });
+      if (work !== undefined) out.push({ key: recordKey(work.bytes), name: "~", kind: 4, cid });
     }
   }
-  return decodeNameRun(buildNameRun(out));
+  // At most 64 links per work, the first in sort order.
+  const links = new Map<string, number>();
+  return decodeNameRun(buildNameRun(out)).filter((e) => {
+    if (e.kind !== 4) return true;
+    const seen = (links.get(e.key) ?? 0) + 1;
+    links.set(e.key, seen);
+    return seen <= 64;
+  });
 }
 
 /**

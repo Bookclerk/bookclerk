@@ -296,6 +296,17 @@ export async function lookupNames(
     .slice(0, request.limit);
 }
 
+/** What the records route found under one prefix. */
+export interface PrefixRecords {
+  /** The records, in id order. */
+  readonly records: RecordAnswer[];
+  /**
+   * True when the read stopped at its budget with records possibly left
+   * unread; the import's caps make this rare.
+   */
+  readonly truncated: boolean;
+}
+
 /** Row groups the records route may read for each prefix it is sent. */
 export const RECORD_GROUPS_PER_PREFIX = 2;
 
@@ -306,28 +317,35 @@ export const MAX_RECORD_ROWS = 4000;
  * Answers a batch of 20-bit id prefixes from the live generation's record
  * files: every record whose id starts with each prefix, so the Worker
  * learns which hundred or so records a node may want, not which one.
- * The request reads at most RECORD_GROUPS_PER_PREFIX row groups per
- * prefix in all.
+ * Each prefix reads at most RECORD_GROUPS_PER_PREFIX row groups; the
+ * import caps a work's links (records.ts, capLinks) so a prefix's records
+ * fit in that.
  *
  * @param prefixes - Validated prefixes, the first 20 bits of catalog ids.
  * @param manifest - The live manifest.
  * @param readBlock - Reads file blocks.
  * @param footers - Footer cache.
- * @returns The records under each prefix, in id order.
+ * @returns The records under each prefix, in id order, and whether each
+ *   read was cut short.
  */
 export async function lookupRecords(
   prefixes: readonly number[],
   manifest: Manifest,
   readBlock: BlockReader,
   footers: FooterCache,
-): Promise<Map<number, RecordAnswer[]>> {
-  const budget: ReadBudget = { groups: RECORD_GROUPS_PER_PREFIX * prefixes.length };
-  const results = new Map<number, RecordAnswer[]>();
+): Promise<Map<number, PrefixRecords>> {
+  const results = new Map<number, PrefixRecords>();
   for (const prefix of prefixes) {
+    // Each prefix has a budget of its own, so its answer never depends on
+    // the other prefixes in the batch or their order.
+    const budget: ReadBudget = { groups: RECORD_GROUPS_PER_PREFIX };
     const key = formatPrefix(prefix);
     const entries: NameEntry[] = [];
     for (const i of prefixFiles(manifest.records, key)) {
-      if (entries.length >= MAX_RECORD_ROWS || budget.groups <= 0) break;
+      if (entries.length >= MAX_RECORD_ROWS || budget.groups <= 0) {
+        budget.stopped = true;
+        break;
+      }
       const listed = manifest.records[i];
       if (listed === undefined) continue;
       const file = blockFile(listed.path, listed.size, readBlock);
@@ -341,7 +359,7 @@ export async function lookupRecords(
       ))
         entries.push(e);
     }
-    results.set(prefix, recordAnswers(entries));
+    results.set(prefix, { records: recordAnswers(entries), truncated: budget.stopped === true });
   }
   return results;
 }

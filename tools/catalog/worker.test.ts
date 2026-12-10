@@ -7,13 +7,21 @@ import { describe, it } from "vitest";
 import { importSecret, signToken, type Tier } from "./access.ts";
 import { INDEX_SHARDS } from "./identifiers.ts";
 import { keyPrefix, prefixShard, writeIndexFile, type IndexRow } from "./parquet-index.ts";
-import { nameFiles } from "./name-files.ts";
+import { nameFiles, RECORD_LAYOUT } from "./name-files.ts";
 import { nameFilePath } from "./name-import.ts";
 import { buildNameRun, type NameEntry } from "./name-runs.ts";
 import { NAME_KINDS } from "./names.ts";
 import { formatId } from "./ids.ts";
-import { RECORD_KINDS, recordKey } from "./records.ts";
-import { BLOCK, indexPath, MANIFEST_KEY, parseManifest } from "./storage.ts";
+import { LINK_NAME, RECORD_KINDS, recordKey } from "./records.ts";
+import {
+  BLOCK,
+  FooterCache,
+  indexPath,
+  lookupRecords,
+  MANIFEST_KEY,
+  parseManifest,
+  RECORD_GROUPS_PER_PREFIX,
+} from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
 import worker, {
   handle,
@@ -95,7 +103,7 @@ const recordEntries: NameEntry[] = [
     cid: edition,
   },
   { key: recordKey(work), name: '{"title":"The Hobbit"}', kind: RECORD_KINDS.work, cid: work },
-  { key: recordKey(work), name: "", kind: RECORD_KINDS.editionOf, cid: edition },
+  { key: recordKey(work), name: LINK_NAME, kind: RECORD_KINDS.editionOf, cid: edition },
   { key: recordKey(person), name: '{"name":"Tolkien"}', kind: RECORD_KINDS.person, cid: person },
   { key: recordKey(orphanWork), name: "", kind: RECORD_KINDS.editionOf, cid: edition },
   { key: recordKey(person).slice(0, 5) + "f".repeat(27), name: "{", kind: 1, cid: person },
@@ -354,6 +362,52 @@ describe("worker", () => {
     assert.equal(get.status, 405);
   });
 
+  it("gives each prefix its own read budget and flags a cut-short read", async () => {
+    // Prefix "aaaaa" holds more rows than its budget reads; "bbbbb" one.
+    const dense = Array.from({ length: RECORD_LAYOUT.rowGroup * 3 }, (_, i): NameEntry => {
+      const cid = Uint8Array.of(
+        0xaa,
+        0xaa,
+        0xa0,
+        i >> 8,
+        i & 0xff,
+        ...new Array<number>(11).fill(0),
+      );
+      return { key: recordKey(cid), name: '{"name":"x"}', kind: RECORD_KINDS.person, cid };
+    });
+    const lone = Uint8Array.of(0xbb, 0xbb, 0xb0, ...new Array<number>(13).fill(5));
+    const entries = [
+      ...dense,
+      { key: recordKey(lone), name: '{"name":"y"}', kind: RECORD_KINDS.person, cid: lone },
+    ];
+    const local = new Map<string, Uint8Array>();
+    const list = [...nameFiles(buildNameRun(entries), 10_000, undefined, RECORD_LAYOUT)].map(
+      ({ first, bytes }, i) => {
+        const path = nameFilePath("g-budget", "records", 0, i);
+        local.set(path, bytes);
+        return { path, first, size: bytes.length };
+      },
+    );
+    const manifest = {
+      generation: "g-budget",
+      indexSizes: [],
+      names: { names: [], sounds: [] },
+      records: list,
+    };
+    const read = async (path: string, index: number): Promise<Uint8Array> =>
+      (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + 1) * BLOCK);
+    const got = await lookupRecords([0xaaaaa, 0xbbbbb], manifest, read, new FooterCache());
+    const denseAnswer = got.get(0xaaaaa);
+    assert.equal(denseAnswer?.records.length, RECORD_LAYOUT.rowGroup * RECORD_GROUPS_PER_PREFIX);
+    assert.equal(denseAnswer?.truncated, true);
+    assert.equal(
+      got.get(0xbbbbb)?.records.length,
+      1,
+      "the dense prefix spends only its own budget",
+    );
+    assert.equal(got.get(0xbbbbb)?.truncated, false);
+  });
+
   it("answers record reads by id prefix", async () => {
     const ask = async (body: unknown): Promise<Response> =>
       handle(
@@ -370,6 +424,7 @@ describe("worker", () => {
     const got = (await response.json()) as {
       generation: string;
       records: Record<string, { id: string; type: string; data?: unknown; editions?: string[] }[]>;
+      truncated: string[];
     };
     assert.equal(got.generation, generation);
     const editionId = formatId({ kind: "edition", bytes: edition });
@@ -395,6 +450,7 @@ describe("worker", () => {
       { id: formatId({ kind: "work", bytes: orphanWork }), type: "work", editions: [editionId] },
     ]);
     assert.deepEqual(got.records["00000"], []);
+    assert.deepEqual(got.truncated, []);
     assert.equal((await ask({ prefixes: ["xyz"] })).status, 400);
     const get = await handle(new Request(`https://api.bookclerk.app${RECORDS_PATH}`), env(), deps);
     assert.equal(get.status, 405);

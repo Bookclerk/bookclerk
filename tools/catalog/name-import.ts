@@ -17,6 +17,7 @@
 // Steps are plain functions over a Store, like ol-import.ts's.
 
 import { MERGE_BYTES, MERGE_GROUP, type Store } from "./ol-import.ts";
+import { capLinks } from "./records.ts";
 import { NAME_LAYOUT, RECORD_LAYOUT, streamNameFiles, type NameFile } from "./name-files.ts";
 import {
   decodeSparse,
@@ -343,8 +344,9 @@ export async function namePartitionStep(
     };
   });
   const files: NameFile[] = [];
+  const merged = mergeNameStreams(runs, low, high);
   for await (const { first: key, bytes } of streamNameFiles(
-    mergeNameStreams(runs, low, high),
+    set === "records" ? capLinks(merged) : merged,
     fileRows,
     undefined,
     set === "records" ? RECORD_LAYOUT : NAME_LAYOUT,

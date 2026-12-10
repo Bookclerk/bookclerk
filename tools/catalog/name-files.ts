@@ -281,6 +281,12 @@ export function prefixRowGroups(metadata: FileMetaData, prefix: string): number[
 export interface ReadBudget {
   /** Row groups left to read. */
   groups: number;
+  /**
+   * Set once a read stopped with matching rows possibly left unread (the
+   * budget or the row limit ran out), so a caller can say its answer may
+   * be incomplete.
+   */
+  stopped?: boolean;
 }
 
 /** Most row groups one autocomplete request reads (about 70 KB each). */
@@ -315,7 +321,10 @@ export async function readNamePrefix(
     return start;
   });
   for (const g of prefixRowGroups(metadata, prefix)) {
-    if (out.length >= limit || budget.groups <= 0) break;
+    if (out.length >= limit || budget.groups <= 0) {
+      budget.stopped = true;
+      break;
+    }
     budget.groups--;
     const start = starts[g] ?? 0;
     const rows = await parquetReadObjects({
@@ -339,7 +348,10 @@ export async function readNamePrefix(
         continue;
       const entry: NameEntry = { key, name, kind, cid };
       if (keep(entry)) out.push(entry);
-      if (out.length >= limit) break;
+      if (out.length >= limit) {
+        budget.stopped = true;
+        break;
+      }
     }
   }
   return out;

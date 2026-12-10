@@ -12,7 +12,15 @@
 // work's id, the edition's id in the entry's id column), because imported
 // editions have ids of their own rather than ids in their work's bucket.
 //
-// Payloads are capped so an entry stays far under MAX_ENTRY_TEXT. Sans-IO.
+// Link entries carry LINK_NAME, which sorts after any JSON object, so a
+// work's own record comes before its links, and the import keeps at most
+// RECORD_LINKS links per work (capLinks), so one work with thousands of
+// editions cannot crowd the other records of its prefix out of a bounded
+// read.
+//
+// Fields are capped, and recordJson then holds the whole JSON under
+// RECORD_BYTES by shortening its lists, so an entry stays far under
+// MAX_ENTRY_TEXT whatever the dump holds. Sans-IO.
 
 import { formatId, type CatalogId, type CatalogKind } from "./ids.ts";
 import type { AuthorRecord, EditionRecord, MediaKind, WorkRecord } from "./ol-dump.ts";
@@ -28,6 +36,18 @@ export const RECORD_KINDS = {
 
 /** A record entry's kind code. */
 export type RecordKindCode = (typeof RECORD_KINDS)[keyof typeof RECORD_KINDS];
+
+/**
+ * Name column of a link entry: "~" sorts after the "{" every record's JSON
+ * starts with, so a work's record precedes its links.
+ */
+export const LINK_NAME = "~";
+
+/** Most link entries (editions) the import keeps for one work. */
+export const RECORD_LINKS = 64;
+
+/** Most UTF-8 bytes of one record's JSON. */
+export const RECORD_BYTES = 32 * 1024;
 
 /** Longest title, subtitle, name or other text kept in a record, in characters. */
 export const RECORD_TEXT = 500;
@@ -161,6 +181,63 @@ export function workData(record: WorkRecord, authors: readonly CatalogId[]): Wor
  */
 export function personData(record: AuthorRecord): PersonData {
   return { name: capText(record.name), alternateNames: capList(record.alternateNames) };
+}
+
+/** UTF-8 encoder for measuring records. */
+const encoder = new TextEncoder();
+
+/**
+ * A record as JSON of at most RECORD_BYTES UTF-8 bytes: when the capped
+ * fields still encode longer (escaped control characters, or text that
+ * takes three bytes a character), every list is halved until it fits.
+ *
+ * @param data - The record.
+ * @returns Its JSON, or undefined when it does not fit even with every
+ *   list emptied.
+ */
+export function recordJson(data: EditionData | WorkData | PersonData): string | undefined {
+  let current: Record<string, unknown> = { ...data };
+  for (;;) {
+    const text = JSON.stringify(current);
+    if (encoder.encode(text).length <= RECORD_BYTES) return text;
+    let shortened = false;
+    const next: Record<string, unknown> = {};
+    for (const [field, value] of Object.entries(current)) {
+      if (Array.isArray(value) && value.length > 0) {
+        next[field] = value.slice(0, value.length >> 1);
+        shortened = true;
+      } else next[field] = value;
+    }
+    if (!shortened) return undefined;
+    current = next;
+  }
+}
+
+/**
+ * Drops a work's link entries past the RECORD_LINKS-th from a stream of
+ * record entries in key order; every other entry passes.
+ *
+ * @param entries - Record entries sorted as name-runs.ts sorts them.
+ * @param max - Most links kept per work; RECORD_LINKS unless a test needs fewer.
+ * @yields The entries kept, in order.
+ */
+export async function* capLinks<T extends { readonly key: string; readonly kind: number }>(
+  entries: AsyncIterable<T>,
+  max: number = RECORD_LINKS,
+): AsyncGenerator<T> {
+  let key = "";
+  let links = 0;
+  for await (const entry of entries) {
+    if (entry.kind === RECORD_KINDS.editionOf) {
+      if (entry.key !== key) {
+        key = entry.key;
+        links = 0;
+      }
+      links += 1;
+      if (links > max) continue;
+    }
+    yield entry;
+  }
 }
 
 /**

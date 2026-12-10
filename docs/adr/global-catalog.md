@@ -283,13 +283,20 @@ ids of their own, outside their work's bucket.
   holds its title, authors and subjects (from the works dump, which is
   optional), a person record its name and other names.
 - Texts are cut to 500 characters and lists to 16 items (32
-  identifiers), so a record stays under a few kilobytes.
+  identifiers). The whole JSON must also fit in 32 KB; a record whose text
+  escapes or encodes longer has its lists halved until it does.
+- A link entry's name is `~`, which sorts after any JSON object, so a
+  work's record comes before its links. The import keeps at most 64 links
+  per work, so a work with thousands of editions cannot crowd the rest of
+  its prefix out of a bounded read.
 - A node reads records with `POST /catalog/v1/records` and a lookup body
   whose prefixes are the first 20 bits of catalog ids. The Worker answers
   with every record under each prefix, links folded into their works'
   `editions`, so like a lookup it learns a hundred or so records a node
-  may want, not which one. A request reads at most two row groups per
-  prefix.
+  may want, not which one. Each prefix reads at most two row groups, a
+  budget of its own, so its answer does not depend on the other prefixes
+  in the batch. The answer's `truncated` lists any prefix whose read
+  stopped at that budget with records possibly left unread.
 - Record files use row groups of 250 rows (about 37 KB) and keep only
   the first 64 bytes of each text column in their footers (a max rounded
   up), so a footer carries the whole id keys but not the JSON.
