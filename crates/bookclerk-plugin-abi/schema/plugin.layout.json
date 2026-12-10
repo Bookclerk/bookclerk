@@ -14342,6 +14342,46 @@
         }
       ]
     },
+    "ObservabilityDestination.hotRows$Params": {
+      "name": "ObservabilityDestination.hotRows$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "request",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityHotRequest"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.hotRows$Results": {
+      "name": "ObservabilityDestination.hotRows$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityHotReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ObservabilityDestination.logs$Params": {
       "name": "ObservabilityDestination.logs$Params",
       "file": "plugin.capnp",
@@ -14502,6 +14542,157 @@
         }
       ]
     },
+    "ObservabilityHotReply": {
+      "name": "ObservabilityHotReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 3,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "rows",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityHotRows"
+          },
+          "offset": 0
+        },
+        {
+          "name": "pagedOut",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "void"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 2,
+          "discriminantValue": 2,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityHotRequest": {
+      "name": "ObservabilityHotRequest",
+      "file": "plugin.capnp",
+      "dataWords": 3,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "tables",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "startTimeUnixNano",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "endTimeUnixNano",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "maxBytes",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 4
+        }
+      ]
+    },
+    "ObservabilityHotRows": {
+      "name": "ObservabilityHotRows",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "tables",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "ObservabilityHotTable"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "skipKeys",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "ObservabilityHotTable": {
+      "name": "ObservabilityHotTable",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "table",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "parquet",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 1
+        }
+      ]
+    },
     "ObservabilityOutcome": {
       "name": "ObservabilityOutcome",
       "file": "plugin.capnp",
@@ -14582,7 +14773,7 @@
       "name": "ObservabilityQuery",
       "file": "plugin.capnp",
       "dataWords": 3,
-      "pointerCount": 1,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -14621,6 +14812,31 @@
             "kind": "uint32"
           },
           "offset": 4
+        },
+        {
+          "name": "extraRows",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "ObservabilityHotTable"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "skipKeys",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 2
         }
       ]
     },
@@ -22422,6 +22638,12 @@
           "ordinal": 4,
           "params": "ObservabilityDestination.query$Params",
           "results": "ObservabilityDestination.query$Results"
+        },
+        {
+          "name": "hotRows",
+          "ordinal": 5,
+          "params": "ObservabilityDestination.hotRows$Params",
+          "results": "ObservabilityDestination.hotRows$Results"
         }
       ]
     },
@@ -23074,6 +23296,16 @@
       "file": "plugin.capnp",
       "value": 491520
     },
+    "maxObservabilityHotRowsBytes": {
+      "name": "maxObservabilityHotRowsBytes",
+      "file": "plugin.capnp",
+      "value": 40960
+    },
+    "maxObservabilityHotSkipKeys": {
+      "name": "maxObservabilityHotSkipKeys",
+      "file": "plugin.capnp",
+      "value": 16
+    },
     "maxObservabilityMessageBytes": {
       "name": "maxObservabilityMessageBytes",
       "file": "plugin.capnp",
@@ -23084,6 +23316,11 @@
       "file": "plugin.capnp",
       "value": 256
     },
+    "maxObservabilityQueryExtraTables": {
+      "name": "maxObservabilityQueryExtraTables",
+      "file": "plugin.capnp",
+      "value": 96
+    },
     "maxObservabilityQueryReplyBytes": {
       "name": "maxObservabilityQueryReplyBytes",
       "file": "plugin.capnp",
@@ -23093,6 +23330,11 @@
       "name": "maxObservabilityQueryRows",
       "file": "plugin.capnp",
       "value": 10000
+    },
+    "maxObservabilityQuerySkipKeys": {
+      "name": "maxObservabilityQuerySkipKeys",
+      "file": "plugin.capnp",
+      "value": 512
     },
     "maxObservabilityQuerySqlBytes": {
       "name": "maxObservabilityQuerySqlBytes",

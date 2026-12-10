@@ -1,0 +1,277 @@
+//! Copies of recent files on local disk, so most queries never wait on the
+//! bucket.
+//!
+//! Files never change once written (a merge writes a new key), so a copy is
+//! good for as long as its key exists. The cache keeps at most its cap in
+//! bytes and evicts the least recently used copy first. It lives in the
+//! guest's own folder (`$HOME/cache`); it is only a cache, so every failure
+//! to read or write it falls back to the bucket.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use bytes::Bytes;
+
+use crate::files::parse_key;
+
+/// The suffix of a copy being written; renamed into place when complete.
+const PARTIAL: &str = ".partial";
+
+/// One cached copy.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    /// Bytes on disk.
+    size: u64,
+    /// When it was last read or written, on the cache's own clock.
+    used: u64,
+}
+
+/// A least-recently-used cache of files on local disk.
+#[derive(Debug, Default)]
+pub struct FileCache {
+    /// The folder copies live in; `None` turns the cache off.
+    dir: Option<PathBuf>,
+    /// Most bytes kept.
+    cap: Cell<u64>,
+    /// Copies by file name.
+    entries: RefCell<BTreeMap<String, Entry>>,
+    /// Bytes the copies hold.
+    total: Cell<u64>,
+    /// Counts uses, so entries order by recency.
+    clock: Cell<u64>,
+}
+
+/// The file name a bucket key is cached under; `None` for a key the store
+/// did not write. Accepted keys hold only ASCII digits, letters, `-`, `.`
+/// and `/`, so swapping `/` for `_` is a safe, flat name.
+fn file_name(key: &str) -> Option<String> {
+    parse_key(key)?;
+    Some(key.replace('/', "_"))
+}
+
+impl FileCache {
+    /// A cache in `dir` holding at most `cap` bytes, picking up the copies
+    /// already there (oldest modified as least recently used). `None`, a
+    /// zero cap or a folder that cannot be made turns it off.
+    #[must_use]
+    pub fn open(dir: Option<PathBuf>, cap: u64) -> Self {
+        let dir = dir.filter(|dir| std::fs::create_dir_all(dir).is_ok());
+        let cache = Self {
+            dir,
+            cap: Cell::new(cap),
+            ..Self::default()
+        };
+        cache.scan();
+        cache.evict();
+        cache
+    }
+
+    /// Reads what an earlier process left in the folder.
+    fn scan(&self) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let Ok(read) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut found = Vec::new();
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if name.ends_with(PARTIAL) || parse_key(&name.replace('_', "/")).is_none() {
+                let _ = std::fs::remove_file(entry.path());
+                continue;
+            }
+            found.push((meta.modified().ok(), name, meta.len()));
+        }
+        found.sort();
+        let mut entries = self.entries.borrow_mut();
+        for (_, name, size) in found {
+            let used = self.tick();
+            self.total.set(self.total.get().saturating_add(size));
+            entries.insert(name, Entry { size, used });
+        }
+    }
+
+    /// The next value of the use clock.
+    fn tick(&self) -> u64 {
+        let now = self.clock.get().saturating_add(1);
+        self.clock.set(now);
+        now
+    }
+
+    /// Whether the cache keeps anything.
+    fn enabled(&self) -> Option<&Path> {
+        self.dir.as_deref().filter(|_| self.cap.get() > 0)
+    }
+
+    /// Changes the cap, evicting copies past it.
+    pub fn set_cap(&self, cap: u64) {
+        self.cap.set(cap);
+        self.evict();
+    }
+
+    /// Bytes the copies hold.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.total.get()
+    }
+
+    /// The copy of `key`, if the cache has it.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<Bytes> {
+        let dir = self.enabled()?;
+        let name = file_name(key)?;
+        if !self.entries.borrow().contains_key(&name) {
+            return None;
+        }
+        match std::fs::read(dir.join(&name)) {
+            Ok(bytes) => {
+                let used = self.tick();
+                if let Some(entry) = self.entries.borrow_mut().get_mut(&name) {
+                    entry.used = used;
+                }
+                Some(Bytes::from(bytes))
+            }
+            Err(_) => {
+                self.forget(&name);
+                None
+            }
+        }
+    }
+
+    /// Keeps a copy of `key`'s `bytes`, unless it alone is past the cap.
+    pub fn put(&self, key: &str, bytes: &[u8]) {
+        let Some(dir) = self.enabled() else {
+            return;
+        };
+        let Some(name) = file_name(key) else {
+            return;
+        };
+        let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        if size > self.cap.get() {
+            return;
+        }
+        let partial = dir.join(format!("{name}{PARTIAL}"));
+        let written = std::fs::write(&partial, bytes)
+            .and_then(|()| std::fs::rename(&partial, dir.join(&name)));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&partial);
+            return;
+        }
+        self.forget(&name);
+        let used = self.tick();
+        self.entries.borrow_mut().insert(name, Entry { size, used });
+        self.total.set(self.total.get().saturating_add(size));
+        self.evict();
+    }
+
+    /// Drops the copy of `key`, as its file is deleted from the bucket.
+    pub fn remove(&self, key: &str) {
+        let Some(name) = file_name(key) else {
+            return;
+        };
+        if self.forget(&name) {
+            if let Some(dir) = &self.dir {
+                let _ = std::fs::remove_file(dir.join(&name));
+            }
+        }
+    }
+
+    /// Takes `name` out of the index; whether it was there.
+    fn forget(&self, name: &str) -> bool {
+        let Some(entry) = self.entries.borrow_mut().remove(name) else {
+            return false;
+        };
+        self.total.set(self.total.get().saturating_sub(entry.size));
+        true
+    }
+
+    /// Deletes the least recently used copies until the cap holds.
+    fn evict(&self) {
+        while self.total.get() > self.cap.get() {
+            let oldest = self
+                .entries
+                .borrow()
+                .iter()
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(name, _)| name.clone());
+            let Some(name) = oldest else {
+                return;
+            };
+            self.forget(&name);
+            if let Some(dir) = &self.dir {
+                let _ = std::fs::remove_file(dir.join(&name));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A key the store would write, numbered `seq`.
+    fn key(seq: u64) -> String {
+        format!("logs/2026/12/09/10/00000000000000000001-00000000000000000002-00000000000000ab-{seq:08}.parquet")
+    }
+
+    /// A fresh folder under the system's temporary folder.
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bookclerk-store-cache-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn keeps_recent_copies_within_the_cap() {
+        let dir = folder("lru");
+        let cache = FileCache::open(Some(dir.clone()), 10);
+        cache.put(&key(1), b"aaaa");
+        cache.put(&key(2), b"bbbb");
+        assert_eq!(cache.get(&key(1)).as_deref(), Some(&b"aaaa"[..]));
+        cache.put(&key(3), b"cccc");
+        assert_eq!(cache.get(&key(2)), None, "least recently used goes first");
+        assert_eq!(cache.bytes(), 8);
+        cache.put(&key(4), b"far too large for it");
+        assert_eq!(cache.get(&key(4)), None);
+        cache.put("../../etc/passwd", b"x");
+        assert_eq!(cache.get("../../etc/passwd"), None);
+        cache.remove(&key(1));
+        assert_eq!(cache.get(&key(1)), None);
+        assert_eq!(cache.bytes(), 4);
+
+        std::fs::write(dir.join("stray.partial"), b"x").expect("stray");
+        std::fs::write(dir.join("notes.txt"), b"x").expect("stray");
+        let reopened = FileCache::open(Some(dir.clone()), 10);
+        assert_eq!(reopened.get(&key(3)).as_deref(), Some(&b"cccc"[..]));
+        assert_eq!(reopened.bytes(), 4);
+        assert!(!dir.join("notes.txt").exists());
+        reopened.set_cap(0);
+        assert_eq!(reopened.bytes(), 0);
+        reopened.put(&key(5), b"x");
+        assert_eq!(reopened.get(&key(5)), None, "a zero cap keeps nothing");
+
+        let off = FileCache::open(None, 10);
+        off.put(&key(1), b"x");
+        assert_eq!(off.get(&key(1)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_deleted_behind_its_back_reads_as_a_miss() {
+        let dir = folder("gone");
+        let cache = FileCache::open(Some(dir.clone()), 100);
+        cache.put(&key(1), b"aaaa");
+        std::fs::remove_file(dir.join(file_name(&key(1)).expect("name"))).expect("rm");
+        assert_eq!(cache.get(&key(1)), None);
+        assert_eq!(cache.bytes(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -2547,6 +2547,7 @@ The typed methods on `ObservabilityDestination` and
 | `traces` | `(batch)` → outcome. One OTLP `ExportTraceServiceRequest` |
 | `metrics` | `(batch)` → outcome. One OTLP `ExportMetricsServiceRequest` |
 | `query` | `(request)` → rows. Local stores only (`store = true`); see [Local stores](#local-stores) |
+| `hotRows` | `(request)` → rows not yet written, or paged out. Local stores only; see [Local stores](#local-stores) |
 
 A handler for a signal the manifest does not list is never called; the
 defaults answer `unsupported`.
@@ -2630,7 +2631,14 @@ through `query`:
   `spans` and `metrics` tables, at most
   `MAX_OBSERVABILITY_QUERY_SQL_BYTES`, 16 KiB), `startTimeUnixNano` and
   `endTimeUnixNano` (the range to read; an end of 0 has no limit) and
-  `maxRows` (1 to `MAX_OBSERVABILITY_QUERY_ROWS`, 10,000).
+  `maxRows` (1 to `MAX_OBSERVABILITY_QUERY_ROWS`, 10,000). On a library
+  with more than one node, it also carries `extraRows` (the other
+  replicas' unwritten records, as `ObservabilityHotTable` entries of
+  `table` and one Parquet file in `parquet`, at most
+  `MAX_OBSERVABILITY_QUERY_EXTRA_TABLES`, 96) and `skipKeys` (file keys
+  those rows already cover, at most `MAX_OBSERVABILITY_QUERY_SKIP_KEYS`,
+  512): read the extra rows as if they were files in range, and skip
+  those files.
 - The answer is `ObservabilityRows`: `columns` (1 to
   `MAX_OBSERVABILITY_QUERY_COLUMNS`, 256, names of 1 to 256 bytes with no
   control character), `rows` (one UTF-8 JSON array of arrays, one string,
@@ -2645,8 +2653,26 @@ The host checks every answer before it shows it, with a fuzz target
 (`observability_query_reply`): an answer with the wrong shape is refused,
 rows past `maxRows` are dropped and marked truncated, and control
 characters other than tab and newline in text become U+FFFD. A store is
-never put to sleep, since it holds records in memory. For a complete
-store, see `crates/bookclerk-plugins/optional/observability-store`.
+never put to sleep, since it holds records in memory.
+
+Before a query runs, the node that takes it asks each other node's
+replica of the same store for what it holds in memory, through
+`hotRows`:
+
+- An `ObservabilityHotRequest` carries `tables` (the tables the query
+  names), the same time range and `maxBytes`
+  (`MAX_OBSERVABILITY_HOT_ROWS_BYTES`, 40 KiB, so the answer fits one
+  message between nodes).
+- Answer `rows` with an `ObservabilityHotRows`: one Parquet file per
+  table in `tables` (all of them together within `maxBytes`) and, in
+  `skipKeys`, the keys of files being written that hold the same rows (at
+  most `MAX_OBSERVABILITY_HOT_SKIP_KEYS`, 16).
+- When the rows don't fit, write them to your files first and answer
+  `pagedOut`; the asking replica then reads them from the shared folder.
+  Answer `err` when neither works.
+
+The asking node checks the answer before its store reads it, with a fuzz
+target (`observability_hot_rows`). For a complete store, see `crates/bookclerk-plugins/optional/observability-store`.
 
 ### Storage entrypoints
 

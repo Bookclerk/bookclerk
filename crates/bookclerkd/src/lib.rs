@@ -67,6 +67,7 @@ mod node_queue;
 mod notifications_api;
 mod notify_jobs;
 mod observability;
+mod observability_fanout;
 mod observability_query;
 mod oidc;
 mod oidc_rp;

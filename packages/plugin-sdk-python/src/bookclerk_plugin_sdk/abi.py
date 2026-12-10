@@ -3133,6 +3133,21 @@ class ObservabilityDestination(Protocol):
         """
         ...
 
+    async def hot_rows(self, request: ObservabilityHotRequest) -> ObservabilityHotReply:
+        """Hand over the rows a local store holds in memory, for a query another
+        node's store runs: the host asks every other live replica of the
+        store, so the last minutes from every node show at once. A store
+        whose rows do not fit `maxBytes` writes them to its files instead and
+        answers `pagedOut`; other destinations answer `unsupported`.
+
+        Args:
+            request: The tables and the time range.
+
+        Returns:
+            ``ObservabilityHotReply``
+        """
+        ...
+
 
 class Webhooks(Protocol):
     """Host-served inbound webhooks, granted through `Bindings.webhooks`.
@@ -8756,12 +8771,115 @@ class ObservabilityQuery(TypedDict):
         endTimeUnixNano: Record time the query reads up to (exclusive), in nanoseconds
             since the Unix epoch; the store skips files wholly newer.
         maxRows: Most rows to answer, 1 to `maxObservabilityQueryRows`.
+        extraRows: Rows other nodes' stores hold in memory (`hotRows` answers), read as
+            part of their tables; at most `maxObservabilityQueryExtraTables`.
+        skipKeys: Files the store skips because `extraRows` already holds their rows
+            (other stores' page-outs in flight); at most
+            `maxObservabilityQuerySkipKeys`.
     """
 
     sql: str
     startTimeUnixNano: int
     endTimeUnixNano: int
     maxRows: int
+    extraRows: list[ObservabilityHotTable]
+    skipKeys: list[str]
+
+
+class ObservabilityHotRequest(TypedDict):
+    """What `ObservabilityDestination.hotRows` asks a local store for.
+
+    Attributes:
+        tables: Table names (`logs`, `spans`, `metrics`) whose rows to hand over.
+        startTimeUnixNano: Oldest record time wanted, in nanoseconds since the Unix
+            epoch.
+        endTimeUnixNano: Record time wanted up to (exclusive), in nanoseconds since the
+            Unix epoch; 0 for no end.
+        maxBytes: Most Parquet bytes the answer may carry, at most
+            `maxObservabilityHotRowsBytes`.
+    """
+
+    tables: list[str]
+    startTimeUnixNano: int
+    endTimeUnixNano: int
+    maxBytes: int
+
+
+class ObservabilityHotTable(TypedDict):
+    """One table's rows, as one zstd-compressed Parquet file in the table's
+    columns.
+
+    Attributes:
+        table: The table (`logs`, `spans` or `metrics`).
+        parquet: The Parquet bytes.
+    """
+
+    table: str
+    parquet: bytes
+
+
+class ObservabilityHotRows(TypedDict):
+    """The rows a store held in memory.
+
+    Attributes:
+        tables: One entry per table that held rows in range.
+        skipKeys: Keys of the store's files being written now, whose rows `tables`
+            already holds; at most `maxObservabilityHotSkipKeys`.
+    """
+
+    tables: list[ObservabilityHotTable]
+    skipKeys: list[str]
+
+
+class ObservabilityHotReplyRows(TypedDict):
+    """``ObservabilityHotReply`` member ``rows``.
+
+    The rows in memory.
+
+    Attributes:
+        kind: Always ``"rows"``.
+        value: The rows in memory.
+    """
+
+    kind: Literal["rows"]
+    value: ObservabilityHotRows
+
+
+class ObservabilityHotReplyPagedOut(TypedDict):
+    """``ObservabilityHotReply`` member ``pagedOut``.
+
+    The rows did not fit `maxBytes`, so the store wrote them to its
+    files, where the asking store reads them.
+
+    Attributes:
+        kind: Always ``"pagedOut"``.
+    """
+
+    kind: Literal["pagedOut"]
+
+
+class ObservabilityHotReplyErr(TypedDict):
+    """``ObservabilityHotReply`` member ``err``.
+
+    Why the store could not answer (`unsupported` for a destination that
+    is not a store).
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Why the store could not answer (`unsupported` for a destination that is
+            not a store).
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ObservabilityHotReply = Union[
+    ObservabilityHotReplyRows,
+    ObservabilityHotReplyPagedOut,
+    ObservabilityHotReplyErr,
+]
+"""What `ObservabilityDestination.hotRows` answered."""
 
 
 class ObservabilityRows(TypedDict):
@@ -11325,6 +11443,13 @@ __all__ = [
     "ObservabilityReplyErr",
     "ObservabilityReply",
     "ObservabilityQuery",
+    "ObservabilityHotRequest",
+    "ObservabilityHotTable",
+    "ObservabilityHotRows",
+    "ObservabilityHotReplyRows",
+    "ObservabilityHotReplyPagedOut",
+    "ObservabilityHotReplyErr",
+    "ObservabilityHotReply",
     "ObservabilityRows",
     "ObservabilityQueryReplyOk",
     "ObservabilityQueryReplyErr",

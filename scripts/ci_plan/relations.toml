@@ -139,6 +139,8 @@ paths = [
     "fuzz/oracles/observability_reply.rs",
     "fuzz/corpus/observability_query_reply/**",
     "fuzz/oracles/observability_query_reply.rs",
+    "fuzz/corpus/observability_hot_rows/**",
+    "fuzz/oracles/observability_hot_rows.rs",
     "fuzz/corpus/notify_address_body/**",
     "fuzz/oracles/notify_address_body.rs",
     "fuzz/corpus/notify_raise/**",

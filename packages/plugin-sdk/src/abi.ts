@@ -202,6 +202,29 @@ export const MAX_OBSERVABILITY_QUERY_REPLY_BYTES = 491520 as const;
 export const MAX_OBSERVABILITY_QUERY_COLUMNS = 256 as const;
 
 /**
+ * Largest `ObservabilityHotRows.tables` in all, in Parquet bytes (40 KiB),
+ * so one answer fits a 64 KiB node queue message once base64-encoded. A
+ * store whose recent rows are larger pages them out instead and answers
+ * `pagedOut`.
+ */
+export const MAX_OBSERVABILITY_HOT_ROWS_BYTES = 40960 as const;
+
+/**
+ * Most keys in one `ObservabilityHotRows.skipKeys`; a store with more files
+ * in flight pages out instead.
+ */
+export const MAX_OBSERVABILITY_HOT_SKIP_KEYS = 16 as const;
+
+/**
+ * Most `ObservabilityQuery.extraRows` entries (32 stores, three tables
+ * each).
+ */
+export const MAX_OBSERVABILITY_QUERY_EXTRA_TABLES = 96 as const;
+
+/** Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`). */
+export const MAX_OBSERVABILITY_QUERY_SKIP_KEYS = 512 as const;
+
+/**
  * Most `GenreLabel` paths one title record carries; the host keeps the first
  * this many.
  */

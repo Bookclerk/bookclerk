@@ -1,0 +1,566 @@
+//! Asking the other shared nodes' observability stores for the rows they
+//! hold in memory, so a query shows the last minutes from every node.
+//!
+//! Every replica of a store pages its files out to the same bucket, so any
+//! node's store reads every node's history; only the rows each replica has
+//! not written yet live elsewhere. Before a query runs, the node that
+//! takes it publishes an [`NodeMessage::ObservabilityHotAsk`] on each other
+//! live shared node's queue (`node.<id>`, the link the library's own
+//! daemons already share, woken across nodes by the database's commit
+//! notices). Each node asks its replica through
+//! `ObservabilityDestination.hotRows` and publishes the answer back on the
+//! asker's queue: the rows themselves when they fit
+//! `maxObservabilityHotRowsBytes`, so one queue message carries them, or
+//! `pagedOut` once the replica wrote them to its files, where the asking
+//! store reads them. A node that has not answered by the deadline, or
+//! could not, is named in the query's answer as partial.
+//!
+//! Branches keep their own library and their own store, so only shared
+//! nodes are asked.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use bookclerk_library::control_plane::{
+    is_node_consumer_id, list_deployments_for_instance, list_node_statuses, list_nodes,
+    publish_node_message, NodeKind, NodeMessage, PluginInstanceId,
+};
+use bookclerk_library::{DomainEventRecord, EventDeliveryRecord, LibraryStore};
+use bookclerk_plugin_abi::observability::{checked_hot_rows, CheckedHotRows};
+use bookclerk_plugin_abi::{
+    ObservabilityHotReply, ObservabilityHotRequest, ObservabilityHotRows, ObservabilityHotTable,
+    PluginError, MAX_OBSERVABILITY_HOT_ROWS_BYTES,
+};
+use serde::Serialize;
+use tokio::sync::mpsc;
+use tracing::{debug, warn};
+
+use crate::api::AppState;
+
+/// Longest a query waits for the other nodes' answers. A replica that has
+/// to page out writes to its bucket first, so this allows for a slow one.
+pub(crate) const FAN_OUT_DEADLINE: Duration = Duration::from_secs(8);
+/// Most other replicas one query asks (three tables each fill
+/// `maxObservabilityQueryExtraTables`); the rest are named partial.
+pub(crate) const MAX_REPLICAS: usize = 32;
+
+/// Answers on their way to the queries waiting for them, by request id.
+type Waiters = HashMap<String, mpsc::UnboundedSender<(String, ObservabilityHotReply)>>;
+
+/// The queries waiting for answers now.
+static WAITERS: LazyLock<Mutex<Waiters>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Locks [`WAITERS`], recovering from a poisoned lock (the map stays
+/// consistent: every change is one insert or remove).
+fn waiters() -> std::sync::MutexGuard<'static, Waiters> {
+    WAITERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// A node whose rows the answer lacks, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub(crate) struct PartialNode {
+    /// The node's id.
+    #[schema(example = "6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b")]
+    pub(crate) node: String,
+    /// Why its last minutes are missing.
+    #[schema(example = "did not answer within 8 s")]
+    pub(crate) reason: String,
+}
+
+/// What the other replicas handed over for one query.
+#[derive(Debug, Default)]
+pub(crate) struct FanOut {
+    /// Their rows in memory, one entry per node and table.
+    pub(crate) extra_rows: Vec<ObservabilityHotTable>,
+    /// Files their rows already cover.
+    pub(crate) skip_keys: Vec<String>,
+    /// Nodes whose rows are missing.
+    pub(crate) partial: Vec<PartialNode>,
+}
+
+/// The tables a query's SQL may read: each of `logs`, `spans` and
+/// `metrics` it names as a word (case ignored). Naming one too many only
+/// asks for rows the query then ignores.
+pub(crate) fn tables_named(sql: &str) -> Vec<String> {
+    let words: BTreeSet<String> = sql
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .map(str::to_ascii_lowercase)
+        .collect();
+    bookclerk_plugin_abi::observability::OBSERVABILITY_STORE_TABLES
+        .into_iter()
+        .filter(|table| words.contains(*table))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The other live shared nodes running `instance`, at most
+/// [`MAX_REPLICAS`], and those past the cap.
+async fn other_replicas(
+    library: &LibraryStore,
+    instance: &str,
+    me: &str,
+) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    let instance = PluginInstanceId::parse(instance)?;
+    let shared: BTreeSet<String> = list_nodes(library)
+        .await?
+        .into_iter()
+        .filter(|node| node.kind == NodeKind::Shared)
+        .map(|node| node.node_id)
+        .collect();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let live: BTreeSet<String> = list_node_statuses(library)
+        .await?
+        .into_iter()
+        .filter(|status| status.is_live(now_ms))
+        .map(|status| status.node_id)
+        .collect();
+    let mut nodes: Vec<String> = list_deployments_for_instance(library, &instance)
+        .await?
+        .into_iter()
+        .filter(|deployment| deployment.desired.runs())
+        .map(|deployment| deployment.node_id)
+        .filter(|node| node != me && shared.contains(node) && live.contains(node))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let over = nodes.split_off(nodes.len().min(MAX_REPLICAS));
+    Ok((nodes, over))
+}
+
+/// Asks every other live replica of `instance` for its rows in memory and
+/// waits up to `deadline` for the answers.
+///
+/// # Arguments
+///
+/// * `state` - This daemon.
+/// * `instance` - The store's plugin instance id.
+/// * `request` - The tables and range to ask for (`max_bytes` is set
+///   here).
+/// * `deadline` - How long to wait.
+///
+/// # Returns
+///
+/// The rows, the files they cover and the nodes missing. A failure to list
+/// or ask the replicas leaves the answer with this node's rows only and
+/// names no node: there is then no node to name.
+pub(crate) async fn ask_replicas(
+    state: &AppState,
+    instance: &str,
+    mut request: ObservabilityHotRequest,
+    deadline: Duration,
+) -> FanOut {
+    let library = state.library_snapshot().await;
+    let files_dir = state.config.read().await.paths().files_dir.clone();
+    let Some(me) = crate::node_queue::node_id(&files_dir) else {
+        return FanOut::default();
+    };
+    let (nodes, over) = match other_replicas(&library, instance, &me).await {
+        Ok(found) => found,
+        Err(err) => {
+            warn!(error = %err, "could not list the other observability store replicas");
+            return FanOut::default();
+        }
+    };
+    let mut out = FanOut::default();
+    out.partial.extend(over.into_iter().map(|node| PartialNode {
+        node,
+        reason: format!("more than {MAX_REPLICAS} stores run; this one was not asked"),
+    }));
+    if nodes.is_empty() {
+        return out;
+    }
+    request.max_bytes = MAX_OBSERVABILITY_HOT_ROWS_BYTES;
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    waiters().insert(request_id.clone(), tx);
+    let deadline_unix_ms = chrono::Utc::now()
+        .timestamp_millis()
+        .saturating_add(i64::try_from(deadline.as_millis()).unwrap_or(i64::MAX));
+    let mut waiting: BTreeSet<String> = BTreeSet::new();
+    for node in &nodes {
+        let ask = NodeMessage::ObservabilityHotAsk {
+            request_id: request_id.clone(),
+            reply_node: me.clone(),
+            instance_id: instance.to_string(),
+            request: request.clone(),
+            deadline_unix_ms,
+        };
+        match publish_node_message(&library, node, &ask).await {
+            Ok(()) => {
+                waiting.insert(node.clone());
+            }
+            Err(err) => out.partial.push(PartialNode {
+                node: node.clone(),
+                reason: format!("could not be asked: {err}"),
+            }),
+        }
+    }
+    let wait = tokio::time::sleep(deadline);
+    tokio::pin!(wait);
+    while !waiting.is_empty() {
+        tokio::select! {
+            () = &mut wait => break,
+            answer = rx.recv() => {
+                let Some((node, reply)) = answer else { break };
+                if !waiting.remove(&node) {
+                    continue;
+                }
+                match checked_hot_rows(reply, MAX_OBSERVABILITY_HOT_ROWS_BYTES) {
+                    Ok(CheckedHotRows::Rows { tables, skip_keys }) => {
+                        out.extra_rows.extend(tables);
+                        out.skip_keys.extend(skip_keys);
+                    }
+                    Ok(CheckedHotRows::PagedOut) => {}
+                    Err(err) => out.partial.push(PartialNode { node, reason: err.to_string() }),
+                }
+            }
+        }
+    }
+    waiters().remove(&request_id);
+    out.partial
+        .extend(waiting.into_iter().map(|node| PartialNode {
+            node,
+            reason: format!("did not answer within {} s", deadline.as_secs()),
+        }));
+    out
+}
+
+/// Handles a delivery on this node's own queue when it is an
+/// observability ask or answer, and acks it.
+///
+/// # Returns
+///
+/// Whether the delivery was one; the caller handles every other message.
+pub(crate) async fn try_run_delivery(
+    state: &AppState,
+    library: &LibraryStore,
+    event: &DomainEventRecord,
+    delivery: &EventDeliveryRecord,
+) -> bool {
+    if !is_node_consumer_id(&delivery.plugin_id) {
+        return false;
+    }
+    let Ok(message) = serde_json::from_str::<NodeMessage>(&event.payload) else {
+        return false;
+    };
+    if !run_message(state, library, message).await {
+        return false;
+    }
+    if let Err(err) = library.ack_event_delivery(&delivery.fence()).await {
+        warn!(delivery_id = %delivery.id, error = %err, "node queue ack failed");
+    }
+    true
+}
+
+/// Acts on `message` when it is an observability ask (answers it unless
+/// its deadline passed) or answer (hands it to the query waiting for it).
+///
+/// # Returns
+///
+/// Whether it was one.
+pub(crate) async fn run_message(
+    state: &AppState,
+    library: &LibraryStore,
+    message: NodeMessage,
+) -> bool {
+    match message {
+        NodeMessage::ObservabilityHotAsk {
+            request_id,
+            reply_node,
+            instance_id,
+            request,
+            deadline_unix_ms,
+        } => {
+            if chrono::Utc::now().timestamp_millis() < deadline_unix_ms {
+                answer_ask(
+                    state,
+                    library,
+                    request_id,
+                    &reply_node,
+                    &instance_id,
+                    request,
+                )
+                .await;
+            } else {
+                debug!(%request_id, "observability ask arrived after its deadline");
+            }
+            true
+        }
+        NodeMessage::ObservabilityHotAnswer {
+            request_id,
+            node_id,
+            reply,
+        } => {
+            let waiter = waiters().get(&request_id).cloned();
+            if let Some(waiter) = waiter {
+                let _ = waiter.send((node_id, reply));
+            }
+            true
+        }
+        NodeMessage::DeploymentChanged { .. }
+        | NodeMessage::InstallChanged { .. }
+        | NodeMessage::PlacementChanged { .. }
+        | NodeMessage::ConfigurationChanged { .. }
+        | NodeMessage::NodeRevoked { .. }
+        | NodeMessage::CatalogAsked {}
+        | NodeMessage::RequestsQueued {} => false,
+    }
+}
+
+/// Asks this node's replica of `instance_id` and publishes its answer on
+/// `reply_node`'s queue.
+async fn answer_ask(
+    state: &AppState,
+    library: &LibraryStore,
+    request_id: String,
+    reply_node: &str,
+    instance_id: &str,
+    request: ObservabilityHotRequest,
+) {
+    let Some(me) = crate::node_queue::node_id(&state.config.read().await.paths().files_dir) else {
+        return;
+    };
+    let reply = local_hot_rows(state, instance_id, request).await;
+    let mut answer = NodeMessage::ObservabilityHotAnswer {
+        request_id: request_id.clone(),
+        node_id: me.clone(),
+        reply,
+    };
+    if let Err(err) = publish_node_message(library, reply_node, &answer).await {
+        // Most likely the answer did not fit a queue message; say so, so
+        // the asker names this node rather than waiting out its deadline.
+        warn!(%request_id, error = %err, "could not publish an observability answer");
+        answer = NodeMessage::ObservabilityHotAnswer {
+            request_id,
+            node_id: me,
+            reply: ObservabilityHotReply::Err(PluginError::unavailable(format!(
+                "the answer could not be sent: {err}"
+            ))),
+        };
+        let _ = publish_node_message(library, reply_node, &answer).await;
+    }
+}
+
+/// What this node's replica of `instance_id` answers to `request`.
+async fn local_hot_rows(
+    state: &AppState,
+    instance_id: &str,
+    request: ObservabilityHotRequest,
+) -> ObservabilityHotReply {
+    let integration = {
+        let integrations = state.integrations.read().await;
+        integrations
+            .all()
+            .iter()
+            .find(|i| i.plugin_instance_id() == Some(instance_id))
+            .cloned()
+    };
+    let Some(integration) = integration else {
+        return ObservabilityHotReply::Err(PluginError::unavailable(
+            "the observability store does not run on this node now",
+        ));
+    };
+    match integration.observability_hot_rows(request).await {
+        Ok(Ok(CheckedHotRows::Rows { tables, skip_keys })) => {
+            ObservabilityHotReply::Rows(ObservabilityHotRows { tables, skip_keys })
+        }
+        Ok(Ok(CheckedHotRows::PagedOut)) => ObservabilityHotReply::PagedOut,
+        Ok(Err(err)) => ObservabilityHotReply::Err(err),
+        Err(err) => ObservabilityHotReply::Err(PluginError::unavailable(err.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tables_are_the_words_a_query_names() {
+        assert_eq!(
+            tables_named("SELECT * FROM Logs l JOIN spans s ON l.trace_id = s.trace_id"),
+            ["logs", "spans"]
+        );
+        assert_eq!(
+            tables_named("SELECT count(*) FROM \"metrics\""),
+            ["metrics"]
+        );
+        assert!(tables_named("SELECT 1 FROM logsx").is_empty());
+    }
+
+    #[tokio::test]
+    async fn answers_reach_the_query_waiting_for_them() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        waiters().insert("r1".into(), tx);
+        let waiter = waiters().get("r1").cloned().expect("waiter");
+        waiter
+            .send(("n1".into(), ObservabilityHotReply::PagedOut))
+            .expect("send");
+        waiters().remove("r1");
+        assert_eq!(
+            rx.recv().await,
+            Some(("n1".to_string(), ObservabilityHotReply::PagedOut))
+        );
+    }
+
+    use crate::observability_query::tests::{daemon, run_store};
+    use bookclerk_library::control_plane::{
+        ensure_plugin_deployment, record_node_heartbeat, ConfigActor, DesiredState, NodeSampler,
+    };
+
+    /// A fake Parquet file the checks accept.
+    fn parquet() -> Vec<u8> {
+        b"PAR1....PAR1".to_vec()
+    }
+
+    #[tokio::test]
+    async fn asks_and_answers_run_on_the_asked_node() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let (state, library, files) = daemon().await;
+        let store = run_store(&state, &library, "aa", Err(PluginError::internal("unused"))).await;
+        let me = crate::node_queue::node_id(files.path()).expect("node id");
+        let ask = |deadline_unix_ms| NodeMessage::ObservabilityHotAsk {
+            request_id: uuid::Uuid::new_v4().to_string(),
+            reply_node: me.clone(),
+            instance_id: store.instance.clone(),
+            request: ObservabilityHotRequest::default(),
+            deadline_unix_ms,
+        };
+        let later = chrono::Utc::now().timestamp_millis() + 60_000;
+        // A stopped store, a paged-out answer, rows, and the store's error.
+        assert!(run_message(&state, &library, ask(later)).await);
+        for answer in [
+            Ok(CheckedHotRows::PagedOut),
+            Ok(CheckedHotRows::Rows {
+                tables: vec![],
+                skip_keys: vec![],
+            }),
+            Err(PluginError::unavailable("bucket down")),
+        ] {
+            *store.hot.lock().unwrap() = Some(answer);
+            assert!(run_message(&state, &library, ask(later)).await);
+        }
+        assert!(
+            run_message(&state, &library, ask(0)).await,
+            "expired asks are dropped"
+        );
+        assert!(matches!(
+            local_hot_rows(
+                &state,
+                "no-such-instance",
+                ObservabilityHotRequest::default()
+            )
+            .await,
+            ObservabilityHotReply::Err(_)
+        ));
+        let answer = NodeMessage::ObservabilityHotAnswer {
+            request_id: "nobody-waits".into(),
+            node_id: me.clone(),
+            reply: ObservabilityHotReply::PagedOut,
+        };
+        assert!(run_message(&state, &library, answer).await);
+        assert!(!run_message(&state, &library, NodeMessage::CatalogAsked {}).await);
+        // With no other replica, nothing is asked.
+        let out = ask_replicas(
+            &state,
+            &store.instance,
+            ObservabilityHotRequest::default(),
+            Duration::from_millis(10),
+        )
+        .await;
+        assert!(out.extra_rows.is_empty() && out.partial.is_empty());
+        let bad = ask_replicas(
+            &state,
+            "not an instance",
+            ObservabilityHotRequest::default(),
+            Duration::from_millis(10),
+        )
+        .await;
+        assert!(bad.partial.is_empty());
+    }
+
+    #[tokio::test]
+    async fn replicas_are_asked_and_the_silent_ones_named() {
+        let _dek = crate::auth::tests::process_dek_lock().await;
+        let (state, library, files) = daemon().await;
+        let store = run_store(&state, &library, "aa", Err(PluginError::internal("unused"))).await;
+        let instance = PluginInstanceId::parse(&store.instance).expect("instance");
+        let (answering, silent, broken) = (
+            "0b6f8e8a-0000-4000-8000-000000000001",
+            "0b6f8e8a-0000-4000-8000-000000000002",
+            "0b6f8e8a-0000-4000-8000-000000000003",
+        );
+        for node in [answering, silent, broken] {
+            bookclerk_library::test_support::register_test_node(&library, node).await;
+            record_node_heartbeat(&library, node, &NodeSampler::new(files.path()).sample())
+                .await
+                .expect("heartbeat");
+            ensure_plugin_deployment(
+                &library,
+                &ConfigActor::Operator {
+                    id: "operator".into(),
+                },
+                &instance,
+                node,
+                DesiredState::Present,
+            )
+            .await
+            .expect("deploy");
+        }
+        // Answer for two nodes as soon as the ask is out.
+        let answers = bookclerk_config::task::spawn(async move {
+            loop {
+                let ids: Vec<String> = waiters().keys().cloned().collect();
+                if let Some(id) = ids.into_iter().next() {
+                    for (node, reply) in [
+                        (
+                            answering,
+                            ObservabilityHotReply::Rows(ObservabilityHotRows {
+                                tables: vec![ObservabilityHotTable {
+                                    table: "logs".into(),
+                                    parquet: parquet(),
+                                }],
+                                skip_keys: vec!["logs/k.parquet".into()],
+                            }),
+                        ),
+                        (
+                            broken,
+                            ObservabilityHotReply::Rows(ObservabilityHotRows {
+                                tables: vec![ObservabilityHotTable {
+                                    table: "users".into(),
+                                    parquet: parquet(),
+                                }],
+                                skip_keys: vec![],
+                            }),
+                        ),
+                    ] {
+                        let waiter = waiters().get(&id).cloned().expect("waiter");
+                        waiter.send((node.to_string(), reply)).expect("send");
+                    }
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+        let request = ObservabilityHotRequest {
+            tables: vec!["logs".into()],
+            ..ObservabilityHotRequest::default()
+        };
+        let out = ask_replicas(&state, &store.instance, request, Duration::from_millis(500)).await;
+        answers.await.expect("answers");
+        assert_eq!(out.extra_rows.len(), 1);
+        assert_eq!(out.skip_keys, ["logs/k.parquet"]);
+        let mut partial: Vec<(String, bool)> = out
+            .partial
+            .iter()
+            .map(|p| (p.node.clone(), p.reason.contains("did not answer")))
+            .collect();
+        partial.sort();
+        assert_eq!(
+            partial,
+            [(silent.to_string(), true), (broken.to_string(), false)]
+        );
+    }
+}

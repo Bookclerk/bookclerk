@@ -687,6 +687,19 @@ impl Integration for OnDemandIntegration {
         guest.observability_query(request).await
     }
 
+    async fn observability_hot_rows(
+        &self,
+        request: bookclerk_plugin_abi::ObservabilityHotRequest,
+    ) -> bookclerk_integrations::Result<
+        Result<
+            bookclerk_plugin_abi::observability::CheckedHotRows,
+            bookclerk_plugin_abi::PluginError,
+        >,
+    > {
+        let (guest, _busy) = self.awake().await?;
+        guest.observability_hot_rows(request).await
+    }
+
     async fn notify_send(
         &self,
         params: bookclerk_plugin_abi::NotifySendParams,

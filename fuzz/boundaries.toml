@@ -245,6 +245,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.observability_hot_rows]
+crate = "bookclerk-plugin-abi"
+boundary = "Another shared node's store rows for a query (a hotRows answer off the node queue: table names, Parquet magic, byte cap and keys to skip, checked before the asking store reads them)"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.observability_store_query]
 crate = "bookclerk-plugin-observability-store"
 boundary = "The SQL an operator sends to a local observability store through POST /api/observability/query (the tables it may name, the read-only refusal and the answer's shape)"

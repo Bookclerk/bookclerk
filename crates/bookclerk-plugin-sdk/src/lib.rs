@@ -190,11 +190,14 @@ pub use bookclerk_plugin_abi::{
 };
 pub use bookclerk_plugin_abi::{
     MetricsTemporality, ObservabilityBatch, ObservabilityDestination,
-    ObservabilityDestinationClient, ObservabilityEncoding, ObservabilityOutcome,
+    ObservabilityDestinationClient, ObservabilityEncoding, ObservabilityHotReply,
+    ObservabilityHotRequest, ObservabilityHotRows, ObservabilityHotTable, ObservabilityOutcome,
     ObservabilityPartial, ObservabilityQuery, ObservabilityRetry, ObservabilityRows,
-    ObservabilitySignal, MAX_OBSERVABILITY_BATCH_BYTES, MAX_OBSERVABILITY_MESSAGE_BYTES,
-    MAX_OBSERVABILITY_QUERY_COLUMNS, MAX_OBSERVABILITY_QUERY_REPLY_BYTES,
-    MAX_OBSERVABILITY_QUERY_ROWS, MAX_OBSERVABILITY_QUERY_SQL_BYTES,
+    ObservabilitySignal, MAX_OBSERVABILITY_BATCH_BYTES, MAX_OBSERVABILITY_HOT_ROWS_BYTES,
+    MAX_OBSERVABILITY_HOT_SKIP_KEYS, MAX_OBSERVABILITY_MESSAGE_BYTES,
+    MAX_OBSERVABILITY_QUERY_COLUMNS, MAX_OBSERVABILITY_QUERY_EXTRA_TABLES,
+    MAX_OBSERVABILITY_QUERY_REPLY_BYTES, MAX_OBSERVABILITY_QUERY_ROWS,
+    MAX_OBSERVABILITY_QUERY_SKIP_KEYS, MAX_OBSERVABILITY_QUERY_SQL_BYTES,
     MAX_OBSERVABILITY_RETRY_AFTER_MS, OBSERVABILITY_CALL_DEADLINE_MS,
 };
 pub use bookclerk_plugin_abi::{

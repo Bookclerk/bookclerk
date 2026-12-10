@@ -64,6 +64,7 @@ boundary extends it.
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
+| `observability_hot_rows` | Another node's local observability store answering `hotRows` during a query fan-out: its rows as one Parquet file per table, or that it paged its window out, and the keys of files the asker must skip | `bookclerk-plugin-abi::observability::checked_hot_rows` |
 | `observability_query_reply` | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps and the truncated flag, before the web API and CLI show it | `bookclerk-plugin-abi::observability::checked_query_rows` |
 | `observability_store_file` | A Parquet file a local observability store reads back from its `FILES` bucket to answer a query: its columns, time column and values | `bookclerk-plugin-observability-store::files::read_parquet` |
 | `observability_store_key` | An object key a local observability store's `FILES` bucket lists back: the table, row range, writer and sequence it trusts to admit files to a query, delete them past retention and skip files it holds in memory | `bookclerk-plugin-observability-store::files::parse_key` |
@@ -667,6 +668,16 @@ only that. The others check:
   within 1,024 bytes. The reply round-trips through the codec. The shared
   oracle is `fuzz/oracles/observability_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
+- **`observability_hot_rows`**: four bytes of the `maxBytes` the asker
+  sent (little endian), then the JSON of an `ObservabilityHotReply` as the
+  node queue carries it. A `pagedOut` answer is kept as such; a `rows`
+  answer is accepted exactly when an independent reading agrees: every
+  table is `logs`, `spans` or `metrics` at most once, each body starts and
+  ends with `PAR1`, the bodies together stay within `maxBytes` and 40 KiB,
+  and at most 16 skip keys of 1 to 1,024 printable ASCII bytes each. An
+  error answer is refused with its message cut to 1,024 bytes. The shared
+  oracle is `fuzz/oracles/observability_hot_rows.rs`, replayed from
+  `bookclerk-plugin-abi`.
 - **`observability_query_reply`**: four bytes of the `maxRows` the host
   asked for (little endian), then an `ObservabilityQueryReply` message.
   The rows are accepted exactly when an independent reading agrees: 1 to
@@ -689,11 +700,13 @@ only that. The others check:
   `bookclerk-plugin-observability-store`.
 - **`observability_store_key`**: the bytes of a key (UTF-8, lossily
   decoded, at most 1 KiB). An accepted key starts with a kept table's
-  folder, ends in `.parquet` and names exactly four fields that an
-  independent split reads to the same times, writer and sequence, with the
-  first time not after the last; its range overlaps itself and nothing past
-  it, and a key the store would write for the same fields parses back to
-  them. The shared oracle is `fuzz/oracles/observability_store_key.rs`,
+  folder, ends in `.parquet` and names four fields, or five when the last
+  is a merge level (`c` compacted or `h` hourly rollup), that an
+  independent split reads to the same times, writer, sequence and level,
+  with the first time not after the last; its range overlaps itself and
+  nothing past it, a key the store would write for the same fields parses
+  back to them, and a merged file covers exactly its writer's files of the
+  same hour with a lower or equal sequence. The shared oracle is `fuzz/oracles/observability_store_key.rs`,
   replayed from `bookclerk-plugin-observability-store`.
 - **`observability_store_query`**: the bytes of a query (UTF-8, lossily
   decoded, at most the ABI's SQL limit). The store admits it only when it

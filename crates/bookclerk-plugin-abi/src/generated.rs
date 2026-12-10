@@ -5742,6 +5742,81 @@ pub struct ObservabilityQuery {
     /// Most rows to answer, 1 to `maxObservabilityQueryRows`.
     #[serde(default)]
     pub max_rows: u32,
+    /// Rows other nodes' stores hold in memory (`hotRows` answers), read as
+    /// part of their tables; at most `maxObservabilityQueryExtraTables`.
+    #[serde(default)]
+    pub extra_rows: Vec<ObservabilityHotTable>,
+    /// Files the store skips because `extraRows` already holds their rows
+    /// (other stores' page-outs in flight); at most
+    /// `maxObservabilityQuerySkipKeys`.
+    #[serde(default)]
+    pub skip_keys: Vec<String>,
+}
+
+/// What `ObservabilityDestination.hotRows` asks a local store for.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservabilityHotRequest {
+    /// Table names (`logs`, `spans`, `metrics`) whose rows to hand over.
+    #[serde(default)]
+    pub tables: Vec<String>,
+    /// Oldest record time wanted, in nanoseconds since the Unix epoch.
+    #[serde(default)]
+    pub start_time_unix_nano: u64,
+    /// Record time wanted up to (exclusive), in nanoseconds since the Unix
+    /// epoch; 0 for no end.
+    #[serde(default)]
+    pub end_time_unix_nano: u64,
+    /// Most Parquet bytes the answer may carry, at most
+    /// `maxObservabilityHotRowsBytes`.
+    #[serde(default)]
+    pub max_bytes: u32,
+}
+
+/// One table's rows, as one zstd-compressed Parquet file in the table's
+/// columns.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservabilityHotTable {
+    /// The table (`logs`, `spans` or `metrics`).
+    #[serde(default)]
+    pub table: String,
+    /// The Parquet bytes.
+    #[serde(default, with = "crate::json_bytes::b64")]
+    pub parquet: Vec<u8>,
+}
+
+/// The rows a store held in memory.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObservabilityHotRows {
+    /// One entry per table that held rows in range.
+    #[serde(default)]
+    pub tables: Vec<ObservabilityHotTable>,
+    /// Keys of the store's files being written now, whose rows `tables`
+    /// already holds; at most `maxObservabilityHotSkipKeys`.
+    #[serde(default)]
+    pub skip_keys: Vec<String>,
+}
+
+/// What `ObservabilityDestination.hotRows` answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum ObservabilityHotReply {
+    /// The rows in memory.
+    Rows(ObservabilityHotRows),
+    /// The rows did not fit `maxBytes`, so the store wrote them to its
+    /// files, where the asking store reads them.
+    PagedOut,
+    /// Why the store could not answer (`unsupported` for a destination that
+    /// is not a store).
+    Err(crate::PluginError),
+}
+
+impl Default for ObservabilityHotReply {
+    fn default() -> Self {
+        Self::Rows(Default::default())
+    }
 }
 
 /// The rows a query answered.
@@ -13603,6 +13678,18 @@ pub fn write_observability_query(
     b.set_start_time_unix_nano(v.start_time_unix_nano);
     b.set_end_time_unix_nano(v.end_time_unix_nano);
     b.set_max_rows(v.max_rows);
+    {
+        let mut items = b.reborrow().init_extra_rows(list_len(v.extra_rows.len())?);
+        for (i, item) in v.extra_rows.iter().enumerate() {
+            write_observability_hot_table(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    {
+        let mut items = b.reborrow().init_skip_keys(list_len(v.skip_keys.len())?);
+        for (i, item) in v.skip_keys.iter().enumerate() {
+            items.set(list_len(i)?, item);
+        }
+    }
     Ok(())
 }
 
@@ -13619,6 +13706,159 @@ pub fn read_observability_query(
         start_time_unix_nano: r.get_start_time_unix_nano(),
         end_time_unix_nano: r.get_end_time_unix_nano(),
         max_rows: r.get_max_rows(),
+        extra_rows: r
+            .get_extra_rows()?
+            .iter()
+            .map(|item| read_observability_hot_table(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        skip_keys: read_text_list(r.get_skip_keys()?)?,
+    })
+}
+
+/// Encode a [`ObservabilityHotRequest`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_observability_hot_request(
+    mut b: plugin_capnp::observability_hot_request::Builder<'_>,
+    v: &ObservabilityHotRequest,
+) -> capnp::Result<()> {
+    {
+        let mut items = b.reborrow().init_tables(list_len(v.tables.len())?);
+        for (i, item) in v.tables.iter().enumerate() {
+            items.set(list_len(i)?, item);
+        }
+    }
+    b.set_start_time_unix_nano(v.start_time_unix_nano);
+    b.set_end_time_unix_nano(v.end_time_unix_nano);
+    b.set_max_bytes(v.max_bytes);
+    Ok(())
+}
+
+/// Decode a [`ObservabilityHotRequest`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_observability_hot_request(
+    r: plugin_capnp::observability_hot_request::Reader<'_>,
+) -> capnp::Result<ObservabilityHotRequest> {
+    Ok(ObservabilityHotRequest {
+        tables: read_text_list(r.get_tables()?)?,
+        start_time_unix_nano: r.get_start_time_unix_nano(),
+        end_time_unix_nano: r.get_end_time_unix_nano(),
+        max_bytes: r.get_max_bytes(),
+    })
+}
+
+/// Encode a [`ObservabilityHotTable`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_observability_hot_table(
+    mut b: plugin_capnp::observability_hot_table::Builder<'_>,
+    v: &ObservabilityHotTable,
+) -> capnp::Result<()> {
+    b.set_table(&v.table);
+    b.set_parquet(&v.parquet);
+    Ok(())
+}
+
+/// Decode a [`ObservabilityHotTable`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_observability_hot_table(
+    r: plugin_capnp::observability_hot_table::Reader<'_>,
+) -> capnp::Result<ObservabilityHotTable> {
+    Ok(ObservabilityHotTable {
+        table: r.get_table()?.to_string()?,
+        parquet: r.get_parquet()?.to_vec(),
+    })
+}
+
+/// Encode a [`ObservabilityHotRows`] onto a Cap'n Proto builder.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a list is too long or a nested field cannot be encoded.
+pub fn write_observability_hot_rows(
+    mut b: plugin_capnp::observability_hot_rows::Builder<'_>,
+    v: &ObservabilityHotRows,
+) -> capnp::Result<()> {
+    {
+        let mut items = b.reborrow().init_tables(list_len(v.tables.len())?);
+        for (i, item) in v.tables.iter().enumerate() {
+            write_observability_hot_table(items.reborrow().get(list_len(i)?), item)?;
+        }
+    }
+    {
+        let mut items = b.reborrow().init_skip_keys(list_len(v.skip_keys.len())?);
+        for (i, item) in v.skip_keys.iter().enumerate() {
+            items.set(list_len(i)?, item);
+        }
+    }
+    Ok(())
+}
+
+/// Decode a [`ObservabilityHotRows`] from a Cap'n Proto reader.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a text field is not UTF-8 or a pointer is malformed.
+pub fn read_observability_hot_rows(
+    r: plugin_capnp::observability_hot_rows::Reader<'_>,
+) -> capnp::Result<ObservabilityHotRows> {
+    Ok(ObservabilityHotRows {
+        tables: r
+            .get_tables()?
+            .iter()
+            .map(|item| read_observability_hot_table(item))
+            .collect::<capnp::Result<Vec<_>>>()?,
+        skip_keys: read_text_list(r.get_skip_keys()?)?,
+    })
+}
+
+/// Encode a `ObservabilityHotReply` union.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when a nested field cannot be encoded.
+pub fn write_observability_hot_reply(
+    mut b: plugin_capnp::observability_hot_reply::Builder<'_>,
+    v: &ObservabilityHotReply,
+) -> capnp::Result<()> {
+    match v {
+        ObservabilityHotReply::Rows(value) => {
+            write_observability_hot_rows(b.init_rows(), value)?;
+        }
+        ObservabilityHotReply::PagedOut => b.set_paged_out(()),
+        ObservabilityHotReply::Err(value) => {
+            crate::rpc::write_error(b.init_err(), value);
+        }
+    }
+    Ok(())
+}
+
+/// Decode a `ObservabilityHotReply` union.
+///
+/// # Errors
+///
+/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+pub fn read_observability_hot_reply(
+    r: plugin_capnp::observability_hot_reply::Reader<'_>,
+) -> capnp::Result<ObservabilityHotReply> {
+    Ok(match r.which()? {
+        plugin_capnp::observability_hot_reply::Rows(value) => {
+            ObservabilityHotReply::Rows(read_observability_hot_rows(value?)?)
+        }
+        plugin_capnp::observability_hot_reply::PagedOut(()) => ObservabilityHotReply::PagedOut,
+        plugin_capnp::observability_hot_reply::Err(value) => {
+            ObservabilityHotReply::Err(crate::rpc::read_error(value?))
+        }
     })
 }
 
@@ -13691,7 +13931,7 @@ pub fn read_observability_query_reply(
 
 /// Number of root structs [`read_any_message`] can decode; selectors are
 /// `0..READ_ANY_COUNT` in schema order.
-pub const READ_ANY_COUNT: u8 = 214;
+pub const READ_ANY_COUNT: u8 = 218;
 
 /// Decodes `bytes` as an unpacked single-segment Cap'n Proto message whose
 /// root is the struct `selector` names, through that struct's `read_*`
@@ -14678,11 +14918,31 @@ pub fn read_any_message(selector: u8, bytes: &[u8]) -> capnp::Result<()> {
             )?;
         }
         212 => {
+            let _ = read_observability_hot_request(
+                reader.get_root::<plugin_capnp::observability_hot_request::Reader<'_>>()?,
+            )?;
+        }
+        213 => {
+            let _ = read_observability_hot_table(
+                reader.get_root::<plugin_capnp::observability_hot_table::Reader<'_>>()?,
+            )?;
+        }
+        214 => {
+            let _ = read_observability_hot_rows(
+                reader.get_root::<plugin_capnp::observability_hot_rows::Reader<'_>>()?,
+            )?;
+        }
+        215 => {
+            let _ = read_observability_hot_reply(
+                reader.get_root::<plugin_capnp::observability_hot_reply::Reader<'_>>()?,
+            )?;
+        }
+        216 => {
             let _ = read_observability_rows(
                 reader.get_root::<plugin_capnp::observability_rows::Reader<'_>>()?,
             )?;
         }
-        213 => {
+        217 => {
             let _ = read_observability_query_reply(
                 reader.get_root::<plugin_capnp::observability_query_reply::Reader<'_>>()?,
             )?;
@@ -23809,6 +24069,182 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
             }
         }
         212 => {
+            let first = read_observability_hot_request(
+                reader.get_root::<plugin_capnp::observability_hot_request::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_hot_request(
+                message.init_root::<plugin_capnp::observability_hot_request::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_hot_request(
+                    again.get_root::<plugin_capnp::observability_hot_request::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_hot_request(
+                    message.init_root::<plugin_capnp::observability_hot_request::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityHotRequest value".to_string(),
+                    ));
+                }
+            }
+        }
+        213 => {
+            let first = read_observability_hot_table(
+                reader.get_root::<plugin_capnp::observability_hot_table::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_hot_table(
+                message.init_root::<plugin_capnp::observability_hot_table::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_hot_table(
+                    again.get_root::<plugin_capnp::observability_hot_table::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_hot_table(
+                    message.init_root::<plugin_capnp::observability_hot_table::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityHotTable value".to_string(),
+                    ));
+                }
+            }
+        }
+        214 => {
+            let first = read_observability_hot_rows(
+                reader.get_root::<plugin_capnp::observability_hot_rows::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_hot_rows(
+                message.init_root::<plugin_capnp::observability_hot_rows::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_hot_rows(
+                    again.get_root::<plugin_capnp::observability_hot_rows::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_hot_rows(
+                    message.init_root::<plugin_capnp::observability_hot_rows::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityHotRows value".to_string(),
+                    ));
+                }
+            }
+        }
+        215 => {
+            let first = read_observability_hot_reply(
+                reader.get_root::<plugin_capnp::observability_hot_reply::Reader<'_>>()?,
+            )?;
+            let mut message = capnp::message::Builder::new_default();
+            write_observability_hot_reply(
+                message.init_root::<plugin_capnp::observability_hot_reply::Builder<'_>>(),
+                &first,
+            )
+            .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+            let encoded = capnp::serialize::write_message_to_words(&message);
+            let again = capnp::serialize::read_message(
+                &mut std::io::Cursor::new(&encoded),
+                capnp::message::ReaderOptions::new(),
+            )
+            .and_then(|again| {
+                read_observability_hot_reply(
+                    again.get_root::<plugin_capnp::observability_hot_reply::Reader<'_>>()?,
+                )
+            })
+            .map_err(|err| RoundTripFailure::Codec(format!("re-decode failed: {err}")))?;
+            if first != again {
+                // `NaN != NaN`: the values still round-trip when they print
+                // alike field by field AND re-encode to the same bytes. The
+                // byte check also covers fields whose `Debug` redacts (credential
+                // DTOs), which the rendering alone would hide.
+                let mut message = capnp::message::Builder::new_default();
+                write_observability_hot_reply(
+                    message.init_root::<plugin_capnp::observability_hot_reply::Builder<'_>>(),
+                    &again,
+                )
+                .map_err(|err| RoundTripFailure::Codec(format!("re-encode failed: {err}")))?;
+                if format!("{first:?}") != format!("{again:?}")
+                    || capnp::serialize::write_message_to_words(&message) != encoded
+                {
+                    // The values stay out of the message: a decoded DTO may carry
+                    // credential fields, and the failing input is what a harness
+                    // needs to reproduce the difference.
+                    return Err(RoundTripFailure::Codec(
+                        "round trip changed the decoded ObservabilityHotReply value".to_string(),
+                    ));
+                }
+            }
+        }
+        216 => {
             let first = read_observability_rows(
                 reader.get_root::<plugin_capnp::observability_rows::Reader<'_>>()?,
             )?;
@@ -23852,7 +24288,7 @@ pub fn roundtrip_any_message(selector: u8, bytes: &[u8]) -> Result<(), RoundTrip
                 }
             }
         }
-        213 => {
+        217 => {
             let first = read_observability_query_reply(
                 reader.get_root::<plugin_capnp::observability_query_reply::Reader<'_>>()?,
             )?;

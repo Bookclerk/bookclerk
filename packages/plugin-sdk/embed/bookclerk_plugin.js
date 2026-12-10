@@ -8326,22 +8326,124 @@ var ObservabilityReplyCodec = {
 };
 var ObservabilityQueryCodec = {
   dataWords: 3,
-  pointerCount: 1,
+  pointerCount: 3,
   write(s, v, caps) {
-    void caps;
     s.setText(0, v.sql ?? "");
     s.setUint64(0, BigInt(v.startTimeUnixNano ?? 0));
     s.setUint64(1, BigInt(v.endTimeUnixNano ?? 0));
     s.setUint32(4, v.maxRows ?? 0);
+    {
+      const list = v.extraRows ?? [];
+      const items = s.initStructList(1, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        ObservabilityHotTableCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setTextList(2, v.skipKeys ?? []);
   },
   read(s, caps) {
-    void caps;
     return {
       sql: s.getText(0),
       startTimeUnixNano: Number(s.getUint64(0)),
       endTimeUnixNano: Number(s.getUint64(1)),
-      maxRows: s.getUint32(4)
+      maxRows: s.getUint32(4),
+      extraRows: s.getStructList(1, 0, 2).map((item) => ObservabilityHotTableCodec.read(item, caps)),
+      skipKeys: s.getTextList(2)
     };
+  }
+};
+var ObservabilityHotRequestCodec = {
+  dataWords: 3,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.tables ?? []);
+    s.setUint64(0, BigInt(v.startTimeUnixNano ?? 0));
+    s.setUint64(1, BigInt(v.endTimeUnixNano ?? 0));
+    s.setUint32(4, v.maxBytes ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      tables: s.getTextList(0),
+      startTimeUnixNano: Number(s.getUint64(0)),
+      endTimeUnixNano: Number(s.getUint64(1)),
+      maxBytes: s.getUint32(4)
+    };
+  }
+};
+var ObservabilityHotTableCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.table ?? "");
+    s.setData(1, v.parquet ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      table: s.getText(0),
+      parquet: s.getData(1)
+    };
+  }
+};
+var ObservabilityHotRowsCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.tables ?? [];
+      const items = s.initStructList(0, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        ObservabilityHotTableCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setTextList(1, v.skipKeys ?? []);
+  },
+  read(s, caps) {
+    return {
+      tables: s.getStructList(0, 0, 2).map((item) => ObservabilityHotTableCodec.read(item, caps)),
+      skipKeys: s.getTextList(1)
+    };
+  }
+};
+var ObservabilityHotReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "rows":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ObservabilityHotRowsCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+        }
+        break;
+      case "pagedOut":
+        s.setUint16(0, 1);
+        break;
+      case "err":
+        s.setUint16(0, 2);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ObservabilityHotReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "rows", value: ObservabilityHotRowsCodec.read(s.getStruct(0, 0, 2), caps) };
+      case 1:
+        return { kind: "pagedOut" };
+      case 2:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ObservabilityHotReply", disc);
+    }
   }
 };
 var ObservabilityRowsCodec = {
@@ -10710,12 +10812,12 @@ var ObservabilityDestinationQueryParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      ObservabilityQueryCodec.write(s.initStruct(0, 3, 1), v.request, caps);
+      ObservabilityQueryCodec.write(s.initStruct(0, 3, 3), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: ObservabilityQueryCodec.read(s.getStruct(0, 3, 1), caps)
+      request: ObservabilityQueryCodec.read(s.getStruct(0, 3, 3), caps)
     };
   }
 };
@@ -10730,6 +10832,34 @@ var ObservabilityDestinationQueryResultsCodec = {
   read(s, caps) {
     return {
       result: ObservabilityQueryReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationHotRowsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.request != null) {
+      ObservabilityHotRequestCodec.write(s.initStruct(0, 3, 1), v.request, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      request: ObservabilityHotRequestCodec.read(s.getStruct(0, 3, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationHotRowsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityHotReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityHotReplyCodec.read(s.getStruct(0, 1, 1), caps)
     };
   }
 };
@@ -15296,6 +15426,25 @@ function observabilitySpec(method, params, results) {
     ok: okObservabilityOutcome
   });
 }
+var okObservabilityHotReply = (value) => {
+  const v = value ?? {};
+  if (v.kind === "pagedOut")
+    return { kind: "pagedOut" };
+  if (v.kind === "rows") {
+    const rows = v.value ?? {};
+    return {
+      kind: "rows",
+      value: {
+        tables: asList(rows.tables).map((t) => ({
+          table: String(t.table ?? ""),
+          parquet: t.parquet instanceof Uint8Array ? t.parquet : new Uint8Array()
+        })),
+        skipKeys: asList(rows.skipKeys).map((k) => String(k))
+      }
+    };
+  }
+  throw new PluginError("internal", 'hotRows must answer { kind: "rows" } or { kind: "pagedOut" }');
+};
 var okObservabilityRows = (value) => {
   const v = value ?? {};
   const rows = v.rows instanceof Uint8Array ? v.rows : new TextEncoder().encode(typeof v.rows === "string" ? v.rows : JSON.stringify(v.rows ?? []));
@@ -15847,6 +15996,13 @@ var METHODS = {
       stub: "observabilityDestination",
       call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), "query", [p.request]),
       ok: okObservabilityRows
+    }),
+    hotRows: spec({
+      params: ObservabilityDestinationHotRowsParamsCodec,
+      results: ObservabilityDestinationHotRowsResultsCodec,
+      stub: "observabilityDestination",
+      call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), "hotRows", [p.request]),
+      ok: okObservabilityHotReply
     })
   },
   MetadataFiles: {
@@ -19033,7 +19189,8 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
     "logs",
     "traces",
     "metrics",
-    "query"
+    "query",
+    "hotRows"
   ]);
   /**
    * Reports whether the platform can be reached with the current settings.
@@ -19081,6 +19238,19 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
    */
   query(_request) {
     return Promise.reject(unsupported("query"));
+  }
+  /**
+   * Hands over the rows a local store holds in memory, for a query another
+   * node's store runs (`{ kind: "rows", value }`), or writes them to the
+   * store's files and answers `{ kind: "pagedOut" }` when they do not fit
+   * `request.maxBytes`. Other destinations keep this default, which
+   * answers `unsupported`.
+   *
+   * @param _request - The tables, the time range and the byte cap.
+   * @returns The rows as one Parquet file per table, or `pagedOut`.
+   */
+  hotRows(_request) {
+    return Promise.reject(unsupported("hotRows"));
   }
 };
 var observabilityOutcome = Object.freeze({

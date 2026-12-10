@@ -73424,13 +73424,21 @@
           {
             "type": "object",
             "required": [
-              "store"
+              "store",
+              "partial"
             ],
             "properties": {
               "store": {
                 "type": "string",
                 "description": "The store that answered, by destination name.",
                 "example": "store"
+              },
+              "partial": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PartialNode"
+                },
+                "description": "Other nodes whose last minutes (the rows their stores had not yet\nwritten to files) the answer lacks: they did not answer in time or\ncould not. Empty when every node answered."
               }
             }
           }
@@ -75167,6 +75175,26 @@
             "description": "When the next automatic download may start (RFC 3339); `null` when\none may start now.",
             "example": null,
             "nullable": true
+          }
+        }
+      },
+      "PartialNode": {
+        "type": "object",
+        "description": "A node whose rows the answer lacks, and why.",
+        "required": [
+          "node",
+          "reason"
+        ],
+        "properties": {
+          "node": {
+            "type": "string",
+            "description": "The node's id.",
+            "example": "6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why its last minutes are missing.",
+            "example": "did not answer within 8 s"
           }
         }
       },
@@ -87555,7 +87583,8 @@
         "required": [
           "store",
           "spans",
-          "logs"
+          "logs",
+          "partial"
         ],
         "properties": {
           "store": {
@@ -87578,6 +87607,13 @@
               }
             ],
             "description": "The log records written inside the trace, oldest first."
+          },
+          "partial": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PartialNode"
+            },
+            "description": "Other nodes whose last minutes the answer lacks, as in a query."
           }
         }
       },

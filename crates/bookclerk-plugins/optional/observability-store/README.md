@@ -11,7 +11,7 @@ network grant (`[observability] store = true`).
 - New rows wait in memory (`src/hot.rs`) for `page_out_seconds`, or until
   a table holds `memory_mib`, then `src/files.rs` writes one zstd Parquet
   file per table and hour through the `FILES` bucket, under
-  `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>.parquet`.
+  `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>[-c|-h].parquet`.
   The key carries the file's time range, so a query lists only the days
   it reads and the store needs no index. A failed write keeps the files
   already written and puts only the rows of the unwritten hours back in
@@ -22,7 +22,19 @@ network grant (`[observability] store = true`).
   and from the files whose range overlaps the request (at most 64 MiB of
   files that decode to at most 256 MiB of rows in range), and runs it in DataFusion with DDL, DML and `SET` refused and a 128 MiB
   memory cap.
-- Retention deletes files older than each table's days once an hour.
+  `extraRows` and `skipKeys` add other replicas' unwritten rows.
+- `hotRows` answers another node's query with this replica's unwritten
+  rows as Parquet when they fit `maxObservabilityHotRowsBytes`, else
+  pages them out and answers `pagedOut`.
+- Maintenance (`src/maintenance.rs`, once an hour, planned sans-IO)
+  deletes files past each table's retention, then the oldest hours past
+  its size cap, and merges an hour's files per writer: `-c` compacted, or
+  `-h` for metric points older than 7 days rolled up to one point per
+  series and hour. A merged file with sequence S covers its writer's
+  files of that hour with sequence up to S (`files::live_files`), which
+  are deleted on the second pass that sees them covered.
+- `src/cache.rs` keeps an LRU copy of the files on the node's disk
+  (`$HOME/cache`, `cache_mib`).
 - The host keeps the store running rather than asleep. When the host
   stops it (SIGTERM on Unix), the store spends up to four seconds writing
   what it holds while its bucket still answers (`src/main.rs`). On

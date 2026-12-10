@@ -1,5 +1,5 @@
 //! Replays the checked-in `sql_parse`, `abi_decode`, `abi_roundtrip`,
-//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply` and `observability_query_reply` fuzz corpora in PR CI
+//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply` and `observability_hot_rows` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -3833,6 +3833,23 @@ fn observability_reply_seeds_are_current() {
         seed.extend(encode_observability_reply_bytes(&reply).expect("encode"));
         assert_notify_seed("observability_reply", name, &seed);
     }
+}
+
+#[path = "../../../fuzz/oracles/observability_hot_rows.rs"]
+mod observability_hot_rows_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/observability_hot_rows.rs` with the shared
+/// oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_observability_hot_rows_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("observability_hot_rows") {
+        observability_hot_rows_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no observability_hot_rows seed");
 }
 
 #[path = "../../../fuzz/oracles/observability_query_reply.rs"]

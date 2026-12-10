@@ -1010,6 +1010,24 @@ export interface ObservabilityDestinationQueryResults {
 }
 
 /**
+ * Params envelope of `ObservabilityDestination.hotRows`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationHotRowsParams {
+  request: T.ObservabilityHotRequest;
+}
+
+/**
+ * Results envelope of `ObservabilityDestination.hotRows`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationHotRowsResults {
+  result: T.ObservabilityHotReply;
+}
+
+/**
  * Params envelope of `Webhooks.url`.
  *
  * @internal
@@ -12973,28 +12991,154 @@ export const ObservabilityReplyCodec: StructCodec<T.ObservabilityReply> = {
 };
 
 /**
- * Wire codec for `ObservabilityQuery` (3 data words, 1 pointers).
+ * Wire codec for `ObservabilityQuery` (3 data words, 3 pointers).
  *
  * @internal
  */
 export const ObservabilityQueryCodec: StructCodec<T.ObservabilityQuery> = {
   dataWords: 3,
-  pointerCount: 1,
+  pointerCount: 3,
   write(s, v, caps) {
-    void caps;
     s.setText(0, v.sql ?? "");
     s.setUint64(0, BigInt(v.startTimeUnixNano ?? 0));
     s.setUint64(1, BigInt(v.endTimeUnixNano ?? 0));
     s.setUint32(4, v.maxRows ?? 0);
+    {
+      const list = v.extraRows ?? [];
+      const items = s.initStructList(1, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        ObservabilityHotTableCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setTextList(2, v.skipKeys ?? []);
   },
   read(s, caps) {
-    void caps;
     return {
       sql: s.getText(0),
       startTimeUnixNano: Number(s.getUint64(0)),
       endTimeUnixNano: Number(s.getUint64(1)),
       maxRows: s.getUint32(4),
+      extraRows: s.getStructList(1, 0, 2).map((item) => ObservabilityHotTableCodec.read(item, caps)),
+      skipKeys: s.getTextList(2),
     };
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityHotRequest` (3 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityHotRequestCodec: StructCodec<T.ObservabilityHotRequest> = {
+  dataWords: 3,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    s.setTextList(0, v.tables ?? []);
+    s.setUint64(0, BigInt(v.startTimeUnixNano ?? 0));
+    s.setUint64(1, BigInt(v.endTimeUnixNano ?? 0));
+    s.setUint32(4, v.maxBytes ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      tables: s.getTextList(0),
+      startTimeUnixNano: Number(s.getUint64(0)),
+      endTimeUnixNano: Number(s.getUint64(1)),
+      maxBytes: s.getUint32(4),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityHotTable` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityHotTableCodec: StructCodec<T.ObservabilityHotTable> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.table ?? "");
+    s.setData(1, v.parquet ?? EMPTY_BYTES);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      table: s.getText(0),
+      parquet: s.getData(1),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityHotRows` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityHotRowsCodec: StructCodec<T.ObservabilityHotRows> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.tables ?? [];
+      const items = s.initStructList(0, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        ObservabilityHotTableCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setTextList(1, v.skipKeys ?? []);
+  },
+  read(s, caps) {
+    return {
+      tables: s.getStructList(0, 0, 2).map((item) => ObservabilityHotTableCodec.read(item, caps)),
+      skipKeys: s.getTextList(1),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ObservabilityHotReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityHotReplyCodec: StructCodec<T.ObservabilityHotReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "rows":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ObservabilityHotRowsCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+        }
+        break;
+      case "pagedOut":
+        s.setUint16(0, 1);
+        break;
+      case "err":
+        s.setUint16(0, 2);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ObservabilityHotReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "rows", value: ObservabilityHotRowsCodec.read(s.getStruct(0, 0, 2), caps) };
+      case 1:
+        return { kind: "pagedOut" };
+      case 2:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ObservabilityHotReply", disc);
+    }
   },
 };
 
@@ -16981,12 +17125,12 @@ export const ObservabilityDestinationQueryParamsCodec: StructCodec<Observability
   pointerCount: 1,
   write(s, v, caps) {
     if (v.request != null) {
-      ObservabilityQueryCodec.write(s.initStruct(0, 3, 1), v.request, caps);
+      ObservabilityQueryCodec.write(s.initStruct(0, 3, 3), v.request, caps);
     }
   },
   read(s, caps) {
     return {
-      request: ObservabilityQueryCodec.read(s.getStruct(0, 3, 1), caps),
+      request: ObservabilityQueryCodec.read(s.getStruct(0, 3, 3), caps),
     };
   },
 };
@@ -17007,6 +17151,46 @@ export const ObservabilityDestinationQueryResultsCodec: StructCodec<Observabilit
   read(s, caps) {
     return {
       result: ObservabilityQueryReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.hotRows` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationHotRowsParamsCodec: StructCodec<ObservabilityDestinationHotRowsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.request != null) {
+      ObservabilityHotRequestCodec.write(s.initStruct(0, 3, 1), v.request, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      request: ObservabilityHotRequestCodec.read(s.getStruct(0, 3, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.hotRows` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationHotRowsResultsCodec: StructCodec<ObservabilityDestinationHotRowsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityHotReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityHotReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

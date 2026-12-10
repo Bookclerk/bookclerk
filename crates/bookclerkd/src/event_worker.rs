@@ -1279,6 +1279,9 @@ async fn run_delivery(
         return;
     };
     if bookclerk_library::control_plane::is_node_consumer_id(&delivery.plugin_id) {
+        if crate::observability_fanout::try_run_delivery(state, library, &event, &delivery).await {
+            return;
+        }
         crate::node_queue::run_node_delivery(library, &event, &delivery).await;
         return;
     }

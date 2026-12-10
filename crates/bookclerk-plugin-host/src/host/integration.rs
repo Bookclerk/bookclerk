@@ -1042,6 +1042,49 @@ impl Integration for ExternalIntegration {
         }))
     }
 
+    async fn observability_hot_rows(
+        &self,
+        request: bookclerk_plugin_abi::ObservabilityHotRequest,
+    ) -> bookclerk_integrations::Result<
+        std::result::Result<
+            bookclerk_plugin_abi::observability::CheckedHotRows,
+            bookclerk_plugin_abi::PluginError,
+        >,
+    > {
+        if !self.observability.as_ref().is_some_and(|table| table.store) {
+            return Ok(Err(bookclerk_plugin_abi::PluginError::forbidden(
+                "this plugin is not an approved observability store",
+            )));
+        }
+        let max_bytes = request.max_bytes;
+        let answer = self
+            .session
+            .observability_destination(move |destination| async move {
+                Ok(
+                    tokio::time::timeout(OBSERVABILITY_CALL_TIMEOUT, destination.hot_rows(request))
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(bookclerk_plugin_abi::PluginError::deadline_exceeded(
+                                format!(
+                                    "hotRows took longer than {} s",
+                                    OBSERVABILITY_CALL_TIMEOUT.as_secs()
+                                ),
+                            ))
+                        }),
+                )
+            })
+            .await?;
+        // The answer is the plugin's: tables, sizes and keys are checked
+        // here before it leaves this node.
+        Ok(answer.and_then(|reply| {
+            bookclerk_plugin_abi::observability::checked_hot_rows(reply, max_bytes).map_err(|err| {
+                bookclerk_plugin_abi::PluginError::internal(format!(
+                    "the store answered malformed rows: {err}"
+                ))
+            })
+        }))
+    }
+
     async fn notify_send(
         &self,
         params: bookclerk_plugin_abi::NotifySendParams,

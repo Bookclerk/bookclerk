@@ -10,10 +10,12 @@ use std::sync::Arc;
 
 use super::from_capnp;
 use crate::generated::{
-    read_observability_batch, read_observability_query, read_observability_query_reply,
-    read_observability_reply, write_observability_batch, write_observability_query,
-    write_observability_query_reply, write_observability_reply, ObservabilityBatch,
-    ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
+    read_observability_batch, read_observability_hot_reply, read_observability_hot_request,
+    read_observability_query, read_observability_query_reply, read_observability_reply,
+    write_observability_batch, write_observability_hot_reply, write_observability_hot_request,
+    write_observability_query, write_observability_query_reply, write_observability_reply,
+    ObservabilityBatch, ObservabilityHotReply, ObservabilityHotRequest, ObservabilityOutcome,
+    ObservabilityQuery, ObservabilityRows,
 };
 use crate::plugin_capnp::observability_destination as destination_capnp;
 use crate::roles::ObservabilityDestination;
@@ -75,6 +77,20 @@ impl destination_capnp::Server for ObservabilityDestinationServer {
         let request = read_observability_query(params.get()?.get_request()?)?;
         let rows = self.inner.query(request).await;
         write_observability_query_reply(results.get().init_result(), &rows)
+    }
+
+    async fn hot_rows(
+        self: Rc<Self>,
+        params: destination_capnp::HotRowsParams,
+        mut results: destination_capnp::HotRowsResults,
+    ) -> capnp::Result<()> {
+        let request = read_observability_hot_request(params.get()?.get_request()?)?;
+        let reply = self
+            .inner
+            .hot_rows(request)
+            .await
+            .unwrap_or_else(ObservabilityHotReply::Err);
+        write_observability_hot_reply(results.get().init_result(), &reply)
     }
 }
 
@@ -194,6 +210,32 @@ impl ObservabilityDestination for ObservabilityDestinationClient {
         )
         .map_err(from_capnp)?
     }
+
+    /// Asks a local store for the rows it holds in memory. The answer is
+    /// the plugin's: the host checks it with
+    /// [`crate::observability::checked_hot_rows`] before using it. Never
+    /// answers [`ObservabilityHotReply::Err`]; that is the `Err` side.
+    ///
+    /// # Errors
+    ///
+    /// The plugin's error or the RPC error.
+    async fn hot_rows(&self, request: ObservabilityHotRequest) -> Result<ObservabilityHotReply> {
+        let mut call = self.client.hot_rows_request();
+        write_observability_hot_request(call.get().init_request(), &request).map_err(from_capnp)?;
+        let reply = call.send().promise.await.map_err(from_capnp)?;
+        let reply = read_observability_hot_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+        .map_err(from_capnp)?;
+        match reply {
+            ObservabilityHotReply::Err(err) => Err(err),
+            other => Ok(other),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -230,6 +272,25 @@ mod tests {
                 rows: format!("[[{:?},{}]]", request.sql, request.max_rows).into_bytes(),
                 truncated: true,
             })
+        }
+
+        async fn hot_rows(
+            &self,
+            request: ObservabilityHotRequest,
+        ) -> Result<ObservabilityHotReply> {
+            match request.max_bytes {
+                0 => Err(crate::PluginError::invalid_params("no room")),
+                1 => Ok(ObservabilityHotReply::PagedOut),
+                _ => Ok(ObservabilityHotReply::Rows(
+                    crate::generated::ObservabilityHotRows {
+                        tables: vec![crate::generated::ObservabilityHotTable {
+                            table: request.tables.join(","),
+                            parquet: b"PAR1".to_vec(),
+                        }],
+                        skip_keys: vec!["k".into()],
+                    },
+                )),
+            }
         }
     }
 
@@ -301,7 +362,36 @@ mod tests {
                 assert_eq!(rows.rows, br#"[["SELECT 1",5]]"#);
                 assert!(rows.truncated);
 
+                let ask = |max_bytes| ObservabilityHotRequest {
+                    tables: vec!["logs".into()],
+                    max_bytes,
+                    ..ObservabilityHotRequest::default()
+                };
+                let ObservabilityHotReply::Rows(hot) =
+                    client.hot_rows(ask(10)).await.expect("rows")
+                else {
+                    panic!("rows expected");
+                };
+                assert_eq!(hot.tables[0].table, "logs");
+                assert_eq!(hot.skip_keys, ["k"]);
+                assert_eq!(
+                    client.hot_rows(ask(1)).await.expect("paged"),
+                    ObservabilityHotReply::PagedOut
+                );
+                assert_eq!(
+                    client.hot_rows(ask(0)).await.expect_err("refused").code,
+                    PluginErrorCode::InvalidParams
+                );
+
                 let defaults = client_for(Arc::new(Defaults));
+                assert_eq!(
+                    defaults
+                        .hot_rows(ask(10))
+                        .await
+                        .expect_err("not a store")
+                        .code,
+                    PluginErrorCode::Unsupported
+                );
                 assert!(defaults.health().await.expect("healthy").ok);
                 assert_eq!(
                     defaults

@@ -3960,7 +3960,7 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
     :func:`otlp_outcome` turns an OTLP/HTTP answer into the right outcome.
     """
 
-    bookclerk_methods = ("health", "logs", "traces", "metrics", "query")
+    bookclerk_methods = ("health", "logs", "traces", "metrics", "query", "hotRows")
 
     async def health(self) -> abi.HealthOk:
         """Report whether the platform can be reached (``HealthOk``)."""
@@ -3986,6 +3986,17 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
         arrays, one scalar per column.
         """
         raise _unsupported("query")
+
+    async def hotRows(self, _request: abi.ObservabilityHotRequest) -> abi.ObservabilityHotReply:
+        """Hand over the rows a local store holds in memory.
+
+        Only a store overrides this: it answers ``{"kind": "rows", "value":
+        {"tables": [...], "skipKeys": [...]}}`` with one Parquet file per
+        table, or writes the rows to its files and answers ``{"kind":
+        "pagedOut"}`` when they do not fit ``maxBytes``. The default answers
+        ``unsupported``.
+        """
+        raise _unsupported("hotRows")
 
 
 _OTLP_RETRYABLE_STATUSES = frozenset({408, 429, 502, 503, 504})

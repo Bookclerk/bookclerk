@@ -159,13 +159,29 @@ storage destination writes.
    ```
 
 New records wait in memory, where queries already see them, and are
-written as one zstd-compressed Parquet file per table and hour under
-`<table>/<yyyy>/<mm>/<dd>/<hh>/` in the folder. Files older than their
-table's retention are deleted once an hour. A store stays running rather
-than sleep, so what it holds in memory is not lost. When the daemon stops
-it on Linux or macOS, the store spends up to 4 seconds writing what it
-holds before it exits. On Windows the daemon stops a guest by closing its
-connection, so records not yet written are lost there.
+written as zstd-compressed Parquet files under
+`<table>/<yyyy>/<mm>/<dd>/<hh>/` in the folder. Once an hour the store
+tidies the folder:
+
+1. Files older than their table's retention are deleted.
+2. When a table holds more than its size cap, its oldest hours are
+   deleted until it fits.
+3. An hour's small files that are at least 15 minutes old are merged into
+   one file per node, and metric data points older than 7 days are rolled
+   up to one point per series and hour: a gauge keeps its average, least
+   and greatest value, a counter its total, and a cumulative series its
+   last value. The files a merge replaces are deleted one pass later, so
+   a query running meanwhile still finds them.
+
+The store keeps a copy of the files it writes and reads in a cache on
+this node's disk (`cache_mib`), so repeated queries over recent hours
+don't read them from the storage destination again.
+
+A store stays running rather than sleep, so what it holds in memory is
+not lost. When the daemon stops it on Linux or macOS, the store spends up
+to 4 seconds writing what it holds before it exits. On Windows the daemon
+stops a guest by closing its connection, so records not yet written are
+lost there.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -174,6 +190,10 @@ connection, so records not yet written are lost there.
 | `logs_retention_days` | `7` | Days log records are kept |
 | `traces_retention_days` | `7` | Days spans are kept |
 | `metrics_retention_days` | `90` | Days metric data points are kept |
+| `logs_max_mib` | `1024` | Most MiB of log files kept; `0` for no cap |
+| `traces_max_mib` | `1024` | Most MiB of span files kept; `0` for no cap |
+| `metrics_max_mib` | `1024` | Most MiB of metric files kept; `0` for no cap |
+| `cache_mib` | `512` | MiB of files cached on this node's disk; `0` turns the cache off |
 
 The store's health says when its folder can't be written, and counts the
 records it dropped.
@@ -206,7 +226,7 @@ A query reads from `--start` (default: an hour ago; a day ago for
 `trace`) up to `--end` (default: now and later), and prints at most
 `--max-rows` rows (default 1000, at most 10000). Over HTTP,
 `POST /api/observability/query` takes `{sql, start?, end?, max_rows?, store?}`
-with RFC 3339 times and returns `{store, columns, rows, truncated}`, and
+with RFC 3339 times and returns `{store, columns, rows, truncated, partial}`, and
 `GET /api/observability/traces/{trace_id}` returns the trace's `spans`
 and `logs` the same way. Both need the operator or an Administrator,
 since stored records can name people, books and paths.
@@ -215,7 +235,29 @@ Queries can only read: a write, `CREATE`, `DROP` or `SET` is refused. A
 query reads at most 64 MiB of files, holding at most 256 MiB of their
 rows in range, and uses at most 128 MiB of memory for sorts and joins; a
 range that holds more is refused, so narrow it. An answer is at most 480 KiB, and `truncated` says when rows were
-left out. A query reads the store on the node that answers it.
+left out.
+
+### More than one node
+
+When the library's [shared branches](branches.md#shared-branches) deploy the store too,
+each node runs its own replica, and every replica writes to the same
+`FILES` folder. Map that bucket to a storage destination every node
+reaches, such as an S3 bucket: a folder on one machine's disk only holds
+that machine's history.
+
+A query still sees the last minutes every node holds in memory. Before it
+runs, the node that takes it asks each other live replica for its unwritten
+records over the queue the nodes already share:
+
+- A replica whose records fit in 40 KiB sends them with its answer.
+- A replica holding more writes them to the folder first and says so, and
+  the asking store reads them from there.
+- A replica that does not answer within 8 seconds, or fails, is listed in
+  the answer's `partial` field (`{node, reason}`), and the CLI prints a
+  note for it. The query still answers with everything else.
+
+A [branch](branches.md) of another library keeps its own store, so its
+records are not part of the library's queries.
 
 ## Settings
 

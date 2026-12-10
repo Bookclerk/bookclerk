@@ -8,8 +8,11 @@
 
 use std::time::Duration;
 
-use crate::generated::{ObservabilityOutcome, ObservabilityRows};
+use crate::generated::{
+    ObservabilityHotReply, ObservabilityHotTable, ObservabilityOutcome, ObservabilityRows,
+};
 use crate::limits::{
+    MAX_OBSERVABILITY_HOT_ROWS_BYTES, MAX_OBSERVABILITY_HOT_SKIP_KEYS,
     MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_QUERY_COLUMNS,
     MAX_OBSERVABILITY_QUERY_REPLY_BYTES, MAX_OBSERVABILITY_QUERY_ROWS,
     MAX_OBSERVABILITY_RETRY_AFTER_MS,
@@ -266,6 +269,144 @@ pub fn checked_query_rows(
         rows: out,
         truncated,
     })
+}
+
+/// The tables a local store keeps, as `hotRows` names them.
+pub const OBSERVABILITY_STORE_TABLES: [&str; 3] = ["logs", "spans", "metrics"];
+
+/// Longest key one `hotRows` answer may ask a query to skip, in bytes.
+pub const MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES: usize = 1024;
+
+/// A `hotRows` answer after the host's checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckedHotRows {
+    /// The store's rows in memory, at most one entry per kept table.
+    Rows {
+        /// One Parquet file per table, each beginning and ending with the
+        /// Parquet magic `PAR1`.
+        tables: Vec<ObservabilityHotTable>,
+        /// File keys the asking store skips: printable ASCII, 1 to
+        /// [`MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES`] bytes each.
+        skip_keys: Vec<String>,
+    },
+    /// The store wrote its rows to its files instead.
+    PagedOut,
+}
+
+/// Why a `hotRows` answer was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HotRowsError {
+    /// The store answered with an error.
+    #[error("the store could not answer: {0}")]
+    Store(String),
+    /// A table the store does not keep, or one named twice.
+    #[error("the answer names table `{0}` that is not one of logs, spans and metrics, or twice")]
+    Table(String),
+    /// A table's bytes are not a Parquet file.
+    #[error("the rows of `{0}` are not a Parquet file")]
+    NotParquet(String),
+    /// More Parquet bytes than were asked for.
+    #[error("the answer holds {0} bytes, more than were asked for")]
+    TooLarge(usize),
+    /// Too many keys to skip.
+    #[error(
+        "the answer names {0} keys to skip; at most {MAX_OBSERVABILITY_HOT_SKIP_KEYS} are allowed"
+    )]
+    SkipKeys(usize),
+    /// A key to skip that is empty, too long or not printable ASCII.
+    #[error("key {0} to skip is unusable")]
+    SkipKey(usize),
+}
+
+/// Checks what a store answered to `hotRows`, both as its host reads the
+/// plugin's reply and as the asking node reads it off the link.
+///
+/// # Arguments
+///
+/// * `reply` - The answer.
+/// * `max_bytes` - The `maxBytes` that was asked for; capped at
+///   [`MAX_OBSERVABILITY_HOT_ROWS_BYTES`].
+///
+/// # Errors
+///
+/// Returns [`HotRowsError`] when the answer is an error or breaks the
+/// ABI's shape or size limits.
+pub fn checked_hot_rows(
+    reply: ObservabilityHotReply,
+    max_bytes: u32,
+) -> Result<CheckedHotRows, HotRowsError> {
+    let rows = match reply {
+        ObservabilityHotReply::PagedOut => return Ok(CheckedHotRows::PagedOut),
+        ObservabilityHotReply::Err(err) => {
+            return Err(HotRowsError::Store(cut_message(&err.message)));
+        }
+        ObservabilityHotReply::Rows(rows) => rows,
+    };
+    let cap = usize::try_from(max_bytes.min(MAX_OBSERVABILITY_HOT_ROWS_BYTES)).unwrap_or(0);
+    let mut seen: Vec<&str> = Vec::new();
+    let mut total = 0usize;
+    for table in &rows.tables {
+        if !OBSERVABILITY_STORE_TABLES.contains(&table.table.as_str())
+            || seen.contains(&table.table.as_str())
+        {
+            return Err(HotRowsError::Table(cut_message(&table.table)));
+        }
+        seen.push(table.table.as_str());
+        let magic = b"PAR1";
+        if table.parquet.len() < 8
+            || !table.parquet.starts_with(magic)
+            || !table.parquet.ends_with(magic)
+        {
+            return Err(HotRowsError::NotParquet(table.table.clone()));
+        }
+        total = total.saturating_add(table.parquet.len());
+    }
+    if total > cap {
+        return Err(HotRowsError::TooLarge(total));
+    }
+    let key_cap = usize::try_from(MAX_OBSERVABILITY_HOT_SKIP_KEYS).unwrap_or(0);
+    if rows.skip_keys.len() > key_cap {
+        return Err(HotRowsError::SkipKeys(rows.skip_keys.len()));
+    }
+    for (i, key) in rows.skip_keys.iter().enumerate() {
+        if key.is_empty()
+            || key.len() > MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES
+            || !key.bytes().all(|b| b.is_ascii_graphic())
+        {
+            return Err(HotRowsError::SkipKey(i));
+        }
+    }
+    Ok(CheckedHotRows::Rows {
+        tables: rows.tables,
+        skip_keys: rows.skip_keys,
+    })
+}
+
+/// Reads a `hotRows` answer as one node sends it to another (its JSON
+/// form) and checks it: the `observability_hot_rows` fuzz target.
+///
+/// # Errors
+///
+/// Returns [`HotRowsError::Store`] for bytes that are not an answer, and
+/// what [`checked_hot_rows`] refuses.
+pub fn parse_hot_rows_json(bytes: &[u8], max_bytes: u32) -> Result<CheckedHotRows, HotRowsError> {
+    let reply: ObservabilityHotReply = serde_json::from_slice(bytes)
+        .map_err(|_| HotRowsError::Store("the answer is not a hotRows reply".into()))?;
+    checked_hot_rows(reply, max_bytes)
+}
+
+/// `text` cut to [`MAX_OBSERVABILITY_MESSAGE_BYTES`] on a character
+/// boundary, with control characters replaced.
+fn cut_message(text: &str) -> String {
+    let cap = usize::try_from(MAX_OBSERVABILITY_MESSAGE_BYTES).unwrap_or(0);
+    let mut out = String::new();
+    for ch in clean_cell(text).chars() {
+        if out.len() + ch.len_utf8() > cap {
+            break;
+        }
+        out.push(if ch == '\n' || ch == '\t' { ' ' } else { ch });
+    }
+    out
 }
 
 /// `text` with control characters other than tab and newline replaced by
@@ -533,5 +674,66 @@ mod tests {
             decode_observability_query_reply_bytes(&bytes).expect("decode"),
             err
         );
+    }
+
+    #[test]
+    fn hot_rows_answers_are_checked() {
+        use crate::generated::ObservabilityHotRows;
+        let parquet = b"PAR1....PAR1".to_vec();
+        let table = |name: &str| ObservabilityHotTable {
+            table: name.into(),
+            parquet: parquet.clone(),
+        };
+        let rows = |tables: Vec<ObservabilityHotTable>, skip_keys: Vec<String>| {
+            ObservabilityHotReply::Rows(ObservabilityHotRows { tables, skip_keys })
+        };
+        let ok = checked_hot_rows(
+            rows(vec![table("logs"), table("spans")], vec!["k".into()]),
+            100,
+        )
+        .expect("ok");
+        assert!(matches!(ok, CheckedHotRows::Rows { ref tables, .. } if tables.len() == 2));
+        assert_eq!(
+            checked_hot_rows(ObservabilityHotReply::PagedOut, 0),
+            Ok(CheckedHotRows::PagedOut)
+        );
+        let cases = [
+            (rows(vec![table("users")], vec![]), "users"),
+            (rows(vec![table("logs"), table("logs")], vec![]), "logs"),
+        ];
+        for (reply, name) in cases {
+            assert_eq!(
+                checked_hot_rows(reply, 100),
+                Err(HotRowsError::Table(name.into()))
+            );
+        }
+        let mut bad = table("metrics");
+        bad.parquet = b"nope".to_vec();
+        assert!(matches!(
+            checked_hot_rows(rows(vec![bad], vec![]), 100),
+            Err(HotRowsError::NotParquet(_))
+        ));
+        assert_eq!(
+            checked_hot_rows(rows(vec![table("logs")], vec![]), 4),
+            Err(HotRowsError::TooLarge(12))
+        );
+        assert_eq!(
+            checked_hot_rows(rows(vec![], vec!["k".into(); 17]), 100),
+            Err(HotRowsError::SkipKeys(17))
+        );
+        for key in ["", "a b", "\u{7}"] {
+            assert_eq!(
+                checked_hot_rows(rows(vec![], vec![key.into()]), 100),
+                Err(HotRowsError::SkipKey(0))
+            );
+        }
+        let err = checked_hot_rows(
+            ObservabilityHotReply::Err(PluginError::unavailable("bucket\ndown")),
+            100,
+        );
+        assert_eq!(err, Err(HotRowsError::Store("bucket down".into())));
+        let json = serde_json::to_vec(&rows(vec![table("logs")], vec![])).expect("json");
+        assert!(parse_hot_rows_json(&json, 100).is_ok());
+        assert!(parse_hot_rows_json(b"[]", 100).is_err());
     }
 }

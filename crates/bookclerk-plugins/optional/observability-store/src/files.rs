@@ -2,12 +2,20 @@
 //!
 //! A file holds the rows of one table from one hour, written zstd
 //! compressed, under
-//! `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>.parquet`,
+//! `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>[-<level>].parquet`,
 //! where `first` and `last` are the oldest and newest row times in
 //! nanoseconds (20 digits, so keys sort by time) and `writer` and `seq`
 //! keep two processes' files apart. A query lists only the days it reads
 //! and skips files whose range misses it, so the store needs no index.
-//! Everything here is sans-IO.
+//!
+//! A page-out writes raw files (no level). The hourly maintenance pass
+//! merges one writer's files of a closed hour into one file: `c`
+//! (compacted) keeps every row, `h` (hourly) holds metrics rolled up to one
+//! point per series and hour. A merged file with sequence number `S`
+//! covers every file of its writer and hour numbered `S` or lower, so a
+//! query reads it instead of them ([`live_files`]) and the pass deletes
+//! what it covers one pass later, after any query that listed the old
+//! files has finished. Everything here is sans-IO.
 
 use bytes::Bytes;
 use chrono::{DateTime, Datelike, Timelike, Utc};
@@ -66,6 +74,40 @@ impl From<ParquetError> for FileError {
     }
 }
 
+/// How far a file's rows were merged; later levels win a tie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Level {
+    /// Written by a page-out, as the rows arrived.
+    Raw,
+    /// One writer's files of one hour merged, every row kept: `c`.
+    Compacted,
+    /// One writer's metric points of one hour rolled up to one point per
+    /// series: `h`.
+    Hourly,
+}
+
+impl Level {
+    /// The key's level suffix, `None` for a raw file.
+    #[must_use]
+    pub fn suffix(self) -> Option<&'static str> {
+        match self {
+            Self::Raw => None,
+            Self::Compacted => Some("c"),
+            Self::Hourly => Some("h"),
+        }
+    }
+
+    /// Reads a level suffix; `None` for any other text.
+    #[must_use]
+    pub fn from_suffix(text: &str) -> Option<Self> {
+        match text {
+            "c" => Some(Self::Compacted),
+            "h" => Some(Self::Hourly),
+            _ => None,
+        }
+    }
+}
+
 /// What a file's key says about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileName {
@@ -77,8 +119,11 @@ pub struct FileName {
     pub last_ns: i64,
     /// The id of the store process that wrote the file.
     pub writer: u64,
-    /// The file's sequence number within its writer.
+    /// The file's sequence number within its writer; a merged file takes
+    /// the highest number it covers.
     pub seq: u64,
+    /// How far its rows were merged.
+    pub level: Level,
 }
 
 impl FileName {
@@ -86,6 +131,12 @@ impl FileName {
     #[must_use]
     pub fn overlaps(&self, start_ns: i64, end_ns: i64) -> bool {
         self.last_ns >= start_ns && self.first_ns < end_ns
+    }
+
+    /// The start of the hour the file's rows fall in, in nanoseconds.
+    #[must_use]
+    pub fn hour_ns(&self) -> i64 {
+        self.first_ns.div_euclid(HOUR_NS) * HOUR_NS
     }
 }
 
@@ -115,11 +166,15 @@ fn hour_folder(table: Table, ns: i64) -> String {
     )
 }
 
-/// The key of a file of `rows` written by `writer` as its `seq`th.
+/// The key of a file of `rows` written by `writer` as its `seq`th, at
+/// `level`.
 #[must_use]
-pub fn file_key(table: Table, rows: &HourRows, writer: u64, seq: u64) -> String {
+pub fn file_key(table: Table, rows: &HourRows, writer: u64, seq: u64, level: Level) -> String {
+    let level = level
+        .suffix()
+        .map_or_else(String::new, |suffix| format!("-{suffix}"));
     format!(
-        "{}{:020}-{:020}-{writer:016x}-{seq:08}{SUFFIX}",
+        "{}{:020}-{:020}-{writer:016x}-{seq:08}{level}{SUFFIX}",
         hour_folder(table, rows.hour_ns),
         rows.first_ns.max(0),
         rows.last_ns.max(0),
@@ -137,6 +192,10 @@ pub fn parse_key(key: &str) -> Option<FileName> {
     let last_ns = parts.next()?.parse().ok()?;
     let writer = u64::from_str_radix(parts.next()?, 16).ok()?;
     let seq = parts.next()?.parse().ok()?;
+    let level = match parts.next() {
+        None => Level::Raw,
+        Some(suffix) => Level::from_suffix(suffix)?,
+    };
     if parts.next().is_some() {
         return None;
     }
@@ -146,7 +205,48 @@ pub fn parse_key(key: &str) -> Option<FileName> {
         last_ns,
         writer,
         seq,
+        level,
     })
+}
+
+/// Which listed files a query reads and which a merged file covers.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Coverage {
+    /// Indexes of the files to read, in listing order.
+    pub live: Vec<usize>,
+    /// Indexes of the files a merged file covers, in listing order.
+    pub covered: Vec<usize>,
+}
+
+/// Splits `names` into the files to read and the files merged files
+/// cover: within one writer and hour, the merged file with the highest
+/// sequence number (the later level on a tie) covers every other file
+/// numbered as high or lower.
+#[must_use]
+pub fn live_files(names: &[FileName]) -> Coverage {
+    let mut cover: std::collections::HashMap<(Table, i64, u64), (u64, Level)> =
+        std::collections::HashMap::new();
+    for name in names {
+        if name.level == Level::Raw {
+            continue;
+        }
+        let entry = cover
+            .entry((name.table, name.hour_ns(), name.writer))
+            .or_insert((name.seq, name.level));
+        *entry = (*entry).max((name.seq, name.level));
+    }
+    let mut coverage = Coverage::default();
+    for (index, name) in names.iter().enumerate() {
+        let covered = cover
+            .get(&(name.table, name.hour_ns(), name.writer))
+            .is_some_and(|best| (name.seq, name.level) < *best);
+        if covered {
+            coverage.covered.push(index);
+        } else {
+            coverage.live.push(index);
+        }
+    }
+    coverage
 }
 
 /// The day folders a query of `[start_ns, end_ns)` lists, oldest first.
@@ -308,12 +408,12 @@ mod tests {
         assert_eq!(parts[0].batch.num_rows(), 2);
         assert_eq!(parts[0].first_ns, 1_796_810_400_000_000_003);
         assert_eq!(parts[0].last_ns, 1_796_810_400_000_000_007);
-        let key = file_key(Table::Logs, &parts[0], 0xbeef, 3);
+        let key = file_key(Table::Logs, &parts[0], 0xbeef, 3, Level::Raw);
         assert_eq!(
             key,
             "logs/2026/12/09/10/01796810400000000003-01796810400000000007-000000000000beef-00000003.parquet"
         );
-        let later = file_key(Table::Logs, &parts[1], 0xbeef, 4);
+        let later = file_key(Table::Logs, &parts[1], 0xbeef, 4, Level::Raw);
         assert!(later > key);
         assert!(later.starts_with("logs/2026/12/09/11/"));
         let name = parse_key(&key).expect("parse");
@@ -330,9 +430,49 @@ mod tests {
             "logs/2026/12/09/10/1-2.parquet",
             "logs/2026/12/09/10/1-2-zz-1.parquet",
             "logs/2026/12/09/10/1-2-a-1-9.parquet",
+            "logs/2026/12/09/10/1-2-a-1-c-c.parquet",
         ] {
             assert_eq!(parse_key(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn merged_files_cover_their_writers_older_files_of_the_hour() {
+        let hour = |h: i64| 1_796_810_400_000_000_000 + h * HOUR_NS;
+        let name = |h: i64, writer: u64, seq: u64, level: Level| {
+            let key = file_key(
+                Table::Logs,
+                &HourRows {
+                    hour_ns: hour(h),
+                    first_ns: hour(h) + 5,
+                    last_ns: hour(h) + 9,
+                    batch: RecordBatch::new_empty(Table::Logs.schema()),
+                },
+                writer,
+                seq,
+                level,
+            );
+            let parsed = parse_key(&key).expect("parse");
+            assert_eq!(parsed.level, level, "{key}");
+            parsed
+        };
+        assert!(name(0, 1, 2, Level::Compacted).seq == 2);
+        let names = [
+            name(0, 1, 1, Level::Raw),       // 0: covered by 3
+            name(0, 1, 2, Level::Raw),       // 1: covered by 3
+            name(0, 1, 3, Level::Raw),       // 2: covered by 3 (same seq, raw)
+            name(0, 1, 3, Level::Compacted), // 3: covered by the hourly 3
+            name(0, 1, 3, Level::Hourly),    // 4: live
+            name(0, 1, 4, Level::Raw),       // 5: written after the merge
+            name(0, 2, 1, Level::Raw),       // 6: another writer
+            name(1, 1, 2, Level::Raw),       // 7: another hour
+            name(0, 1, 2, Level::Compacted), // 8: an older merge
+        ];
+        let coverage = live_files(&names);
+        assert_eq!(coverage.live, vec![4, 5, 6, 7]);
+        assert_eq!(coverage.covered, vec![0, 1, 2, 3, 8]);
+        assert_eq!(Level::Raw.suffix(), None);
+        assert_eq!(Level::from_suffix("x"), None);
     }
 
     #[test]

@@ -493,6 +493,34 @@ pub trait Integration: Send + Sync {
         )))
     }
 
+    /// Asks a local observability store for the rows it holds in memory
+    /// through `ObservabilityDestination.hotRows`, for a query another
+    /// node's store runs.
+    ///
+    /// The outer result is whether the call could be made; the inner one
+    /// is the store's answer, already checked
+    /// ([`bookclerk_plugin_abi::observability::checked_hot_rows`]), or its
+    /// error.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the call cannot be made. The default returns
+    /// [`IntegrationError::Message`]: not a store.
+    async fn observability_hot_rows(
+        &self,
+        _request: bookclerk_plugin_abi::ObservabilityHotRequest,
+    ) -> Result<
+        std::result::Result<
+            bookclerk_plugin_abi::observability::CheckedHotRows,
+            bookclerk_plugin_abi::PluginError,
+        >,
+    > {
+        Err(IntegrationError::message(format!(
+            "integration `{}` is not an observability store",
+            self.id()
+        )))
+    }
+
     /// Delivers one checked notification through `Notifier.send`.
     ///
     /// # Returns

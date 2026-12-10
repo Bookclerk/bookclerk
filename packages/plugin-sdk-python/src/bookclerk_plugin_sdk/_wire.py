@@ -7402,6 +7402,10 @@ def _write_observability_query(s: _CapnpStruct, v: Any, caps: _CapTable) -> None
     s.set_u64(0, v["startTimeUnixNano"])
     s.set_u64(1, v["endTimeUnixNano"])
     s.set_u32(4, v["maxRows"])
+    items = s.init_struct_list(1, len(v["extraRows"]), 0, 2)
+    for item, elem in zip(items, v["extraRows"], strict=True):
+        _observability_hot_table_codec.write(item, elem, caps)
+    s.set_text_list(2, v["skipKeys"])
 
 
 def _read_observability_query(s: _StructReader, caps: _CapTable) -> Any:
@@ -7410,11 +7414,96 @@ def _read_observability_query(s: _StructReader, caps: _CapTable) -> Any:
         "startTimeUnixNano": s.get_u64(0),
         "endTimeUnixNano": s.get_u64(1),
         "maxRows": s.get_u32(4),
+        "extraRows": [_observability_hot_table_codec.read(item, caps) for item in s.get_struct_list(1, 0, 2)],
+        "skipKeys": s.get_text_list(2),
     }
 
 
-_observability_query_codec = _Codec(3, 1, _write_observability_query, _read_observability_query)
-"""Wire codec for ``ObservabilityQuery`` (3 data words, 1 pointers)."""
+_observability_query_codec = _Codec(3, 3, _write_observability_query, _read_observability_query)
+"""Wire codec for ``ObservabilityQuery`` (3 data words, 3 pointers)."""
+
+
+def _write_observability_hot_request(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text_list(0, v["tables"])
+    s.set_u64(0, v["startTimeUnixNano"])
+    s.set_u64(1, v["endTimeUnixNano"])
+    s.set_u32(4, v["maxBytes"])
+
+
+def _read_observability_hot_request(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "tables": s.get_text_list(0),
+        "startTimeUnixNano": s.get_u64(0),
+        "endTimeUnixNano": s.get_u64(1),
+        "maxBytes": s.get_u32(4),
+    }
+
+
+_observability_hot_request_codec = _Codec(3, 1, _write_observability_hot_request, _read_observability_hot_request)
+"""Wire codec for ``ObservabilityHotRequest`` (3 data words, 1 pointers)."""
+
+
+def _write_observability_hot_table(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["table"])
+    s.set_data(1, v["parquet"])
+
+
+def _read_observability_hot_table(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "table": s.get_text(0),
+        "parquet": s.get_data(1),
+    }
+
+
+_observability_hot_table_codec = _Codec(0, 2, _write_observability_hot_table, _read_observability_hot_table)
+"""Wire codec for ``ObservabilityHotTable`` (0 data words, 2 pointers)."""
+
+
+def _write_observability_hot_rows(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["tables"]), 0, 2)
+    for item, elem in zip(items, v["tables"], strict=True):
+        _observability_hot_table_codec.write(item, elem, caps)
+    s.set_text_list(1, v["skipKeys"])
+
+
+def _read_observability_hot_rows(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "tables": [_observability_hot_table_codec.read(item, caps) for item in s.get_struct_list(0, 0, 2)],
+        "skipKeys": s.get_text_list(1),
+    }
+
+
+_observability_hot_rows_codec = _Codec(0, 2, _write_observability_hot_rows, _read_observability_hot_rows)
+"""Wire codec for ``ObservabilityHotRows`` (0 data words, 2 pointers)."""
+
+
+def _write_observability_hot_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "rows":
+        s.set_u16(0, 0)
+        _observability_hot_rows_codec.write(s.init_struct(0, 0, 2), v["value"], caps)
+    elif kind == "pagedOut":
+        s.set_u16(0, 1)
+    elif kind == "err":
+        s.set_u16(0, 2)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown ObservabilityHotReply union member: {kind}")
+
+
+def _read_observability_hot_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "rows", "value": _observability_hot_rows_codec.read(s.get_struct(0, 0, 2), caps)}
+    elif disc == 1:
+        return {"kind": "pagedOut"}
+    elif disc == 2:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown ObservabilityHotReply union member: {disc}")
+
+
+_observability_hot_reply_codec = _Codec(1, 1, _write_observability_hot_reply, _read_observability_hot_reply)
+"""Wire codec for ``ObservabilityHotReply`` (1 data words, 1 pointers)."""
 
 
 def _write_observability_rows(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -10277,12 +10366,12 @@ _observability_destination_metrics_results_codec = _Codec(0, 1, _write_observabi
 
 def _write_observability_destination_query_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("request") is not None:
-        _observability_query_codec.write(s.init_struct(0, 3, 1), v["request"], caps)
+        _observability_query_codec.write(s.init_struct(0, 3, 3), v["request"], caps)
 
 
 def _read_observability_destination_query_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "request": _observability_query_codec.read(s.get_struct(0, 3, 1), caps),
+        "request": _observability_query_codec.read(s.get_struct(0, 3, 3), caps),
     }
 
 
@@ -10303,6 +10392,36 @@ def _read_observability_destination_query_results(s: _StructReader, caps: _CapTa
 
 _observability_destination_query_results_codec = _Codec(0, 1, _write_observability_destination_query_results, _read_observability_destination_query_results)
 """Wire codec for ``ObservabilityDestinationQueryResults`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_hot_rows_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("request") is not None:
+        _observability_hot_request_codec.write(s.init_struct(0, 3, 1), v["request"], caps)
+
+
+def _read_observability_destination_hot_rows_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "request": _observability_hot_request_codec.read(s.get_struct(0, 3, 1), caps),
+    }
+
+
+_observability_destination_hot_rows_params_codec = _Codec(0, 1, _write_observability_destination_hot_rows_params, _read_observability_destination_hot_rows_params)
+"""Wire codec for ``ObservabilityDestinationHotRowsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_hot_rows_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _observability_hot_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_observability_destination_hot_rows_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _observability_hot_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_observability_destination_hot_rows_results_codec = _Codec(0, 1, _write_observability_destination_hot_rows_results, _read_observability_destination_hot_rows_results)
+"""Wire codec for ``ObservabilityDestinationHotRowsResults`` (0 data words, 1 pointers)."""
 
 
 def _write_webhooks_url_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
