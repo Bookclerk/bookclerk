@@ -22,8 +22,9 @@ use anyhow::{bail, Context};
 use bookclerk_config::Config;
 use bookclerk_demo_seed::{
     best_match, committed_records, covers, deploy_on_node, distinct_records, finish_install_files,
-    lookups, merge_records, parse_mode, records_json, search_query, seed, seed_visitor, JobLimits,
-    Lookup, Mode, Seeded, StoreRecords, VisitorSeeded, EXTRA_PLUGINS, STOREFRONTS,
+    lookups, merge_records, parse_mode, queue_visitor_fetch, records_json, search_query, seed,
+    seed_visitor, JobLimits, Lookup, Mode, Seeded, StoreRecords, VisitorSeeded, EXTRA_PLUGINS,
+    STOREFRONTS,
 };
 use bookclerk_library::control_plane::strip_install_state;
 use bookclerk_plugin_host::{consent_request, HostControlPlane, PluginGrantStore, SessionServices};
@@ -70,6 +71,7 @@ async fn run() -> anyhow::Result<()> {
         Mode::Seed => None,
         Mode::WriteRecords(path) => Some(path),
         Mode::BakeFinish => return bake_finish(&config).await,
+        Mode::QueueVisitorFetch => return queue_visitor(&config).await,
         Mode::ListCovers(path) => return list_covers(&config, &path).await,
         Mode::BakeCovers { list, base } => return bake_covers(&config, &list, &base),
     };
@@ -161,14 +163,8 @@ async fn run() -> anyhow::Result<()> {
         }
         Seeded::AlreadySeeded => eprintln!("bookclerk-demo-seed: already seeded"),
     }
-    let limits = JobLimits {
-        max_pending: i64::from(config.jobs.max_pending),
-        max_attempts: i64::from(config.jobs.max_attempts),
-    };
-    match seed_visitor(&host.store, limits).await? {
-        VisitorSeeded::Wrote { .. } => {
-            eprintln!("bookclerk-demo-seed: added the visitor and queued its Discover fetch")
-        }
+    match seed_visitor(&host.store).await? {
+        VisitorSeeded::Wrote { .. } => eprintln!("bookclerk-demo-seed: added the visitor"),
         VisitorSeeded::HasOwner => eprintln!("bookclerk-demo-seed: the library has an Owner"),
     }
     Ok(())
@@ -300,6 +296,27 @@ async fn list_covers(config: &Config, path: &std::path::Path) -> anyhow::Result<
         "bookclerk-demo-seed: listed {} cover(s) to bake",
         urls.len()
     );
+    Ok(())
+}
+
+/// `--queue-visitor-fetch`: queues the visitor's Discover candidate fetch
+/// and prints its subject key on stdout, for the bake to wait on.
+///
+/// # Errors
+///
+/// Returns an error when the library cannot be opened, holds no visitor,
+/// or refuses the job.
+async fn queue_visitor(config: &Config) -> anyhow::Result<()> {
+    let host = bookclerk_plugin_host::open_host_control_plane(config)
+        .await
+        .context("open the library")?;
+    let limits = JobLimits {
+        max_pending: i64::from(config.jobs.max_pending),
+        max_attempts: i64::from(config.jobs.max_attempts),
+    };
+    let subject = queue_visitor_fetch(&host.store, limits).await?;
+    eprintln!("bookclerk-demo-seed: queued the visitor's Discover fetch");
+    println!("{subject}");
     Ok(())
 }
 

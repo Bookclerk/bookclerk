@@ -12,9 +12,10 @@
 //! - owns a branch, "sams-nas", that shared part of its catalog and then
 //!   went offline (its last heartbeat is days old).
 //!
-//! It also adds the visitor's own Owner account ([`seed_visitor`]) and
-//! queues its Discover fetch, so a baked image already holds the visitor's
-//! shelves and a container only has to sign the visitor in.
+//! It also adds the visitor's own Owner account ([`seed_visitor`]); the
+//! bake then queues the visitor's Discover fetch ([`queue_visitor_fetch`]),
+//! so a baked image already holds the visitor's shelves and a container
+//! only has to sign the visitor in.
 //!
 //! The titles are real audiobooks. Before seeding, the binary looks each one
 //! up in its storefront's public catalog through the storefront plugin, the
@@ -1222,6 +1223,10 @@ pub enum Mode {
     /// pages can show to the path, one per line ([`covers::cover_urls`]).
     /// Run with bookclerkd stopped.
     ListCovers(std::path::PathBuf),
+    /// `--queue-visitor-fetch`: queue the visitor's Discover candidate fetch
+    /// ([`queue_visitor_fetch`]) and print its subject key. Run with
+    /// bookclerkd stopped, after Sam's fetch has finished.
+    QueueVisitorFetch,
     /// `--bake-covers <path> <base-url>`: request each cover listed in the
     /// path from the bookclerkd at the base URL, so the bake's cover cache
     /// holds them ([`covers::warm`]).
@@ -1246,7 +1251,7 @@ pub struct JobLimits {
 /// What [`seed_visitor`] did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VisitorSeeded {
-    /// The visitor's Owner account was added and its Discover fetch queued.
+    /// The visitor's Owner account was added.
     Wrote {
         /// Library user id of the visitor.
         user_id: i64,
@@ -1255,20 +1260,20 @@ pub enum VisitorSeeded {
     HasOwner,
 }
 
-/// Adds the demo visitor's Owner account and queues its Discover candidate
-/// fetch, so a bake prepares the visitor's shelves before the image ships.
+/// Adds the demo visitor's Owner account, so a bake can prepare the
+/// visitor's shelves before the image ships ([`queue_visitor_fetch`]).
 ///
 /// Every demo session signs its visitor in as this Owner. Without it in
-/// the template, each container made the account at boot and then fetched,
-/// embedded and ranked the visitor's whole Discover pool while the visitor
-/// waited, since a baked feed only covered Sam. The account carries no
-/// secret: its password is [`VISITOR_PASSWORD`], which the banner shows,
-/// and no ticket or session is minted here (a template must hold none).
+/// the template, each container made the account at boot, which changed
+/// the library's membership (so Sam's baked feed was ranked again), and
+/// then fetched, embedded and ranked the visitor's whole Discover pool
+/// while the visitor waited. The account carries no secret: its password
+/// is [`VISITOR_PASSWORD`], which the banner shows, and no ticket or
+/// session is minted here (a template must hold none).
 ///
 /// # Arguments
 ///
 /// * `store` - The open library.
-/// * `limits` - The job queue's limits.
 ///
 /// # Returns
 ///
@@ -1277,11 +1282,8 @@ pub enum VisitorSeeded {
 ///
 /// # Errors
 ///
-/// Returns an error when a write fails or the queue refuses the fetch.
-pub async fn seed_visitor(
-    store: &LibraryStore,
-    limits: JobLimits,
-) -> anyhow::Result<VisitorSeeded> {
+/// Returns an error when a write fails.
+pub async fn seed_visitor(store: &LibraryStore) -> anyhow::Result<VisitorSeeded> {
     if store.count_owners().await? > 0 {
         return Ok(VisitorSeeded::HasOwner);
     }
@@ -1301,12 +1303,46 @@ pub async fn seed_visitor(
         .ensure_local_portal_identity(user.id, Some(VISITOR_NAME))
         .await
         .context("create the visitor's identity")?;
+    Ok(VisitorSeeded::Wrote { user_id: user.id })
+}
+
+/// Queues the visitor's Discover candidate fetch (`--queue-visitor-fetch`).
+///
+/// The bake runs it after Sam's fetch has finished, so the visitor's fetch
+/// reads Sam's store answers from the day's call cache, where a cached
+/// answer costs none of the fetch's call budget, and spends its budget on
+/// calls Sam did not make. That is the pool a container used to fetch at
+/// boot; fetched together with Sam's, both share one cold cache and the
+/// visitor's pool came out about half the size.
+///
+/// # Arguments
+///
+/// * `store` - The open library.
+/// * `limits` - The job queue's limits.
+///
+/// # Returns
+///
+/// The visitor's Discover subject key (`user:<id>`), which the bake looks
+/// for in the job list.
+///
+/// # Errors
+///
+/// Returns an error when the library has no visitor, a read or write
+/// fails, or the queue refuses the fetch.
+pub async fn queue_visitor_fetch(
+    store: &LibraryStore,
+    limits: JobLimits,
+) -> anyhow::Result<String> {
+    let Some(visitor) = store.get_user_by_login_name(VISITOR_LOGIN).await? else {
+        bail!("the library has no `{VISITOR_LOGIN}` user; seed it first");
+    };
+    let subject = DiscoverSubject::User(visitor.id).key();
     let outcome = store
         .enqueue_job(EnqueueJobSpec {
             kind: JobKind::DiscoverCandidates,
             payload: JobPayload {
                 trigger: JobTrigger::Scheduler,
-                subject: Some(DiscoverSubject::User(user.id).key()),
+                subject: Some(subject.clone()),
                 ..JobPayload::default()
             },
             priority: 0,
@@ -1317,10 +1353,9 @@ pub async fn seed_visitor(
         .await
         .context("queue the visitor's Discover fetch")?;
     match outcome {
-        EnqueueOutcome::Created { .. } | EnqueueOutcome::Duplicate { .. } => {}
+        EnqueueOutcome::Created { .. } | EnqueueOutcome::Duplicate { .. } => Ok(subject),
         EnqueueOutcome::QueueFull => bail!("the job queue is full"),
     }
-    Ok(VisitorSeeded::Wrote { user_id: user.id })
 }
 
 /// Parses the seed binary's arguments into a [`Mode`].
@@ -1345,6 +1380,7 @@ pub fn parse_mode(mut args: impl Iterator<Item = String>) -> anyhow::Result<Mode
             None => bail!("--write-records needs a path"),
         },
         Some(flag) if flag == "--bake-finish" => Mode::BakeFinish,
+        Some(flag) if flag == "--queue-visitor-fetch" => Mode::QueueVisitorFetch,
         Some(flag) if flag == "--list-covers" => match args.next() {
             Some(path) => Mode::ListCovers(path.into()),
             None => bail!("--list-covers needs a path"),

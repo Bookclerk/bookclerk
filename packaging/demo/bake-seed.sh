@@ -7,12 +7,15 @@
 #   1. bookclerk-demo-seed adds Sam, his books, wishlist and offline branch,
 #      and approves and deploys the storefronts and media_download. It also
 #      adds the visitor's Owner account (public password, no ticket or
-#      session) and queues its Discover fetch.
+#      session).
 #   2. bookclerkd runs until it has replayed the seed's events, downloaded
 #      the default embedding model into the embedder's data dir (verified
 #      against the digests pinned in the plugin package), embedded the
-#      library with it and stored Sam's and the visitor's Discover shelves
-#      ranked on those vectors, then stops. The vectors ship in the template and the model
+#      library with it and stored Sam's Discover shelves ranked on those
+#      vectors, then stops. bookclerk-demo-seed --queue-visitor-fetch then
+#      queues the visitor's fetch, and bookclerkd runs again until the
+#      visitor's shelves are stored too (after Sam's, so the visitor's
+#      fetch reuses Sam's cached store answers). The vectors ship in the template and the model
 #      beside it (step 5), so a container neither downloads the model nor
 #      embeds the library.
 #   3. With bookclerkd stopped, bookclerk-demo-seed --list-covers lists the
@@ -149,6 +152,48 @@ if [ -z "$model" ] || [ "$embedded" -ne 1 ]; then
 fi
 if [ "$ranked" -ne 1 ]; then
 	echo "bake-seed: no Discover ranking finished on the model's vectors" >&2
+	exit 1
+fi
+
+# Step 2, second half: the visitor's shelves. Their fetch runs only now,
+# after Sam's, so it reads Sam's store answers from the day's call cache
+# (a cached answer costs none of a fetch's call budget) and spends its
+# budget on new calls, as a container's fetch at boot did; fetched beside
+# Sam's, both shared a cold cache and the visitor got about half the pool.
+# Done when a ranking of the visitor's subject succeeded on the model's
+# vectors and no job is pending or running, three checks in a row; past
+# the cap the build fails, since the visitor would land on empty shelves.
+if ! visitor=$(/opt/bookclerk/bookclerk-demo-seed --queue-visitor-fetch); then
+	echo "bake-seed: could not queue the visitor's Discover fetch" >&2
+	exit 1
+fi
+start_daemon || exit 1
+waited=0
+quiet=0
+visitor_ranked=0
+while [ "$quiet" -lt 3 ]; do
+	jobs=$(bookclerk daemon jobs 2>/dev/null || true)
+	if printf '%s\n' "$jobs" |
+		grep 'kind=discover_feed status=succeeded' | grep -F "subject=$visitor " |
+		grep ' vectors=' | grep -Evq ' vectors=(none|local-hash-v1)( |$)'; then
+		visitor_ranked=1
+	fi
+	if [ "$visitor_ranked" -eq 1 ] &&
+		! printf '%s\n' "$jobs" | grep -Eq 'status=(pending|running)'; then
+		quiet=$((quiet + 1))
+	else
+		quiet=0
+	fi
+	waited=$((waited + 1))
+	if [ "$waited" -gt 420 ]; then
+		echo "bake-seed: the visitor's Discover still busy after 420 s" >&2
+		break
+	fi
+	sleep 1
+done
+stop_daemon
+if [ "$visitor_ranked" -ne 1 ]; then
+	echo "bake-seed: no Discover ranking of the visitor finished on the model's vectors" >&2
 	exit 1
 fi
 

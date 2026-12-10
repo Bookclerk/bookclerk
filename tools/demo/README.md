@@ -27,8 +27,7 @@ A title not found live uses its committed store record
 keeps built-in fields under a made-up `demo-…` id.
 The seed also adds the visitor's own account, the library's Owner
 ("Demo visitor", login `demo`, with the public `VISITOR_PASSWORD` the banner
-shows), and queues its Discover fetch, so the bake prepares the visitor's
-shelves as well as Sam's. Without it every container made the Owner at boot
+shows), so the bake prepares the visitor's shelves as well as Sam's. Without it every container made the Owner at boot
 and then fetched, embedded and ranked the visitor's whole Discover pool,
 over a minute of a quarter of a CPU, while the visitor waited.
 The accounts hold no tokens. It writes through the library code of the same
@@ -38,8 +37,14 @@ a schema change that breaks it fails there.
 The bake then runs `bookclerkd` once, with a throwaway operator token kept
 in its environment. It downloads the default embedding model as any host
 does (verified against the digests pinned in the plugin package), embeds
-the library with it, and runs until Sam's and the visitor's Discover
-shelves are stored, ranked on those vectors. A container never downloads a model, so the
+the library with it, and runs until Sam's Discover shelves are stored,
+ranked on those vectors. `bookclerk-demo-seed --queue-visitor-fetch` then
+queues the visitor's fetch and `bookclerkd` runs again until the visitor's
+shelves are stored too. The visitor's fetch runs after Sam's on purpose: it
+reads Sam's store answers from the day's call cache, where a cached answer
+costs none of a fetch's call budget, so its budget buys calls Sam did not
+make, as a container's fetch at boot did. Fetched beside Sam's, both shared
+one cold cache and the visitor's pool came out about half the size. A container never downloads a model, so the
 image ships it: the bake moves the model's files out of the template, the
 image holds them under `/opt/bookclerk/models` as a layer of their own,
 and a seed refresh starts from them without downloading again. The build
