@@ -1,0 +1,410 @@
+//! Places the ISBNs of store feed entries under their works: one batch of
+//! the `edition_lookup` job (see `docs/adr/storefront-feeds.md`).
+//!
+//! A bestseller list names print and ebook editions. Discover records each
+//! entry and queues its ISBN ([`LibraryStore::replace_store_feed_works`]);
+//! a batch here asks the metadata providers' `MetadataProvider.editions`
+//! which work each ISBN's edition belongs to and which audio editions that
+//! work has. The edition is resolved into the book model as a catalog work
+//! ([`LibraryStore::catalog_work_for_listing`]), so the entry is a work
+//! recommendation, and its audio ISBNs are what Discover asks the ISBN
+//! storefronts about.
+
+use bookclerk_enrich::MetadataProviders;
+use bookclerk_library::{EditionLookup, EditionLookupOutcome, LibraryStore};
+use bookclerk_plugin_abi::{
+    Identifier, IdentifierScheme, MediaKind, MetadataEditionGroup, MetadataEditionsParams,
+    MAX_METADATA_EDITION_IDS,
+};
+use chrono::{DateTime, Utc};
+
+use crate::error::DiscoverError;
+
+/// What one lookup batch did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LookupBatch {
+    /// ISBNs asked about.
+    pub asked: usize,
+    /// ISBNs placed under a work.
+    pub placed: usize,
+    /// ISBNs no provider knew.
+    pub missed: usize,
+    /// ISBNs no provider could answer for; asked again after a backoff.
+    pub failed: usize,
+}
+
+/// An ISBN as the lookup queue keys it: ISBN-13 without separators.
+///
+/// # Returns
+///
+/// `None` when `raw` is blank or is not 13 digits once normalized.
+#[must_use]
+pub fn isbn13(raw: &str) -> Option<String> {
+    let value =
+        bookclerk_resolve::normalize_identifier(bookclerk_resolve::IdentifierScheme::Isbn, raw)?;
+    (value.len() == 13 && value.bytes().all(|b| b.is_ascii_digit())).then_some(value)
+}
+
+/// Looks up one batch of due ISBNs (at most [`MAX_METADATA_EDITION_IDS`]).
+///
+/// # Arguments
+///
+/// * `library` - The library whose lookup queue is read and written.
+/// * `providers` - The deployed metadata providers.
+/// * `now` - The time due rows are judged against and answers recorded at.
+///
+/// # Returns
+///
+/// `None` when no ISBN is due or no provider is deployed (the rows stay
+/// due, so deploying a provider places them); otherwise what the batch did.
+///
+/// # Errors
+///
+/// Returns the library error of reading or recording the queue; a provider
+/// that fails only marks its ISBNs failed.
+pub async fn look_up_due_editions(
+    library: &LibraryStore,
+    providers: &dyn MetadataProviders,
+    now: DateTime<Utc>,
+) -> Result<Option<LookupBatch>, DiscoverError> {
+    if providers.provider_keys().is_empty() {
+        return Ok(None);
+    }
+    let due = library
+        .edition_lookups_due(
+            now,
+            u64::try_from(MAX_METADATA_EDITION_IDS).unwrap_or(u64::MAX),
+        )
+        .await?;
+    if due.is_empty() {
+        return Ok(None);
+    }
+    let params = MetadataEditionsParams {
+        identifiers: due
+            .iter()
+            .map(|lookup| Identifier {
+                scheme: IdentifierScheme::Isbn,
+                value: lookup.isbn.clone(),
+                marketplace: None,
+            })
+            .collect(),
+        media_kinds: vec![MediaKind::Audio],
+    };
+    let answer = providers.editions(&params).await;
+    let any_failed = !answer.failures.is_empty();
+    let mut batch = LookupBatch {
+        asked: due.len(),
+        ..LookupBatch::default()
+    };
+    let mut outcomes = Vec::with_capacity(due.len());
+    for lookup in due {
+        let group = answer.groups.iter().find(|g| {
+            isbn13(&g.group.identifier.value).as_deref() == Some(lookup.isbn.as_str())
+                && !g.group.work_identifiers.is_empty()
+        });
+        let outcome = match group {
+            Some(found) => place(library, &found.provider, &lookup, &found.group).await,
+            None if any_failed => EditionLookupOutcome::Failed,
+            None => EditionLookupOutcome::Missed,
+        };
+        match outcome {
+            EditionLookupOutcome::Placed { .. } => batch.placed += 1,
+            EditionLookupOutcome::Missed => batch.missed += 1,
+            EditionLookupOutcome::Failed => batch.failed += 1,
+        }
+        outcomes.push((lookup, outcome));
+    }
+    library.finish_edition_lookups(&outcomes, now).await?;
+    Ok(Some(batch))
+}
+
+/// Resolves the edition `lookup` names into the book model under the work
+/// `group` places it in, and collects that work's audio ISBNs.
+///
+/// # Returns
+///
+/// [`EditionLookupOutcome::Placed`], or [`EditionLookupOutcome::Failed`]
+/// when the edition could not be resolved (logged), so it is tried again.
+async fn place(
+    library: &LibraryStore,
+    provider: &str,
+    lookup: &EditionLookup,
+    group: &MetadataEditionGroup,
+) -> EditionLookupOutcome {
+    let Some(listing) = print_listing(provider, lookup, group) else {
+        tracing::debug!(isbn = %lookup.isbn, "a feed entry is not a valid listing");
+        return EditionLookupOutcome::Failed;
+    };
+    match library.catalog_work_for_listing(&listing).await {
+        Ok((work_id, _)) => EditionLookupOutcome::Placed {
+            work_id,
+            audio_isbns: audio_isbns(group, &lookup.isbn),
+        },
+        Err(err) => {
+            tracing::warn!(isbn = %lookup.isbn, error = %err, "a feed entry could not be placed");
+            EditionLookupOutcome::Failed
+        }
+    }
+}
+
+/// The listing the resolver sees for the print edition a feed entry names:
+/// the entry's title and authors, its ISBN, and the work identifiers the
+/// provider placed it under. The provider's plugin key and the ISBN derive
+/// the catalog edition's id; no store listing is written.
+fn print_listing(
+    provider: &str,
+    lookup: &EditionLookup,
+    group: &MetadataEditionGroup,
+) -> Option<bookclerk_resolve::Listing> {
+    let credits = lookup
+        .authors
+        .as_deref()
+        .map(bookclerk_resolve::names::split_display_names)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|name| {
+            bookclerk_source::records::credit(&name, bookclerk_source::records::CreditRole::Author)
+        })
+        .collect();
+    let identifiers = std::iter::once(Identifier {
+        scheme: IdentifierScheme::Isbn,
+        value: lookup.isbn.clone(),
+        marketplace: None,
+    })
+    .chain(
+        group
+            .work_identifiers
+            .iter()
+            .filter(|id| id.scheme == IdentifierScheme::OpenLibraryWork)
+            .cloned(),
+    )
+    .collect();
+    let hit = bookclerk_source::CatalogHit {
+        product_id: lookup.isbn.clone(),
+        title: lookup.title.clone(),
+        work_kind: bookclerk_source::records::WorkKind::Book,
+        expression_kind: bookclerk_source::records::ExpressionKind::Text,
+        media_kind: MediaKind::Print,
+        identifiers,
+        credits,
+        ..bookclerk_source::CatalogHit::default()
+    };
+    let mut draft = bookclerk_source::listing::catalog_hit_draft(&hit, "");
+    draft.plugin_key = provider.to_string();
+    bookclerk_resolve::Listing::from_draft(&draft).ok()
+}
+
+/// The ISBN-13s of the audio editions in `group`, in the provider's order,
+/// without `asked` and without repeats.
+fn audio_isbns(group: &MetadataEditionGroup, asked: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for edition in group
+        .editions
+        .iter()
+        .filter(|e| e.media_kind == MediaKind::Audio)
+    {
+        for id in edition
+            .identifiers
+            .iter()
+            .filter(|id| id.scheme == IdentifierScheme::Isbn)
+        {
+            if let Some(isbn) = isbn13(&id.value) {
+                if isbn != asked && !out.contains(&isbn) {
+                    out.push(isbn);
+                }
+            }
+        }
+    }
+    out.truncate(bookclerk_library::MAX_LOOKUP_AUDIO_ISBNS);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use bookclerk_enrich::{
+        ChaptersAnswer, EditionsAnswer, MetadataAnswer, ProvidedEditionGroup, ProviderFailure,
+    };
+    use bookclerk_plugin_abi::{
+        MetadataChaptersParams, MetadataLookupParams, MetadataRecord, MetadataSearchParams,
+    };
+    use bookclerk_source::records::{ExpressionKind, WorkKind};
+
+    /// Providers that answer `editions` with fixed groups and failures.
+    struct Fixed {
+        /// The groups every call answers.
+        groups: Vec<ProvidedEditionGroup>,
+        /// Whether a provider failed.
+        fail: bool,
+    }
+
+    #[async_trait]
+    impl MetadataProviders for Fixed {
+        fn provider_keys(&self) -> Vec<String> {
+            vec!["openlibrary".into()]
+        }
+
+        async fn lookup(&self, _params: &MetadataLookupParams) -> MetadataAnswer {
+            MetadataAnswer::default()
+        }
+
+        async fn search(&self, _params: &MetadataSearchParams) -> MetadataAnswer {
+            MetadataAnswer::default()
+        }
+
+        async fn chapters(&self, _params: &MetadataChaptersParams) -> ChaptersAnswer {
+            ChaptersAnswer::default()
+        }
+
+        async fn editions(&self, _params: &MetadataEditionsParams) -> EditionsAnswer {
+            EditionsAnswer {
+                groups: self.groups.clone(),
+                failures: if self.fail {
+                    vec![ProviderFailure {
+                        provider: "other".into(),
+                        message: "unavailable".into(),
+                    }]
+                } else {
+                    Vec::new()
+                },
+            }
+        }
+    }
+
+    /// An ISBN identifier.
+    fn isbn(value: &str) -> Identifier {
+        Identifier {
+            scheme: IdentifierScheme::Isbn,
+            value: value.into(),
+            marketplace: None,
+        }
+    }
+
+    /// A group placing `asked` under Open Library work `work`, with one
+    /// audio edition carrying `audio`.
+    fn group(asked: &str, work: &str, audio: &str) -> ProvidedEditionGroup {
+        ProvidedEditionGroup {
+            provider: "openlibrary".into(),
+            group: MetadataEditionGroup {
+                identifier: isbn(asked),
+                work_identifiers: vec![Identifier {
+                    scheme: IdentifierScheme::OpenLibraryWork,
+                    value: work.into(),
+                    marketplace: None,
+                }],
+                editions: vec![MetadataRecord {
+                    title: "Audio".into(),
+                    work_kind: WorkKind::Book,
+                    expression_kind: ExpressionKind::Narration,
+                    media_kind: MediaKind::Audio,
+                    identifiers: vec![isbn(audio), isbn(asked)],
+                    ..MetadataRecord::default()
+                }],
+                other_identifiers: Vec::new(),
+            },
+        }
+    }
+
+    /// A feed entry at `position` for `isbn`.
+    fn entry(position: u32, isbn: &str, title: &str) -> bookclerk_library::FeedWork {
+        bookclerk_library::FeedWork {
+            position,
+            rank: position + 1,
+            isbn: isbn.into(),
+            title: title.into(),
+            authors: Some("Andy Weir".into()),
+        }
+    }
+
+    #[test]
+    fn isbn13_normalizes_and_refuses_what_is_not_one() {
+        assert_eq!(
+            isbn13("978-0-593-13520-4").as_deref(),
+            Some("9780593135204")
+        );
+        assert_eq!(isbn13("0593135202").as_deref(), Some("9780593135204"));
+        assert_eq!(isbn13("B00ABCDEFG"), None);
+        assert_eq!(isbn13(" "), None);
+    }
+
+    #[tokio::test]
+    async fn a_batch_places_misses_and_fails() {
+        {
+            let store = bookclerk_plugin_database_sqlite::open_store_memory()
+                .await
+                .unwrap();
+            let now = Utc::now();
+            let placed = "9780593135204";
+            let unknown = "9780000000002";
+            store
+                .replace_store_feed_works(
+                    "feed",
+                    &[
+                        entry(0, placed, "Project Hail Mary"),
+                        entry(1, unknown, "Unknown"),
+                    ],
+                    now,
+                )
+                .await
+                .unwrap();
+            let providers = Fixed {
+                groups: vec![group(placed, "OL21745884W", "9781713630296")],
+                fail: false,
+            };
+            let batch = look_up_due_editions(&store, &providers, now)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                batch,
+                LookupBatch {
+                    asked: 2,
+                    placed: 1,
+                    missed: 1,
+                    failed: 0
+                },
+            );
+            let works = store.store_feed_works(&["feed".to_string()]).await.unwrap();
+            let work_id = works[0].work_id.clone().unwrap();
+            assert_eq!(works[0].audio_isbns, ["9781713630296"]);
+            assert_eq!(works[1].work_id, None);
+            // Nothing is due until the answers age.
+            assert!(look_up_due_editions(&store, &providers, now)
+                .await
+                .unwrap()
+                .is_none());
+
+            // A second entry naming the same Open Library work joins its
+            // work through the work id, whatever its title.
+            let other = "9780593135211";
+            store
+                .replace_store_feed_works("feed-2", &[entry(0, other, "PHM (movie tie-in)")], now)
+                .await
+                .unwrap();
+            let failing = Fixed {
+                groups: vec![group(other, "OL21745884W", "9781713630296")],
+                fail: true,
+            };
+            look_up_due_editions(&store, &failing, now).await.unwrap();
+            let works = store
+                .store_feed_works(&["feed-2".to_string()])
+                .await
+                .unwrap();
+            assert_eq!(works[0].work_id.as_deref(), Some(work_id.as_str()));
+
+            // With a provider failing, an ISBN nobody placed is not "not
+            // found": it fails and is asked again.
+            let third = "9780593135228";
+            store
+                .replace_store_feed_works("feed-3", &[entry(0, third, "Third")], now)
+                .await
+                .unwrap();
+            let batch = look_up_due_editions(&store, &failing, now)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(batch.failed, 1);
+        }
+    }
+}
