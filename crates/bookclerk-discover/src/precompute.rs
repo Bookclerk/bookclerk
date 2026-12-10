@@ -3528,7 +3528,7 @@ fn wish_times<'a>(
 /// # Arguments
 ///
 /// * `newest` - The time of each dated work's newest signal.
-fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<String, usize> {
+pub(crate) fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<String, usize> {
     let mut times: Vec<DateTime<Utc>> = newest.values().copied().collect();
     times.sort_unstable_by(|a, b| b.cmp(a));
     newest

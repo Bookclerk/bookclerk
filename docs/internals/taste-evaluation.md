@@ -640,6 +640,45 @@ Looser settings of the finder (the bar at 1 in 10 of the groups' own
 works) raised false new interests to 10% to 17%; a tighter gathering
 (1.0 times the median tightness) found only 67% on Run 7.
 
+`recency_variants` also dates the signals the way a person makes them
+(`dated_table`), and ages each work as an install does
+(`precompute::seed_ages`: works of one moment share a place, and a work
+with no date sits past every dated one). The old works come in bursts of
+one to four books over two years, half of the bursts bought in one
+moment. Each history then adds the 3 works:
+
+| History | What it adds |
+| --- | --- |
+| 2 years of sessions, the 3 this month | The 3 a few days apart in the last 20 days |
+| A 400-day pause, then the 3 | The same history ending 400 days ago |
+| The 3 in one haul with 5 old | The 3 and 5 old works, all in one moment |
+| The 3 among the 12 newest | 9 old works listened to again around the 3 |
+| Half the old works undated | Every other old work held with no date |
+| The 3 at the 1st, 12th and 25th newest | Old works listened to again between them |
+
+Results on the exports (bekko-a8m / harrier-270m-q4):
+
+| History | New kind found and marked new, Open Library | The same, sub-genres | Other interests marked new |
+| --- | --- | --- | --- |
+| 2 years, the 3 this month | 0.86 / 0.90 | 0.97 / 0.90 | 0.47 to 0.81 |
+| A 400-day pause | 0.86 / 0.90 | 0.97 / 0.90 | 0.47 to 0.81 |
+| One haul with 5 old | 0.86 / 1.00 | 0.98 / 0.90 | 0.48 to 0.86 |
+| Among the 12 newest | 0.43 / 0.48 | 0.53 / 0.53 | 0.45 to 0.81 |
+| Half undated | 0.90 / 0.95 | 0.98 / 0.90 | 0.42 to 0.76 |
+| 1st, 12th and 25th | 0.00 / 0.00 | 0.02 / 0.00 | 0.30 to 0.76 |
+
+A pause changes nothing, since ages count signals and not days. The 3
+are found less often when old works are listened to again among them,
+and not at all when they are spread past the newest 20.
+
+The new mark is too loose as it stands. A small interest of old works,
+two to four of them, is marked new whenever all of its works fall among
+the newest 20 signals. That happens in 30% to 86% of these tastes,
+though none of those works came in after the build before. Counting
+only interests that continue none of the build before (half of their
+works in no earlier interest) keeps every new kind marked and leaves
+0% to 3% of other interests marked.
+
 The ranking tables also give how many books read as similar (an
 aggregate fit above 0.25): of the taste's own kinds and of other kinds,
 and with any fit above 0.

@@ -1327,6 +1327,335 @@ fn new_interest_table(
     }
 }
 
+/// A day, in seconds.
+const DAY: i64 = 86_400;
+
+/// The moment a simulated history ends, in seconds since the epoch
+/// (early December 2026): fixed, so every run dates its signals alike.
+const NOW: i64 = 1_796_000_000;
+
+/// One book of a simulated history and when its newest signal came in,
+/// in seconds since the epoch; `None` for a book held with no date.
+#[derive(Clone, Copy, Debug)]
+struct Dated {
+    /// Position in the fixture's items.
+    book: usize,
+    /// When its newest signal came in; `None` when it has no date.
+    at: Option<i64>,
+}
+
+/// `signals` as the seeds an install builds from: each dated book aged
+/// by [`crate::precompute::seed_ages`] over its time (books of one moment
+/// share a place) and each undated one past every dated book, all of
+/// weight `weight`.
+fn dated_seeds(fixture: &Fixture, signals: &[Dated], weight: f64) -> Vec<Seed> {
+    let times: std::collections::HashMap<String, chrono::DateTime<chrono::Utc>> = signals
+        .iter()
+        .filter_map(|signal| {
+            let at = chrono::DateTime::from_timestamp(signal.at?, 0)?;
+            Some((fixture.items[signal.book].id.clone(), at))
+        })
+        .collect();
+    let ages = crate::precompute::seed_ages(&times);
+    let undated = times.len();
+    signals
+        .iter()
+        .map(|signal| Seed {
+            book: signal.book,
+            weight,
+            age: ages
+                .get(&fixture.items[signal.book].id)
+                .copied()
+                .unwrap_or(undated),
+        })
+        .collect()
+}
+
+/// Dates `books` in sessions between `from` and `to` (seconds), the way
+/// a person listens and buys in bursts: one to four books a session on a
+/// day drawn at random, half the sessions bought in one moment (books
+/// that share a place in the ages), the rest minutes apart.
+fn sessions(dice: &mut Dice, books: &[usize], from: i64, to: i64) -> Vec<Dated> {
+    let span = u64::try_from((to - from).max(1)).unwrap();
+    let mut dated = Vec::new();
+    let mut left = books;
+    while !left.is_empty() {
+        let size = (usize::try_from(dice.roll() % 4).unwrap() + 1).min(left.len());
+        let (session, rest) = left.split_at(size);
+        let start = from + i64::try_from(dice.roll() % span).unwrap();
+        let haul = dice.roll().is_multiple_of(2);
+        for (at, book) in session.iter().enumerate() {
+            let minutes = if haul {
+                0
+            } else {
+                i64::try_from(at).unwrap() * 600
+            };
+            dated.push(Dated {
+                book: *book,
+                at: Some(start + minutes),
+            });
+        }
+        left = rest;
+    }
+    dated
+}
+
+/// A dated history a taste is measured through.
+#[derive(Clone, Copy, Debug)]
+enum History {
+    /// Two years of bursty sessions, then the 3 in the last 20 days.
+    Steady,
+    /// The same, ending 400 days ago; the 3 come after the pause.
+    Pause,
+    /// The 3 bought in one moment beside 5 old works listened to again.
+    Haul,
+    /// The 3 among the 12 newest signals, 9 of them old works again.
+    Interleaved,
+    /// Half the old works held with no date; the 3 in the last 20 days.
+    HalfUndated,
+    /// The 3 at about the 1st, 12th and 25th newest signal, old works
+    /// listened to again between them.
+    SlowBurn,
+}
+
+impl History {
+    /// Every history, in report order.
+    const ALL: [Self; 6] = [
+        Self::Steady,
+        Self::Pause,
+        Self::Haul,
+        Self::Interleaved,
+        Self::HalfUndated,
+        Self::SlowBurn,
+    ];
+
+    /// What the report calls it.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Steady => "2 years of sessions, the 3 this month",
+            Self::Pause => "a 400-day pause, then the 3",
+            Self::Haul => "the 3 in one haul with 5 old",
+            Self::Interleaved => "the 3 among the 12 newest",
+            Self::HalfUndated => "half the old works undated",
+            Self::SlowBurn => "the 3 at the 1st, 12th and 25th newest",
+        }
+    }
+
+    /// The dated signals of a taste whose old works are `old` (each
+    /// dated once already, before any of the newest) and whose newest
+    /// works are `three`: before the 3 come in, and after.
+    fn signals(self, dice: &mut Dice, old: &[usize], three: &[usize]) -> (Vec<Dated>, Vec<Dated>) {
+        let end = match self {
+            Self::Pause => NOW - 400 * DAY,
+            Self::Steady | Self::Haul | Self::Interleaved | Self::HalfUndated | Self::SlowBurn => {
+                NOW - 30 * DAY
+            }
+        };
+        let mut before = sessions(dice, old, end - 730 * DAY, end);
+        if matches!(self, Self::HalfUndated) {
+            for signal in before.iter_mut().step_by(2) {
+                signal.at = None;
+            }
+        }
+        let mut after = before.clone();
+        // Old works listened to again: their newest signal moves up.
+        fn again(dice: &mut Dice, count: usize, at: &dyn Fn(usize) -> i64, after: &mut [Dated]) {
+            let picked = dice.draw(&(0..after.len()).collect::<Vec<_>>(), count);
+            for (nth, index) in picked.into_iter().enumerate() {
+                after[index].at = Some(at(nth));
+            }
+        }
+        match self {
+            Self::Steady | Self::HalfUndated => {
+                after.extend(three.iter().enumerate().map(|(nth, book)| Dated {
+                    book: *book,
+                    at: Some(NOW - 20 * DAY + i64::try_from(nth).unwrap() * 6 * DAY),
+                }));
+            }
+            Self::Pause => {
+                after.extend(three.iter().enumerate().map(|(nth, book)| Dated {
+                    book: *book,
+                    at: Some(NOW - 7 * DAY + i64::try_from(nth).unwrap() * 2 * DAY),
+                }));
+            }
+            Self::Haul => {
+                again(dice, 5, &|_| NOW - DAY, &mut after);
+                after.extend(three.iter().map(|book| Dated {
+                    book: *book,
+                    at: Some(NOW - DAY),
+                }));
+            }
+            Self::Interleaved => {
+                // Twelve days in the last 24, three of them for the 3.
+                let days: Vec<usize> = dice.draw(&(0..12).collect::<Vec<_>>(), 3);
+                let old_days: Vec<i64> = (0..12_i64)
+                    .filter(|day| !days.contains(&usize::try_from(*day).unwrap()))
+                    .collect();
+                again(
+                    dice,
+                    9,
+                    &|nth| NOW - (old_days[nth] * 2 + 1) * DAY,
+                    &mut after,
+                );
+                after.extend(three.iter().zip(&days).map(|(book, day)| Dated {
+                    book: *book,
+                    at: Some(NOW - (i64::try_from(*day).unwrap() * 2 + 1) * DAY),
+                }));
+            }
+            Self::SlowBurn => {
+                // Signals a day apart, newest first: the 3 at places 0,
+                // 11 and 24, old works again at the other 22.
+                let places = [0_i64, 11, 24];
+                let old_places: Vec<i64> =
+                    (0..25).filter(|place| !places.contains(place)).collect();
+                again(dice, 22, &|nth| NOW - old_places[nth] * DAY, &mut after);
+                after.extend(three.iter().zip(places).map(|(book, place)| Dated {
+                    book: *book,
+                    at: Some(NOW - place * DAY),
+                }));
+            }
+        }
+        (before, after)
+    }
+}
+
+/// A steady taste of 40 old works in three kinds gains 3 works of a
+/// fourth kind (or, for false alarms, of its own kinds), dated through
+/// each [`History`] and aged as an install ages them. It counts the new
+/// kind found as a group, the interest marked new as My Taste shows it,
+/// and old interests marked new; and the same marks again counting only
+/// interests that continue none of the build before the 3 came in.
+fn dated_table(report: &mut String, fixture: &Fixture, scale: &Scale) {
+    writeln!(
+        report,
+        "\n### New interests from dated signals (40 old works in three kinds, then 3 newest)\n"
+    )
+    .unwrap();
+    writeln!(
+        report,
+        "| History | Tastes | New kind found | Marked new | Old kinds found | Old kinds marked new | Other interests marked new | Continuing none: marked / old kinds / others |"
+    )
+    .unwrap();
+    writeln!(report, "| --- | --- | --- | --- | --- | --- | --- | --- |").unwrap();
+    let kinds = by_kind(fixture);
+    if kinds.len() < 4 {
+        return;
+    }
+    // The group that holds at least 2 of the 3 and is two thirds them.
+    let holding = |built: &Built, three: &BTreeSet<String>| -> Option<usize> {
+        built.groups.iter().position(|group| {
+            let new = group.intersection(three).count();
+            new >= 2 && new * 3 >= group.len() * 2
+        })
+    };
+    for history in History::ALL {
+        let mut tastes = 0;
+        let mut found = 0;
+        let mut marked = 0;
+        let mut false_found = 0;
+        let mut false_marked = 0;
+        let mut others = 0;
+        let mut fresh_marked = 0;
+        let mut fresh_false = 0;
+        let mut fresh_others = 0;
+        for at in 0..kinds.len().min(scale.kinds) {
+            for draw in 0..3_u64 {
+                let mut dice = Dice(
+                    ((0xda7e_u64 << 16) ^ (u64::try_from(at).unwrap_or(0) << 4) ^ (draw << 1)) | 1,
+                );
+                let old: Vec<usize> = (0..3)
+                    .flat_map(|i| {
+                        let books = &kinds[(at + i) % kinds.len()].1;
+                        dice.draw(books, if i == 0 { 14 } else { 13 })
+                    })
+                    .collect();
+                let taken: BTreeSet<usize> = old.iter().copied().collect();
+                let fourth: Vec<usize> = kinds[(at + 3) % kinds.len()]
+                    .1
+                    .iter()
+                    .copied()
+                    .filter(|book| !taken.contains(book))
+                    .collect();
+                let own: Vec<usize> = (0..3)
+                    .flat_map(|i| kinds[(at + i) % kinds.len()].1.iter().copied())
+                    .filter(|book| !taken.contains(book))
+                    .collect();
+                if fourth.len() < 3 || own.len() < 3 {
+                    continue;
+                }
+                for (three, is_new) in [(dice.draw(&fourth, 3), true), (dice.draw(&own, 3), false)]
+                {
+                    let mut history_dice = Dice(dice.roll() | 1);
+                    let (before, after) = history.signals(&mut history_dice, &old, &three);
+                    let first = build(
+                        fixture,
+                        &dated_seeds(fixture, &before, 3.0),
+                        Grouping::Recency,
+                        None,
+                    );
+                    let next = build(
+                        fixture,
+                        &dated_seeds(fixture, &after, 3.0),
+                        Grouping::Recency,
+                        Some(&first),
+                    );
+                    let ids: BTreeSet<String> = three
+                        .iter()
+                        .map(|book| fixture.items[*book].id.clone())
+                        .collect();
+                    let group = holding(&next, &ids);
+                    // An interest continues one of the build before when at
+                    // least half of its works were in that one.
+                    let continues = |g: usize| {
+                        let members = &next.groups[g];
+                        first
+                            .groups
+                            .iter()
+                            .any(|old| old.intersection(members).count() * 2 >= members.len())
+                    };
+                    let marks = |only_fresh: bool| {
+                        let is_marked =
+                            |g: usize| next.profile.axes[g].new && !(only_fresh && continues(g));
+                        let new_axis = group.is_some_and(is_marked);
+                        let stray =
+                            (0..next.profile.axes.len()).any(|g| is_marked(g) && Some(g) != group);
+                        (new_axis, stray)
+                    };
+                    let (new_axis, stray) = marks(false);
+                    let (fresh_axis, fresh_stray) = marks(true);
+                    if is_new {
+                        found += usize::from(group.is_some());
+                        marked += usize::from(new_axis);
+                        others += usize::from(stray);
+                        fresh_marked += usize::from(fresh_axis);
+                        fresh_others += usize::from(fresh_stray);
+                    } else {
+                        false_found += usize::from(group.is_some());
+                        false_marked += usize::from(new_axis || stray);
+                        fresh_false += usize::from(fresh_axis || fresh_stray);
+                    }
+                }
+                tastes += 1;
+            }
+        }
+        let share = |count: usize| float(count) / float(tastes.max(1));
+        writeln!(
+            report,
+            "| {} | {tastes} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} / {:.2} / {:.2} |",
+            history.name(),
+            share(found),
+            share(marked),
+            share(false_found),
+            share(false_marked),
+            share(others),
+            share(fresh_marked),
+            share(fresh_false),
+            share(fresh_others),
+        )
+        .unwrap();
+    }
+}
+
 /// Library-sized tastes: most works held (0.5), 30 finished in two kinds
 /// (3), 5 wished in a third (1.5).
 fn large_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], sizes: &[usize]) {
@@ -1717,6 +2046,7 @@ fn recency_variants() {
     for (label, fixture) in &fixtures {
         writeln!(report, "\n## {label}\n").unwrap();
         new_interest_table(&mut report, fixture, &groupings, &FULL);
+        dated_table(&mut report, fixture, &FULL);
         growth_table(&mut report, fixture, &groupings, &FULL);
         jitter_table(&mut report, fixture, &groupings, &FULL);
     }
