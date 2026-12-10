@@ -831,3 +831,100 @@ async fn a_bookmark_title_with_line_breaks_crosses_as_plain_text() {
         None
     );
 }
+
+#[tokio::test]
+async fn outgoing_pages_stay_within_a_frame() {
+    let (lib, user, _, _) = library(Profile::FirstParty, "B0PERSON11").await;
+    lib.bind_person_link("node:n1", user).await.unwrap();
+    lib.bind_person_link("node:n2", user).await.unwrap();
+    // The longest tags a record may carry, on as many records as a frame.
+    let tags: Vec<String> = (0..bookclerk_node_proto::MAX_PERSON_TAGS)
+        .map(|n| {
+            format!(
+                "{n:02}{}",
+                "t".repeat(bookclerk_node_proto::MAX_PERSON_TAG_BYTES - 2)
+            )
+        })
+        .collect();
+    let records: Vec<PersonRecord> = (0..MAX_PERSON_RECORDS)
+        .map(|n| PersonRecord {
+            hlc: Hlc {
+                ms: 500_000 + u64::try_from(n).unwrap(),
+                counter: 0,
+                origin: "lib-b".into(),
+            },
+            record: PersonState::TitleState {
+                work: ItemRef {
+                    catalog: None,
+                    ids: vec![LookupIdentifier {
+                        scheme: LookupScheme::Asin,
+                        value: format!("B0BIG{n:05}"),
+                        marketplace: "us".into(),
+                    }],
+                },
+                state: Some(TitleState {
+                    finished: true,
+                    rating_overall: None,
+                    rating_performance: None,
+                    rating_story: None,
+                    tags: tags.clone(),
+                }),
+            },
+        })
+        .collect();
+    let receipt = deliver(&lib, "lib-l", "node:n1", user, &records)
+        .await
+        .unwrap();
+    assert_eq!(usize::try_from(receipt.applied).unwrap(), MAX_PERSON_RECORDS);
+    // Forwarded to the other link in pages a receiver parses.
+    let mut after = 0;
+    let mut sent = 0;
+    loop {
+        let page = lib.person_outbox_page("node:n2", after).await.unwrap();
+        let bytes = serde_json::to_vec(&page.records).unwrap();
+        assert!(bytes.len() <= bookclerk_node_proto::MAX_PERSON_BATCH_BYTES);
+        assert!(bookclerk_node_proto::parse_person_records(&bytes, 1_000_000).is_ok());
+        sent += page.records.len();
+        after = page.next;
+        if !page.more {
+            break;
+        }
+        assert!(!page.records.is_empty());
+    }
+    assert_eq!(sent, MAX_PERSON_RECORDS);
+}
+
+#[tokio::test]
+async fn resetting_many_exclusions_marks_each_in_small_batches() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (lib, user, _, _) = library(profile, "B0PERSON12").await;
+        lib.bind_person_link("node:n1", user).await.unwrap();
+        lib.materialize_person_changes("lib-l", 1_000_000)
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(user);
+        for n in 0..60 {
+            let work = TasteWorkId::parse(&format!("work-{n:03}")).unwrap();
+            assert!(lib
+                .set_taste_exclusion(&subject, &work, true)
+                .await
+                .unwrap());
+        }
+        assert!(lib.reset_taste_choices(&subject).await.unwrap(), "{name}");
+        assert!(lib
+            .taste_choices(&subject)
+            .await
+            .unwrap()
+            .excluded
+            .is_empty());
+        let marked = bookclerk_db_exec::query_canonical(
+            lib.db(),
+            "SELECT local_ref FROM person_changes WHERE user_id = ? AND kind = 'exclusion'",
+            [Value::from(user)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(marked.len(), 60, "{name}");
+    }
+}

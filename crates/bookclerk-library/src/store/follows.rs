@@ -284,8 +284,20 @@ impl LibraryStore {
         let notify = choice
             .notify
             .unwrap_or_else(|| mine.first().is_none_or(|k| k.notify != 0));
+        let marker = || {
+            subject_change(
+                subject,
+                PersonKind::Follow,
+                &follow_ref(choice.kind, &entity.id),
+                &now,
+            )
+        };
         let (created_at, previous_wish_track) = match keeper {
             None => {
+                // The upsert is not a host batch, so the marker goes in
+                // before it (a stop after the upsert still leaves one) and
+                // again after it (a pass between the two read the old row).
+                self.note_person_change(marker()).await?;
                 let row = patron_follows::ActiveModel {
                     subject_key: Set(subject_key.clone()),
                     identity_id: Set(identity_id),
@@ -319,6 +331,7 @@ impl LibraryStore {
                     .exec_without_returning(&self.db)
                     .await
                     .map_err(LibraryError::from_db_err)?;
+                self.note_person_change(marker()).await?;
                 (now.clone(), None)
             }
             Some(keeper) => {
@@ -386,6 +399,7 @@ impl LibraryStore {
                     ),
                     head,
                 ));
+                statements.extend(marker());
                 let operation_id = format!("follow-set-{}", Uuid::new_v4());
                 self.execute_host_batch(batch::request(&operation_id, statements))
                     .await?;
@@ -395,13 +409,6 @@ impl LibraryStore {
                 (created_at, Some(previous.wish_track.clone()))
             }
         };
-        self.note_person_change(subject_change(
-            subject,
-            PersonKind::Follow,
-            &follow_ref(choice.kind, &entity.id),
-            &now,
-        ))
-        .await?;
         self.publish_follow_changed(&subject_key, choice.kind, &entity.id, true)
             .await;
         Ok(Some(FollowSet {
@@ -445,22 +452,29 @@ impl LibraryStore {
             None => (vec![id.to_string()], id.to_string()),
         };
         let subject_key = subject.key();
-        let removed = patron_follows::Entity::delete_many()
-            .filter(patron_follows::Column::SubjectKey.eq(subject_key.clone()))
-            .filter(patron_follows::Column::EntityKind.eq(kind.as_str()))
-            .filter(patron_follows::Column::EntityId.is_in(ids))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::from_db_err)?
-            .rows_affected;
-        if removed > 0 {
-            self.note_person_change(subject_change(
-                subject,
-                PersonKind::Follow,
-                &follow_ref(kind, &survivor),
-                &now_rfc3339(),
-            ))
+        // The removal and its change marker are one batch.
+        let marks = vec!["?"; ids.len()].join(", ");
+        let mut params = vec![batch::text(&subject_key), batch::text(kind.as_str())];
+        params.extend(ids.iter().map(|id| batch::text(id)));
+        let mut statements = vec![batch::exec(
+            &format!(
+                "DELETE FROM patron_follows WHERE subject_key = ? \
+                 AND entity_kind = ? AND entity_id IN ({marks})"
+            ),
+            params,
+        )];
+        statements.extend(subject_change(
+            subject,
+            PersonKind::Follow,
+            &follow_ref(kind, &survivor),
+            &now_rfc3339(),
+        ));
+        let operation_id = format!("follow-remove-{}", Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
+        let removed = batch::rows_affected(&reply, 0);
+        if removed > 0 {
             self.publish_follow_changed(&subject_key, kind, &survivor, false)
                 .await;
         }

@@ -40,8 +40,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use bookclerk_node_proto::{
     BookmarkState, EntityIdentifier, EntityKind, EntityRef, FollowState, Hlc, ItemRef,
     LookupIdentifier, LookupScheme, PersonKind, PersonRecord, PersonState, Present, ProgressState,
-    TitleState, MAX_BOOKMARK_TITLE_BYTES, MAX_PERSON_RECORDS, MAX_RATING_TENTHS,
-    MAX_REF_IDENTIFIERS,
+    TitleState, MAX_BOOKMARK_TITLE_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_RECORDS,
+    MAX_RATING_TENTHS, MAX_REF_IDENTIFIERS,
 };
 use bookclerk_plugin_abi::TypedDbStatement;
 use sea_orm::{QueryResult, Value};
@@ -1702,24 +1702,37 @@ impl LibraryStore {
         )
         .await
         .map_err(orm)?;
-        let more = rows.len() > MAX_PERSON_RECORDS;
+        let mut more = rows.len() > MAX_PERSON_RECORDS;
         let mut next = u64::try_from(after).unwrap_or(0);
         let mut picked: BTreeMap<(PersonKind, String), PersonRecord> = BTreeMap::new();
+        // The list's brackets; each record adds its JSON and a comma. The
+        // page stays within what a receiver parses, so it fits a frame.
+        let mut bytes = 2;
         for row in rows.iter().take(MAX_PERSON_RECORDS) {
-            next = u64::try_from(int_col(row, "outbox_id")?).unwrap_or(next);
+            let id = u64::try_from(int_col(row, "outbox_id")?).unwrap_or(next);
             // A record replaced or forgotten since it was queued.
             if text_opt_col(row, "version")?.is_none() {
+                next = id;
                 continue;
             }
-            if let Some(record) = stored_record(row)? {
-                picked.insert(
-                    (record.state.kind(), record.record_key.clone()),
-                    PersonRecord {
-                        hlc: record.hlc,
-                        record: record.state,
-                    },
-                );
+            if let Some(stored) = stored_record(row)? {
+                let key = (stored.state.kind(), stored.record_key);
+                let record = PersonRecord {
+                    hlc: stored.hlc,
+                    record: stored.state,
+                };
+                let size = serde_json::to_vec(&record)
+                    .map_err(|err| LibraryError::Other(err.into()))?
+                    .len()
+                    + 1;
+                if !picked.is_empty() && bytes + size > MAX_PERSON_BATCH_BYTES {
+                    more = true;
+                    break;
+                }
+                bytes += size;
+                picked.insert(key, record);
             }
+            next = id;
         }
         Ok(PersonOutboxPage {
             records: picked.into_values().collect(),

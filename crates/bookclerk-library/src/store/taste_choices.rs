@@ -698,22 +698,46 @@ impl LibraryStore {
     pub async fn reset_taste_choices(&self, subject: &DiscoverSubject) -> Result<bool> {
         let before = self.taste_choices(subject).await?;
         let rebuild = !before.excluded.is_empty() || before.library_prior == LibraryPrior::Off;
+        // Each work no longer left out follows the person as taken back.
+        // The deletion is not one batch with its markers (there may be
+        // hundreds), so they are written before it (a stop after the
+        // deletion still leaves them) and again after it (a pass between
+        // the two read the rows still there), in small batches.
+        self.note_exclusion_changes(subject, &before.excluded)
+            .await?;
         self.forget_taste_choices(&subject.key()).await?;
+        self.note_exclusion_changes(subject, &before.excluded)
+            .await?;
         if rebuild {
-            let now = now_str();
-            let mut statements = touch_settings(&subject.key(), &now);
-            // Each work no longer left out follows the person as taken back.
-            statements.extend(
-                before
-                    .excluded
-                    .iter()
-                    .flat_map(|work| subject_change(subject, PersonKind::Exclusion, work, &now)),
-            );
+            let statements = touch_settings(&subject.key(), &now_str());
             let operation_id = format!("taste-choices-reset-{}", uuid::Uuid::new_v4());
             self.execute_host_batch(batch::request(&operation_id, statements))
                 .await?;
         }
         Ok(rebuild)
+    }
+
+    /// Writes an exclusion change marker for each of `works`, a few dozen
+    /// statements a batch.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn note_exclusion_changes(
+        &self,
+        subject: &DiscoverSubject,
+        works: &BTreeSet<String>,
+    ) -> Result<()> {
+        let now = now_str();
+        let works: Vec<&String> = works.iter().collect();
+        for chunk in works.chunks(20) {
+            let statements: Vec<_> = chunk
+                .iter()
+                .flat_map(|work| subject_change(subject, PersonKind::Exclusion, work, &now))
+                .collect();
+            self.note_person_change(statements).await?;
+        }
+        Ok(())
     }
 
     /// Deletes every taste choice of `subject_key`, for a reset or a
