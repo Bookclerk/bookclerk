@@ -713,13 +713,7 @@ fn build_floored(
     // with no build before, none is new.
     let profile = match previous {
         Some(previous) => profile.continuing(&previous.profile),
-        None => {
-            let mut profile = profile;
-            for axis in &mut profile.axes {
-                axis.new = false;
-            }
-            profile
-        }
+        None => profile.without_new(),
     };
     let groups: Vec<BTreeSet<String>> = profile
         .axes

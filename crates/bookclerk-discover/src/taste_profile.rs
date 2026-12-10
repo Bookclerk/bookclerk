@@ -1318,6 +1318,18 @@ impl SemanticProfile {
         self
     }
 
+    /// The profile with no axis marked new, its revision computed again
+    /// for what it now holds: a taste's first profile, which has no
+    /// profile before it to tell a new interest from an old one by.
+    #[must_use]
+    pub(crate) fn without_new(mut self) -> Self {
+        for axis in &mut self.axes {
+            axis.new = false;
+        }
+        self.revision = self.digest();
+        self
+    }
+
     /// Whether the axes were measured against a background of books, as
     /// only the evaluation harness does.
     #[must_use]
@@ -1910,7 +1922,7 @@ impl ProfileInputs {
         let previous: Option<Vec<Vec<f32>>> = earlier
             .filter(|earlier| earlier.space.is(space))
             .map(|earlier| earlier.axes.iter().map(|a| a.centroid.clone()).collect());
-        let mut profile = profile_of(
+        let profile = profile_of(
             space,
             self.axis_seeds,
             self.books,
@@ -1922,11 +1934,10 @@ impl ProfileInputs {
         // With no profile before it nothing tells a new interest from an
         // old one whose works were listened to lately: none is new.
         if earlier.is_none() {
-            for axis in &mut profile.axes {
-                axis.new = false;
-            }
+            profile.without_new()
+        } else {
+            profile
         }
-        profile
     }
 }
 
@@ -2377,6 +2388,13 @@ mod tests {
         let arrived = profile.clone().continuing(&without_newest);
         let arrived: Vec<bool> = arrived.axes.iter().map(|axis| axis.new).collect();
         assert_eq!(arrived, new);
+        // A first profile has none marked, and still reads back: its
+        // revision is that of what it holds.
+        let first = profile.clone().without_new();
+        assert!(first.axes.iter().all(|axis| !axis.new));
+        assert_ne!(first.revision, profile.revision);
+        let read = SemanticProfile::decode(&first.encode().unwrap()).expect("it reads back");
+        assert_eq!(read.revision, first.revision);
     }
 
     /// A member that counts `weight`.
