@@ -189,3 +189,13 @@ export function openLibraryEditionId(olid: string): Promise<CatalogId> {
 export function openLibraryWorkId(olid: string): Promise<CatalogId> {
   return derivedId("work", `ol:${olid}`);
 }
+
+/**
+ * Id of an Open Library author.
+ *
+ * @param olid - The author's id, such as `OL1A`.
+ * @returns The id.
+ */
+export function openLibraryPersonId(olid: string): Promise<CatalogId> {
+  return derivedId("person", `ol:${olid}`);
+}

@@ -7,6 +7,9 @@ import { describe, it } from "vitest";
 import { compareBytes } from "./identifiers.ts";
 import {
   buildRun,
+  mergeSorted,
+  capNameRows,
+  FIRST_NAME_SCHEME,
   packRows,
   PARTITIONS,
   partitionShards,
@@ -124,5 +127,60 @@ describe("index runs", () => {
     assert.ok(!validOffsets([...good.slice(0, -1), -1]));
     assert.ok(!validOffsets([...good.slice(0, -1), "1"]));
     assert.ok(!validOffsets([...good.slice(0, -1), 0.5]));
+  });
+});
+
+describe("capNameRows", () => {
+  it("keeps at most max rows per name key and every identifier row", () => {
+    const key = (b: number): Uint8Array => new Uint8Array(16).fill(b);
+    const cid = (n: number): Uint8Array => new Uint8Array(16).fill(n);
+    const rows: IndexRow[] = [];
+    for (let n = 0; n < 5; n++) rows.push({ key: key(1), scheme: 1, cid: cid(n) });
+    for (let n = 0; n < 5; n++) rows.push({ key: key(2), scheme: FIRST_NAME_SCHEME, cid: cid(n) });
+    for (let n = 0; n < 2; n++)
+      rows.push({ key: key(3), scheme: FIRST_NAME_SCHEME + 1, cid: cid(n) });
+    const sorted = sortPacked(packRows(rows));
+    const capped = capNameRows(sorted, 3);
+    const kept = unpackRows(capped, 0, capped.length);
+    assert.equal(kept.filter((r) => r.key[0] === 1).length, 5);
+    assert.deepEqual(
+      kept.filter((r) => r.key[0] === 2).map((r) => r.cid[0]),
+      [0, 1, 2],
+    );
+    assert.equal(kept.filter((r) => r.key[0] === 3).length, 2);
+    assert.equal(capNameRows(sorted, 5), sorted);
+    assert.throws(() => capNameRows(new Uint8Array(5)), RangeError);
+  });
+});
+
+describe("mergeSorted", () => {
+  it("matches sorting the concatenation", () => {
+    const rand = rng(7);
+    const parts: Uint8Array[] = [];
+    const all: IndexRow[] = [];
+    for (let p = 0; p < 9; p++) {
+      const rows: IndexRow[] = [];
+      for (let n = Math.floor(rand() * 40); n > 0; n--) {
+        const row = {
+          key: new Uint8Array(16).map(() => Math.floor(rand() * 4)),
+          scheme: 1 + Math.floor(rand() * 3),
+          cid: new Uint8Array(16).map(() => Math.floor(rand() * 3)),
+        };
+        rows.push(row);
+        all.push(row);
+      }
+      parts.push(sortPacked(packRows(rows)));
+    }
+    assert.deepEqual(mergeSorted(parts), sortPacked(packRows(all)));
+    assert.deepEqual(mergeSorted([]), new Uint8Array(0));
+  });
+
+  it("refuses parts that are cut or unsorted", () => {
+    assert.throws(() => mergeSorted([new Uint8Array(5)]), RangeError);
+    const rows = packRows([
+      { key: new Uint8Array(16).fill(2), scheme: 1, cid: new Uint8Array(16) },
+      { key: new Uint8Array(16).fill(1), scheme: 1, cid: new Uint8Array(16) },
+    ]);
+    assert.throws(() => mergeSorted([rows]), /not sorted/);
   });
 });

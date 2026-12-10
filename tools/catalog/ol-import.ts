@@ -15,8 +15,10 @@
 //    objects per partition rather than thousands.
 // 3. Partition: each of 256 steps reads its slice of every merged run,
 //    sorts it, and writes its 16 index shards under `index/<generation>/`.
-// 4. Publish: the manifest is rewritten to name the new generation, and
-//    the scratch objects are deleted.
+// 4. Names: the name runs each decoding step wrote beside its index run
+//    become the sorted autocomplete files (name-import.ts).
+// 5. Publish: the manifest is rewritten to name the new generation and
+//    list its files, and the scratch objects are deleted.
 //
 // A first step claims the generation for this import, and refuses one that
 // another import claimed, that is live, or that already has index files:
@@ -34,17 +36,29 @@ import {
   type Checkpoint,
 } from "./inflate.ts";
 import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
-import { openLibraryEditionId } from "./ids.ts";
+import { openLibraryEditionId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
 import {
   buildRun,
   PARTITIONS,
+  capNameRows,
   partitionShards,
   ROW_BYTES,
-  runFromPacked,
-  sortPacked,
+  mergeSorted,
+  runFromSorted,
   unpackRows,
   validOffsets,
 } from "./index-runs.ts";
+import {
+  NAME_PARTITIONS,
+  nameGroups,
+  nameMergeStep,
+  namePartitionStep,
+  namePlanStep,
+  nameScratchPath,
+} from "./name-import.ts";
+import type { NameFile } from "./name-files.ts";
+import { buildNameRun, NAME_SETS, type NameEntry, type NameSet } from "./name-runs.ts";
+import { NAME_KINDS, nameForms, nameKeys, type NameKind } from "./names.ts";
 import { parseDumpLine, type SkipReason } from "./ol-dump.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
@@ -79,8 +93,14 @@ export const DEFAULT_LIMITS: DecodeLimits = {
   maxCarry: MAX_CARRY,
 };
 
-/** Most decoding steps one import takes, well under the Workflow step limit. */
-export const MAX_DECODE_STEPS = 9000;
+/** Most steps one Workflow instance may take: the Workflows step limit. */
+export const MAX_STEPS = 10_000;
+
+/** Scratch objects one cleanup step deletes, unless fewer are left. */
+export const CLEANUP_BATCH = 1000;
+
+/** Scratch objects each decoding step writes: its run, two name runs and its state. */
+const DECODE_OBJECTS = 4;
 
 /** Most runs merged into one by a merge step. */
 export const MERGE_GROUP = 16;
@@ -88,11 +108,10 @@ export const MERGE_GROUP = 16;
 /**
  * Most bytes of runs one merge step reads (unless a single run is larger).
  *
- * A merge holds its inputs, their concatenation, the sort's order arrays
- * and its output at once, about four times this, which keeps it well under
- * a Worker isolate's 128 MB.
+ * A merge holds its inputs and its output at once (mergeSorted), about
+ * twice this, which keeps it well under a Worker isolate's 128 MB.
  */
-export const MERGE_BYTES = 20 * 1024 * 1024;
+export const MERGE_BYTES = 32 * 1024 * 1024;
 
 /** A merge step's share of the decoding runs. */
 export interface MergeGroup {
@@ -100,6 +119,80 @@ export interface MergeGroup {
   readonly first: number;
   /** Partition offsets of its runs, one per decoding step from `first`. */
   readonly runs: readonly number[][];
+}
+
+/**
+ * Counts merge groups as runs arrive, by the rule mergeGroups and
+ * nameGroups apply to a whole list, so an import can foresee its merge
+ * steps while it is still decoding.
+ */
+export class GroupCounter {
+  /** Groups opened so far. */
+  groups = 0;
+  /** Runs in the open group that count toward MERGE_GROUP. */
+  private runs = 0;
+  /** Bytes in the open group. */
+  private bytes = 0;
+  /** Most bytes in one group. */
+  private readonly budget: number;
+  /** Whether empty runs open no group and do not count. */
+  private readonly skipEmpty: boolean;
+
+  /**
+   * Starts an empty count.
+   *
+   * @param budget - Most bytes in one group, as mergeGroups and nameGroups take it.
+   * @param skipEmpty - Whether empty runs open no group and do not count,
+   *   as in nameGroups.
+   */
+  constructor(budget: number = MERGE_BYTES, skipEmpty = false) {
+    this.budget = budget;
+    this.skipEmpty = skipEmpty;
+  }
+
+  /**
+   * Counts the next run.
+   *
+   * @param size - The run's size in bytes.
+   */
+  add(size: number): void {
+    if (this.skipEmpty && size === 0) return;
+    if (this.runs > 0 && (this.runs >= MERGE_GROUP || this.bytes + size > this.budget)) {
+      this.runs = 0;
+      this.bytes = 0;
+    }
+    if (this.runs === 0) this.groups++;
+    this.runs++;
+    this.bytes += size;
+  }
+}
+
+/** What an import has decoded so far, for counting the steps it needs. */
+export interface StepCounts {
+  /** Decoding steps taken. */
+  readonly decode: number;
+  /** Merge groups of the index runs. */
+  readonly indexGroups: number;
+  /** Merge groups of each name set's runs, in NAME_SETS order. */
+  readonly nameGroups: readonly number[];
+}
+
+/**
+ * Workflow steps an import needs if decoding stopped here: the claim, the
+ * decoding steps, each phase's steps at most, publication and cleanup.
+ *
+ * @param counts - What has been decoded so far.
+ * @returns The number of steps.
+ */
+export function stepsNeeded(counts: StepCounts): number {
+  const names = counts.nameGroups.reduce((n, groups) => n + groups + 1 + NAME_PARTITIONS, 0);
+  const objects =
+    DECODE_OBJECTS * counts.decode +
+    counts.indexGroups +
+    counts.nameGroups.reduce((n, groups) => n + 2 * groups + 1, 0);
+  // The last cleanup step finds nothing left and ends the loop.
+  const cleanup = Math.ceil(objects / CLEANUP_BATCH) + 1;
+  return 1 + counts.decode + counts.indexGroups + PARTITIONS + names + 1 + cleanup;
 }
 
 /**
@@ -178,6 +271,12 @@ export interface ImportParams {
    * archive.org; never a `latest` link, which moves to the next dump.
    */
   readonly url: string;
+  /**
+   * HTTPS URL of the authors dump of the same date, under the same rules;
+   * its names become person keys. Optional: without it the generation has
+   * no person keys.
+   */
+  readonly authorsUrl?: string;
 }
 
 /** Hosts the dump may be fetched from: Open Library and its archive.org mirror. */
@@ -191,15 +290,32 @@ const DUMP_HOSTS = /^(?:openlibrary\.org|archive\.org|[a-z0-9-]+\.us\.archive\.o
  */
 export function parseImportParams(value: unknown): ImportParams | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { generation, url } = value as Record<string, unknown>;
+  const { generation, url, authorsUrl } = value as Record<string, unknown>;
   if (typeof generation !== "string" || !/^[a-z0-9-]{1,40}$/.test(generation)) return undefined;
-  if (typeof url !== "string" || !URL.canParse(url)) return undefined;
+  if (!dumpUrl(url)) return undefined;
+  if (authorsUrl === undefined) return { generation, url };
+  if (!dumpUrl(authorsUrl) || authorsUrl === url) return undefined;
+  return { generation, url, authorsUrl };
+}
+
+/**
+ * Whether a value is a URL a dump may be fetched from: HTTPS on an allowed
+ * host, no port, query or user, and not a `latest` link.
+ *
+ * @param url - Untrusted value.
+ * @returns True when it is.
+ */
+function dumpUrl(url: unknown): url is string {
+  if (typeof url !== "string" || !URL.canParse(url)) return false;
   const parsed = new URL(url);
-  if (parsed.protocol !== "https:" || !DUMP_HOSTS.test(parsed.hostname) || parsed.port !== "")
-    return undefined;
-  if (/latest/i.test(parsed.pathname) || parsed.search !== "" || parsed.username !== "")
-    return undefined;
-  return { generation, url };
+  return (
+    parsed.protocol === "https:" &&
+    DUMP_HOSTS.test(parsed.hostname) &&
+    parsed.port === "" &&
+    !/latest/i.test(parsed.pathname) &&
+    parsed.search === "" &&
+    parsed.username === ""
+  );
 }
 
 /** Lines skipped, by reason. */
@@ -211,10 +327,14 @@ export interface DecodeResult {
   readonly done: boolean;
   /** Editions read in this step. */
   readonly editions: number;
+  /** Authors read in this step. */
+  readonly people: number;
   /** Index rows written in this step. */
   readonly rows: number;
   /** Partition offsets of this step's run (index-runs.ts). */
   readonly offsets: number[];
+  /** Bytes of this step's name run of each set, in NAME_SETS order. */
+  readonly nameSizes: number[];
   /** Lines skipped in this step, by reason. */
   readonly skipped: SkipCounts;
 }
@@ -332,29 +452,110 @@ export function decodeState(bytes: Uint8Array): DecodeState {
   };
 }
 
+/** Most alternate names of one author that get keys. */
+export const MAX_ALTERNATE_NAMES = 8;
+
+/** Most series statements of one edition that get keys. */
+export const MAX_SERIES = 8;
+
+/** What one dump line gave the index and the autocomplete files. */
+interface LineRows {
+  /** What the line was. */
+  readonly kind: "edition" | "person";
+  /** Its index rows. */
+  readonly rows: IndexRow[];
+  /** Its entries for the set sorted by name. */
+  readonly names: NameEntry[];
+  /** Its entries for the set sorted by phonetic code. */
+  readonly sounds: NameEntry[];
+}
+
 /**
- * Index rows of one dump line: one per identifier of an edition.
+ * Adds the name keys and autocomplete entries of some names, all pointing
+ * at one id.
+ *
+ * @param out - Rows and entries to add to.
+ * @param kind - What the names name.
+ * @param names - The names; duplicates add duplicate rows, which the run
+ *   sorts fold.
+ * @param cid - The id they point at.
+ */
+async function pushNames(
+  out: LineRows,
+  kind: NameKind,
+  names: Iterable<string>,
+  cid: Uint8Array,
+): Promise<void> {
+  const code = NAME_KINDS[kind];
+  for (const name of new Set(names)) {
+    const forms = nameForms(kind, name);
+    if (forms === undefined) continue;
+    for (const { key, scheme } of await nameKeys(kind, name)) out.rows.push({ key, scheme, cid });
+    out.names.push({ key: forms.normalized, name: "", kind: code, cid });
+    out.sounds.push({ key: forms.phonetic, name: forms.normalized, kind: code, cid });
+  }
+}
+
+/**
+ * Index rows of one dump line.
+ *
+ * - An edition gets one row per identifier, pointing at itself, and the
+ *   exact and phonetic keys of its title (and of its title with its
+ *   subtitle) and of its series, pointing at its work, so the partition
+ *   sort folds the editions of a work into one row per name. An edition
+ *   that names no work gets no name keys: name rows hold work or person
+ *   ids only, so a row's scheme alone says what its id names.
+ * - An author gets the keys of its name and of up to MAX_ALTERNATE_NAMES
+ *   other names, pointing at its person id.
  *
  * @param line - The line.
  * @param skipped - Skip counts to add to.
- * @returns The rows, empty for a line that is not an edition.
+ * @returns The rows, or undefined for a line that is neither.
  */
-async function lineRows(line: string, skipped: SkipCounts): Promise<IndexRow[] | undefined> {
+async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | undefined> {
   const parsed = parseDumpLine(line);
   if (!parsed.ok) {
     skipped[parsed.reason] = (skipped[parsed.reason] ?? 0) + 1;
     return undefined;
   }
   const record = parsed.record;
-  if (record.type !== "edition") return undefined;
+  switch (record.type) {
+    case "author": {
+      const out: LineRows = { kind: "person", rows: [], names: [], sounds: [] };
+      const cid = (await openLibraryPersonId(record.olid)).bytes;
+      await pushNames(
+        out,
+        "person",
+        [record.name, ...record.alternateNames.slice(0, MAX_ALTERNATE_NAMES)],
+        cid,
+      );
+      return out;
+    }
+    case "edition":
+      break;
+    case "work":
+    case "redirect":
+    case "delete":
+      return undefined;
+  }
+  const out: LineRows = { kind: "edition", rows: [], names: [], sounds: [] };
   const cid = (await openLibraryEditionId(record.olid)).bytes;
-  return Promise.all(
+  for (const row of await Promise.all(
     record.identifiers.map(async (id) => ({
       key: await indexKey(id),
       scheme: SCHEMES[id.scheme],
       cid,
     })),
-  );
+  ))
+    out.rows.push(row);
+  const work = record.works[0];
+  if (work === undefined) return out;
+  const workCid = (await openLibraryWorkId(work)).bytes;
+  const titles = [record.title];
+  if (record.subtitle !== undefined) titles.push(`${record.title} ${record.subtitle}`);
+  await pushNames(out, "title", titles, workCid);
+  await pushNames(out, "series", record.series.slice(0, MAX_SERIES), workCid);
+  return out;
 }
 
 /**
@@ -398,6 +599,8 @@ async function firstState(source: Source): Promise<DecodeState> {
  * @param generation - The generation being built.
  * @param step - This step's number, from 0.
  * @param limits - Step sizes; DEFAULT_LIMITS unless a test needs others.
+ * @param first - The step that starts this dump: it decodes from the gzip
+ *   header, and later steps from the state the step before saved.
  * @returns What the step wrote.
  * @throws InflateError when the dump is not valid gzip, and Error when a
  *   DEFLATE block does not fit in one fetch or the previous state is missing.
@@ -408,9 +611,10 @@ export async function decodeStep(
   generation: string,
   step: number,
   limits: DecodeLimits = DEFAULT_LIMITS,
+  first = 0,
 ): Promise<DecodeResult> {
   let state: DecodeState;
-  if (step === 0) {
+  if (step === first) {
     state = await firstState(source);
   } else {
     const saved = await store.get(scratchPath(generation, "state", step - 1));
@@ -468,21 +672,32 @@ export async function decodeStep(
   // decoded text as one string.
   const decoder = new TextDecoder();
   const rows: IndexRow[] = [];
+  const entries: Record<NameSet, NameEntry[]> = { names: [], sounds: [] };
   let editions = 0;
+  let people = 0;
   while (start < end) {
     const newline = bytes.indexOf(0x0a, start);
     const stop = newline < 0 || newline >= end ? end : newline;
     if (stop > start) {
       const found = await lineRows(decoder.decode(bytes.subarray(start, stop)), skipped);
       if (found !== undefined) {
-        editions++;
-        for (const row of found) rows.push(row);
+        if (found.kind === "edition") editions++;
+        else people++;
+        for (const row of found.rows) rows.push(row);
+        for (const entry of found.names) entries.names.push(entry);
+        for (const entry of found.sounds) entries.sounds.push(entry);
       }
     }
     start = stop + 1;
   }
   const run = buildRun(rows);
   await store.put(scratchPath(generation, "run", step), run.bytes);
+  const nameSizes: number[] = [];
+  for (const set of NAME_SETS) {
+    const nameRun = buildNameRun(entries[set]);
+    await store.put(nameScratchPath(generation, set, "run", step), nameRun);
+    nameSizes.push(nameRun.length);
+  }
   await store.put(
     scratchPath(generation, "state", step),
     encodeState({ checkpoint, carry, skipping }),
@@ -490,7 +705,9 @@ export async function decodeStep(
   return {
     done: checkpoint.done,
     editions,
+    people,
     rows: run.bytes.length / ROW_BYTES,
+    nameSizes,
     offsets: run.offsets,
     skipped,
   };
@@ -582,28 +799,11 @@ export async function mergeStep(
       return bytes;
     }),
   );
-  const all = concatAll(parts);
-  // Drop the inputs before sorting, so only the concatenation is held.
+  // Each run is sorted, so a k-way merge holds only the inputs and the output.
+  const run = runFromSorted(mergeSorted(parts));
   parts.length = 0;
-  const run = runFromPacked(all);
   await store.put(scratchPath(generation, "merged", group), run.bytes);
   return run.offsets;
-}
-
-/**
- * Concatenates byte strings.
- *
- * @param parts - The parts.
- * @returns One buffer.
- */
-function concatAll(parts: readonly Uint8Array[]): Uint8Array {
-  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const part of parts) {
-    all.set(part, at);
-    at += part.length;
-  }
-  return all;
 }
 
 /**
@@ -645,10 +845,10 @@ export async function partitionStep(
     );
     parts.push(...fetched);
   }
-  const all = concatAll(parts);
+  const merged = mergeSorted(parts);
   parts.length = 0;
   const sizes: number[] = [];
-  const sorted = sortPacked(all);
+  const sorted = capNameRows(merged);
   for (const { shard, start, end } of partitionShards(sorted, partition)) {
     if (end === start) {
       sizes.push(0);
@@ -667,29 +867,40 @@ export async function partitionStep(
  * @param store - The bucket.
  * @param generation - The generation built.
  * @param partitionSizes - Each partition step's shard sizes, by partition.
+ * @param names - Each set's name files, in key order.
  * @throws RangeError when there is not one size per shard.
  */
 export async function publishStep(
   store: Store,
   generation: string,
   partitionSizes: readonly number[][],
+  names: Readonly<Record<NameSet, readonly NameFile[]>> = { names: [], sounds: [] },
 ): Promise<void> {
   const indexSizes = partitionSizes.flat();
   if (partitionSizes.length !== PARTITIONS || indexSizes.length !== INDEX_SHARDS)
     throw new RangeError("one size per index shard is needed");
-  const manifest = { version: 1, generation, indexSizes };
+  const manifest = { version: 1, generation, indexSizes, names };
   await store.put(MANIFEST_KEY, new TextEncoder().encode(JSON.stringify(manifest)));
 }
 
 /**
- * Deletes an import's scratch objects, up to 1,000 a call.
+ * Deletes CLEANUP_BATCH of an import's scratch objects, or all that are
+ * left. A listing may return a short page while more objects remain, so
+ * the step lists on until it has a full batch; stepsNeeded counts on it.
  *
  * @param store - The bucket.
  * @param generation - The generation built.
- * @returns True when nothing is left to delete.
+ * @returns True when nothing was left to delete.
  */
 export async function cleanupStep(store: Store, generation: string): Promise<boolean> {
-  const { keys } = await store.list(`import/${generation}/`);
+  const prefix = `import/${generation}/`;
+  const keys: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await store.list(prefix, cursor);
+    for (const key of page.keys) if (keys.length < CLEANUP_BATCH) keys.push(key);
+    cursor = page.cursor;
+  } while (cursor !== undefined && keys.length < CLEANUP_BATCH);
   if (keys.length > 0) await store.delete(keys);
   return keys.length === 0;
 }
@@ -708,6 +919,8 @@ export interface ImportSummary {
   readonly steps: number;
   /** Editions read. */
   readonly editions: number;
+  /** Authors read. */
+  readonly people: number;
   /** Index rows written. */
   readonly rows: number;
   /** Lines skipped, by reason. */
@@ -720,12 +933,14 @@ export interface ImportSummary {
  * @param params - What to import.
  * @param step - Runs the steps.
  * @param store - The bucket.
- * @param source - The dump.
+ * @param source - The editions dump.
  * @param limits - Decoding step sizes; DEFAULT_LIMITS unless a test needs others.
  * @param owner - Who is importing (the Workflow instance id); only that
  *   owner may build the generation.
+ * @param authors - The authors dump, decoded after the editions; none when
+ *   the import has no authorsUrl.
  * @returns A summary.
- * @throws Error when the dump needs more than MAX_DECODE_STEPS steps.
+ * @throws Error as soon as the dumps would need more than MAX_STEPS steps.
  */
 export async function runImport(
   params: ImportParams,
@@ -734,24 +949,48 @@ export async function runImport(
   source: Source,
   limits: DecodeLimits = DEFAULT_LIMITS,
   owner = "import",
+  authors?: Source,
 ): Promise<ImportSummary> {
   const { generation } = params;
   await step.do("check generation", () => checkGenerationStep(store, generation, owner));
   const runs: number[][] = [];
+  const nameSizes: number[][] = [];
   let editions = 0;
+  let people = 0;
   let rows = 0;
   const skipped: SkipCounts = {};
-  for (let n = 0; ; n++) {
-    if (n >= MAX_DECODE_STEPS) throw new Error("the dump needs too many decoding steps");
-    const result = await step.do(`decode ${n}`, () =>
-      decodeStep(store, source, generation, n, limits),
-    );
-    runs.push(result.offsets);
-    editions += result.editions;
-    rows += result.rows;
-    for (const [reason, count] of Object.entries(result.skipped) as [keyof SkipCounts, number][])
-      skipped[reason] = (skipped[reason] ?? 0) + count;
-    if (result.done) break;
+  // Merge groups are counted as runs arrive, so an import too large for
+  // one Workflow fails while decoding rather than after it.
+  const indexGroups = new GroupCounter();
+  const nameCounters = NAME_SETS.map(() => new GroupCounter(MERGE_BYTES, true));
+  // Each dump's steps continue the numbering, so every run and state has
+  // its own scratch object; a dump's first step starts from its header.
+  const dumps: [string, Source][] = [["decode", source]];
+  if (authors !== undefined) dumps.push(["decode authors", authors]);
+  for (const [label, dump] of dumps) {
+    const first = runs.length;
+    for (let n = first; ; n++) {
+      const result = await step.do(`${label} ${n}`, () =>
+        decodeStep(store, dump, generation, n, limits, first),
+      );
+      runs.push(result.offsets);
+      nameSizes.push(result.nameSizes);
+      indexGroups.add(result.rows * ROW_BYTES);
+      nameCounters.forEach((counter, s) => counter.add(result.nameSizes[s] ?? 0));
+      const needed = stepsNeeded({
+        decode: runs.length,
+        indexGroups: indexGroups.groups,
+        nameGroups: nameCounters.map((c) => c.groups),
+      });
+      if (needed > MAX_STEPS)
+        throw new Error(`the dumps need more than ${MAX_STEPS} Workflow steps`);
+      editions += result.editions;
+      people += result.people;
+      rows += result.rows;
+      for (const [reason, count] of Object.entries(result.skipped) as [keyof SkipCounts, number][])
+        skipped[reason] = (skipped[reason] ?? 0) + count;
+      if (result.done) break;
+    }
   }
   const merged: number[][] = [];
   for (const [g, { first, runs: group }] of mergeGroups(runs).entries()) {
@@ -761,9 +1000,35 @@ export async function runImport(
   for (let p = 0; p < PARTITIONS; p++) {
     sizes.push(await step.do(`partition ${p}`, () => partitionStep(store, generation, p, merged)));
   }
-  await step.do("publish", () => publishStep(store, generation, sizes));
+  const names: Partial<Record<NameSet, NameFile[]>> = {};
+  for (const [s, set] of NAME_SETS.entries()) {
+    const merged: number[] = [];
+    for (const [g, { first, sizes: group }] of nameGroups(
+      nameSizes.map((n) => n[s] ?? 0),
+    ).entries())
+      merged.push(
+        await step.do(`merge ${set} ${g}`, () =>
+          nameMergeStep(store, generation, set, g, first, group),
+        ),
+      );
+    const parts = await step.do(`plan ${set}`, () => namePlanStep(store, generation, set, merged));
+    const files: NameFile[] = [];
+    for (let p = 0; p < parts; p++)
+      files.push(
+        ...(await step.do(`partition ${set} ${p}`, () =>
+          namePartitionStep(store, generation, set, p),
+        )),
+      );
+    names[set] = files;
+  }
+  await step.do("publish", () =>
+    publishStep(store, generation, sizes, {
+      names: names.names ?? [],
+      sounds: names.sounds ?? [],
+    }),
+  );
   for (let n = 0; ; n++) {
     if (await step.do(`cleanup ${n}`, () => cleanupStep(store, generation))) break;
   }
-  return { generation, steps: runs.length, editions, rows, skipped };
+  return { generation, steps: runs.length, editions, people, rows, skipped };
 }

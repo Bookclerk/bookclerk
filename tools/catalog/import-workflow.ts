@@ -173,6 +173,7 @@ export function startImport(
     httpSource(params.url, fetcher),
     DEFAULT_LIMITS,
     instanceId,
+    params.authorsUrl === undefined ? undefined : httpSource(params.authorsUrl, fetcher),
   );
 }
 
