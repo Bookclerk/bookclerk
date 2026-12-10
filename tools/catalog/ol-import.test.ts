@@ -6,11 +6,24 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { indexKey, SCHEMES, INDEX_SHARDS } from "./identifiers.ts";
-import { openLibraryEditionId, openLibraryPersonId, openLibraryWorkId } from "./ids.ts";
+import {
+  openLibraryEditionId,
+  openLibraryPersonId,
+  openLibraryWorkId,
+  type CatalogId,
+} from "./ids.ts";
 import { crc32, InflateError } from "./inflate.ts";
 import { capNameRows, packRows, sortPacked } from "./index-runs.ts";
-import { buildNameRun, decodeNameRun, type NameEntry, type NameSet } from "./name-runs.ts";
-import { NAME_KINDS, nameForms, nameKeys, type KindCode, type NameKind } from "./names.ts";
+import {
+  buildNameRun,
+  decodeNameRun,
+  type EntryKind,
+  type NameEntry,
+  type NameSet,
+  type RunSet,
+} from "./name-runs.ts";
+import { NAME_KINDS, nameForms, nameKeys, type NameKind } from "./names.ts";
+import { editionData, personData, recordKey, workData } from "./records.ts";
 import { parseDumpLine } from "./ol-dump.ts";
 import {
   checkGenerationStep,
@@ -180,7 +193,9 @@ function dumpText(count: number, seed: number): string {
           : "";
       const works =
         rand() < 0.1 ? "" : `"works":[{"key":"/works/OL${1 + Math.floor(rand() * 50)}W"}],`;
-      const body = `{"title":"${title}"${subtitle}${series},${works}"lccn":["${n}"]${isbn}}`;
+      const authors =
+        rand() < 0.3 ? `"authors":[{"key":"/authors/OL${1 + Math.floor(rand() * 40)}A"}],` : "";
+      const body = `{"title":"${title}"${subtitle}${series},${works}${authors}"lccn":["${n}"]${isbn}}`;
       lines.push(`/type/edition\t/books/OL${n}M\t2\t2020-01-01\t${body}`);
     }
   }
@@ -218,6 +233,59 @@ function authorsText(count: number, seed: number): string {
     }
   }
   return lines.join("\n") + "\n";
+}
+
+/**
+ * A works dump: works with titles, authors and subjects, plus junk lines.
+ *
+ * @param count - Lines.
+ * @param seed - PRNG seed.
+ * @returns The dump text.
+ */
+function worksText(count: number, seed: number): string {
+  const rand = rng(seed);
+  const lines: string[] = [];
+  for (let n = 1; n <= count; n++) {
+    if (rand() < 0.05) lines.push("junk");
+    else
+      lines.push(
+        `/type/work\t/works/OL${n}W\t4\t2020-01-01\t{"title":"Work ${n}","authors":[{"author":{"key":"/authors/OL${n}A"}}],"subjects":["Subject ${n % 7}"]}`,
+      );
+  }
+  return lines.join("\n") + "\n";
+}
+
+/**
+ * The oracle for the record files: every record entry of the dumps, sorted
+ * and without duplicates.
+ *
+ * @param text - The dumps.
+ * @returns The entries.
+ */
+async function expectedRecords(text: string): Promise<NameEntry[]> {
+  const out: NameEntry[] = [];
+  const persons = (olids: readonly string[]): Promise<CatalogId[]> =>
+    Promise.all(olids.map(openLibraryPersonId));
+  for (const line of text.split("\n")) {
+    const parsed = parseDumpLine(line);
+    if (!parsed.ok) continue;
+    const r = parsed.record;
+    if (r.type === "author") {
+      const cid = (await openLibraryPersonId(r.olid)).bytes;
+      out.push({ key: recordKey(cid), name: JSON.stringify(personData(r)), kind: 3, cid });
+    } else if (r.type === "work") {
+      const cid = (await openLibraryWorkId(r.olid)).bytes;
+      const data = workData(r, await persons(r.authors));
+      out.push({ key: recordKey(cid), name: JSON.stringify(data), kind: 2, cid });
+    } else if (r.type === "edition") {
+      const cid = (await openLibraryEditionId(r.olid)).bytes;
+      const work = r.works[0] === undefined ? undefined : await openLibraryWorkId(r.works[0]);
+      const data = editionData(r, work, await persons(r.authors));
+      out.push({ key: recordKey(cid), name: JSON.stringify(data), kind: 1, cid });
+      if (work !== undefined) out.push({ key: recordKey(work.bytes), name: "", kind: 4, cid });
+    }
+  }
+  return decodeNameRun(buildNameRun(out));
 }
 
 /**
@@ -311,13 +379,13 @@ async function expectedNames(text: string): Promise<Record<NameSet, NameEntry[]>
  * @param set - The set.
  * @returns The entries, in file order.
  */
-async function publishedNames(store: MemoryStore, set: NameSet): Promise<NameEntry[]> {
+async function publishedNames(store: MemoryStore, set: RunSet): Promise<NameEntry[]> {
   const manifest = parseManifest(
     JSON.parse(new TextDecoder().decode(store.objects.get(MANIFEST_KEY))),
   );
   assert.ok(manifest);
   const out: NameEntry[] = [];
-  for (const listed of manifest.names[set]) {
+  for (const listed of set === "records" ? manifest.records : manifest.names[set]) {
     const bytes = store.objects.get(listed.path);
     assert.equal(bytes?.length, listed.size);
     const buffer = bytes!.slice().buffer;
@@ -331,7 +399,7 @@ async function publishedNames(store: MemoryStore, set: NameSet): Promise<NameEnt
       out.push({
         key: row["key"] as string,
         name: row["name"] as string,
-        kind: row["kind"] as KindCode,
+        kind: row["kind"] as EntryKind,
         cid: row["cid"] as Uint8Array,
       });
   }
@@ -378,6 +446,7 @@ describe("Open Library import", () => {
   it("builds the same index as parsing the whole dump, over many steps", async () => {
     const text = dumpText(1500, 11);
     const authors = authorsText(400, 12);
+    const works = worksText(120, 13);
     const file = storedGzip(new TextEncoder().encode(text), 5_000);
     const store = new MemoryStore();
     const names: string[] = [];
@@ -389,8 +458,11 @@ describe("Open Library import", () => {
       SMALL,
       "import",
       memorySource(storedGzip(new TextEncoder().encode(authors), 3_000)),
+      memorySource(storedGzip(new TextEncoder().encode(works), 3_000)),
     );
     assert.ok(summary.steps > 10, `only ${summary.steps} steps`);
+    assert.ok(summary.works > 100);
+    assert.ok(names.some((n) => n.startsWith("decode works ")));
     assert.ok((summary.skipped.fields ?? 0) > 0);
     assert.ok(summary.editions > 1000);
     assert.ok(summary.people > 300);
@@ -403,6 +475,10 @@ describe("Open Library import", () => {
     assert.ok(expectedSets.names.some((e) => e.kind === NAME_KINDS.series));
     for (const set of ["names", "sounds"] as const)
       assert.deepEqual(await publishedNames(store, set), expectedSets[set], set);
+    const records = await expectedRecords(text + authors + works);
+    assert.ok(records.some((e) => e.kind === 4) && records.some((e) => e.kind === 3));
+    assert.deepEqual(await publishedNames(store, "records"), records, "records");
+    assert.ok(names.includes("partition records 0"));
     assert.ok(names.includes("plan sounds") && names.includes("partition names 1"));
     assert.ok(names.includes("publish") && names.includes("partition 255"));
     // More runs than one merge group, so partitions read several merged runs.

@@ -13,6 +13,7 @@ import { parquetWriteBuffer } from "hyparquet-writer";
 
 import { compareBytes } from "./identifiers.ts";
 import { NAME_KINDS } from "./names.ts";
+import { isRecordKind } from "./records.ts";
 import { nameRunChunks, type NameEntry } from "./name-runs.ts";
 
 /** Rows per row group of a name file. */
@@ -37,6 +38,27 @@ export interface NameFile {
   readonly size: number;
 }
 
+/** How a set's files are cut into row groups and what their footers keep. */
+export interface FileLayout {
+  /** Rows per row group. */
+  readonly rowGroup: number;
+  /**
+   * Longest min or max a footer keeps of a text column, in bytes; longer
+   * ones are cut (a max is rounded up), so ranges stay true bounds.
+   */
+  readonly statistics: number;
+}
+
+/** The autocomplete files: whole keys in the footer, row groups of NAME_ROW_GROUP. */
+export const NAME_LAYOUT: FileLayout = { rowGroup: NAME_ROW_GROUP, statistics: Infinity };
+
+/**
+ * The record files: row groups of 250 rows (about 37 KB, since records are
+ * larger than names), and footer statistics cut to 64 bytes, which keeps
+ * the 32-digit id keys whole but not the records' JSON.
+ */
+export const RECORD_LAYOUT: FileLayout = { rowGroup: 250, statistics: 64 };
+
 /** UTF-8 encoder shared by this module. */
 const encoder = new TextEncoder();
 
@@ -45,16 +67,18 @@ const encoder = new TextEncoder();
  *
  * @param entries - Entries sorted as name-runs.ts sorts them.
  * @param rowGroupSize - Rows per row group; NAME_ROW_GROUP unless a test needs another.
+ * @param statistics - Longest footer min or max of a text column; whole by default.
  * @returns The Parquet file's bytes.
  */
 export function writeNameFile(
   entries: readonly NameEntry[],
   rowGroupSize: number = NAME_ROW_GROUP,
+  statistics: number = Infinity,
 ): ArrayBuffer {
   return parquetWriteBuffer({
     codec: "SNAPPY",
     rowGroupSize,
-    statisticsTruncateLength: Infinity,
+    statisticsTruncateLength: statistics,
     columnData: [
       { name: "key", data: entries.map((e) => e.key), type: "STRING", nullable: false },
       { name: "name", data: entries.map((e) => e.name), type: "STRING", nullable: false },
@@ -88,16 +112,20 @@ class FileBatcher {
   private readonly rows: number;
   /** Most entry weight per file. */
   private readonly bytes: number;
+  /** How files are written. */
+  private readonly layout: FileLayout;
 
   /**
    * Starts with no open file.
    *
    * @param rows - Most rows per file.
    * @param bytes - Most entry weight per file.
+   * @param layout - How files are written.
    */
-  constructor(rows: number, bytes: number) {
+  constructor(rows: number, bytes: number, layout: FileLayout) {
     this.rows = rows;
     this.bytes = bytes;
+    this.layout = layout;
   }
 
   /**
@@ -122,7 +150,11 @@ class FileBatcher {
     if (entries.length === 0) return undefined;
     this.entries = [];
     this.weight = 0;
-    return { first: entries[0]?.key ?? "", bytes: new Uint8Array(writeNameFile(entries)) };
+    const { rowGroup, statistics } = this.layout;
+    return {
+      first: entries[0]?.key ?? "",
+      bytes: new Uint8Array(writeNameFile(entries, rowGroup, statistics)),
+    };
   }
 }
 
@@ -133,6 +165,7 @@ class FileBatcher {
  * @param run - A run sorted as name-runs.ts sorts it.
  * @param rows - Rows per file; NAME_FILE_ROWS unless a test needs fewer.
  * @param bytes - Entry weight per file; NAME_FILE_BYTES unless a test needs less.
+ * @param layout - How files are written; NAME_LAYOUT unless the set is the records.
  * @yields Each file's first key and bytes, in order.
  * @throws EntryError when the run is malformed.
  */
@@ -140,8 +173,9 @@ export function* nameFiles(
   run: Uint8Array,
   rows: number = NAME_FILE_ROWS,
   bytes: number = NAME_FILE_BYTES,
+  layout: FileLayout = NAME_LAYOUT,
 ): Generator<{ first: string; bytes: Uint8Array }> {
-  const batcher = new FileBatcher(rows, bytes);
+  const batcher = new FileBatcher(rows, bytes, layout);
   for (const chunk of nameRunChunks(run, rows))
     for (const entry of chunk) {
       const file = batcher.add(entry);
@@ -158,14 +192,16 @@ export function* nameFiles(
  * @param entries - Entries sorted as name-runs.ts sorts them.
  * @param rows - Rows per file; NAME_FILE_ROWS unless a test needs fewer.
  * @param bytes - Entry weight per file; NAME_FILE_BYTES unless a test needs less.
+ * @param layout - How files are written; NAME_LAYOUT unless the set is the records.
  * @yields Each file's first key and bytes, in order.
  */
 export async function* streamNameFiles(
   entries: AsyncIterable<NameEntry>,
   rows: number = NAME_FILE_ROWS,
   bytes: number = NAME_FILE_BYTES,
+  layout: FileLayout = NAME_LAYOUT,
 ): AsyncGenerator<{ first: string; bytes: Uint8Array }> {
-  const batcher = new FileBatcher(rows, bytes);
+  const batcher = new FileBatcher(rows, bytes, layout);
   for await (const entry of entries) {
     const file = batcher.add(entry);
     if (file !== undefined) yield file;
@@ -294,7 +330,12 @@ export async function readNamePrefix(
       const { key, name, kind, cid } = row;
       if (typeof key !== "string" || !key.startsWith(prefix)) continue;
       if (typeof name !== "string" || !(cid instanceof Uint8Array) || cid.length !== 16) continue;
-      if (kind !== NAME_KINDS.title && kind !== NAME_KINDS.person && kind !== NAME_KINDS.series)
+      if (
+        kind !== NAME_KINDS.title &&
+        kind !== NAME_KINDS.person &&
+        kind !== NAME_KINDS.series &&
+        !(typeof kind === "number" && isRecordKind(kind))
+      )
         continue;
       const entry: NameEntry = { key, name, kind, cid };
       if (keep(entry)) out.push(entry);

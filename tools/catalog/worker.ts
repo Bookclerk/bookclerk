@@ -9,10 +9,12 @@
 import { importSecret, verifyToken, type Tier } from "./access.ts";
 import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
 import { MAX_NAME_BODY, parseNameRequest } from "./name-request.ts";
+import type { RecordAnswer } from "./records.ts";
 import {
   FooterCache,
   lookupNames,
   lookupPrefixes,
+  lookupRecords,
   MANIFEST_KEY,
   parseManifest,
   r2Blocks,
@@ -28,6 +30,9 @@ export const LOOKUP_PATH = `${BASE_PATH}/v1/lookup`;
 
 /** Path of autocomplete requests. */
 export const NAMES_PATH = `${BASE_PATH}/v1/names`;
+
+/** Path of the records route. */
+export const RECORDS_PATH = `${BASE_PATH}/v1/records`;
 
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
@@ -184,6 +189,29 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
 }
 
 /**
+ * Answers a batch of record reads: the body is a lookup body whose
+ * prefixes are the first 20 bits of catalog ids.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: the records under each prefix.
+ */
+async function records(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseLookupRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveManifest(env, now);
+  if (manifest === undefined) return reply("catalog not loaded\n", 503);
+  const results = await lookupRecords(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  const out: Record<string, RecordAnswer[]> = {};
+  for (const [prefix, found] of results) out[formatPrefix(prefix)] = found;
+  return json({ generation: manifest.generation, records: out }, 200);
+}
+
+/**
  * Checks a POST's token, rate limit and content type, then reads its body.
  *
  * @param request - The POST request.
@@ -244,6 +272,16 @@ async function names(request: Request, env: Env, deps: Deps): Promise<Response> 
   );
 }
 
+/** The POST routes, by path. */
+const POST_ROUTES: ReadonlyMap<
+  string,
+  (request: Request, env: Env, deps: Deps) => Promise<Response>
+> = new Map([
+  [LOOKUP_PATH, lookup],
+  [NAMES_PATH, names],
+  [RECORDS_PATH, records],
+]);
+
 /**
  * Reads a request body as text, stopping once it passes a cap, so a body
  * without a Content-Length is never buffered whole.
@@ -293,9 +331,10 @@ export async function handle(
   },
 ): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname === LOOKUP_PATH || url.pathname === NAMES_PATH) {
+  const post = POST_ROUTES.get(url.pathname);
+  if (post !== undefined) {
     if (request.method !== "POST") return reply("method not allowed\n", 405, { allow: "POST" });
-    return url.pathname === LOOKUP_PATH ? lookup(request, env, deps) : names(request, env, deps);
+    return post(request, env, deps);
   }
   if (request.method !== "GET" && request.method !== "HEAD")
     return reply("method not allowed\n", 405, { allow: "GET, HEAD" });

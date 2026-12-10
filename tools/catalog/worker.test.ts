@@ -11,6 +11,8 @@ import { nameFiles } from "./name-files.ts";
 import { nameFilePath } from "./name-import.ts";
 import { buildNameRun, type NameEntry } from "./name-runs.ts";
 import { NAME_KINDS } from "./names.ts";
+import { formatId } from "./ids.ts";
+import { RECORD_KINDS, recordKey } from "./records.ts";
 import { BLOCK, indexPath, MANIFEST_KEY, parseManifest } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
 import worker, {
@@ -18,6 +20,7 @@ import worker, {
   LOOKUP_PATH,
   NAMES_PATH,
   readCapped,
+  RECORDS_PATH,
   type Deps,
   type Env,
 } from "./worker.ts";
@@ -78,11 +81,36 @@ const nameList = [...nameFiles(buildNameRun(entries), 3)].map(({ first, bytes },
   files.set(path, bytes);
   return { path, first, size: bytes.length };
 });
+// Record files: an edition and its work under one prefix, a person under
+// another, and a work known only from its edition's link.
+const edition = Uint8Array.of(0xab, 0xcd, 0xe1, ...new Array<number>(13).fill(1));
+const work = Uint8Array.of(0xab, 0xcd, 0xe0, ...new Array<number>(13).fill(2));
+const person = Uint8Array.of(0x12, 0x34, 0x50, ...new Array<number>(13).fill(3));
+const orphanWork = Uint8Array.of(0x12, 0x34, 0x5f, ...new Array<number>(13).fill(4));
+const recordEntries: NameEntry[] = [
+  {
+    key: recordKey(edition),
+    name: JSON.stringify({ title: "The Hobbit", work: formatId({ kind: "work", bytes: work }) }),
+    kind: RECORD_KINDS.edition,
+    cid: edition,
+  },
+  { key: recordKey(work), name: '{"title":"The Hobbit"}', kind: RECORD_KINDS.work, cid: work },
+  { key: recordKey(work), name: "", kind: RECORD_KINDS.editionOf, cid: edition },
+  { key: recordKey(person), name: '{"name":"Tolkien"}', kind: RECORD_KINDS.person, cid: person },
+  { key: recordKey(orphanWork), name: "", kind: RECORD_KINDS.editionOf, cid: edition },
+  { key: recordKey(person).slice(0, 5) + "f".repeat(27), name: "{", kind: 1, cid: person },
+];
+const recordList = [...nameFiles(buildNameRun(recordEntries), 2)].map(({ first, bytes }, i) => {
+  const path = nameFilePath(generation, "records", 0, i);
+  files.set(path, bytes);
+  return { path, first, size: bytes.length };
+});
 const manifestJson = {
   version: 1,
   generation,
   indexSizes: sizes,
   names: { names: nameList, sounds: [] },
+  records: recordList,
 };
 
 /**
@@ -324,6 +352,66 @@ describe("worker", () => {
     assert.equal((await ask({ prefix: "!!" })).status, 400);
     const get = await handle(new Request(`https://api.bookclerk.app${NAMES_PATH}`), env(), deps);
     assert.equal(get.status, 405);
+  });
+
+  it("answers record reads by id prefix", async () => {
+    const ask = async (body: unknown): Promise<Response> =>
+      handle(
+        new Request(`https://api.bookclerk.app${RECORDS_PATH}`, {
+          method: "POST",
+          headers: { authorization: await bearer("plugin-5"), "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        env(),
+        deps,
+      );
+    const response = await ask({ prefixes: ["abcde", "12345", "00000"] });
+    assert.equal(response.status, 200);
+    const got = (await response.json()) as {
+      generation: string;
+      records: Record<string, { id: string; type: string; data?: unknown; editions?: string[] }[]>;
+    };
+    assert.equal(got.generation, generation);
+    const editionId = formatId({ kind: "edition", bytes: edition });
+    assert.deepEqual(got.records["abcde"], [
+      {
+        id: formatId({ kind: "work", bytes: work }),
+        type: "work",
+        data: { title: "The Hobbit" },
+        editions: [editionId],
+      },
+      {
+        id: editionId,
+        type: "edition",
+        data: { title: "The Hobbit", work: formatId({ kind: "work", bytes: work }) },
+      },
+    ]);
+    assert.deepEqual(got.records["12345"], [
+      {
+        id: formatId({ kind: "person", bytes: person }),
+        type: "person",
+        data: { name: "Tolkien" },
+      },
+      { id: formatId({ kind: "work", bytes: orphanWork }), type: "work", editions: [editionId] },
+    ]);
+    assert.deepEqual(got.records["00000"], []);
+    assert.equal((await ask({ prefixes: ["xyz"] })).status, 400);
+    const get = await handle(new Request(`https://api.bookclerk.app${RECORDS_PATH}`), env(), deps);
+    assert.equal(get.status, 405);
+  });
+
+  it("validates the manifest's record files", () => {
+    const with_ = (records: unknown): unknown => ({ ...manifestJson, records });
+    assert.deepEqual(parseManifest(with_(undefined))?.records, []);
+    const good = { path: `records/${generation}/000-000.parquet`, first: "00", size: 1 };
+    assert.ok(parseManifest(with_([good])));
+    for (const bad of [
+      3,
+      [{ ...good, path: `names/${generation}/names/000-000.parquet` }],
+      [{ ...good, path: `records/other/000-000.parquet` }],
+      [{ ...good, path: `records/${generation}/x.parquet` }],
+    ])
+      assert.equal(parseManifest(with_(bad)), undefined, JSON.stringify(bad));
   });
 
   it("validates the manifest's name files", () => {
