@@ -1,0 +1,76 @@
+api_version = 3
+id = "bestsellers"
+name = "Bestseller lists"
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["storefront"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 10000
+subrequests = 5
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "lists.js"
+path = "lists.js"
+type = "js"
+
+[[modules]]
+name = "nyt.js"
+path = "nyt.js"
+type = "js"
+
+[[modules]]
+name = "aba.js"
+path = "aba.js"
+type = "js"
+
+[[modules]]
+name = "version.js"
+path = "version.js"
+type = "js"
+
+[vars]
+
+[[settings]]
+key = "nyt_enabled"
+label = "New York Times lists"
+type = "bool"
+default = false
+description = "Publish the New York Times bestseller lists (hardcover and paperback fiction and nonfiction, young adult). Needs an API key from developer.nytimes.com; check that its terms fit how you use this library."
+
+[[settings]]
+key = "nyt_api_key"
+label = "New York Times API key"
+type = "secret"
+description = "A Books API key from developer.nytimes.com. It is sent with each list request, as the API requires."
+
+[[settings]]
+key = "aba_enabled"
+label = "Indie Bestseller lists"
+type = "bool"
+default = false
+description = "Publish the American Booksellers Association's national Indie Bestseller lists, read weekly from the IndieBound list page."
+
+[secrets]
+
+[media]
+works = ["book"]
+lists = ["print"]
+
+[capabilities.network]
+mode = "outbound"
+domains = [
+    "api.nytimes.com",
+    "www.indiebound.org",
+]

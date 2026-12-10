@@ -82,6 +82,7 @@ exclude = [
     "crates/bookclerk-plugins/optional/destination-r2",
     "crates/bookclerk-plugins/optional/destination-s3",
     "crates/bookclerk-plugins/optional/media-download",
+    "crates/bookclerk-plugins/optional/feeds-bestsellers",
     "crates/bookclerk-plugins/optional/ingress-cloudflare",
     "crates/bookclerk-plugins/optional/ingress-cloudflare-dns",
     "crates/bookclerk-plugins/optional/ingress-cloudflare-tunnel",
