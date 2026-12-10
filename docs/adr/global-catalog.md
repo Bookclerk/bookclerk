@@ -246,7 +246,8 @@ kind code and catalog id:
 text, so unlike hashed lookups the Worker sees them; they are not logged.
 
 The import builds the files from name runs: each decoding step writes one
-run per set beside its index run, sorted by key, with the name forms of
+run per set (and one of records, see [Records](#records)) beside its
+index run, sorted by key, with the name forms of
 every name key it emitted. After the index phases, merge steps merge each
 set's runs (16 and at most 32 MB at a time) and write each merged run's
 sparse index (every 256th key and its byte offset). A plan step per set
@@ -266,6 +267,44 @@ D1, FST dictionaries, trigram indexes and static site search were
 considered and rejected: D1 would cost $7.50 to $20 a month plus about
 $130 per full load for the names alone, an FST must sit whole in memory
 (2 to 3 GB), and common trigrams sit in about a quarter of all names.
+
+### Records
+
+The data behind each id sits in record files that share the autocomplete
+files' layout: one sorted set whose key is the id as 32 hex digits, whose
+name column holds the record as JSON, and whose kind is the record's kind
+(edition, work, person, or a work's link to one of its editions). A work
+lists its editions through link entries because imported editions keep
+ids of their own, outside their work's bucket.
+
+- An edition record holds its title and subtitle, publishers, date,
+  print, ebook or audio, pages, its work's and authors' catalog ids,
+  series statements, languages, cover ids and identifiers. A work record
+  holds its title, authors and subjects (from the works dump, which is
+  optional), a person record its name and other names.
+- Texts are cut to 500 characters and lists to 16 items (32
+  identifiers). The whole JSON must also fit in 32 KB; a record whose text
+  escapes or encodes longer has its lists halved until it does.
+- A link entry's name is `~`, which sorts after any JSON object, so a
+  work's record comes before its links. The import keeps at most 64 links
+  per work, so a work with thousands of editions cannot crowd the rest of
+  its prefix out of a bounded read.
+- A node reads records with `POST /catalog/v1/records` and a lookup body
+  whose prefixes are the first 20 bits of catalog ids. The Worker answers
+  with every record under each prefix, links folded into their works'
+  `editions`, so like a lookup it learns a hundred or so records a node
+  may want, not which one. Each prefix reads at most two row groups, a
+  budget of its own, so its answer does not depend on the other prefixes
+  in the batch. The answer's `truncated` lists any prefix whose read
+  stopped at that budget with records possibly left unread.
+- Record files use row groups of 250 rows (about 37 KB) and keep only
+  the first 64 bytes of each text column in their footers (a max rounded
+  up), so a footer carries the whole id keys but not the JSON.
+
+JSON in one column is larger than typed columns: about 280 bytes an
+edition with its link (about 12 GB for the full editions dump, a few
+cents a month), against about 115 for typed columns. In return the
+records reuse the autocomplete files' writer, merge and reader.
 
 ### Vectors
 
@@ -303,7 +342,7 @@ Measured on a 40 MB slice of a real editions dump (184,569 editions):
 | Index size | 36.9 bytes a row (about 4.8 GB for the full dump's identifiers) |
 | Title keys | 2.8 rows an edition on the sample, against 2.3 identifier rows; the index roughly doubles before titles fold into works |
 | Series keys | 16% of editions carry a series; 0.39 rows an edition after folding into works |
-| Records | about 115 bytes an edition (about 6.3 GB) |
+| Records | about 280 bytes an edition with its work link, as JSON (about 12 GB); about 115 with typed columns |
 | Index write | 2 s per 416,000 rows with hyparquet-writer |
 | Lookup | 55 KB read after the footer, about 5 ms to decode |
 
@@ -312,10 +351,11 @@ outside Workers; the Workflow writes them itself.
 
 The Workflow (`import-workflow.ts`, steps in `ol-import.ts`) is started
 by hand with a generation name, the URL of one dated editions dump and,
-optionally, the authors dump of the same date; never a `latest` link, so
-every range it reads comes from the same file. The authors dump is decoded
-after the editions dump, its steps numbered on from theirs, and its runs
-merge with the editions' runs. It runs in these phases:
+optionally, the authors and works dumps of the same date; never a
+`latest` link, so every range it reads comes from the same file. The
+authors and then the works dump are decoded after the editions dump,
+their steps numbered on from theirs, and their runs merge with the
+editions' runs. It runs in these phases:
 
 1. **Decode.** Each step fetches 8 MB of the gzip dump from the previous
    step's checkpoint, decodes about 16 MB of text, parses the lines, and
@@ -333,8 +373,9 @@ merge with the editions' runs. It runs in these phases:
    bits) of every merged run, merges the sorted slices the same way, caps
    very common name keys, and writes its 16 index files under
    `index/<generation>/`.
-4. **Names.** The name runs become the autocomplete files (see
-   [Name index](#name-index)).
+4. **Names and records.** The name and record runs become the
+   autocomplete and record files (see [Name index](#name-index) and
+   [Records](#records)).
 5. **Publish.** The manifest is rewritten to name the new generation and
    list its files, then the scratch objects are deleted.
 
