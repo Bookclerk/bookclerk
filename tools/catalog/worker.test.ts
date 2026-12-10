@@ -444,6 +444,7 @@ describe("worker", () => {
       assert.deepEqual(dequantize({ vector, scale }), dequantize(row ?? { vector, scale: 0 }));
     }
     assert.equal((await ask({ model: "nope", prefixes: ["abcde"] })).status, 404);
+    assert.equal((await ask({ model: "constructor", prefixes: ["abcde"] })).status, 404);
     assert.equal((await ask({ model: "test-model", prefixes: [] })).status, 400);
     // A missing vector manifest is read again after the cache expires.
     const later = NOW + 10_000;

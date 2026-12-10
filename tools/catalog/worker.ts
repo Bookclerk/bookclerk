@@ -277,7 +277,10 @@ async function vectors(request: Request, env: Env, deps: Deps): Promise<Response
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveVectorManifest(env, now);
   if (manifest === undefined) return reply("vectors not loaded\n", 503);
-  const model = manifest.models[parsed.request.model];
+  // Own properties only: a model named like an Object member is unknown.
+  const model = Object.hasOwn(manifest.models, parsed.request.model)
+    ? manifest.models[parsed.request.model]
+    : undefined;
   if (model === undefined) return json({ error: "model" }, 404);
   const results = await lookupVectors(parsed.request.prefixes, model, deps.readBlock, footers);
   const out: Record<string, [string, string, number][]> = {};
