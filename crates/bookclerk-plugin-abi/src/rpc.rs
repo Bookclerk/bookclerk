@@ -1092,6 +1092,20 @@ pub(crate) fn async_read_from_byte_source(
     })
 }
 
+/// An adapter's `executeStreamed` answer, read ahead so a reply that fits
+/// one scalar travels inline (see
+/// [`crate::db_stream::ExecuteStream::settle_inline`]).
+async fn settle_inline_reply(
+    outcome: Result<crate::db_stream::ExecuteStream>,
+) -> Result<crate::db_stream::ExecuteStream> {
+    match outcome {
+        Ok(stream) => Ok(stream
+            .settle_inline(usize::try_from(MAX_SCALAR_BYTES).unwrap_or(usize::MAX))
+            .await),
+        Err(err) => Err(err),
+    }
+}
+
 /// Fills an `ExecuteStreamReply` from an adapter's answer: inline frames
 /// travel as `inline`, a reader becomes a `ByteSource` pulled in windows.
 fn write_execute_stream_reply(
@@ -4130,10 +4144,8 @@ impl adapter_database_session_capnp::Server for AdapterDatabaseSessionServer {
                 crate::db_rpc::read_adapter_execute_request(r)
                     .map_err(|err| capnp::Error::failed(err.to_string()))
             })?;
-        write_execute_stream_reply(
-            results.get().init_result(),
-            self.inner.execute_streamed(request).await,
-        );
+        let outcome = settle_inline_reply(self.inner.execute_streamed(request).await).await;
+        write_execute_stream_reply(results.get().init_result(), outcome);
         Ok(())
     }
 
@@ -4583,10 +4595,8 @@ impl guest_database_capnp::Server for GuestDatabaseServer {
                 crate::db_rpc::read_execute_request(r)
                     .map_err(|err| capnp::Error::failed(err.to_string()))
             })?;
-        write_execute_stream_reply(
-            results.get().init_result(),
-            self.inner.execute_streamed(request).await,
-        );
+        let outcome = settle_inline_reply(self.inner.execute_streamed(request).await).await;
+        write_execute_stream_reply(results.get().init_result(), outcome);
         Ok(())
     }
 }
