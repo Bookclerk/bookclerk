@@ -59,6 +59,10 @@ as their store connections already do.
   version and the record's body. The kinds are progress, bookmark, title
   state (finished, ratings in tenths of a star, tags), follow and
   exclusion. A delete is a tombstone: a record with no state.
+- A finish crosses as the sender's title-state record. Progress that
+  came over a link and finishes the work here marks the work finished
+  but does not mark its title state as a local change, so it cannot
+  replace the ratings and tags that arrived with it.
 - A record names its book, series or person by **reference**: the global
   catalog id with its type letter when the sender has one, plus strong
   identifiers as the fallback. The receiver resolves the catalog id first

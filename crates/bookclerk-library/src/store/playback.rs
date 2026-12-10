@@ -394,6 +394,17 @@ fn truncated(text: &str, max: usize) -> &str {
 const SESSION_MOVED: &str =
     "EXISTS (SELECT 1 FROM playback_sessions WHERE id = ? AND updated_at = ?)";
 
+/// Whether a progress write marks the work's title state as changed when
+/// it finishes the work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TitleMarker {
+    /// A local write: the finish crosses links as a title-state record.
+    Mark,
+    /// Progress that came over a link: the sender's own title-state record
+    /// carries the finish.
+    Leave,
+}
+
 /// The two statements that set a work's finished flag for one person,
 /// keeping their ratings and tags: `UPDATE`, then `INSERT OR IGNORE`
 /// guarded on the work existing.
@@ -686,6 +697,32 @@ impl LibraryStore {
         work_id: Option<&str>,
         edit: &PlaybackProgressEdit,
     ) -> Result<PlaybackChange> {
+        self.store_playback_progress(user_id, edition_id, work_id, edit, TitleMarker::Mark)
+            .await
+    }
+
+    /// Stores one person's position in one edition (see
+    /// [`Self::set_playback_progress`]).
+    ///
+    /// # Arguments
+    ///
+    /// * `title_marker` - Whether a finish the edit causes marks the
+    ///   work's title state as changed. Progress that came over a link
+    ///   leaves it unmarked: the sender's own title-state record carries
+    ///   the finish, and a local mark would turn the finish-only row into
+    ///   a newer record that replaces the incoming ratings and tags.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(crate) async fn store_playback_progress(
+        &self,
+        user_id: i64,
+        edition_id: &str,
+        work_id: Option<&str>,
+        edit: &PlaybackProgressEdit,
+        title_marker: TitleMarker,
+    ) -> Result<PlaybackChange> {
         let now = now_str();
         // Whether the edit finishes the edition is decided by the update
         // from the row as it finds it, not from an earlier read: a field
@@ -760,7 +797,7 @@ impl LibraryStore {
             edition_id,
             &now,
         ));
-        if let Some(work_id) = work_id {
+        if let (Some(work_id), TitleMarker::Mark) = (work_id, title_marker) {
             statements.extend(person_change(
                 user_id,
                 PersonKind::TitleState,

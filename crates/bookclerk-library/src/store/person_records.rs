@@ -1657,8 +1657,14 @@ impl LibraryStore {
                         duration: progress.duration_ms.and_then(PlaybackMs::new),
                         finished: Some(progress.finished),
                     };
-                    self.set_playback_progress(user_id, target, work_id.as_deref(), &edit)
-                        .await?;
+                    self.store_playback_progress(
+                        user_id,
+                        target,
+                        work_id.as_deref(),
+                        &edit,
+                        super::playback::TitleMarker::Leave,
+                    )
+                    .await?;
                 }
                 None => {
                     self.delete_playback_progress(user_id, target).await?;

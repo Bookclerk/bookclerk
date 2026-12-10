@@ -1131,3 +1131,72 @@ async fn unfollowing_after_a_merge_drops_the_follow_held_under_the_old_id() {
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn an_imported_finish_keeps_the_ratings_that_came_with_it() {
+    let (branch, b_user, b_edition, b_work) = library(Profile::FirstParty, "B0PERSON13").await;
+    let (lib, l_user, l_edition, l_work) = library(Profile::FirstParty, "B0PERSON13").await;
+    branch
+        .bind_person_link("library:lib-l", b_user)
+        .await
+        .unwrap();
+    lib.bind_person_link("node:n1", l_user).await.unwrap();
+    branch
+        .set_playback_progress(
+            b_user,
+            &b_edition,
+            Some(&b_work),
+            &PlaybackProgressEdit {
+                position: Some(ms(36_000_000)),
+                duration: Some(ms(36_000_000)),
+                finished: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+    branch
+        .edit_user_title_state(
+            b_user,
+            &b_work,
+            &UserStateEdit {
+                is_finished: Some(true),
+                rating_overall: FieldEdit::Set(4.5),
+                rating_performance: FieldEdit::Keep,
+                rating_story: FieldEdit::Keep,
+                tags: FieldEdit::Set("cozy".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+    assert_eq!(page.records.len(), 2, "{page:?}");
+    deliver(&lib, "lib-l", "node:n1", l_user, &page.records)
+        .await
+        .unwrap();
+    // The imported finish does not hold the title state back as a local
+    // edit: both land in one pass.
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 2);
+    lib.materialize_person_changes("lib-l", 2_000_000)
+        .await
+        .unwrap();
+    lib.apply_pending_person_records(None).await.unwrap();
+    assert!(lib
+        .playback_progress(l_user, &l_edition)
+        .await
+        .unwrap()
+        .is_some_and(|p| p.is_finished));
+    let state = lib
+        .user_title_state(l_user, &l_work)
+        .await
+        .unwrap()
+        .expect("title state");
+    assert!(state.is_finished);
+    assert_eq!(state.rating_overall, Some(4.5));
+    // Nothing goes back the way it came.
+    assert!(lib
+        .person_outbox_page("node:n1", 0)
+        .await
+        .unwrap()
+        .records
+        .is_empty());
+}
