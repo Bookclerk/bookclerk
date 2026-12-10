@@ -921,6 +921,12 @@ the third newest half, and one a thousand signals back about a tenth.
 There is no fixed window of "recent": a person who reads a book a year
 and one who reads a book a day both have their newest books count most.
 
+**New is when a work first showed up.** Each seed also has a first age:
+the number of seed works whose oldest purchase, listen or wish is newer
+than its own. New interests and the **New** mark read the first age, so
+listening to an old book again makes it count more without making it
+new.
+
 A work's listening counts once. When several listening rows are about
 the same work (the same listen reported by two integrations, or two
 editions of the work), the row with the most engagement counts and the
@@ -999,7 +1005,8 @@ six.
    beside it, and replaces it only when it holds together 1.2 times as
    well.
 5. **New interests** are looked for among the newest works: those that
-   weigh at least 1.5 times the median by recency. One that no interest
+   weigh at least 1.5 times the median by the recency of when they first
+   showed up. One that no interest
    holds is loose. A work is held when it is at least as alike to some
    interest's centre (taken without the newest works) as the interests'
    own works are to theirs, but for the least alike 1 in 20. Starting
@@ -1045,8 +1052,8 @@ the taste's one centroid.
 | Works an interest needs | 2; a smaller group is dissolved into the others |
 | A later build | Starts from the stored interests; a fresh split replaces them only when it holds 1.2 times as well |
 | Recency weight | `1 / log2(2 + n)`, `n` the seed works with a newer signal |
-| New interests | Among works weighing 1.5 times the median by recency; held at the 1-in-20 bar; at least 2 works, 0.8 times the median tightness; at 30, the two most alike interests join |
-| New badge | Every work of the interest is among the newest 20 signals, and at least 20 other works are older than those |
+| New interests | Among works weighing 1.5 times the median by the recency of when they first showed up; held at the 1-in-20 bar; at least 2 works, 0.8 times the median tightness; at 30, the two most alike interests join |
+| New badge | Every work of the interest first showed up among the newest 20, at least 20 other works arrived before them, and fewer than half of its works were already in the profile before, outside its new interests |
 | Broad groups | 3 to 6 over more than 6 interests; otherwise each interest is its own |
 | Fewer than 2 seed works with a vector | No axes; a model's ranking gives no similarity points |
 | Order | The interest (and the broad group) with the most weight first |
@@ -1791,13 +1798,20 @@ The tables:
 | `PATCH /api/discover/taste` | Sets `library_prior` (`on`, `off`) |
 | `DELETE /api/discover/taste/choices` | Forgets every choice |
 
-**New interests.** An interest all of whose works are among the
-taste's newest 20 signals is marked
+**New interests.** An interest all of whose works first showed up
+among the taste's newest 20 is marked
 **New** (`new` on the axis; `ProfileAxis::new`), when at least 20 other
-works are older than those signals. A work with no date counts as older
+works arrived before them. A work is among the newest 20 only while
+fewer than 20 others are at least as new, so books bought the same day
+an account was linked count as old. A work with no date counts as older
 than every dated one, so a taste with fewer than 20 dated works, or
-none, marks nothing new. The mark is set when
-the profile is built and goes once about ten newer signals have come
+none, marks nothing new. An interest at least half of whose works the
+profile built before already had, in an interest that was not marked
+or in none, loses the mark (`SemanticProfile::continuing`): an old
+interest whose books were listened to again or that split in two, or
+one new book paired with an old one, is not new. The first
+profile a taste has marks nothing. The mark is set when
+the profile is built and goes once about ten newer works have come
 in. It is stored only when set, so a profile without one is stored as
 before.
 
