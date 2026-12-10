@@ -15,6 +15,7 @@ import { parseDumpLine } from "./ol-dump.ts";
 import {
   checkGenerationStep,
   claimPath,
+  CLEANUP_BATCH,
   cleanupStep,
   decodeState,
   decodeStep,
@@ -69,9 +70,12 @@ class MemoryStore implements Store {
     return true;
   }
 
-  /** Lists up to two keys at a time, to exercise paging. */
-  async list(prefix: string): Promise<{ keys: string[] }> {
-    return { keys: [...this.objects.keys()].filter((k) => k.startsWith(prefix)).slice(0, 2) };
+  /** Lists up to two keys a page, a short page, to exercise paging. */
+  async list(prefix: string, cursor?: string): Promise<{ keys: string[]; cursor?: string }> {
+    const all = [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+    const at = cursor === undefined ? 0 : Number(cursor);
+    const keys = all.slice(at, at + 2);
+    return at + 2 < all.length ? { keys, cursor: String(at + 2) } : { keys };
   }
 
   /** Deletes objects. */
@@ -648,7 +652,13 @@ describe("Open Library import", () => {
     await store.put("import/h/run/0", Uint8Array.of(1));
     let calls = 0;
     while (!(await cleanupStep(store, "g"))) calls++;
-    assert.equal(calls, 3);
+    assert.equal(calls, 1, "short pages are listed on into one batch");
     assert.deepEqual([...store.objects.keys()], ["import/h/run/0"]);
+    // A full batch per step, however short the pages, as stepsNeeded counts.
+    for (let i = 0; i < 2 * CLEANUP_BATCH + 1; i++)
+      await store.put(`import/g/run/${i.toString().padStart(5, "0")}`, Uint8Array.of(1));
+    calls = 0;
+    while (!(await cleanupStep(store, "g"))) calls++;
+    assert.equal(calls, 3);
   });
 });

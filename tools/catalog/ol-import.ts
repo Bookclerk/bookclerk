@@ -96,7 +96,7 @@ export const DEFAULT_LIMITS: DecodeLimits = {
 /** Most steps one Workflow instance may take: the Workflows step limit. */
 export const MAX_STEPS = 10_000;
 
-/** Scratch objects one cleanup step deletes: one bucket listing. */
+/** Scratch objects one cleanup step deletes, unless fewer are left. */
 export const CLEANUP_BATCH = 1000;
 
 /** Scratch objects each decoding step writes: its run, two name runs and its state. */
@@ -884,14 +884,23 @@ export async function publishStep(
 }
 
 /**
- * Deletes an import's scratch objects, up to 1,000 a call.
+ * Deletes CLEANUP_BATCH of an import's scratch objects, or all that are
+ * left. A listing may return a short page while more objects remain, so
+ * the step lists on until it has a full batch; stepsNeeded counts on it.
  *
  * @param store - The bucket.
  * @param generation - The generation built.
- * @returns True when nothing is left to delete.
+ * @returns True when nothing was left to delete.
  */
 export async function cleanupStep(store: Store, generation: string): Promise<boolean> {
-  const { keys } = await store.list(`import/${generation}/`);
+  const prefix = `import/${generation}/`;
+  const keys: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await store.list(prefix, cursor);
+    for (const key of page.keys) if (keys.length < CLEANUP_BATCH) keys.push(key);
+    cursor = page.cursor;
+  } while (cursor !== undefined && keys.length < CLEANUP_BATCH);
   if (keys.length > 0) await store.delete(keys);
   return keys.length === 0;
 }
