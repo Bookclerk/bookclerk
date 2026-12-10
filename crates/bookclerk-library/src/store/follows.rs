@@ -12,8 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use sea_orm::sea_query::OnConflict;
-use sea_orm::{ActiveValue::Set, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -299,44 +298,53 @@ impl LibraryStore {
         };
         let (created_at, previous_wish_track) = match keeper {
             None => {
-                // The upsert is not a host batch, so the marker goes in
-                // before it (a stop after the upsert still leaves one) and
-                // again after it (a pass between the two read the old row).
-                self.note_person_change(marker()).await?;
-                let row = patron_follows::ActiveModel {
-                    subject_key: Set(subject_key.clone()),
-                    identity_id: Set(identity_id),
-                    entity_kind: Set(choice.kind.as_str().to_string()),
-                    entity_id: Set(entity.id.clone()),
-                    notify: Set(i64::from(notify)),
-                    wish_track: Set(wish_track.clone()),
-                    seen_at: Set(now.clone()),
-                    created_at: Set(now.clone()),
-                    updated_at: Set(now.clone()),
-                };
+                // One host batch: the upsert (UPDATE, then INSERT OR IGNORE,
+                // since canonical SQL-v1 has no `ON CONFLICT … DO UPDATE`)
+                // and its marker land together, so a failed marker never
+                // leaves a saved follow whose retry would skip wish intake.
                 // A concurrent first follow wins; this one then only
                 // changes how it wishes, and how it notifies when chosen.
-                let mut changed = vec![
-                    patron_follows::Column::WishTrack,
-                    patron_follows::Column::UpdatedAt,
-                ];
-                if choice.notify.is_some() {
-                    changed.push(patron_follows::Column::Notify);
+                let mut set = String::from("wish_track = ?, updated_at = ?");
+                let mut params = vec![batch::text_opt(wish_track.as_deref()), batch::text(&now)];
+                if let Some(chosen) = choice.notify {
+                    set.push_str(", notify = ?");
+                    params.push(batch::int(i64::from(chosen)));
                 }
-                patron_follows::Entity::insert(row)
-                    .on_conflict(
-                        OnConflict::columns([
-                            patron_follows::Column::SubjectKey,
-                            patron_follows::Column::EntityKind,
-                            patron_follows::Column::EntityId,
-                        ])
-                        .update_columns(changed)
-                        .to_owned(),
-                    )
-                    .exec_without_returning(&self.db)
-                    .await
-                    .map_err(LibraryError::from_db_err)?;
-                self.note_person_change(marker()).await?;
+                params.extend([
+                    batch::text(&subject_key),
+                    batch::text(choice.kind.as_str()),
+                    batch::text(&entity.id),
+                ]);
+                let mut statements = vec![
+                    batch::exec(
+                        &format!(
+                            "UPDATE patron_follows SET {set} \
+                             WHERE subject_key = ? AND entity_kind = ? AND entity_id = ?"
+                        ),
+                        params,
+                    ),
+                    batch::exec(
+                        "INSERT OR IGNORE INTO patron_follows \
+                         (subject_key, identity_id, entity_kind, entity_id, notify, \
+                          wish_track, seen_at, created_at, updated_at) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        vec![
+                            batch::text(&subject_key),
+                            batch::int_opt(identity_id),
+                            batch::text(choice.kind.as_str()),
+                            batch::text(&entity.id),
+                            batch::int(i64::from(notify)),
+                            batch::text_opt(wish_track.as_deref()),
+                            batch::text(&now),
+                            batch::text(&now),
+                            batch::text(&now),
+                        ],
+                    ),
+                ];
+                statements.extend(marker());
+                let operation_id = format!("follow-set-{}", Uuid::new_v4());
+                self.execute_host_batch(batch::request(&operation_id, statements))
+                    .await?;
                 (now.clone(), None)
             }
             Some(keeper) => {
