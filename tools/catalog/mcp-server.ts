@@ -1,0 +1,197 @@
+// Answers the catalog's MCP requests (docs/adr/global-catalog.md#mcp):
+// server/discover, tools/list and tools/call over the same files the REST
+// routes read. The transport checks are in mcp-request.ts, the tools'
+// argument checks in mcp-tools.ts.
+
+import { compareBytes, indexKey, SCHEMES } from "./identifiers.ts";
+import { formatId, type CatalogId } from "./ids.ts";
+import { MCP_ERRORS, MCP_VERSION, META_SERVER, type McpError, type McpId } from "./mcp-request.ts";
+import { checkToolCall, TOOLS, type ToolCall } from "./mcp-tools.ts";
+import { NAME_KINDS } from "./names.ts";
+import { keyPrefix } from "./parquet-index.ts";
+import type { RecordAnswer } from "./records.ts";
+import {
+  lookupNames,
+  lookupPrefixes,
+  lookupRecords,
+  type BlockReader,
+  type FooterCache,
+  type Manifest,
+} from "./storage.ts";
+
+/** The server's name and version in every result. */
+export const SERVER_INFO = { name: "bookclerk-catalog", version: "1" };
+
+/** How long a client may cache tools/list and server/discover, in milliseconds. */
+const LIST_TTL_MS = 3_600_000;
+
+/** What answering a call needs. */
+export interface McpContext {
+  /** The live manifest, or undefined when the catalog is not loaded. */
+  readonly manifest: Manifest | undefined;
+  /** Reads file blocks. */
+  readonly readBlock: BlockReader;
+  /** Footer cache. */
+  readonly footers: FooterCache;
+}
+
+/** A JSON-RPC reply body. */
+export type McpReply =
+  | { readonly jsonrpc: "2.0"; readonly id: McpId | null; readonly result: unknown }
+  | { readonly jsonrpc: "2.0"; readonly id: McpId | null; readonly error: McpError };
+
+/**
+ * A successful reply.
+ *
+ * @param id - The request's id.
+ * @param result - The result, without `resultType` or `_meta`.
+ * @returns The reply.
+ */
+function ok(id: McpId, result: Record<string, unknown>): McpReply {
+  return {
+    jsonrpc: "2.0",
+    id,
+    result: { resultType: "complete", ...result, _meta: { [META_SERVER]: SERVER_INFO } },
+  };
+}
+
+/**
+ * A tools/call result: the data as JSON text and as structured content.
+ *
+ * @param id - The request's id.
+ * @param data - The tool's answer, or an error message.
+ * @param isError - Whether the tool failed.
+ * @returns The reply.
+ */
+function toolResult(id: McpId, data: Record<string, unknown> | string, isError = false): McpReply {
+  const text = typeof data === "string" ? data : JSON.stringify(data);
+  return ok(id, {
+    content: [{ type: "text", text }],
+    ...(typeof data === "string" ? {} : { structuredContent: data }),
+    isError,
+  });
+}
+
+/**
+ * The records with the given ids, read by their 20-bit prefixes.
+ *
+ * @param ids - Catalog ids.
+ * @param ctx - Files and caches.
+ * @param manifest - The live manifest.
+ * @returns The records found, in id order.
+ */
+async function recordsFor(
+  ids: readonly CatalogId[],
+  ctx: McpContext,
+  manifest: Manifest,
+): Promise<RecordAnswer[]> {
+  const wanted = new Set(ids.map(formatId));
+  const prefixes = [...new Set(ids.map((id) => keyPrefix(id.bytes)))];
+  const found = await lookupRecords(prefixes, manifest, ctx.readBlock, ctx.footers);
+  const out: RecordAnswer[] = [];
+  for (const { records } of found.values())
+    for (const record of records) if (wanted.has(record.id)) out.push(record);
+  return out;
+}
+
+/** Name kind by stored kind code, exact and phonetic. */
+const KIND_NAMES = new Map<number, keyof typeof NAME_KINDS>(
+  Object.entries(NAME_KINDS).flatMap(([kind, code]) => [
+    [code, kind as keyof typeof NAME_KINDS],
+    [code + 1, kind as keyof typeof NAME_KINDS],
+  ]),
+);
+
+/**
+ * Runs a checked tool call.
+ *
+ * @param call - The call.
+ * @param ctx - Files and caches.
+ * @param manifest - The live manifest.
+ * @returns The tool's answer.
+ */
+async function runTool(
+  call: ToolCall,
+  ctx: McpContext,
+  manifest: Manifest,
+): Promise<Record<string, unknown>> {
+  switch (call.tool) {
+    case "lookup_identifier": {
+      const key = await indexKey(call.identifier);
+      const rows = await lookupPrefixes([keyPrefix(key)], manifest, ctx.readBlock, ctx.footers);
+      const editions = [...rows.values()]
+        .flat()
+        .filter(
+          (r) => compareBytes(r.key, key) === 0 && r.scheme === SCHEMES[call.identifier.scheme],
+        )
+        .map((r): CatalogId => ({ kind: "edition", bytes: r.cid }));
+      return {
+        identifier: call.identifier,
+        records: editions.length === 0 ? [] : await recordsFor(editions, ctx, manifest),
+      };
+    }
+    case "search_names": {
+      const found = await lookupNames(call.request, manifest, ctx.readBlock, ctx.footers);
+      return {
+        names: found.map((e) => {
+          const kind = KIND_NAMES.get(e.kind) ?? "title";
+          return {
+            name: e.name === "" ? e.key : e.name,
+            kind,
+            id: formatId({ kind: kind === "person" ? "person" : "work", bytes: e.cid }),
+          };
+        }),
+      };
+    }
+    case "get_records":
+      return { records: await recordsFor(call.ids, ctx, manifest) };
+  }
+}
+
+/**
+ * Answers one parsed call.
+ *
+ * @param id - The request's id.
+ * @param method - The method.
+ * @param tool - For tools/call, the tool's name.
+ * @param args - For tools/call, its arguments.
+ * @param ctx - Files and caches.
+ * @returns The reply.
+ */
+export async function answerMcp(
+  id: McpId,
+  method: "server/discover" | "tools/list" | "tools/call",
+  tool: string | undefined,
+  args: Readonly<Record<string, unknown>> | undefined,
+  ctx: McpContext,
+): Promise<McpReply> {
+  switch (method) {
+    case "server/discover":
+      return ok(id, {
+        supportedVersions: [MCP_VERSION],
+        capabilities: { tools: {} },
+        instructions:
+          "Bookclerk's book catalog: look up editions by identifier, search titles, people and series by name, and read records by catalog id.",
+        ttlMs: LIST_TTL_MS,
+        cacheScope: "public",
+      });
+    case "tools/list":
+      return ok(id, { tools: TOOLS, ttlMs: LIST_TTL_MS, cacheScope: "public" });
+    case "tools/call": {
+      const checked = checkToolCall(tool ?? "", args ?? {});
+      if (checked === undefined)
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: {
+            code: MCP_ERRORS.invalidParams,
+            message: `Unknown tool: ${(tool ?? "").slice(0, 64)}`,
+          },
+        };
+      if ("error" in checked) return toolResult(id, checked.error, true);
+      if (ctx.manifest === undefined)
+        return toolResult(id, "The catalog is not loaded yet; try again later.", true);
+      return toolResult(id, await runTool(checked, ctx, ctx.manifest));
+    }
+  }
+}

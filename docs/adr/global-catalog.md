@@ -339,6 +339,28 @@ run, and a node fetches vectors for many works in one request. Search by
 meaning, when it comes, uses cluster files in the same bucket rather than
 a hosted vector database.
 
+### MCP
+
+The same files answer agents through MCP at `POST /catalog/mcp`, on the
+stateless Streamable HTTP transport of MCP revision 2026-07-28: one
+JSON-RPC request per POST, a plain JSON reply, no session, no stream and
+no initialize handshake. It serves `server/discover`, `tools/list` and
+`tools/call` with three read-only tools:
+
+- `lookup_identifier`: the editions an ISBN, OCLC number, LCCN, Open
+  Library id or ASIN belongs to, with their records.
+- `search_names`: titles, people and series whose name starts with some
+  text, by spelling or by sound (the autocomplete files).
+- `get_records`: records for up to 20 catalog ids.
+
+The endpoint takes the same bearer tokens and rate limits as the REST
+routes, checks the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`
+headers against the body, and refuses any request with an `Origin`
+header, so a web page cannot drive it with a visitor's token. Unlike the
+REST routes, an agent sends the identifier or text itself, so the Worker
+sees it; it is used for the one request and never logged or stored. A
+node keeps using the k-anonymous REST routes.
+
 ### Open Library import
 
 A monthly Workflow imports the dumps. One step cannot decode a whole dump
