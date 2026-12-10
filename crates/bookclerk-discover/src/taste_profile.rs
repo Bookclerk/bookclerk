@@ -176,6 +176,11 @@ pub struct ProfileSeed {
     /// oldest place. The profile weighs a work by
     /// `taste_interests::recency` of this beside `weight`.
     pub age: usize,
+    /// How many seed works first showed up after this one: their oldest
+    /// purchase, listen or wish is newer than this work's. Works with no
+    /// date share the oldest place. New interests and the new mark read
+    /// this, so a book listened to again counts more without being new.
+    pub first_age: usize,
 }
 
 impl ProfileSeed {
@@ -334,10 +339,16 @@ pub struct ProfileAxis {
     pub importance: f32,
     /// Whether the axis is a new interest: every one of its works is
     /// among the taste's newest `NEW_SIGNALS` (20) signals, in a taste with
-    /// at least as many works again older than those. A taste with fewer
-    /// dated works than that has none. My Taste marks it "new" until enough newer
-    /// signals arrive. Left out of the stored text when false, so a
-    /// profile without new interests reads and digests as before.
+    /// at least as many works again older than those, and fewer than half
+    /// of its works were already in the profile built before, outside its
+    /// new interests ([`SemanticProfile::continuing`]). A work is among the
+    /// newest signals when fewer than `NEW_SIGNALS` other works are at
+    /// least as new, so a day many books were bought at once (an account
+    /// linked) counts as old, not new. A taste with fewer dated works than
+    /// that has none, and so does a profile built with none before it.
+    /// My Taste marks it "new" until enough newer signals arrive. Left out
+    /// of the stored text when false, so a profile without new interests
+    /// reads and digests as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub new: bool,
 }
@@ -1221,7 +1232,9 @@ impl SemanticProfile {
         })
     }
 
-    /// Gives each axis the id of the axis of `previous` it continues, so
+    /// Gives each axis the id of the axis of `previous` it continues, and
+    /// unmarks as new an axis at least half of whose works `previous`
+    /// already had outside its new axes, so
     /// what a person set for an axis (a name, how much it counts) and
     /// what a reader remembers of it stay with it when the profile is
     /// built again.
@@ -1257,6 +1270,31 @@ impl SemanticProfile {
             .into_iter()
             .map(|(at, earlier_at)| (at, previous.axes[earlier_at].id.clone()))
             .collect();
+        // An interest at least half of whose works the profile before
+        // already had, in interests that were not new or in none, goes on
+        // from them and is not new: works of an old interest that happen
+        // to be among the newest (listened to again, or split off it), or
+        // one new work paired with an old one, do not make it new.
+        let old_works: std::collections::BTreeSet<&str> = previous
+            .axes
+            .iter()
+            .filter(|earlier| !earlier.new)
+            .flat_map(|earlier| earlier.members.iter())
+            .chain(&previous.unplaced)
+            .map(|m| m.work_id.as_str())
+            .collect();
+        for axis in &mut self.axes {
+            let from_old = axis
+                .members
+                .iter()
+                .filter(|m| old_works.contains(m.work_id.as_str()))
+                .count()
+                * 2
+                >= axis.members.len();
+            if from_old {
+                axis.new = false;
+            }
+        }
         let mut taken: Vec<String> = carried.values().cloned().collect();
         for (at, axis) in self.axes.iter_mut().enumerate() {
             if let Some(id) = carried.get(&at) {
@@ -1780,6 +1818,7 @@ impl ProfileInputs {
             .filter_map(|(id, seed, weight)| {
                 Some(AxisSeed {
                     age: seed.age,
+                    first_age: seed.first_age,
                     work_id: (*id).clone(),
                     weight: *weight,
                     vector: bytes_to_vector(stored.get(*id).filter(|_| current.contains(*id))?),
@@ -1821,9 +1860,10 @@ impl ProfileInputs {
         ];
         lines.extend(self.axis_seeds.iter().zip(&self.books).map(|(seed, book)| {
             format!(
-                "profile seed {} {} {} {:?} {:?} {:?} {:?}",
+                "profile seed {} {} {} {} {:?} {:?} {:?} {:?}",
                 seed.work_id,
                 seed.age,
+                seed.first_age,
                 vector_stamp(&seed.vector),
                 book.title,
                 book.genres,
@@ -1844,6 +1884,7 @@ impl ProfileInputs {
     ///   is evidence of.
     /// * `earlier` - The profile stored before, if any: its interests are
     ///   where the grouping starts, so they stay while the works do.
+    ///   Without one no interest is marked new.
     pub(crate) fn build(
         self,
         space: &VectorSpace,
@@ -1869,7 +1910,7 @@ impl ProfileInputs {
         let previous: Option<Vec<Vec<f32>>> = earlier
             .filter(|earlier| earlier.space.is(space))
             .map(|earlier| earlier.axes.iter().map(|a| a.centroid.clone()).collect());
-        profile_of(
+        let mut profile = profile_of(
             space,
             self.axis_seeds,
             self.books,
@@ -1877,7 +1918,15 @@ impl ProfileInputs {
             None,
             self.wanted,
             previous.as_deref(),
-        )
+        );
+        // With no profile before it nothing tells a new interest from an
+        // old one whose works were listened to lately: none is new.
+        if earlier.is_none() {
+            for axis in &mut profile.axes {
+                axis.new = false;
+            }
+        }
+        profile
     }
 }
 
@@ -1980,9 +2029,19 @@ pub(crate) fn profile_of_floored(
     // many works again past them, counted before any is left out below. A
     // work with no date sits past every dated one, so a taste of fewer
     // dated works than that, or none, has no history and nothing is new.
+    // A work is among the newest signals while fewer than NEW_SIGNALS
+    // works have a newer signal and fewer than NEW_SIGNALS others are at
+    // least as new: works that share a date (bought the same day) take
+    // the last of the places they share, so a day an account's whole
+    // library was bought counts as old.
+    let mut ages_sorted: Vec<usize> = axis_seeds.iter().map(|seed| seed.first_age).collect();
+    ages_sorted.sort_unstable();
+    let newest = |age: usize| {
+        age < NEW_SIGNALS && ages_sorted.partition_point(|other| *other <= age) <= NEW_SIGNALS
+    };
     let history = axis_seeds
         .iter()
-        .filter(|seed| seed.age >= NEW_SIGNALS)
+        .filter(|seed| !newest(seed.first_age))
         .count()
         >= NEW_SIGNALS;
     let known: Vec<bool> = books.iter().map(AxisBook::says_something).collect();
@@ -2061,13 +2120,13 @@ pub(crate) fn profile_of_floored(
     // signals, in a taste with a history past them.
     let ages: HashMap<&str, usize> = axis_seeds
         .iter()
-        .map(|seed| (seed.work_id.as_str(), seed.age))
+        .map(|seed| (seed.work_id.as_str(), seed.first_age))
         .collect();
     if history {
         for axis in &mut profile.axes {
             axis.new = axis.members.iter().all(|member| {
                 ages.get(member.work_id.as_str())
-                    .is_some_and(|age| *age < NEW_SIGNALS)
+                    .is_some_and(|age| newest(*age))
             });
         }
     }
@@ -2188,6 +2247,7 @@ mod tests {
                     weight: 1.0,
                     vector,
                     age: if kind == 4 { nth } else { 20 + kind * 10 + nth },
+                    first_age: if kind == 4 { nth } else { 20 + kind * 10 + nth },
                 });
             }
         }
@@ -2253,6 +2313,7 @@ mod tests {
             .iter()
             .map(|seed| AxisSeed {
                 age: 0,
+                first_age: 0,
                 ..seed.clone()
             })
             .collect();
@@ -2267,6 +2328,55 @@ mod tests {
         );
         assert!(flat.axes.iter().all(|axis| !axis.new));
         assert!(small.axes.iter().all(|axis| !axis.new));
+        // Older works bought on one day (an account linked) share a place
+        // in the order but are not among the newest: the newest kind is
+        // still new, and the day's works are not.
+        let import_day: Vec<AxisSeed> = seeds
+            .iter()
+            .map(|seed| {
+                let age = if seed.work_id.starts_with("k4-") {
+                    seed.age
+                } else {
+                    4
+                };
+                AxisSeed {
+                    age,
+                    first_age: age,
+                    ..seed.clone()
+                }
+            })
+            .collect();
+        let imported = profile_of_groups(
+            &space(),
+            import_day,
+            books.clone(),
+            &|_| vec![Evidence::Held],
+            None,
+            wanted,
+            kinds,
+        );
+        let marked: Vec<bool> = imported.axes.iter().map(|axis| axis.new).collect();
+        assert_eq!(marked, new, "{marked:?}");
+        // Built again, an interest that goes on from one that was not new
+        // is not new; one that goes on from a new one stays new.
+        let mut before = profile.clone();
+        for axis in &mut before.axes {
+            axis.new = false;
+        }
+        let relistened = profile.clone().continuing(&before);
+        assert!(relistened.axes.iter().all(|axis| !axis.new));
+        let again = profile.clone().continuing(&profile);
+        let kept: Vec<bool> = again.axes.iter().map(|axis| axis.new).collect();
+        assert_eq!(kept, new);
+        // An interest that continues none of the earlier ones keeps its
+        // mark.
+        let mut without_newest = before.clone();
+        without_newest
+            .axes
+            .retain(|axis| !axis.members.iter().any(|m| m.work_id.starts_with("k4-")));
+        let arrived = profile.clone().continuing(&without_newest);
+        let arrived: Vec<bool> = arrived.axes.iter().map(|axis| axis.new).collect();
+        assert_eq!(arrived, new);
     }
 
     /// A member that counts `weight`.

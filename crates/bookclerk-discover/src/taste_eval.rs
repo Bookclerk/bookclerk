@@ -572,6 +572,7 @@ impl Scorer {
             .iter()
             .map(|(book, weight)| AxisSeed {
                 age: 0,
+                first_age: 0,
                 work_id: fixture.items[*book].id.clone(),
                 weight: *weight,
                 vector: fixture.items[*book].vector.clone(),

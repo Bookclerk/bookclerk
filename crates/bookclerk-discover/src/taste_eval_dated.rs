@@ -1,7 +1,8 @@
 //! New interests measured with dated signals: each seed work has the
-//! purchase, listen and wish dates a library records, and its age comes
-//! from them the way a server works it out ([`seed_ages`]: the newest of
-//! a work's signals, ties sharing a place, undated works the oldest).
+//! purchase, listen and wish dates a library records, and its ages come
+//! from them the way a server works them out ([`seed_ages`]: the newest of
+//! a work's signals for how much it counts, the oldest for when it first
+//! showed up, ties sharing a place, undated works the oldest).
 //!
 //! The plain new-interest table hands out ages in the order works were
 //! drawn, so every old work is older than every new one. Dated tastes
@@ -56,6 +57,7 @@ struct DatedSeed {
 fn aged_by_dates(fixture: &Fixture, seeds: &[DatedSeed]) -> Vec<Seed> {
     let now = today();
     let mut newest: HashMap<String, DateTime<Utc>> = HashMap::new();
+    let mut first: HashMap<String, DateTime<Utc>> = HashMap::new();
     for (at, seed) in seeds.iter().enumerate() {
         let minute = Duration::minutes(i64::try_from(at).unwrap());
         let times = [
@@ -67,14 +69,18 @@ fn aged_by_dates(fixture: &Fixture, seeds: &[DatedSeed]) -> Vec<Seed> {
                 .wished
                 .map(|days| now - Duration::days(days) - minute),
         ];
+        let id = &fixture.items[seed.book].id;
         if let Some(time) = times.into_iter().flatten().max() {
-            let slot = newest
-                .entry(fixture.items[seed.book].id.clone())
-                .or_insert(time);
+            let slot = newest.entry(id.clone()).or_insert(time);
             *slot = (*slot).max(time);
+        }
+        if let Some(time) = times.into_iter().flatten().min() {
+            let slot = first.entry(id.clone()).or_insert(time);
+            *slot = (*slot).min(time);
         }
     }
     let ages = seed_ages(&newest);
+    let first_ages = seed_ages(&first);
     let undated = newest.len();
     seeds
         .iter()
@@ -82,6 +88,10 @@ fn aged_by_dates(fixture: &Fixture, seeds: &[DatedSeed]) -> Vec<Seed> {
             book: seed.book,
             weight: seed.weight,
             age: ages
+                .get(&fixture.items[seed.book].id)
+                .copied()
+                .unwrap_or(undated),
+            first_age: first_ages
                 .get(&fixture.items[seed.book].id)
                 .copied()
                 .unwrap_or(undated),
@@ -249,7 +259,7 @@ pub(super) fn dated_new_interest_table(
     .unwrap();
     writeln!(
         report,
-        "| Dates | Grouping | Tastes | New kind found | Badge on it | Old groups kept | Found when the 3 are of old kinds | Badge on any group then |"
+        "| Dates | Grouping | Tastes | New kind found | Badge on it | Old groups kept | Found when the 3 are of old kinds | Badge on another group |"
     )
     .unwrap();
     writeln!(report, "| --- | --- | --- | --- | --- | --- | --- | --- |").unwrap();
@@ -324,6 +334,16 @@ pub(super) fn dated_new_interest_table(
                             .map(|book| fixture.items[*book].id.clone())
                             .collect();
                         let group = found(&after, &ids);
+                        // A badge on a group that is not the newcomers'
+                        // marks old works as new, whichever the trial.
+                        false_badges += usize::from(
+                            after
+                                .profile
+                                .axes
+                                .iter()
+                                .enumerate()
+                                .any(|(at, axis)| axis.new && Some(at) != group),
+                        );
                         if is_new {
                             detected += usize::from(group.is_some());
                             badged +=
@@ -333,8 +353,6 @@ pub(super) fn dated_new_interest_table(
                             total += t;
                         } else {
                             false_alarms += usize::from(group.is_some());
-                            false_badges +=
-                                usize::from(after.profile.axes.iter().any(|axis| axis.new));
                         }
                     }
                     tastes += 1;
@@ -350,7 +368,7 @@ pub(super) fn dated_new_interest_table(
                 share(badged),
                 float(continued) / float(total.max(1)),
                 share(false_alarms),
-                share(false_badges),
+                float(false_badges) / float(2 * tastes.max(1)),
             )
             .unwrap();
         }
@@ -478,7 +496,7 @@ pub(super) fn dated_large_table(
 mod tests {
     use super::*;
 
-    /// Ages follow the newest signal: a relisten makes an old book new, a
+    /// Ages follow the newest signal and first ages the oldest: a relisten makes an old book new, a
     /// shared purchase day ties, and undated books share the oldest place.
     #[test]
     fn ages_come_from_the_newest_dated_signal() {
@@ -499,10 +517,12 @@ mod tests {
             seed(3, None, None),
             seed(4, Some(900), None),
         ];
-        let ages: Vec<usize> = aged_by_dates(&fixture, &seeds)
-            .iter()
-            .map(|seed| seed.age)
-            .collect();
+        let aged = aged_by_dates(&fixture, &seeds);
+        let ages: Vec<usize> = aged.iter().map(|seed| seed.age).collect();
         assert_eq!(ages, vec![0, 1, 1, 4, 3]);
+        // When each first showed up: the relistened book was bought long
+        // ago.
+        let first: Vec<usize> = aged.iter().map(|seed| seed.first_age).collect();
+        assert_eq!(first, vec![2, 0, 0, 4, 3]);
     }
 }
