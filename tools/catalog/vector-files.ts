@@ -1,0 +1,264 @@
+// Work vectors: embeddings of catalog works stored as Parquet files in R2
+// (docs/adr/global-catalog.md#vectors).
+//
+// Vectors are computed outside Cloudflare (a maintainer's GPU) and packed
+// by scripts/pack-vectors.ts into files of one model each, sorted by work
+// id as 32 hex digits, the same key the record files use. A row holds the
+// key, the vector quantized to int8 (one byte a dimension) and the scale
+// that turns those bytes back into floats. A node reads them like records:
+// it sends the first 20 bits of the work ids it wants and gets every
+// vector under each prefix, so the Worker never learns which work it asked
+// for.
+//
+// The vector set has a manifest of its own (VECTOR_MANIFEST_KEY), because
+// embeddings outlive an import generation: work ids are stable, so a
+// re-import does not invalidate them. Sans-IO except for the reads the
+// caller passes in.
+
+import { parquetReadObjects, type AsyncBuffer, type FileMetaData } from "hyparquet";
+import { parquetWriteBuffer } from "hyparquet-writer";
+
+import { prefixRowGroups, type NameFile, type ReadBudget } from "./name-files.ts";
+
+/** R2 key of the vector manifest. */
+export const VECTOR_MANIFEST_KEY = "vectors/manifest.json";
+
+/** Rows per row group of a vector file. */
+export const VECTOR_ROW_GROUP = 256;
+
+/** Most rows per vector file. */
+export const VECTOR_FILE_ROWS = 60_000;
+
+/** Fewest dimensions a model may declare. */
+export const MIN_DIMS = 16;
+
+/** Most dimensions a model may declare. */
+export const MAX_DIMS = 4096;
+
+/** A model's name in paths and requests: lowercase letters, digits and dashes. */
+export const MODEL_PATTERN = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+/** A work's id as 32 lowercase hex digits. */
+const KEY_PATTERN = /^[0-9a-f]{32}$/;
+
+/** One work's vector as stored. */
+export interface VectorRow {
+  /** The work's id as 32 lowercase hex digits. */
+  readonly key: string;
+  /** The vector, one signed byte a dimension. */
+  readonly vector: Int8Array;
+  /** Multiplies each byte back into the model's float value. */
+  readonly scale: number;
+}
+
+/** One model's vector files. */
+export interface VectorModel {
+  /** Dimensions of every vector, MIN_DIMS to MAX_DIMS. */
+  readonly dims: number;
+  /** The files, in key order. */
+  readonly files: readonly NameFile[];
+}
+
+/** The vector set's manifest. */
+export interface VectorManifest {
+  /** The set's generation: a new one each time vectors are packed. */
+  readonly generation: string;
+  /** Each model's files. */
+  readonly models: Readonly<Record<string, VectorModel>>;
+}
+
+/**
+ * Quantizes a float vector to int8 with one scale: the largest magnitude
+ * maps to 127.
+ *
+ * @param values - The model's output.
+ * @returns The bytes and the scale, already a 32-bit float as stored; a
+ *   zero vector gets scale 0.
+ * @throws RangeError when a value is not finite.
+ */
+export function quantize(values: readonly number[]): { vector: Int8Array; scale: number } {
+  let max = 0;
+  for (const v of values) {
+    if (!Number.isFinite(v)) throw new RangeError("vector value is not finite");
+    max = Math.max(max, Math.abs(v));
+  }
+  const vector = new Int8Array(values.length);
+  if (max === 0) return { vector, scale: 0 };
+  // Stored as a 32-bit float, so round it now and quantize with that value.
+  const scale = Math.fround(max / 127);
+  values.forEach((v, i) => {
+    vector[i] = Math.max(-127, Math.min(127, Math.round(v / scale)));
+  });
+  return { vector, scale };
+}
+
+/**
+ * A vector's float values from its stored bytes.
+ *
+ * @param row - The stored row.
+ * @returns One float a dimension.
+ */
+export function dequantize(row: Pick<VectorRow, "vector" | "scale">): number[] {
+  return Array.from(row.vector, (b) => b * row.scale);
+}
+
+/**
+ * Writes one vector file.
+ *
+ * @param rows - Rows sorted by key, every vector `dims` long.
+ * @param dims - The model's dimensions.
+ * @param rowGroupSize - Rows per row group; VECTOR_ROW_GROUP unless a test needs another.
+ * @returns The Parquet file's bytes.
+ * @throws RangeError when a row's vector has another length, or keys are
+ *   not 32 hex digits in strictly rising order.
+ */
+export function writeVectorFile(
+  rows: readonly VectorRow[],
+  dims: number,
+  rowGroupSize: number = VECTOR_ROW_GROUP,
+): ArrayBuffer {
+  let previous = "";
+  for (const row of rows) {
+    if (row.vector.length !== dims) throw new RangeError("vector has the wrong dimensions");
+    if (!KEY_PATTERN.test(row.key) || row.key <= previous)
+      throw new RangeError("vector keys must be rising hex ids");
+    previous = row.key;
+  }
+  return parquetWriteBuffer({
+    codec: "SNAPPY",
+    rowGroupSize,
+    // Keys are 32 characters; the vector column keeps no statistics.
+    statisticsTruncateLength: 32,
+    columnData: [
+      { name: "key", data: rows.map((r) => r.key), type: "STRING", nullable: false },
+      {
+        name: "vector",
+        data: rows.map((r) => new Uint8Array(r.vector.buffer, r.vector.byteOffset, dims)),
+        type: "BYTE_ARRAY",
+        nullable: false,
+        statistics: false,
+      },
+      { name: "scale", data: rows.map((r) => r.scale), type: "FLOAT", nullable: false },
+    ],
+  });
+}
+
+/**
+ * Reads every vector whose key starts with a prefix from one file, reading
+ * no more row groups than the budget allows.
+ *
+ * @param file - The file, read by ranges.
+ * @param metadata - Its footer.
+ * @param prefix - Five hex digits.
+ * @param dims - The model's dimensions; rows of another width are skipped.
+ * @param budget - Row groups this prefix may still read; spent here.
+ * @returns The rows, in key order.
+ */
+export async function readVectorPrefix(
+  file: AsyncBuffer,
+  metadata: FileMetaData,
+  prefix: string,
+  dims: number,
+  budget: ReadBudget,
+): Promise<VectorRow[]> {
+  const out: VectorRow[] = [];
+  let rowStart = 0;
+  const starts = metadata.row_groups.map((group) => {
+    const start = rowStart;
+    rowStart += Number(group.num_rows);
+    return start;
+  });
+  for (const g of prefixRowGroups(metadata, prefix)) {
+    if (budget.groups <= 0) {
+      budget.stopped = true;
+      break;
+    }
+    budget.groups--;
+    const start = starts[g] ?? 0;
+    const rows = await parquetReadObjects({
+      file,
+      metadata,
+      utf8: false,
+      rowStart: start,
+      rowEnd: start + Number(metadata.row_groups[g]?.num_rows ?? 0),
+    });
+    for (const row of rows) {
+      const { key, vector, scale } = row;
+      if (typeof key !== "string" || !key.startsWith(prefix) || !KEY_PATTERN.test(key)) continue;
+      if (!(vector instanceof Uint8Array) || vector.length !== dims) continue;
+      if (typeof scale !== "number" || !Number.isFinite(scale)) continue;
+      out.push({
+        key,
+        vector: new Int8Array(vector.buffer, vector.byteOffset, vector.length),
+        scale,
+      });
+    }
+  }
+  return out;
+}
+
+/** A generation name: lowercase letters, digits and dashes. */
+const GENERATION_PATTERN = /^[a-z0-9-]{1,40}$/;
+
+/** Longest model list a manifest may carry. */
+const MAX_MODELS = 8;
+
+/**
+ * Path of one vector file.
+ *
+ * @param generation - The vector set's generation.
+ * @param model - The model.
+ * @param index - The file's position, 0 to 999,999.
+ * @returns `vectors/<generation>/<model>/ppp-fff.parquet`.
+ */
+export function vectorFilePath(generation: string, model: string, index: number): string {
+  const part = Math.floor(index / 1000);
+  const n = index % 1000;
+  return `vectors/${generation}/${model}/${String(part).padStart(3, "0")}-${String(n).padStart(3, "0")}.parquet`;
+}
+
+/**
+ * Validates a vector manifest read from R2.
+ *
+ * @param value - Untrusted value.
+ * @returns The manifest, or undefined when malformed: each model needs a
+ *   name MODEL_PATTERN accepts, whole dimensions in range, and files under
+ *   `vectors/<generation>/<model>/` with string first keys that do not
+ *   fall and positive sizes.
+ */
+export function parseVectorManifest(value: unknown): VectorManifest | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { version, generation, models } = value as Record<string, unknown>;
+  if (version !== 1 || typeof generation !== "string" || !GENERATION_PATTERN.test(generation))
+    return undefined;
+  if (typeof models !== "object" || models === null || Array.isArray(models)) return undefined;
+  const entries = Object.entries(models as Record<string, unknown>);
+  if (entries.length > MAX_MODELS) return undefined;
+  const out: Record<string, VectorModel> = {};
+  for (const [model, spec] of entries) {
+    if (!MODEL_PATTERN.test(model) || typeof spec !== "object" || spec === null) return undefined;
+    const { dims, files } = spec as Record<string, unknown>;
+    if (typeof dims !== "number" || !Number.isInteger(dims) || dims < MIN_DIMS || dims > MAX_DIMS)
+      return undefined;
+    if (!Array.isArray(files)) return undefined;
+    const folder = `vectors/${generation}/${model}/`;
+    const list: NameFile[] = [];
+    let previous = "";
+    for (const item of files) {
+      if (typeof item !== "object" || item === null) return undefined;
+      const { path, first, size } = item as Record<string, unknown>;
+      if (
+        typeof path !== "string" ||
+        !path.startsWith(folder) ||
+        !/^\d{3}-\d{3}\.parquet$/.test(path.slice(folder.length))
+      )
+        return undefined;
+      if (typeof first !== "string" || first.length > 64 || first < previous) return undefined;
+      if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0) return undefined;
+      previous = first;
+      list.push({ path, first, size });
+    }
+    out[model] = { dims, files: list };
+  }
+  return { generation, models: out };
+}

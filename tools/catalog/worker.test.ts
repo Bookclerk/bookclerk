@@ -12,7 +12,16 @@ import { nameFilePath } from "./name-import.ts";
 import { buildNameRun, type NameEntry } from "./name-runs.ts";
 import { NAME_KINDS } from "./names.ts";
 import { formatId } from "./ids.ts";
-import { LINK_NAME, RECORD_KINDS, recordKey } from "./records.ts";
+import { keyBytes as keyBytesOf, LINK_NAME, RECORD_KINDS, recordKey } from "./records.ts";
+import {
+  dequantize,
+  parseVectorManifest,
+  quantize,
+  VECTOR_MANIFEST_KEY,
+  vectorFilePath,
+  writeVectorFile,
+  type VectorRow,
+} from "./vector-files.ts";
 import {
   BLOCK,
   FooterCache,
@@ -29,6 +38,7 @@ import worker, {
   NAMES_PATH,
   readCapped,
   RECORDS_PATH,
+  VECTORS_PATH,
   type Deps,
   type Env,
 } from "./worker.ts";
@@ -121,21 +131,53 @@ const manifestJson = {
   records: recordList,
 };
 
+// Vectors: two works under prefix "abcde" (one of them `work`) and one
+// elsewhere, for model "test-model" of 16 dimensions.
+const vectorWork = Uint8Array.of(0xab, 0xcd, 0xef, ...new Array<number>(13).fill(6));
+const farWork = Uint8Array.of(0x00, 0x00, 0x10, ...new Array<number>(13).fill(7));
+const vectorRows: VectorRow[] = [farWork, work, vectorWork]
+  .map((bytes, i) => ({
+    key: recordKey(bytes),
+    ...quantize(Array.from({ length: 16 }, (_, d) => (d - 8) * (i + 1))),
+  }))
+  .sort((a, b) => (a.key < b.key ? -1 : 1));
+const vectorPath = vectorFilePath("v1", "test-model", 0);
+files.set(vectorPath, new Uint8Array(writeVectorFile(vectorRows, 16, 2)));
+const vectorManifestJson = {
+  version: 1,
+  generation: "v1",
+  models: {
+    "test-model": {
+      dims: 16,
+      files: [
+        {
+          path: vectorPath,
+          first: vectorRows[0]?.key ?? "",
+          size: files.get(vectorPath)?.length ?? 0,
+        },
+      ],
+    },
+  },
+};
+
 /**
  * Bindings over the in-memory files, with a limiter that refuses one key.
  *
  * @param manifest - Manifest JSON, or null for none.
  * @returns The bindings.
  */
-function env(manifest: unknown = manifestJson): Env {
+function env(manifest: unknown = manifestJson, vectorManifest: unknown = vectorManifestJson): Env {
   const limiter = {
     limit: async ({ key }: { key: string }) => ({ success: key !== "over" }),
   };
   const bucket = {
-    get: async (key: string) =>
-      key === MANIFEST_KEY && manifest !== null
-        ? { json: async () => manifest, arrayBuffer: async () => new ArrayBuffer(0) }
-        : null,
+    get: async (key: string) => {
+      const value =
+        key === MANIFEST_KEY ? manifest : key === VECTOR_MANIFEST_KEY ? vectorManifest : null;
+      return value === null
+        ? null
+        : { json: async () => value, arrayBuffer: async () => new ArrayBuffer(0) };
+    },
   } as unknown as R2Bucket;
   return {
     CATALOG: bucket,
@@ -360,6 +402,91 @@ describe("worker", () => {
     assert.equal((await ask({ prefix: "!!" })).status, 400);
     const get = await handle(new Request(`https://api.bookclerk.app${NAMES_PATH}`), env(), deps);
     assert.equal(get.status, 405);
+  });
+
+  it("answers vector reads by work id prefix", async () => {
+    const ask = async (body: unknown, at = NOW, e = env()): Promise<Response> =>
+      handle(
+        new Request(`https://api.bookclerk.app${VECTORS_PATH}`, {
+          method: "POST",
+          headers: {
+            authorization: await bearer("plugin-6", "basic", at + 3600),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        }),
+        e,
+        { ...deps, now: () => at },
+      );
+    const response = await ask({ model: "test-model", prefixes: ["abcde", "99999"] });
+    assert.equal(response.status, 200);
+    const got = (await response.json()) as {
+      generation: string;
+      model: string;
+      dims: number;
+      vectors: Record<string, [string, string, number][]>;
+      truncated: string[];
+    };
+    assert.equal(got.generation, "v1");
+    assert.equal(got.dims, 16);
+    assert.deepEqual(got.truncated, []);
+    assert.deepEqual(got.vectors["99999"], []);
+    const found = got.vectors["abcde"] ?? [];
+    assert.deepEqual(
+      found.map(([id]) => id),
+      [formatId({ kind: "work", bytes: work }), formatId({ kind: "work", bytes: vectorWork })],
+    );
+    for (const [id, bytes, scale] of found) {
+      const row = vectorRows.find(
+        (r) => formatId({ kind: "work", bytes: keyBytesOf(r.key) }) === id,
+      );
+      const vector = Int8Array.from(atob(bytes), (c) => (c.charCodeAt(0) << 24) >> 24);
+      assert.deepEqual(dequantize({ vector, scale }), dequantize(row ?? { vector, scale: 0 }));
+    }
+    assert.equal((await ask({ model: "nope", prefixes: ["abcde"] })).status, 404);
+    assert.equal((await ask({ model: "test-model", prefixes: [] })).status, 400);
+    // A missing vector manifest is read again after the cache expires.
+    const later = NOW + 10_000;
+    assert.equal(
+      (await ask({ model: "test-model", prefixes: ["abcde"] }, later, env(manifestJson, null)))
+        .status,
+      503,
+    );
+  });
+
+  it("validates vector manifests", () => {
+    assert.ok(parseVectorManifest(vectorManifestJson));
+    const bad = (models: unknown) => parseVectorManifest({ version: 1, generation: "v1", models });
+    assert.equal(bad({ "Bad Name": { dims: 16, files: [] } }), undefined);
+    assert.equal(bad({ m: { dims: 8, files: [] } }), undefined);
+    assert.equal(
+      bad({
+        m: { dims: 16, files: [{ path: "vectors/v2/m/000-000.parquet", first: "a", size: 1 }] },
+      }),
+      undefined,
+    );
+    assert.equal(
+      bad({
+        m: {
+          dims: 16,
+          files: [
+            { path: "vectors/v1/m/000-000.parquet", first: "b", size: 1 },
+            { path: "vectors/v1/m/000-001.parquet", first: "a", size: 1 },
+          ],
+        },
+      }),
+      undefined,
+      "first keys must not fall",
+    );
+    assert.equal(
+      bad({
+        m: { dims: 16, files: [{ path: "vectors/v1/m/000-000.parquet", first: "a", size: 0 }] },
+      }),
+      undefined,
+    );
+    assert.equal(bad([]), undefined);
+    assert.equal(parseVectorManifest({ version: 2, generation: "v1", models: {} }), undefined);
+    assert.equal(parseVectorManifest(null), undefined);
   });
 
   it("gives each prefix its own read budget and flags a cut-short read", async () => {

@@ -9,12 +9,16 @@
 import { importSecret, verifyToken, type Tier } from "./access.ts";
 import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
 import { MAX_NAME_BODY, parseNameRequest } from "./name-request.ts";
-import type { RecordAnswer } from "./records.ts";
+import { keyBytes, type RecordAnswer } from "./records.ts";
+import { formatId } from "./ids.ts";
+import { parseVectorManifest, VECTOR_MANIFEST_KEY, type VectorManifest } from "./vector-files.ts";
+import { MAX_VECTOR_BODY, parseVectorRequest } from "./vector-request.ts";
 import {
   FooterCache,
   lookupNames,
   lookupPrefixes,
   lookupRecords,
+  lookupVectors,
   MANIFEST_KEY,
   parseManifest,
   r2Blocks,
@@ -33,6 +37,9 @@ export const NAMES_PATH = `${BASE_PATH}/v1/names`;
 
 /** Path of the records route. */
 export const RECORDS_PATH = `${BASE_PATH}/v1/records`;
+
+/** Path of the vectors route. */
+export const VECTORS_PATH = `${BASE_PATH}/v1/vectors`;
 
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
@@ -147,6 +154,43 @@ async function liveManifest(env: Env, now: number): Promise<Manifest | undefined
   return manifest;
 }
 
+/** The vector manifest last read, and when. */
+let vectorCache: { manifest: VectorManifest | undefined; at: number } | undefined;
+
+/**
+ * The live vector manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param env - Bindings.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveVectorManifest(env: Env, now: number): Promise<VectorManifest | undefined> {
+  if (vectorCache !== undefined && now - vectorCache.at < MANIFEST_TTL) return vectorCache.manifest;
+  let manifest: VectorManifest | undefined;
+  const object = await env.CATALOG.get(VECTOR_MANIFEST_KEY);
+  if (object !== null) {
+    try {
+      manifest = parseVectorManifest(await object.json());
+    } catch {
+      manifest = undefined;
+    }
+  }
+  vectorCache = { manifest, at: now };
+  return manifest;
+}
+
+/**
+ * Bytes as base64.
+ *
+ * @param bytes - The bytes.
+ * @returns Standard base64 with padding.
+ */
+function base64(bytes: Uint8Array): string {
+  let text = "";
+  for (const b of bytes) text += String.fromCharCode(b);
+  return btoa(text);
+}
+
 /**
  * Reads and validates the manifest.
  *
@@ -213,6 +257,49 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
     if (found.truncated) truncated.push(formatPrefix(prefix));
   }
   return json({ generation: manifest.generation, records: out, truncated }, 200);
+}
+
+/**
+ * Answers a batch of vector reads: one model and the first 20 bits of
+ * work ids. Each vector comes back as the work's id, its int8 bytes in
+ * base64 and the scale that turns them back into floats.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: the model's vectors under each prefix.
+ */
+async function vectors(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_VECTOR_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseVectorRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveVectorManifest(env, now);
+  if (manifest === undefined) return reply("vectors not loaded\n", 503);
+  const model = manifest.models[parsed.request.model];
+  if (model === undefined) return json({ error: "model" }, 404);
+  const results = await lookupVectors(parsed.request.prefixes, model, deps.readBlock, footers);
+  const out: Record<string, [string, string, number][]> = {};
+  const truncated: string[] = [];
+  for (const [prefix, found] of results) {
+    out[formatPrefix(prefix)] = found.vectors.map((v) => [
+      formatId({ kind: "work", bytes: keyBytes(v.key) }),
+      base64(new Uint8Array(v.vector.buffer, v.vector.byteOffset, v.vector.length)),
+      v.scale,
+    ]);
+    if (found.truncated) truncated.push(formatPrefix(prefix));
+  }
+  return json(
+    {
+      generation: manifest.generation,
+      model: parsed.request.model,
+      dims: model.dims,
+      vectors: out,
+      truncated,
+    },
+    200,
+  );
 }
 
 /**
@@ -284,6 +371,7 @@ const POST_ROUTES: ReadonlyMap<
   [LOOKUP_PATH, lookup],
   [NAMES_PATH, names],
   [RECORDS_PATH, records],
+  [VECTORS_PATH, vectors],
 ]);
 
 /**

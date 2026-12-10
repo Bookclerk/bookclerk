@@ -2308,6 +2308,14 @@ The tests and corpora live in `tools/catalog/` (see the
     `corpus/lookup_request/`.
   - Oracle: an independent validator accepts exactly the same bodies and
     yields the same distinct prefixes in order.
+- **Vector bodies** (`parseVectorRequest` in `vector-request.ts`). It
+  reads the body of a vector request: one model's name and the first 20
+  bits of work ids.
+  - Test and corpus: `vector-request.fuzz.test.ts`,
+    `corpus/vector_request/`.
+  - Oracle: an independent validator of the model's charset and length and
+    of the prefixes accepts exactly the same bodies and yields the same
+    model and distinct prefixes in order.
 - **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
   It reads the `Content-Range` header of each range of the dump the import
   fetches.

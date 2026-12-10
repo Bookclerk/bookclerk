@@ -16,7 +16,7 @@ plugin. The design is in the
 
 | File | What it does |
 | --- | --- |
-| `worker.ts` | The Worker: health check, `robots.txt`, the batched lookup, autocomplete and records |
+| `worker.ts` | The Worker: health check, `robots.txt`, the batched lookup, autocomplete, records and vectors |
 | `access.ts` | Signed access tokens and their tiers |
 | `lookup-request.ts` | Sans-IO parser for lookup request bodies |
 | `storage.ts` | The manifest and index files in the private bucket, read in cached blocks |
@@ -28,6 +28,10 @@ plugin. The design is in the
 | `name-files.ts` | The autocomplete files as Parquet: writing and prefix reads by row group |
 | `name-import.ts` | The import's autocomplete and record phases: merge, plan, partition |
 | `records.ts` | Catalog records: what an edition, work or person record holds, and the records route's answers |
+| `vector-files.ts` | Work vectors as Parquet: int8 quantizing, writing, prefix reads and the vector manifest |
+| `vector-request.ts` | Sans-IO parser for vector request bodies |
+| `vector-pack.ts` | Packs an embedding job's output lines into vector files |
+| `work-texts.ts` | The text each work is embedded from |
 | `ol-dump.ts` | Sans-IO parser for Open Library dump lines |
 | `inflate.ts` | Resumable gzip decoder that stops at DEFLATE block boundaries |
 | `parquet-index.ts` | The identifier index as Parquet files: writing and lookups by row group |
@@ -35,6 +39,8 @@ plugin. The design is in the
 | `ol-import.ts` | The Open Library import's steps: decode (editions, then authors and works), merge, partition, publish |
 | `import-workflow.ts` | The import as a Workflow, over the bucket and HTTP range reads |
 | `scripts/measure-dump.ts` | Measures decoding, parsing and the index on a dump sample |
+| `scripts/export-texts.ts` | Writes each work's embedding text from a generation's record files |
+| `scripts/pack-vectors.ts` | Packs an embedding job's vectors into files and prints the manifest entry |
 
 ## Develop
 
