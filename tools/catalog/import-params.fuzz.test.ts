@@ -4,7 +4,7 @@
 // parseImportParams is an untrusted-input boundary (fuzzing ADR decision
 // 6). Accepted parameters are checked against independent properties of
 // each URL (HTTPS, an allowed host, no port, query, user or `latest`, and
-// two different dumps), and any payload whose fields match a strict
+// different dumps), and any payload whose fields match a strict
 // pattern of plainly valid values must be accepted.
 
 import assert from "node:assert/strict";
@@ -28,6 +28,7 @@ const FRAGMENTS = [
   "http:",
   "example.com",
   '"authorsUrl"',
+  '"worksUrl"',
   "LATEST",
   "%2F",
   "\\",
@@ -85,7 +86,13 @@ function check(text: string, label: string): void {
       (typeof o["authorsUrl"] === "string" &&
         PLAIN_URL.test(o["authorsUrl"]) &&
         !/latest/.test(o["authorsUrl"]) &&
-        o["authorsUrl"] !== o["url"]));
+        o["authorsUrl"] !== o["url"])) &&
+    (o["worksUrl"] === undefined ||
+      (typeof o["worksUrl"] === "string" &&
+        PLAIN_URL.test(o["worksUrl"]) &&
+        !/latest/.test(o["worksUrl"]) &&
+        o["worksUrl"] !== o["url"] &&
+        o["worksUrl"] !== o["authorsUrl"]));
   if (parsed === undefined) {
     assert.ok(!plain, `${label}: plainly valid payload refused`);
     return;
@@ -95,6 +102,13 @@ function check(text: string, label: string): void {
   if (parsed.authorsUrl !== undefined) {
     checkUrl(parsed.authorsUrl, `${label} authorsUrl`);
     assert.notEqual(parsed.authorsUrl, parsed.url, `${label}: two dumps`);
+  }
+  if (parsed.worksUrl !== undefined) {
+    checkUrl(parsed.worksUrl, `${label} worksUrl`);
+    assert.ok(
+      parsed.worksUrl !== parsed.url && parsed.worksUrl !== parsed.authorsUrl,
+      `${label}: three dumps`,
+    );
   }
 }
 

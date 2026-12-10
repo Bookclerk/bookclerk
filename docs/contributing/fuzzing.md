@@ -2230,8 +2230,8 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `import-params.fuzz.test.ts`, `corpus/import_params/`.
   - Oracle: every accepted URL, read by the WHATWG URL parser, is HTTPS on
     an allowed host with no port, query, user or `latest` link, and the
-    two dumps differ; payloads made only of plainly valid values are
-    accepted.
+    dumps (editions, authors, works) differ; payloads made only of
+    plainly valid values are accepted.
 - **Autocomplete bodies** (`parseNameRequest` in `name-request.ts`). It
   reads the body of an autocomplete request.
   - Test and corpus: `name-request.fuzz.test.ts`, `corpus/name_request/`.
@@ -2246,7 +2246,8 @@ The tests and corpora live in `tools/catalog/` (see the
     HMAC-SHA256 over its signed part, and its payload's JSON holds exactly
     the fields returned, unexpired.
 - **Lookup bodies** (`parseLookupRequest` in `lookup-request.ts`). It reads
-  the body of a batched lookup.
+  the body of a batched lookup, and of a records request, whose prefixes
+  are catalog ids' first 20 bits.
   - Test and corpus: `lookup-request.fuzz.test.ts`,
     `corpus/lookup_request/`.
   - Oracle: an independent validator accepts exactly the same bodies and
