@@ -272,12 +272,9 @@ async function readPlan(
  * Most bytes of slices a partition step holds at once. A part normally
  * fits, and each slice is read whole; a larger part (a key shared by very
  * many entries cannot be split between parts) is read in pieces of
- * PART_BYTES divided among its slices.
+ * PART_BYTES divided among its slices, however many there are.
  */
 export const PART_BYTES = 32 * 1024 * 1024;
-
-/** Smallest piece a partition step reads of a slice it cannot hold whole. */
-const MIN_PIECE = 64 * 1024;
 
 /**
  * One name partition step: streams its part of every merged run through a
@@ -311,7 +308,9 @@ export async function namePartitionStep(
   const piece =
     total <= partBytes
       ? Number.MAX_SAFE_INTEGER
-      : Math.max(Math.min(MIN_PIECE, partBytes), Math.floor(partBytes / slices.length));
+      : // No per-slice floor: pieces shrink as slices grow, so the pieces held
+        // stay within partBytes (plus at most one cut entry per slice).
+        Math.max(1, Math.floor(partBytes / slices.length));
   const sources = slices.map(({ run, start, end }): RunPieces => {
     let at = start;
     return async () => {
