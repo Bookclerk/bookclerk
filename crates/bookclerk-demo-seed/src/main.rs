@@ -22,8 +22,8 @@ use anyhow::{bail, Context};
 use bookclerk_config::Config;
 use bookclerk_demo_seed::{
     best_match, committed_records, covers, deploy_on_node, distinct_records, finish_install_files,
-    lookups, merge_records, parse_mode, records_json, search_query, seed, Lookup, Mode, Seeded,
-    StoreRecords, EXTRA_PLUGINS, STOREFRONTS,
+    lookups, merge_records, parse_mode, records_json, search_query, seed, seed_visitor, JobLimits,
+    Lookup, Mode, Seeded, StoreRecords, VisitorSeeded, EXTRA_PLUGINS, STOREFRONTS,
 };
 use bookclerk_library::control_plane::strip_install_state;
 use bookclerk_plugin_host::{consent_request, HostControlPlane, PluginGrantStore, SessionServices};
@@ -160,6 +160,16 @@ async fn run() -> anyhow::Result<()> {
             eprintln!("bookclerk-demo-seed: added the sample member, books, branch and wishlist")
         }
         Seeded::AlreadySeeded => eprintln!("bookclerk-demo-seed: already seeded"),
+    }
+    let limits = JobLimits {
+        max_pending: i64::from(config.jobs.max_pending),
+        max_attempts: i64::from(config.jobs.max_attempts),
+    };
+    match seed_visitor(&host.store, limits).await? {
+        VisitorSeeded::Wrote { .. } => {
+            eprintln!("bookclerk-demo-seed: added the visitor and queued its Discover fetch")
+        }
+        VisitorSeeded::HasOwner => eprintln!("bookclerk-demo-seed: the library has an Owner"),
     }
     Ok(())
 }

@@ -1,6 +1,7 @@
 // Session start and teardown against a scripted bookclerkd: the visitor's
-// Owner is created with the operator token and its claim ticket redeemed,
-// and teardown signs out every linked store account even when some fail.
+// Owner is created (or, on a baked image, found) with the operator token and
+// its claim ticket redeemed, and teardown signs out every linked store account
+// even when some fail.
 
 import assert from "node:assert/strict";
 import { describe, it, vi } from "vitest";
@@ -66,13 +67,65 @@ describe("signInVisitor", () => {
     assert.equal(seen[1]!.init.headers.Authorization, undefined);
   });
 
+  it("signs in to the Owner a baked image ships", async () => {
+    const ticket = "1c7f3e2d-4d65-4a1f-8d2f-2c1f8c9b0e21";
+    const { call, seen } = scripted({
+      "POST /api/auth/bootstrap": () => new Response("", { status: 409 }),
+      "GET /api/users": () =>
+        Response.json({
+          users: [
+            { id: 1, role: "member", login_name: "sam" },
+            { id: 2, role: "owner", login_name: "demo" },
+          ],
+        }),
+      "POST /api/users/2/claim-ticket": () => Response.json({ ok: true, claim_ticket: ticket }),
+      "POST /api/portal/redeem": redeemed,
+    });
+    assert.equal(await signInVisitor(call, "op-token"), "a".repeat(64));
+    assert.deepEqual(
+      seen.map((s) => s.key),
+      [
+        "POST /api/auth/bootstrap",
+        "GET /api/users",
+        "POST /api/users/2/claim-ticket",
+        "POST /api/portal/redeem",
+      ],
+    );
+    assert.equal(seen[1]!.init.headers.Authorization, "Bearer op-token");
+    assert.equal(seen[2]!.init.headers.Authorization, "Bearer op-token");
+    assert.equal(JSON.parse(seen[3]!.init.body).ticket, ticket);
+  });
+
   it("fails when bootstrap or redeem goes wrong", async () => {
     await assert.rejects(
       signInVisitor(
-        scripted({ "POST /api/auth/bootstrap": () => new Response("", { status: 409 }) }).call,
+        scripted({ "POST /api/auth/bootstrap": () => new Response("", { status: 500 }) }).call,
         "t",
       ),
-      /bootstrap answered 409/,
+      /bootstrap answered 500/,
+    );
+    await assert.rejects(
+      signInVisitor(
+        scripted({
+          "POST /api/auth/bootstrap": () => new Response("", { status: 409 }),
+          "GET /api/users": () =>
+            Response.json({ users: [{ id: 1, role: "member", login_name: "demo" }] }),
+        }).call,
+        "t",
+      ),
+      /users answered 200 without the visitor/,
+    );
+    await assert.rejects(
+      signInVisitor(
+        scripted({
+          "POST /api/auth/bootstrap": () => new Response("", { status: 409 }),
+          "GET /api/users": () =>
+            Response.json({ users: [{ id: 2, role: "owner", login_name: "demo" }] }),
+          "POST /api/users/2/claim-ticket": () => new Response("", { status: 403 }),
+        }).call,
+        "t",
+      ),
+      /claim ticket answered 403/,
     );
     await assert.rejects(
       signInVisitor(

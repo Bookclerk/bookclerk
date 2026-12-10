@@ -25,6 +25,12 @@ sells, for Sam's books and the branch's titles alike.
 A title not found live uses its committed store record
 (`crates/bookclerk-demo-seed/records.json`) when there is one, and otherwise
 keeps built-in fields under a made-up `demo-…` id.
+The seed also adds the visitor's own account, the library's Owner
+("Demo visitor", login `demo`, with the public `VISITOR_PASSWORD` the banner
+shows), and queues its Discover fetch, so the bake prepares the visitor's
+shelves as well as Sam's. Without it every container made the Owner at boot
+and then fetched, embedded and ranked the visitor's whole Discover pool,
+over a minute of a quarter of a CPU, while the visitor waited.
 The accounts hold no tokens. It writes through the library code of the same
 commit, never raw SQL, and its test runs against a fresh database in CI, so
 a schema change that breaks it fails there.
@@ -32,8 +38,8 @@ a schema change that breaks it fails there.
 The bake then runs `bookclerkd` once, with a throwaway operator token kept
 in its environment. It downloads the default embedding model as any host
 does (verified against the digests pinned in the plugin package), embeds
-the library with it, and runs until Sam's Discover shelves are stored,
-ranked on those vectors. A container never downloads a model, so the
+the library with it, and runs until Sam's and the visitor's Discover
+shelves are stored, ranked on those vectors. A container never downloads a model, so the
 image ships it: the bake moves the model's files out of the template, the
 image holds them under `/opt/bookclerk/models` as a layer of their own,
 and a seed refresh starts from them without downloading again. The build
@@ -105,9 +111,13 @@ every content signal to `no` (`use=immediate`).
    release build uses), the container also gets it as
    `BOOKCLERK_DIAGNOSTICS_COLLECTOR_URL`, and `packaging/demo/boot.sh` turns
    `diagnostics.share_reports` on, so the copy sends redacted problem
-   reports ([diagnostics](../../docs/server/diagnostics.md)). It then makes the visitor
-   the host's Owner (with the fixed password `VISITOR_PASSWORD` in
-   `src/lifecycle.ts`) and redeems the Owner's claim ticket. It then reads
+   reports ([diagnostics](../../docs/server/diagnostics.md)). It then signs the visitor
+   in as the host's Owner: on a baked image `POST /api/auth/bootstrap`
+   answers 409, so the operator finds the baked Owner in `GET /api/users`
+   and mints its claim ticket (`POST /api/users/{id}/claim-ticket`); an
+   image without one gets the Owner (with the fixed password
+   `VISITOR_PASSWORD` in `src/lifecycle.ts`) from bootstrap. It redeems the
+   Owner's claim ticket, then reads
    `GET /api/discover/status` as the visitor every second for up to 25
    seconds, so the Discover shelves the visitor lands on are built before
    the session opens; past that it opens anyway and the page fills in as

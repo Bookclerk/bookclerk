@@ -12,6 +12,10 @@
 //! - owns a branch, "sams-nas", that shared part of its catalog and then
 //!   went offline (its last heartbeat is days old).
 //!
+//! It also adds the visitor's own Owner account ([`seed_visitor`]) and
+//! queues its Discover fetch, so a baked image already holds the visitor's
+//! shelves and a container only has to sign the visitor in.
+//!
 //! The titles are real audiobooks. Before seeding, the binary looks each one
 //! up in its storefront's public catalog through the storefront plugin, the
 //! search Discover uses, then fetches the matched title's full record (the
@@ -25,8 +29,10 @@
 //! Everything is written through the library store and the branch catalog
 //! code the daemon uses, never raw SQL, so the seed follows the schema of
 //! the commit it is built from. Nothing here signs in: Sam has no password
-//! and no claim ticket, the store accounts hold no tokens, and the branch's
-//! credential keys are placeholders that never verify a signature.
+//! and no claim ticket, the visitor's only password is the public
+//! [`VISITOR_PASSWORD`] and it gets no ticket or session, the store accounts
+//! hold no tokens, and the branch's credential keys are placeholders that
+//! never verify a signature.
 
 pub mod covers;
 
@@ -39,7 +45,8 @@ use bookclerk_library::control_plane::{
 use bookclerk_library::entities::{node_credentials, nodes};
 use bookclerk_library::EditionEnrichment;
 use bookclerk_library::{
-    AcquireStatus, LibraryStore, ListingDetail, NewBook, NewTitleRequest, NewTitleRequestSource,
+    AcquireStatus, DiscoverSubject, EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload,
+    JobTrigger, LibraryStore, ListingDetail, NewBook, NewTitleRequest, NewTitleRequestSource,
     RequestStatus, UserRole,
 };
 use bookclerk_node_proto::{CatalogFile, CatalogMetadata, CatalogTitle};
@@ -56,6 +63,19 @@ pub const SAMPLE_LOGIN: &str = "sam";
 
 /// Display name of the sample library user.
 const SAMPLE_NAME: &str = "Sam Rivera";
+
+/// Login name of the demo visitor, the library's Owner. The Worker signs
+/// each visitor in as this user (`tools/demo/src/lifecycle.ts`).
+pub const VISITOR_LOGIN: &str = "demo";
+
+/// Display name of the demo visitor.
+pub const VISITOR_NAME: &str = "Demo visitor";
+
+/// The demo visitor's password. It is public: the demo banner shows it so
+/// the visitor can elevate in Settings, and the Worker refuses every
+/// password sign-in route. Must match `VISITOR_PASSWORD` in
+/// `tools/demo/src/lifecycle.ts` (a test reads that file).
+pub const VISITOR_PASSWORD: &str = "bookclerk-demo";
 
 /// A storefront the demo image ships, by its plugin id (`plugin.toml` `id`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1211,6 +1231,96 @@ pub enum Mode {
         /// bookclerkd's address, such as `http://127.0.0.1:8787`.
         base: String,
     },
+}
+
+/// How many jobs the library's queue admits, from the `[jobs]` settings
+/// bookclerkd will run with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobLimits {
+    /// Cap on pending plus running jobs.
+    pub max_pending: i64,
+    /// Claims a job gets before a failure is final.
+    pub max_attempts: i64,
+}
+
+/// What [`seed_visitor`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VisitorSeeded {
+    /// The visitor's Owner account was added and its Discover fetch queued.
+    Wrote {
+        /// Library user id of the visitor.
+        user_id: i64,
+    },
+    /// The library already has an Owner; nothing was written.
+    HasOwner,
+}
+
+/// Adds the demo visitor's Owner account and queues its Discover candidate
+/// fetch, so a bake prepares the visitor's shelves before the image ships.
+///
+/// Every demo session signs its visitor in as this Owner. Without it in
+/// the template, each container made the account at boot and then fetched,
+/// embedded and ranked the visitor's whole Discover pool while the visitor
+/// waited, since a baked feed only covered Sam. The account carries no
+/// secret: its password is [`VISITOR_PASSWORD`], which the banner shows,
+/// and no ticket or session is minted here (a template must hold none).
+///
+/// # Arguments
+///
+/// * `store` - The open library.
+/// * `limits` - The job queue's limits.
+///
+/// # Returns
+///
+/// [`VisitorSeeded::Wrote`], or [`VisitorSeeded::HasOwner`] when an Owner
+/// already exists.
+///
+/// # Errors
+///
+/// Returns an error when a write fails or the queue refuses the fetch.
+pub async fn seed_visitor(
+    store: &LibraryStore,
+    limits: JobLimits,
+) -> anyhow::Result<VisitorSeeded> {
+    if store.count_owners().await? > 0 {
+        return Ok(VisitorSeeded::HasOwner);
+    }
+    let hash = bookclerk_library::hash_password(VISITOR_PASSWORD)
+        .context("hash the visitor's password")?;
+    let user = store
+        .create_user_with_profile(
+            UserRole::Owner,
+            Some(VISITOR_NAME),
+            Some(VISITOR_LOGIN),
+            None,
+            Some(&hash),
+        )
+        .await
+        .context("create the visitor")?;
+    store
+        .ensure_local_portal_identity(user.id, Some(VISITOR_NAME))
+        .await
+        .context("create the visitor's identity")?;
+    let outcome = store
+        .enqueue_job(EnqueueJobSpec {
+            kind: JobKind::DiscoverCandidates,
+            payload: JobPayload {
+                trigger: JobTrigger::Scheduler,
+                subject: Some(DiscoverSubject::User(user.id).key()),
+                ..JobPayload::default()
+            },
+            priority: 0,
+            max_attempts: limits.max_attempts,
+            max_pending: limits.max_pending,
+            run_after: None,
+        })
+        .await
+        .context("queue the visitor's Discover fetch")?;
+    match outcome {
+        EnqueueOutcome::Created { .. } | EnqueueOutcome::Duplicate { .. } => {}
+        EnqueueOutcome::QueueFull => bail!("the job queue is full"),
+    }
+    Ok(VisitorSeeded::Wrote { user_id: user.id })
 }
 
 /// Parses the seed binary's arguments into a [`Mode`].

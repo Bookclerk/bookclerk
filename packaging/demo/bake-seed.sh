@@ -5,12 +5,14 @@
 # network access, with BOOKCLERK_FILES_DIR pointing at an empty template dir.
 #
 #   1. bookclerk-demo-seed adds Sam, his books, wishlist and offline branch,
-#      and approves and deploys the storefronts and media_download.
+#      and approves and deploys the storefronts and media_download. It also
+#      adds the visitor's Owner account (public password, no ticket or
+#      session) and queues its Discover fetch.
 #   2. bookclerkd runs until it has replayed the seed's events, downloaded
 #      the default embedding model into the embedder's data dir (verified
 #      against the digests pinned in the plugin package), embedded the
-#      library with it and stored Sam's Discover shelves ranked on those
-#      vectors, then stops. The vectors ship in the template and the model
+#      library with it and stored Sam's and the visitor's Discover shelves
+#      ranked on those vectors, then stops. The vectors ship in the template and the model
 #      beside it (step 5), so a container neither downloads the model nor
 #      embeds the library.
 #   3. With bookclerkd stopped, bookclerk-demo-seed --list-covers lists the

@@ -303,6 +303,28 @@ export function decodeClaimTicket(text: string): string | null {
 }
 
 /**
+ * Finds the demo visitor's Owner account in `GET /api/users`.
+ *
+ * A baked image already holds the visitor's account, so bootstrap answers
+ * 409 and the Worker mints the visitor's claim ticket by this id instead.
+ *
+ * @param text - Response body.
+ * @param login - The visitor's login name.
+ * @returns The id of the first user in `users` whose `login_name` is
+ *   `login` and whose `role` is `owner`, when that id is a positive safe
+ *   integer; otherwise null.
+ */
+export function decodeOwnerId(text: string, login: string): number | null {
+  const body = parseJson(text);
+  if (!isObject(body) || !Array.isArray(body.users)) return null;
+  const users: unknown[] = body.users;
+  const found = users.find((u) => isObject(u) && u.login_name === login && u.role === "owner");
+  if (!isObject(found)) return null;
+  const id = found.id;
+  return typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/**
  * Reads whether the caller's Discover shelves are ready from
  * `GET /api/discover/status`.
  *

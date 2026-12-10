@@ -9,12 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_demo_seed::{
     best_match, clear_install_files, committed_records, deploy_on_node, distinct_records, lookups,
-    merge_records, parse_mode, parse_records, records_json, search_query, seed, Lookup, Mode,
-    SeedReport, Seeded, StoreRecords, SAMPLE_BRANCH, SAMPLE_LOGIN, STOREFRONTS,
+    merge_records, parse_mode, parse_records, records_json, search_query, seed, seed_visitor,
+    JobLimits, Lookup, Mode, SeedReport, Seeded, StoreRecords, VisitorSeeded, SAMPLE_BRANCH,
+    SAMPLE_LOGIN, STOREFRONTS, VISITOR_LOGIN, VISITOR_PASSWORD,
 };
 use bookclerk_library::control_plane::branch_title_counts;
 use bookclerk_library::entities::{editions, nodes, store_listings, works};
-use bookclerk_library::{AcquireStatus, LibraryStore, UserRole};
+use bookclerk_library::{AcquireStatus, DiscoverSubject, JobKind, LibraryStore, UserRole};
 use bookclerk_source::records::{self, CreditRole, IdentifierScheme};
 use bookclerk_source::CatalogHit;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -128,6 +129,78 @@ async fn seeds_a_member_with_books_wishlist_and_an_offline_branch() {
             .unwrap()
             .len(),
         22
+    );
+}
+
+/// Queue limits for the visitor tests.
+const LIMITS: JobLimits = JobLimits {
+    max_pending: 100,
+    max_attempts: 3,
+};
+
+#[tokio::test]
+async fn bakes_the_visitor_owner_and_queues_its_discover_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = fresh(dir.path()).await;
+
+    let VisitorSeeded::Wrote { user_id } = seed_visitor(&store, LIMITS).await.unwrap() else {
+        panic!("a library without an Owner gets the visitor");
+    };
+    let visitor = store
+        .get_user_by_login_name(VISITOR_LOGIN)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(visitor.id, user_id);
+    assert_eq!(visitor.role, UserRole::Owner);
+    assert!(visitor.has_password);
+    assert!(store
+        .first_portal_identity_for_user(user_id)
+        .await
+        .unwrap()
+        .is_some());
+
+    let jobs = store.list_jobs(50).await.unwrap();
+    let subject = DiscoverSubject::User(user_id).key();
+    assert_eq!(
+        jobs.iter()
+            .filter(|job| job.kind == JobKind::DiscoverCandidates
+                && job.payload.subject.as_deref() == Some(subject.as_str()))
+            .count(),
+        1,
+        "{jobs:?}"
+    );
+
+    // Bootstrap would now answer 409; a second run changes nothing.
+    assert_eq!(
+        seed_visitor(&store, LIMITS).await.unwrap(),
+        VisitorSeeded::HasOwner
+    );
+    assert_eq!(store.count_owners().await.unwrap(), 1);
+    // Nothing a template must not hold: the bake still accepts it.
+    bookclerk_library::control_plane::strip_install_state(&store)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn the_worker_signs_in_with_the_seeded_visitor() {
+    let lifecycle = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/demo/src/lifecycle.ts"
+    ))
+    .unwrap();
+    assert!(
+        lifecycle.contains(&format!(
+            "export const VISITOR_LOGIN = \"{VISITOR_LOGIN}\";"
+        )),
+        "VISITOR_LOGIN differs from tools/demo/src/lifecycle.ts"
+    );
+    assert!(
+        lifecycle.contains(&format!(
+            "export const VISITOR_PASSWORD = \"{VISITOR_PASSWORD}\";"
+        )),
+        "VISITOR_PASSWORD differs from tools/demo/src/lifecycle.ts"
     );
 }
 
