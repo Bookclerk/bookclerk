@@ -31,6 +31,9 @@ use crate::taste_axes::{
 };
 use crate::taste_profile::{profile_of_floored, Evidence, ScaleFloor, SemanticProfile};
 
+#[path = "taste_eval_dated.rs"]
+mod dated;
+
 /// Most works the coverage start groups with the merge step.
 const START_SEEDS: usize = 400;
 
@@ -1717,11 +1720,42 @@ fn recency_variants() {
     for (label, fixture) in &fixtures {
         writeln!(report, "\n## {label}\n").unwrap();
         new_interest_table(&mut report, fixture, &groupings, &FULL);
+        dated::dated_new_interest_table(&mut report, fixture, &groupings, &FULL);
+        dated::dated_large_table(&mut report, fixture, &groupings, FULL.large_sub);
         growth_table(&mut report, fixture, &groupings, &FULL);
         jitter_table(&mut report, fixture, &groupings, &FULL);
     }
     println!("{report}");
     if let Ok(path) = std::env::var("BOOKCLERK_TASTE_GROUPING_REPORT") {
         std::fs::write(path, &report).expect("the report");
+    }
+}
+
+/// The dated measurements end to end at a small scale on the run 7
+/// fixture, so they keep working between runs.
+#[test]
+fn the_dated_measurements_run_on_a_small_scale() {
+    let run7 = parse_fixture(super::FIXTURE.lines(), "run7");
+    let groupings = [Grouping::TwoLevel, Grouping::Recency];
+    let scale = Scale {
+        cases: 1,
+        kinds: 1,
+        trials: 1,
+        large: &[],
+        large_sub: &[],
+    };
+    let mut report = String::new();
+    dated::dated_new_interest_table(&mut report, &run7, &groupings, &scale);
+    dated::dated_large_table(&mut report, &run7, &groupings, &[60]);
+    for section in [
+        "New interests with dated signals",
+        "Newcomers are wishes",
+        "Large dated tastes",
+        "| 60 |",
+    ] {
+        assert!(report.contains(section), "{section} is missing:\n{report}");
+    }
+    for grouping in groupings {
+        assert!(report.contains(grouping.name()), "{}", grouping.name());
     }
 }
