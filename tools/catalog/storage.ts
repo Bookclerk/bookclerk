@@ -18,7 +18,9 @@ import {
   type ReadBudget,
 } from "./name-files.ts";
 import type { NameRequest } from "./name-request.ts";
-import type { NameEntry, NameSet } from "./name-runs.ts";
+import type { NameEntry, NameSet, RunSet } from "./name-runs.ts";
+import { formatPrefix } from "./lookup-request.ts";
+import { recordAnswers, type RecordAnswer } from "./records.ts";
 import { lookupPrefix, prefixShard, readIndexFooter, type IndexRow } from "./parquet-index.ts";
 
 /** Bytes per cached block. */
@@ -38,6 +40,8 @@ export interface Manifest {
   readonly indexSizes: readonly number[];
   /** Each autocomplete set's files, in key order (name-import.ts). */
   readonly names: Readonly<Record<NameSet, readonly NameFile[]>>;
+  /** The record files, in id order (records.ts). */
+  readonly records: readonly NameFile[];
 }
 
 /** UTF-8 encoder: name files sort by UTF-8 bytes. */
@@ -48,12 +52,14 @@ const utf8 = new TextEncoder();
  *
  * @param value - Untrusted value.
  * @param generation - The manifest's generation; every path must be under it.
- * @param set - The set; every path must be in its folder.
+ * @param set - The set; every path must be in its folder: `names/<generation>/<set>/`
+ *   for an autocomplete set, `records/<generation>/` for the records.
  * @returns The files, or undefined when malformed: each needs a path under
  *   the generation's folder for the set, a string first key and a positive
  *   size, and first keys must not fall.
  */
-function parseNameFiles(value: unknown, generation: string, set: NameSet): NameFile[] | undefined {
+function parseNameFiles(value: unknown, generation: string, set: RunSet): NameFile[] | undefined {
+  const folder = set === "records" ? `records/${generation}/` : `names/${generation}/${set}/`;
   if (value === undefined) return [];
   if (!Array.isArray(value)) return undefined;
   const out: NameFile[] = [];
@@ -62,8 +68,8 @@ function parseNameFiles(value: unknown, generation: string, set: NameSet): NameF
     const { path, first, size } = item as Record<string, unknown>;
     if (
       typeof path !== "string" ||
-      !path.startsWith(`names/${generation}/${set}/`) ||
-      !/^names\/[a-z0-9-]{1,40}\/(?:names|sounds)\/\d{3}-\d{3}\.parquet$/.test(path)
+      !path.startsWith(folder) ||
+      !/^\d{3}-\d{3}\.parquet$/.test(path.slice(folder.length))
     )
       return undefined;
     if (typeof first !== "string" || first.length > 4096) return undefined;
@@ -84,7 +90,7 @@ function parseNameFiles(value: unknown, generation: string, set: NameSet): NameF
  */
 export function parseManifest(value: unknown): Manifest | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { version, generation, indexSizes, names } = value as Record<string, unknown>;
+  const { version, generation, indexSizes, names, records } = value as Record<string, unknown>;
   if (version !== 1 || typeof generation !== "string" || !GENERATION_PATTERN.test(generation))
     return undefined;
   if (!Array.isArray(indexSizes) || indexSizes.length !== INDEX_SHARDS) return undefined;
@@ -95,11 +101,13 @@ export function parseManifest(value: unknown): Manifest | undefined {
   const sets = (names ?? {}) as Record<string, unknown>;
   const byName = parseNameFiles(sets["names"], generation, "names");
   const bySound = parseNameFiles(sets["sounds"], generation, "sounds");
-  if (byName === undefined || bySound === undefined) return undefined;
+  const byId = parseNameFiles(records, generation, "records");
+  if (byName === undefined || bySound === undefined || byId === undefined) return undefined;
   return {
     generation,
     indexSizes: indexSizes as number[],
     names: { names: byName, sounds: bySound },
+    records: byId,
   };
 }
 
@@ -286,4 +294,72 @@ export async function lookupNames(
   return [...found.values()]
     .sort((a, b) => compareBytes(utf8.encode(a.key), utf8.encode(b.key)))
     .slice(0, request.limit);
+}
+
+/** What the records route found under one prefix. */
+export interface PrefixRecords {
+  /** The records, in id order. */
+  readonly records: RecordAnswer[];
+  /**
+   * True when the read stopped at its budget with records possibly left
+   * unread; the import's caps make this rare.
+   */
+  readonly truncated: boolean;
+}
+
+/** Row groups the records route may read for each prefix it is sent. */
+export const RECORD_GROUPS_PER_PREFIX = 2;
+
+/** Most record entries read for one prefix. */
+export const MAX_RECORD_ROWS = 4000;
+
+/**
+ * Answers a batch of 20-bit id prefixes from the live generation's record
+ * files: every record whose id starts with each prefix, so the Worker
+ * learns which hundred or so records a node may want, not which one.
+ * Each prefix reads at most RECORD_GROUPS_PER_PREFIX row groups; the
+ * import caps a work's links (records.ts, capLinks) so a prefix's records
+ * fit in that.
+ *
+ * @param prefixes - Validated prefixes, the first 20 bits of catalog ids.
+ * @param manifest - The live manifest.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns The records under each prefix, in id order, and whether each
+ *   read was cut short.
+ */
+export async function lookupRecords(
+  prefixes: readonly number[],
+  manifest: Manifest,
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<Map<number, PrefixRecords>> {
+  const results = new Map<number, PrefixRecords>();
+  for (const prefix of prefixes) {
+    // Each prefix has a budget of its own, so its answer never depends on
+    // the other prefixes in the batch or their order.
+    const budget: ReadBudget = { groups: RECORD_GROUPS_PER_PREFIX };
+    const key = formatPrefix(prefix);
+    const entries: NameEntry[] = [];
+    for (const i of prefixFiles(manifest.records, key)) {
+      if (entries.length >= MAX_RECORD_ROWS || budget.groups <= 0) {
+        budget.stopped = true;
+        break;
+      }
+      const listed = manifest.records[i];
+      if (listed === undefined) continue;
+      const file = blockFile(listed.path, listed.size, readBlock);
+      const metadata = await footers.get(listed.path, file);
+      for (const e of await readNamePrefix(
+        file,
+        metadata,
+        key,
+        MAX_RECORD_ROWS - entries.length,
+        budget,
+      ))
+        entries.push(e);
+    }
+    results.set(prefix, { records: recordAnswers(entries), truncated: budget.stopped === true });
+  }
+  return results;
 }
