@@ -349,6 +349,32 @@ searches are sent once and kept as they come.
 Full Magento and device notes:
 [Store candidates](../contributing/research/source-candidates.md).
 
+## Bestseller lists
+
+The `bestsellers` plugin sells nothing and has no account. It publishes
+weekly bestseller lists as Discover shelves, one shelf per list in rank
+order. Each source is off until you turn it on:
+
+```sh
+bookclerk plugins config set bestsellers aba_enabled true
+bookclerk plugins config set bestsellers nyt_enabled true
+bookclerk plugins config set bestsellers nyt_api_key --secret   # reads the key from stdin
+```
+
+- **Indie Bestsellers** (`aba_enabled`): the American Booksellers
+  Association's nine national lists.
+- **New York Times** (`nyt_enabled`): five lists from the NYT Books API.
+  It needs a free API key from developer.nytimes.com; check that the
+  API's terms fit how you use the library.
+
+Approve the plugin's network hosts before you enable it. The lists name
+print editions, so Discover looks each one up in Open Library (the
+`openlibrary` metadata plugin must be deployed) to find the work and its
+audiobooks, then asks the stores that look ISBNs up about those
+audiobooks. A new list fills its shelf over the following hours as the
+lookups finish. See
+[Store feed shelves](../internals/discovery.md#store-feed-shelves).
+
 ## Turning a store off
 
 ```sh
