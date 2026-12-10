@@ -2316,6 +2316,15 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: an independent validator of the model's charset and length and
     of the prefixes accepts exactly the same bodies and yields the same
     model and distinct prefixes in order.
+- **MCP requests** (`parseMcpRequest` in `mcp-request.ts`, tool arguments
+  in `checkToolCall` in `mcp-tools.ts`). It reads the JSON-RPC body of an
+  MCP POST and the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`
+  headers that must agree with it.
+  - Test and corpus: `mcp-request.fuzz.test.ts`, `corpus/mcp_request/`.
+  - Oracle: an independent reading of the 2026-07-28 transport rules
+    gives the same outcome (call, notification or refusal) and, for a
+    refusal, the same JSON-RPC code and HTTP status; headers are compared
+    after base64 decoding.
 - **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
   It reads the `Content-Range` header of each range of the dump the import
   fetches.

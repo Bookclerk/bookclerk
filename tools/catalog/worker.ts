@@ -13,6 +13,8 @@ import { keyBytes, type RecordAnswer } from "./records.ts";
 import { formatId } from "./ids.ts";
 import { parseVectorManifest, VECTOR_MANIFEST_KEY, type VectorManifest } from "./vector-files.ts";
 import { MAX_VECTOR_BODY, parseVectorRequest } from "./vector-request.ts";
+import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
+import { answerMcp } from "./mcp-server.ts";
 import {
   FooterCache,
   lookupNames,
@@ -40,6 +42,9 @@ export const RECORDS_PATH = `${BASE_PATH}/v1/records`;
 
 /** Path of the vectors route. */
 export const VECTORS_PATH = `${BASE_PATH}/v1/vectors`;
+
+/** Path of the MCP endpoint. */
+export const MCP_PATH = `${BASE_PATH}/mcp`;
 
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
@@ -363,6 +368,43 @@ async function names(request: Request, env: Env, deps: Deps): Promise<Response> 
   );
 }
 
+/**
+ * Answers an MCP request: one JSON-RPC request per POST, a plain JSON
+ * reply, no session. Browsers are refused (an `Origin` header), so a web
+ * page cannot drive it with a visitor's token.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The JSON-RPC reply, 202 for a notification, or an HTTP error.
+ */
+async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
+  if (request.headers.get("origin") !== null) return reply("origin not allowed\n", 403);
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_MCP_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseMcpRequest(body, {
+    method: request.headers.get("mcp-method"),
+    name: request.headers.get("mcp-name"),
+    version: request.headers.get("mcp-protocol-version"),
+  });
+  switch (parsed.kind) {
+    case "notification":
+      return new Response(null, { status: 202 });
+    case "error":
+      return json({ jsonrpc: "2.0", id: parsed.id, error: parsed.error }, parsed.status);
+    case "call": {
+      const manifest = await liveManifest(env, now);
+      const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
+        manifest,
+        readBlock: deps.readBlock,
+        footers,
+      });
+      return json(answer, 200);
+    }
+  }
+}
+
 /** The POST routes, by path. */
 const POST_ROUTES: ReadonlyMap<
   string,
@@ -372,6 +414,7 @@ const POST_ROUTES: ReadonlyMap<
   [NAMES_PATH, names],
   [RECORDS_PATH, records],
   [VECTORS_PATH, vectors],
+  [MCP_PATH, mcp],
 ]);
 
 /**
