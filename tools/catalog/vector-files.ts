@@ -68,24 +68,40 @@ export interface VectorManifest {
 }
 
 /**
+ * The scale a vector is stored with: its largest magnitude over 127,
+ * rounded to a 32-bit float.
+ *
+ * @param values - The model's output.
+ * @returns The scale, 0 for a zero vector, or undefined when a value is
+ *   not finite or a nonzero vector's scale is 0 or infinite as a 32-bit
+ *   float (it would read back as zeros or be dropped).
+ */
+export function vectorScale(values: readonly number[]): number | undefined {
+  let max = 0;
+  for (const v of values) {
+    if (!Number.isFinite(v)) return undefined;
+    max = Math.max(max, Math.abs(v));
+  }
+  if (max === 0) return 0;
+  const scale = Math.fround(max / 127);
+  return scale > 0 && Number.isFinite(scale) ? scale : undefined;
+}
+
+/**
  * Quantizes a float vector to int8 with one scale: the largest magnitude
  * maps to 127.
  *
  * @param values - The model's output.
  * @returns The bytes and the scale, already a 32-bit float as stored; a
  *   zero vector gets scale 0.
- * @throws RangeError when a value is not finite.
+ * @throws RangeError when a value is not finite or the vector has no
+ *   32-bit scale (see vectorScale).
  */
 export function quantize(values: readonly number[]): { vector: Int8Array; scale: number } {
-  let max = 0;
-  for (const v of values) {
-    if (!Number.isFinite(v)) throw new RangeError("vector value is not finite");
-    max = Math.max(max, Math.abs(v));
-  }
+  const scale = vectorScale(values);
+  if (scale === undefined) throw new RangeError("vector has no 32-bit scale");
   const vector = new Int8Array(values.length);
-  if (max === 0) return { vector, scale: 0 };
-  // Stored as a 32-bit float, so round it now and quantize with that value.
-  const scale = Math.fround(max / 127);
+  if (scale === 0) return { vector, scale };
   values.forEach((v, i) => {
     vector[i] = Math.max(-127, Math.min(127, Math.round(v / scale)));
   });
@@ -198,7 +214,7 @@ export async function readVectorPrefix(
 }
 
 /** A generation name: lowercase letters, digits and dashes. */
-const GENERATION_PATTERN = /^[a-z0-9-]{1,40}$/;
+export const GENERATION_PATTERN = /^[a-z0-9-]{1,40}$/;
 
 /** Longest model list a manifest may carry. */
 const MAX_MODELS = 8;

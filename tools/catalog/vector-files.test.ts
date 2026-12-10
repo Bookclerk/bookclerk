@@ -39,6 +39,8 @@ describe("vector files", () => {
     );
     assert.deepEqual(quantize([0, 0]), { vector: new Int8Array(2), scale: 0 });
     assert.throws(() => quantize([1, Number.NaN]), RangeError);
+    assert.throws(() => quantize([1e41, 0]), RangeError);
+    assert.throws(() => quantize([1e-50, 0]), RangeError);
   });
 
   it("refuses rows of the wrong width or out of order", () => {

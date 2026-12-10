@@ -2321,9 +2321,10 @@ The tests and corpora live in `tools/catalog/` (see the
   wrote, which `scripts/pack-vectors.ts` packs into vector files.
   - Test and corpus: `vector-line.fuzz.test.ts`, `corpus/vector_line/`.
   - Oracle: an independent validator (a 32-digit lowercase hex id and
-    exactly the model's number of finite values) accepts exactly the same
-    lines and yields the same key and values, which quantize within the
-    int8 range.
+    exactly the model's number of finite values, and for a nonzero vector
+    a 32-bit scale that is neither 0 nor infinite) accepts exactly the
+    same lines and yields the same key and values, which quantize within
+    the int8 range.
 - **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
   It reads the `Content-Range` header of each range of the dump the import
   fetches.

@@ -25,6 +25,8 @@ const FRAGMENTS = [
   "}",
   ":",
   "1e400",
+  "1e41",
+  "1e-50",
   "-1e400",
   "NaN",
   "null",
@@ -39,7 +41,8 @@ const FRAGMENTS = [
 
 /**
  * The independent check: a JSON object whose `id` is 32 characters of
- * 0-9 and a-f and whose `vector` is DIMS finite numbers; other fields are
+ * 0-9 and a-f and whose `vector` is DIMS finite numbers with a 32-bit
+ * scale that is neither 0 nor infinite (or all zeros); other fields are
  * ignored.
  *
  * @param line - The line.
@@ -58,6 +61,12 @@ function oracle(line: string): { key: string; values: number[] } | undefined {
   for (const c of id) if (!"0123456789abcdef".includes(c)) return undefined;
   if (!Array.isArray(vector) || vector.length !== DIMS) return undefined;
   if (!vector.every((x) => typeof x === "number" && Number.isFinite(x))) return undefined;
+  // A nonzero vector needs a 32-bit scale that is neither 0 nor infinite.
+  const max = Math.max(...(vector as number[]).map(Math.abs));
+  if (max > 0) {
+    const scale = new Float32Array([max / 127])[0] ?? 0;
+    if (scale === 0 || scale === Infinity) return undefined;
+  }
   return { key: id, values: vector as number[] };
 }
 
@@ -87,8 +96,14 @@ function check(line: string, label: string): void {
 
 describe("parseVectorLine fuzz", () => {
   it("replays the seed corpus", () => {
+    // Seeds named refused-* are lines the packer must refuse.
     for (const [name, text] of seeds("vector_line")) {
-      assert.ok(parseVectorLine(text.trim(), DIMS).ok, `${name} is accepted`);
+      const accepted = !name.startsWith("refused-");
+      assert.equal(
+        parseVectorLine(text.trim(), DIMS).ok,
+        accepted,
+        `${name} accepted: ${accepted}`,
+      );
       check(text.trim(), name);
     }
   });
