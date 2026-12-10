@@ -803,3 +803,31 @@ async fn a_bookmark_on_another_runtime_is_not_carried() {
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+async fn a_bookmark_title_with_line_breaks_crosses_as_plain_text() {
+    let (branch, b_user, b_edition, _) = library(Profile::FirstParty, "B0PERSON10").await;
+    branch
+        .bind_person_link("library:lib-l", b_user)
+        .await
+        .unwrap();
+    branch
+        .add_bookmark(b_user, &b_edition, ms(5_000), "Chapter\t3\nthe storm ")
+        .await
+        .unwrap()
+        .expect("bookmark");
+    let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+    let titles: Vec<&str> = page
+        .records
+        .iter()
+        .filter_map(|r| match &r.record {
+            PersonState::Bookmark { state, .. } => state.as_ref().map(|s| s.title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles, ["Chapter 3 the storm"]);
+    assert_eq!(
+        bookclerk_node_proto::person_records_problem(&page.records, 1_000_000),
+        None
+    );
+}

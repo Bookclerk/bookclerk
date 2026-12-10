@@ -310,7 +310,10 @@ fn tag_list(tags: Option<&str>) -> Vec<String> {
     let set: BTreeSet<String> = tags
         .unwrap_or("")
         .split_whitespace()
-        .filter(|t| t.len() <= bookclerk_node_proto::MAX_PERSON_TAG_BYTES)
+        .filter(|t| {
+            t.len() <= bookclerk_node_proto::MAX_PERSON_TAG_BYTES
+                && !t.chars().any(char::is_control)
+        })
         .map(str::to_string)
         .collect();
     set.into_iter()
@@ -768,7 +771,7 @@ impl LibraryStore {
                     bookmark: mark.id.clone(),
                     state: Some(BookmarkState {
                         position_ms: mark.position.get(),
-                        title: truncate_text(mark.title.trim(), MAX_BOOKMARK_TITLE_BYTES),
+                        title: wire_text(&mark.title, MAX_BOOKMARK_TITLE_BYTES),
                         runtime_ms: self
                             .playback_edition(&mark.edition_id)
                             .await?
@@ -952,7 +955,18 @@ impl LibraryStore {
                     (Some(current), None) => !current.is_tombstone(),
                     (None, _) => false,
                 };
-                if let (true, Some(current)) = (changed, current) {
+                // A row that would make a record the other side refuses
+                // is left out, so it cannot stall the link's pages.
+                let refused = current.as_ref().and_then(PersonState::problem);
+                if let Some(problem) = refused {
+                    tracing::warn!(
+                        user_id,
+                        kind = %kind_text,
+                        problem,
+                        "a person's row cannot cross a link"
+                    );
+                }
+                if let (true, None, Some(current)) = (changed, refused, current) {
                     if let Some(record_key) = current.key() {
                         // Later than the record the row was last written
                         // from (the write follows it), but not forced past
@@ -1089,6 +1103,8 @@ impl LibraryStore {
         // such a row waits until the next pass (by then the write is a
         // record of its own, and the newer of the two wins).
         let marked = self.marked_rows(user_id).await?;
+        // Rows this pass wrote: their own markers are not a local write.
+        let mut written_here = BTreeSet::new();
         // A record that still waits is stamped with this pass's time, so
         // the next page skips it and the next pass tries it after the
         // records not tried yet: those that cannot land yet rotate to the
@@ -1111,12 +1127,35 @@ impl LibraryStore {
             let rows = bookclerk_db_exec::query_canonical(self.db(), &sql, values)
                 .await
                 .map_err(orm)?;
-            written += self.apply_person_rows(&rows, &marked, &pass).await?;
+            written += self
+                .apply_person_rows(&rows, &marked, &mut written_here, &pass)
+                .await?;
             if u64::try_from(rows.len()).unwrap_or(u64::MAX) < PERSON_APPLY_PAGE {
                 break;
             }
         }
         Ok(written)
+    }
+
+    /// Whether the row (person, kind, local ref) carries a change marker.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn has_marker(&self, (user_id, kind, local_ref): &(i64, String, String)) -> Result<bool> {
+        let rows = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT 1 AS found FROM person_changes \
+             WHERE user_id = ? AND kind = ? AND local_ref = ?",
+            [
+                Value::from(*user_id),
+                Value::from(kind.as_str()),
+                Value::from(local_ref.as_str()),
+            ],
+        )
+        .await
+        .map_err(orm)?;
+        Ok(!rows.is_empty())
     }
 
     /// The rows (person, kind, local ref) that carry a change marker now.
@@ -1165,6 +1204,7 @@ impl LibraryStore {
         &self,
         rows: &[sea_orm::QueryResult],
         marked: &BTreeSet<(i64, String, String)>,
+        written_here: &mut BTreeSet<(i64, String, String)>,
         pass: &str,
     ) -> Result<usize> {
         let mut written = 0;
@@ -1207,6 +1247,12 @@ impl LibraryStore {
                     waiting.push(wait(row)?);
                     continue;
                 }
+                // Read again just before the write, so a local write since
+                // the pass began is not overwritten either.
+                if !written_here.contains(&key) && self.has_marker(&key).await? {
+                    waiting.push(wait(row)?);
+                    continue;
+                }
             }
             let outcome = match target {
                 Some(target) => {
@@ -1218,6 +1264,11 @@ impl LibraryStore {
                     if newer {
                         (APPLY_SKIPPED, Some(target))
                     } else {
+                        written_here.insert((
+                            user,
+                            record.state.kind().as_str().to_string(),
+                            target.clone(),
+                        ));
                         self.write_local(user, &record.state, &target, edition.as_deref())
                             .await?;
                         written += 1;
@@ -1764,6 +1815,17 @@ enum Resolved {
     },
     /// Known here, but not carried into a row.
     NotCarried,
+}
+
+/// `text` in the form records carry: control characters (a tab or a line
+/// break a person typed) become spaces, then it is trimmed and cut to
+/// `max` bytes.
+fn wire_text(text: &str, max: usize) -> String {
+    let plain: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    truncate_text(plain.trim(), max)
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.

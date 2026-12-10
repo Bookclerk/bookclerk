@@ -563,8 +563,11 @@ impl PersonState {
         }
     }
 
-    /// Why the record is refused, or `None`.
-    fn problem(&self) -> Option<&'static str> {
+    /// Why a receiver would refuse the record (a reference, position,
+    /// title, rating or tag past its limits), or `None`. A sender checks
+    /// its own records with it, so one bad row cannot stall a link.
+    #[must_use]
+    pub fn problem(&self) -> Option<&'static str> {
         match self {
             Self::Progress { edition, state } => edition.problem(b'E').or_else(|| {
                 state.and_then(|state| {
