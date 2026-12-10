@@ -505,14 +505,18 @@ async fn a_pass_pages_past_records_that_wait_for_their_book() {
             }),
         },
     };
-    // More waiting records than one page, older than the one that lands.
-    let waiting: Vec<PersonRecord> = (1..=PERSON_APPLY_PAGE + 5)
-        .map(|n| progress(n, &format!("B0WAIT{n:04}")))
+    // More waiting records than one pass reads, older than the one that
+    // lands.
+    let pass = u64::try_from(PERSON_APPLY_PAGES).unwrap() * PERSON_APPLY_PAGE;
+    let waiting: Vec<PersonRecord> = (1..=pass + 5)
+        .map(|n| progress(n, &format!("B0WAIT{n:05}")))
         .collect();
-    deliver(&lib, "lib-l", "node:n1", l_user, &waiting)
-        .await
-        .unwrap();
-    let last = progress(PERSON_APPLY_PAGE + 10, "B0PERSON05");
+    for chunk in waiting.chunks(MAX_PERSON_RECORDS) {
+        deliver(&lib, "lib-l", "node:n1", l_user, chunk)
+            .await
+            .unwrap();
+    }
+    let last = progress(pass + 10, "B0PERSON05");
     deliver(
         &lib,
         "lib-l",
@@ -522,6 +526,14 @@ async fn a_pass_pages_past_records_that_wait_for_their_book() {
     )
     .await
     .unwrap();
+    // The first pass reads only waiting records; they move to the back,
+    // so the next pass reaches the one that lands.
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
+    assert!(lib
+        .playback_progress(l_user, &l_edition)
+        .await
+        .unwrap()
+        .is_none());
     assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
     let landed = lib
         .playback_progress(l_user, &l_edition)

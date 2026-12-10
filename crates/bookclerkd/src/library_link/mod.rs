@@ -747,13 +747,21 @@ async fn purge_departed_link_state(
     if departed.is_empty() {
         return;
     }
-    // The person's book list from a library this install left goes too,
-    // from the store whose links these are.
+    // The person's book list from a library this install left or that
+    // revoked it goes too, from the store whose links these are.
     for (library_id, _) in &departed {
         if let Err(err) =
             bookclerk_library::control_plane::clear_window_books(library, library_id).await
         {
             tracing::warn!(%library_id, error = %err, "could not clear a departed library's window books; retrying at the next start");
+        }
+        // So does the person's state exchange with it, whether this
+        // install left or the library revoked it.
+        if let Err(err) = library
+            .forget_person_link(&person_sync::library_link(library_id))
+            .await
+        {
+            tracing::warn!(%library_id, error = %err, "could not forget a departed library's person link; retrying at the next start");
         }
     }
     let files_dir = state.config.read().await.paths().files_dir.clone();

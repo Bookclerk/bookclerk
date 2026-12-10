@@ -30,6 +30,10 @@ pub struct Model {
     pub applied: i64,
     /// RFC 3339 time of the last write.
     pub updated_at: String,
+    /// RFC 3339 time a pass last found it still waiting (empty before
+    /// any): waiting records are tried oldest first, so the ones that
+    /// cannot land yet move to the back.
+    pub waited_at: String,
 }
 
 /// Declared SeaORM relations (none).

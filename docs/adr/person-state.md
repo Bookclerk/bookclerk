@@ -69,7 +69,10 @@ as their store connections already do.
   runtime of its edition for this check. Otherwise the record is kept but
   not written onto that edition.
 - A record whose book, series or person is not known yet waits in
-  `person_records` and is written when a later pass resolves it.
+  `person_records` and is written when a later pass resolves it. A pass
+  reads a bounded number of waiting records, oldest-tried first, and
+  stamps the ones that still wait, so they move behind the rest and
+  never block a record that could land.
 
 ### Versions and merging
 

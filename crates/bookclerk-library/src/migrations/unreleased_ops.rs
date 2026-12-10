@@ -614,11 +614,15 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         via_link TEXT NOT NULL DEFAULT '',
         applied INTEGER NOT NULL DEFAULT 0 CHECK (applied IN (0, 1, 2)),
         updated_at TEXT NOT NULL,
+        waited_at TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (user_id, kind, record_key)
     )",
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_person_records_target ON person_records(user_id, kind, target)",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_person_records_waiting ON person_records(applied, waited_at, version)",
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_person_records_applied ON person_records(applied, version)",

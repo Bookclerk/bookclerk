@@ -6053,6 +6053,17 @@ async fn departed_libraries_lose_their_plugin_state() {
         .unwrap();
         std::fs::create_dir_all(state_dir(library).join("plugin").join("data")).unwrap();
     }
+    let person = store
+        .create_user(bookclerk_library::UserRole::Member, Some("Riley"), None)
+        .await
+        .unwrap()
+        .id;
+    for library in ["library-left", "library-kept"] {
+        store
+            .bind_person_link(&format!("library:{library}"), person)
+            .await
+            .unwrap();
+    }
     leave_library_link(&store, "library-left", None)
         .await
         .unwrap()
@@ -6083,6 +6094,17 @@ async fn departed_libraries_lose_their_plugin_state() {
         state_dir("library-kept").join("plugin").exists(),
         "an active library's state stays"
     );
+    // The person's state exchange goes with a departed library only.
+    assert!(store
+        .person_link("library:library-left")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .person_link("library:library-kept")
+        .await
+        .unwrap()
+        .is_some());
 }
 
 /// "Keep copies on this computer" off changes nothing about the library's

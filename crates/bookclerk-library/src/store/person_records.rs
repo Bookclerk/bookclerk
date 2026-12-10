@@ -1089,49 +1089,29 @@ impl LibraryStore {
         // such a row waits until the next pass (by then the write is a
         // record of its own, and the newer of the two wins).
         let marked = self.marked_rows(user_id).await?;
-        // Records that still wait for their book stay pending, so the pass
-        // pages past them in (version, user, kind, key) order.
-        let mut after: Option<(String, i64, String, String)> = None;
+        // A record that still waits is stamped with this pass's time, so
+        // the next page skips it and the next pass tries it after the
+        // records not tried yet: those that cannot land yet rotate to the
+        // back instead of blocking the ones behind them.
+        let pass = now_str();
         for _ in 0..PERSON_APPLY_PAGES {
             let mut sql = format!(
                 "SELECT user_id, kind, record_key, version, body, target, applied \
-                 FROM person_records WHERE applied = {APPLY_PENDING}"
+                 FROM person_records WHERE applied = {APPLY_PENDING} AND waited_at <> ?"
             );
-            let mut values: Vec<Value> = Vec::new();
+            let mut values: Vec<Value> = vec![Value::from(pass.as_str())];
             if let Some(user_id) = user_id {
                 sql.push_str(" AND user_id = ?");
                 values.push(Value::from(user_id));
             }
-            if let Some((version, user, kind, key)) = &after {
-                sql.push_str(
-                    " AND (version > ? OR (version = ? AND (user_id > ? OR (user_id = ? \
-                     AND (kind > ? OR (kind = ? AND record_key > ?))))))",
-                );
-                values.extend([
-                    Value::from(version.as_str()),
-                    Value::from(version.as_str()),
-                    Value::from(*user),
-                    Value::from(*user),
-                    Value::from(kind.as_str()),
-                    Value::from(kind.as_str()),
-                    Value::from(key.as_str()),
-                ]);
-            }
             sql.push_str(&format!(
-                " ORDER BY version, user_id, kind, record_key LIMIT {PERSON_APPLY_PAGE}"
+                " ORDER BY waited_at, version, user_id, kind, record_key \
+                 LIMIT {PERSON_APPLY_PAGE}"
             ));
             let rows = bookclerk_db_exec::query_canonical(self.db(), &sql, values)
                 .await
                 .map_err(orm)?;
-            if let Some(last) = rows.last() {
-                after = Some((
-                    text_col(last, "version")?,
-                    int_col(last, "user_id")?,
-                    text_col(last, "kind")?,
-                    text_col(last, "record_key")?,
-                ));
-            }
-            written += self.apply_person_rows(&rows, &marked).await?;
+            written += self.apply_person_rows(&rows, &marked, &pass).await?;
             if u64::try_from(rows.len()).unwrap_or(u64::MAX) < PERSON_APPLY_PAGE {
                 break;
             }
@@ -1185,14 +1165,31 @@ impl LibraryStore {
         &self,
         rows: &[sea_orm::QueryResult],
         marked: &BTreeSet<(i64, String, String)>,
+        pass: &str,
     ) -> Result<usize> {
         let mut written = 0;
+        let mut waiting = Vec::new();
+        let wait = |row: &sea_orm::QueryResult| -> Result<TypedDbStatement> {
+            Ok(batch::exec(
+                "UPDATE person_records SET waited_at = ? \
+                 WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ?",
+                vec![
+                    batch::text(pass),
+                    batch::int(int_col(row, "user_id")?),
+                    batch::text(&text_col(row, "kind")?),
+                    batch::text(&text_col(row, "record_key")?),
+                    batch::text(&text_col(row, "version")?),
+                ],
+            ))
+        };
         for row in rows {
             let user = int_col(row, "user_id")?;
             let Some(record) = stored_record(row)? else {
+                waiting.push(wait(row)?);
                 continue;
             };
             let Some(target) = self.resolve_target(&record.state).await? else {
+                waiting.push(wait(row)?);
                 continue;
             };
             let (target, edition) = match target {
@@ -1207,6 +1204,7 @@ impl LibraryStore {
                     target.clone(),
                 );
                 if marked.contains(&key) {
+                    waiting.push(wait(row)?);
                     continue;
                 }
             }
@@ -1242,6 +1240,12 @@ impl LibraryStore {
             )];
             let operation_id = format!("person-applied-{}", uuid::Uuid::new_v4());
             self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+        }
+        // Well under the smallest batch statement limit a profile allows.
+        for chunk in waiting.chunks(50) {
+            let operation_id = format!("person-waiting-{}", uuid::Uuid::new_v4());
+            self.execute_host_batch(batch::request(&operation_id, chunk.to_vec()))
                 .await?;
         }
         Ok(written)
