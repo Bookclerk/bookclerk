@@ -78,9 +78,9 @@ fn identifiers_kept(ids: &[Identifier]) -> bool {
 fn group_kept(group: &MetadataEditionGroup, params: &MetadataEditionsParams) -> bool {
     let carrier_ok = |kind: MediaKind| {
         kind != MediaKind::Unspecified
-            && (params.media_kinds.is_empty() || params.media_kinds.iter().any(|k| *k == kind))
+            && (params.media_kinds.is_empty() || params.media_kinds.contains(&kind))
     };
-    params.identifiers.iter().any(|id| *id == group.identifier)
+    params.identifiers.contains(&group.identifier)
         && identifiers_kept(&group.work_identifiers)
         && group.editions.len() <= MAX_METADATA_GROUP_EDITIONS
         && group.editions.iter().all(|edition| {
@@ -109,6 +109,8 @@ fn reply_kept(reply: &MetadataEditions, params: &MetadataEditionsParams) -> bool
 ///
 /// When validation disagrees with the restatement, or an accepted reply
 /// does not survive a round trip.
+// Fuzz oracle: a failed re-encode of an accepted reply is the finding.
+#[allow(clippy::expect_used)]
 pub fn check(data: &[u8]) {
     let [count, audio_only, message @ ..] = data else {
         return;
