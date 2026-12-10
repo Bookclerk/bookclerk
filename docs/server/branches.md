@@ -504,9 +504,12 @@ separate switch.
 - **How a book is matched.** By global catalog id when both sides have
   one, otherwise by ASIN with marketplace, store product id, OpenLibrary
   id or an ISBN that reaches one work. Titles are never compared. A
-  position or bookmark carries over only to the same edition (same ASIN
-  or OpenLibrary edition) whose runtime is within 1%. A record for a book,
-  series or person the receiver does not know yet waits until it does.
+  position or bookmark carries over only to the same edition (same
+  catalog edition id, ASIN or OpenLibrary edition) whose runtime is known
+  on both sides and within 1%, or one minute for short books. A record for
+  a book, series or person the receiver does not know yet waits until it
+  does, and so does one past a limit (follows, left-out books, bookmarks
+  in a book) until there is room.
 - **Changes on both sides.** When the same thing changes on two installs
   while they are apart, the later change wins on both once they talk
   again.

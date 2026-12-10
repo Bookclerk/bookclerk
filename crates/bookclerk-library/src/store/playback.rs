@@ -23,7 +23,7 @@ use bookclerk_plugin_abi::{DbType, DbValue, TypedDbStatement};
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 
-use super::person_records::person_change;
+use super::person_records::{person_change, person_change_if};
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::control_plane::{batch, bump, bump_if_any, read_paged, LiveTopic};
 use crate::entities::{bookmarks, editions, expressions, playback_progress, playback_sessions};
@@ -1062,18 +1062,25 @@ impl LibraryStore {
                 finished_here_probe(session.user_id, &session.edition_id, &now),
             )
         });
-        statements.extend(person_change(
+        // Only when the session moved: a report a close overtook wrote
+        // no progress.
+        let moved = [batch::text(&session.id), batch::text(&now)];
+        statements.extend(person_change_if(
             session.user_id,
             PersonKind::Progress,
             &session.edition_id,
             &now,
+            SESSION_MOVED,
+            &moved,
         ));
         if let Some(work_id) = work_id {
-            statements.extend(person_change(
+            statements.extend(person_change_if(
                 session.user_id,
                 PersonKind::TitleState,
                 work_id,
                 &now,
+                SESSION_MOVED,
+                &moved,
             ));
         }
         let operation_id = format!("playback-sync-{}", uuid::Uuid::new_v4());

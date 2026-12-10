@@ -141,7 +141,8 @@ pub fn check(data: &[u8]) {
                         assert!(
                             !tag.is_empty()
                                 && tag.len() <= MAX_PERSON_TAG_BYTES
-                                && !tag.chars().any(char::is_control),
+                                && !tag.chars().any(char::is_control)
+                                && !tag.chars().any(char::is_whitespace),
                             "tag {tag:?} accepted"
                         );
                         assert!(tags.insert(tag), "repeated tag accepted");
@@ -161,10 +162,23 @@ pub fn check(data: &[u8]) {
             "repeated record accepted"
         );
     }
+    // The codec round trip, apart from the size gate: encoding writes
+    // fields an input may leave out (`finished: false`), so an accepted
+    // input near the cap can encode past it.
     let again = serde_json::to_vec(&records).expect("encode accepted batch");
+    let decoded: Vec<bookclerk_node_proto::PersonRecord> =
+        serde_json::from_slice(&again).expect("decode encoded batch");
+    assert_eq!(decoded, records, "accepted batch does not round-trip");
     assert_eq!(
-        parse_person_records(&again, NOW_MS).as_ref(),
-        Ok(&records),
-        "accepted batch does not round-trip"
+        bookclerk_node_proto::person_records_problem(&decoded, NOW_MS),
+        None,
+        "re-encoded batch is refused"
     );
+    if again.len() <= MAX_PERSON_BATCH_BYTES {
+        assert_eq!(
+            parse_person_records(&again, NOW_MS).as_ref(),
+            Ok(&records),
+            "accepted batch does not parse again"
+        );
+    }
 }

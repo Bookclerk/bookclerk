@@ -63,11 +63,16 @@ as their store connections already do.
   catalog id with its type letter when the sender has one, plus strong
   identifiers as the fallback. The receiver resolves the catalog id first
   (`entity_catalog_ids`), then the identifiers. Titles are never used.
-- Progress and bookmarks carry over only to an edition matched by ASIN or
-  OpenLibrary edition whose runtime is within 1% (at least one minute).
-  A progress record carries the player's runtime and a bookmark the
-  runtime of its edition for this check. Otherwise the record is kept but
-  not written onto that edition.
+- Progress and bookmarks carry over only to an edition matched by catalog
+  edition id, ASIN or OpenLibrary edition whose runtime is within 1% (at
+  least one minute). A progress record carries the player's duration (or
+  its edition's runtime when the player saved none) and a bookmark the
+  runtime of its edition for this check. When either runtime is unknown,
+  or they differ by more, the record is kept but not written onto that
+  edition; a removal is always written.
+- A record that would add a row past one of the receiver's limits
+  (follows, exclusions, bookmarks in an edition) waits, like one whose
+  book is unknown, and lands once there is room.
 - A record whose book, series or person is not known yet waits in
   `person_records` and is written when a later pass resolves it. A pass
   reads a bounded number of waiting records, oldest-tried first, and
@@ -78,13 +83,17 @@ as their store connections already do.
 
 - A version is a hybrid logical clock: milliseconds, a counter and the
   origin library id, written as sortable text. A local write mints a
-  version newer than any held for that record, so one install's slow
-  clock cannot win forever. A received version may lead the receiver's
-  clock by at most a day.
+  version later than its own time and than the record last written onto
+  that row, so one install's slow clock cannot win forever. A counter
+  that would overflow moves the version to the next millisecond. A
+  received version may lead the receiver's clock by at most a day.
 - **Last writer wins** per person, kind and key. Each write is one atomic
   batch whose statements are guarded by the version (`version < ?` on the
   delete, `WHERE NOT EXISTS` on the insert), so a newer record written
-  concurrently is never overwritten.
+  concurrently is never overwritten. A record made from a marker is
+  stored only while the marker still carries the token the pass read,
+  and a received record only while its link is still bound, both checked
+  in the same batch.
 - A received record is written into the library's own tables through the
   same store writes the web app uses, so the receiving library's own
   bumps and events fire. No event crosses.
@@ -125,7 +134,15 @@ as their store connections already do.
   push is answered.
 - A pass runs when the link connects, on each commit to the person tables
   (commit topic `person`), on the library's `person.changed` wake, and
-  every five minutes.
+  every five minutes. On every install a service turns local changes into
+  records on each such commit and wakes the branches of the person's
+  links, so a change made on a library reaches a connected branch within
+  seconds.
+- A frame's work is checked again once it is done: the library refuses
+  and forgets the link when the branch stopped being trusted meanwhile,
+  and a branch forgets a link that was left during the pass, so a
+  revocation or leave that races a frame leaves nothing behind. A branch
+  client only exchanges for the node id the link holds now.
 - The frames are an untrusted-input boundary with the `person_records`
   fuzz target ([fuzzing](../contributing/fuzzing.md)).
 
@@ -147,7 +164,8 @@ as their store connections already do.
 
 - A book listened to, finished, rated, tagged, bookmarked, followed or
   left out on one install shows on every install the person is bound on,
-  within seconds while connected and at most about five minutes per hop.
+  within seconds while connected; a missed wake is caught by the next
+  five-minute poll, and a large backlog may take several polls.
   Discover on each library reads it from that library's own tables.
 - Each library keeps its own catalog, stores, model and ranking. No vector
   crosses, so linked installs may run different embedding models.

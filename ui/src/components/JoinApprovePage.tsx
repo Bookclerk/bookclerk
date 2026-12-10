@@ -222,9 +222,10 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
             </li>
             <li>The branch keeps its own database; this library's database and keys stay here.</li>
             <li>
-              Your listening progress, bookmarks, finished books, ratings, tags, follows and books
-              you left out of your taste are kept in step between this library and the branch, until
-              it leaves. Whoever runs each server can read them there.
+              Your finished books, ratings, tags, follows and books you left out of your taste are
+              kept in step between this library and the branch, until it leaves. Listening progress
+              and bookmarks carry over for the same edition when both sides know its length and it
+              matches. Whoever runs each server can read them there.
             </li>
           </ul>
           {connections.length > 0 ? (

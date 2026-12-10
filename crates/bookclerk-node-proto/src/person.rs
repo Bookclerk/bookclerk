@@ -119,14 +119,22 @@ impl Hlc {
     }
 
     /// The next version a writer mints after `seen` (the newest version it
-    /// holds or has received), at wall-clock `now_ms`: later than both.
+    /// holds or has received), at wall-clock `now_ms`: later than both. A
+    /// counter that would overflow moves to the next millisecond instead.
     #[must_use]
     pub fn next(seen: Option<&Self>, now_ms: u64, origin: &str) -> Self {
         match seen {
-            Some(seen) if seen.ms >= now_ms => Self {
-                ms: seen.ms,
-                counter: seen.counter.saturating_add(1),
-                origin: origin.to_string(),
+            Some(seen) if seen.ms >= now_ms => match seen.counter.checked_add(1) {
+                Some(counter) => Self {
+                    ms: seen.ms,
+                    counter,
+                    origin: origin.to_string(),
+                },
+                None => Self {
+                    ms: seen.ms.saturating_add(1),
+                    counter: 0,
+                    origin: origin.to_string(),
+                },
             },
             _ => Self {
                 ms: now_ms,
@@ -618,7 +626,10 @@ impl PersonState {
                     }
                     let mut seen = std::collections::BTreeSet::new();
                     for tag in &state.tags {
-                        if !is_text(tag, MAX_PERSON_TAG_BYTES, false) {
+                        // A tag is one word: tags are stored space-separated.
+                        if !is_text(tag, MAX_PERSON_TAG_BYTES, false)
+                            || tag.chars().any(char::is_whitespace)
+                        {
                             return Some("bad_tag");
                         }
                         if !seen.insert(tag) {
@@ -752,6 +763,15 @@ mod tests {
         assert_eq!(Hlc::decode(&c.encode()), Some(c));
         assert_eq!(Hlc::next(Some(&a), 9, "x").ms, 9);
         assert_eq!(Hlc::decode("1.2.x"), None);
+        // A full counter moves to the next millisecond, still later.
+        let full = Hlc {
+            ms: 7,
+            counter: u32::MAX,
+            origin: "zzzz".into(),
+        };
+        let after = Hlc::next(Some(&full), 3, "lib-a");
+        assert!(after > full);
+        assert_eq!((after.ms, after.counter), (8, 0));
     }
 
     #[test]
@@ -1011,6 +1031,10 @@ mod tests {
         assert_eq!(
             person_records_problem(&tags(vec!["a".into(), "a".into()]), 1),
             Some("duplicate_tag")
+        );
+        assert_eq!(
+            person_records_problem(&tags(vec!["science fiction".into()]), 1),
+            Some("bad_tag")
         );
         let records: Vec<PersonRecord> = (0..=MAX_PERSON_RECORDS)
             .map(|n| PersonRecord {

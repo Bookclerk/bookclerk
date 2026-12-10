@@ -463,17 +463,32 @@ impl LibraryStore {
             ),
             params,
         )];
+        // A marker for every id the follow may have crossed a link under
+        // (a record held for an id merged since names that id), so each
+        // linked library drops it. The survivor's goes in the batch; the
+        // rest follow in small batches.
+        let now = now_rfc3339();
         statements.extend(subject_change(
             subject,
             PersonKind::Follow,
             &follow_ref(kind, &survivor),
-            &now_rfc3339(),
+            &now,
         ));
         let operation_id = format!("follow-remove-{}", Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
             .await?;
         let removed = batch::rows_affected(&reply, 0);
+        let others: Vec<&String> = ids.iter().filter(|alias| **alias != survivor).collect();
+        for chunk in others.chunks(20) {
+            let markers = chunk
+                .iter()
+                .flat_map(|alias| {
+                    subject_change(subject, PersonKind::Follow, &follow_ref(kind, alias), &now)
+                })
+                .collect();
+            self.note_person_change(markers).await?;
+        }
         if removed > 0 {
             self.publish_follow_changed(&subject_key, kind, &survivor, false)
                 .await;

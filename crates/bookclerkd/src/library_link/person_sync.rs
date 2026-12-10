@@ -126,6 +126,11 @@ impl PersonSync {
         let Some(person) = link.person_user_id.filter(|_| link.is_active()) else {
             return Ok((0, 0));
         };
+        // A join that replaced the link minted another node: this client
+        // is about to stop, and must not carry the new person's state.
+        if link.remote_node_id != self.handle.node_id() {
+            return Ok((0, 0));
+        }
         let link_id = library_link(&self.library_id);
         self.library
             .bind_person_link(&link_id, person)
@@ -201,6 +206,21 @@ impl PersonSync {
             .apply_pending_person_records(Some(person))
             .await
             .context("writing the library's person records")?;
+        // A leave that finished during the pass forgot the link before
+        // this pass stored or wrote what it pulled: forget it again.
+        let still = load_library_link(&self.library, &self.library_id)
+            .await?
+            .filter(|now| {
+                now.is_active()
+                    && now.person_user_id == Some(person)
+                    && now.remote_node_id == self.handle.node_id()
+            });
+        if still.is_none() {
+            self.library
+                .forget_person_link(&link_id)
+                .await
+                .context("forgetting a link that ended during the pass")?;
+        }
         Ok((pushed, pulled))
     }
 }

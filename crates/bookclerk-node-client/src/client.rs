@@ -1595,7 +1595,8 @@ impl HostClientHandle {
     /// # Errors
     ///
     /// Returns [`OwnerCallError`]; `Refused` when the library does not
-    /// count this node as a branch.
+    /// count this node as a branch, `Unavailable` for an answer that moves
+    /// the cursor back, or says more wait without moving it.
     pub async fn person_pull(
         &self,
         after: u64,
@@ -1606,7 +1607,7 @@ impl HostClientHandle {
                 records,
                 next,
                 more,
-            } if next >= after
+            } if (next > after || (next == after && !more))
                 && bookclerk_node_proto::person_records_problem(&records, now_ms).is_none() =>
             {
                 Ok((records, next, more))
