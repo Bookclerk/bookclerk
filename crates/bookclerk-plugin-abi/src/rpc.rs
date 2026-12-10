@@ -1095,6 +1095,11 @@ pub(crate) fn async_read_from_byte_source(
 /// An adapter's `executeStreamed` answer, read ahead so a reply that fits
 /// one scalar travels inline (see
 /// [`crate::db_stream::ExecuteStream::settle_inline`]).
+///
+/// # Errors
+///
+/// Returns the adapter's own error unchanged; a read error while settling
+/// stays inside the returned stream, replayed after the bytes read ahead.
 async fn settle_inline_reply(
     outcome: Result<crate::db_stream::ExecuteStream>,
 ) -> Result<crate::db_stream::ExecuteStream> {
