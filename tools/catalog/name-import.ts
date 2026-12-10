@@ -10,22 +10,24 @@
 // 2. Plan: one step per set reads every merged run's sparse index, picks
 //    split keys for NAME_PARTITIONS parts, and writes the byte range of
 //    each part in each merged run as a plan object.
-// 3. Partition: each step reads its part of every merged run, merges the
-//    slices and writes the part's name files under `names/<generation>/`.
+// 3. Partition: each step streams its part of every merged run through a
+//    merge and writes the part's name files under `names/<generation>/` as
+//    they fill, holding at most PART_BYTES of slices at once.
 //
 // Steps are plain functions over a Store, like ol-import.ts's.
 
 import { MERGE_BYTES, MERGE_GROUP, type Store } from "./ol-import.ts";
-import { nameFiles, type NameFile } from "./name-files.ts";
+import { streamNameFiles, type NameFile } from "./name-files.ts";
 import {
   decodeSparse,
   encodeSparse,
-  keyRange,
   mergeNameRuns,
+  mergeNameStreams,
   sparseIndex,
   sparseRange,
   splitKeys,
   type NameSet,
+  type RunPieces,
 } from "./name-runs.ts";
 
 /** Parts each set is split into by its plan. */
@@ -77,25 +79,34 @@ export interface NameGroup {
 /**
  * Splits the decoding steps' name runs of one set into merge groups, in
  * order: a group closes once it holds MERGE_GROUP runs or the next run
- * would take it past `budget` bytes.
+ * would take it past `budget` bytes. Empty runs (a dump with no people
+ * writes no person names) neither open a group nor count toward
+ * MERGE_GROUP; one inside a group's span stays in it, read as empty.
  *
  * @param sizes - Each decoding step's run size, by step.
  * @param budget - Most bytes in one group; MERGE_BYTES unless a test needs less.
- * @returns The groups.
+ * @returns The groups; none when every run is empty.
  */
 export function nameGroups(sizes: readonly number[], budget: number = MERGE_BYTES): NameGroup[] {
   const groups: NameGroup[] = [];
   let first = 0;
   let current: number[] = [];
+  let count = 0;
   let bytes = 0;
   sizes.forEach((size, step) => {
-    if (current.length > 0 && (current.length >= MERGE_GROUP || bytes + size > budget)) {
+    if (size === 0) {
+      if (current.length > 0) current.push(0);
+      return;
+    }
+    if (count > 0 && (count >= MERGE_GROUP || bytes + size > budget)) {
       groups.push({ first, sizes: current });
-      first = step;
       current = [];
+      count = 0;
       bytes = 0;
     }
+    if (current.length === 0) first = step;
     current.push(size);
+    count++;
     bytes += size;
   });
   if (current.length > 0) groups.push({ first, sizes: current });
@@ -258,14 +269,27 @@ async function readPlan(
 }
 
 /**
- * One name partition step: reads its part of every merged run, merges the
- * slices, and writes the part's name files.
+ * Most bytes of slices a partition step holds at once. A part normally
+ * fits, and each slice is read whole; a larger part (a key shared by very
+ * many entries cannot be split between parts) is read in pieces of
+ * PART_BYTES divided among its slices.
+ */
+export const PART_BYTES = 32 * 1024 * 1024;
+
+/** Smallest piece a partition step reads of a slice it cannot hold whole. */
+const MIN_PIECE = 64 * 1024;
+
+/**
+ * One name partition step: streams its part of every merged run through a
+ * merge and writes the part's name files as they fill, so it holds about
+ * PART_BYTES of slices and one file's entries however large the part is.
  *
  * @param store - The bucket.
  * @param generation - The generation being built.
  * @param set - The set.
  * @param part - The plan's part.
  * @param fileRows - Rows per name file; the default unless a test needs fewer.
+ * @param partBytes - Bytes of slices held at once; PART_BYTES unless a test needs less.
  * @returns The part's files, in order.
  * @throws Error when the plan or a slice is missing.
  */
@@ -275,6 +299,7 @@ export async function namePartitionStep(
   set: NameSet,
   part: number,
   fileRows?: number,
+  partBytes: number = PART_BYTES,
 ): Promise<NameFile[]> {
   const { splits, ranges } = await readPlan(store, generation, set);
   const low = part === 0 ? undefined : splits[part - 1];
@@ -282,28 +307,48 @@ export async function namePartitionStep(
   const slices = (ranges[part] ?? [])
     .map(([start, end], run) => ({ run, start, end }))
     .filter(({ start, end }) => end > start);
-  const parts: Uint8Array[] = [];
-  for (let i = 0; i < slices.length; i += FETCH_CONCURRENCY) {
-    const fetched = await Promise.all(
-      slices.slice(i, i + FETCH_CONCURRENCY).map(async ({ run, start, end }) => {
-        const bytes = await store.get(nameScratchPath(generation, set, "merged", run), {
-          offset: start,
-          length: end - start,
-        });
-        if (bytes === undefined || bytes.length !== end - start)
-          throw new Error(`${set} merged run ${run} is missing or short`);
-        return keyRange(bytes, low, high);
-      }),
-    );
-    parts.push(...fetched);
-  }
-  const merged = mergeNameRuns(parts);
-  parts.length = 0;
+  const total = slices.reduce((n, { start, end }) => n + end - start, 0);
+  const piece =
+    total <= partBytes
+      ? Number.MAX_SAFE_INTEGER
+      : Math.max(Math.min(MIN_PIECE, partBytes), Math.floor(partBytes / slices.length));
+  const sources = slices.map(({ run, start, end }): RunPieces => {
+    let at = start;
+    return async () => {
+      if (at >= end) return undefined;
+      const length = Math.min(piece, end - at);
+      const bytes = await store.get(nameScratchPath(generation, set, "merged", run), {
+        offset: at,
+        length,
+      });
+      if (bytes === undefined || bytes.length !== length)
+        throw new Error(`${set} merged run ${run} is missing or short`);
+      at += length;
+      return bytes;
+    };
+  });
+  // Read every slice's first piece FETCH_CONCURRENCY at a time, so the
+  // merge does not open them one request after another.
+  const first: (Uint8Array | undefined)[] = [];
+  for (let i = 0; i < sources.length; i += FETCH_CONCURRENCY)
+    first.push(...(await Promise.all(sources.slice(i, i + FETCH_CONCURRENCY).map((s) => s()))));
+  const runs = sources.map((source, i): RunPieces => {
+    let pending = first[i];
+    return async () => {
+      if (pending === undefined) return source();
+      const bytes = pending;
+      pending = undefined;
+      return bytes;
+    };
+  });
   const files: NameFile[] = [];
-  for (const { first, bytes } of nameFiles(merged, fileRows)) {
+  for await (const { first: key, bytes } of streamNameFiles(
+    mergeNameStreams(runs, low, high),
+    fileRows,
+  )) {
     const path = nameFilePath(generation, set, part, files.length);
     await store.put(path, bytes);
-    files.push({ path, first, size: bytes.length });
+    files.push({ path, first: key, size: bytes.length });
   }
   return files;
 }

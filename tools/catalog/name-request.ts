@@ -13,6 +13,7 @@
 
 import {
   joinInitials,
+  kindName,
   NAME_KINDS,
   normalizeName,
   soundPrefixes,
@@ -122,9 +123,10 @@ export function parseNameRequest(body: string): NameParse {
 /**
  * The spellings a typed prefix can stand for in the files.
  *
- * Titles and series are matched as typed, normalized: their keys' folds
- * (series numbering) only drop text at the end, which a prefix has not
- * reached. People's keys join their initials, so a prefix that may be a
+ * Titles are matched as typed, normalized. Series keys drop numbering and
+ * a trailing "series", so a prefix that may be a series' is also read with
+ * that fold ("Discworld series" reads "discworld"); the plain reading stays
+ * first, so "39" still finds "39 clues". People's keys join their initials, so a prefix that may be a
  * person's is also read with its initials joined ("J. R. R. Tolk" reads
  * "jrr tolk") and, when it ends in a single letter after another word,
  * with that letter left as the start of the next word ("J.R.R. T" reads
@@ -137,6 +139,10 @@ export function parseNameRequest(body: string): NameParse {
  */
 function prefixSpellings(kind: NameKind | undefined, prefix: string, plain: string): string[] {
   const out = kind === "person" ? [] : [plain];
+  if (kind === undefined || kind === "series") {
+    const series = kindName("series", prefix);
+    if (series !== undefined) out.push(series);
+  }
   // People keep a leading "A" or "L": it is usually an initial.
   const person =
     kind === undefined || kind === "person" ? normalizeName(prefix, "keep") : undefined;

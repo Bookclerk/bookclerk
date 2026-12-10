@@ -49,6 +49,7 @@ import {
   validOffsets,
 } from "./index-runs.ts";
 import {
+  NAME_PARTITIONS,
   nameGroups,
   nameMergeStep,
   namePartitionStep,
@@ -92,8 +93,14 @@ export const DEFAULT_LIMITS: DecodeLimits = {
   maxCarry: MAX_CARRY,
 };
 
-/** Most decoding steps one import takes, well under the Workflow step limit. */
-export const MAX_DECODE_STEPS = 9000;
+/** Most steps one Workflow instance may take: the Workflows step limit. */
+export const MAX_STEPS = 10_000;
+
+/** Scratch objects one cleanup step deletes: one bucket listing. */
+export const CLEANUP_BATCH = 1000;
+
+/** Scratch objects each decoding step writes: its run, two name runs and its state. */
+const DECODE_OBJECTS = 4;
 
 /** Most runs merged into one by a merge step. */
 export const MERGE_GROUP = 16;
@@ -112,6 +119,80 @@ export interface MergeGroup {
   readonly first: number;
   /** Partition offsets of its runs, one per decoding step from `first`. */
   readonly runs: readonly number[][];
+}
+
+/**
+ * Counts merge groups as runs arrive, by the rule mergeGroups and
+ * nameGroups apply to a whole list, so an import can foresee its merge
+ * steps while it is still decoding.
+ */
+export class GroupCounter {
+  /** Groups opened so far. */
+  groups = 0;
+  /** Runs in the open group that count toward MERGE_GROUP. */
+  private runs = 0;
+  /** Bytes in the open group. */
+  private bytes = 0;
+  /** Most bytes in one group. */
+  private readonly budget: number;
+  /** Whether empty runs open no group and do not count. */
+  private readonly skipEmpty: boolean;
+
+  /**
+   * Starts an empty count.
+   *
+   * @param budget - Most bytes in one group, as mergeGroups and nameGroups take it.
+   * @param skipEmpty - Whether empty runs open no group and do not count,
+   *   as in nameGroups.
+   */
+  constructor(budget: number = MERGE_BYTES, skipEmpty = false) {
+    this.budget = budget;
+    this.skipEmpty = skipEmpty;
+  }
+
+  /**
+   * Counts the next run.
+   *
+   * @param size - The run's size in bytes.
+   */
+  add(size: number): void {
+    if (this.skipEmpty && size === 0) return;
+    if (this.runs > 0 && (this.runs >= MERGE_GROUP || this.bytes + size > this.budget)) {
+      this.runs = 0;
+      this.bytes = 0;
+    }
+    if (this.runs === 0) this.groups++;
+    this.runs++;
+    this.bytes += size;
+  }
+}
+
+/** What an import has decoded so far, for counting the steps it needs. */
+export interface StepCounts {
+  /** Decoding steps taken. */
+  readonly decode: number;
+  /** Merge groups of the index runs. */
+  readonly indexGroups: number;
+  /** Merge groups of each name set's runs, in NAME_SETS order. */
+  readonly nameGroups: readonly number[];
+}
+
+/**
+ * Workflow steps an import needs if decoding stopped here: the claim, the
+ * decoding steps, each phase's steps at most, publication and cleanup.
+ *
+ * @param counts - What has been decoded so far.
+ * @returns The number of steps.
+ */
+export function stepsNeeded(counts: StepCounts): number {
+  const names = counts.nameGroups.reduce((n, groups) => n + groups + 1 + NAME_PARTITIONS, 0);
+  const objects =
+    DECODE_OBJECTS * counts.decode +
+    counts.indexGroups +
+    counts.nameGroups.reduce((n, groups) => n + 2 * groups + 1, 0);
+  // The last cleanup step finds nothing left and ends the loop.
+  const cleanup = Math.ceil(objects / CLEANUP_BATCH) + 1;
+  return 1 + counts.decode + counts.indexGroups + PARTITIONS + names + 1 + cleanup;
 }
 
 /**
@@ -850,7 +931,7 @@ export interface ImportSummary {
  * @param authors - The authors dump, decoded after the editions; none when
  *   the import has no authorsUrl.
  * @returns A summary.
- * @throws Error when the dumps need more than MAX_DECODE_STEPS steps.
+ * @throws Error as soon as the dumps would need more than MAX_STEPS steps.
  */
 export async function runImport(
   params: ImportParams,
@@ -869,6 +950,10 @@ export async function runImport(
   let people = 0;
   let rows = 0;
   const skipped: SkipCounts = {};
+  // Merge groups are counted as runs arrive, so an import too large for
+  // one Workflow fails while decoding rather than after it.
+  const indexGroups = new GroupCounter();
+  const nameCounters = NAME_SETS.map(() => new GroupCounter(MERGE_BYTES, true));
   // Each dump's steps continue the numbering, so every run and state has
   // its own scratch object; a dump's first step starts from its header.
   const dumps: [string, Source][] = [["decode", source]];
@@ -876,12 +961,20 @@ export async function runImport(
   for (const [label, dump] of dumps) {
     const first = runs.length;
     for (let n = first; ; n++) {
-      if (n >= MAX_DECODE_STEPS) throw new Error("the dumps need too many decoding steps");
       const result = await step.do(`${label} ${n}`, () =>
         decodeStep(store, dump, generation, n, limits, first),
       );
       runs.push(result.offsets);
       nameSizes.push(result.nameSizes);
+      indexGroups.add(result.rows * ROW_BYTES);
+      nameCounters.forEach((counter, s) => counter.add(result.nameSizes[s] ?? 0));
+      const needed = stepsNeeded({
+        decode: runs.length,
+        indexGroups: indexGroups.groups,
+        nameGroups: nameCounters.map((c) => c.groups),
+      });
+      if (needed > MAX_STEPS)
+        throw new Error(`the dumps need more than ${MAX_STEPS} Workflow steps`);
       editions += result.editions;
       people += result.people;
       rows += result.rows;

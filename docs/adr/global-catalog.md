@@ -231,6 +231,9 @@ kind code and catalog id:
   as people's names are keyed ("J. R. R. Tolk" reads "jrr tolk"), and a
   last single letter is tried both as the next word and as one more
   initial. Each reading is searched and the matches merged.
+- A prefix that may be a series' is also read with the series fold, so
+  "Discworld series" finds "discworld"; the plain reading stays, so "39"
+  still finds "39 clues".
 - A sound match codes the words typed so far, but leaves off the end of
   the last word where a later letter could still change its code (c, s,
   t, p, d, g, h, as in "th" or "ce"), and also tries the last word as
@@ -249,9 +252,15 @@ set's runs (16 and at most 32 MB at a time) and write each merged run's
 sparse index (every 256th key and its byte offset). A plan step per set
 reads only the sparse indexes, picks keys that split the set into 128
 parts of about equal size, and writes each part's byte range in each
-merged run. Each partition step then fetches its ranges, merges them and
-writes its part's files. On the full dumps this adds about 30,000 bucket
-requests and 500 steps.
+merged run. Each partition step then streams its ranges through a merge
+and writes its part's files as they fill. A part normally fits in 32 MB
+and each range is read whole; a key shared by very many names cannot be
+split between parts, so a larger part is read in pieces of those 32 MB
+shared among its ranges, and files close at 60,000 rows or 16 MB of
+names, so no part needs more memory than a typical one. Steps with no
+names for a set (an import without the authors dump) open no merge
+group. On the full dumps this adds about 30,000 bucket requests and 500
+steps.
 
 D1, FST dictionaries, trigram indexes and static site search were
 considered and rejected: D1 would cost $7.50 to $20 a month plus about
@@ -338,6 +347,10 @@ generation's files as immutable by path. With title keys the whole
 import makes about 100,000 bucket and fetch requests, and with the
 authors dump and the autocomplete files about 140,000, within the
 Worker's raised subrequest limit of 200,000; it stays near 4,700 steps.
+While decoding, the import counts the steps every later phase will need
+(merge groups as runs arrive, partitions, plans, publication and cleanup)
+and fails as soon as the total would pass the Workflow limit of 10,000,
+rather than after hours of decoding.
 
 A full pass is about 2 CPU-hours, mostly hashing identifiers and parsing
 JSON: cents at Workers' CPU pricing. To keep it there and to keep the CDN

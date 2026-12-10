@@ -53,7 +53,7 @@ interface Expected {
 
 /**
  * The independent check: a JSON object with only the four known fields, a
- * prefix string within MAX_PREFIX that has a letter or digit, an optional
+ * prefix string within MAX_PREFIX that has a letter, a digit or "&", an optional
  * known kind and match, and an optional whole positive limit.
  *
  * @param body - The body.
@@ -78,7 +78,8 @@ function oracle(body: string): Expected | undefined {
   if (match !== undefined && match !== "spelling" && match !== "sound") return undefined;
   if (limit !== undefined && !(typeof limit === "number" && Number.isInteger(limit) && limit >= 1))
     return undefined;
-  if (!/[\p{L}\p{N}]/u.test(prefix)) return undefined;
+  // "&" folds to "and", so it counts as a letter.
+  if (!/[\p{L}\p{N}&]/u.test(prefix)) return undefined;
   return {
     set: match === "sound" ? "sounds" : "names",
     ...(kind === undefined ? {} : { kind: NAME_KINDS[kind as keyof typeof NAME_KINDS] }),
@@ -153,6 +154,12 @@ describe("parseNameRequest fuzz", () => {
     const series = parseNameRequest('{"prefix":"39","kind":"series"}');
     assert.ok(series.ok);
     assert.deepEqual(series.request.keys, ["39"]);
+    const word = parseNameRequest('{"prefix":"Discworld series","kind":"series"}');
+    assert.ok(word.ok);
+    assert.deepEqual(word.request.keys, ["discworld series", "discworld"]);
+    const amp = parseNameRequest('{"prefix":"&"}');
+    assert.ok(amp.ok);
+    assert.equal(amp.request.keys[0], "and");
     const sound = parseNameRequest('{"prefix":"Tolkein","match":"sound","limit":500}');
     assert.ok(sound.ok);
     assert.deepEqual(sound.request, {

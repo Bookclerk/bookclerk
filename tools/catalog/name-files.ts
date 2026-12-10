@@ -21,6 +21,12 @@ export const NAME_ROW_GROUP = 1500;
 /** Most rows in one name file. */
 export const NAME_FILE_ROWS = 60_000;
 
+/**
+ * Most decoded entry bytes one name file is written from (see entryWeight),
+ * so a file of very long names stays as small in memory as a typical one.
+ */
+export const NAME_FILE_BYTES = 16 * 1024 * 1024;
+
 /** One name file as the manifest lists it. */
 export interface NameFile {
   /** Object key of the file. */
@@ -59,20 +65,113 @@ export function writeNameFile(
 }
 
 /**
- * Splits a sorted name run into name files of at most `rows` rows,
- * decoding one file's entries at a time.
+ * About how many bytes a decoded entry takes in memory: both texts as
+ * UTF-16, plus the id and the object.
+ *
+ * @param entry - The entry.
+ * @returns The estimate.
+ */
+function entryWeight(entry: NameEntry): number {
+  return 2 * (entry.key.length + entry.name.length) + 64;
+}
+
+/**
+ * Gathers sorted entries into name files: a file closes at `rows` rows or
+ * NAME_FILE_BYTES of entries, whichever comes first.
+ */
+class FileBatcher {
+  /** Entries of the open file. */
+  private entries: NameEntry[] = [];
+  /** Their weight. */
+  private weight = 0;
+  /** Most rows per file. */
+  private readonly rows: number;
+  /** Most entry weight per file. */
+  private readonly bytes: number;
+
+  /**
+   * Starts with no open file.
+   *
+   * @param rows - Most rows per file.
+   * @param bytes - Most entry weight per file.
+   */
+  constructor(rows: number, bytes: number) {
+    this.rows = rows;
+    this.bytes = bytes;
+  }
+
+  /**
+   * Adds the next entry.
+   *
+   * @param entry - The entry, after every one added before.
+   * @returns The file that closed, if one did.
+   */
+  add(entry: NameEntry): { first: string; bytes: Uint8Array } | undefined {
+    this.entries.push(entry);
+    this.weight += entryWeight(entry);
+    return this.entries.length >= this.rows || this.weight >= this.bytes ? this.flush() : undefined;
+  }
+
+  /**
+   * Closes the open file.
+   *
+   * @returns The file; undefined when it holds no entries.
+   */
+  flush(): { first: string; bytes: Uint8Array } | undefined {
+    const entries = this.entries;
+    if (entries.length === 0) return undefined;
+    this.entries = [];
+    this.weight = 0;
+    return { first: entries[0]?.key ?? "", bytes: new Uint8Array(writeNameFile(entries)) };
+  }
+}
+
+/**
+ * Splits a sorted name run into name files of at most `rows` rows and
+ * NAME_FILE_BYTES of entries, decoding one file's entries at a time.
  *
  * @param run - A run sorted as name-runs.ts sorts it.
  * @param rows - Rows per file; NAME_FILE_ROWS unless a test needs fewer.
+ * @param bytes - Entry weight per file; NAME_FILE_BYTES unless a test needs less.
  * @yields Each file's first key and bytes, in order.
  * @throws EntryError when the run is malformed.
  */
 export function* nameFiles(
   run: Uint8Array,
   rows: number = NAME_FILE_ROWS,
+  bytes: number = NAME_FILE_BYTES,
 ): Generator<{ first: string; bytes: Uint8Array }> {
+  const batcher = new FileBatcher(rows, bytes);
   for (const chunk of nameRunChunks(run, rows))
-    yield { first: chunk[0]?.key ?? "", bytes: new Uint8Array(writeNameFile(chunk)) };
+    for (const entry of chunk) {
+      const file = batcher.add(entry);
+      if (file !== undefined) yield file;
+    }
+  const file = batcher.flush();
+  if (file !== undefined) yield file;
+}
+
+/**
+ * Splits a stream of sorted entries into name files as nameFiles does,
+ * holding one file's entries at a time.
+ *
+ * @param entries - Entries sorted as name-runs.ts sorts them.
+ * @param rows - Rows per file; NAME_FILE_ROWS unless a test needs fewer.
+ * @param bytes - Entry weight per file; NAME_FILE_BYTES unless a test needs less.
+ * @yields Each file's first key and bytes, in order.
+ */
+export async function* streamNameFiles(
+  entries: AsyncIterable<NameEntry>,
+  rows: number = NAME_FILE_ROWS,
+  bytes: number = NAME_FILE_BYTES,
+): AsyncGenerator<{ first: string; bytes: Uint8Array }> {
+  const batcher = new FileBatcher(rows, bytes);
+  for await (const entry of entries) {
+    const file = batcher.add(entry);
+    if (file !== undefined) yield file;
+  }
+  const file = batcher.flush();
+  if (file !== undefined) yield file;
 }
 
 /**
@@ -87,14 +186,15 @@ export function* nameFiles(
  */
 export function prefixFiles(files: readonly Pick<NameFile, "first">[], prefix: string): number[] {
   const p = encoder.encode(prefix);
-  let first = 0;
+  // The last file starting below the prefix; none when every file starts
+  // above it, and then only files starting with it can hold it.
+  let below = -1;
   files.forEach((file, i) => {
-    if (compareBytes(encoder.encode(file.first), p) < 0) first = i;
+    if (compareBytes(encoder.encode(file.first), p) < 0) below = i;
   });
-  const out: number[] = [];
-  for (let i = first; i < files.length; i++) {
-    const head = encoder.encode(files[i]?.first ?? "");
-    if (i === first || startsWith(head, p)) out.push(i);
+  const out: number[] = below < 0 ? [] : [below];
+  for (let i = below + 1; i < files.length; i++) {
+    if (startsWith(encoder.encode(files[i]?.first ?? ""), p)) out.push(i);
     else break;
   }
   return out;

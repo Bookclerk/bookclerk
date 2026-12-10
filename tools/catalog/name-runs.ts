@@ -97,6 +97,31 @@ interface EntryAt {
 }
 
 /**
+ * Finds the parts of the entry starting at an offset, if the bytes hold
+ * all of it.
+ *
+ * @param bytes - Encoded entries, perhaps ending inside one.
+ * @param at - The entry's first byte.
+ * @returns Its layout, or undefined when the bytes end before it does.
+ * @throws EntryError when a text is too long.
+ */
+function wholeEntryAt(bytes: Uint8Array, at: number): EntryAt | undefined {
+  if (at + 2 > bytes.length) return undefined;
+  const keyLength = ((bytes[at] ?? 0) << 8) | (bytes[at + 1] ?? 0);
+  if (keyLength > MAX_ENTRY_TEXT) throw new EntryError("name entry text is too long");
+  const keyStart = at + 2;
+  const keyEnd = keyStart + keyLength;
+  if (keyEnd + 2 > bytes.length) return undefined;
+  const nameLength = ((bytes[keyEnd] ?? 0) << 8) | (bytes[keyEnd + 1] ?? 0);
+  if (nameLength > MAX_ENTRY_TEXT) throw new EntryError("name entry text is too long");
+  const nameStart = keyEnd + 2;
+  const nameEnd = nameStart + nameLength;
+  const end = nameEnd + 17;
+  if (end > bytes.length) return undefined;
+  return { keyStart, keyEnd, nameStart, nameEnd, end };
+}
+
+/**
  * Finds the parts of the entry starting at an offset.
  *
  * @param bytes - Encoded entries.
@@ -105,19 +130,9 @@ interface EntryAt {
  * @throws EntryError when the entry runs past the end or a text is too long.
  */
 function entryAt(bytes: Uint8Array, at: number): EntryAt {
-  if (at + 2 > bytes.length) throw new EntryError("name entry is cut short");
-  const keyLength = ((bytes[at] ?? 0) << 8) | (bytes[at + 1] ?? 0);
-  const keyStart = at + 2;
-  const keyEnd = keyStart + keyLength;
-  if (keyEnd + 2 > bytes.length) throw new EntryError("name entry is cut short");
-  const nameLength = ((bytes[keyEnd] ?? 0) << 8) | (bytes[keyEnd + 1] ?? 0);
-  const nameStart = keyEnd + 2;
-  const nameEnd = nameStart + nameLength;
-  const end = nameEnd + 17;
-  if (keyLength > MAX_ENTRY_TEXT || nameLength > MAX_ENTRY_TEXT)
-    throw new EntryError("name entry text is too long");
-  if (end > bytes.length) throw new EntryError("name entry is cut short");
-  return { keyStart, keyEnd, nameStart, nameEnd, end };
+  const e = wholeEntryAt(bytes, at);
+  if (e === undefined) throw new EntryError("name entry is cut short");
+  return e;
 }
 
 /**
@@ -197,6 +212,30 @@ function kindCode(byte: number | undefined): KindCode {
   throw new EntryError("name entry kind is unknown");
 }
 
+/** Strict UTF-8 decoder shared by this module. */
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * Decodes one encoded entry.
+ *
+ * @param bytes - Bytes holding it.
+ * @param e - Its layout.
+ * @returns The entry; its id is a copy.
+ * @throws EntryError when the kind is unknown or a text is not UTF-8.
+ */
+function decodeEntry(bytes: Uint8Array, e: EntryAt): NameEntry {
+  const kind = kindCode(bytes[e.nameEnd]);
+  let key: string;
+  let name: string;
+  try {
+    key = decoder.decode(bytes.subarray(e.keyStart, e.keyEnd));
+    name = decoder.decode(bytes.subarray(e.nameStart, e.nameEnd));
+  } catch {
+    throw new EntryError("name entry text is not UTF-8");
+  }
+  return { key, name, kind, cid: bytes.slice(e.nameEnd + 1, e.end) };
+}
+
 /**
  * Decodes encoded entries.
  *
@@ -206,7 +245,10 @@ function kindCode(byte: number | undefined): KindCode {
  */
 export function decodeNameRun(bytes: Uint8Array): NameEntry[] {
   const out: NameEntry[] = [];
-  for (const chunk of nameRunChunks(bytes, Number.MAX_SAFE_INTEGER)) out.push(...chunk);
+  // One entry at a time: spreading a large chunk into push would pass
+  // more arguments than the engine allows.
+  for (const chunk of nameRunChunks(bytes, Number.MAX_SAFE_INTEGER))
+    for (const entry of chunk) out.push(entry);
   return out;
 }
 
@@ -220,20 +262,10 @@ export function decodeNameRun(bytes: Uint8Array): NameEntry[] {
  * @throws EntryError when the bytes are not whole, valid entries.
  */
 export function* nameRunChunks(bytes: Uint8Array, size: number): Generator<NameEntry[]> {
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let out: NameEntry[] = [];
   for (let at = 0; at < bytes.length;) {
     const e = entryAt(bytes, at);
-    const kind = kindCode(bytes[e.nameEnd]);
-    let key: string;
-    let name: string;
-    try {
-      key = decoder.decode(bytes.subarray(e.keyStart, e.keyEnd));
-      name = decoder.decode(bytes.subarray(e.nameStart, e.nameEnd));
-    } catch {
-      throw new EntryError("name entry text is not UTF-8");
-    }
-    out.push({ key, name, kind, cid: bytes.slice(e.nameEnd + 1, e.end) });
+    out.push(decodeEntry(bytes, e));
     at = e.end;
     if (out.length >= size) {
       yield out;
@@ -429,7 +461,7 @@ export function splitKeys(indexes: readonly SparsePoint[][], parts: number): Uin
 /**
  * The byte range of a run that holds every entry with a key in
  * [low, high), found from its sparse index. The range may hold a few
- * entries outside the key range too; keyRange drops them after fetching.
+ * entries outside the key range too; mergeNameStreams drops them as it reads.
  *
  * @param points - The run's sparse index.
  * @param size - The run's size in bytes.
@@ -458,30 +490,170 @@ export function sparseRange(
 }
 
 /**
- * The entries of whole encoded entries whose keys lie in [low, high).
+ * Reads the next piece of a run's bytes; undefined once it has given them
+ * all. A piece may end inside an entry: the next piece continues it.
+ */
+export type RunPieces = () => Promise<Uint8Array | undefined>;
+
+/**
+ * Whole entries of a run read piece by piece, keeping only the unread
+ * rest of the current piece and at most one entry cut by a piece's end.
+ */
+class EntryStream {
+  /** Bytes read but not yet consumed. */
+  private buffer = new Uint8Array(0);
+  /** Offset of the next entry in buffer. */
+  private at = 0;
+  /** Layout of the next entry, once whole; undefined at the end. */
+  head: EntryAt | undefined;
+  /** Gives the run's bytes. */
+  private readonly pieces: RunPieces;
+
+  /**
+   * Starts a stream.
+   *
+   * @param pieces - Gives the run's bytes.
+   */
+  constructor(pieces: RunPieces) {
+    this.pieces = pieces;
+  }
+
+  /** The bytes holding head. */
+  get bytes(): Uint8Array {
+    return this.buffer;
+  }
+
+  /**
+   * Moves head to the next whole entry, reading pieces as needed.
+   *
+   * @param skip - Whether to step past the current head first.
+   * @throws EntryError when the run ends inside an entry or a text is too long.
+   */
+  async next(skip: boolean): Promise<void> {
+    if (skip && this.head !== undefined) this.at = this.head.end;
+    for (;;) {
+      const e = wholeEntryAt(this.buffer, this.at);
+      if (e !== undefined) {
+        this.head = e;
+        return;
+      }
+      const piece = await this.pieces();
+      if (piece === undefined) {
+        if (this.at < this.buffer.length) throw new EntryError("name entry is cut short");
+        this.head = undefined;
+        return;
+      }
+      const rest = this.buffer.subarray(this.at);
+      const joined = new Uint8Array(rest.length + piece.length);
+      joined.set(rest);
+      joined.set(piece, rest.length);
+      this.buffer = joined;
+      this.at = 0;
+    }
+  }
+}
+
+/** One entry copied out of the bytes that held it. */
+interface OwnedEntry {
+  /** The entry's bytes alone. */
+  readonly bytes: Uint8Array;
+  /** Its layout within them. */
+  readonly at: EntryAt;
+}
+
+/**
+ * Copies one entry out of a larger buffer.
  *
- * @param bytes - Whole entries, sorted.
+ * @param bytes - Bytes holding it.
+ * @param e - Its layout.
+ * @returns The copy and its layout.
+ */
+function copyEntry(bytes: Uint8Array, e: EntryAt): OwnedEntry {
+  const start = e.keyStart - 2;
+  return {
+    bytes: bytes.slice(start, e.end),
+    at: {
+      keyStart: e.keyStart - start,
+      keyEnd: e.keyEnd - start,
+      nameStart: e.nameStart - start,
+      nameEnd: e.nameEnd - start,
+      end: e.end - start,
+    },
+  };
+}
+
+/**
+ * Merges sorted runs read piece by piece, dropping duplicates and keeping
+ * only entries whose keys lie in [low, high), so the caller holds about one
+ * piece per run however large the runs are.
+ *
+ * @param runs - Each run's pieces, each run sorted as buildNameRun sorts.
  * @param low - Lowest key kept, inclusive; no bound when undefined.
  * @param high - Key the kept entries stop before; no bound when undefined.
- * @returns The kept entries' bytes, a view of the input.
- * @throws EntryError when the bytes are malformed.
+ * @yields The merged entries, in order.
+ * @throws EntryError when a run is malformed or not sorted.
  */
-export function keyRange(
-  bytes: Uint8Array,
-  low: Uint8Array | undefined,
-  high: Uint8Array | undefined,
-): Uint8Array {
-  let start = bytes.length;
-  let end = bytes.length;
-  for (let at = 0; at < bytes.length;) {
-    const e = entryAt(bytes, at);
-    const key = bytes.subarray(e.keyStart, e.keyEnd);
-    if (high !== undefined && compareBytes(key, high) >= 0) {
-      end = at;
-      break;
+export async function* mergeNameStreams(
+  runs: readonly RunPieces[],
+  low?: Uint8Array,
+  high?: Uint8Array,
+): AsyncGenerator<NameEntry> {
+  const streams = runs.map((pieces) => new EntryStream(pieces));
+  // Moves a stream to its next entry in range: keys below low are skipped,
+  // and a key at or above high ends the stream.
+  const advance = async (s: EntryStream, skip: boolean): Promise<void> => {
+    const previous = skip && s.head !== undefined ? copyEntry(s.bytes, s.head) : undefined;
+    await s.next(skip);
+    for (;;) {
+      const e = s.head;
+      if (e === undefined) return;
+      // Each run must itself be sorted, or the merge would be wrong.
+      if (previous !== undefined && compareAt(s.bytes, e, previous.bytes, previous.at) < 0)
+        throw new EntryError("a name run is not sorted");
+      const key = s.bytes.subarray(e.keyStart, e.keyEnd);
+      if (high !== undefined && compareBytes(key, high) >= 0) {
+        s.head = undefined;
+        return;
+      }
+      if (low === undefined || compareBytes(key, low) >= 0) return;
+      await s.next(true);
     }
-    if (start === bytes.length && (low === undefined || compareBytes(key, low) >= 0)) start = at;
-    at = e.end;
+  };
+  for (const s of streams) await advance(s, false);
+  // A binary min-heap of the streams that still have an entry, by that entry.
+  const heap = streams.filter((s) => s.head !== undefined);
+  const less = (x: EntryStream, y: EntryStream): boolean =>
+    compareAt(x.bytes, x.head as EntryAt, y.bytes, y.head as EntryAt) < 0;
+  const down = (i: number): void => {
+    for (;;) {
+      const l = 2 * i + 1;
+      const r = l + 1;
+      let m = i;
+      if (l < heap.length && less(heap[l] as EntryStream, heap[m] as EntryStream)) m = l;
+      if (r < heap.length && less(heap[r] as EntryStream, heap[m] as EntryStream)) m = r;
+      if (m === i) return;
+      const t = heap[i] as EntryStream;
+      heap[i] = heap[m] as EntryStream;
+      heap[m] = t;
+      i = m;
+    }
+  };
+  for (let i = (heap.length >> 1) - 1; i >= 0; i--) down(i);
+  let last: OwnedEntry | undefined;
+  while (heap.length > 0) {
+    const top = heap[0] as EntryStream;
+    const head = top.head as EntryAt;
+    const order = last === undefined ? 1 : compareAt(top.bytes, head, last.bytes, last.at);
+    if (order < 0) throw new EntryError("a name run is not sorted");
+    if (order > 0) {
+      last = copyEntry(top.bytes, head);
+      yield decodeEntry(last.bytes, last.at);
+    }
+    await advance(top, true);
+    if (top.head === undefined) {
+      heap[0] = heap[heap.length - 1] as EntryStream;
+      heap.pop();
+    }
+    down(0);
   }
-  return bytes.subarray(Math.min(start, end), end);
 }
