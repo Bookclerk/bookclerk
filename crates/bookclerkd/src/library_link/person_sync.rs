@@ -120,108 +120,125 @@ impl PersonSync {
     /// Returns an error when the library cannot be reached or refuses, or
     /// a local read or write fails.
     pub async fn sync_once(&self) -> anyhow::Result<(usize, usize)> {
-        let Some(link) = load_library_link(&self.library, &self.library_id).await? else {
-            return Ok((0, 0));
-        };
-        let Some(person) = link.person_user_id.filter(|_| link.is_active()) else {
-            return Ok((0, 0));
-        };
+        let link_id = library_link(&self.library_id);
         // A join that replaced the link minted another node: this client
         // is about to stop, and must not carry the new person's state.
-        if link.remote_node_id != self.handle.node_id() {
-            return Ok((0, 0));
-        }
-        let link_id = library_link(&self.library_id);
-        self.library
-            .bind_person_link(&link_id, person)
-            .await
-            .context("binding the link's person")?;
-        let origin = origin(&self.library).await?;
-        let mut pushed = 0;
-        let mut acked = 0;
-        for _ in 0..MAX_PAGES_PER_PASS {
-            self.library
-                .materialize_person_changes(&origin, now_ms())
-                .await
-                .context("reading the person's changes")?;
-            let page = self.library.person_outbox_page(&link_id, acked).await?;
-            if page.records.is_empty() {
-                if page.next > acked {
-                    // Only rows whose records are gone: confirm them.
-                    self.library.person_outbox_page(&link_id, page.next).await?;
-                }
-                if !page.more {
-                    break;
-                }
-                acked = page.next;
-                continue;
-            }
-            pushed += page.records.len();
-            self.handle
-                .person_push(page.records)
-                .await
-                .map_err(|err| anyhow::anyhow!("person.push: {err:?}"))?;
-            acked = page.next;
-            if !page.more {
-                self.library.person_outbox_page(&link_id, acked).await?;
-                break;
-            }
-        }
-        let mut pulled = 0;
-        let mut after = self
-            .library
-            .person_link(&link_id)
+        let active = load_library_link(&self.library, &self.library_id)
             .await?
-            .map_or(0, |link| link.pulled_after);
-        for _ in 0..MAX_PAGES_PER_PASS {
-            let (records, next, more) = self
-                .handle
-                .person_pull(after, now_ms())
+            .filter(|link| link.is_active() && link.remote_node_id == self.handle.node_id())
+            .and_then(|link| link.person_user_id);
+        let Some(person) = active else {
+            // Nothing to exchange; a binding an earlier pass left (one a
+            // leave raced, then a failure stopped) goes now.
+            self.library
+                .forget_person_link(&link_id)
                 .await
-                .map_err(|err| anyhow::anyhow!("person.pull: {err:?}"))?;
-            if !records.is_empty() {
-                pulled += records.len();
-                // Writes made since the push become records first, so a
-                // pulled record replaces one only when it is newer.
+                .context("forgetting a link that ended")?;
+            return Ok((0, 0));
+        };
+        let work = async {
+            self.library
+                .bind_person_link(&link_id, person)
+                .await
+                .context("binding the link's person")?;
+            let origin = origin(&self.library).await?;
+            let mut pushed = 0;
+            let mut acked = 0;
+            for _ in 0..MAX_PAGES_PER_PASS {
                 self.library
                     .materialize_person_changes(&origin, now_ms())
                     .await
                     .context("reading the person's changes")?;
-                self.library
-                    .receive_person_records(&link_id, person, &records)
+                let page = self.library.person_outbox_page(&link_id, acked).await?;
+                if page.records.is_empty() {
+                    if page.next > acked {
+                        // Only rows whose records are gone: confirm them.
+                        self.library.person_outbox_page(&link_id, page.next).await?;
+                    }
+                    if !page.more {
+                        break;
+                    }
+                    acked = page.next;
+                    continue;
+                }
+                pushed += page.records.len();
+                self.handle
+                    .person_push(page.records)
                     .await
-                    .context("storing the library's person records")?;
+                    .map_err(|err| anyhow::anyhow!("person.push: {err:?}"))?;
+                acked = page.next;
+                if !page.more {
+                    self.library.person_outbox_page(&link_id, acked).await?;
+                    break;
+                }
             }
-            if next != after {
-                self.library.set_person_pulled(&link_id, next).await?;
-                after = next;
+            let mut pulled = 0;
+            let mut after = self
+                .library
+                .person_link(&link_id)
+                .await?
+                .map_or(0, |link| link.pulled_after);
+            for _ in 0..MAX_PAGES_PER_PASS {
+                let (records, next, more) = self
+                    .handle
+                    .person_pull(after, now_ms())
+                    .await
+                    .map_err(|err| anyhow::anyhow!("person.pull: {err:?}"))?;
+                if !records.is_empty() {
+                    pulled += records.len();
+                    // Writes made since the push become records first, so a
+                    // pulled record replaces one only when it is newer.
+                    self.library
+                        .materialize_person_changes(&origin, now_ms())
+                        .await
+                        .context("reading the person's changes")?;
+                    self.library
+                        .receive_person_records(&link_id, person, &records)
+                        .await
+                        .context("storing the library's person records")?;
+                }
+                if next != after {
+                    self.library.set_person_pulled(&link_id, next).await?;
+                    after = next;
+                }
+                if !more {
+                    break;
+                }
             }
-            if !more {
-                break;
-            }
-        }
-        // Every pass, so a record that waited for its book is written once
-        // a scan or catalog fill brought the book here.
-        self.library
-            .apply_pending_person_records(Some(person))
-            .await
-            .context("writing the library's person records")?;
-        // A leave that finished during the pass forgot the link before
-        // this pass stored or wrote what it pulled: forget it again.
-        let still = load_library_link(&self.library, &self.library_id)
-            .await?
-            .filter(|now| {
-                now.is_active()
-                    && now.person_user_id == Some(person)
-                    && now.remote_node_id == self.handle.node_id()
-            });
-        if still.is_none() {
+            // Every pass, so a record that waited for its book is written once
+            // a scan or catalog fill brought the book here.
             self.library
-                .forget_person_link(&link_id)
+                .apply_pending_person_records(Some(person))
                 .await
-                .context("forgetting a link that ended during the pass")?;
+                .context("writing the library's person records")?;
+            Ok::<_, anyhow::Error>((pushed, pulled))
         }
-        Ok((pushed, pulled))
+        .await;
+        // A leave that finished during the pass forgot the link before
+        // this pass bound it again or stored what it pulled: forget it
+        // again, whether the pass went through or failed.
+        let cleanup = async {
+            let still = load_library_link(&self.library, &self.library_id)
+                .await?
+                .filter(|now| {
+                    now.is_active()
+                        && now.person_user_id == Some(person)
+                        && now.remote_node_id == self.handle.node_id()
+                });
+            if still.is_none() {
+                self.library
+                    .forget_person_link(&link_id)
+                    .await
+                    .context("forgetting a link that ended during the pass")?;
+            }
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        // The pass's own error comes first; a failed cleanup is retried by
+        // the next pass, which forgets a link that is no longer active.
+        let counts = work?;
+        cleanup?;
+        Ok(counts)
     }
 }
 

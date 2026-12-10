@@ -56,33 +56,40 @@ pub(super) async fn push(
     records: &[PersonRecord],
 ) -> bookclerk_library::Result<Frame> {
     let Some(owner) = trusted_branch_owner(library, &host.node_id).await? else {
-        return Ok(error(id, "refused", "not_a_branch"));
+        return refuse(library, host, id).await;
     };
     if let Some(problem) = person_records_problem(records, now_ms()) {
         return Ok(error(id, "invalid", problem));
     }
     let link = node_link(&host.node_id);
-    library.bind_person_link(&link, owner).await?;
-    // Local writes become records first, so a pushed record replaces one
-    // only when it is newer than the write.
-    library
-        .materialize_person_changes(&origin(library).await?, now_ms())
-        .await?;
-    let receipt = library
-        .receive_person_records(&link, owner, records)
-        .await?;
-    // The records are stored; writing them into their tables can wait for
-    // the next pass if it fails now.
-    if let Err(err) = library.apply_pending_person_records(Some(owner)).await {
-        tracing::warn!(
-            node_id = %host.node_id,
-            error = %err,
-            "could not apply a branch's person records yet"
-        );
+    let work = async {
+        library.bind_person_link(&link, owner).await?;
+        // Local writes become records first, so a pushed record replaces
+        // one only when it is newer than the write.
+        library
+            .materialize_person_changes(&origin(library).await?, now_ms())
+            .await?;
+        let receipt = library
+            .receive_person_records(&link, owner, records)
+            .await?;
+        // The records are stored; writing them into their tables can wait
+        // for the next pass if it fails now.
+        if let Err(err) = library.apply_pending_person_records(Some(owner)).await {
+            tracing::warn!(
+                node_id = %host.node_id,
+                error = %err,
+                "could not apply a branch's person records yet"
+            );
+        }
+        Ok::<_, bookclerk_library::LibraryError>(receipt)
     }
+    .await;
+    // Checked whether the work went through or not: a failed frame may
+    // still have bound the link again.
     if !still_trusted(library, host, owner, &link).await? {
         return Ok(error(id, "refused", "not_a_branch"));
     }
+    let receipt = work?;
     tracing::debug!(
         node_id = %host.node_id,
         applied = receipt.applied,
@@ -106,26 +113,31 @@ pub(super) async fn pull(
     after: u64,
 ) -> bookclerk_library::Result<Frame> {
     let Some(owner) = trusted_branch_owner(library, &host.node_id).await? else {
-        return Ok(error(id, "refused", "not_a_branch"));
+        return refuse(library, host, id).await;
     };
     let link = node_link(&host.node_id);
-    library.bind_person_link(&link, owner).await?;
-    // A record that waited for its book is written once the book is here;
-    // a pull is the branch's regular visit.
-    if let Err(err) = library.apply_pending_person_records(Some(owner)).await {
-        tracing::warn!(
-            node_id = %host.node_id,
-            error = %err,
-            "could not apply a branch's person records yet"
-        );
+    let work = async {
+        library.bind_person_link(&link, owner).await?;
+        // A record that waited for its book is written once the book is
+        // here; a pull is the branch's regular visit.
+        if let Err(err) = library.apply_pending_person_records(Some(owner)).await {
+            tracing::warn!(
+                node_id = %host.node_id,
+                error = %err,
+                "could not apply a branch's person records yet"
+            );
+        }
+        library
+            .materialize_person_changes(&origin(library).await?, now_ms())
+            .await?;
+        library.person_outbox_page(&link, after).await
     }
-    library
-        .materialize_person_changes(&origin(library).await?, now_ms())
-        .await?;
-    let page = library.person_outbox_page(&link, after).await?;
+    .await;
+    // Checked whether the work went through or not, as for a push.
     if !still_trusted(library, host, owner, &link).await? {
         return Ok(error(id, "refused", "not_a_branch"));
     }
+    let page = work?;
     Ok(Frame::new(
         id,
         Body::PersonRecords {
@@ -134,6 +146,24 @@ pub(super) async fn pull(
             more: page.more,
         },
     ))
+}
+
+/// Refuses a frame from a node this library does not trust, and forgets
+/// any person link it still has: one a frame that raced a revocation and
+/// then failed may have left behind.
+///
+/// # Errors
+///
+/// Returns the database error.
+async fn refuse(
+    library: &LibraryStore,
+    host: &HostContext,
+    id: String,
+) -> bookclerk_library::Result<Frame> {
+    library
+        .forget_person_link(&node_link(&host.node_id))
+        .await?;
+    Ok(error(id, "refused", "not_a_branch"))
 }
 
 /// Checks the branch's trust again once a frame's work is done: a

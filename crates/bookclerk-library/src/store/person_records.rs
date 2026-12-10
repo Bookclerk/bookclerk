@@ -1324,6 +1324,11 @@ impl LibraryStore {
                     if newer {
                         (APPLY_SKIPPED, Some(target))
                     } else {
+                        // The record names its row before the row is
+                        // written, so a pass that reads the write's marker
+                        // in between finds the record and sees no local
+                        // edit (the record stays pending until written).
+                        self.set_record_target(user, &record, Some(&target)).await?;
                         match self
                             .write_local(user, &record.state, &target, edition.as_deref())
                             .await?
@@ -1332,6 +1337,7 @@ impl LibraryStore {
                             // Full here for now: it waits, and lands once
                             // the person makes room.
                             LocalWrite::Full => {
+                                self.set_record_target(user, &record, None).await?;
                                 waiting.push(wait(row)?);
                                 continue;
                             }
@@ -1370,6 +1376,35 @@ impl LibraryStore {
                 .await?;
         }
         Ok(written)
+    }
+
+    /// Points a held record (still pending) at the local row it is being
+    /// written to, or at none again.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn set_record_target(
+        &self,
+        user_id: i64,
+        record: &StoredRecord,
+        target: Option<&str>,
+    ) -> Result<()> {
+        let statements = vec![batch::exec(
+            "UPDATE person_records SET target = ? \
+             WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ?",
+            vec![
+                batch::text_opt(target),
+                batch::int(user_id),
+                batch::text(record.state.kind().as_str()),
+                batch::text(&record.record_key),
+                batch::text(&record.hlc.encode()),
+            ],
+        )];
+        let operation_id = format!("person-target-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(())
     }
 
     /// The local edition an [`ItemRef`] names: by catalog id, then by a
@@ -1503,12 +1538,12 @@ impl LibraryStore {
     /// Whether a position measured on a recording of `runtime_ms` fits the
     /// local edition `edition_id`: true only when both runtimes are known
     /// and differ by at most the tolerance (1%, at least a minute). A
-    /// position on a recording whose length cannot be checked is not
-    /// carried.
+    /// position whose sender did not know its length is not carried.
     ///
     /// # Returns
     ///
-    /// `None` when the edition is gone.
+    /// `None` when the edition is gone or its own runtime is not known
+    /// yet: the record waits, and lands once metadata fills it in.
     async fn runtime_fits(
         &self,
         edition_id: &str,
@@ -1517,15 +1552,18 @@ impl LibraryStore {
         let Some(edition) = self.playback_edition(edition_id).await? else {
             return Ok(None);
         };
-        Ok(Some(match (edition.runtime, runtime_ms) {
-            (Some(runtime), Some(other)) => {
+        let Some(runtime) = edition.runtime else {
+            return Ok(None);
+        };
+        Ok(Some(match runtime_ms {
+            Some(other) => {
                 let own = runtime.get();
                 let tolerance = (own.max(other) * RUNTIME_TOLERANCE_PERMILLE)
                     .div_ceil(1000)
                     .max(60_000);
                 own.abs_diff(other) <= tolerance
             }
-            (None, _) | (_, None) => false,
+            None => false,
         }))
     }
 
@@ -1766,11 +1804,15 @@ impl LibraryStore {
                 ],
             ),
         ];
-        statements.extend(person_change(
+        // Only when the bookmark is there: a full edition wrote nothing.
+        let exists = [batch::text(bookmark_id), batch::int(user_id)];
+        statements.extend(person_change_if(
             user_id,
             PersonKind::Bookmark,
             bookmark_id,
             &now,
+            "EXISTS (SELECT 1 FROM bookmarks WHERE id = ? AND user_id = ?)",
+            &exists,
         ));
         let operation_id = format!("bookmark-put-{}", uuid::Uuid::new_v4());
         let reply = self

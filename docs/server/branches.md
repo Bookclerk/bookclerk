@@ -506,7 +506,8 @@ separate switch.
   id or an ISBN that reaches one work. Titles are never compared. A
   position or bookmark carries over only to the same edition (same
   catalog edition id, ASIN or OpenLibrary edition) whose runtime is known
-  on both sides and within 1%, or one minute for short books. A record for
+  on both sides and within 1%, or one minute for short books (it waits
+  while the receiving library does not know the length yet). A record for
   a book, series or person the receiver does not know yet waits until it
   does, and so does one past a limit (follows, left-out books, bookmarks
   in a book) until there is room.

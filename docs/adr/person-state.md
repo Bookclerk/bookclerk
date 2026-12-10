@@ -67,9 +67,10 @@ as their store connections already do.
   edition id, ASIN or OpenLibrary edition whose runtime is within 1% (at
   least one minute). A progress record carries the player's duration (or
   its edition's runtime when the player saved none) and a bookmark the
-  runtime of its edition for this check. When either runtime is unknown,
-  or they differ by more, the record is kept but not written onto that
-  edition; a removal is always written.
+  runtime of its edition for this check. When the sender's runtime is
+  unknown, or they differ by more, the record is kept but not written
+  onto that edition; when the receiver's is unknown, the record waits
+  until its metadata fills it in. A removal is always written.
 - A record that would add a row past one of the receiver's limits
   (follows, exclusions, bookmarks in an edition) waits, like one whose
   book is unknown, and lands once there is room.

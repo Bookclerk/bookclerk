@@ -944,7 +944,7 @@ async fn resetting_many_exclusions_marks_each_in_small_batches() {
 }
 
 #[tokio::test]
-async fn a_position_on_an_edition_of_unknown_length_is_not_carried() {
+async fn a_position_waits_while_the_edition_length_is_unknown() {
     let (branch, b_user, b_edition, b_work) = library(Profile::FirstParty, "B0PERSON12").await;
     let (lib, l_user, l_edition, _) = library_of(Profile::FirstParty, "B0PERSON12", None).await;
     branch
@@ -983,6 +983,21 @@ async fn a_position_on_an_edition_of_unknown_length_is_not_carried() {
         .await
         .unwrap()
         .is_none());
+    // It waits: once the library learns the edition's length, it lands.
+    let mut book = crate::NewBook::minimal(
+        "B0PERSON12",
+        "riley-acct",
+        "us",
+        "Title B0PERSON12".to_string(),
+    );
+    book.length_minutes = Some(600);
+    lib.upsert_book(&book).await.unwrap();
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+    assert!(lib
+        .playback_progress(l_user, &l_edition)
+        .await
+        .unwrap()
+        .is_some());
 }
 
 #[tokio::test]
