@@ -2316,6 +2316,16 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: an independent validator of the model's charset and length and
     of the prefixes accepts exactly the same bodies and yields the same
     model and distinct prefixes in order.
+- **Vector manifests** (`parseVectorManifest` in `vector-files.ts`). It
+  reads `vectors/manifest.json`, which an operator publishes from an
+  embedding job that ran outside Cloudflare.
+  - Test and corpus: `vector-manifest.fuzz.test.ts`, `corpus/vector_manifest/`.
+  - Oracle: an independent validator (version 1, a generation and at most
+    eight model names of lowercase letters, digits and dashes, whole
+    dimensions from 16 to 4,096, and files named `ppp-fff.parquet` under
+    the model's folder with non-falling first keys and positive sizes)
+    accepts exactly the same documents and yields the same models and
+    files.
 - **Embedding-job output** (`parseVectorLine` in `vector-pack.ts`). It
   reads each `{"id", "vector"}` line an embedding job outside Cloudflare
   wrote, which `scripts/pack-vectors.ts` packs into vector files.
