@@ -60,9 +60,9 @@ desktop/app--forgot-password--dark.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
 
 desktop/app--forgot-password--light.png 69427b13da1a3e0a43c0bcf82c8312755f21f8a0
 
-desktop/app--join-approve--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/app--join-approve--dark.png b666128f3deb7cecb77856df7a42bea1ac33e6da
 
-desktop/app--join-approve--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+desktop/app--join-approve--light.png b666128f3deb7cecb77856df7a42bea1ac33e6da
 
 desktop/app--join-callback--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
@@ -748,9 +748,13 @@ phone/app--forgot-password--full--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55
 
 phone/app--forgot-password--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
 
-phone/app--join-approve--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+phone/app--join-approve--dark.png b666128f3deb7cecb77856df7a42bea1ac33e6da
 
-phone/app--join-approve--light.png 8d05420908dfd07e138cb0fc8cc825be243b0080
+phone/app--join-approve--full--dark.png b666128f3deb7cecb77856df7a42bea1ac33e6da
+
+phone/app--join-approve--full--light.png b666128f3deb7cecb77856df7a42bea1ac33e6da
+
+phone/app--join-approve--light.png b666128f3deb7cecb77856df7a42bea1ac33e6da
 
 phone/app--join-callback--dark.png 8d05420908dfd07e138cb0fc8cc825be243b0080
 
