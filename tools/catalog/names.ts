@@ -198,10 +198,12 @@ const LIFE_DATES = /,\s*(?:b\.\s*|d\.\s*|ca\.\s*)?\d{3,4}\??\s*-?\s*(?:\d{3,4}\?
 
 /**
  * Numbering after a series name, such as ` ; v. 3`, ` #12` or `, no. 468`,
- * or a list item that is only numbering, such as `v. 3` or `1981`.
+ * or a list item that is only numbering, such as `v. 3` or `1981`. It
+ * starts the text or follows a separator, so a marker letter is never
+ * taken from the end of the name ("Fear Street 3").
  */
 const SERIES_NUMBER =
-  /[\s;,:.#(]*(?:(?:v|vol|volume|no|nr|number|bk|book|bd|band|t|tome|pt|part)\.?\s*)?\d+[a-z]?\)?\.?\s*$/i;
+  /(?:^|[\s;,:.#(]+)(?:(?:v|vol|volume|no|nr|number|bk|book|bd|band|t|tome|pt|part)\.?\s*)?\d+[a-z]?\)?\.?\s*$/i;
 
 /**
  * A name in the one spelling its kind is keyed under: normalizeName, plus

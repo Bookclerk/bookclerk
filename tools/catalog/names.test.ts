@@ -92,6 +92,8 @@ describe("kindName", () => {
     assert.equal(kindName("series", "Discworld ; 12"), "discworld");
     assert.equal(kindName("series", "Discworld series"), "discworld");
     assert.equal(kindName("series", "Harry Potter #3"), "harry potter");
+    assert.equal(kindName("series", "Fear Street 3"), "fear street");
+    assert.equal(kindName("series", "Warcraft 3"), "warcraft");
     assert.equal(
       kindName("series", "East European monographs ; no. 468"),
       "east european monographs",
