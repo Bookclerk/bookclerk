@@ -558,6 +558,26 @@ class Metadata extends MetadataEntrypoint {
       ],
     };
   }
+  async editions(params) {
+    // The wire envelope's groups must be a list.
+    if (params.identifiers[0]?.value === "wrapped") return { groups: null };
+    return {
+      groups: params.identifiers
+        .filter((id) => id.value === "9780593135204")
+        .map((id) => ({
+          identifier: id,
+          workIdentifiers: [{ scheme: "openLibraryWork", value: "OL21745884W" }],
+          editions: [
+            {
+              title: "Project Hail Mary",
+              mediaKind: "audio",
+              identifiers: [{ scheme: "isbn", value: "9781713630296" }],
+            },
+          ],
+          otherIdentifiers: [{ scheme: "isbn", value: "9780593395561" }],
+        })),
+    };
+  }
 }
 
 class MediaDownload extends MediaDownloadEntrypoint {
@@ -2653,6 +2673,35 @@ const jobParams = (commandType) => ({
     W.MetadataProviderChaptersResultsCodec,
   );
   assert.equal(missing.value.found, false);
+
+  const editions = decodeReply(
+    await invoke("MetadataProvider", "editions", W.MetadataProviderEditionsParamsCodec, {
+      params: {
+        identifiers: [
+          { scheme: "isbn", value: "9780593135204" },
+          { scheme: "isbn", value: "9780000000002" },
+        ],
+        mediaKinds: ["audio"],
+      },
+    }),
+    W.MetadataProviderEditionsResultsCodec,
+  );
+  assert.equal(editions.kind, "ok");
+  assert.equal(editions.value.groups.length, 1);
+  const [group] = editions.value.groups;
+  assert.equal(group.identifier.value, "9780593135204");
+  assert.equal(group.workIdentifiers[0].scheme, "openLibraryWork");
+  assert.equal(group.editions[0].mediaKind, "audio");
+  assert.equal(group.otherIdentifiers[0].value, "9780593395561");
+
+  const noGroups = decodeReply(
+    await invoke("MetadataProvider", "editions", W.MetadataProviderEditionsParamsCodec, {
+      params: { identifiers: [{ scheme: "isbn", value: "wrapped" }], mediaKinds: [] },
+    }),
+    W.MetadataProviderEditionsResultsCodec,
+  );
+  assert.equal(noGroups.kind, "err", "a reply without groups is an error, not an empty answer");
+  assert.equal(noGroups.value.code, "internal");
 }
 
 // --- AiModels -------------------------------------------------------------

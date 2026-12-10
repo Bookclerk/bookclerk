@@ -12,8 +12,16 @@ import {
   MAX_LIMIT,
   MAX_SUBJECTS,
   MAX_TEXT,
+  MAX_EDITION_IDS,
+  MAX_RETRY_AFTER_MS,
   ProviderFailure,
+  audioEditionsFromSearch,
   clampLimit,
+  isAudioFormat,
+  isbn13,
+  planAudioEditions,
+  planEditions,
+  retryAfterMs,
   normalizeIsbn,
   normalizeOlid,
   planLookup,
@@ -391,4 +399,99 @@ test("a title search keeps a translated edition of a matching work", () => {
     records.map((r) => r.title),
     ["Der Hobbit"],
   );
+});
+
+test("isbn13 converts ISBN-10 with the right check digit", () => {
+  assert.equal(isbn13("0441172717"), "9780441172719");
+  assert.equal(isbn13("054792822X"), "9780547928227");
+  assert.equal(isbn13("9780593135204"), "9780593135204");
+});
+
+test("planEditions batches distinct ISBNs and refuses bad batches", () => {
+  const plan = planEditions([
+    { scheme: "isbn", value: "978-0-441-17271-9" },
+    { scheme: "isbn", value: "0441172717" },
+    { scheme: "isbn", value: "0441172717" },
+    { scheme: "isbn", value: "not an isbn" },
+    { scheme: "asin", value: "B08FHBV4ZX" },
+  ]);
+  assert.deepEqual([...plan.asked.keys()], ["9780441172719"]);
+  assert.equal(plan.asked.get("9780441172719")?.length, 2, "a repeated identifier is asked once");
+  const q = query(plan.url ?? "");
+  assert.equal(q.get("q"), "isbn:(9780441172719)");
+  assert.equal(q.get("limit"), "1");
+  assert.equal(planEditions([{ scheme: "asin", value: "B1" }]).url, undefined);
+  for (const ids of [
+    [],
+    Array.from({ length: MAX_EDITION_IDS + 1 }, () => ({
+      scheme: "isbn" as const,
+      value: "0441172717",
+    })),
+  ]) {
+    assert.throws(
+      () => planEditions(ids),
+      (err: unknown) => {
+        assert.ok(err instanceof ProviderFailure);
+        assert.equal(err.code, "invalid_params");
+        return true;
+      },
+    );
+  }
+});
+
+test("planAudioEditions asks for audio formats of the placed works", () => {
+  assert.equal(planAudioEditions([]), undefined);
+  const q = query(planAudioEditions(["OL1W", "OL2W"]) ?? "");
+  assert.match(q.get("q") ?? "", /^key:\(\/works\/OL1W OR \/works\/OL2W\) AND format:/);
+  assert.equal(q.get("limit"), "2");
+});
+
+test("isAudioFormat names audio carriers only", () => {
+  for (const f of ["Audio CD", "MP3 CD", "Audio cassette", "audiobook", "Sound recording"]) {
+    assert.ok(isAudioFormat(f), f);
+  }
+  for (const f of ["Paperback", "Hardcover", "ebook"]) assert.ok(!isAudioFormat(f), f);
+});
+
+test("audioEditionsFromSearch keeps edition facts", () => {
+  const found = audioEditionsFromSearch({
+    docs: [
+      {
+        key: "/works/OL1W",
+        title: "Work",
+        editions: {
+          docs: [
+            {
+              key: "/books/OL2M",
+              title: "Edition",
+              subtitle: "Unabridged",
+              format: ["Audio CD"],
+              publisher: ["Pub"],
+              publish_date: ["2021"],
+              language: ["eng"],
+              cover_i: 12,
+              isbn: ["9781713630296"],
+            },
+          ],
+        },
+      },
+    ],
+  });
+  const [record] = found.get("OL1W") ?? [];
+  assert.equal(record?.title, "Edition");
+  assert.equal(record?.subtitle, "Unabridged");
+  assert.equal(record?.publisher, "Pub");
+  assert.equal(record?.publishedAt, "2021");
+  assert.equal(record?.language, "eng");
+  assert.equal(record?.coverUrl, "https://covers.openlibrary.org/b/id/12-L.jpg");
+});
+
+test("retryAfterMs reads seconds and dates, capped", () => {
+  const now = Date.parse("2026-12-10T00:00:00Z");
+  assert.equal(retryAfterMs(null, now), undefined);
+  assert.equal(retryAfterMs(" 5 ", now), 5000);
+  assert.equal(retryAfterMs("Thu, 10 Dec 2026 00:00:30 GMT", now), 30_000);
+  assert.equal(retryAfterMs("Wed, 09 Dec 2026 00:00:00 GMT", now), 0);
+  assert.equal(retryAfterMs("99999", now), MAX_RETRY_AFTER_MS);
+  assert.equal(retryAfterMs("soon", now), undefined);
 });

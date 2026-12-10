@@ -6,7 +6,7 @@
  * failures to `PluginError`.
  */
 import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, } from "@bookclerk/plugin-sdk/workerd";
-import { lookup, search } from "./client.js";
+import { editions, lookup, search } from "./client.js";
 import { ProviderFailure } from "./openlibrary.js";
 import { VERSION } from "./version.js";
 /**
@@ -21,12 +21,14 @@ async function guarded(call) {
         return await call();
     }
     catch (err) {
-        if (err instanceof ProviderFailure)
-            throw PluginError.fromWire(err.code, err.message);
+        if (err instanceof ProviderFailure) {
+            const details = err.retryAfterMs === undefined ? "" : JSON.stringify({ retryAfterMs: err.retryAfterMs });
+            throw PluginError.fromWire(err.code, err.message, details);
+        }
         throw err;
     }
 }
-/** `metadata` entrypoint: lookups and title searches against Open Library. */
+/** `metadata` entrypoint: lookups, title searches and work placement against Open Library. */
 export class Metadata extends MetadataEntrypoint {
     /**
      * How this isolate reaches Open Library.
@@ -66,6 +68,16 @@ export class Metadata extends MetadataEntrypoint {
      */
     search(params) {
         return guarded(() => search(this.options(), params));
+    }
+    /**
+     * For each asked ISBN, its Open Library work, that work's audio editions
+     * and its other edition ISBNs.
+     *
+     * @param params - Up to 50 identifiers and the wanted carriers.
+     * @returns One group per ISBN Open Library could place.
+     */
+    editions(params) {
+        return guarded(() => editions(this.options(), params));
     }
 }
 /** Identity the host merges over `plugin.toml`. */

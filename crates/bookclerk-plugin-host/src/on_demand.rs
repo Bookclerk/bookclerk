@@ -29,8 +29,9 @@ use bookclerk_integrations::{
     ScheduledInvocation,
 };
 use bookclerk_plugin_abi::{
-    DomainEvent, EventResult, MetadataChapters, MetadataChaptersParams, MetadataLookupParams,
-    MetadataRecord, MetadataSearchParams, QueueBatch, QueueResult,
+    DomainEvent, EventResult, MetadataChapters, MetadataChaptersParams, MetadataEditions,
+    MetadataEditionsParams, MetadataLookupParams, MetadataRecord, MetadataSearchParams, QueueBatch,
+    QueueResult,
 };
 use bookclerk_plugin_manifest::CronSchedule;
 
@@ -616,6 +617,14 @@ impl Integration for OnDemandIntegration {
     ) -> bookclerk_integrations::Result<MetadataChapters> {
         let (guest, _busy) = self.awake().await?;
         guest.metadata_chapters(params).await
+    }
+
+    async fn metadata_editions(
+        &self,
+        params: MetadataEditionsParams,
+    ) -> bookclerk_integrations::Result<Option<MetadataEditions>> {
+        let (guest, _busy) = self.awake().await?;
+        guest.metadata_editions(params).await
     }
 
     fn supports_media_download(&self) -> bool {

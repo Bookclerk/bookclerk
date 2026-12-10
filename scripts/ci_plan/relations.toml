@@ -125,6 +125,8 @@ paths = [
     "fuzz/oracles/entity_listing.rs",
     "fuzz/corpus/feed_reply/**",
     "fuzz/oracles/feed_reply.rs",
+    "fuzz/corpus/metadata_editions_reply/**",
+    "fuzz/oracles/metadata_editions_reply.rs",
     "fuzz/corpus/fetch_format/**",
     "fuzz/oracles/fetch_format.rs",
     "fuzz/corpus/fetch_resume/**",

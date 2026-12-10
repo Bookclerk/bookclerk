@@ -1754,6 +1754,24 @@ export interface MetadataProviderChaptersResults {
 }
 
 /**
+ * Params envelope of `MetadataProvider.editions`.
+ *
+ * @internal
+ */
+export interface MetadataProviderEditionsParams {
+  params: T.MetadataEditionsParams;
+}
+
+/**
+ * Results envelope of `MetadataProvider.editions`.
+ *
+ * @internal
+ */
+export interface MetadataProviderEditionsResults {
+  result: T.MetadataEditionsReply;
+}
+
+/**
  * Params envelope of `MediaDownloader.health`.
  *
  * @internal
@@ -10148,6 +10166,139 @@ export const MetadataChaptersReplyCodec: StructCodec<T.MetadataChaptersReply> = 
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("MetadataChaptersReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `MetadataEditionsParams` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const MetadataEditionsParamsCodec: StructCodec<T.MetadataEditionsParams> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.identifiers ?? [];
+      const items = s.initStructList(0, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setUint16List(1, (v.mediaKinds ?? []).map((v) => ord(A.MEDIA_KINDS, v, "MediaKind")));
+  },
+  read(s, caps) {
+    return {
+      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      mediaKinds: s.getUint16List(1).map((v) => fromOrd(A.MEDIA_KINDS, v, "MediaKind")),
+    };
+  },
+};
+
+/**
+ * Wire codec for `MetadataEditionGroup` (0 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const MetadataEditionGroupCodec: StructCodec<T.MetadataEditionGroup> = {
+  dataWords: 0,
+  pointerCount: 4,
+  write(s, v, caps) {
+    if (v.identifier != null) {
+      IdentifierCodec.write(s.initStruct(0, 1, 2), v.identifier, caps);
+    }
+    {
+      const list = v.workIdentifiers ?? [];
+      const items = s.initStructList(1, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    {
+      const list = v.editions ?? [];
+      const items = s.initStructList(2, list.length, 3, 12);
+      for (let i = 0; i < items.length; i++) {
+        MetadataRecordCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    {
+      const list = v.otherIdentifiers ?? [];
+      const items = s.initStructList(3, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      identifier: IdentifierCodec.read(s.getStruct(0, 1, 2), caps),
+      workIdentifiers: s.getStructList(1, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      editions: s.getStructList(2, 3, 12).map((item) => MetadataRecordCodec.read(item, caps)),
+      otherIdentifiers: s.getStructList(3, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `MetadataEditions` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataEditionsCodec: StructCodec<T.MetadataEditions> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.groups ?? [];
+      const items = s.initStructList(0, list.length, 0, 4);
+      for (let i = 0; i < items.length; i++) {
+        MetadataEditionGroupCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      groups: s.getStructList(0, 0, 4).map((item) => MetadataEditionGroupCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `MetadataEditionsReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataEditionsReplyCodec: StructCodec<T.MetadataEditionsReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          MetadataEditionsCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("MetadataEditionsReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: MetadataEditionsCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("MetadataEditionsReply", disc);
     }
   },
 };
@@ -18687,6 +18838,46 @@ export const MetadataProviderChaptersResultsCodec: StructCodec<MetadataProviderC
   read(s, caps) {
     return {
       result: MetadataChaptersReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `MetadataProvider.editions` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataProviderEditionsParamsCodec: StructCodec<MetadataProviderEditionsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      MetadataEditionsParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: MetadataEditionsParamsCodec.read(s.getStruct(0, 0, 2), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `MetadataProvider.editions` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataProviderEditionsResultsCodec: StructCodec<MetadataProviderEditionsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      MetadataEditionsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: MetadataEditionsReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

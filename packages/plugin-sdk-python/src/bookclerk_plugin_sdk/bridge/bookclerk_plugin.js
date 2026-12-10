@@ -6610,6 +6610,115 @@ var MetadataChaptersReplyCodec = {
     }
   }
 };
+var MetadataEditionsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.identifiers ?? [];
+      const items = s.initStructList(0, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setUint16List(1, (v.mediaKinds ?? []).map((v2) => ord(MEDIA_KINDS, v2, "MediaKind")));
+  },
+  read(s, caps) {
+    return {
+      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      mediaKinds: s.getUint16List(1).map((v) => fromOrd(MEDIA_KINDS, v, "MediaKind"))
+    };
+  }
+};
+var MetadataEditionGroupCodec = {
+  dataWords: 0,
+  pointerCount: 4,
+  write(s, v, caps) {
+    if (v.identifier != null) {
+      IdentifierCodec.write(s.initStruct(0, 1, 2), v.identifier, caps);
+    }
+    {
+      const list = v.workIdentifiers ?? [];
+      const items = s.initStructList(1, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i], list[i], caps);
+      }
+    }
+    {
+      const list = v.editions ?? [];
+      const items = s.initStructList(2, list.length, 3, 12);
+      for (let i = 0; i < items.length; i++) {
+        MetadataRecordCodec.write(items[i], list[i], caps);
+      }
+    }
+    {
+      const list = v.otherIdentifiers ?? [];
+      const items = s.initStructList(3, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      identifier: IdentifierCodec.read(s.getStruct(0, 1, 2), caps),
+      workIdentifiers: s.getStructList(1, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      editions: s.getStructList(2, 3, 12).map((item) => MetadataRecordCodec.read(item, caps)),
+      otherIdentifiers: s.getStructList(3, 1, 2).map((item) => IdentifierCodec.read(item, caps))
+    };
+  }
+};
+var MetadataEditionsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.groups ?? [];
+      const items = s.initStructList(0, list.length, 0, 4);
+      for (let i = 0; i < items.length; i++) {
+        MetadataEditionGroupCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      groups: s.getStructList(0, 0, 4).map((item) => MetadataEditionGroupCodec.read(item, caps))
+    };
+  }
+};
+var MetadataEditionsReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          MetadataEditionsCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("MetadataEditionsReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: MetadataEditionsCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("MetadataEditionsReply", disc);
+    }
+  }
+};
 var MediaDownloadParamsCodec = {
   dataWords: 1,
   pointerCount: 2,
@@ -11825,6 +11934,34 @@ var MetadataProviderChaptersResultsCodec = {
     };
   }
 };
+var MetadataProviderEditionsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      MetadataEditionsParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: MetadataEditionsParamsCodec.read(s.getStruct(0, 0, 2), caps)
+    };
+  }
+};
+var MetadataProviderEditionsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      MetadataEditionsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: MetadataEditionsReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var MediaDownloaderHealthParamsCodec = {
   dataWords: 0,
   pointerCount: 0,
@@ -15197,6 +15334,13 @@ var okFeedPage = (value) => {
   }
   return okPass(value);
 };
+var okEditions = (value) => {
+  const v = value ?? {};
+  if (!Array.isArray(v.groups)) {
+    throw PluginError.fromWire("internal", "editions must return an object with a groups list");
+  }
+  return okPass(value);
+};
 var okAiModels = (value) => {
   const v = value ?? {};
   if (!Array.isArray(v.models)) {
@@ -15792,7 +15936,8 @@ var METHODS = {
     health: withoutParams("metadata", "health", MetadataProviderHealthParamsCodec, MetadataProviderHealthResultsCodec, okHealth),
     lookup: withParams("metadata", "lookup", MetadataProviderLookupParamsCodec, MetadataProviderLookupResultsCodec, okRecords),
     search: withParams("metadata", "search", MetadataProviderSearchParamsCodec, MetadataProviderSearchResultsCodec, okRecords),
-    chapters: withParams("metadata", "chapters", MetadataProviderChaptersParamsCodec, MetadataProviderChaptersResultsCodec, okPass)
+    chapters: withParams("metadata", "chapters", MetadataProviderChaptersParamsCodec, MetadataProviderChaptersResultsCodec, okPass),
+    editions: withParams("metadata", "editions", MetadataProviderEditionsParamsCodec, MetadataProviderEditionsResultsCodec, okEditions)
   },
   MediaDownloader: {
     health: withoutParams("mediaDownload", "health", MediaDownloaderHealthParamsCodec, MediaDownloaderHealthResultsCodec, okHealth),
@@ -18814,7 +18959,13 @@ var OidcEntrypoint = class extends NamedEntrypoint {
   }
 };
 var MetadataEntrypoint = class extends NamedEntrypoint {
-  static bookclerkMethods = Object.freeze(["health", "lookup", "search", "chapters"]);
+  static bookclerkMethods = Object.freeze([
+    "health",
+    "lookup",
+    "search",
+    "chapters",
+    "editions"
+  ]);
   /**
    * Reports whether the provider can answer.
    *
@@ -18849,6 +19000,19 @@ var MetadataEntrypoint = class extends NamedEntrypoint {
    */
   chapters(_params) {
     return Promise.reject(unsupported("chapters"));
+  }
+  /**
+   * For each identifier, the work it belongs to and that work's other
+   * editions. The host uses it to place a print or ebook ISBN from a
+   * bestseller list under a work and find the work's audio editions. Answer
+   * a group only for identifiers you could place, echoing the identifier as
+   * sent; list only editions in `params.mediaKinds` (any when empty).
+   *
+   * @param _params - Up to `MAX_METADATA_EDITION_IDS` identifiers and the wanted carriers.
+   * @returns One group per placed identifier (`{ groups: [] }` when none).
+   */
+  editions(_params) {
+    return Promise.reject(unsupported("editions"));
   }
 };
 var MediaDownloadEntrypoint = class extends NamedEntrypoint {

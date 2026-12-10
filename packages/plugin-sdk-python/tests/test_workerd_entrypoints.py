@@ -713,7 +713,7 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_metadata_defaults(self) -> None:
         metadata = MetadataEntrypoint()
         self.assertEqual(await metadata.health(), {"ok": True, "detail": ""})
-        for method in ("lookup", "search", "chapters"):
+        for method in ("lookup", "search", "chapters", "editions"):
             with self.assertRaises(PluginError) as ctx:
                 await getattr(metadata, method)({})
             self.assertEqual(ctx.exception.code, "unsupported")
@@ -726,11 +726,16 @@ class DatabaseAdapterSessionTests(unittest.IsolatedAsyncioTestCase):
             async def chapters(self, _params: object) -> dict:
                 return {"found": False, "chapters": [], "accurate": False}
 
+            async def editions(self, _params: object) -> dict:
+                return {"groups": []}
+
         metadata = Metadata()
         records = await metadata.bookclerkInvoke({}, "lookup", {"limit": 1})
         self.assertEqual(records, [{"title": "Dune", "params": {"limit": 1}}])
         chapters = await metadata.bookclerkInvoke({}, "chapters", {})
         self.assertFalse(chapters["found"])
+        editions = await metadata.bookclerkInvoke({}, "editions", {"identifiers": []})
+        self.assertEqual(editions, {"groups": []})
         self.assertEqual((await metadata.bookclerkInvoke({}, "health"))["ok"], True)
         with self.assertRaises(PluginError) as ctx:
             await metadata.bookclerkInvoke({}, "search", {"title": "Dune"})

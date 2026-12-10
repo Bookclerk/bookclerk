@@ -12,12 +12,12 @@ use crate::generated::{
     ExternalUser, FeedList, FeedPage, FetchTitleParams, IngressHealth, Invocation,
     ListContributorParams, ListDealsParams, ListSeriesParams, ListeningProgress,
     LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaDownloadParams,
-    MetadataChapters, MetadataChaptersParams, MetadataFileParseParams, MetadataFileParsed,
-    MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams, MetadataRecord,
-    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
-    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityOutcome,
-    ObservabilityQuery, ObservabilityRows, OriginHeader, PluginEvent, ProvisionRequest,
-    Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
+    MetadataChapters, MetadataChaptersParams, MetadataEditions, MetadataEditionsParams,
+    MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
+    MetadataLookupParams, MetadataRecord, MetadataSearchParams, NotifyRaiseParams, NotifyRaised,
+    NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch,
+    ObservabilityOutcome, ObservabilityQuery, ObservabilityRows, OriginHeader, PluginEvent,
+    ProvisionRequest, Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
     PurchaseHintsParams, QualityOffersParams, QualityOffersResult, ReadFeedParams,
     RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
     ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
@@ -1095,6 +1095,18 @@ pub trait MetadataProvider {
     /// false when the provider has none.
     async fn chapters(&self, _params: MetadataChaptersParams) -> Result<MetadataChapters> {
         Err(PluginError::unsupported("chapters"))
+    }
+
+    /// For each identifier in `params`, the work it belongs to and that
+    /// work's other editions, so the host can place a print or ebook ISBN
+    /// under a work and find the work's audio editions.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`; the host then treats the provider
+    /// as knowing no editions.
+    async fn editions(&self, _params: MetadataEditionsParams) -> Result<MetadataEditions> {
+        Err(PluginError::unsupported("editions"))
     }
 }
 

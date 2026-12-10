@@ -5422,6 +5422,92 @@ _metadata_chapters_reply_codec = _Codec(1, 1, _write_metadata_chapters_reply, _r
 """Wire codec for ``MetadataChaptersReply`` (1 data words, 1 pointers)."""
 
 
+def _write_metadata_editions_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["identifiers"]), 1, 2)
+    for item, elem in zip(items, v["identifiers"], strict=True):
+        _identifier_codec.write(item, elem, caps)
+    s.set_u16_list(1, [_ord(A.MEDIA_KINDS, v, "MediaKind") for v in v["mediaKinds"]])
+
+
+def _read_metadata_editions_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(0, 1, 2)],
+        "mediaKinds": [_from_ord(A.MEDIA_KINDS, v, "MediaKind") for v in s.get_u16_list(1)],
+    }
+
+
+_metadata_editions_params_codec = _Codec(0, 2, _write_metadata_editions_params, _read_metadata_editions_params)
+"""Wire codec for ``MetadataEditionsParams`` (0 data words, 2 pointers)."""
+
+
+def _write_metadata_edition_group(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("identifier") is not None:
+        _identifier_codec.write(s.init_struct(0, 1, 2), v["identifier"], caps)
+    items = s.init_struct_list(1, len(v["workIdentifiers"]), 1, 2)
+    for item, elem in zip(items, v["workIdentifiers"], strict=True):
+        _identifier_codec.write(item, elem, caps)
+    items = s.init_struct_list(2, len(v["editions"]), 3, 12)
+    for item, elem in zip(items, v["editions"], strict=True):
+        _metadata_record_codec.write(item, elem, caps)
+    items = s.init_struct_list(3, len(v["otherIdentifiers"]), 1, 2)
+    for item, elem in zip(items, v["otherIdentifiers"], strict=True):
+        _identifier_codec.write(item, elem, caps)
+
+
+def _read_metadata_edition_group(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "identifier": _identifier_codec.read(s.get_struct(0, 1, 2), caps),
+        "workIdentifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(1, 1, 2)],
+        "editions": [_metadata_record_codec.read(item, caps) for item in s.get_struct_list(2, 3, 12)],
+        "otherIdentifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(3, 1, 2)],
+    }
+
+
+_metadata_edition_group_codec = _Codec(0, 4, _write_metadata_edition_group, _read_metadata_edition_group)
+"""Wire codec for ``MetadataEditionGroup`` (0 data words, 4 pointers)."""
+
+
+def _write_metadata_editions(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["groups"]), 0, 4)
+    for item, elem in zip(items, v["groups"], strict=True):
+        _metadata_edition_group_codec.write(item, elem, caps)
+
+
+def _read_metadata_editions(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "groups": [_metadata_edition_group_codec.read(item, caps) for item in s.get_struct_list(0, 0, 4)],
+    }
+
+
+_metadata_editions_codec = _Codec(0, 1, _write_metadata_editions, _read_metadata_editions)
+"""Wire codec for ``MetadataEditions`` (0 data words, 1 pointers)."""
+
+
+def _write_metadata_editions_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _metadata_editions_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown MetadataEditionsReply union member: {kind}")
+
+
+def _read_metadata_editions_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _metadata_editions_codec.read(s.get_struct(0, 0, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown MetadataEditionsReply union member: {disc}")
+
+
+_metadata_editions_reply_codec = _Codec(1, 1, _write_metadata_editions_reply, _read_metadata_editions_reply)
+"""Wire codec for ``MetadataEditionsReply`` (1 data words, 1 pointers)."""
+
+
 def _write_media_download_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text_list(0, v["urls"])
     s.set_u32(0, v["maxBytes"])
@@ -11526,6 +11612,36 @@ def _read_metadata_provider_chapters_results(s: _StructReader, caps: _CapTable) 
 
 _metadata_provider_chapters_results_codec = _Codec(0, 1, _write_metadata_provider_chapters_results, _read_metadata_provider_chapters_results)
 """Wire codec for ``MetadataProviderChaptersResults`` (0 data words, 1 pointers)."""
+
+
+def _write_metadata_provider_editions_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _metadata_editions_params_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
+
+
+def _read_metadata_provider_editions_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _metadata_editions_params_codec.read(s.get_struct(0, 0, 2), caps),
+    }
+
+
+_metadata_provider_editions_params_codec = _Codec(0, 1, _write_metadata_provider_editions_params, _read_metadata_provider_editions_params)
+"""Wire codec for ``MetadataProviderEditionsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_metadata_provider_editions_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _metadata_editions_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_metadata_provider_editions_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _metadata_editions_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_metadata_provider_editions_results_codec = _Codec(0, 1, _write_metadata_provider_editions_results, _read_metadata_provider_editions_results)
+"""Wire codec for ``MetadataProviderEditionsResults`` (0 data words, 1 pointers)."""
 
 
 def _write_media_downloader_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
