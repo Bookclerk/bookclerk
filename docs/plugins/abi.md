@@ -2638,7 +2638,12 @@ through `query`:
   `MAX_OBSERVABILITY_QUERY_EXTRA_TABLES`, 96) and `skipKeys` (file keys
   those rows already cover, at most `MAX_OBSERVABILITY_QUERY_SKIP_KEYS`,
   512): read the extra rows as if they were files in range, and skip
-  those files.
+  those files. A skip key `after:<writer>-<sequence>`
+  (`OBSERVABILITY_HOT_ROWS_AFTER`) skips that writer's unmerged files with
+  that sequence or a later one. Refuse extra rows you cannot read with
+  `invalid_params` and a message starting `extraRows`
+  (`OBSERVABILITY_EXTRA_ROWS_REFUSED`): the host then asks again without
+  them and names the replicas that sent them partial.
 - The answer is `ObservabilityRows`: `columns` (1 to
   `MAX_OBSERVABILITY_QUERY_COLUMNS`, 256, names of 1 to 256 bytes with no
   control character), `rows` (one UTF-8 JSON array of arrays, one string,
@@ -2665,8 +2670,10 @@ replica of the same store for what it holds in memory, through
   message between nodes).
 - Answer `rows` with an `ObservabilityHotRows`: one Parquet file per
   table in `tables` (all of them together within `maxBytes`) and, in
-  `skipKeys`, the keys of files being written that hold the same rows (at
-  most `MAX_OBSERVABILITY_HOT_SKIP_KEYS`, 16).
+  `skipKeys`, the keys of files being written that hold the same rows,
+  plus an `after:` key naming the first sequence you will write next, so
+  rows you page out after answering are not read twice (at most
+  `MAX_OBSERVABILITY_HOT_SKIP_KEYS`, 16, in all).
 - When the rows don't fit, write them to your files first and answer
   `pagedOut`; the asking replica then reads them from the shared folder.
   Answer `err` when neither works.

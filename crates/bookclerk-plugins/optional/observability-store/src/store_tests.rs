@@ -585,13 +585,29 @@ async fn another_stores_memory_joins_a_query_or_pages_out() {
     let checked = checked_query_rows(&answer, 100).expect("checked");
     assert_eq!(checked.rows.len(), 2);
 
+    // The other store writes the same rows out before this one reads the
+    // bucket: the answer's mark skips that file, so nothing counts twice.
+    there.flush(NOW_MS).await;
+    assert_eq!(keys(&objects).len(), 1);
+    let answer = here.query(&request, NOW_MS).await.expect("query");
+    let checked = checked_query_rows(&answer, 100).expect("checked");
+    assert_eq!(checked.rows.len(), 2, "the paged-out copy is skipped");
+    assert_eq!(rows(&here, sql).await.len(), 2, "and read without the mark");
+
     // Too little room: the other store pages out, and its file answers.
+    there
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS + 2, "there again")])),
+            NOW_MS,
+        )
+        .await;
     assert_eq!(
         there.hot_rows(&hot(10), NOW_MS).await.expect("paged"),
         ObservabilityHotReply::PagedOut
     );
-    assert_eq!(keys(&objects).len(), 1);
-    assert_eq!(rows(&here, sql).await.len(), 2);
+    assert_eq!(keys(&objects).len(), 2);
+    assert_eq!(rows(&here, sql).await.len(), 3);
 
     let mut bad = hot(10);
     bad.tables = vec!["users".into()];
@@ -608,9 +624,14 @@ async fn another_stores_memory_joins_a_query_or_pages_out() {
         table: "logs".into(),
         parquet: b"PAR1nopePAR1".to_vec(),
     }];
-    assert_eq!(
-        here.query(&junk, NOW_MS).await.expect_err("junk").code,
-        PluginErrorCode::InvalidParams
+    let refused = here.query(&junk, NOW_MS).await.expect_err("junk");
+    assert_eq!(refused.code, PluginErrorCode::InvalidParams);
+    assert!(
+        refused
+            .message
+            .starts_with(bookclerk_plugin_sdk::EXTRA_ROWS_REFUSED),
+        "{}",
+        refused.message
     );
     junk.extra_rows[0].table = "users".into();
     assert!(here.query(&junk, NOW_MS).await.is_err());

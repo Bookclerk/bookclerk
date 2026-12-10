@@ -79,6 +79,8 @@ pub(crate) struct FanOut {
     pub(crate) skip_keys: Vec<String>,
     /// Nodes whose rows are missing.
     pub(crate) partial: Vec<PartialNode>,
+    /// Nodes whose rows are in `extra_rows`.
+    pub(crate) rows_from: Vec<String>,
 }
 
 /// The tables a query's SQL may read: each of `logs`, `spans` and
@@ -96,19 +98,24 @@ pub(crate) fn tables_named(sql: &str) -> Vec<String> {
         .collect()
 }
 
-/// The other live shared nodes running `instance`, at most
-/// [`MAX_REPLICAS`], and those past the cap.
+/// The other live shared nodes running `instance`: those to ask (at most
+/// [`MAX_REPLICAS`], all on this node's Bookclerk version) and those left
+/// out, with why.
 async fn other_replicas(
     library: &LibraryStore,
     instance: &str,
     me: &str,
-) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+) -> anyhow::Result<(Vec<String>, Vec<PartialNode>)> {
     let instance = PluginInstanceId::parse(instance)?;
-    let shared: BTreeSet<String> = list_nodes(library)
-        .await?
+    let nodes = list_nodes(library).await?;
+    let my_version = nodes
+        .iter()
+        .find(|node| node.node_id == me)
+        .map(|node| node.software_version.clone());
+    let shared: HashMap<String, String> = nodes
         .into_iter()
         .filter(|node| node.kind == NodeKind::Shared)
-        .map(|node| node.node_id)
+        .map(|node| (node.node_id, node.software_version))
         .collect();
     let now_ms = chrono::Utc::now().timestamp_millis();
     let live: BTreeSet<String> = list_node_statuses(library)
@@ -117,17 +124,46 @@ async fn other_replicas(
         .filter(|status| status.is_live(now_ms))
         .map(|status| status.node_id)
         .collect();
-    let mut nodes: Vec<String> = list_deployments_for_instance(library, &instance)
+    let running: BTreeSet<String> = list_deployments_for_instance(library, &instance)
         .await?
         .into_iter()
         .filter(|deployment| deployment.desired.runs())
         .map(|deployment| deployment.node_id)
-        .filter(|node| node != me && shared.contains(node) && live.contains(node))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
+        .filter(|node| node != me && live.contains(node))
         .collect();
-    let over = nodes.split_off(nodes.len().min(MAX_REPLICAS));
-    Ok((nodes, over))
+    let mut ask = Vec::new();
+    let mut left_out = Vec::new();
+    for node in running {
+        let Some(version) = shared.get(&node) else {
+            continue;
+        };
+        // A node on another version may not know the ask, and would only
+        // make every query wait out the deadline.
+        if my_version.as_ref().is_some_and(|mine| mine != version) {
+            left_out.push(PartialNode {
+                node,
+                reason: format!("runs Bookclerk {version}, not this node's version"),
+            });
+        } else if ask.len() < MAX_REPLICAS {
+            ask.push(node);
+        } else {
+            left_out.push(PartialNode {
+                node,
+                reason: format!("more than {MAX_REPLICAS} stores run; this one was not asked"),
+            });
+        }
+    }
+    Ok((ask, left_out))
+}
+
+/// Takes a query's entry out of [`WAITERS`] when the query ends, also
+/// when its request is dropped while it waits.
+struct WaiterGuard(String);
+
+impl Drop for WaiterGuard {
+    fn drop(&mut self) {
+        waiters().remove(&self.0);
+    }
 }
 
 /// Asks every other live replica of `instance` for its rows in memory and
@@ -164,11 +200,10 @@ pub(crate) async fn ask_replicas(
             return FanOut::default();
         }
     };
-    let mut out = FanOut::default();
-    out.partial.extend(over.into_iter().map(|node| PartialNode {
-        node,
-        reason: format!("more than {MAX_REPLICAS} stores run; this one was not asked"),
-    }));
+    let mut out = FanOut {
+        partial: over,
+        ..FanOut::default()
+    };
     if nodes.is_empty() {
         return out;
     }
@@ -176,6 +211,7 @@ pub(crate) async fn ask_replicas(
     let request_id = uuid::Uuid::new_v4().to_string();
     let (tx, mut rx) = mpsc::unbounded_channel();
     waiters().insert(request_id.clone(), tx);
+    let _guard = WaiterGuard(request_id.clone());
     let deadline_unix_ms = chrono::Utc::now()
         .timestamp_millis()
         .saturating_add(i64::try_from(deadline.as_millis()).unwrap_or(i64::MAX));
@@ -210,6 +246,9 @@ pub(crate) async fn ask_replicas(
                 }
                 match checked_hot_rows(reply, MAX_OBSERVABILITY_HOT_ROWS_BYTES) {
                     Ok(CheckedHotRows::Rows { tables, skip_keys }) => {
+                        if !tables.is_empty() {
+                            out.rows_from.push(node);
+                        }
                         out.extra_rows.extend(tables);
                         out.skip_keys.extend(skip_keys);
                     }
@@ -219,7 +258,6 @@ pub(crate) async fn ask_replicas(
             }
         }
     }
-    waiters().remove(&request_id);
     out.partial
         .extend(waiting.into_iter().map(|node| PartialNode {
             node,

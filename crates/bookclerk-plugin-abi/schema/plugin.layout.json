@@ -23580,6 +23580,16 @@
       "name": "observabilityCallDeadlineMs",
       "file": "plugin.capnp",
       "value": 30000
+    },
+    "observabilityExtraRowsRefused": {
+      "name": "observabilityExtraRowsRefused",
+      "file": "plugin.capnp",
+      "value": "extraRows"
+    },
+    "observabilityHotRowsAfter": {
+      "name": "observabilityHotRowsAfter",
+      "file": "plugin.capnp",
+      "value": "after:"
     }
   }
 }

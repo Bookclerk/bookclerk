@@ -12,7 +12,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_plugin_abi::observability::{CheckedQueryRows, QueryCell};
+use bookclerk_plugin_abi::observability::{CheckedQueryRows, QueryCell, EXTRA_ROWS_REFUSED};
 use bookclerk_plugin_abi::{
     ObservabilityHotRequest, ObservabilityQuery, PluginError, PluginErrorCode,
     MAX_OBSERVABILITY_QUERY_ROWS,
@@ -296,6 +296,37 @@ async fn ask(
     }
 }
 
+/// Sends one query to `integration` with the other replicas' rows in
+/// `others`. When the store cannot read those rows (a replica on another
+/// store version, say), asks once more without them and names the nodes
+/// that sent them partial, so one replica cannot fail every query.
+async fn ask_with_others(
+    integration: &Arc<dyn bookclerk_integrations::Integration>,
+    mut request: ObservabilityQuery,
+    others: &mut FanOut,
+) -> Result<QueryAnswer, Response> {
+    if request.extra_rows.is_empty() {
+        return ask(integration, request).await;
+    }
+    let refused = match integration.observability_query(request.clone()).await {
+        Ok(Err(err)) if err.message.starts_with(EXTRA_ROWS_REFUSED) => err.message,
+        Ok(Ok(rows)) => return Ok(rows.into()),
+        Ok(Err(err)) => return Err(error(plugin_status(&err), err.message)),
+        Err(err) => return Err(error(StatusCode::BAD_GATEWAY, err.to_string())),
+    };
+    for node in others.rows_from.drain(..) {
+        others.partial.push(PartialNode {
+            node,
+            reason: format!("the store could not read its rows: {refused}"),
+        });
+    }
+    others.extra_rows.clear();
+    others.skip_keys.clear();
+    request.extra_rows.clear();
+    request.skip_keys.clear();
+    ask(integration, request).await
+}
+
 /// `POST /api/observability/query`.
 #[utoipa::path(
     post,
@@ -326,17 +357,18 @@ pub(crate) async fn post_observability_query(
         DEFAULT_QUERY_HOURS,
     )?;
     let (store, instance, integration) = find_store(&state, body.store.as_deref()).await?;
-    let others = fan_out(&state, &instance, tables_named(&body.sql), start, end).await;
-    let answer = ask(
+    let mut others = fan_out(&state, &instance, tables_named(&body.sql), start, end).await;
+    let answer = ask_with_others(
         &integration,
         ObservabilityQuery {
             sql: body.sql,
             start_time_unix_nano: start,
             end_time_unix_nano: end,
             max_rows,
-            extra_rows: others.extra_rows,
-            skip_keys: others.skip_keys,
+            extra_rows: others.extra_rows.clone(),
+            skip_keys: others.skip_keys.clone(),
         },
+        &mut others,
     )
     .await?;
     Ok(Json(ObservabilityQueryResponse {
@@ -381,7 +413,7 @@ pub(crate) async fn get_observability_trace(
         DEFAULT_TRACE_HOURS,
     )?;
     let (store, instance, integration) = find_store(&state, query.store.as_deref()).await?;
-    let others = fan_out(
+    let mut others = fan_out(
         &state,
         &instance,
         vec!["spans".into(), "logs".into()],
@@ -389,7 +421,7 @@ pub(crate) async fn get_observability_trace(
         end,
     )
     .await;
-    let request = |sql: String| ObservabilityQuery {
+    let request = |sql: String, others: &FanOut| ObservabilityQuery {
         sql,
         start_time_unix_nano: start,
         end_time_unix_nano: end,
@@ -398,20 +430,10 @@ pub(crate) async fn get_observability_trace(
         skip_keys: others.skip_keys.clone(),
     };
     // `id` is hex digits only, so it is safe inside the literal.
-    let spans = ask(
-        &integration,
-        request(format!(
-            "SELECT * FROM spans WHERE trace_id = '{id}' ORDER BY start_time"
-        )),
-    )
-    .await?;
-    let logs = ask(
-        &integration,
-        request(format!(
-            "SELECT * FROM logs WHERE trace_id = '{id}' ORDER BY time"
-        )),
-    )
-    .await?;
+    let spans_sql = format!("SELECT * FROM spans WHERE trace_id = '{id}' ORDER BY start_time");
+    let spans = ask_with_others(&integration, request(spans_sql, &others), &mut others).await?;
+    let logs_sql = format!("SELECT * FROM logs WHERE trace_id = '{id}' ORDER BY time");
+    let logs = ask_with_others(&integration, request(logs_sql, &others), &mut others).await?;
     Ok(Json(TraceResponse {
         store,
         spans,
@@ -541,7 +563,18 @@ pub(crate) mod tests {
             &self,
             request: ObservabilityQuery,
         ) -> bookclerk_integrations::Result<Result<CheckedQueryRows, PluginError>> {
+            // Rows named `unreadable` stand for another replica's rows this
+            // store cannot decode.
+            let unreadable = request
+                .extra_rows
+                .iter()
+                .any(|table| table.table == "unreadable");
             self.asked.lock().unwrap().push(request);
+            if unreadable {
+                return Ok(Err(PluginError::invalid_params(format!(
+                    "{EXTRA_ROWS_REFUSED}: not this store's columns"
+                ))));
+            }
             Ok(self.reply.clone())
         }
 
@@ -623,6 +656,48 @@ pub(crate) mod tests {
         });
         state.integrations.write().await.register(fake.clone());
         fake
+    }
+
+    #[tokio::test]
+    async fn unreadable_rows_from_a_replica_name_it_partial() {
+        let rows = CheckedQueryRows {
+            columns: vec!["n".into()],
+            rows: vec![vec![QueryCell::Number(1.into())]],
+            truncated: false,
+        };
+        let fake = Arc::new(FakeStore {
+            instance: "i".into(),
+            reply: Ok(rows),
+            asked: std::sync::Mutex::new(Vec::new()),
+            hot: std::sync::Mutex::new(None),
+        });
+        let integration: Arc<dyn bookclerk_integrations::Integration> = fake.clone();
+        let mut others = FanOut {
+            extra_rows: vec![bookclerk_plugin_abi::ObservabilityHotTable {
+                table: "unreadable".into(),
+                parquet: Vec::new(),
+            }],
+            skip_keys: vec!["after:0000000000000002-1".into()],
+            partial: Vec::new(),
+            rows_from: vec!["node-b".into()],
+        };
+        let request = ObservabilityQuery {
+            sql: "SELECT 1".into(),
+            max_rows: 1,
+            extra_rows: others.extra_rows.clone(),
+            skip_keys: others.skip_keys.clone(),
+            ..ObservabilityQuery::default()
+        };
+        let answer = ask_with_others(&integration, request, &mut others)
+            .await
+            .expect("answered without the rows");
+        assert_eq!(answer.rows.len(), 1);
+        let asked = fake.asked.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert!(asked[1].extra_rows.is_empty() && asked[1].skip_keys.is_empty());
+        assert_eq!(others.partial.len(), 1);
+        assert_eq!(others.partial[0].node, "node-b");
+        assert!(others.extra_rows.is_empty() && others.rows_from.is_empty());
     }
 
     #[tokio::test]

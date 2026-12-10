@@ -35,10 +35,11 @@ use crate::settings::StoreSettings;
 pub const MERGE_AFTER_NS: i64 = 15 * 60 * 1_000_000_000;
 /// Metric points older than this are rolled up to one point per hour.
 pub const ROLLUP_AFTER_NS: i64 = 7 * DAY_NS;
-/// Most compressed bytes one merge reads; a bigger group stays as it is.
-pub const MAX_MERGE_BYTES: u64 = 128 * 1024 * 1024;
+/// Most compressed bytes one merge reads, so its decoded rows stay small
+/// beside the store's memory; a bigger group stays as it is.
+pub const MAX_MERGE_BYTES: u64 = 16 * 1024 * 1024;
 /// Most merges one pass runs per table, so a backlog spreads over passes.
-pub const MAX_MERGES_PER_PASS: usize = 32;
+pub const MAX_MERGES_PER_PASS: usize = 8;
 
 /// One file the bucket listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,7 +106,22 @@ pub fn plan(
     // Oldest hours go first until the table fits its cap.
     let mut kept: Vec<&Listed> = kept;
     if let Some(cap) = settings.max_bytes(table) {
-        let mut total: u64 = kept.iter().map(|file| file.size).sum();
+        // Files a merged file covers hold the same rows again until a later
+        // pass deletes them, so only live files count toward the cap.
+        let names: Vec<FileName> = kept.iter().map(|file| file.name.clone()).collect();
+        let live: BTreeSet<&str> = live_files(&names)
+            .live
+            .into_iter()
+            .map(|index| kept[index].key.as_str())
+            .collect();
+        let live_size = |file: &Listed| {
+            if live.contains(file.key.as_str()) {
+                file.size
+            } else {
+                0
+            }
+        };
+        let mut total: u64 = kept.iter().map(|file| live_size(file)).sum();
         let mut hours: BTreeMap<i64, Vec<&Listed>> = BTreeMap::new();
         for file in &kept {
             hours.entry(file.name.hour_ns()).or_default().push(file);
@@ -116,7 +132,7 @@ pub fn plan(
                 break;
             }
             for file in files {
-                total = total.saturating_sub(file.size);
+                total = total.saturating_sub(live_size(file));
                 dropped.insert(file.key.clone());
             }
         }
@@ -182,25 +198,33 @@ pub fn plan(
 /// The SQL that rolls one hour of metric points up to one point per
 /// series: the last point of a cumulative series, the sums of a delta
 /// series, and a gauge's mean with its least and greatest value and the
-/// number of points.
+/// number of points. A gauge point already rolled up carries its count,
+/// least and greatest value, so rolling an hour up again (after a late
+/// file) weighs it by its count and keeps its extremes.
 const ROLLUP_SQL: &str = "SELECT \
     max(time) AS time, \
     min(start_time) AS start_time, \
     name, unit, kind, \
-    CASE WHEN kind = 'gauge' THEN avg(value) \
+    CASE WHEN kind = 'gauge' THEN sum(weighted) / sum(weight_f) \
          WHEN temporality = 'delta' THEN sum(value) \
          ELSE last_value(value ORDER BY time) END AS value, \
-    CASE WHEN kind = 'gauge' THEN CAST(count(value) AS BIGINT UNSIGNED) \
+    CASE WHEN kind = 'gauge' THEN sum(weight) \
          WHEN temporality = 'delta' THEN sum(count) \
          ELSE last_value(count ORDER BY time) END AS count, \
-    CASE WHEN kind = 'gauge' THEN min(value) \
+    CASE WHEN kind = 'gauge' THEN min(coalesce(min, value)) \
          WHEN temporality = 'delta' THEN min(min) \
          ELSE last_value(min ORDER BY time) END AS min, \
-    CASE WHEN kind = 'gauge' THEN max(value) \
+    CASE WHEN kind = 'gauge' THEN max(coalesce(max, value)) \
          WHEN temporality = 'delta' THEN max(max) \
          ELSE last_value(max ORDER BY time) END AS max, \
     monotonic, temporality, scope, service, node, plugin, attributes \
-    FROM metrics \
+    FROM (SELECT *, \
+            CASE WHEN value IS NOT NULL \
+                 THEN coalesce(count, CAST(1 AS BIGINT UNSIGNED)) END AS weight, \
+            CASE WHEN value IS NOT NULL \
+                 THEN CAST(coalesce(count, CAST(1 AS BIGINT UNSIGNED)) AS DOUBLE) END AS weight_f, \
+            value * CAST(coalesce(count, CAST(1 AS BIGINT UNSIGNED)) AS DOUBLE) AS weighted \
+          FROM metrics) \
     GROUP BY name, unit, kind, monotonic, temporality, scope, service, node, plugin, attributes";
 
 /// Rolls metric `batches` of one hour up to one point per series.
@@ -323,6 +347,24 @@ mod tests {
     }
 
     #[test]
+    fn covered_files_do_not_count_toward_the_cap() {
+        let settings = StoreSettings {
+            logs_max_mib: 1,
+            ..StoreSettings::default()
+        };
+        let six = 6 * 1024 * 1024 / 10;
+        let now = TEN + 10 * HOUR_NS;
+        let listed = vec![
+            file(Table::Logs, 0, 1, 1, Level::Raw, six), // covered by the next
+            file(Table::Logs, 0, 1, 1, Level::Compacted, six),
+            file(Table::Logs, 1, 1, 1, Level::Raw, six / 2),
+        ];
+        let plan = plan(Table::Logs, &listed, now, &settings, &BTreeSet::new());
+        assert!(plan.delete.is_empty(), "{:?}", plan.delete);
+        assert_eq!(plan.covered, BTreeSet::from([listed[0].key.clone()]));
+    }
+
+    #[test]
     fn old_metrics_roll_up_once_and_big_groups_wait() {
         let settings = StoreSettings::default();
         let now = TEN + 8 * DAY_NS;
@@ -370,5 +412,50 @@ mod tests {
             }
         }
         let _: &Float64Array = values;
+    }
+
+    #[tokio::test]
+    async fn rolling_an_hour_up_again_keeps_counts_and_extremes() {
+        let points =
+            decode(Table::Metrics, &metrics_request(1_796_810_400_000_000_000)).expect("decode");
+        let once = rollup_metrics(vec![points.clone(), points.clone()])
+            .await
+            .expect("rollup");
+        let again = rollup_metrics(vec![once.clone(), points])
+            .await
+            .expect("rollup again");
+        let column =
+            |batch: &RecordBatch, name: &str| batch.column_by_name(name).expect("column").clone();
+        let gauges = |batch: &RecordBatch| {
+            let kinds = column(batch, "kind");
+            let kinds = kinds.as_string::<i32>();
+            let values = column(batch, "value");
+            let counts = column(batch, "count");
+            let mins = column(batch, "min");
+            let maxes = column(batch, "max");
+            (0..batch.num_rows())
+                .filter(|&row| kinds.value(row) == "gauge")
+                .map(|row| {
+                    (
+                        values.as_primitive::<Float64Type>().value(row),
+                        counts.as_primitive::<UInt64Type>().value(row),
+                        mins.as_primitive::<Float64Type>().value(row),
+                        maxes.as_primitive::<Float64Type>().value(row),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = gauges(&once);
+        let after = gauges(&again);
+        assert!(!before.is_empty(), "the request holds a gauge");
+        assert_eq!(before.len(), after.len());
+        for ((value, count, min, max), (value2, count2, min2, max2)) in
+            before.into_iter().zip(after)
+        {
+            assert_eq!(count, 2);
+            assert_eq!(count2, 3, "the late point joins the rolled-up count");
+            assert!((value - value2).abs() < 1e-9, "same points, same mean");
+            assert_eq!((min, max), (min2, max2));
+        }
     }
 }

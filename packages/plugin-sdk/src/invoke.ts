@@ -561,15 +561,14 @@ function observabilitySpec<P extends { batch: unknown }>(
 }
 
 /**
- * Normalizes a store's `query` answer: column names as strings, the rows
- * body as bytes (a string is UTF-8 encoded, any other value JSON encoded)
- * and the truncated flag as a boolean. The host checks the shape and size.
+ * Normalizes a store's `hotRows` answer: `{ kind: "rows", value }` with its
+ * tables' names and Parquet bytes and the skip keys as strings, or
+ * `{ kind: "pagedOut" }`. The host checks the sizes and keys.
  *
- * @param value - What the author's `query` resolved to.
- * @returns The `ok` arm of the query reply.
+ * @param value - What the author's `hotRows` resolved to.
+ * @returns The hot rows reply.
+ * @throws PluginError `internal` for any other answer.
  */
-// A store answers `{ kind: "rows", value }` or `{ kind: "pagedOut" }`;
-// anything else is a mistake reported as `internal`.
 const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
   const v = (value ?? {}) as { kind?: unknown; value?: unknown };
   if (v.kind === "pagedOut") return { kind: "pagedOut" };
@@ -589,6 +588,14 @@ const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
   throw new PluginError("internal", 'hotRows must answer { kind: "rows" } or { kind: "pagedOut" }');
 };
 
+/**
+ * Normalizes a store's `query` answer: column names as strings, the rows
+ * body as bytes (a string is UTF-8 encoded, any other value JSON encoded)
+ * and the truncated flag as a boolean. The host checks the shape and size.
+ *
+ * @param value - What the author's `query` resolved to.
+ * @returns The `ok` arm of the query reply.
+ */
 const okObservabilityRows = (value: unknown) => {
   const v = (value ?? {}) as { columns?: unknown; rows?: unknown; truncated?: unknown };
   const rows =

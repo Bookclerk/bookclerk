@@ -169,8 +169,9 @@ tidies the folder:
 3. An hour's small files that are at least 15 minutes old are merged into
    one file per node, and metric data points older than 7 days are rolled
    up to one point per series and hour: a gauge keeps its average, least
-   and greatest value, a counter its total, and a cumulative series its
-   last value. The files a merge replaces are deleted one pass later, so
+   and greatest value and its number of points, a counter its total, and
+   a cumulative series its last value. A pass merges at most 8 groups of
+   at most 16 MiB per table, so a backlog clears over several hours. The files a merge replaces are deleted one pass later, so
    a query running meanwhile still finds them.
 
 The store keeps a copy of the files it writes and reads in a cache on
@@ -255,6 +256,8 @@ records over the queue the nodes already share:
 - A replica that does not answer within 8 seconds, or fails, is listed in
   the answer's `partial` field (`{node, reason}`), and the CLI prints a
   note for it. The query still answers with everything else.
+- A node running another Bookclerk version is not asked, and is listed in
+  `partial` too, so a rolling upgrade doesn't make every query wait.
 
 A [branch](branches.md) of another library keeps its own store, so its
 records are not part of the library's queries.

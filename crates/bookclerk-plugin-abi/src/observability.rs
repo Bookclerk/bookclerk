@@ -274,6 +274,17 @@ pub fn checked_query_rows(
 /// The tables a local store keeps, as `hotRows` names them.
 pub const OBSERVABILITY_STORE_TABLES: [&str; 3] = ["logs", "spans", "metrics"];
 
+/// How a store's `invalid_params` message starts when it cannot read the
+/// `extraRows` another replica handed over. The host then asks again
+/// without them and names the replicas that sent them partial.
+pub const EXTRA_ROWS_REFUSED: &str = crate::plugin_capnp::OBSERVABILITY_EXTRA_ROWS_REFUSED;
+
+/// The skip-key prefix that names files a replica writes after it
+/// answered `hotRows`: `after:<writer as 16 hex digits>-<sequence>` asks
+/// the reader to skip that writer's unmerged files with this sequence or
+/// a later one, which hold rows the answer already carries.
+pub const HOT_ROWS_AFTER_PREFIX: &str = crate::plugin_capnp::OBSERVABILITY_HOT_ROWS_AFTER;
+
 /// Longest key one `hotRows` answer may ask a query to skip, in bytes.
 pub const MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES: usize = 1024;
 

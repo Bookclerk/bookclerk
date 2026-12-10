@@ -18,10 +18,11 @@ use bookclerk_plugin_sdk::{
     Destination, HealthOk, ListOptions, ObservabilityBatch, ObservabilityDestination,
     ObservabilityEncoding, ObservabilityHotReply, ObservabilityHotRequest, ObservabilityHotRows,
     ObservabilityHotTable, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
-    PluginError, PluginErrorCode, WriteOptions, MAX_OBSERVABILITY_HOT_ROWS_BYTES,
-    MAX_OBSERVABILITY_HOT_SKIP_KEYS, MAX_OBSERVABILITY_MESSAGE_BYTES,
-    MAX_OBSERVABILITY_QUERY_EXTRA_TABLES, MAX_OBSERVABILITY_QUERY_ROWS,
-    MAX_OBSERVABILITY_QUERY_SKIP_KEYS, MAX_OBSERVABILITY_QUERY_SQL_BYTES,
+    PluginError, PluginErrorCode, WriteOptions, EXTRA_ROWS_REFUSED, HOT_ROWS_AFTER_PREFIX,
+    MAX_OBSERVABILITY_HOT_ROWS_BYTES, MAX_OBSERVABILITY_HOT_SKIP_KEYS,
+    MAX_OBSERVABILITY_MESSAGE_BYTES, MAX_OBSERVABILITY_QUERY_EXTRA_TABLES,
+    MAX_OBSERVABILITY_QUERY_ROWS, MAX_OBSERVABILITY_QUERY_SKIP_KEYS,
+    MAX_OBSERVABILITY_QUERY_SQL_BYTES,
 };
 use bytes::Bytes;
 use datafusion::arrow::record_batch::RecordBatch;
@@ -292,6 +293,18 @@ impl Store {
     /// Pages out what is due at `now` and runs the maintenance pass when an
     /// hour has passed since it last ran.
     pub async fn tick(&self, now: u64) {
+        self.page_out_due(now).await;
+        if now.saturating_sub(self.last_maintenance_ms.get()) >= MAINTENANCE_EVERY_MS {
+            self.last_maintenance_ms.set(now);
+            if let Err(err) = self.maintain(now).await {
+                *self.last_error.borrow_mut() = Some(err);
+            }
+        }
+    }
+
+    /// Pages out each table that is due at `now` (old enough or past its
+    /// soft memory cap), then sheds what is still past the hard cap.
+    async fn page_out_due(&self, now: u64) {
         let settings = self.settings.get();
         let max_age = settings.page_out_seconds.saturating_mul(1_000);
         let soft_cap = settings.memory_bytes() / 4 * 3;
@@ -306,12 +319,6 @@ impl Store {
             }
             if let Some(entry) = self.hot.borrow_mut().get_mut(&table) {
                 entry.shed_to(settings.memory_bytes());
-            }
-        }
-        if now.saturating_sub(self.last_maintenance_ms.get()) >= MAINTENANCE_EVERY_MS {
-            self.last_maintenance_ms.set(now);
-            if let Err(err) = self.maintain(now).await {
-                *self.last_error.borrow_mut() = Some(err);
             }
         }
     }
@@ -352,9 +359,12 @@ impl Store {
                 report.deleted += 1;
             }
             for merge in &plan.merges {
-                self.merge(bucket.as_ref(), table, merge).await?;
-                covered.extend(merge.keys.iter().cloned());
-                report.merged += 1;
+                if self.merge(bucket.as_ref(), table, merge).await? {
+                    covered.extend(merge.keys.iter().cloned());
+                    report.merged += 1;
+                }
+                // A pass can take a while; new records keep paging out.
+                self.page_out_due(now).await;
             }
             self.covered.borrow_mut().insert(table, covered);
         }
@@ -363,7 +373,8 @@ impl Store {
 
     /// Runs one merge: reads its files, rolls metrics up when it writes an
     /// hourly file, and writes the covering file. The files it read stay
-    /// until a later pass deletes them.
+    /// until a later pass deletes them. Returns whether it wrote the file
+    /// (not when the rows fall outside the merge's hour).
     ///
     /// # Errors
     ///
@@ -373,7 +384,7 @@ impl Store {
         bucket: &dyn Destination,
         table: Table,
         merge: &Merge,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut batches = Vec::new();
         for key in &merge.keys {
             let bytes = self.read_file(bucket, key).await?;
@@ -388,12 +399,15 @@ impl Store {
                     .map_err(|err| err.to_string())?
             }
         };
+        // Every page-out splits rows by hour, so this holds unless a file
+        // was written by something else; such a group stays as it is.
         let Some(rows) = hour_rows(table, merge.hour_ns, batch) else {
-            return Ok(());
+            return Ok(false);
         };
         let key = file_key(table, &rows, merge.writer, merge.seq, merge.level);
         let bytes = write_parquet(&rows.batch).map_err(|err| err.to_string())?;
-        self.put_file(bucket, &key, bytes).await
+        self.put_file(bucket, &key, bytes).await?;
+        Ok(true)
     }
 
     /// Answers `request` at `now`.
@@ -482,6 +496,7 @@ impl Store {
         // Files this process starts after the snapshot hold rows the snapshot
         // already has (or rows newer than it), so the listing skips them.
         let next_seq = self.seq.get();
+        let after = after_marks(skip);
         let mut rows = Vec::new();
         for batch in &snapshot.batches {
             rows.push(filter(table, batch, start, end)?);
@@ -508,7 +523,11 @@ impl Store {
                     && name.overlaps(start, end)
                     && !(name.writer == self.writer
                         && name.level == Level::Raw
-                        && name.seq >= next_seq);
+                        && name.seq >= next_seq)
+                    && !(name.level == Level::Raw
+                        && after
+                            .get(&name.writer)
+                            .is_some_and(|&from| name.seq >= from));
                 if wanted_file
                     && !snapshot.paging_keys.contains(key)
                     && !skip.contains(key.as_str())
@@ -586,8 +605,14 @@ impl Store {
         let cap =
             usize::try_from(request.max_bytes.min(MAX_OBSERVABILITY_HOT_ROWS_BYTES)).unwrap_or(0);
         let key_cap = usize::try_from(MAX_OBSERVABILITY_HOT_SKIP_KEYS).unwrap_or(0);
+        // Rows paged out after this answer go to files with this sequence or
+        // later, which the asker must skip: the answer already carries them.
+        let mut skip_keys = vec![format!(
+            "{HOT_ROWS_AFTER_PREFIX}{:016x}-{}",
+            self.writer,
+            self.seq.get()
+        )];
         let mut tables = Vec::new();
-        let mut skip_keys = Vec::new();
         let mut total = 0usize;
         let mut fits = true;
         for &table in &wanted {
@@ -720,13 +745,16 @@ fn extra_rows(
     let mut rows = Vec::new();
     for entry in extra {
         let named = Table::from_name(&entry.table).ok_or_else(|| {
-            PluginError::invalid_params(format!("extraRows names no table `{}`", entry.table))
+            PluginError::invalid_params(format!(
+                "{EXTRA_ROWS_REFUSED} names no table `{}`",
+                entry.table
+            ))
         })?;
         if named != table {
             continue;
         }
         let batches = read_parquet(table, "extraRows", Bytes::from(entry.parquet.clone()))
-            .map_err(|err| PluginError::invalid_params(err.to_string()))?;
+            .map_err(|err| PluginError::invalid_params(format!("{EXTRA_ROWS_REFUSED}: {err}")))?;
         for batch in &batches {
             let kept = filter(table, batch, start, end)?;
             budget.decoded_bytes = budget
@@ -742,6 +770,27 @@ fn extra_rows(
         }
     }
     Ok(rows)
+}
+
+/// The `after:<writer>-<seq>` marks among a query's skip keys: from which
+/// sequence on each writer's unmerged files hold rows another replica
+/// already handed over. Keys that are not marks are ignored here.
+fn after_marks(skip: &BTreeSet<&str>) -> BTreeMap<u64, u64> {
+    let mut marks = BTreeMap::new();
+    for key in skip {
+        let Some((writer, seq)) = key
+            .strip_prefix(HOT_ROWS_AFTER_PREFIX)
+            .and_then(|rest| rest.split_once('-'))
+        else {
+            continue;
+        };
+        let (Ok(writer), Ok(seq)) = (u64::from_str_radix(writer, 16), seq.parse::<u64>()) else {
+            continue;
+        };
+        let from = marks.entry(writer).or_insert(seq);
+        *from = (*from).min(seq);
+    }
+    marks
 }
 
 /// One hour's `batch` with its row range, `None` when it holds no rows.

@@ -163,6 +163,14 @@ const maxObservabilityHotSkipKeys :UInt32 = 16;
 const maxObservabilityQueryExtraTables :UInt32 = 96;
 # Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`).
 const maxObservabilityQuerySkipKeys :UInt32 = 512;
+# How a store's `invalid_params` message starts when it cannot read the
+# `ObservabilityQuery.extraRows` another replica handed over; the host
+# then asks again without them and names those replicas partial.
+const observabilityExtraRowsRefused :Text = "extraRows";
+# The `ObservabilityHotRows.skipKeys` prefix that names files a replica
+# writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
+# skips that writer's unmerged files with this sequence or a later one.
+const observabilityHotRowsAfter :Text = "after:";
 # Most `GenreLabel` paths one title record carries; the host keeps the first
 # this many.
 const maxGenreLabels :UInt32 = 64;
