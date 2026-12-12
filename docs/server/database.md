@@ -146,7 +146,8 @@ defaults to `[database].plugin = "sqlite"` until stamped to a PluginKey.
 - Database calls already sent get up to 3 seconds to answer. Each guest is
   then asked to stop (SIGTERM on Linux and macOS; on Windows its connection
   to the daemon is closed) and gets up to 6 seconds to exit before it is
-  killed.
+  killed. A native guest is asked first and the launcher that fronts it
+  after, so a guest still writing on its way out keeps its connection.
 - On its way out the SQLite guest rolls back any write still open, refuses
   later statements, and tries to copy the WAL into `library.db`. If a reader
   still holds the WAL, the copy stops short and the next start replays what

@@ -373,7 +373,9 @@ first-party **workerd TypeScript** guests in the same tree
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
 `ingress-cloudflare-dns`, `destination-b2`, `destination-r2`, `notifier-webhook`,
 `notifier-email`, `observability-otlp`, `source-chirp`, `source-libro` and
-`source-graphicaudio`).
+`source-graphicaudio`). The `store` observability store
+(`observability-store`) is a native Rust guest with its own Cargo package,
+like the Audible storefront and the PostgreSQL adapter.
 The workerd guests have no Cargo package:
 
 - Their source is in `src/`. `npm run build` compiles it with TypeScript

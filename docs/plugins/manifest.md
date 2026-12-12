@@ -467,6 +467,7 @@ max_batch_bytes = 491520        # 64 KiB to 480 KiB (the default)
 max_batch_records = 10000       # 1 to 100000; default 10000
 max_record_bytes = 262144       # 1 KiB to max_batch_bytes; default 256 KiB
 flush_interval = 10             # seconds, 1 to 60; default 10
+store = false                   # true: a local store (see below)
 ```
 
 - `signals`: `logs`, `traces` and `metrics`, each at most once and at
@@ -480,6 +481,10 @@ flush_interval = 10             # seconds, 1 to 60; default 10
 - `max_record_bytes`: a larger record (a log record, a span or one metric
   data point) is dropped and counted.
 - `flush_interval`: longest a record waits before its batch is sent.
+- `store`: the plugin is a local store. The host sends it every signal
+  the settings mark `persist` and lets it answer
+  [queries](abi.md#local-stores). A store binds a
+  [bucket](abi.md#buckets) and has no network grant.
 
 A destination does only this job: besides `observabilityDestination`
 it may export only `provisioning`, and it consumes and produces no events

@@ -447,7 +447,7 @@ pub fn interests(seeds: &[AxisSeed], previous: Option<&[Vec<f32>]>) -> Vec<Vec<u
     let fresh: Vec<f64> = points
         .seed
         .iter()
-        .map(|at| recency(seeds[*at].age))
+        .map(|at| recency(seeds[*at].first_age))
         .collect();
     let assigned = sprout(&points.vectors, &assigned, &fresh);
     let mut groups: Vec<Vec<usize>> = crate::taste_axes::groups_of(&assigned)
@@ -519,7 +519,8 @@ fn best(centres: &[Option<Vec<f32>>], vector: &[f32]) -> f32 {
 ///
 /// * `points` - The works' vectors, unit length, the shared mean out.
 /// * `assigned` - The split, a group number per work.
-/// * `fresh` - The recency weight of each work ([`recency`]).
+/// * `fresh` - The recency weight of when each work first showed up
+///   ([`recency`] of its `first_age`).
 ///
 /// # Returns
 ///
@@ -738,6 +739,7 @@ mod tests {
             for nth in 0..each {
                 seeds.push(AxisSeed {
                     age: 0,
+                    first_age: 0,
                     work_id: format!("t{theme}-{nth:02}"),
                     weight: 1.0 + f64::from(u32::try_from(nth % 3).unwrap_or(0)),
                     vector: toward(dims, theme, themes + nth % (dims - themes), 0.15),
@@ -854,12 +856,14 @@ mod tests {
         let mut seeds = themed(4, 8, dims);
         for (at, seed) in seeds.iter_mut().enumerate() {
             seed.age = 5 + at;
+            seed.first_age = 5 + at;
         }
         let stored = sums(&seeds, &interests(&seeds, None), dims);
         // Five works of a fifth kind, the newest of the taste.
         for nth in 0..5 {
             seeds.push(AxisSeed {
                 age: nth,
+                first_age: nth,
                 work_id: format!("t4-{nth:02}"),
                 weight: 1.0,
                 vector: toward(dims, 4, 5 + nth, 0.15),

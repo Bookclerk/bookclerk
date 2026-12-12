@@ -9,7 +9,19 @@
 
 import type { AsyncBuffer, FileMetaData } from "hyparquet";
 
-import { INDEX_SHARDS } from "./identifiers.ts";
+import { compareBytes, INDEX_SHARDS } from "./identifiers.ts";
+import {
+  MAX_NAME_GROUPS,
+  prefixFiles,
+  readNamePrefix,
+  type NameFile,
+  type ReadBudget,
+} from "./name-files.ts";
+import type { NameRequest } from "./name-request.ts";
+import type { NameEntry, NameSet, RunSet } from "./name-runs.ts";
+import { formatPrefix } from "./lookup-request.ts";
+import { recordAnswers, type RecordAnswer } from "./records.ts";
+import { readVectorPrefix, type VectorModel, type VectorRow } from "./vector-files.ts";
 import { lookupPrefix, prefixShard, readIndexFooter, type IndexRow } from "./parquet-index.ts";
 
 /** Bytes per cached block. */
@@ -27,6 +39,48 @@ export interface Manifest {
   readonly generation: string;
   /** Size in bytes of each index shard's file, by shard; 0 when the shard is empty. */
   readonly indexSizes: readonly number[];
+  /** Each autocomplete set's files, in key order (name-import.ts). */
+  readonly names: Readonly<Record<NameSet, readonly NameFile[]>>;
+  /** The record files, in id order (records.ts). */
+  readonly records: readonly NameFile[];
+}
+
+/** UTF-8 encoder: name files sort by UTF-8 bytes. */
+const utf8 = new TextEncoder();
+
+/**
+ * Validates one set's file list.
+ *
+ * @param value - Untrusted value.
+ * @param generation - The manifest's generation; every path must be under it.
+ * @param set - The set; every path must be in its folder: `names/<generation>/<set>/`
+ *   for an autocomplete set, `records/<generation>/` for the records.
+ * @returns The files, or undefined when malformed: each needs a path under
+ *   the generation's folder for the set, a string first key and a positive
+ *   size, and first keys must not fall.
+ */
+function parseNameFiles(value: unknown, generation: string, set: RunSet): NameFile[] | undefined {
+  const folder = set === "records" ? `records/${generation}/` : `names/${generation}/${set}/`;
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return undefined;
+  const out: NameFile[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { path, first, size } = item as Record<string, unknown>;
+    if (
+      typeof path !== "string" ||
+      !path.startsWith(folder) ||
+      !/^\d{3}-\d{3}\.parquet$/.test(path.slice(folder.length))
+    )
+      return undefined;
+    if (typeof first !== "string" || first.length > 4096) return undefined;
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0) return undefined;
+    const previous = out[out.length - 1];
+    if (previous !== undefined && compareBytes(utf8.encode(previous.first), utf8.encode(first)) > 0)
+      return undefined;
+    out.push({ path, first, size });
+  }
+  return out;
 }
 
 /**
@@ -37,13 +91,25 @@ export interface Manifest {
  */
 export function parseManifest(value: unknown): Manifest | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { version, generation, indexSizes } = value as Record<string, unknown>;
+  const { version, generation, indexSizes, names, records } = value as Record<string, unknown>;
   if (version !== 1 || typeof generation !== "string" || !GENERATION_PATTERN.test(generation))
     return undefined;
   if (!Array.isArray(indexSizes) || indexSizes.length !== INDEX_SHARDS) return undefined;
   if (!indexSizes.every((n) => typeof n === "number" && Number.isSafeInteger(n) && n >= 0))
     return undefined;
-  return { generation, indexSizes: indexSizes as number[] };
+  if (names !== undefined && (typeof names !== "object" || names === null || Array.isArray(names)))
+    return undefined;
+  const sets = (names ?? {}) as Record<string, unknown>;
+  const byName = parseNameFiles(sets["names"], generation, "names");
+  const bySound = parseNameFiles(sets["sounds"], generation, "sounds");
+  const byId = parseNameFiles(records, generation, "records");
+  if (byName === undefined || bySound === undefined || byId === undefined) return undefined;
+  return {
+    generation,
+    indexSizes: indexSizes as number[],
+    names: { names: byName, sounds: bySound },
+    records: byId,
+  };
 }
 
 /**
@@ -177,6 +243,174 @@ export async function lookupPrefixes(
     const path = indexPath(manifest.generation, shard);
     const file = blockFile(path, size, readBlock);
     results.set(prefix, await lookupPrefix(file, await footers.get(path, file), prefix));
+  }
+  return results;
+}
+
+/**
+ * Answers an autocomplete request from the live generation: for each key
+ * the request reads as, reads the files the key can be in, in order,
+ * within one budget of MAX_NAME_GROUPS row groups for the whole request,
+ * so a broad prefix with a rare kind cannot make one request read a large
+ * part of a set.
+ *
+ * @param request - The validated request.
+ * @param manifest - The live manifest.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns Matching entries in key order without duplicates, at most
+ *   request.limit; fewer when the budget ran out first.
+ */
+export async function lookupNames(
+  request: NameRequest,
+  manifest: Manifest,
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<NameEntry[]> {
+  const files = manifest.names[request.set];
+  const keep = (e: NameEntry): boolean => request.kind === undefined || e.kind === request.kind;
+  const budget: ReadBudget = { groups: MAX_NAME_GROUPS };
+  const found = new Map<string, NameEntry>();
+  for (const key of request.keys) {
+    let count = 0;
+    for (const i of prefixFiles(files, key)) {
+      if (count >= request.limit || budget.groups <= 0) break;
+      const listed = files[i];
+      if (listed === undefined) continue;
+      const file = blockFile(listed.path, listed.size, readBlock);
+      const metadata = await footers.get(listed.path, file);
+      for (const e of await readNamePrefix(
+        file,
+        metadata,
+        key,
+        request.limit - count,
+        budget,
+        keep,
+      )) {
+        count++;
+        found.set(`${e.key}\u0000${e.name}\u0000${e.kind}\u0000${e.cid.join(",")}`, e);
+      }
+    }
+  }
+  return [...found.values()]
+    .sort((a, b) => compareBytes(utf8.encode(a.key), utf8.encode(b.key)))
+    .slice(0, request.limit);
+}
+
+/** What the records route found under one prefix. */
+export interface PrefixRecords {
+  /** The records, in id order. */
+  readonly records: RecordAnswer[];
+  /**
+   * True when the read stopped at its budget with records possibly left
+   * unread; the import's caps make this rare.
+   */
+  readonly truncated: boolean;
+}
+
+/** Row groups the records route may read for each prefix it is sent. */
+export const RECORD_GROUPS_PER_PREFIX = 2;
+
+/** Most record entries read for one prefix. */
+export const MAX_RECORD_ROWS = 4000;
+
+/**
+ * Answers a batch of 20-bit id prefixes from the live generation's record
+ * files: every record whose id starts with each prefix, so the Worker
+ * learns which hundred or so records a node may want, not which one.
+ * Each prefix reads at most RECORD_GROUPS_PER_PREFIX row groups; the
+ * import caps a work's links (records.ts, capLinks) so a prefix's records
+ * fit in that.
+ *
+ * @param prefixes - Validated prefixes, the first 20 bits of catalog ids.
+ * @param manifest - The live manifest.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns The records under each prefix, in id order, and whether each
+ *   read was cut short.
+ */
+export async function lookupRecords(
+  prefixes: readonly number[],
+  manifest: Manifest,
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<Map<number, PrefixRecords>> {
+  const results = new Map<number, PrefixRecords>();
+  for (const prefix of prefixes) {
+    // Each prefix has a budget of its own, so its answer never depends on
+    // the other prefixes in the batch or their order.
+    const budget: ReadBudget = { groups: RECORD_GROUPS_PER_PREFIX };
+    const key = formatPrefix(prefix);
+    const entries: NameEntry[] = [];
+    for (const i of prefixFiles(manifest.records, key)) {
+      if (entries.length >= MAX_RECORD_ROWS || budget.groups <= 0) {
+        budget.stopped = true;
+        break;
+      }
+      const listed = manifest.records[i];
+      if (listed === undefined) continue;
+      const file = blockFile(listed.path, listed.size, readBlock);
+      const metadata = await footers.get(listed.path, file);
+      for (const e of await readNamePrefix(
+        file,
+        metadata,
+        key,
+        MAX_RECORD_ROWS - entries.length,
+        budget,
+      ))
+        entries.push(e);
+    }
+    results.set(prefix, { records: recordAnswers(entries), truncated: budget.stopped === true });
+  }
+  return results;
+}
+
+/** Row groups the vectors route may read for each prefix it is sent. */
+export const VECTOR_GROUPS_PER_PREFIX = 2;
+
+/** What the vectors route found under one prefix. */
+export interface PrefixVectors {
+  /** The vectors, in key order. */
+  readonly vectors: VectorRow[];
+  /** True when the read stopped at its budget with vectors possibly left unread. */
+  readonly truncated: boolean;
+}
+
+/**
+ * Answers a batch of 20-bit work id prefixes from one model's vector
+ * files: every vector whose work id starts with each prefix. Each prefix
+ * reads at most VECTOR_GROUPS_PER_PREFIX row groups of its own.
+ *
+ * @param prefixes - Validated prefixes, the first 20 bits of work ids.
+ * @param model - The model's files.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns The vectors under each prefix, and whether each read was cut short.
+ */
+export async function lookupVectors(
+  prefixes: readonly number[],
+  model: VectorModel,
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<Map<number, PrefixVectors>> {
+  const results = new Map<number, PrefixVectors>();
+  for (const prefix of prefixes) {
+    const budget: ReadBudget = { groups: VECTOR_GROUPS_PER_PREFIX };
+    const key = formatPrefix(prefix);
+    const vectors: VectorRow[] = [];
+    for (const i of prefixFiles(model.files, key)) {
+      if (budget.groups <= 0) {
+        budget.stopped = true;
+        break;
+      }
+      const listed = model.files[i];
+      if (listed === undefined) continue;
+      const file = blockFile(listed.path, listed.size, readBlock);
+      const metadata = await footers.get(listed.path, file);
+      for (const row of await readVectorPrefix(file, metadata, key, model.dims, budget))
+        vectors.push(row);
+    }
+    results.set(prefix, { vectors, truncated: budget.stopped === true });
   }
   return results;
 }

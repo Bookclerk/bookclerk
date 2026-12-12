@@ -290,6 +290,8 @@ export type {
   NotifyValidated,
   ObservabilityBatch,
   ObservabilityOutcome,
+  ObservabilityQuery,
+  ObservabilityRows,
   ObservabilityPartial,
   ObservabilityRetry,
   DeprovisionRequest,

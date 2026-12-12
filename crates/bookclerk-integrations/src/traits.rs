@@ -465,6 +465,34 @@ pub trait Integration: Send + Sync {
         )))
     }
 
+    /// Runs one read-only query on a local observability store
+    /// (`[observability] store = true`) through
+    /// `ObservabilityDestination.query`.
+    ///
+    /// The outer result is whether the call could be made; the inner one
+    /// is the store's answer, already checked against the ABI's shape and
+    /// size limits ([`bookclerk_plugin_abi::observability::checked_query_rows`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the call cannot be made (the guest did not
+    /// start or its session ended). The default returns
+    /// [`IntegrationError::Message`]: not a store.
+    async fn observability_query(
+        &self,
+        _request: bookclerk_plugin_abi::ObservabilityQuery,
+    ) -> Result<
+        std::result::Result<
+            bookclerk_plugin_abi::observability::CheckedQueryRows,
+            bookclerk_plugin_abi::PluginError,
+        >,
+    > {
+        Err(IntegrationError::message(format!(
+            "integration `{}` is not an observability store",
+            self.id()
+        )))
+    }
+
     /// Delivers one checked notification through `Notifier.send`.
     ///
     /// # Returns

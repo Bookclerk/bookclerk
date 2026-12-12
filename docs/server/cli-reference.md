@@ -39,7 +39,7 @@ These options work with every command. Some commands have their own option of th
 - [`bookclerk libraries`](#bookclerk-libraries): Owner libraries this install hosts for, and consent to their plugins
 - [`bookclerk ingress`](#bookclerk-ingress): The library's public address from an ingress plugin
 - [`bookclerk nodes`](#bookclerk-nodes): Library nodes: liveness, capacity, budgets, and placement labels
-- [`bookclerk observability`](#bookclerk-observability): Observability: which logs, traces and metrics go to which observability destinations
+- [`bookclerk observability`](#bookclerk-observability): Observability: which logs, traces and metrics go to which observability destinations, and queries of the local store
 - [`bookclerk users`](#bookclerk-users): The library's people: patron scopes, member controls and Administrator switches
 - [`bookclerk queues`](#bookclerk-queues): Plugin-owned queues on the outbox: counters, consumers, messages
 - [`bookclerk media`](#bookclerk-media): What this build's media worker reads and writes
@@ -2165,7 +2165,7 @@ Arguments:
 
 ## `bookclerk observability`
 
-Observability: which logs, traces and metrics go to which observability destinations
+Observability: which logs, traces and metrics go to which observability destinations, and queries of the local store
 
 ```text
 bookclerk observability [OPTIONS] <COMMAND>
@@ -2175,6 +2175,8 @@ Commands:
 
 - [`bookclerk observability get`](#bookclerk-observability-get): Print the settings document, or one key of it
 - [`bookclerk observability set`](#bookclerk-observability-set): Change one key. Lists are comma-separated; an empty value clears a list or an optional value. A metrics destination is `name` or `name:delta`
+- [`bookclerk observability query`](#bookclerk-observability-query): Run one read-only SQL query over the local observability store's `logs`, `spans` and `metrics` tables (asks the running daemon)
+- [`bookclerk observability trace`](#bookclerk-observability-trace): Print one trace's spans and the log records written inside it
 
 ### `bookclerk observability get`
 
@@ -2200,6 +2202,43 @@ Arguments:
 
 - `<KEY>`: Dotted key (`logs.destinations`, `destinations.grafana.redaction`)
 - `<VALUE>`: New value
+
+### `bookclerk observability query`
+
+Run one read-only SQL query over the local observability store's `logs`, `spans` and `metrics` tables (asks the running daemon)
+
+```text
+bookclerk observability query [OPTIONS] <SQL>
+```
+
+Arguments:
+
+- `<SQL>`: The query, such as `SELECT time, level, body FROM logs ORDER BY time DESC`
+
+Options:
+
+- `--start <START>`: RFC 3339 time of the oldest record to read (default: an hour ago)
+- `--end <END>`: RFC 3339 time to read up to, exclusive (default: no limit)
+- `--max-rows <MAX_ROWS>`: Most rows to print, 1 to 10000 (default 1000)
+- `--store <STORE>`: The store's destination name, when more than one runs
+
+### `bookclerk observability trace`
+
+Print one trace's spans and the log records written inside it
+
+```text
+bookclerk observability trace [OPTIONS] <TRACE_ID>
+```
+
+Arguments:
+
+- `<TRACE_ID>`: The trace id: 32 hex digits
+
+Options:
+
+- `--start <START>`: RFC 3339 time of the oldest record to read (default: a day ago)
+- `--end <END>`: RFC 3339 time to read up to, exclusive (default: no limit)
+- `--store <STORE>`: The store's destination name, when more than one runs
 
 ## `bookclerk users`
 

@@ -1,0 +1,1 @@
+/type/edition	/books/OL7M	4	2024-01-01T00:00:00	{"type": {"key": "/type/edition"}, "title": "Guards! Guards!", "series": ["Discworld ;", "8", "Discworld series"], "works": [{"key": "/works/OL7W"}], "authors": [{"key": "/authors/OL25712A"}], "isbn_13": ["9780062225757"], "key": "/books/OL7M", "revision": 4}

@@ -44,6 +44,7 @@ on:
       - "crates/bookclerk-plugin-catalog/**"
       - "crates/bookclerk-player-api/**"
       - "crates/bookclerk-observability/**"
+      - "crates/bookclerk-plugins/optional/observability-store/**"
       - ".clusterfuzzlite/**"
       - ".github/workflows/cflite-*.yml"
       # The run-fuzzers image is pinned in these actions' Dockerfiles.

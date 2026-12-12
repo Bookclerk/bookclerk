@@ -97,6 +97,10 @@ impl Plan {
     /// * `settings` - The validated settings document.
     /// * `resource` - OTel resource facts about this node.
     /// * `find` - The running destination instance a name refers to.
+    /// * `stores` - The local stores (`[observability] store = true`)
+    ///   running here, each by its destination name. Every signal whose
+    ///   `persist` setting is on goes to each of them, named in the
+    ///   document or not.
     ///
     /// # Returns
     ///
@@ -105,6 +109,7 @@ impl Plan {
         settings: &ObservabilitySettingsV1,
         resource: ResourceBase,
         find: impl Fn(&str) -> Option<RunningDestination>,
+        stores: &[(String, RunningDestination)],
     ) -> (Self, Vec<String>) {
         if !settings.enabled {
             return (Self::off(resource), Vec::new());
@@ -151,6 +156,39 @@ impl Plan {
                 traces,
                 metrics,
             });
+        }
+        for (name, store) in stores {
+            let wants = |signal| store.manifest.sends(signal);
+            let logs = logs_on && settings.logs.persist && wants(ObservabilitySignalKind::Logs);
+            let traces =
+                traces_on && settings.traces.persist && wants(ObservabilitySignalKind::Traces);
+            let metrics =
+                (metrics_on && settings.metrics.persist && wants(ObservabilitySignalKind::Metrics))
+                    .then_some(store.manifest.temporality);
+            if let Some(named) = destinations.iter_mut().find(|d| d.key == store.key) {
+                named.logs |= logs;
+                named.traces |= traces;
+                named.metrics = named.metrics.or(metrics);
+                continue;
+            }
+            if !logs && !traces && metrics.is_none() {
+                continue;
+            }
+            destinations.push(DestinationPlan {
+                key: store.key.clone(),
+                name: name.clone(),
+                manifest: store.manifest.clone(),
+                options: settings.options_for(name),
+                logs,
+                traces,
+                metrics,
+            });
+        }
+        if stores.len() > 1 {
+            notes.push(format!(
+                "{} local stores run on this node; each keeps its own copy",
+                stores.len()
+            ));
         }
         let mut directives: Vec<TargetDirective> = settings
             .logs
@@ -213,7 +251,82 @@ mod tests {
             max_batch_records: 1000,
             max_record_bytes: 1 << 16,
             flush_interval: 5,
+            store: false,
         }
+    }
+
+    /// A local store carrying every signal.
+    fn store() -> (String, RunningDestination) {
+        let mut manifest = manifest(&ObservabilitySignalKind::ALL);
+        manifest.store = true;
+        (
+            "store".into(),
+            RunningDestination {
+                key: DestinationKey("inst-store".into()),
+                manifest,
+            },
+        )
+    }
+
+    #[test]
+    fn persisted_signals_reach_a_store_without_being_named() {
+        let mut settings = ObservabilitySettingsV1 {
+            enabled: true,
+            ..ObservabilitySettingsV1::default()
+        };
+        settings.traces.persist = false;
+        let (plan, notes) = Plan::resolve(&settings, ResourceBase::default(), find, &[store()]);
+        assert!(notes.is_empty(), "{notes:?}");
+        let [only] = plan.destinations.as_slice() else {
+            panic!("one destination: {:?}", plan.destinations);
+        };
+        assert_eq!(only.key, DestinationKey("inst-store".into()));
+        assert!(only.logs && !only.traces);
+        assert_eq!(only.metrics, Some(TemporalityKind::Cumulative));
+    }
+
+    #[test]
+    fn a_store_named_in_the_document_is_planned_once() {
+        let mut settings = ObservabilitySettingsV1 {
+            enabled: true,
+            ..ObservabilitySettingsV1::default()
+        };
+        settings.logs.persist = false;
+        settings.logs.destinations = vec!["store".into()];
+        settings.traces.enabled = true;
+        settings.traces.persist = true;
+        let (store_name, running) = store();
+        let found = running.clone();
+        let (plan, _) = Plan::resolve(
+            &settings,
+            ResourceBase::default(),
+            move |name| (name == "store").then(|| found.clone()),
+            &[(store_name, running)],
+        );
+        let [only] = plan.destinations.as_slice() else {
+            panic!("one destination: {:?}", plan.destinations);
+        };
+        assert!(only.logs && only.traces, "named logs plus persisted traces");
+    }
+
+    #[test]
+    fn nothing_persisted_leaves_a_store_out() {
+        let mut settings = ObservabilitySettingsV1 {
+            enabled: true,
+            ..ObservabilitySettingsV1::default()
+        };
+        settings.logs.persist = false;
+        settings.traces.persist = false;
+        settings.metrics.persist = false;
+        let (plan, _) = Plan::resolve(&settings, ResourceBase::default(), find, &[store()]);
+        assert!(plan.destinations.is_empty());
+        let (_, notes) = Plan::resolve(
+            &settings,
+            ResourceBase::default(),
+            find,
+            &[store(), store()],
+        );
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 
     /// Finds `grafana` (all signals) and `loki` (logs only).
@@ -233,7 +346,7 @@ mod tests {
     fn a_disabled_document_resolves_to_nothing() {
         let settings: ObservabilitySettingsV1 =
             serde_json::from_str(r#"{"logs":{"destinations":["grafana"]}}"#).unwrap();
-        let (plan, _) = Plan::resolve(&settings, ResourceBase::default(), find);
+        let (plan, _) = Plan::resolve(&settings, ResourceBase::default(), find, &[]);
         assert!(plan.destinations.is_empty());
     }
 
@@ -247,7 +360,7 @@ mod tests {
         )
         .unwrap();
         settings.validate().unwrap();
-        let (plan, notes) = Plan::resolve(&settings, ResourceBase::default(), find);
+        let (plan, notes) = Plan::resolve(&settings, ResourceBase::default(), find, &[]);
         assert_eq!(plan.destinations.len(), 2);
         let grafana = &plan.destinations[0];
         assert!(grafana.logs && grafana.traces);
@@ -265,7 +378,7 @@ mod tests {
     fn a_destination_named_only_for_a_signal_that_is_off_gets_nothing() {
         let settings: ObservabilitySettingsV1 =
             serde_json::from_str(r#"{"enabled":true,"traces":{"destinations":["loki"]}}"#).unwrap();
-        let (plan, notes) = Plan::resolve(&settings, ResourceBase::default(), find);
+        let (plan, notes) = Plan::resolve(&settings, ResourceBase::default(), find, &[]);
         assert!(plan.destinations.is_empty());
         assert!(notes[0].contains("receives nothing"), "{notes:?}");
         assert_eq!(DestinationKey("inst-loki".into()).to_string(), "inst-loki");

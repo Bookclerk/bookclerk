@@ -47,6 +47,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "webhook",
     "email",
     "otlp",
+    "store",
 ];
 
 /// Reference Echo guests staged under `$BOOKCLERK_PLUGIN_ARTIFACTS`.

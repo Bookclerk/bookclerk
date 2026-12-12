@@ -28,6 +28,8 @@ const FRAGMENTS = [
   '"works": [{"key": "/works/OL1W"}]',
   '"authors": [{"key": "/authors/OL2A"}, {"author": {"key": "/authors/OL3A"}}]',
   '"physical_format": "Audio CD"',
+  '"series": ["Discworld ;", "12"]',
+  '"alternate_names": ["Mark Twain", 7]',
   '"number_of_pages": -1',
   '"title": null',
   "/type/edition",
@@ -60,6 +62,7 @@ function check(line: string, label: string): void {
       texts.push(
         record.title,
         ...record.publishers,
+        ...record.series,
         record.subtitle ?? "",
         record.publishDate ?? "",
         record.physicalFormat ?? "",
@@ -68,6 +71,7 @@ function check(line: string, label: string): void {
         record.publishers,
         record.works,
         record.authors,
+        record.series,
         record.languages,
         record.covers,
         record.identifiers,
@@ -94,7 +98,8 @@ function check(line: string, label: string): void {
       lists.push(record.authors, record.subjects);
       break;
     case "author":
-      texts.push(record.name);
+      texts.push(record.name, ...record.alternateNames);
+      lists.push(record.alternateNames);
       break;
     case "redirect":
       assert.notEqual(record.target, record.olid, label);

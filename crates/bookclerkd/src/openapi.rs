@@ -308,6 +308,11 @@ const TAGS: &[(&str, &str, &str)] = &[
     ("Events", "/api/events", "Domain events and their deliveries."),
     ("Events", "/api/queues", "Domain events and their deliveries."),
     ("Live", "/api/live", "The web interface's live-updates socket."),
+    (
+        "Observability",
+        "/api/observability",
+        "Read-only SQL over the logs, spans and metrics the local observability store keeps.",
+    ),
     ("Status", "/api/status", "Library and daemon snapshot."),
     ("Status", "/api/library-status", "Library and daemon snapshot."),
     ("Settings", "/api/settings", "Daemon settings and user preferences."),

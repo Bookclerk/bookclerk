@@ -1521,6 +1521,18 @@
       "error": "plugin.toml: an observability destination takes no events, queues, jobs, crons, webhooks, sockets, notifications or model calls"
     },
     {
+      "name": "observability store",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\", \"metrics\"]\nstore = true\n[[buckets]]\nbinding = \"FILES\"\n",
+      "error": null
+    },
+    {
+      "name": "observability store without a bucket",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\"]\nstore = true\n",
+      "error": "plugin.toml: an observability store binds a bucket and reaches no network"
+    },
+    {
       "name": "observability destination with a database and network",
       "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"outbound\"\ndomains = [\"otlp.example.com\"]\n",

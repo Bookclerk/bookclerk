@@ -167,14 +167,175 @@ identifier. The Worker answers with every row under that prefix (about
 100) and the node keeps the one that matches, so the Worker learns a set
 of about 100 identifiers, not which one a library holds.
 
+### Name index
+
+Titles, people and series are found by name through the same index and
+the same lookup, so a name search needs no new route and the Worker never
+sees the name:
+
+- A name is normalized to one spelling: accents and case folded away,
+  letters such as ß spelled out, `&` read as "and", every run of other
+  characters made one space, and leading articles dropped ("The Hobbit"
+  and "hobbit" are one name). Letters of every script are kept.
+- Each name gets two keys: an exact key, SHA-256 over
+  `name:<kind>:<normalized>`, and a phonetic key over
+  `name:<kind>~:<phonetic>`. The phonetic form merges common spellings of
+  one sound in each ASCII word (ph and f, c and k or s, silent initial
+  letters), then drops later vowels and doubled letters, so "Sorceror"
+  and "Sorcerer" share a key. Words with digits or other scripts keep
+  their spelling.
+- Kinds are `title`, `person` and `series`, stored as scheme codes 16, 18
+  and 20 (one more for the phonetic key), above the identifier schemes.
+- People and series get folds of their own before hashing. A person's
+  life dates are dropped, `Last, First` becomes `First Last`, leading
+  articles stay (a leading "A" or "L" is usually an initial, as in
+  "A. A. Milne"), and runs of initials join, so "Tolkien, J. R. R., 1892-1973", "J.R.R. Tolkien" and
+  "JRR Tolkien" are one name. A series loses the numbering after it
+  ("Discworld ; 12", "Harry Potter #3") and a last word "series"; a list
+  item that is only numbering ("v. 3") gets no key.
+- A node hashes the name itself and sends the 20-bit prefixes of both
+  keys. It ranks what comes back exact before phonetic, then checks the
+  candidates against their records.
+- A name key's rows hold work ids (titles and series) or person ids
+  (people), so the scheme alone says what an id names. Title and series
+  keys point at the edition's work, and the import keeps one row per name
+  and work however many editions share it; an edition that names no work
+  gets no name keys. A name
+  key keeps at most 256 rows, so a title as common as "Poems" cannot put
+  thousands of rows behind one lookup.
+
+The import keys edition titles, with and without their subtitles, and up
+to 8 series statements of each edition from the editions dump, and each
+author's name and up to 8 alternate names (pen names, other spellings)
+from the authors dump, pointing at the author's person id.
+
+Prefix search for autocomplete cannot use hashed keys, so it gets a second
+layout in the same bucket: Parquet files of (key, name, kind, catalog id)
+sorted by key as UTF-8 bytes, 60,000 rows a file in row groups of 1,500,
+under `names/<generation>/`. The `names` set's key is the normalized name;
+the `sounds` set's key is its phonetic code, with the normalized name
+beside it, and serves misspelled prefixes. The manifest lists each file's
+path, first key and size, so the Worker picks the file a prefix falls in
+without a request, reads its footer once, and reads only the row groups
+whose key statistics can hold the prefix: one cached range read of about
+70 KB per keystroke. On the sample the two sets take about 90 bytes a
+name, 5 to 6 GB at full scale.
+
+A node asks with `POST /catalog/v1/names` and a body such as
+`{"prefix": "tolki", "kind": "person", "match": "sound", "limit": 20}`
+(kind and match optional; at most 50 results), with the same token and
+rate limit as lookups. The answer lists each match as its normalized name,
+kind code and catalog id:
+
+- A prefix that may be a person's is also read with its initials joined,
+  as people's names are keyed ("J. R. R. Tolk" reads "jrr tolk"), and a
+  last single letter is tried both as the next word and as one more
+  initial. Each reading is searched and the matches merged.
+- A prefix that may be a series' is also read with the series fold, so
+  "Discworld series" finds "discworld"; the plain reading stays, so "39"
+  still finds "39 clues".
+- A sound match codes the words typed so far, but leaves off the end of
+  the last word where a later letter could still change its code (c, s,
+  t, p, d, g, h, as in "th" or "ce"), and also tries the last word as
+  typed, since words with digits or other scripts keep their spelling
+  ("apol" may grow into "apollo13"); with less than two settled letters
+  of a single word it matches the spelling instead.
+- One request reads at most four row groups (about 280 KB), so a broad
+  prefix with a rare kind returns what those groups hold rather than
+  reading a large part of a set. These requests carry the typed
+text, so unlike hashed lookups the Worker sees them; they are not logged.
+
+The import builds the files from name runs: each decoding step writes one
+run per set (and one of records, see [Records](#records)) beside its
+index run, sorted by key, with the name forms of
+every name key it emitted. After the index phases, merge steps merge each
+set's runs (16 and at most 32 MB at a time) and write each merged run's
+sparse index (every 256th key and its byte offset). A plan step per set
+reads only the sparse indexes, picks keys that split the set into 128
+parts of about equal size, and writes each part's byte range in each
+merged run. Each partition step then streams its ranges through a merge
+and writes its part's files as they fill. A part normally fits in 32 MB
+and each range is read whole; a key shared by very many names cannot be
+split between parts, so a larger part is read in pieces of those 32 MB
+shared among its ranges, and files close at 60,000 rows or 16 MB of
+names, so no part needs more memory than a typical one. Steps with no
+names for a set (an import without the authors dump) open no merge
+group. On the full dumps this adds about 30,000 bucket requests and 500
+steps.
+
+D1, FST dictionaries, trigram indexes and static site search were
+considered and rejected: D1 would cost $7.50 to $20 a month plus about
+$130 per full load for the names alone, an FST must sit whole in memory
+(2 to 3 GB), and common trigrams sit in about a quarter of all names.
+
+### Records
+
+The data behind each id sits in record files that share the autocomplete
+files' layout: one sorted set whose key is the id as 32 hex digits, whose
+name column holds the record as JSON, and whose kind is the record's kind
+(edition, work, person, or a work's link to one of its editions). A work
+lists its editions through link entries because imported editions keep
+ids of their own, outside their work's bucket.
+
+- An edition record holds its title and subtitle, publishers, date,
+  print, ebook or audio, pages, its work's and authors' catalog ids,
+  series statements, languages, cover ids and identifiers. A work record
+  holds its title, authors and subjects (from the works dump, which is
+  optional), a person record its name and other names.
+- Texts are cut to 500 characters and lists to 16 items (32
+  identifiers). The whole JSON must also fit in 32 KB; a record whose text
+  escapes or encodes longer has its lists halved until it does.
+- A link entry's name is `~`, which sorts after any JSON object, so a
+  work's record comes before its links. The import keeps at most 64 links
+  per work, so a work with thousands of editions cannot crowd the rest of
+  its prefix out of a bounded read.
+- A node reads records with `POST /catalog/v1/records` and a lookup body
+  whose prefixes are the first 20 bits of catalog ids. The Worker answers
+  with every record under each prefix, links folded into their works'
+  `editions`, so like a lookup it learns a hundred or so records a node
+  may want, not which one. Each prefix reads at most two row groups, a
+  budget of its own, so its answer does not depend on the other prefixes
+  in the batch. The answer's `truncated` lists any prefix whose read
+  stopped at that budget with records possibly left unread.
+- Record files use row groups of 250 rows (about 37 KB) and keep only
+  the first 64 bytes of each text column in their footers (a max rounded
+  up), so a footer carries the whole id keys but not the JSON.
+
+JSON in one column is larger than typed columns: about 280 bytes an
+edition with its link (about 12 GB for the full editions dump, a few
+cents a month), against about 115 for typed columns. In return the
+records reuse the autocomplete files' writer, merge and reader.
+
 ### Vectors
 
-Embeddings of works are computed outside Cloudflare (on a maintainer's
-GPU) and uploaded as files, one per model and catalog bucket, of
-fixed-width int8 vectors (384 bytes for bekko, 640 for harrier). A
-work's record holds its row in that file, so the Worker fetches one
-vector with a single range read. About 10 million works take about
-10 GB for both models. Re-embedded works go out as delta files. Search by
+Embeddings of works are computed outside Cloudflare (bulk runs on a
+maintainer's GPU) and uploaded as Parquet files, one set per model, laid
+out like the record files: sorted by work id as 32 hex digits, row groups
+of 256 rows, each row the key, the vector quantized to int8 (one byte a
+dimension) and a 32-bit scale that turns the bytes back into floats.
+
+- `scripts/export-texts.ts` writes each work's text (title, up to four
+  authors' names, up to eight subjects) in id order from a generation's
+  record files. The embedding job writes `{"id", "vector"}` lines in the
+  same order, and `scripts/pack-vectors.ts` packs them into files of up
+  to 60,000 rows and prints the model's manifest entry.
+- The vector set has its own manifest, `vectors/manifest.json` (each
+  model's dimensions and files), because work ids are stable: a
+  re-import does not invalidate vectors, so they are packed on their own
+  schedule rather than with each import generation.
+- A node reads vectors with `POST /catalog/v1/vectors`, naming one model
+  and up to eight 20-bit work id prefixes. The answer holds every vector
+  under each prefix (the work's id, the bytes in base64 and the scale),
+  so as with records the Worker learns a bucket of works, not which one.
+  Each prefix reads at most two row groups of its own; `truncated` lists
+  any prefix cut short.
+- A bge-m3 vector is 1,024 bytes, so about 30 million works take about
+  31 GB, around $0.45 a month in R2; the node models (bekko, Harrier)
+  are smaller.
+
+Records do not hold a row number into a vector file, as first planned:
+the prefix layout needs no join between the import and the embedding
+run, and a node fetches vectors for many works in one request. Search by
 meaning, when it comes, uses cluster files in the same bucket rather than
 a hosted vector database.
 
@@ -200,8 +361,10 @@ Measured on a 40 MB slice of a real editions dump (184,569 editions):
 | --- | --- |
 | Decoding | about 70 MB of text a second |
 | Identifiers | 2.26 per edition |
-| Index size | 36.9 bytes a row (about 4.8 GB for the full dump) |
-| Records | about 115 bytes an edition (about 6.3 GB) |
+| Index size | 36.9 bytes a row (about 4.8 GB for the full dump's identifiers) |
+| Title keys | 2.8 rows an edition on the sample, against 2.3 identifier rows; the index roughly doubles before titles fold into works |
+| Series keys | 16% of editions carry a series; 0.39 rows an edition after folding into works |
+| Records | about 280 bytes an edition with its work link, as JSON (about 12 GB); about 115 with typed columns |
 | Index write | 2 s per 416,000 rows with hyparquet-writer |
 | Lookup | 55 KB read after the footer, about 5 ms to decode |
 
@@ -209,9 +372,12 @@ DuckDB writes the same files about twelve times faster, but needs a job
 outside Workers; the Workflow writes them itself.
 
 The Workflow (`import-workflow.ts`, steps in `ol-import.ts`) is started
-by hand with a generation name and the URL of one dated dump, never a
-`latest` link, so every range it reads comes from the same file. It runs
-in three phases:
+by hand with a generation name, the URL of one dated editions dump and,
+optionally, the authors and works dumps of the same date; never a
+`latest` link, so every range it reads comes from the same file. The
+authors and then the works dump are decoded after the editions dump,
+their steps numbered on from theirs, and their runs merge with the
+editions' runs. It runs in these phases:
 
 1. **Decode.** Each step fetches 8 MB of the gzip dump from the previous
    step's checkpoint, decodes about 16 MB of text, parses the lines, and
@@ -221,23 +387,33 @@ in three phases:
    the same objects. The editions dump takes about 3,500 steps, within
    the Workflow limit of 10,000. Data after the gzip trailer is refused,
    so a dump with a second gzip member cannot be half imported.
-2. **Merge.** Each step merges up to 16 runs into one, and at most 20 MB
-   of them, so its sort stays well inside a Worker's 128 MB. The next
-   phase then reads about 220 objects per partition rather than 3,500.
+2. **Merge.** Each step merges up to 16 runs into one, and at most 32 MB
+   of them. The runs are already sorted, so a k-way merge holds only its
+   inputs and its output, well inside a Worker's 128 MB. The next phase
+   then reads a few hundred objects per partition rather than 3,500.
 3. **Partition.** Each of 256 steps reads its slice (the keys' first 8
-   bits) of every merged run, sorts it, and writes its 16 index files
-   under `index/<generation>/`.
-4. **Publish.** The manifest is rewritten to name the new generation and
-   list the files' sizes, then the scratch objects are deleted.
+   bits) of every merged run, merges the sorted slices the same way, caps
+   very common name keys, and writes its 16 index files under
+   `index/<generation>/`.
+4. **Names and records.** The name and record runs become the
+   autocomplete and record files (see [Name index](#name-index) and
+   [Records](#records)).
+5. **Publish.** The manifest is rewritten to name the new generation and
+   list its files, then the scratch objects are deleted.
 
 A first step claims the generation for its Workflow instance with a
 write that succeeds only if no claim exists (`claims/<generation>.json`,
 kept after the import), so two imports started with the same name cannot
 both build it. Before claiming, on every attempt, it refuses a generation
 that is live or already has index files, because the Worker caches a
-generation's files as immutable by path. The whole import makes about 80,000 bucket and fetch requests,
-within the Worker's raised subrequest limit, and stays near 4,000
-steps.
+generation's files as immutable by path. With title keys the whole
+import makes about 100,000 bucket and fetch requests, and with the
+authors dump and the autocomplete files about 140,000, within the
+Worker's raised subrequest limit of 200,000; it stays near 4,700 steps.
+While decoding, the import counts the steps every later phase will need
+(merge groups as runs arrive, partitions, plans, publication and cleanup)
+and fails as soon as the total would pass the Workflow limit of 10,000,
+rather than after hours of decoding.
 
 A full pass is about 2 CPU-hours, mostly hashing identifiers and parsing
 JSON: cents at Workers' CPU pricing. To keep it there and to keep the CDN
@@ -355,8 +531,9 @@ in the plugin contract and all three SDKs together.
 - Every untrusted boundary here (dump lines, gzip data, identifiers, and
   later contribution batches and the plugin's reads) ships with fuzz
   tests in the Worker's own language, checked against an independent
-  oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts` and
-  `identifiers.ts` against independent checks of their output.
+  oracle: `inflate.ts` against `node:zlib`, `ol-dump.ts`,
+  `identifiers.ts` and `names.ts` against independent checks of their
+  output.
 - A node's lookup is one Worker request per batch of up to 50; the Worker
   takes a cached footer and one or two cached range reads per lookup.
 - The licensing questions (terms of service for the dataset, database

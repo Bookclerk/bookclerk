@@ -375,12 +375,17 @@ fn pipeline(integration: &Arc<ExternalIntegration>) -> Pipeline {
     let manifest = integration
         .observability_destination()
         .expect("an approved destination");
-    let (plan, notes) = Plan::resolve(&settings, resource.clone(), |name| {
-        (name == "otlp").then(|| RunningDestination {
-            key: DestinationKey(INSTANCE.into()),
-            manifest: manifest.clone(),
-        })
-    });
+    let (plan, notes) = Plan::resolve(
+        &settings,
+        resource.clone(),
+        |name| {
+            (name == "otlp").then(|| RunningDestination {
+                key: DestinationKey(INSTANCE.into()),
+                manifest: manifest.clone(),
+            })
+        },
+        &[],
+    );
     assert!(notes.is_empty(), "{notes:?}");
     let pipeline = Pipeline::start(Arc::new(OneDestination(integration.clone())), resource);
     pipeline.apply(plan);

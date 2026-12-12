@@ -46,3 +46,23 @@ reason = """
 INFO / unmaintained `zvariant_derive`, a compile-time proc-macro (folded into
 zbus 6). Same path and exit as RUSTSEC-2026-0370 above; tracked in #382.
 """
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0555"
+ignoreUntil = 2027-02-23
+reason = """
+INFO / unmaintained chrono-tz 0.10.4, listed only as an optional dependency of
+arrow-array and datafusion-functions (feature off) through the observability
+store plugin. Same exception, reasoning and expiry as the root osv-scanner.toml
+entry; the fuzz harness is CI only and never shipped.
+"""
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0542"
+ignoreUntil = 2027-02-23
+reason = """
+INFO / unmaintained humantime 2.4.0, listed only as an optional dependency of
+object_store (feature off) through the observability store plugin. Same
+exception, reasoning and expiry as the root osv-scanner.toml entry; the fuzz
+harness is CI only and never shipped.
+"""

@@ -1,0 +1,1 @@
+/type/author	/authors/OL18319A	12	2024-01-01T00:00:00	{"type": {"key": "/type/author"}, "name": "Mark Twain", "personal_name": "Twain, Mark", "alternate_names": ["Samuel Langhorne Clemens", "Clemens, Samuel Langhorne, 1835-1910", "M. Twain"], "key": "/authors/OL18319A", "revision": 12}

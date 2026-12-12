@@ -14422,6 +14422,46 @@
         }
       ]
     },
+    "ObservabilityDestination.query$Params": {
+      "name": "ObservabilityDestination.query$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "request",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityQuery"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.query$Results": {
+      "name": "ObservabilityDestination.query$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityQueryReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ObservabilityDestination.traces$Params": {
       "name": "ObservabilityDestination.traces$Params",
       "file": "plugin.capnp",
@@ -14538,6 +14578,82 @@
         }
       ]
     },
+    "ObservabilityQuery": {
+      "name": "ObservabilityQuery",
+      "file": "plugin.capnp",
+      "dataWords": 3,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "sql",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "startTimeUnixNano",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 0
+        },
+        {
+          "name": "endTimeUnixNano",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "maxRows",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 4
+        }
+      ]
+    },
+    "ObservabilityQueryReply": {
+      "name": "ObservabilityQueryReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityRows"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ObservabilityReply": {
       "name": "ObservabilityReply",
       "file": "plugin.capnp",
@@ -14591,6 +14707,46 @@
           "discriminantValue": null,
           "type": {
             "kind": "text"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityRows": {
+      "name": "ObservabilityRows",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "columns",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "rows",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 1
+        },
+        {
+          "name": "truncated",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
           },
           "offset": 0
         }
@@ -22260,6 +22416,12 @@
           "ordinal": 3,
           "params": "ObservabilityDestination.metrics$Params",
           "results": "ObservabilityDestination.metrics$Results"
+        },
+        {
+          "name": "query",
+          "ordinal": 4,
+          "params": "ObservabilityDestination.query$Params",
+          "results": "ObservabilityDestination.query$Results"
         }
       ]
     },
@@ -22916,6 +23078,26 @@
       "name": "maxObservabilityMessageBytes",
       "file": "plugin.capnp",
       "value": 1024
+    },
+    "maxObservabilityQueryColumns": {
+      "name": "maxObservabilityQueryColumns",
+      "file": "plugin.capnp",
+      "value": 256
+    },
+    "maxObservabilityQueryReplyBytes": {
+      "name": "maxObservabilityQueryReplyBytes",
+      "file": "plugin.capnp",
+      "value": 491520
+    },
+    "maxObservabilityQueryRows": {
+      "name": "maxObservabilityQueryRows",
+      "file": "plugin.capnp",
+      "value": 10000
+    },
+    "maxObservabilityQuerySqlBytes": {
+      "name": "maxObservabilityQuerySqlBytes",
+      "file": "plugin.capnp",
+      "value": 16384
     },
     "maxObservabilityRetryAfterMs": {
       "name": "maxObservabilityRetryAfterMs",

@@ -486,6 +486,7 @@ fn installed() -> DestinationsByName<ObservabilityManifest> {
         max_batch_records: 1000,
         max_record_bytes: 1 << 16,
         flush_interval: 10,
+        store: false,
     };
     [
         ("otlp".to_string(), table(&ObservabilitySignalKind::ALL)),

@@ -3120,6 +3120,19 @@ class ObservabilityDestination(Protocol):
         """
         ...
 
+    async def query(self, request: ObservabilityQuery) -> ObservabilityQueryReply:
+        """Answer a read-only SQL query over what a local store keeps
+        (`[observability] store = true`); other destinations answer
+        `unsupported`.
+
+        Args:
+            request: The SQL and the time range it reads.
+
+        Returns:
+            ``ObservabilityQueryReply``
+        """
+        ...
+
 
 class Webhooks(Protocol):
     """Host-served inbound webhooks, granted through `Bindings.webhooks`.
@@ -8732,6 +8745,79 @@ ObservabilityReply = Union[
 """Result union of the `ObservabilityDestination` handlers."""
 
 
+class ObservabilityQuery(TypedDict):
+    """One read-only query of a local store's logs, spans and metrics.
+
+    Attributes:
+        sql: One SQL `SELECT` (or `WITH ... SELECT`) over the `logs`, `spans` and
+            `metrics` tables, at most `maxObservabilityQuerySqlBytes`.
+        startTimeUnixNano: Oldest record time the query reads, in nanoseconds since the
+            Unix epoch; the store skips files wholly older.
+        endTimeUnixNano: Record time the query reads up to (exclusive), in nanoseconds
+            since the Unix epoch; the store skips files wholly newer.
+        maxRows: Most rows to answer, 1 to `maxObservabilityQueryRows`.
+    """
+
+    sql: str
+    startTimeUnixNano: int
+    endTimeUnixNano: int
+    maxRows: int
+
+
+class ObservabilityRows(TypedDict):
+    """The rows a query answered.
+
+    Attributes:
+        columns: Column names in result order, at most `maxObservabilityQueryColumns`.
+        rows: The rows as one UTF-8 JSON array of arrays, one value per column (a
+            string, number, boolean or null), at most `maxObservabilityQueryReplyBytes`.
+        truncated: Whether rows were left out (more matched than `maxRows`, or the rows
+            did not fit `maxObservabilityQueryReplyBytes`).
+    """
+
+    columns: list[str]
+    rows: bytes
+    truncated: bool
+
+
+class ObservabilityQueryReplyOk(TypedDict):
+    """``ObservabilityQueryReply`` member ``ok``.
+
+    The rows.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The rows.
+    """
+
+    kind: Literal["ok"]
+    value: ObservabilityRows
+
+
+class ObservabilityQueryReplyErr(TypedDict):
+    """``ObservabilityQueryReply`` member ``err``.
+
+    Why the query was refused or failed (`invalid_params` for SQL the
+    store does not run, `unsupported` for a destination that is not a
+    store).
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Why the query was refused or failed (`invalid_params` for SQL the store
+            does not run, `unsupported` for a destination that is not a store).
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ObservabilityQueryReply = Union[
+    ObservabilityQueryReplyOk,
+    ObservabilityQueryReplyErr,
+]
+"""What a query answered."""
+
+
 class FetchedStream(TypedDict):
     """One file of a fetched title, streamed to the host. The host drains the
     files one at a time in list order, each to `done`, so a guest holds at
@@ -11238,6 +11324,11 @@ __all__ = [
     "ObservabilityReplyOk",
     "ObservabilityReplyErr",
     "ObservabilityReply",
+    "ObservabilityQuery",
+    "ObservabilityRows",
+    "ObservabilityQueryReplyOk",
+    "ObservabilityQueryReplyErr",
+    "ObservabilityQueryReply",
     "FetchedStream",
     "PlainFetch",
     "FetchTitleReplyOk",

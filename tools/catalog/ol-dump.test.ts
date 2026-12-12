@@ -29,6 +29,7 @@ describe("parseDumpLine", () => {
         number_of_pages: 320,
         works: [{ key: "/works/OL2W" }, { key: "/authors/OL3A" }],
         authors: [{ key: "/authors/OL3A" }],
+        series: ["Discworld ;", "12", 5],
         languages: [{ key: "/languages/eng" }, { key: "/languages/english" }],
         covers: [12, -1, "x"],
         isbn_13: ["9780306406157"],
@@ -51,6 +52,7 @@ describe("parseDumpLine", () => {
       pages: 320,
       works: ["OL2W"],
       authors: ["OL3A"],
+      series: ["Discworld ;", "12"],
       languages: ["eng"],
       covers: [12],
       identifiers: [
@@ -68,6 +70,14 @@ describe("parseDumpLine", () => {
     assert.ok(work.ok && work.record.type === "work" && work.record.authors.length > 0);
     const author = parseDumpLine(seed("ol_dump", "author.txt"));
     assert.ok(author.ok && author.record.type === "author" && author.record.name !== "");
+    const pen = parseDumpLine(
+      line("/type/author", "/authors/OL2A", {
+        name: "Samuel Clemens",
+        alternate_names: ["Mark Twain", "Mark Twain", 7, " "],
+      }),
+    );
+    assert.ok(pen.ok && pen.record.type === "author");
+    assert.deepEqual(pen.record.alternateNames, ["Mark Twain"]);
     assert.deepEqual(parseDumpLine(seed("ol_dump", "redirect.txt")), {
       ok: true,
       record: { type: "redirect", olid: "OL100W", target: "OL200W" },

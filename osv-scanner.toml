@@ -193,3 +193,32 @@ mostly bookclerk-library and bookclerkd). Migrating to jiff is tracked in
 #1255, starting with one shared timestamp format so stored RFC 3339 strings
 stay byte-identical. Re-evaluate at expiry or when those dependencies move.
 """
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0555"
+ignoreUntil = 2027-02-23
+reason = """
+INFO / unmaintained advisory on crates.io `chrono-tz` 0.10.4 (no CVE, all
+versions affected, no patched release). It enters Cargo.lock only as an
+optional dependency of `arrow-array` (feature `chrono-tz`) and
+`datafusion-functions`, pulled by the observability `store` plugin. Neither
+feature is enabled, so it is not compiled into any Bookclerk binary
+(`cargo tree --all-features --target all -i chrono-tz` finds nothing); the
+lockfile lists it because Cargo records every optional dependency. Follows the
+chrono advisory (RUSTSEC-2026-0543) above. Re-evaluate at expiry or when arrow
+or DataFusion drop it.
+"""
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0542"
+ignoreUntil = 2027-02-23
+reason = """
+INFO / unmaintained advisory on crates.io `humantime` 2.4.0 (no CVE, all
+versions affected, no patched release; flagged because it wraps chrono). It
+enters Cargo.lock only as an optional dependency of `object_store`, pulled by
+DataFusion in the observability `store` plugin. The feature that needs it is
+not enabled, so it is not compiled into any Bookclerk binary
+(`cargo tree --all-features --target all -i humantime` finds nothing); the
+lockfile lists it because Cargo records every optional dependency.
+Re-evaluate at expiry or when object_store drops it.
+"""

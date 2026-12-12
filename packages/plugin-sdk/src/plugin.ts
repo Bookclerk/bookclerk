@@ -171,6 +171,8 @@ import type {
   NotifyDeliverabilityReport,
   ObservabilityBatch,
   ObservabilityOutcome,
+  ObservabilityQuery,
+  ObservabilityRows,
   OidcClientTemplate,
   OriginRequest,
   IngressHealth,
@@ -305,6 +307,8 @@ export type {
   NotifyDeliverabilityReport,
   ObservabilityBatch,
   ObservabilityOutcome,
+  ObservabilityQuery,
+  ObservabilityRows,
   OidcClientTemplate,
   PluginCapabilities,
   PluginMigration,
@@ -4050,7 +4054,13 @@ export class NotifierEntrypoint<
 export class ObservabilityDestinationEntrypoint<
   Env extends BookclerkEnv = BookclerkEnv,
 > extends NamedEntrypoint<Env> {
-  static override bookclerkMethods = Object.freeze(["health", "logs", "traces", "metrics"]);
+  static override bookclerkMethods = Object.freeze([
+    "health",
+    "logs",
+    "traces",
+    "metrics",
+    "query",
+  ]);
 
   /**
    * Reports whether the platform can be reached with the current settings.
@@ -4086,6 +4096,18 @@ export class ObservabilityDestinationEntrypoint<
    */
   metrics(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
     return Promise.reject(unsupported("metrics"));
+  }
+  /**
+   * Answers a read-only SQL query over what a local store keeps
+   * (`[observability] store = true`). Other destinations keep this default,
+   * which answers `unsupported`.
+   *
+   * @param _request - The SQL, the time range it reads and the row cap.
+   * @returns The column names, the rows as a JSON array of arrays, and
+   *   whether rows were left out.
+   */
+  query(_request: ObservabilityQuery): Promise<ObservabilityRows> {
+    return Promise.reject(unsupported("query"));
   }
 }
 

@@ -8,9 +8,17 @@
 
 import { importSecret, verifyToken, type Tier } from "./access.ts";
 import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
+import { MAX_NAME_BODY, parseNameRequest } from "./name-request.ts";
+import { keyBytes, type RecordAnswer } from "./records.ts";
+import { formatId } from "./ids.ts";
+import { parseVectorManifest, VECTOR_MANIFEST_KEY, type VectorManifest } from "./vector-files.ts";
+import { MAX_VECTOR_BODY, parseVectorRequest } from "./vector-request.ts";
 import {
   FooterCache,
+  lookupNames,
   lookupPrefixes,
+  lookupRecords,
+  lookupVectors,
   MANIFEST_KEY,
   parseManifest,
   r2Blocks,
@@ -23,6 +31,15 @@ export const BASE_PATH = "/catalog";
 
 /** Path of the batched lookup. */
 export const LOOKUP_PATH = `${BASE_PATH}/v1/lookup`;
+
+/** Path of autocomplete requests. */
+export const NAMES_PATH = `${BASE_PATH}/v1/names`;
+
+/** Path of the records route. */
+export const RECORDS_PATH = `${BASE_PATH}/v1/records`;
+
+/** Path of the vectors route. */
+export const VECTORS_PATH = `${BASE_PATH}/v1/vectors`;
 
 /** Seconds a manifest is trusted before it is read again. */
 const MANIFEST_TTL = 300;
@@ -137,6 +154,43 @@ async function liveManifest(env: Env, now: number): Promise<Manifest | undefined
   return manifest;
 }
 
+/** The vector manifest last read, and when. */
+let vectorCache: { manifest: VectorManifest | undefined; at: number } | undefined;
+
+/**
+ * The live vector manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param env - Bindings.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveVectorManifest(env: Env, now: number): Promise<VectorManifest | undefined> {
+  if (vectorCache !== undefined && now - vectorCache.at < MANIFEST_TTL) return vectorCache.manifest;
+  let manifest: VectorManifest | undefined;
+  const object = await env.CATALOG.get(VECTOR_MANIFEST_KEY);
+  if (object !== null) {
+    try {
+      manifest = parseVectorManifest(await object.json());
+    } catch {
+      manifest = undefined;
+    }
+  }
+  vectorCache = { manifest, at: now };
+  return manifest;
+}
+
+/**
+ * Bytes as base64.
+ *
+ * @param bytes - The bytes.
+ * @returns Standard base64 with padding.
+ */
+function base64(bytes: Uint8Array): string {
+  let text = "";
+  for (const b of bytes) text += String.fromCharCode(b);
+  return btoa(text);
+}
+
 /**
  * Reads and validates the manifest.
  *
@@ -164,23 +218,9 @@ async function readManifest(env: Env): Promise<Manifest | undefined> {
  * @returns The response.
  */
 async function lookup(request: Request, env: Env, deps: Deps): Promise<Response> {
-  let secret = secrets.get(env.TOKEN_SECRET);
-  if (secret === undefined) {
-    secret = importSecret(env.TOKEN_SECRET);
-    secrets.set(env.TOKEN_SECRET, secret);
-  }
   const now = deps.now();
-  const token = await verifyToken(await secret, request.headers.get("authorization"), now);
-  if (token === undefined)
-    return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
-  const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
-  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
-  if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
-    return reply("expected application/json\n", 415);
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (declared > MAX_BODY) return reply("body too large\n", 413);
-  const body = await readCapped(request, MAX_BODY);
-  if (body === undefined) return reply("body too large\n", 413);
+  const body = await authorizedBody(request, env, now, MAX_BODY);
+  if (body instanceof Response) return body;
   const parsed = parseLookupRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const manifest = await liveManifest(env, now);
@@ -191,6 +231,151 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
     rows[formatPrefix(prefix)] = found.map((r) => [hex(r.key), r.scheme, hex(r.cid)]);
   return json({ generation: manifest.generation, rows }, 200);
 }
+
+/**
+ * Answers a batch of record reads: the body is a lookup body whose
+ * prefixes are the first 20 bits of catalog ids.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: the records under each prefix.
+ */
+async function records(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseLookupRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveManifest(env, now);
+  if (manifest === undefined) return reply("catalog not loaded\n", 503);
+  const results = await lookupRecords(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  const out: Record<string, RecordAnswer[]> = {};
+  const truncated: string[] = [];
+  for (const [prefix, found] of results) {
+    out[formatPrefix(prefix)] = found.records;
+    if (found.truncated) truncated.push(formatPrefix(prefix));
+  }
+  return json({ generation: manifest.generation, records: out, truncated }, 200);
+}
+
+/**
+ * Answers a batch of vector reads: one model and the first 20 bits of
+ * work ids. Each vector comes back as the work's id, its int8 bytes in
+ * base64 and the scale that turns them back into floats.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: the model's vectors under each prefix.
+ */
+async function vectors(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_VECTOR_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseVectorRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveVectorManifest(env, now);
+  if (manifest === undefined) return reply("vectors not loaded\n", 503);
+  // Own properties only: a model named like an Object member is unknown.
+  const model = Object.hasOwn(manifest.models, parsed.request.model)
+    ? manifest.models[parsed.request.model]
+    : undefined;
+  if (model === undefined) return json({ error: "model" }, 404);
+  const results = await lookupVectors(parsed.request.prefixes, model, deps.readBlock, footers);
+  const out: Record<string, [string, string, number][]> = {};
+  const truncated: string[] = [];
+  for (const [prefix, found] of results) {
+    out[formatPrefix(prefix)] = found.vectors.map((v) => [
+      formatId({ kind: "work", bytes: keyBytes(v.key) }),
+      base64(new Uint8Array(v.vector.buffer, v.vector.byteOffset, v.vector.length)),
+      v.scale,
+    ]);
+    if (found.truncated) truncated.push(formatPrefix(prefix));
+  }
+  return json(
+    {
+      generation: manifest.generation,
+      model: parsed.request.model,
+      dims: model.dims,
+      vectors: out,
+      truncated,
+    },
+    200,
+  );
+}
+
+/**
+ * Checks a POST's token, rate limit and content type, then reads its body.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param now - Current time in seconds.
+ * @param cap - Longest body accepted, in bytes.
+ * @returns The body, or the refusal to send.
+ */
+async function authorizedBody(
+  request: Request,
+  env: Env,
+  now: number,
+  cap: number,
+): Promise<string | Response> {
+  let secret = secrets.get(env.TOKEN_SECRET);
+  if (secret === undefined) {
+    secret = importSecret(env.TOKEN_SECRET);
+    secrets.set(env.TOKEN_SECRET, secret);
+  }
+  const token = await verifyToken(await secret, request.headers.get("authorization"), now);
+  if (token === undefined)
+    return reply("missing or invalid token\n", 401, { "www-authenticate": "Bearer" });
+  const { success } = await LIMITS[token.tier](env).limit({ key: token.key });
+  if (!success) return reply("rate limit reached\n", 429, { "retry-after": "60" });
+  if (!(request.headers.get("content-type") ?? "").startsWith("application/json"))
+    return reply("expected application/json\n", 415);
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > cap) return reply("body too large\n", 413);
+  const body = await readCapped(request, cap);
+  if (body === undefined) return reply("body too large\n", 413);
+  return body;
+}
+
+/**
+ * Answers an autocomplete request. The typed text is used and dropped,
+ * never logged.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: each entry as [name, kind code, catalog id hex].
+ */
+async function names(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_NAME_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseNameRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveManifest(env, now);
+  if (manifest === undefined) return reply("catalog not loaded\n", 503);
+  const found = await lookupNames(parsed.request, manifest, deps.readBlock, footers);
+  return json(
+    {
+      generation: manifest.generation,
+      entries: found.map((e) => [e.name === "" ? e.key : e.name, e.kind, hex(e.cid)]),
+    },
+    200,
+  );
+}
+
+/** The POST routes, by path. */
+const POST_ROUTES: ReadonlyMap<
+  string,
+  (request: Request, env: Env, deps: Deps) => Promise<Response>
+> = new Map([
+  [LOOKUP_PATH, lookup],
+  [NAMES_PATH, names],
+  [RECORDS_PATH, records],
+  [VECTORS_PATH, vectors],
+]);
 
 /**
  * Reads a request body as text, stopping once it passes a cap, so a body
@@ -241,9 +426,10 @@ export async function handle(
   },
 ): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname === LOOKUP_PATH) {
+  const post = POST_ROUTES.get(url.pathname);
+  if (post !== undefined) {
     if (request.method !== "POST") return reply("method not allowed\n", 405, { allow: "POST" });
-    return lookup(request, env, deps);
+    return post(request, env, deps);
   }
   if (request.method !== "GET" && request.method !== "HEAD")
     return reply("method not allowed\n", 405, { allow: "GET, HEAD" });

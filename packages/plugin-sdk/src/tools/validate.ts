@@ -136,6 +136,12 @@ export type Manifest = {
     max_record_bytes?: number;
     /** Longest a record waits before its batch is sent, in seconds (1 to 60; default 10). */
     flush_interval?: number;
+    /**
+     * Whether the plugin is a local store: it receives every signal whose
+     * `persist` setting is on and answers observability queries. A store
+     * binds at least one bucket and reaches no network.
+     */
+    store?: boolean;
   };
   /**
    * `[ai]` — model tasks the plugin serves on its `ai` entrypoint and the
@@ -956,6 +962,7 @@ const OBSERVABILITY_KEYS = new Set([
   "max_batch_records",
   "max_record_bytes",
   "flush_interval",
+  "store",
 ]);
 
 /** Signals an `[observability]` table may list. */
@@ -1100,6 +1107,12 @@ function validateObservability(m: Manifest): void {
     throw new Error(
       "plugin.toml: an observability destination binds a database or bucket only with no network access",
     );
+  }
+  if (table.store != null && typeof table.store !== "boolean") {
+    throw new Error("plugin.toml: `[observability].store` must be a boolean");
+  }
+  if (table.store === true && ((m.buckets ?? []).length === 0 || reachesNetwork)) {
+    throw new Error("plugin.toml: an observability store binds a bucket and reaches no network");
   }
 }
 

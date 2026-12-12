@@ -185,6 +185,22 @@ export const MAX_OBSERVABILITY_MESSAGE_BYTES = 1024 as const;
  */
 export const MAX_OBSERVABILITY_RETRY_AFTER_MS = 300000 as const;
 
+/** Largest `ObservabilityQuery.sql`, in UTF-8 bytes. */
+export const MAX_OBSERVABILITY_QUERY_SQL_BYTES = 16384 as const;
+
+/** Most rows one `ObservabilityDestination.query` answer carries. */
+export const MAX_OBSERVABILITY_QUERY_ROWS = 10000 as const;
+
+/**
+ * Largest `ObservabilityRows.rows`, in bytes (480 KiB), so the answer
+ * fits the 512 KiB a call to a workerd guest may hold; a store cuts the
+ * rows to fit and sets `truncated`.
+ */
+export const MAX_OBSERVABILITY_QUERY_REPLY_BYTES = 491520 as const;
+
+/** Most columns one `ObservabilityDestination.query` answer carries. */
+export const MAX_OBSERVABILITY_QUERY_COLUMNS = 256 as const;
+
 /**
  * Most `GenreLabel` paths one title record carries; the host keeps the first
  * this many.

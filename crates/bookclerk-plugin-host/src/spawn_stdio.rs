@@ -1274,15 +1274,20 @@ pub(crate) struct SiblingIdentities {
 }
 
 impl SiblingIdentities {
-    /// Ask each recorded group whose start time still matches to stop (SIGTERM).
-    ///
-    /// Unix only: Windows has no SIGTERM, so the vat closes the transport instead.
+    /// Ask the native guest's group, if its start time still matches, to
+    /// stop (SIGTERM). Unix only.
     #[cfg(unix)]
-    pub(crate) fn terminate_matching(&self) {
-        if let Some(identity) = &self.gateway {
+    pub(crate) fn terminate_guest(&self) {
+        if let Some(identity) = &self.guest {
             identity.terminate_if_same();
         }
-        if let Some(identity) = &self.guest {
+    }
+
+    /// Ask the gateway's group, if its start time still matches, to stop
+    /// (SIGTERM). Unix only.
+    #[cfg(unix)]
+    pub(crate) fn terminate_gateway(&self) {
+        if let Some(identity) = &self.gateway {
             identity.terminate_if_same();
         }
     }

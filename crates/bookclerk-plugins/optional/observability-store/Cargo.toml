@@ -1,0 +1,41 @@
+[package]
+name = "bookclerk-plugin-observability-store"
+description = "Local observability store: keeps logs, traces and metrics as Parquet and answers SQL over them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+keywords = ["bookclerk", "bookclerk-plugin", "observability", "parquet"]
+
+[package.metadata.bookclerk]
+api_version = 3
+kind = "integration"
+id = "store"
+display_name = "Observability store"
+
+[[bin]]
+name = "bookclerk-plugin-observability-store"
+path = "src/main.rs"
+
+[dependencies]
+async-trait.workspace = true
+bookclerk-plugin-sdk.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+datafusion = { version = "56", default-features = false, features = ["sql", "datetime_expressions", "string_expressions", "regex_expressions", "unicode_expressions"] }
+opentelemetry-proto.workspace = true
+parquet = { version = "60", default-features = false, features = ["arrow", "zstd"] }
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+bookclerk-plugin-abi.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true
