@@ -45,7 +45,7 @@ export const TOOLS: readonly ToolSpec[] = [
     name: "lookup_identifier",
     title: "Look up an identifier",
     description:
-      "Finds the catalog editions an identifier belongs to (ISBN-10 or -13, OCLC number, LCCN, Open Library id or ASIN) and returns their records.",
+      "Finds the catalog editions an identifier belongs to (ISBN-10 or -13, OCLC number, LCCN, Open Library id or ASIN) and returns their records. Ids listed under incomplete were cut short by the read budget, so their records may be missing or partial.",
     inputSchema: {
       type: "object",
       properties: {
@@ -79,7 +79,7 @@ export const TOOLS: readonly ToolSpec[] = [
     name: "get_records",
     title: "Get records",
     description:
-      "Returns the catalog records (edition, work with its editions, or person) for up to 20 catalog ids.",
+      "Returns the catalog records (edition, work with its editions, or person) for up to 20 catalog ids. Ids listed under incomplete were cut short by the read budget, so their records may be missing or a work's editions may stop early.",
     inputSchema: {
       type: "object",
       properties: {
@@ -146,7 +146,13 @@ export function checkToolCall(
       const out: CatalogId[] = [];
       for (const text of ids) {
         const id = typeof text === "string" ? parseId(text) : undefined;
-        if (id === undefined) return { error: `${String(text).slice(0, 40)} is not a catalog id.` };
+        if (id === undefined)
+          return {
+            error:
+              typeof text === "string"
+                ? `${JSON.stringify(text.slice(0, 40))} is not a catalog id.`
+                : "Every id must be a string.",
+          };
         out.push(id);
       }
       return { tool: "get_records", ids: out };

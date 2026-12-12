@@ -169,6 +169,7 @@ describe("MCP answers", () => {
       ["get_records", { ids: [] }],
       ["get_records", { ids: ["nope"] }],
       ["get_records", { ids: ["x"], more: 1 }],
+      ["get_records", { ids: [{ toString: null }] }],
     ] as const) {
       const got = await call(tool, args);
       assert.equal(got.isError, true, `${tool} ${JSON.stringify(args)}`);
@@ -183,5 +184,50 @@ describe("MCP answers", () => {
       { ...ctx, manifest: undefined },
     );
     assert.equal(unloaded.isError, true);
+  });
+
+  it("lists ids whose prefix the read budget cut short as incomplete", async () => {
+    // 600 people under one 20-bit prefix: more than two row groups.
+    const people = Array.from({ length: 600 }, (_, i) =>
+      Uint8Array.of(0xaa, 0xbb, 0xc0, i >> 8, i & 0xff, ...new Array<number>(11).fill(4)),
+    );
+    const dense = new Map<string, Uint8Array>();
+    const list = [
+      ...nameFiles(
+        buildNameRun(
+          people.map((cid) => ({
+            key: recordKey(cid),
+            name: '{"name":"P"}',
+            kind: RECORD_KINDS.person,
+            cid,
+          })),
+        ),
+        100_000,
+        undefined,
+        RECORD_LAYOUT,
+      ),
+    ].map(({ first, bytes }, i) => {
+      const path = nameFilePath(generation, "records", 0, i);
+      dense.set(path, bytes);
+      return { path, first, size: bytes.length };
+    });
+    const denseCtx: McpContext = {
+      manifest: { ...manifest, records: list },
+      readBlock: async (path, i) =>
+        (dense.get(path) ?? new Uint8Array()).subarray(i * BLOCK, (i + 1) * BLOCK),
+      footers: new FooterCache(),
+    };
+    const first = formatId({ kind: "person", bytes: people[0] ?? new Uint8Array() });
+    const last = formatId({ kind: "person", bytes: people[599] ?? new Uint8Array() });
+    const got = await call("get_records", { ids: [first, last] }, denseCtx);
+    assert.equal(got.isError, false);
+    const records = got.structuredContent?.["records"] as { id: string }[];
+    assert.deepEqual(
+      records.map((r) => r.id),
+      [first],
+    );
+    assert.deepEqual(got.structuredContent?.["incomplete"], [first, last]);
+    const whole = await call("get_records", { ids: [formatId({ kind: "person", bytes: person })] });
+    assert.deepEqual(whole.structuredContent?.["incomplete"], []);
   });
 });

@@ -163,8 +163,7 @@ holds each row group's key range, so a reader:
 3. reads the record from the record file of the id's bucket.
 
 Nodes send the first 20 bits of each key, never the key or the
-identifier. The Worker answers with every row under that prefix (about
-100) and the node keeps the one that matches, so the Worker learns a set
+identifier. The Worker answers with every row under that prefix (about 100) and the node keeps the one that matches, so the Worker learns a set
 of about 100 identifiers, not which one a library holds.
 
 ### Name index
@@ -243,7 +242,7 @@ kind code and catalog id:
 - One request reads at most four row groups (about 280 KB), so a broad
   prefix with a rare kind returns what those groups hold rather than
   reading a large part of a set. These requests carry the typed
-text, so unlike hashed lookups the Worker sees them; they are not logged.
+  text, so unlike hashed lookups the Worker sees them; they are not logged.
 
 The import builds the files from name runs: each decoding step writes one
 run per set (and one of records, see [Records](#records)) beside its
@@ -353,6 +352,10 @@ no initialize handshake. It serves `server/discover`, `tools/list` and
   text, by spelling or by sound (the autocomplete files).
 - `get_records`: records for up to 20 catalog ids.
 
+Both record tools read whole 20-bit prefixes under the REST route's read
+budget and list under `incomplete` the ids whose prefix the budget cut
+short, so an agent can tell a missing record from one never read.
+
 The endpoint takes the same bearer tokens and rate limits as the REST
 routes, checks the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`
 headers against the body, and refuses any request with an `Origin`
@@ -379,16 +382,16 @@ editions are kept in full.
 
 Measured on a 40 MB slice of a real editions dump (184,569 editions):
 
-| Step | Result |
-| --- | --- |
-| Decoding | about 70 MB of text a second |
-| Identifiers | 2.26 per edition |
-| Index size | 36.9 bytes a row (about 4.8 GB for the full dump's identifiers) |
-| Title keys | 2.8 rows an edition on the sample, against 2.3 identifier rows; the index roughly doubles before titles fold into works |
-| Series keys | 16% of editions carry a series; 0.39 rows an edition after folding into works |
-| Records | about 280 bytes an edition with its work link, as JSON (about 12 GB); about 115 with typed columns |
-| Index write | 2 s per 416,000 rows with hyparquet-writer |
-| Lookup | 55 KB read after the footer, about 5 ms to decode |
+| Step        | Result                                                                                                                  |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Decoding    | about 70 MB of text a second                                                                                            |
+| Identifiers | 2.26 per edition                                                                                                        |
+| Index size  | 36.9 bytes a row (about 4.8 GB for the full dump's identifiers)                                                         |
+| Title keys  | 2.8 rows an edition on the sample, against 2.3 identifier rows; the index roughly doubles before titles fold into works |
+| Series keys | 16% of editions carry a series; 0.39 rows an edition after folding into works                                           |
+| Records     | about 280 bytes an edition with its work link, as JSON (about 12 GB); about 115 with typed columns                      |
+| Index write | 2 s per 416,000 rows with hyparquet-writer                                                                              |
+| Lookup      | 55 KB read after the footer, about 5 ms to decode                                                                       |
 
 DuckDB writes the same files about twelve times faster, but needs a job
 outside Workers; the Workflow writes them itself.

@@ -2344,6 +2344,12 @@ The tests and corpora live in `tools/catalog/` (see the
     gives the same outcome (call, notification or refusal) and, for a
     refusal, the same JSON-RPC code and HTTP status; headers are compared
     after base64 decoding.
+  - Tool arguments: `mcp-tools.fuzz.test.ts`, `corpus/mcp_tool_call/`.
+    An independent reading of each tool's argument names, types and
+    lengths, and of catalog ids by their own alphabet, accepts exactly the
+    same calls with the same values; identifier values and name requests
+    go to `normalize` and `parseNameRequest`, fuzzed above against their
+    own oracles. No argument may make `checkToolCall` throw.
 - **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
   It reads the `Content-Range` header of each range of the dump the import
   fetches.

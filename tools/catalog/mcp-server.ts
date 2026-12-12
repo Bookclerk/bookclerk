@@ -78,20 +78,26 @@ function toolResult(id: McpId, data: Record<string, unknown> | string, isError =
  * @param ids - Catalog ids.
  * @param ctx - Files and caches.
  * @param manifest - The live manifest.
- * @returns The records found, in id order.
+ * @returns The records found, in id order, and the ids whose prefix the
+ *   read budget cut short: such an id may be missing although it exists,
+ *   or be a work whose edition links stop early.
  */
 async function recordsFor(
   ids: readonly CatalogId[],
   ctx: McpContext,
   manifest: Manifest,
-): Promise<RecordAnswer[]> {
+): Promise<{ records: RecordAnswer[]; incomplete: string[] }> {
   const wanted = new Set(ids.map(formatId));
   const prefixes = [...new Set(ids.map((id) => keyPrefix(id.bytes)))];
   const found = await lookupRecords(prefixes, manifest, ctx.readBlock, ctx.footers);
-  const out: RecordAnswer[] = [];
-  for (const { records } of found.values())
-    for (const record of records) if (wanted.has(record.id)) out.push(record);
-  return out;
+  const records: RecordAnswer[] = [];
+  const cut = new Set<number>();
+  for (const [prefix, { records: rows, truncated }] of found) {
+    if (truncated) cut.add(prefix);
+    for (const record of rows) if (wanted.has(record.id)) records.push(record);
+  }
+  const incomplete = [...new Set(ids.filter((id) => cut.has(keyPrefix(id.bytes))).map(formatId))];
+  return { records, incomplete };
 }
 
 /** Name kind by stored kind code, exact and phonetic. */
@@ -125,10 +131,11 @@ async function runTool(
           (r) => compareBytes(r.key, key) === 0 && r.scheme === SCHEMES[call.identifier.scheme],
         )
         .map((r): CatalogId => ({ kind: "edition", bytes: r.cid }));
-      return {
-        identifier: call.identifier,
-        records: editions.length === 0 ? [] : await recordsFor(editions, ctx, manifest),
-      };
+      const read =
+        editions.length === 0
+          ? { records: [], incomplete: [] }
+          : await recordsFor(editions, ctx, manifest);
+      return { identifier: call.identifier, ...read };
     }
     case "search_names": {
       const found = await lookupNames(call.request, manifest, ctx.readBlock, ctx.footers);
@@ -144,7 +151,7 @@ async function runTool(
       };
     }
     case "get_records":
-      return { records: await recordsFor(call.ids, ctx, manifest) };
+      return await recordsFor(call.ids, ctx, manifest);
   }
 }
 
