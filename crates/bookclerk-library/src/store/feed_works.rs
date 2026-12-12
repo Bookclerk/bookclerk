@@ -110,8 +110,8 @@ fn stamp(at: DateTime<Utc>) -> String {
 ///
 /// # Returns
 ///
-/// [`EDITION_LOOKUP_BASE_BACKOFF`] doubled per earlier failure, at most
-/// [`EDITION_LOOKUP_MAX_BACKOFF`].
+/// `EDITION_LOOKUP_BASE_BACKOFF` (one minute) doubled per earlier failure, at most
+/// `EDITION_LOOKUP_MAX_BACKOFF` (one hour).
 pub fn edition_lookup_backoff(attempts: u32) -> Duration {
     let doublings = attempts.saturating_sub(1).min(16);
     let wait = EDITION_LOOKUP_BASE_BACKOFF * (1_i32 << doublings);
