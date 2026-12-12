@@ -16,7 +16,7 @@ plugin. The design is in the
 
 | File | What it does |
 | --- | --- |
-| `worker.ts` | The Worker: health check, `robots.txt`, the batched lookup, autocomplete, records and vectors |
+| `worker.ts` | The Worker: health check, `robots.txt`, the batched lookup, autocomplete, records, vectors and MCP |
 | `access.ts` | Signed access tokens and their tiers |
 | `lookup-request.ts` | Sans-IO parser for lookup request bodies |
 | `storage.ts` | The manifest and index files in the private bucket, read in cached blocks |
@@ -32,6 +32,9 @@ plugin. The design is in the
 | `vector-request.ts` | Sans-IO parser for vector request bodies |
 | `vector-pack.ts` | Packs an embedding job's output lines into vector files |
 | `work-texts.ts` | The text each work is embedded from |
+| `mcp-request.ts` | Sans-IO checks of an MCP POST: JSON-RPC body and transport headers |
+| `mcp-tools.ts` | The MCP tools' descriptions and argument checks |
+| `mcp-server.ts` | Answers MCP discovery, the tool list and tool calls over the catalog files |
 | `ol-dump.ts` | Sans-IO parser for Open Library dump lines |
 | `inflate.ts` | Resumable gzip decoder that stops at DEFLATE block boundaries |
 | `parquet-index.ts` | The identifier index as Parquet files: writing and lookups by row group |

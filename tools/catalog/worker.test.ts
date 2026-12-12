@@ -38,6 +38,7 @@ import worker, {
   NAMES_PATH,
   readCapped,
   RECORDS_PATH,
+  MCP_PATH,
   VECTORS_PATH,
   type Deps,
   type Env,
@@ -402,6 +403,92 @@ describe("worker", () => {
     assert.equal((await ask({ prefix: "!!" })).status, 400);
     const get = await handle(new Request(`https://api.bookclerk.app${NAMES_PATH}`), env(), deps);
     assert.equal(get.status, 405);
+  });
+
+  it("answers MCP over stateless HTTP with plain JSON", async () => {
+    const meta = {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities": {},
+    };
+    const post = async (
+      body: Record<string, unknown>,
+      extra: Record<string, string> = {},
+    ): Promise<Response> => {
+      const method = typeof body["method"] === "string" ? body["method"] : "";
+      const params = (body["params"] ?? {}) as Record<string, unknown>;
+      return handle(
+        new Request(`https://api.bookclerk.app${MCP_PATH}`, {
+          method: "POST",
+          headers: {
+            authorization: await bearer("plugin-7"),
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-method": method,
+            "mcp-protocol-version": "2026-07-28",
+            ...(typeof params["name"] === "string" ? { "mcp-name": params["name"] } : {}),
+            ...extra,
+          },
+          body: JSON.stringify(body),
+        }),
+        env(),
+        deps,
+      );
+    };
+    const list = await post({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/list",
+      params: { _meta: meta },
+    });
+    assert.equal(list.status, 200);
+    assert.equal(list.headers.get("mcp-session-id"), null);
+    const listed = (await list.json()) as { id: number; result: { tools: { name: string }[] } };
+    assert.equal(listed.id, 1);
+    assert.equal(listed.result.tools.length, 3);
+    const search = await post({
+      jsonrpc: "2.0",
+      id: "s",
+      method: "tools/call",
+      params: { name: "search_names", arguments: { text: "hob" }, _meta: meta },
+    });
+    const found = (await search.json()) as {
+      result: { isError: boolean; structuredContent: { names: { name: string }[] } };
+    };
+    assert.equal(found.result.isError, false);
+    assert.ok(found.result.structuredContent.names.length > 0);
+    const notification = await post({
+      jsonrpc: "2.0",
+      method: "notifications/cancelled",
+      params: {},
+    });
+    assert.equal(notification.status, 202);
+    assert.equal(await notification.text(), "");
+    const mismatch = await post(
+      { jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: meta } },
+      { "mcp-method": "tools/call" },
+    );
+    assert.equal(mismatch.status, 400);
+    assert.equal(((await mismatch.json()) as { error: { code: number } }).error.code, -32020);
+    const unknown = await post({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "prompts/list",
+      params: { _meta: meta },
+    });
+    assert.equal(unknown.status, 404);
+    const browser = await post(
+      { jsonrpc: "2.0", id: 4, method: "tools/list", params: { _meta: meta } },
+      { origin: "https://evil.example" },
+    );
+    assert.equal(browser.status, 403);
+    const get = await handle(new Request(`https://api.bookclerk.app${MCP_PATH}`), env(), deps);
+    assert.equal(get.status, 405);
+    const anonymous = await handle(
+      new Request(`https://api.bookclerk.app${MCP_PATH}`, { method: "POST", body: "{}" }),
+      env(),
+      deps,
+    );
+    assert.equal(anonymous.status, 401);
   });
 
   it("answers vector reads by work id prefix", async () => {

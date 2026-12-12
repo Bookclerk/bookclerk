@@ -2335,6 +2335,21 @@ The tests and corpora live in `tools/catalog/` (see the
     a 32-bit scale that is neither 0 nor infinite) accepts exactly the
     same lines and yields the same key and values, which quantize within
     the int8 range.
+- **MCP requests** (`parseMcpRequest` in `mcp-request.ts`, tool arguments
+  in `checkToolCall` in `mcp-tools.ts`). It reads the JSON-RPC body of an
+  MCP POST and the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`
+  headers that must agree with it.
+  - Test and corpus: `mcp-request.fuzz.test.ts`, `corpus/mcp_request/`.
+  - Oracle: an independent reading of the 2026-07-28 transport rules
+    gives the same outcome (call, notification or refusal) and, for a
+    refusal, the same JSON-RPC code and HTTP status; headers are compared
+    after base64 decoding.
+  - Tool arguments: `mcp-tools.fuzz.test.ts`, `corpus/mcp_tool_call/`.
+    An independent reading of each tool's argument names, types and
+    lengths, and of catalog ids by their own alphabet, accepts exactly the
+    same calls with the same values; identifier values and name requests
+    go to `normalize` and `parseNameRequest`, fuzzed above against their
+    own oracles. No argument may make `checkToolCall` throw.
 - **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
   It reads the `Content-Range` header of each range of the dump the import
   fetches.
