@@ -9,8 +9,9 @@ use async_trait::async_trait;
 use bookclerk_plugin_abi::observability::{checked_query_rows, QueryCell};
 use bookclerk_plugin_sdk::{
     ByteRange, CopyResult, Destination, ListOptions, ListPage, ObjectInfo, ObjectMetadata,
-    ObservabilityBatch, ObservabilityEncoding, ObservabilityOutcome, ObservabilityQuery,
-    PluginError, PluginErrorCode, PutResult, ReadResult, WriteOptions,
+    ObservabilityBatch, ObservabilityEncoding, ObservabilityHotReply, ObservabilityHotRequest,
+    ObservabilityOutcome, ObservabilityQuery, PluginError, PluginErrorCode, PutResult, ReadResult,
+    WriteOptions,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -138,7 +139,7 @@ fn store() -> (Store, Rc<Objects>) {
     let objects = Rc::new(Objects::default());
     let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
     (
-        Store::new(Some(bucket), StoreSettings::default(), 0xab),
+        Store::new(Some(bucket), StoreSettings::default(), 0xab, None),
         objects,
     )
 }
@@ -159,6 +160,7 @@ fn query(sql: &str) -> ObservabilityQuery {
         start_time_unix_nano: 0,
         end_time_unix_nano: 0,
         max_rows: 100,
+        ..ObservabilityQuery::default()
     }
 }
 
@@ -354,7 +356,7 @@ async fn a_full_memory_drops_the_oldest_when_files_cannot_be_written() {
         memory_mib: 1,
         ..StoreSettings::default()
     };
-    let store = Store::new(Some(bucket), settings, 1);
+    let store = Store::new(Some(bucket), settings, 1, None);
     let big = "x".repeat(64 * 1024);
     for i in 0..40 {
         store
@@ -403,12 +405,77 @@ async fn retention_deletes_files_past_their_days() {
         .map
         .borrow_mut()
         .insert("logs/notes.txt".into(), b"not ours".to_vec());
-    assert_eq!(store.retention(NOW_MS).await.expect("retention"), 1);
+    let report = store.maintain(NOW_MS).await.expect("maintain");
+    assert_eq!((report.deleted, report.merged), (1, 1), "{report:?}");
     let left = keys(&objects);
-    assert_eq!(left.len(), 2, "{left:?}");
-    assert!(left.iter().any(|k| k.starts_with("metrics/")));
-    // The tick runs retention at most once an hour.
-    store.tick(NOW_MS + 1).await;
+    // The stray key, the metrics file and its hourly rollup.
+    assert_eq!(left.len(), 3, "{left:?}");
+    assert!(left.iter().any(|k| k.ends_with("-h.parquet")));
+    assert_eq!(rows(&store, "SELECT name FROM metrics").await.len(), 4);
+    // The next pass deletes the file the rollup covers.
+    let report = store.maintain(NOW_MS + 2).await.expect("maintain");
+    assert_eq!((report.deleted, report.merged), (1, 0), "{report:?}");
+    assert_eq!(keys(&objects).len(), 2);
+    // The tick runs a pass, then none until an hour has passed.
+    store.tick(NOW_MS + 3).await;
+    store.tick(NOW_MS + 4).await;
+    assert_eq!(keys(&objects).len(), 2);
+}
+
+#[tokio::test]
+async fn merged_files_answer_the_same_rows_and_replace_theirs_a_pass_later() {
+    let (store, objects) = store();
+    let hour = 3_600_000_000_000;
+    for (at, body) in [(NOW_NS - 2 * hour, "a"), (NOW_NS - 2 * hour + 5, "b")] {
+        store
+            .receive(Table::Logs, &batch(logs_request(&[(at, body)])), NOW_MS)
+            .await;
+        store.flush(NOW_MS).await;
+    }
+    assert_eq!(keys(&objects).len(), 2);
+    let sql = "SELECT body FROM logs ORDER BY body";
+    let before = rows(&store, sql).await;
+    let report = store.maintain(NOW_MS).await.expect("maintain");
+    assert_eq!((report.deleted, report.merged), (0, 1));
+    assert_eq!(keys(&objects).len(), 3);
+    assert_eq!(
+        rows(&store, sql).await,
+        before,
+        "the merged file covers its inputs"
+    );
+    let report = store.maintain(NOW_MS + 1).await.expect("maintain");
+    assert_eq!((report.deleted, report.merged), (2, 0));
+    let left = keys(&objects);
+    assert_eq!(left.len(), 1);
+    assert!(left[0].ends_with("-c.parquet"), "{left:?}");
+    assert_eq!(rows(&store, sql).await, before);
+}
+
+#[tokio::test]
+async fn the_cache_answers_without_the_bucket() {
+    let dir = std::env::temp_dir().join(format!("bookclerk-store-tests-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let store = Store::new(
+        Some(bucket),
+        StoreSettings::default(),
+        0xab,
+        Some(dir.clone()),
+    );
+    store
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS, "cached")])),
+            NOW_MS,
+        )
+        .await;
+    store.flush(NOW_MS).await;
+    let key = keys(&objects).pop().expect("key");
+    // Spoil the bucket's copy: the query reads the cached one.
+    objects.map.borrow_mut().insert(key, b"spoiled".to_vec());
+    assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -445,7 +512,7 @@ async fn bad_batches_and_requests_are_refused() {
 
 #[tokio::test]
 async fn without_a_bucket_rows_stay_in_memory_and_health_says_so() {
-    let store = Store::new(None, StoreSettings::default(), 1);
+    let store = Store::new(None, StoreSettings::default(), 1, None);
     store
         .receive(
             Table::Logs,
@@ -454,7 +521,7 @@ async fn without_a_bucket_rows_stay_in_memory_and_health_says_so() {
         )
         .await;
     assert!(store.page_out(Table::Logs, NOW_MS).await.is_err());
-    assert!(store.retention(NOW_MS).await.is_err());
+    assert!(store.maintain(NOW_MS).await.is_err());
     assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 1);
     let health = store.health();
     assert!(!health.ok);
@@ -466,4 +533,121 @@ async fn without_a_bucket_rows_stay_in_memory_and_health_says_so() {
     );
     store.flush(NOW_MS).await;
     assert_eq!(keys(&objects).len(), 1);
+}
+
+/// A `hotRows` request for every table, of `max_bytes`.
+fn hot(max_bytes: u32) -> ObservabilityHotRequest {
+    ObservabilityHotRequest {
+        tables: vec!["logs".into(), "spans".into(), "metrics".into()],
+        max_bytes,
+        ..ObservabilityHotRequest::default()
+    }
+}
+
+#[tokio::test]
+async fn another_stores_memory_joins_a_query_or_pages_out() {
+    let objects = Rc::new(Objects::default());
+    let bucket = |objects: &Rc<Objects>| -> Box<dyn Destination> {
+        Box::new(MemoryBucket(Rc::clone(objects)))
+    };
+    let here = Store::new(Some(bucket(&objects)), StoreSettings::default(), 1, None);
+    let there = Store::new(Some(bucket(&objects)), StoreSettings::default(), 2, None);
+    here.receive(
+        Table::Logs,
+        &batch(logs_request(&[(NOW_NS, "here")])),
+        NOW_MS,
+    )
+    .await;
+    there
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS + 1, "there")])),
+            NOW_MS,
+        )
+        .await;
+    let sql = "SELECT body FROM logs ORDER BY body";
+    assert_eq!(
+        rows(&here, sql).await.len(),
+        1,
+        "the other store's rows are in its memory"
+    );
+
+    let ObservabilityHotReply::Rows(handed) =
+        there.hot_rows(&hot(40_960), NOW_MS).await.expect("rows")
+    else {
+        panic!("rows expected");
+    };
+    assert_eq!(handed.tables.len(), 1, "only tables holding rows");
+    let mut request = query(sql);
+    request.extra_rows = handed.tables;
+    request.skip_keys = handed.skip_keys;
+    let answer = here.query(&request, NOW_MS).await.expect("query");
+    let checked = checked_query_rows(&answer, 100).expect("checked");
+    assert_eq!(checked.rows.len(), 2);
+
+    // The other store writes the same rows out before this one reads the
+    // bucket: the answer's mark skips that file, so nothing counts twice.
+    there.flush(NOW_MS).await;
+    assert_eq!(keys(&objects).len(), 1);
+    let answer = here.query(&request, NOW_MS).await.expect("query");
+    let checked = checked_query_rows(&answer, 100).expect("checked");
+    assert_eq!(checked.rows.len(), 2, "the paged-out copy is skipped");
+    assert_eq!(rows(&here, sql).await.len(), 2, "and read without the mark");
+
+    // Too little room: the other store pages out, and its file answers.
+    there
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS + 2, "there again")])),
+            NOW_MS,
+        )
+        .await;
+    assert_eq!(
+        there.hot_rows(&hot(10), NOW_MS).await.expect("paged"),
+        ObservabilityHotReply::PagedOut
+    );
+    assert_eq!(keys(&objects).len(), 2);
+    assert_eq!(rows(&here, sql).await.len(), 3);
+
+    let mut bad = hot(10);
+    bad.tables = vec!["users".into()];
+    assert_eq!(
+        there.hot_rows(&bad, NOW_MS).await.expect_err("table").code,
+        PluginErrorCode::InvalidParams
+    );
+    let mut backwards = hot(10);
+    backwards.start_time_unix_nano = 5;
+    backwards.end_time_unix_nano = 1;
+    assert!(there.hot_rows(&backwards, NOW_MS).await.is_err());
+    let mut junk = query(sql);
+    junk.extra_rows = vec![bookclerk_plugin_sdk::ObservabilityHotTable {
+        table: "logs".into(),
+        parquet: b"PAR1nopePAR1".to_vec(),
+    }];
+    let refused = here.query(&junk, NOW_MS).await.expect_err("junk");
+    assert_eq!(refused.code, PluginErrorCode::InvalidParams);
+    assert!(
+        refused
+            .message
+            .starts_with(bookclerk_plugin_sdk::EXTRA_ROWS_REFUSED),
+        "{}",
+        refused.message
+    );
+    junk.extra_rows[0].table = "users".into();
+    assert!(here.query(&junk, NOW_MS).await.is_err());
+    let mut many = query(sql);
+    many.skip_keys = vec!["k".into(); 513];
+    assert!(here.query(&many, NOW_MS).await.is_err());
+
+    // A store without a bucket cannot page out.
+    let lost = Store::new(None, StoreSettings::default(), 3, None);
+    lost.receive(Table::Logs, &batch(logs_request(&[(NOW_NS, "x")])), NOW_MS)
+        .await;
+    assert_eq!(
+        lost.hot_rows(&hot(10), NOW_MS)
+            .await
+            .expect_err("no bucket")
+            .code,
+        PluginErrorCode::Unavailable
+    );
 }

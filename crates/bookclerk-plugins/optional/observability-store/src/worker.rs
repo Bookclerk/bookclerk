@@ -25,6 +25,8 @@ type Slot = Rc<RefCell<Option<Rc<Store>>>>;
 pub struct StoreWorker {
     /// The store, made on the first open.
     store: Slot,
+    /// Where the store keeps copies of recent files; `None` for no cache.
+    cache_dir: Option<std::path::PathBuf>,
 }
 
 /// A way to reach the worker's store from outside the RPC session, so the
@@ -43,6 +45,15 @@ impl StoreHandle {
 }
 
 impl StoreWorker {
+    /// A worker whose store caches recent files in `cache_dir`.
+    #[must_use]
+    pub fn with_cache_dir(cache_dir: Option<std::path::PathBuf>) -> Self {
+        Self {
+            cache_dir,
+            ..Self::default()
+        }
+    }
+
     /// A handle on the store this worker opens.
     #[must_use]
     pub fn handle(&self) -> StoreHandle {
@@ -61,7 +72,12 @@ impl StoreWorker {
             store.rebind(bucket, settings);
             return Rc::clone(store);
         }
-        let store = Rc::new(Store::new(bucket, settings, now_ms()));
+        let store = Rc::new(Store::new(
+            bucket,
+            settings,
+            now_ms(),
+            self.cache_dir.clone(),
+        ));
         spawn_ticker(Rc::downgrade(&store));
         *slot = Some(Rc::clone(&store));
         store

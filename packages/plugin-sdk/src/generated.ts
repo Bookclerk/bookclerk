@@ -1870,6 +1870,17 @@ export interface ObservabilityDestination {
    * @returns {@link ObservabilityQueryReply}
    */
   query(request: ObservabilityQuery): Promise<ObservabilityQueryReply>;
+  /**
+   * Hand over the rows a local store holds in memory, for a query another
+   * node's store runs: the host asks every other live replica of the
+   * store, so the last minutes from every node show at once. A store
+   * whose rows do not fit `maxBytes` writes them to its files instead and
+   * answers `pagedOut`; other destinations answer `unsupported`.
+   *
+   * @param request - The tables and the time range.
+   * @returns {@link ObservabilityHotReply}
+   */
+  hotRows(request: ObservabilityHotRequest): Promise<ObservabilityHotReply>;
 }
 
 /**
@@ -5788,7 +5799,64 @@ export interface ObservabilityQuery {
   endTimeUnixNano: number;
   /** Most rows to answer, 1 to `maxObservabilityQueryRows`. */
   maxRows: number;
+  /**
+   * Rows other nodes' stores hold in memory (`hotRows` answers), read as
+   * part of their tables; at most `maxObservabilityQueryExtraTables`.
+   */
+  extraRows: ObservabilityHotTable[];
+  /**
+   * Files the store skips because `extraRows` already holds their rows
+   * (other stores' page-outs in flight); at most
+   * `maxObservabilityQuerySkipKeys`.
+   */
+  skipKeys: string[];
 }
+
+/** What `ObservabilityDestination.hotRows` asks a local store for. */
+export interface ObservabilityHotRequest {
+  /** Table names (`logs`, `spans`, `metrics`) whose rows to hand over. */
+  tables: string[];
+  /** Oldest record time wanted, in nanoseconds since the Unix epoch. */
+  startTimeUnixNano: number;
+  /**
+   * Record time wanted up to (exclusive), in nanoseconds since the Unix
+   * epoch; 0 for no end.
+   */
+  endTimeUnixNano: number;
+  /**
+   * Most Parquet bytes the answer may carry, at most
+   * `maxObservabilityHotRowsBytes`.
+   */
+  maxBytes: number;
+}
+
+/**
+ * One table's rows, as one zstd-compressed Parquet file in the table's
+ * columns.
+ */
+export interface ObservabilityHotTable {
+  /** The table (`logs`, `spans` or `metrics`). */
+  table: string;
+  /** The Parquet bytes. */
+  parquet: Uint8Array;
+}
+
+/** The rows a store held in memory. */
+export interface ObservabilityHotRows {
+  /** One entry per table that held rows in range. */
+  tables: ObservabilityHotTable[];
+  /**
+   * Keys of the store's files being written now, whose rows `tables`
+   * already holds; at most `maxObservabilityHotSkipKeys`.
+   */
+  skipKeys: string[];
+}
+
+/** What `ObservabilityDestination.hotRows` answered. */
+export type ObservabilityHotReply =
+  | { kind: "rows"; value: ObservabilityHotRows } // The rows in memory.
+  | { kind: "pagedOut" } // The rows did not fit `maxBytes`, so the store wrote them to its files, where the asking store reads them.
+  | { kind: "err"; value: PluginError }; // Why the store could not answer (`unsupported` for a destination that is not a store).
 
 /** The rows a query answered. */
 export interface ObservabilityRows {

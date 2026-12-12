@@ -26,6 +26,7 @@ import { PluginError } from "./errors.js";
 import type {
   NotifyDeliverabilityAdvice,
   ObservabilityOutcome,
+  ObservabilityHotReply,
   ObservabilityRows,
   NotifyDeliverabilityCheck,
   AdapterDatabaseSession as WireAdapterDatabaseSession,
@@ -558,6 +559,34 @@ function observabilitySpec<P extends { batch: unknown }>(
     ok: okObservabilityOutcome,
   });
 }
+
+/**
+ * Normalizes a store's `hotRows` answer: `{ kind: "rows", value }` with its
+ * tables' names and Parquet bytes and the skip keys as strings, or
+ * `{ kind: "pagedOut" }`. The host checks the sizes and keys.
+ *
+ * @param value - What the author's `hotRows` resolved to.
+ * @returns The hot rows reply.
+ * @throws PluginError `internal` for any other answer.
+ */
+const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
+  const v = (value ?? {}) as { kind?: unknown; value?: unknown };
+  if (v.kind === "pagedOut") return { kind: "pagedOut" };
+  if (v.kind === "rows") {
+    const rows = (v.value ?? {}) as { tables?: unknown; skipKeys?: unknown };
+    return {
+      kind: "rows",
+      value: {
+        tables: asList<{ table?: unknown; parquet?: unknown }>(rows.tables).map((t) => ({
+          table: String(t.table ?? ""),
+          parquet: t.parquet instanceof Uint8Array ? t.parquet : new Uint8Array(),
+        })),
+        skipKeys: asList<unknown>(rows.skipKeys).map((k) => String(k)),
+      },
+    };
+  }
+  throw new PluginError("internal", 'hotRows must answer { kind: "rows" } or { kind: "pagedOut" }');
+};
 
 /**
  * Normalizes a store's `query` answer: column names as strings, the rows
@@ -1559,6 +1588,16 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       stub: "observabilityDestination",
       call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), "query", [p.request]),
       ok: okObservabilityRows,
+    }),
+    hotRows: spec<
+      W.ObservabilityDestinationHotRowsParams,
+      W.ObservabilityDestinationHotRowsResults["result"]
+    >({
+      params: W.ObservabilityDestinationHotRowsParamsCodec,
+      results: W.ObservabilityDestinationHotRowsResultsCodec,
+      stub: "observabilityDestination",
+      call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), "hotRows", [p.request]),
+      ok: okObservabilityHotReply,
     }),
   },
   MetadataFiles: {

@@ -289,6 +289,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "observability_hot_rows"
+path = "fuzz_targets/observability_hot_rows.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "observability_store_file"
 path = "fuzz_targets/observability_store_file.rs"
 test = false

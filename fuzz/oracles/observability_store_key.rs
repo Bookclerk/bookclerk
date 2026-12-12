@@ -10,14 +10,21 @@
 //! reading of the key's last segment:
 //!
 //! - A key is accepted only when it starts with a kept table's folder, ends
-//!   in `.parquet`, and its file name is exactly four `-`-separated fields:
-//!   two decimal times with the first not after the second, a hexadecimal
-//!   writer and a decimal sequence, each read back to the same values.
+//!   in `.parquet`, and its file name is four `-`-separated fields (two
+//!   decimal times with the first not after the second, a hexadecimal
+//!   writer and a decimal sequence, each read back to the same values),
+//!   then optionally a fifth, the level: `c` (compacted) or `h` (hourly).
+//!   No fifth field reads as a raw file.
 //! - An accepted name overlaps its own range and none entirely past it.
 //! - A name the store would write (non-negative times) round-trips: the
 //!   key [`file_key`] writes for it parses back to the same fields.
+//! - Coverage ([`live_files`]): a file alone is read; a merged file of the
+//!   same writer and hour covers a raw sibling numbered no higher, and a
+//!   raw sibling numbered higher stays read.
 
-use bookclerk_plugin_observability_store::files::{file_key, parse_key, HourRows, HOUR_NS};
+use bookclerk_plugin_observability_store::files::{
+    file_key, live_files, parse_key, Coverage, HourRows, Level, HOUR_NS,
+};
 use bookclerk_plugin_observability_store::schema::Table;
 use datafusion::arrow::record_batch::RecordBatch;
 
@@ -45,7 +52,14 @@ pub fn check(data: &[u8]) {
         .and_then(|file| file.strip_suffix(".parquet"))
         .expect("an accepted key ends in .parquet");
     let fields: Vec<&str> = file.split('-').collect();
-    assert_eq!(fields.len(), 4, "{key:?} fields");
+    assert!(matches!(fields.len(), 4 | 5), "{key:?} fields");
+    let level = match fields.get(4) {
+        None => Level::Raw,
+        Some(&"c") => Level::Compacted,
+        Some(&"h") => Level::Hourly,
+        Some(other) => panic!("{key:?} accepted level {other:?}"),
+    };
+    assert_eq!(name.level, level, "{key:?} level");
     assert_eq!(
         fields[0].parse::<i64>().ok(),
         Some(name.first_ns),
@@ -66,7 +80,38 @@ pub fn check(data: &[u8]) {
             last_ns: name.last_ns,
             batch: RecordBatch::new_empty(name.table.schema()),
         };
-        let written = file_key(name.table, &rows, name.writer, name.seq);
-        assert_eq!(parse_key(&written), Some(name), "{written:?} round trip");
+        let written = file_key(name.table, &rows, name.writer, name.seq, name.level);
+        assert_eq!(
+            parse_key(&written),
+            Some(name.clone()),
+            "{written:?} round trip"
+        );
+    }
+    check_coverage(&name);
+}
+
+/// Checks [`live_files`] on `name` alone and beside raw siblings.
+fn check_coverage(name: &bookclerk_plugin_observability_store::files::FileName) {
+    let alone = live_files(std::slice::from_ref(name));
+    assert_eq!(
+        alone,
+        Coverage {
+            live: vec![0],
+            covered: vec![]
+        }
+    );
+    let mut lower = name.clone();
+    lower.level = Level::Raw;
+    let mut higher = lower.clone();
+    let Some(next) = name.seq.checked_add(1) else {
+        return;
+    };
+    higher.seq = next;
+    let coverage = live_files(&[name.clone(), lower, higher]);
+    if name.level == Level::Raw {
+        assert_eq!(coverage.covered, Vec::<usize>::new());
+    } else {
+        assert_eq!(coverage.live, vec![0, 2]);
+        assert_eq!(coverage.covered, vec![1]);
     }
 }

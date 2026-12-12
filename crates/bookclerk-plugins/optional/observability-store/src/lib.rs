@@ -9,9 +9,11 @@
 //! together and [`worker`] serves it as the `observabilityDestination`
 //! entrypoint.
 
+pub mod cache;
 pub mod decode;
 pub mod files;
 pub mod hot;
+pub mod maintenance;
 pub mod query;
 pub mod schema;
 pub mod settings;

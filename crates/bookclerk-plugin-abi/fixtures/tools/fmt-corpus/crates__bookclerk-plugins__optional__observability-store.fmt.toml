@@ -43,6 +43,34 @@ type = "integer"
 default = 90
 description = "Days metric data points are kept before their files are deleted."
 
+[[settings]]
+key = "logs_max_mib"
+label = "Most log files (MiB)"
+type = "integer"
+default = 1024
+description = "Space log files may take in the bucket; past it the oldest hours are deleted first. 0 for no limit."
+
+[[settings]]
+key = "traces_max_mib"
+label = "Most span files (MiB)"
+type = "integer"
+default = 1024
+description = "Space span files may take in the bucket; past it the oldest hours are deleted first. 0 for no limit."
+
+[[settings]]
+key = "metrics_max_mib"
+label = "Most metric files (MiB)"
+type = "integer"
+default = 1024
+description = "Space metric files may take in the bucket; past it the oldest hours are deleted first. 0 for no limit."
+
+[[settings]]
+key = "cache_mib"
+label = "Local file cache (MiB)"
+type = "integer"
+default = 512
+description = "Local disk kept for copies of recent files, so most queries do not wait on the bucket. 0 turns the cache off."
+
 [[buckets]]
 binding = "FILES"
 

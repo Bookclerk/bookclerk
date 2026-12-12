@@ -150,6 +150,27 @@ const maxObservabilityQueryRows :UInt32 = 10000;
 const maxObservabilityQueryReplyBytes :UInt32 = 491520;
 # Most columns one `ObservabilityDestination.query` answer carries.
 const maxObservabilityQueryColumns :UInt32 = 256;
+# Largest `ObservabilityHotRows.tables` in all, in Parquet bytes (40 KiB),
+# so one answer fits a 64 KiB node queue message once base64-encoded. A
+# store whose recent rows are larger pages them out instead and answers
+# `pagedOut`.
+const maxObservabilityHotRowsBytes :UInt32 = 40960;
+# Most keys in one `ObservabilityHotRows.skipKeys`; a store with more files
+# in flight pages out instead.
+const maxObservabilityHotSkipKeys :UInt32 = 16;
+# Most `ObservabilityQuery.extraRows` entries (32 stores, three tables
+# each).
+const maxObservabilityQueryExtraTables :UInt32 = 96;
+# Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`).
+const maxObservabilityQuerySkipKeys :UInt32 = 512;
+# How a store's `invalid_params` message starts when it cannot read the
+# `ObservabilityQuery.extraRows` another replica handed over; the host
+# then asks again without them and names those replicas partial.
+const observabilityExtraRowsRefused :Text = "extraRows";
+# The `ObservabilityHotRows.skipKeys` prefix that names files a replica
+# writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
+# skips that writer's unmerged files with this sequence or a later one.
+const observabilityHotRowsAfter :Text = "after:";
 # Most `GenreLabel` paths one title record carries; the host keeps the first
 # this many.
 const maxGenreLabels :UInt32 = 64;
@@ -1838,6 +1859,14 @@ interface ObservabilityDestination {
   query @4 (
       request :ObservabilityQuery  # The SQL and the time range it reads.
   ) -> (result :ObservabilityQueryReply);
+  # Hand over the rows a local store holds in memory, for a query another
+  # node's store runs: the host asks every other live replica of the
+  # store, so the last minutes from every node show at once. A store
+  # whose rows do not fit `maxBytes` writes them to its files instead and
+  # answers `pagedOut`; other destinations answer `unsupported`.
+  hotRows @5 (
+      request :ObservabilityHotRequest  # The tables and the time range.
+  ) -> (result :ObservabilityHotReply);
 }
 
 # Host-served inbound webhooks, granted through `Bindings.webhooks`.
@@ -5520,6 +5549,59 @@ struct ObservabilityQuery {
   endTimeUnixNano @2 :UInt64;
   # Most rows to answer, 1 to `maxObservabilityQueryRows`.
   maxRows @3 :UInt32;
+  # Rows other nodes' stores hold in memory (`hotRows` answers), read as
+  # part of their tables; at most `maxObservabilityQueryExtraTables`.
+  extraRows @4 :List(ObservabilityHotTable);
+  # Files the store skips because `extraRows` already holds their rows
+  # (other stores' page-outs in flight); at most
+  # `maxObservabilityQuerySkipKeys`.
+  skipKeys @5 :List(Text);
+}
+
+# What `ObservabilityDestination.hotRows` asks a local store for.
+struct ObservabilityHotRequest {
+  # Table names (`logs`, `spans`, `metrics`) whose rows to hand over.
+  tables @0 :List(Text);
+  # Oldest record time wanted, in nanoseconds since the Unix epoch.
+  startTimeUnixNano @1 :UInt64;
+  # Record time wanted up to (exclusive), in nanoseconds since the Unix
+  # epoch; 0 for no end.
+  endTimeUnixNano @2 :UInt64;
+  # Most Parquet bytes the answer may carry, at most
+  # `maxObservabilityHotRowsBytes`.
+  maxBytes @3 :UInt32;
+}
+
+# One table's rows, as one zstd-compressed Parquet file in the table's
+# columns.
+struct ObservabilityHotTable {
+  # The table (`logs`, `spans` or `metrics`).
+  table @0 :Text;
+  # The Parquet bytes.
+  parquet @1 :Data;
+}
+
+# The rows a store held in memory.
+struct ObservabilityHotRows {
+  # One entry per table that held rows in range.
+  tables @0 :List(ObservabilityHotTable);
+  # Keys of the store's files being written now, whose rows `tables`
+  # already holds; at most `maxObservabilityHotSkipKeys`.
+  skipKeys @1 :List(Text);
+}
+
+# What `ObservabilityDestination.hotRows` answered.
+struct ObservabilityHotReply {
+  union {
+    # The rows in memory.
+    rows @0 :ObservabilityHotRows;
+    # The rows did not fit `maxBytes`, so the store wrote them to its
+    # files, where the asking store reads them.
+    pagedOut @1 :Void;
+    # Why the store could not answer (`unsupported` for a destination that
+    # is not a store).
+    err @2 :PluginError;
+  }
 }
 
 # The rows a query answered.

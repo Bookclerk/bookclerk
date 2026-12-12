@@ -4,7 +4,9 @@
 //! `get` and `set` read and write the library database directly, like
 //! `nodes`; every node applies a change at its next settings refresh.
 //! `query` and `trace` ask the running daemon, whose local observability
-//! store answers. The CLI itself sends no telemetry: its commands run in
+//! store answers, together with the recent records the other nodes' stores
+//! still hold in memory; a node that did not answer in time is printed as
+//! partial. The CLI itself sends no telemetry: its commands run in
 //! the daemon, which sends their work.
 
 use bookclerk_config::Config;
@@ -101,7 +103,10 @@ pub async fn run(
                 "store": store,
             });
             let answer = daemon_call(config, "/api/observability/query", Some(body)).await?;
-            return emit(format, &answer, || print_rows(&answer));
+            return emit(format, &answer, || {
+                print_rows(&answer);
+                print_partial(&answer);
+            });
         }
         ObservabilityCommand::Trace {
             trace_id,
@@ -131,6 +136,7 @@ pub async fn run(
                 print_rows(&answer["spans"]);
                 println!("logs:");
                 print_rows(&answer["logs"]);
+                print_partial(&answer);
             });
         }
         other => other,
@@ -236,6 +242,18 @@ fn print_rows(answer: &serde_json::Value) {
     }
     if answer["truncated"].as_bool() == Some(true) {
         println!("(more rows matched; raise --max-rows or narrow the query)");
+    }
+}
+
+/// Prints a note for each node whose recent records the answer lacks,
+/// because its store missed the deadline or failed.
+fn print_partial(answer: &serde_json::Value) {
+    for node in answer["partial"].as_array().into_iter().flatten() {
+        println!(
+            "(partial: the records node {} holds in memory are missing: {})",
+            node["node"].as_str().unwrap_or("?"),
+            node["reason"].as_str().unwrap_or("unknown")
+        );
     }
 }
 
@@ -363,6 +381,9 @@ mod tests {
             "columns": ["a", "b"],
             "rows": [["x\ty", null], [1, true]],
             "truncated": true
+        }));
+        print_partial(&json!({
+            "partial": [{"node": "node-b", "reason": "did not answer within 8 s"}]
         }));
     }
 

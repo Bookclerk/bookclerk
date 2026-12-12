@@ -185,6 +185,38 @@ rows to fit and sets `truncated`.
 MAX_OBSERVABILITY_QUERY_COLUMNS: int = 256
 """Most columns one `ObservabilityDestination.query` answer carries."""
 
+MAX_OBSERVABILITY_HOT_ROWS_BYTES: int = 40960
+"""Largest `ObservabilityHotRows.tables` in all, in Parquet bytes (40 KiB),
+so one answer fits a 64 KiB node queue message once base64-encoded. A
+store whose recent rows are larger pages them out instead and answers
+`pagedOut`.
+"""
+
+MAX_OBSERVABILITY_HOT_SKIP_KEYS: int = 16
+"""Most keys in one `ObservabilityHotRows.skipKeys`; a store with more files
+in flight pages out instead.
+"""
+
+MAX_OBSERVABILITY_QUERY_EXTRA_TABLES: int = 96
+"""Most `ObservabilityQuery.extraRows` entries (32 stores, three tables
+each).
+"""
+
+MAX_OBSERVABILITY_QUERY_SKIP_KEYS: int = 512
+"""Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`)."""
+
+OBSERVABILITY_EXTRA_ROWS_REFUSED: str = "extraRows"
+"""How a store's `invalid_params` message starts when it cannot read the
+`ObservabilityQuery.extraRows` another replica handed over; the host
+then asks again without them and names those replicas partial.
+"""
+
+OBSERVABILITY_HOT_ROWS_AFTER: str = "after:"
+"""The `ObservabilityHotRows.skipKeys` prefix that names files a replica
+writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
+skips that writer's unmerged files with this sequence or a later one.
+"""
+
 MAX_GENRE_LABELS: int = 64
 """Most `GenreLabel` paths one title record carries; the host keeps the first
 this many.
@@ -789,6 +821,12 @@ __all__ = [
     "MAX_OBSERVABILITY_QUERY_ROWS",
     "MAX_OBSERVABILITY_QUERY_REPLY_BYTES",
     "MAX_OBSERVABILITY_QUERY_COLUMNS",
+    "MAX_OBSERVABILITY_HOT_ROWS_BYTES",
+    "MAX_OBSERVABILITY_HOT_SKIP_KEYS",
+    "MAX_OBSERVABILITY_QUERY_EXTRA_TABLES",
+    "MAX_OBSERVABILITY_QUERY_SKIP_KEYS",
+    "OBSERVABILITY_EXTRA_ROWS_REFUSED",
+    "OBSERVABILITY_HOT_ROWS_AFTER",
     "MAX_GENRE_LABELS",
     "MAX_GENRE_LABEL_PIECES",
     "MAX_GENRE_LABEL_PIECE_BYTES",

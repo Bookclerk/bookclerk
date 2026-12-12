@@ -15,14 +15,15 @@ use crate::generated::{
     MetadataChapters, MetadataChaptersParams, MetadataFileParseParams, MetadataFileParsed,
     MetadataFileRenderParams, MetadataFileRendered, MetadataLookupParams, MetadataRecord,
     MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
-    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityOutcome,
-    ObservabilityQuery, ObservabilityRows, OriginHeader, PluginEvent, ProvisionRequest,
-    Provisioned, PublishOk, PurchaseHint, PurchaseHintParams, PurchaseHintResult,
-    PurchaseHintsParams, QualityOffersParams, QualityOffersResult, ReadFeedParams,
-    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
-    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
-    SocketConnectRequest, SocketFrame, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount,
-    WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
+    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
+    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
+    OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
+    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
+    QualityOffersResult, ReadFeedParams, RefreshCredentialsParams, RefreshCredentialsResult,
+    RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
+    SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame, SocketInfo,
+    SocketMessage, SocketMessageOk, SourceAccount, WebhookAckRequest, WebhookDelivered,
+    WebhookPullPage, WebhookPullRequest,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -717,6 +718,15 @@ pub trait ObservabilityDestination {
     /// destination that is not a store keeps this default.
     async fn query(&self, _request: ObservabilityQuery) -> Result<ObservabilityRows> {
         Err(PluginError::unsupported("query"))
+    }
+
+    /// Hands over the rows a local store holds in memory, or writes them to
+    /// its files and answers [`ObservabilityHotReply::PagedOut`] when they
+    /// do not fit `request.max_bytes`; a destination that is not a store
+    /// keeps this default. An `Err` travels as
+    /// [`ObservabilityHotReply::Err`].
+    async fn hot_rows(&self, _request: ObservabilityHotRequest) -> Result<ObservabilityHotReply> {
+        Err(PluginError::unsupported("hotRows"))
     }
 }
 
