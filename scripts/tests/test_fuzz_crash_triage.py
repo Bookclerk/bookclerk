@@ -332,6 +332,17 @@ class WorkflowTest(unittest.TestCase):
         self.assertGreater(builds, 0)
         self.assertEqual(workflow.count("bad-build-check: false"), builds)
 
+    def test_every_fuzz_build_frees_disk_first(self) -> None:
+        """With every target built, the binaries outgrew the runner's free disk."""
+        for name in ("cflite-pr.yml", "cflite-batch.yml"):
+            workflow = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+            steps = workflow.split("\n      - ")
+            for index, step in enumerate(steps):
+                if "actions/build_fuzzers@" in step:
+                    self.assertIn("uses: ./.github/actions/cflite-free-disk", steps[index - 1], name)
+        build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
+        self.assertIn('rm -f "$release_dir/$target"', build)
+
     def test_timeout_inputs_are_kept(self) -> None:
         """ClusterFuzzLite drops timeout inputs unless told to keep them."""
         action = (ROOT / ".github" / "actions" / "cflite-private-run" / "action.yml").read_text(encoding="utf-8")
