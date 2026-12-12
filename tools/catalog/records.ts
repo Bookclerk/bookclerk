@@ -341,7 +341,7 @@ export function isRecordKind(kind: number): kind is RecordKindCode {
  * @param key - 32 lowercase hex digits.
  * @returns The 16 bytes; zero bytes where the key is not hex.
  */
-function keyBytes(key: string): Uint8Array {
+export function keyBytes(key: string): Uint8Array {
   const out = new Uint8Array(16);
   for (let i = 0; i < 16; i++) out[i] = parseInt(key.slice(2 * i, 2 * i + 2), 16) || 0;
   return out;

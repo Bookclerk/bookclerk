@@ -308,12 +308,34 @@ records reuse the autocomplete files' writer, merge and reader.
 
 ### Vectors
 
-Embeddings of works are computed outside Cloudflare (on a maintainer's
-GPU) and uploaded as files, one per model and catalog bucket, of
-fixed-width int8 vectors (384 bytes for bekko, 640 for harrier). A
-work's record holds its row in that file, so the Worker fetches one
-vector with a single range read. About 10 million works take about
-10 GB for both models. Re-embedded works go out as delta files. Search by
+Embeddings of works are computed outside Cloudflare (bulk runs on a
+maintainer's GPU) and uploaded as Parquet files, one set per model, laid
+out like the record files: sorted by work id as 32 hex digits, row groups
+of 256 rows, each row the key, the vector quantized to int8 (one byte a
+dimension) and a 32-bit scale that turns the bytes back into floats.
+
+- `scripts/export-texts.ts` writes each work's text (title, up to four
+  authors' names, up to eight subjects) in id order from a generation's
+  record files. The embedding job writes `{"id", "vector"}` lines in the
+  same order, and `scripts/pack-vectors.ts` packs them into files of up
+  to 60,000 rows and prints the model's manifest entry.
+- The vector set has its own manifest, `vectors/manifest.json` (each
+  model's dimensions and files), because work ids are stable: a
+  re-import does not invalidate vectors, so they are packed on their own
+  schedule rather than with each import generation.
+- A node reads vectors with `POST /catalog/v1/vectors`, naming one model
+  and up to eight 20-bit work id prefixes. The answer holds every vector
+  under each prefix (the work's id, the bytes in base64 and the scale),
+  so as with records the Worker learns a bucket of works, not which one.
+  Each prefix reads at most two row groups of its own; `truncated` lists
+  any prefix cut short.
+- A bge-m3 vector is 1,024 bytes, so about 30 million works take about
+  31 GB, around $0.45 a month in R2; the node models (bekko, Harrier)
+  are smaller.
+
+Records do not hold a row number into a vector file, as first planned:
+the prefix layout needs no join between the import and the embedding
+run, and a node fetches vectors for many works in one request. Search by
 meaning, when it comes, uses cluster files in the same bucket rather than
 a hosted vector database.
 
