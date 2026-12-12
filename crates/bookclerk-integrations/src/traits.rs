@@ -15,8 +15,8 @@ use async_trait::async_trait;
 use bookclerk_library::LibraryStore;
 use bookclerk_plugin_abi::{
     AiModelList, AiRunOk, AiRunParams, DomainEvent, EventResult, MetadataChapters,
-    MetadataChaptersParams, MetadataLookupParams, MetadataRecord, MetadataSearchParams, QueueBatch,
-    QueueResult,
+    MetadataChaptersParams, MetadataEditions, MetadataEditionsParams, MetadataLookupParams,
+    MetadataRecord, MetadataSearchParams, QueueBatch, QueueResult,
 };
 
 use crate::brand::Brand;
@@ -336,6 +336,22 @@ pub trait Integration: Send + Sync {
     /// Default: unsupported.
     async fn metadata_chapters(&self, _params: MetadataChaptersParams) -> Result<MetadataChapters> {
         Err(self.metadata_unsupported())
+    }
+
+    /// The work each identifier belongs to and that work's other editions
+    /// (`MetadataProvider.editions`), already checked against `params`.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the provider does not answer the method (its plugin
+    /// keeps the SDK's `unsupported` default), which is not a failure.
+    ///
+    /// Default: `None`.
+    async fn metadata_editions(
+        &self,
+        _params: MetadataEditionsParams,
+    ) -> Result<Option<MetadataEditions>> {
+        Ok(None)
     }
 
     /// The error the default metadata methods return.

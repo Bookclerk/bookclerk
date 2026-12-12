@@ -7919,6 +7919,10 @@ pub use edition_files::{
     ACQUIRE_WRITER,
 };
 pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_test};
+pub use feed_works::{
+    edition_lookup_backoff, EditionLookup, EditionLookupOutcome, FeedWork, PlacedFeedWork,
+    EDITION_LOOKUP_REFRESH, MAX_LOOKUP_AUDIO_ISBNS,
+};
 pub use follow_request::{
     parse_follow_request, parse_series_wish_request, FollowEntityId, FollowRequest,
     SeriesWishRequest, MAX_FOLLOW_ID_BYTES, MAX_TRACK_KEY_BYTES,
@@ -7960,6 +7964,7 @@ pub use acquired_keys::{AcquiredTitleKey, AcquiredTitleKeyPage, ACQUIRED_KEYS_MA
 mod account_mail_tests;
 #[cfg(test)]
 mod entity_identity_tests;
+pub(crate) mod feed_works;
 #[cfg(test)]
 mod notifications_tests;
 #[cfg(test)]

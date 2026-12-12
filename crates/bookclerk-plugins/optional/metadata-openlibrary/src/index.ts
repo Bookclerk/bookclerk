@@ -11,13 +11,15 @@ import {
   MetadataEntrypoint,
   PluginError,
   type HealthOk,
+  type MetadataEditions,
+  type MetadataEditionsParams,
   type MetadataLookupParams,
   type MetadataRecord,
   type MetadataSearchParams,
   type PluginDescribe,
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
-import { lookup, search, type ClientOptions } from "./client.ts";
+import { editions, lookup, search, type ClientOptions } from "./client.ts";
 import { ProviderFailure } from "./openlibrary.ts";
 import { VERSION } from "./version.ts";
 
@@ -32,12 +34,16 @@ async function guarded<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (err) {
-    if (err instanceof ProviderFailure) throw PluginError.fromWire(err.code, err.message);
+    if (err instanceof ProviderFailure) {
+      const details =
+        err.retryAfterMs === undefined ? "" : JSON.stringify({ retryAfterMs: err.retryAfterMs });
+      throw PluginError.fromWire(err.code, err.message, details);
+    }
     throw err;
   }
 }
 
-/** `metadata` entrypoint: lookups and title searches against Open Library. */
+/** `metadata` entrypoint: lookups, title searches and work placement against Open Library. */
 export class Metadata extends MetadataEntrypoint<Env> {
   /**
    * How this isolate reaches Open Library.
@@ -80,6 +86,17 @@ export class Metadata extends MetadataEntrypoint<Env> {
    */
   override search(params: MetadataSearchParams): Promise<MetadataRecord[]> {
     return guarded(() => search(this.options(), params));
+  }
+
+  /**
+   * For each asked ISBN, its Open Library work, that work's audio editions
+   * and its other edition ISBNs.
+   *
+   * @param params - Up to 50 identifiers and the wanted carriers.
+   * @returns One group per ISBN Open Library could place.
+   */
+  override editions(params: MetadataEditionsParams): Promise<MetadataEditions> {
+    return guarded(() => editions(this.options(), params));
   }
 }
 

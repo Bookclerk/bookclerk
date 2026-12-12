@@ -1,5 +1,5 @@
 //! Replays the checked-in `sql_parse`, `abi_decode`, `abi_roundtrip`,
-//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply` and `observability_query_reply` fuzz corpora in PR CI
+//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `metadata_editions_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply` and `observability_query_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -4182,6 +4182,184 @@ fn feed_reply_seeds_are_current() {
         std::fs::create_dir_all(&dir).expect("corpus dir");
     }
     for (name, seed) in seeds {
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+#[path = "../../../fuzz/oracles/metadata_editions_reply.rs"]
+mod metadata_editions_reply_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/metadata_editions_reply.rs` with the shared
+/// oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_metadata_editions_reply_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("metadata_editions_reply") {
+        metadata_editions_reply_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no metadata_editions_reply seed");
+}
+
+/// Seeds for `metadata_editions_reply`: an accepted reply for each request
+/// shape and one reply breaking each rule. Refresh with
+/// `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed I/O or encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn metadata_editions_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        encode_metadata_editions_bytes, validate_metadata_editions, Identifier, IdentifierScheme,
+        MediaKind, MetadataEditionGroup, MetadataEditions, MetadataRecord,
+    };
+    use metadata_editions_reply_oracle::{request, ASKED};
+
+    let id = |scheme, value: &str| Identifier {
+        scheme,
+        value: value.into(),
+        marketplace: None,
+    };
+    let isbn = |value: &str| id(IdentifierScheme::Isbn, value);
+    let edition = |kind, value: &str| MetadataRecord {
+        title: "Project Hail Mary".into(),
+        media_kind: kind,
+        identifiers: vec![isbn(value)],
+        ..MetadataRecord::default()
+    };
+    let group = |asked: &str| MetadataEditionGroup {
+        identifier: isbn(asked),
+        work_identifiers: vec![id(IdentifierScheme::OpenLibraryWork, "OL21745884W")],
+        editions: vec![edition(MediaKind::Audio, "9781713630296")],
+        other_identifiers: vec![isbn("9780593395561"), isbn("9781603935470")],
+    };
+    let with = |edit: &dyn Fn(&mut MetadataEditionGroup)| {
+        let mut g = group(ASKED[0]);
+        edit(&mut g);
+        MetadataEditions { groups: vec![g] }
+    };
+    // (name, asked count, audio only, reply, accepted)
+    let cases: Vec<(&str, u8, u8, MetadataEditions, bool)> = vec![
+        (
+            "two_groups.bin",
+            2,
+            1,
+            MetadataEditions {
+                groups: vec![group(ASKED[0]), group(ASKED[1])],
+            },
+            true,
+        ),
+        ("empty.bin", 4, 1, MetadataEditions::default(), true),
+        (
+            "any_carrier.bin",
+            1,
+            0,
+            with(&|g| g.editions.push(edition(MediaKind::Print, "9780593135204"))),
+            true,
+        ),
+        (
+            "unplaced_work.bin",
+            1,
+            1,
+            with(&|g| {
+                g.work_identifiers.clear();
+                g.editions.clear();
+            }),
+            true,
+        ),
+        (
+            "stray_identifier.bin",
+            4,
+            1,
+            MetadataEditions {
+                groups: vec![group("9780000000002")],
+            },
+            false,
+        ),
+        (
+            "repeated_identifier.bin",
+            2,
+            1,
+            MetadataEditions {
+                groups: vec![group(ASKED[1]), group(ASKED[1])],
+            },
+            false,
+        ),
+        (
+            "too_many_groups.bin",
+            0,
+            1,
+            MetadataEditions {
+                groups: vec![group(ASKED[0])],
+            },
+            false,
+        ),
+        (
+            "unwanted_carrier.bin",
+            1,
+            1,
+            with(&|g| g.editions[0].media_kind = MediaKind::Ebook),
+            false,
+        ),
+        (
+            "unspecified_carrier.bin",
+            1,
+            0,
+            with(&|g| g.editions[0].media_kind = MediaKind::Unspecified),
+            false,
+        ),
+        (
+            "edition_without_identifier.bin",
+            1,
+            1,
+            with(&|g| g.editions[0].identifiers.clear()),
+            false,
+        ),
+        (
+            "blank_work_identifier.bin",
+            1,
+            1,
+            with(&|g| g.work_identifiers[0].value = "  ".into()),
+            false,
+        ),
+        (
+            "long_other_identifier.bin",
+            1,
+            1,
+            with(&|g| g.other_identifiers[1].value = "9".repeat(65)),
+            false,
+        ),
+        (
+            "control_in_marketplace.bin",
+            1,
+            1,
+            with(&|g| g.editions[0].identifiers[0].marketplace = Some("u\ns".into())),
+            false,
+        ),
+    ];
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/metadata_editions_reply");
+    if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+        std::fs::create_dir_all(&dir).expect("corpus dir");
+    }
+    for (name, count, audio_only, reply, accepted) in cases {
+        assert_eq!(
+            validate_metadata_editions(&reply, &request(count, audio_only)).is_ok(),
+            accepted,
+            "{name}"
+        );
+        let mut seed = vec![count, audio_only];
+        seed.extend(encode_metadata_editions_bytes(&reply).expect("encode reply"));
         let path = dir.join(name);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");

@@ -12,15 +12,20 @@ class PluginError extends Error {
   /** Wire code. */
   readonly code: string;
 
+  /** `details` JSON text as passed (empty when none). */
+  readonly details: string;
+
   /**
    * Creates an error.
    *
    * @param code - Wire code.
    * @param message - Message.
+   * @param details - `details` JSON text.
    */
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, details: string) {
     super(message);
     this.code = code;
+    this.details = details;
   }
 
   /**
@@ -28,10 +33,11 @@ class PluginError extends Error {
    *
    * @param code - Wire code.
    * @param message - Message.
+   * @param details - `details` JSON text (empty when none).
    * @returns The error.
    */
-  static fromWire(code: string, message: string): PluginError {
-    return new PluginError(code, message);
+  static fromWire(code: string, message: string, details = ""): PluginError {
+    return new PluginError(code, message, details);
   }
 }
 
@@ -103,6 +109,32 @@ test("provider failures become PluginErrors with the same code", async () => {
     assert.equal(err.code, "unavailable");
     return true;
   });
+});
+
+test("editions goes through global fetch and carries Retry-After on 429", async () => {
+  seen.length = 0;
+  reply = () => new Response(JSON.stringify({ docs: [] }));
+  assert.deepEqual(
+    await metadata.editions({
+      identifiers: [{ scheme: "isbn", value: "9780593135204" }],
+      mediaKinds: ["audio"],
+    }),
+    { groups: [] },
+  );
+  assert.equal(seen.length, 1, "no placed work, so no audio search");
+  reply = () => new Response("", { status: 429, headers: { "retry-after": "3" } });
+  await assert.rejects(
+    metadata.editions({
+      identifiers: [{ scheme: "isbn", value: "9780593135204" }],
+      mediaKinds: [],
+    }),
+    (err: unknown) => {
+      assert.ok(err instanceof PluginError);
+      assert.equal(err.code, "rate_limited");
+      assert.equal(err.details, JSON.stringify({ retryAfterMs: 3000 }));
+      return true;
+    },
+  );
 });
 
 test("other errors pass through unchanged", async () => {

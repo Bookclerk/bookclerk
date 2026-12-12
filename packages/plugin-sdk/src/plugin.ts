@@ -151,6 +151,9 @@ import type {
   DownloadResult,
   MetadataChapters,
   MetadataChaptersParams,
+  MetadataEditionGroup,
+  MetadataEditions,
+  MetadataEditionsParams,
   MetadataFileParseParams,
   MetadataFileRecord,
   MetadataFileRenderParams,
@@ -269,6 +272,9 @@ export type {
   MetadataChapter,
   MetadataChapters,
   MetadataChaptersParams,
+  MetadataEditionGroup,
+  MetadataEditions,
+  MetadataEditionsParams,
   MetadataField,
   MetadataFileParseParams,
   MetadataFileParsed,
@@ -3755,7 +3761,13 @@ export class OidcEntrypoint<Env extends BookclerkEnv = BookclerkEnv> extends Nam
 export class MetadataEntrypoint<
   Env extends BookclerkEnv = BookclerkEnv,
 > extends NamedEntrypoint<Env> {
-  static override bookclerkMethods = Object.freeze(["health", "lookup", "search", "chapters"]);
+  static override bookclerkMethods = Object.freeze([
+    "health",
+    "lookup",
+    "search",
+    "chapters",
+    "editions",
+  ]);
 
   /**
    * Reports whether the provider can answer.
@@ -3791,6 +3803,19 @@ export class MetadataEntrypoint<
    */
   chapters(_params: MetadataChaptersParams): Promise<MetadataChapters> {
     return Promise.reject(unsupported("chapters"));
+  }
+  /**
+   * For each identifier, the work it belongs to and that work's other
+   * editions. The host uses it to place a print or ebook ISBN from a
+   * bestseller list under a work and find the work's audio editions. Answer
+   * a group only for identifiers you could place, echoing the identifier as
+   * sent; list only editions in `params.mediaKinds` (any when empty).
+   *
+   * @param _params - Up to `MAX_METADATA_EDITION_IDS` identifiers and the wanted carriers.
+   * @returns One group per placed identifier (`{ groups: [] }` when none).
+   */
+  editions(_params: MetadataEditionsParams): Promise<MetadataEditions> {
+    return Promise.reject(unsupported("editions"));
   }
 }
 

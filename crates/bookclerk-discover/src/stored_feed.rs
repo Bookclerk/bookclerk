@@ -590,6 +590,14 @@ pub fn feed_shelves_digest(feeds: &[crate::shelves::FeedShelf]) -> String {
             digest.update([0]);
             digest.update(rank.to_le_bytes());
         }
+        digest.update([2]);
+        let mut work_ranks: Vec<(&String, &u32)> = shelf.work_ranks.iter().collect();
+        work_ranks.sort();
+        for (work, rank) in work_ranks {
+            digest.update(work.as_bytes());
+            digest.update([0]);
+            digest.update(rank.to_le_bytes());
+        }
         digest.update([1]);
     }
     let mut out = hex::encode(digest.finalize());
@@ -984,6 +992,7 @@ mod tests {
                 .iter()
                 .map(|(p, r)| (("chirp".to_string(), (*p).to_string()), *r))
                 .collect(),
+            work_ranks: std::collections::HashMap::new(),
         };
         let a = shelf("feed:chirp:a", &[("p1", 1), ("p2", 2)]);
         let b = shelf("feed:chirp:b", &[("p3", 1)]);

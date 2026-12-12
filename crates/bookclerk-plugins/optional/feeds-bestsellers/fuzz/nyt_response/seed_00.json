@@ -1,0 +1,33 @@
+{
+  "status": "OK",
+  "results": {
+    "list_name": "Hardcover Fiction",
+    "published_date": "2026-12-13",
+    "books": [
+      {
+        "rank": 2,
+        "rank_last_week": 0,
+        "weeks_on_list": 1,
+        "primary_isbn13": "9780385550345",
+        "title": "SECOND BOOK",
+        "author": "Bea Writer and Cal Writer",
+        "publisher": "Doubleday",
+        "description": "A made-up second book.",
+        "book_image": "https://static01.example/images/second.jpg"
+      },
+      {
+        "rank": 1,
+        "rank_last_week": 3,
+        "weeks_on_list": 12,
+        "primary_isbn13": "None",
+        "isbns": [{ "isbn10": "0000000000", "isbn13": "bad" }, { "isbn13": "9781954118812" }],
+        "title": "THE EXAMPLE CLUB",
+        "author": "Ann Author",
+        "book_image": "http://insecure.example/x.jpg"
+      },
+      { "rank": 3, "title": "NO ISBN", "author": "Nobody" },
+      { "rank": 0, "primary_isbn13": "9798217438655", "title": "NO RANK" },
+      "not an object"
+    ]
+  }
+}

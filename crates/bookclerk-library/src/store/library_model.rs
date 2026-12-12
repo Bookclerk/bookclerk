@@ -1415,9 +1415,9 @@ impl CatalogIds {
     }
 }
 
-/// The statements that write a catalog work's rows: the work, then its
-/// expression and edition when the plan made them, then the edition's
-/// identifiers, each `INSERT OR IGNORE` (canonical SQL-v1) so a repeat or a
+/// The statements that write a catalog work's rows: the work and its
+/// work-level identifiers, then its expression and edition when the plan
+/// made them, then the edition's identifiers, each `INSERT OR IGNORE` (canonical SQL-v1) so a repeat or a
 /// concurrent wish is a no-op. A strong identifier another edition already
 /// carries is skipped by its unique key.
 ///
@@ -1446,6 +1446,22 @@ fn catalog_statements(
             text(now),
         ],
     )];
+    for row in plan
+        .work_identifiers
+        .iter()
+        .filter(|row| row.work_id == ids.work.0)
+    {
+        statements.push(exec(
+            "INSERT OR IGNORE INTO work_identifiers (scheme, value, work_id, created_at) \
+             VALUES (?, ?, ?, ?)",
+            vec![
+                text(row.key.scheme.as_str()),
+                text(&row.key.value),
+                text(&ids.work.1),
+                text(now),
+            ],
+        ));
+    }
     let (Some(x), Some((_, expression_id))) = (&plan.new_expression, &ids.expression) else {
         return statements;
     };
@@ -1687,7 +1703,37 @@ impl LibraryStore {
                 "a wish needs a title within the listing limits",
             )));
         };
-        let (plan, snapshot) = self.dry_run(&listing).await?;
+        self.catalog_work_for_listing(&listing).await
+    }
+
+    /// The work `listing` belongs to, made as a catalog work when the
+    /// library has none: what [`Self::work_for_wish`] does for a wish's
+    /// query, for any listing (a metadata provider's edition placed by the
+    /// edition lookup, for one).
+    ///
+    /// No store listing or holding is written. A new work also carries the
+    /// listing's work-level identifiers (an Open Library work id), so a
+    /// later listing naming the same work id joins it.
+    ///
+    /// # Arguments
+    ///
+    /// * `listing` - The validated listing. Its plugin key and product id
+    ///   only derive the catalog edition's id.
+    ///
+    /// # Returns
+    ///
+    /// The work, and the existing edition the listing's identifiers reached
+    /// (`None` when they reached none).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError`] when a read or write fails, or when the
+    /// resolver reached no work.
+    pub async fn catalog_work_for_listing(
+        &self,
+        listing: &resolve::Listing,
+    ) -> Result<(String, Option<String>)> {
+        let (plan, snapshot) = self.dry_run(listing).await?;
         let edition = plan
             .new_edition
             .is_none()
@@ -1730,7 +1776,7 @@ impl LibraryStore {
                 s
             })
             .collect();
-        for batch in credit_batches(&catalog_plan, &listing, &work_id, false) {
+        for batch in credit_batches(&catalog_plan, listing, &work_id, false) {
             self.run_write_credits(batch).await?;
         }
         Ok((work_id, ids.edition.map(|(_, id)| id)))
