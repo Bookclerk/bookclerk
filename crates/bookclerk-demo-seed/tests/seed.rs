@@ -9,12 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bookclerk_demo_seed::{
     best_match, clear_install_files, committed_records, deploy_on_node, distinct_records, lookups,
-    merge_records, parse_mode, parse_records, records_json, search_query, seed, Lookup, Mode,
-    SeedReport, Seeded, StoreRecords, SAMPLE_BRANCH, SAMPLE_LOGIN, STOREFRONTS,
+    merge_records, parse_mode, parse_records, queue_visitor_fetch, records_json, search_query,
+    seed, seed_visitor, JobLimits, Lookup, Mode, SeedReport, Seeded, StoreRecords, VisitorSeeded,
+    SAMPLE_BRANCH, SAMPLE_LOGIN, STOREFRONTS, VISITOR_LOGIN, VISITOR_PASSWORD,
 };
 use bookclerk_library::control_plane::branch_title_counts;
 use bookclerk_library::entities::{editions, nodes, store_listings, works};
-use bookclerk_library::{AcquireStatus, LibraryStore, UserRole};
+use bookclerk_library::{AcquireStatus, DiscoverSubject, JobKind, LibraryStore, UserRole};
 use bookclerk_source::records::{self, CreditRole, IdentifierScheme};
 use bookclerk_source::CatalogHit;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
@@ -128,6 +129,81 @@ async fn seeds_a_member_with_books_wishlist_and_an_offline_branch() {
             .unwrap()
             .len(),
         22
+    );
+}
+
+/// Queue limits for the visitor tests.
+const LIMITS: JobLimits = JobLimits {
+    max_pending: 100,
+    max_attempts: 3,
+};
+
+#[tokio::test]
+async fn bakes_the_visitor_owner_and_queues_its_discover_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = fresh(dir.path()).await;
+
+    // No visitor yet: there is nothing to queue.
+    assert!(queue_visitor_fetch(&store, LIMITS).await.is_err());
+
+    let VisitorSeeded::Wrote { user_id } = seed_visitor(&store).await.unwrap() else {
+        panic!("a library without an Owner gets the visitor");
+    };
+    let visitor = store
+        .get_user_by_login_name(VISITOR_LOGIN)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(visitor.id, user_id);
+    assert_eq!(visitor.role, UserRole::Owner);
+    assert!(visitor.has_password);
+    assert!(store
+        .first_portal_identity_for_user(user_id)
+        .await
+        .unwrap()
+        .is_some());
+    // Seeding queues nothing: the bake queues the fetch after Sam's.
+    assert!(store.list_jobs(50).await.unwrap().is_empty());
+
+    let subject = queue_visitor_fetch(&store, LIMITS).await.unwrap();
+    assert_eq!(subject, DiscoverSubject::User(user_id).key());
+    let jobs = store.list_jobs(50).await.unwrap();
+    assert_eq!(
+        jobs.iter()
+            .filter(|job| job.kind == JobKind::DiscoverCandidates
+                && job.payload.subject.as_deref() == Some(subject.as_str()))
+            .count(),
+        1,
+        "{jobs:?}"
+    );
+
+    // Bootstrap would now answer 409; a second run changes nothing.
+    assert_eq!(seed_visitor(&store).await.unwrap(), VisitorSeeded::HasOwner);
+    assert_eq!(store.count_owners().await.unwrap(), 1);
+    // Nothing a template must not hold: the bake still accepts it.
+    bookclerk_library::control_plane::strip_install_state(&store)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn the_worker_signs_in_with_the_seeded_visitor() {
+    let lifecycle = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tools/demo/src/lifecycle.ts"
+    ))
+    .unwrap();
+    assert!(
+        lifecycle.contains(&format!(
+            "export const VISITOR_LOGIN = \"{VISITOR_LOGIN}\";"
+        )),
+        "VISITOR_LOGIN differs from tools/demo/src/lifecycle.ts"
+    );
+    assert!(
+        lifecycle.contains(&format!(
+            "export const VISITOR_PASSWORD = \"{VISITOR_PASSWORD}\";"
+        )),
+        "VISITOR_PASSWORD differs from tools/demo/src/lifecycle.ts"
     );
 }
 
@@ -603,6 +679,10 @@ fn reads_each_mode_and_refuses_anything_else() {
         Mode::BakeFinish
     );
     assert_eq!(
+        parse_mode(args(&["--queue-visitor-fetch"])).unwrap(),
+        Mode::QueueVisitorFetch
+    );
+    assert_eq!(
         parse_mode(args(&["--list-covers", "covers.txt"])).unwrap(),
         Mode::ListCovers(std::path::PathBuf::from("covers.txt"))
     );
@@ -625,6 +705,7 @@ fn reads_each_mode_and_refuses_anything_else() {
         &["--write-records"][..],
         &["--write-records", "out.json", "extra"][..],
         &["--bake-finish", "extra"][..],
+        &["--queue-visitor-fetch", "extra"][..],
         &["--seed"][..],
     ] {
         assert!(parse_mode(args(bad)).is_err(), "{bad:?}");

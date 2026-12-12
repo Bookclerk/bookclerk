@@ -12,6 +12,11 @@
 //! - owns a branch, "sams-nas", that shared part of its catalog and then
 //!   went offline (its last heartbeat is days old).
 //!
+//! It also adds the visitor's own Owner account ([`seed_visitor`]); the
+//! bake then queues the visitor's Discover fetch ([`queue_visitor_fetch`]),
+//! so a baked image already holds the visitor's shelves and a container
+//! only has to sign the visitor in.
+//!
 //! The titles are real audiobooks. Before seeding, the binary looks each one
 //! up in its storefront's public catalog through the storefront plugin, the
 //! search Discover uses, then fetches the matched title's full record (the
@@ -25,8 +30,10 @@
 //! Everything is written through the library store and the branch catalog
 //! code the daemon uses, never raw SQL, so the seed follows the schema of
 //! the commit it is built from. Nothing here signs in: Sam has no password
-//! and no claim ticket, the store accounts hold no tokens, and the branch's
-//! credential keys are placeholders that never verify a signature.
+//! and no claim ticket, the visitor's only password is the public
+//! [`VISITOR_PASSWORD`] and it gets no ticket or session, the store accounts
+//! hold no tokens, and the branch's credential keys are placeholders that
+//! never verify a signature.
 
 pub mod covers;
 
@@ -39,7 +46,8 @@ use bookclerk_library::control_plane::{
 use bookclerk_library::entities::{node_credentials, nodes};
 use bookclerk_library::EditionEnrichment;
 use bookclerk_library::{
-    AcquireStatus, LibraryStore, ListingDetail, NewBook, NewTitleRequest, NewTitleRequestSource,
+    AcquireStatus, DiscoverSubject, EnqueueJobSpec, EnqueueOutcome, JobKind, JobPayload,
+    JobTrigger, LibraryStore, ListingDetail, NewBook, NewTitleRequest, NewTitleRequestSource,
     RequestStatus, UserRole,
 };
 use bookclerk_node_proto::{CatalogFile, CatalogMetadata, CatalogTitle};
@@ -56,6 +64,19 @@ pub const SAMPLE_LOGIN: &str = "sam";
 
 /// Display name of the sample library user.
 const SAMPLE_NAME: &str = "Sam Rivera";
+
+/// Login name of the demo visitor, the library's Owner. The Worker signs
+/// each visitor in as this user (`tools/demo/src/lifecycle.ts`).
+pub const VISITOR_LOGIN: &str = "demo";
+
+/// Display name of the demo visitor.
+pub const VISITOR_NAME: &str = "Demo visitor";
+
+/// The demo visitor's password. It is public: the demo banner shows it so
+/// the visitor can elevate in Settings, and the Worker refuses every
+/// password sign-in route. Must match `VISITOR_PASSWORD` in
+/// `tools/demo/src/lifecycle.ts` (a test reads that file).
+pub const VISITOR_PASSWORD: &str = "bookclerk-demo";
 
 /// A storefront the demo image ships, by its plugin id (`plugin.toml` `id`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1202,6 +1223,10 @@ pub enum Mode {
     /// pages can show to the path, one per line ([`covers::cover_urls`]).
     /// Run with bookclerkd stopped.
     ListCovers(std::path::PathBuf),
+    /// `--queue-visitor-fetch`: queue the visitor's Discover candidate fetch
+    /// ([`queue_visitor_fetch`]) and print its subject key. Run with
+    /// bookclerkd stopped, after Sam's fetch has finished.
+    QueueVisitorFetch,
     /// `--bake-covers <path> <base-url>`: request each cover listed in the
     /// path from the bookclerkd at the base URL, so the bake's cover cache
     /// holds them ([`covers::warm`]).
@@ -1211,6 +1236,126 @@ pub enum Mode {
         /// bookclerkd's address, such as `http://127.0.0.1:8787`.
         base: String,
     },
+}
+
+/// How many jobs the library's queue admits, from the `[jobs]` settings
+/// bookclerkd will run with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobLimits {
+    /// Cap on pending plus running jobs.
+    pub max_pending: i64,
+    /// Claims a job gets before a failure is final.
+    pub max_attempts: i64,
+}
+
+/// What [`seed_visitor`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VisitorSeeded {
+    /// The visitor's Owner account was added.
+    Wrote {
+        /// Library user id of the visitor.
+        user_id: i64,
+    },
+    /// The library already has an Owner; nothing was written.
+    HasOwner,
+}
+
+/// Adds the demo visitor's Owner account, so a bake can prepare the
+/// visitor's shelves before the image ships ([`queue_visitor_fetch`]).
+///
+/// Every demo session signs its visitor in as this Owner. Without it in
+/// the template, each container made the account at boot, which changed
+/// the library's membership (so Sam's baked feed was ranked again), and
+/// then fetched, embedded and ranked the visitor's whole Discover pool
+/// while the visitor waited. The account carries no secret: its password
+/// is [`VISITOR_PASSWORD`], which the banner shows, and no ticket or
+/// session is minted here (a template must hold none).
+///
+/// # Arguments
+///
+/// * `store` - The open library.
+///
+/// # Returns
+///
+/// [`VisitorSeeded::Wrote`], or [`VisitorSeeded::HasOwner`] when an Owner
+/// already exists.
+///
+/// # Errors
+///
+/// Returns an error when a write fails.
+pub async fn seed_visitor(store: &LibraryStore) -> anyhow::Result<VisitorSeeded> {
+    if store.count_owners().await? > 0 {
+        return Ok(VisitorSeeded::HasOwner);
+    }
+    let hash = bookclerk_library::hash_password(VISITOR_PASSWORD)
+        .context("hash the visitor's password")?;
+    let user = store
+        .create_user_with_profile(
+            UserRole::Owner,
+            Some(VISITOR_NAME),
+            Some(VISITOR_LOGIN),
+            None,
+            Some(&hash),
+        )
+        .await
+        .context("create the visitor")?;
+    store
+        .ensure_local_portal_identity(user.id, Some(VISITOR_NAME))
+        .await
+        .context("create the visitor's identity")?;
+    Ok(VisitorSeeded::Wrote { user_id: user.id })
+}
+
+/// Queues the visitor's Discover candidate fetch (`--queue-visitor-fetch`).
+///
+/// The bake runs it after Sam's fetch has finished, so the visitor's fetch
+/// reads Sam's store answers from the day's call cache, where a cached
+/// answer costs none of the fetch's call budget, and spends its budget on
+/// calls Sam did not make. That is the pool a container used to fetch at
+/// boot; fetched together with Sam's, both share one cold cache and the
+/// visitor's pool came out about half the size.
+///
+/// # Arguments
+///
+/// * `store` - The open library.
+/// * `limits` - The job queue's limits.
+///
+/// # Returns
+///
+/// The visitor's Discover subject key (`user:<id>`), which the bake looks
+/// for in the job list.
+///
+/// # Errors
+///
+/// Returns an error when the library has no visitor, a read or write
+/// fails, or the queue refuses the fetch.
+pub async fn queue_visitor_fetch(
+    store: &LibraryStore,
+    limits: JobLimits,
+) -> anyhow::Result<String> {
+    let Some(visitor) = store.get_user_by_login_name(VISITOR_LOGIN).await? else {
+        bail!("the library has no `{VISITOR_LOGIN}` user; seed it first");
+    };
+    let subject = DiscoverSubject::User(visitor.id).key();
+    let outcome = store
+        .enqueue_job(EnqueueJobSpec {
+            kind: JobKind::DiscoverCandidates,
+            payload: JobPayload {
+                trigger: JobTrigger::Scheduler,
+                subject: Some(subject.clone()),
+                ..JobPayload::default()
+            },
+            priority: 0,
+            max_attempts: limits.max_attempts,
+            max_pending: limits.max_pending,
+            run_after: None,
+        })
+        .await
+        .context("queue the visitor's Discover fetch")?;
+    match outcome {
+        EnqueueOutcome::Created { .. } | EnqueueOutcome::Duplicate { .. } => Ok(subject),
+        EnqueueOutcome::QueueFull => bail!("the job queue is full"),
+    }
 }
 
 /// Parses the seed binary's arguments into a [`Mode`].
@@ -1235,6 +1380,7 @@ pub fn parse_mode(mut args: impl Iterator<Item = String>) -> anyhow::Result<Mode
             None => bail!("--write-records needs a path"),
         },
         Some(flag) if flag == "--bake-finish" => Mode::BakeFinish,
+        Some(flag) if flag == "--queue-visitor-fetch" => Mode::QueueVisitorFetch,
         Some(flag) if flag == "--list-covers" => match args.next() {
             Some(path) => Mode::ListCovers(path.into()),
             None => bail!("--list-covers needs a path"),

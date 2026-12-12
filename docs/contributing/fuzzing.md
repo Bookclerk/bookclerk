@@ -2683,10 +2683,12 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
   `Secure` and has no control characters. A portal session only when
   exactly one well-formed value is set.
 - **Container JSON answers** (`decodeConnections`, `decodeClaimTicket`,
-  `decodeInstances`, `decodeDiscoverReady`). Corpora `connections/`,
-  `claim_ticket/`, `plugin_instances/`, `discover_status/`. Oracle:
+  `decodeOwnerId`, `decodeInstances`, `decodeDiscoverReady`). Corpora
+  `connections/`, `claim_ticket/`, `owner_id/`, `plugin_instances/`,
+  `discover_status/`. Oracle:
   connections deduplicated, bounded and well-formed; a claim ticket only
-  when well-formed; only wanted default plugin instances with well-formed
+  when well-formed; the visitor's id only from the first user with its
+  login and the Owner role, when that id is a positive safe integer; only wanted default plugin instances with well-formed
   ids, the first per plugin, on a well-formed node id, marked deployed
   only when that instance has a `present` row for that node; a shelves-ready flag
   only when `ready` is a boolean in an object.

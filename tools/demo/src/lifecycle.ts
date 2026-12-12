@@ -14,6 +14,7 @@
 
 import {
   decodeClaimTicket,
+  decodeOwnerId,
   decodeConnections,
   decodeDiscoverReady,
   decodeInstances,
@@ -162,8 +163,11 @@ export async function prepareShelves(
   return ready;
 }
 
+/** The demo visitor's login name; `VISITOR_LOGIN` in the seed crate. */
+export const VISITOR_LOGIN = "demo";
+
 /**
- * Makes the visitor the host's Owner and returns the visitor's portal
+ * Signs the visitor in as the host's Owner and returns the visitor's portal
  * session.
  *
  * The visitor gets the account a person who installs Bookclerk has, so the
@@ -174,32 +178,75 @@ export async function prepareShelves(
  * Owner would. Knowing it signs nobody in: every password sign-in route is
  * refused, and each visitor has a VM of their own.
  *
+ * A baked image already holds the Owner, with its Discover shelves
+ * prepared (`bookclerk-demo-seed`), so bootstrap answers 409 and the
+ * operator mints a claim ticket for that Owner instead. An image without
+ * one gets the Owner from bootstrap.
+ *
  * @param call - Container request function.
  * @param operatorToken - The session's operator token.
  * @returns The `bookclerk_portal_session` value.
- * @throws {Error} When bootstrap or redeem fails or answers unexpectedly.
+ * @throws {Error} When bootstrap, the user list, the ticket or redeem fails
+ *   or answers unexpectedly.
  */
 export async function signInVisitor(call: ContainerCall, operatorToken: string): Promise<string> {
+  const json = { Authorization: `Bearer ${operatorToken}`, "Content-Type": "application/json" };
   const boot = await call("/api/auth/bootstrap", {
     method: "POST",
-    headers: { Authorization: `Bearer ${operatorToken}`, "Content-Type": "application/json" },
+    headers: json,
     body: JSON.stringify({
       display_name: "Demo visitor",
-      login_name: "demo",
+      login_name: VISITOR_LOGIN,
       password: VISITOR_PASSWORD,
     }),
   });
-  const ticket = decodeClaimTicket(await boot.text());
-  if (boot.status !== 200 || !ticket) throw new Error(`bootstrap answered ${boot.status}`);
+  let claim: string | null = null;
+  if (boot.status === 409) {
+    await boot.body?.cancel();
+    claim = await bakedOwnerTicket(call, json);
+  } else if (boot.status === 200) {
+    claim = decodeClaimTicket(await boot.text());
+  } else {
+    await boot.body?.cancel();
+  }
+  if (!claim) throw new Error(`bootstrap answered ${boot.status}`);
   const redeem = await call("/api/portal/redeem", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ticket, nonce: randomHex(32) }),
+    body: JSON.stringify({ ticket: claim, nonce: randomHex(32) }),
   });
   await redeem.body?.cancel();
   const session = portalSessionFrom(redeem.headers.getSetCookie());
   if (redeem.status !== 200 || !session) throw new Error(`redeem answered ${redeem.status}`);
   return session;
+}
+
+/**
+ * Mints a claim ticket for the Owner a baked image ships.
+ *
+ * @param call - Container request function.
+ * @param json - The operator's JSON request headers.
+ * @returns The ticket.
+ * @throws {Error} When the user list holds no visitor Owner, or the ticket
+ *   is refused or malformed.
+ */
+async function bakedOwnerTicket(
+  call: ContainerCall,
+  json: Record<string, string>,
+): Promise<string> {
+  const list = await call("/api/users", { headers: { Authorization: json.Authorization ?? "" } });
+  if (list.status !== 200) await list.body?.cancel();
+  const id = list.status === 200 ? decodeOwnerId(await list.text(), VISITOR_LOGIN) : null;
+  if (id === null) throw new Error(`users answered ${list.status} without the visitor`);
+  const minted = await call(`/api/users/${id}/claim-ticket`, {
+    method: "POST",
+    headers: json,
+    body: "{}",
+  });
+  if (minted.status !== 200) await minted.body?.cancel();
+  const ticket = minted.status === 200 ? decodeClaimTicket(await minted.text()) : null;
+  if (!ticket) throw new Error(`claim ticket answered ${minted.status}`);
+  return ticket;
 }
 
 /**

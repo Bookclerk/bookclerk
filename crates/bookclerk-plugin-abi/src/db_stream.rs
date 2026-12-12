@@ -716,6 +716,29 @@ impl std::fmt::Debug for ExecuteStreamBody {
     }
 }
 
+/// A reader that fails with the error [`ExecuteStream::settle_inline`] met
+/// while reading ahead, so the receiver meets it where the original reader
+/// would have raised it.
+struct FailedRead(Option<std::io::Error>);
+
+impl AsyncRead for FailedRead {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let err = match self.0.take() {
+            Some(err) => {
+                let again = std::io::Error::new(err.kind(), err.to_string());
+                self.0 = Some(again);
+                err
+            }
+            None => std::io::Error::other("streamed reply read failed"),
+        };
+        std::task::Poll::Ready(Err(err))
+    }
+}
+
 /// A streamed execute reply in flight: the frames, either inline or behind
 /// a reader, before the receiver reassembles them.
 #[derive(Debug)]
@@ -765,6 +788,51 @@ impl ExecuteStream {
     #[must_use]
     pub fn into_body(self) -> ExecuteStreamBody {
         self.body
+    }
+
+    /// Reads a reader-backed stream ahead until it ends or passes `limit`
+    /// bytes, so a reply that fits travels as `inline`.
+    ///
+    /// Most reads are small. Answered behind a reader, each costs the call,
+    /// one `ByteSource.pull` round trip per frame and a last pull for the
+    /// end, and every one of those crosses each hop between the adapter
+    /// and the host. Answered inline, it costs the call alone. A stream
+    /// that passes `limit` is handed on behind a reader that first replays
+    /// what was read ahead, so the receiver sees the same bytes in the same
+    /// order and the producer still waits on a slow receiver; at most
+    /// `limit` bytes are held here. A read error is replayed the same way,
+    /// after the bytes read before it.
+    ///
+    /// # Arguments
+    ///
+    /// * `limit` - Most bytes to answer inline; the schema caps the
+    ///   `inline` member at `maxScalarBytes`, which callers pass.
+    ///
+    /// # Returns
+    ///
+    /// The stream, inline when its reader ended within `limit` bytes.
+    pub async fn settle_inline(self, limit: usize) -> Self {
+        let ExecuteStreamBody::Reader(mut reader) = self.body else {
+            return self;
+        };
+        let mut ahead: Vec<u8> = Vec::new();
+        let mut chunk = vec![0u8; 16 * 1024];
+        loop {
+            match reader.read(&mut chunk).await {
+                Ok(0) => return Self::inline(ahead),
+                Ok(n) => {
+                    ahead.extend_from_slice(&chunk[..n]);
+                    if ahead.len() > limit {
+                        return Self::reader(Box::pin(std::io::Cursor::new(ahead).chain(reader)));
+                    }
+                }
+                Err(err) => {
+                    return Self::reader(Box::pin(
+                        std::io::Cursor::new(ahead).chain(FailedRead(Some(err))),
+                    ));
+                }
+            }
+        }
     }
 
     /// Reads every frame and reassembles the reply, holding the stream to

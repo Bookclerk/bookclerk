@@ -59,6 +59,12 @@ paths = ["examples/plugins-echo-native-rust/plugin.toml"]
 package = "bookclerk-cli"
 paths = ["docs/server/cli-reference.md"]
 
+# `the_worker_signs_in_with_the_seeded_visitor` checks the demo Worker's
+# visitor login and password against the seed's.
+[[test_input]]
+package = "bookclerk-demo-seed"
+paths = ["tools/demo/src/lifecycle.ts"]
+
 # The schema revision's installer test checks the operator script in the
 # database page.
 [[test_input]]

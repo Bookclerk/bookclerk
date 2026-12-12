@@ -12,6 +12,7 @@ import { classify, OPERATIONS } from "../src/routes.ts";
 import {
   cookiesForContainer,
   decodeClaimTicket,
+  decodeOwnerId,
   decodeDiscoverReady,
   decodeConnections,
   decodeInstances,
@@ -703,6 +704,48 @@ describe("demo input boundaries", () => {
             ? t
             : null;
         assert.equal(decodeClaimTicket(input), expected, label);
+      },
+    );
+  });
+  it("owner reader takes only the visitor Owner's positive id", () => {
+    fuzz(
+      "owner_id",
+      [
+        "1",
+        "0",
+        "-1",
+        "2.5",
+        "1e309",
+        '"',
+        "{",
+        "}",
+        "[",
+        "]",
+        ",",
+        ":",
+        '"owner"',
+        '"demo"',
+        '"id"',
+      ],
+      (input, label) => {
+        const v = parseOrUndefined(input);
+        let expected: number | null = null;
+        if (plainObject(v) && Array.isArray(v.users)) {
+          for (const u of v.users as unknown[]) {
+            if (plainObject(u) && u.login_name === "demo" && u.role === "owner") {
+              const id = u.id;
+              expected =
+                typeof id === "number" &&
+                Number.isInteger(id) &&
+                id > 0 &&
+                id <= Number.MAX_SAFE_INTEGER
+                  ? id
+                  : null;
+              break;
+            }
+          }
+        }
+        assert.equal(decodeOwnerId(input, "demo"), expected, label);
       },
     );
   });

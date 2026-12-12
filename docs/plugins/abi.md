@@ -2978,7 +2978,11 @@ A read-only `executeStreamed` batch (every statement a row-returning
 transaction; any other batch commits before its first frame. An isolate
 (workerd) adapter's frames past one scalar, or made by a function on the
 host's read, travel as a `ByteSource` (the TypeScript and Python batch
-runners do both). An adapter that
+runners do both). A Rust session server reads a streamed reply ahead and
+answers `inline` when the whole reply fits one scalar (`maxScalarBytes`),
+as those runners do, so a small read costs one call rather than a call
+and a pull per frame; a larger reply stays a `ByteSource` with the bytes
+read ahead in front. An adapter that
 does not stream advertises `0` for both streamed caps and answers
 `unsupported`, and since [contract v2](sql-contract/v2.md#activation) the
 host refuses it at negotiation (see
