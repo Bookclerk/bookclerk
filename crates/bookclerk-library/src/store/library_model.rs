@@ -3482,6 +3482,10 @@ mod store_tests {
     #[tokio::test]
     async fn a_wish_reads_its_title_and_identifiers_through_its_work() {
         let store = self::store().await;
+        assert!(!store
+            .has_title_requests(crate::RequestStatus::Open)
+            .await
+            .unwrap());
         let wish = |title: &str, asin: Option<&str>, isbn: Option<&str>| crate::NewTitleRequest {
             uuid: None,
             identity_id: None,
@@ -3518,6 +3522,14 @@ mod store_tests {
         assert_eq!(bare.title, "The Lathe of Heaven");
         let listed = store.list_title_requests(None).await.unwrap();
         assert_eq!(listed.len(), 3, "{listed:?}");
+        assert!(store
+            .has_title_requests(crate::RequestStatus::Open)
+            .await
+            .unwrap());
+        assert!(!store
+            .has_title_requests(crate::RequestStatus::Cancelled)
+            .await
+            .unwrap());
     }
 
     #[tokio::test]

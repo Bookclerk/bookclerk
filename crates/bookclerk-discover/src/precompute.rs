@@ -4129,7 +4129,7 @@ pub async fn stored_subject_feed(
     let join_first = scope.is_some() || matches!(window, FeedWindow::Shelf { .. });
     let mut pool = None;
     if join_first {
-        pool = join_stored_feed(library, subject, &mut stored.feed).await?;
+        pool = join_stored_feed(library, subject, &mut stored.feed, PoolRead::Whole).await?;
         if let Some(scope) = scope {
             stored.feed.retain_in_scope(scope);
             // A heading named from works the scope now hides goes before
@@ -4158,7 +4158,7 @@ pub async fn stored_subject_feed(
         }
     }
     if !join_first {
-        pool = join_stored_feed(library, subject, &mut stored.feed).await?;
+        pool = join_stored_feed(library, subject, &mut stored.feed, PoolRead::CardsOnly).await?;
     }
     crate::availability::join_branch_availability(library, &mut stored.feed, pool.as_ref()).await?;
     Ok(Some(stored))
@@ -4186,8 +4186,26 @@ fn shelf_order_digest(
         .collect()
 }
 
+/// How much of a subject's candidate pool [`join_stored_feed`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolRead {
+    /// Every candidate: the feed is filtered or sorted after the join.
+    Whole,
+    /// Only the rows of the products `feed`'s cards name: the feed is
+    /// already cut to what is returned. A first page carries a fraction of
+    /// the pool, and the pool's rows are the largest part of the read.
+    CardsOnly,
+}
+
 /// Joins the pool metadata onto every card of `feed`, when any card needs
 /// it.
+///
+/// # Arguments
+///
+/// * `library` - Library store.
+/// * `subject` - Whose pool to read.
+/// * `feed` - The feed whose cards get the metadata.
+/// * `read` - Whether to read the whole pool or only `feed`'s cards' rows.
 ///
 /// # Returns
 ///
@@ -4200,11 +4218,26 @@ async fn join_stored_feed(
     library: &LibraryStore,
     subject: &DiscoverSubject,
     feed: &mut DiscoverFeed,
+    read: PoolRead,
 ) -> Result<Option<CandidatePool>> {
     if !feed_needs_pool(feed) {
         return Ok(None);
     }
-    let rows = library.list_discover_candidates(subject).await?;
+    let rows = match read {
+        PoolRead::Whole => library.list_discover_candidates(subject).await?,
+        PoolRead::CardsOnly => {
+            let products: Vec<String> = feed
+                .shelves
+                .iter()
+                .flat_map(|shelf| &shelf.items)
+                .flat_map(CandidatePool::edition_keys)
+                .map(|(_, product)| product.to_owned())
+                .collect();
+            library
+                .list_discover_candidates_for_products(subject, &products)
+                .await?
+        }
+    };
     let pool = CandidatePool::from_rows(&rows);
     join_feed(feed, &pool);
     Ok(Some(pool))

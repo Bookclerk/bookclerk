@@ -6576,6 +6576,24 @@ impl LibraryStore {
         Ok(self.hydrate_requests(vec![model]).await?.pop())
     }
 
+    /// Whether any title request has `status`, read as one `LIMIT 1` row
+    /// rather than the whole list.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn has_title_requests(&self, status: RequestStatus) -> Result<bool> {
+        use crate::column_read::SelectColumnExt as _;
+        let found = title_requests::Entity::find()
+            .filter(title_requests::Column::Status.eq(status.as_str()))
+            .limit(1)
+            .into_column::<i64, _>(title_requests::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(!found.is_empty())
+    }
+
     /// Lists wishlist / title-request rows.
     ///
     /// # Arguments

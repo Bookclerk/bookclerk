@@ -365,7 +365,7 @@ impl CandidatePool {
 
     /// A card's store editions as pool keys, its own edition first, then its
     /// other store editions in card order, without repeats.
-    fn edition_keys(card: &Recommendation) -> Vec<(&str, &str)> {
+    pub(crate) fn edition_keys(card: &Recommendation) -> Vec<(&str, &str)> {
         let mut keys: Vec<(&str, &str)> = Vec::with_capacity(card.store_editions.len() + 1);
         if let (Some(source), Some(product)) = (
             card.candidate_source.as_deref(),
