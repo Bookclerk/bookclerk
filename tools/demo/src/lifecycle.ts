@@ -40,7 +40,8 @@ export const OPTIONAL_PLUGINS = ["media_download"];
 
 /**
  * The demo Owner's password, shown in the banner (public/_demo/banner.js)
- * so the visitor can elevate in Settings. Only `POST /api/auth/elevate`
+ * so the visitor can elevate in Settings; packaging/demo/bake-seed.sh passes
+ * the same value to the seed. Only `POST /api/auth/elevate`
  * accepts it; the sign-in routes are refused (src/routes.ts).
  */
 export const VISITOR_PASSWORD = "bookclerk-demo";

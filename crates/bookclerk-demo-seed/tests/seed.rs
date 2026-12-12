@@ -11,7 +11,7 @@ use bookclerk_demo_seed::{
     best_match, clear_install_files, committed_records, deploy_on_node, distinct_records, lookups,
     merge_records, parse_mode, parse_records, queue_visitor_fetch, records_json, search_query,
     seed, seed_visitor, JobLimits, Lookup, Mode, SeedReport, Seeded, StoreRecords, VisitorSeeded,
-    SAMPLE_BRANCH, SAMPLE_LOGIN, STOREFRONTS, VISITOR_LOGIN, VISITOR_PASSWORD,
+    SAMPLE_BRANCH, SAMPLE_LOGIN, STOREFRONTS, VISITOR_LOGIN, VISITOR_PASSWORD_ENV,
 };
 use bookclerk_library::control_plane::branch_title_counts;
 use bookclerk_library::entities::{editions, nodes, store_listings, works};
@@ -146,7 +146,8 @@ async fn bakes_the_visitor_owner_and_queues_its_discover_fetch() {
     // No visitor yet: there is nothing to queue.
     assert!(queue_visitor_fetch(&store, LIMITS).await.is_err());
 
-    let VisitorSeeded::Wrote { user_id } = seed_visitor(&store).await.unwrap() else {
+    let VisitorSeeded::Wrote { user_id } = seed_visitor(&store, "visitor-password").await.unwrap()
+    else {
         panic!("a library without an Owner gets the visitor");
     };
     let visitor = store
@@ -178,7 +179,10 @@ async fn bakes_the_visitor_owner_and_queues_its_discover_fetch() {
     );
 
     // Bootstrap would now answer 409; a second run changes nothing.
-    assert_eq!(seed_visitor(&store).await.unwrap(), VisitorSeeded::HasOwner);
+    assert_eq!(
+        seed_visitor(&store, "visitor-password").await.unwrap(),
+        VisitorSeeded::HasOwner
+    );
     assert_eq!(store.count_owners().await.unwrap(), 1);
     // Nothing a template must not hold: the bake still accepts it.
     bookclerk_library::control_plane::strip_install_state(&store)
@@ -188,22 +192,28 @@ async fn bakes_the_visitor_owner_and_queues_its_discover_fetch() {
 
 #[test]
 fn the_worker_signs_in_with_the_seeded_visitor() {
-    let lifecycle = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../tools/demo/src/lifecycle.ts"
-    ))
-    .unwrap();
+    let read = |path: &str| {
+        std::fs::read_to_string(format!("{}/../../{path}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+    };
+    let lifecycle = read("tools/demo/src/lifecycle.ts");
+    let bake = read("packaging/demo/bake-seed.sh");
     assert!(
         lifecycle.contains(&format!(
             "export const VISITOR_LOGIN = \"{VISITOR_LOGIN}\";"
         )),
         "VISITOR_LOGIN differs from tools/demo/src/lifecycle.ts"
     );
+    let prefix = "export const VISITOR_PASSWORD = \"";
+    let start = lifecycle
+        .find(prefix)
+        .map(|at| at + prefix.len())
+        .expect("tools/demo/src/lifecycle.ts exports VISITOR_PASSWORD");
+    let password = &lifecycle[start..start + lifecycle[start..].find('"').unwrap()];
     assert!(
-        lifecycle.contains(&format!(
-            "export const VISITOR_PASSWORD = \"{VISITOR_PASSWORD}\";"
+        bake.contains(&format!(
+            "{VISITOR_PASSWORD_ENV}={password} /opt/bookclerk/bookclerk-demo-seed\n"
         )),
-        "VISITOR_PASSWORD differs from tools/demo/src/lifecycle.ts"
+        "packaging/demo/bake-seed.sh passes the seed another visitor password than tools/demo/src/lifecycle.ts"
     );
 }
 

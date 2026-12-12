@@ -27,7 +27,8 @@ A title not found live uses its committed store record
 keeps built-in fields under a made-up `demo-…` id.
 The seed also adds the visitor's own account, the library's Owner
 ("Demo visitor", login `demo`, with the public `VISITOR_PASSWORD` the banner
-shows), so the bake prepares the visitor's shelves as well as Sam's. Without it every container made the Owner at boot
+shows, which `packaging/demo/bake-seed.sh` passes to the seed in
+`BOOKCLERK_DEMO_VISITOR_PASSWORD`), so the bake prepares the visitor's shelves as well as Sam's. Without it every container made the Owner at boot
 and then fetched, embedded and ranked the visitor's whole Discover pool,
 over a minute of a quarter of a CPU, while the visitor waited.
 The accounts hold no tokens. It writes through the library code of the same

@@ -24,7 +24,7 @@ use bookclerk_demo_seed::{
     best_match, committed_records, covers, deploy_on_node, distinct_records, finish_install_files,
     lookups, merge_records, parse_mode, queue_visitor_fetch, records_json, search_query, seed,
     seed_visitor, JobLimits, Lookup, Mode, Seeded, StoreRecords, VisitorSeeded, EXTRA_PLUGINS,
-    STOREFRONTS,
+    STOREFRONTS, VISITOR_PASSWORD_ENV,
 };
 use bookclerk_library::control_plane::strip_install_state;
 use bookclerk_plugin_host::{consent_request, HostControlPlane, PluginGrantStore, SessionServices};
@@ -163,7 +163,15 @@ async fn run() -> anyhow::Result<()> {
         }
         Seeded::AlreadySeeded => eprintln!("bookclerk-demo-seed: already seeded"),
     }
-    match seed_visitor(&host.store).await? {
+    // Only the bake passes the visitor's password; a seed at boot leaves the
+    // Owner to the Worker's bootstrap.
+    let Ok(password) = std::env::var(VISITOR_PASSWORD_ENV) else {
+        eprintln!(
+            "bookclerk-demo-seed: no {VISITOR_PASSWORD_ENV}; the visitor is left to bootstrap"
+        );
+        return Ok(());
+    };
+    match seed_visitor(&host.store, &password).await? {
         VisitorSeeded::Wrote { .. } => eprintln!("bookclerk-demo-seed: added the visitor"),
         VisitorSeeded::HasOwner => eprintln!("bookclerk-demo-seed: the library has an Owner"),
     }

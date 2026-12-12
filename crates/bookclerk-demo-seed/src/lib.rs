@@ -30,8 +30,9 @@
 //! Everything is written through the library store and the branch catalog
 //! code the daemon uses, never raw SQL, so the seed follows the schema of
 //! the commit it is built from. Nothing here signs in: Sam has no password
-//! and no claim ticket, the visitor's only password is the public
-//! [`VISITOR_PASSWORD`] and it gets no ticket or session, the store accounts
+//! and no claim ticket, the visitor's only password is the public one the
+//! bake passes in [`VISITOR_PASSWORD_ENV`] and it gets no ticket or
+//! session, the store accounts
 //! hold no tokens, and the branch's credential keys are placeholders that
 //! never verify a signature.
 
@@ -72,11 +73,16 @@ pub const VISITOR_LOGIN: &str = "demo";
 /// Display name of the demo visitor.
 pub const VISITOR_NAME: &str = "Demo visitor";
 
-/// The demo visitor's password. It is public: the demo banner shows it so
-/// the visitor can elevate in Settings, and the Worker refuses every
-/// password sign-in route. Must match `VISITOR_PASSWORD` in
-/// `tools/demo/src/lifecycle.ts` (a test reads that file).
-pub const VISITOR_PASSWORD: &str = "bookclerk-demo";
+/// The environment variable that carries the demo visitor's password to the
+/// seed. The bake (`packaging/demo/bake-seed.sh`) sets it for the seed run
+/// only; without it the seed adds no visitor and the Worker bootstraps the
+/// Owner at boot instead.
+///
+/// The password is public: the demo banner shows it so the visitor can
+/// elevate in Settings, and the Worker refuses every password sign-in
+/// route. The bake's value must match `VISITOR_PASSWORD` in
+/// `tools/demo/src/lifecycle.ts` (a test reads both files).
+pub const VISITOR_PASSWORD_ENV: &str = "BOOKCLERK_DEMO_VISITOR_PASSWORD";
 
 /// A storefront the demo image ships, by its plugin id (`plugin.toml` `id`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1268,12 +1274,13 @@ pub enum VisitorSeeded {
 /// the library's membership (so Sam's baked feed was ranked again), and
 /// then fetched, embedded and ranked the visitor's whole Discover pool
 /// while the visitor waited. The account carries no secret: its password
-/// is [`VISITOR_PASSWORD`], which the banner shows, and no ticket or
-/// session is minted here (a template must hold none).
+/// is the public one the banner shows ([`VISITOR_PASSWORD_ENV`]), and no
+/// ticket or session is minted here (a template must hold none).
 ///
 /// # Arguments
 ///
 /// * `store` - The open library.
+/// * `password` - The visitor's public password.
 ///
 /// # Returns
 ///
@@ -1283,12 +1290,11 @@ pub enum VisitorSeeded {
 /// # Errors
 ///
 /// Returns an error when a write fails.
-pub async fn seed_visitor(store: &LibraryStore) -> anyhow::Result<VisitorSeeded> {
+pub async fn seed_visitor(store: &LibraryStore, password: &str) -> anyhow::Result<VisitorSeeded> {
     if store.count_owners().await? > 0 {
         return Ok(VisitorSeeded::HasOwner);
     }
-    let hash = bookclerk_library::hash_password(VISITOR_PASSWORD)
-        .context("hash the visitor's password")?;
+    let hash = bookclerk_library::hash_password(password).context("hash the visitor's password")?;
     let user = store
         .create_user_with_profile(
             UserRole::Owner,

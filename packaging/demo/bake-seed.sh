@@ -66,7 +66,11 @@ for old_models in /opt/bookclerk/seeded/plugin-state/*/data/models; do
 		echo "bake-seed: could not reuse the image's model; downloading it" >&2
 done
 
-/opt/bookclerk/bookclerk-demo-seed
+# The visitor's password is public (the demo banner shows it) and must match
+# VISITOR_PASSWORD in tools/demo/src/lifecycle.ts; a test in
+# crates/bookclerk-demo-seed checks both. It reaches the seed in its
+# environment only, never on argv.
+BOOKCLERK_DEMO_VISITOR_PASSWORD=bookclerk-demo /opt/bookclerk/bookclerk-demo-seed
 
 # A token for this build step only: it lives in the environment of
 # bookclerkd and the CLI, never on argv or on disk, and the daemon does not
