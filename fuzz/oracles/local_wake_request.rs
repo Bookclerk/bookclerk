@@ -9,7 +9,8 @@
 //!
 //! The invariant, checked against an untyped reading of the JSON: a body
 //! is accepted exactly when it is one JSON object whose only key, written once, is `topics`, an array of strings each
-//! naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`).
+//! naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`,
+//! `person`).
 //! An accepted body yields exactly the named topics.
 
 use bookclerk_library::commit_signal::{parse_wake_request, CommitTopic};
@@ -19,12 +20,13 @@ use serde_json::Value;
 
 /// The topic names, as this oracle states them (independent of the
 /// parser's own name table).
-const NAMES: [(&str, CommitTopic); 5] = [
+const NAMES: [(&str, CommitTopic); 6] = [
     ("jobs", CommitTopic::Jobs),
     ("events", CommitTopic::Events),
     ("deliveries", CommitTopic::Deliveries),
     ("control", CommitTopic::Control),
     ("links", CommitTopic::Links),
+    ("person", CommitTopic::Person),
 ];
 
 /// Runs the oracle on one input.

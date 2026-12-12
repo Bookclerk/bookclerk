@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 use bookclerk_plugin_abi::{DbType, DbValue, TypedDbStatement};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
+use super::person_records::person_change;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::control_plane::batch;
 use crate::entities::{account_links, portal_identities, user_title_state};
@@ -20,6 +21,7 @@ use crate::error::Result;
 use crate::models::UserTitleState;
 use crate::store::library_index::facet_key;
 use crate::store::UserBookFields;
+use bookclerk_node_proto::PersonKind;
 
 impl LibraryStore {
     /// Records `fields` as `user_id`'s state for `work_id`.
@@ -61,6 +63,12 @@ impl LibraryStore {
         if bump_index.is_some() {
             statements.extend(super::library_index::browse_bump(None));
         }
+        statements.extend(person_change(
+            user_id,
+            PersonKind::TitleState,
+            work_id,
+            &now_str(),
+        ));
         let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
@@ -124,6 +132,12 @@ impl LibraryStore {
             );
             statements.extend(super::library_index::browse_bump(Some(existing_work)));
         }
+        statements.extend(person_change(
+            user_id,
+            PersonKind::TitleState,
+            work_id,
+            &now_str(),
+        ));
         let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))

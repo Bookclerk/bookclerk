@@ -98,6 +98,7 @@ boundary extends it.
 | `library_resolve` | Store listings resolved into works, expressions and editions | `bookclerk-resolve` |
 | `node_frame` | Node-to-node frames on the library socket, including the public origin a branch reports in its heartbeat | `bookclerk-node-proto::Frame`, `BranchOrigin::parse` |
 | `node_account_bundle` | Store accounts and their secrets a library sends a joining branch for its person, a branch offers its library (`accounts.add`), and a sign-in a keeping branch pushes there (`accounts.update`) or the library answers its first push with (`reconcile`) | `bookclerk-node-proto::parse_account_bundle` |
+| `person_records` | Records of a person's own state a branch pushes to its library (`person.push`) and the library answers a pull with (`person.records`): versions, references, kinds and limits, checked against an independent restatement of the rules (`fuzz/oracles/person_records.rs`); an accepted batch re-encodes to the same records | `bookclerk-node-proto::parse_person_records`, `person_records_problem` |
 | `shared_branch_bootstrap` | The bootstrap a library sends a joining shared branch: its `[database]` connection, its PostgreSQL URL and the data-encryption key, which the shared branch writes as its own and keeps in its master key store | `bookclerk-node-proto::parse_shared_branch_bootstrap` |
 | `destination_filter` | A storage destination's filter: the body of `PUT /api/config/plugin-instances/{id}/filter` and the stored `core.destination` document | `bookclerk-config::parse_destination_filter` |
 | `intake_settings` | A drop folder's settings: the body of `PUT /api/config/plugin-instances/{id}/intake` and the stored `core.intake` document | `bookclerk-config::parse_intake_settings` |
@@ -816,7 +817,7 @@ only that. The others check:
   direct loopback caller can send (the route's JSON extractor reads it
   before the token check). It is accepted exactly when it is one JSON
   object whose only key, written once, is `topics`, an array of strings each
-  naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`), as
+  naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`, `person`), as
   an untyped reading of the JSON and the oracle's own name table agree;
   an accepted body yields exactly the named topics. The shared oracle is
   `fuzz/oracles/local_wake_request.rs`, replayed from `bookclerk-library`.

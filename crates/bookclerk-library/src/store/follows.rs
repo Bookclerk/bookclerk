@@ -12,18 +12,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use sea_orm::sea_query::OnConflict;
-use sea_orm::{ActiveValue::Set, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::entity_pages::{EntityRef, PersonRole};
 use super::library_model::find_chunked_paged;
+use super::person_records::{follow_ref, subject_change};
 use super::store_entities::StoreEntityKey;
 use super::{DiscoverSubject, LibraryStore};
 use crate::control_plane::batch;
 use crate::entities::{entity_merges, patron_follows, store_listings, works};
 use crate::error::{LibraryError, Result};
+use bookclerk_node_proto::PersonKind;
+
+/// Most ids an unfollow marks inside its own batch (two statements each,
+/// beside the delete, well under the smallest statement limit a profile
+/// allows).
+const MARKERS_PER_REMOVAL: usize = 40;
 
 /// Most follows one person keeps; a follow past it is refused.
 pub const MAX_FOLLOWS: usize = 500;
@@ -282,41 +288,63 @@ impl LibraryStore {
         let notify = choice
             .notify
             .unwrap_or_else(|| mine.first().is_none_or(|k| k.notify != 0));
+        let marker = || {
+            subject_change(
+                subject,
+                PersonKind::Follow,
+                &follow_ref(choice.kind, &entity.id),
+                &now,
+            )
+        };
         let (created_at, previous_wish_track) = match keeper {
             None => {
-                let row = patron_follows::ActiveModel {
-                    subject_key: Set(subject_key.clone()),
-                    identity_id: Set(identity_id),
-                    entity_kind: Set(choice.kind.as_str().to_string()),
-                    entity_id: Set(entity.id.clone()),
-                    notify: Set(i64::from(notify)),
-                    wish_track: Set(wish_track.clone()),
-                    seen_at: Set(now.clone()),
-                    created_at: Set(now.clone()),
-                    updated_at: Set(now.clone()),
-                };
+                // One host batch: the upsert (UPDATE, then INSERT OR IGNORE,
+                // since canonical SQL-v1 has no `ON CONFLICT … DO UPDATE`)
+                // and its marker land together, so a failed marker never
+                // leaves a saved follow whose retry would skip wish intake.
                 // A concurrent first follow wins; this one then only
                 // changes how it wishes, and how it notifies when chosen.
-                let mut changed = vec![
-                    patron_follows::Column::WishTrack,
-                    patron_follows::Column::UpdatedAt,
-                ];
-                if choice.notify.is_some() {
-                    changed.push(patron_follows::Column::Notify);
+                let mut set = String::from("wish_track = ?, updated_at = ?");
+                let mut params = vec![batch::text_opt(wish_track.as_deref()), batch::text(&now)];
+                if let Some(chosen) = choice.notify {
+                    set.push_str(", notify = ?");
+                    params.push(batch::int(i64::from(chosen)));
                 }
-                patron_follows::Entity::insert(row)
-                    .on_conflict(
-                        OnConflict::columns([
-                            patron_follows::Column::SubjectKey,
-                            patron_follows::Column::EntityKind,
-                            patron_follows::Column::EntityId,
-                        ])
-                        .update_columns(changed)
-                        .to_owned(),
-                    )
-                    .exec_without_returning(&self.db)
-                    .await
-                    .map_err(LibraryError::from_db_err)?;
+                params.extend([
+                    batch::text(&subject_key),
+                    batch::text(choice.kind.as_str()),
+                    batch::text(&entity.id),
+                ]);
+                let mut statements = vec![
+                    batch::exec(
+                        &format!(
+                            "UPDATE patron_follows SET {set} \
+                             WHERE subject_key = ? AND entity_kind = ? AND entity_id = ?"
+                        ),
+                        params,
+                    ),
+                    batch::exec(
+                        "INSERT OR IGNORE INTO patron_follows \
+                         (subject_key, identity_id, entity_kind, entity_id, notify, \
+                          wish_track, seen_at, created_at, updated_at) \
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        vec![
+                            batch::text(&subject_key),
+                            batch::int_opt(identity_id),
+                            batch::text(choice.kind.as_str()),
+                            batch::text(&entity.id),
+                            batch::int(i64::from(notify)),
+                            batch::text_opt(wish_track.as_deref()),
+                            batch::text(&now),
+                            batch::text(&now),
+                            batch::text(&now),
+                        ],
+                    ),
+                ];
+                statements.extend(marker());
+                let operation_id = format!("follow-set-{}", Uuid::new_v4());
+                self.execute_host_batch(batch::request(&operation_id, statements))
+                    .await?;
                 (now.clone(), None)
             }
             Some(keeper) => {
@@ -384,6 +412,7 @@ impl LibraryStore {
                     ),
                     head,
                 ));
+                statements.extend(marker());
                 let operation_id = format!("follow-set-{}", Uuid::new_v4());
                 self.execute_host_batch(batch::request(&operation_id, statements))
                     .await?;
@@ -436,14 +465,68 @@ impl LibraryStore {
             None => (vec![id.to_string()], id.to_string()),
         };
         let subject_key = subject.key();
-        let removed = patron_follows::Entity::delete_many()
-            .filter(patron_follows::Column::SubjectKey.eq(subject_key.clone()))
-            .filter(patron_follows::Column::EntityKind.eq(kind.as_str()))
-            .filter(patron_follows::Column::EntityId.is_in(ids))
-            .exec(&self.db)
-            .await
-            .map_err(LibraryError::from_db_err)?
-            .rows_affected;
+        // The removal and its change marker are one batch.
+        let marks = vec!["?"; ids.len()].join(", ");
+        let mut params = vec![batch::text(&subject_key), batch::text(kind.as_str())];
+        params.extend(ids.iter().map(|id| batch::text(id)));
+        let mut statements = vec![batch::exec(
+            &format!(
+                "DELETE FROM patron_follows WHERE subject_key = ? \
+                 AND entity_kind = ? AND entity_id IN ({marks})"
+            ),
+            params,
+        )];
+        // A marker for every id the follow may have crossed a link under
+        // (a record held for an id merged since names that id), so each
+        // linked library drops it. They go in the removal's own batch, so
+        // a stop cannot leave the delete without them; past what one batch
+        // holds (a follow merged dozens of times), the rest are written
+        // before the batch as well as after it.
+        let now = now_rfc3339();
+        let mut marked = vec![survivor.as_str()];
+        marked.extend(
+            ids.iter()
+                .filter(|alias| **alias != survivor)
+                .map(String::as_str),
+        );
+        let (inline, extra) = marked.split_at(marked.len().min(MARKERS_PER_REMOVAL));
+        let extra_markers = || -> Vec<Vec<_>> {
+            extra
+                .chunks(20)
+                .map(|chunk| {
+                    chunk
+                        .iter()
+                        .flat_map(|alias| {
+                            subject_change(
+                                subject,
+                                PersonKind::Follow,
+                                &follow_ref(kind, alias),
+                                &now,
+                            )
+                        })
+                        .collect()
+                })
+                .collect()
+        };
+        for markers in extra_markers() {
+            self.note_person_change(markers).await?;
+        }
+        for alias in inline {
+            statements.extend(subject_change(
+                subject,
+                PersonKind::Follow,
+                &follow_ref(kind, alias),
+                &now,
+            ));
+        }
+        let operation_id = format!("follow-remove-{}", Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        let removed = batch::rows_affected(&reply, 0);
+        for markers in extra_markers() {
+            self.note_person_change(markers).await?;
+        }
         if removed > 0 {
             self.publish_follow_changed(&subject_key, kind, &survivor, false)
                 .await;

@@ -86,17 +86,22 @@ pub enum CommitTopic {
     /// library or a consent for its plugins changed. The link supervisors
     /// wait for it.
     Links,
+    /// `person_changes` and `person_outbox`: a person's own state changed
+    /// or a record waits to go out on a link. The person exchanges wait
+    /// for it (`docs/adr/person-state.md`).
+    Person,
 }
 
 impl CommitTopic {
     /// Every topic, in a fixed order (the index of each in the signal
     /// table).
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Jobs,
         Self::Events,
         Self::Deliveries,
         Self::Control,
         Self::Links,
+        Self::Person,
     ];
 
     /// The topic a committed write to `table` signals, or `None` for a
@@ -120,12 +125,13 @@ impl CommitTopic {
             | "configuration_documents"
             | "configuration_document_parts" => Some(Self::Control),
             "library_links" | "remote_plugin_consents" => Some(Self::Links),
+            "person_changes" | "person_outbox" => Some(Self::Person),
             _ => None,
         }
     }
 
     /// The topic's name on the wire (the daemon's local wake route):
-    /// `jobs`, `events`, `deliveries`, `control` or `links`.
+    /// `jobs`, `events`, `deliveries`, `control`, `links` or `person`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -134,6 +140,7 @@ impl CommitTopic {
             Self::Deliveries => "deliveries",
             Self::Control => "control",
             Self::Links => "links",
+            Self::Person => "person",
         }
     }
 
@@ -152,6 +159,7 @@ impl CommitTopic {
             Self::Deliveries => 2,
             Self::Control => 3,
             Self::Links => 4,
+            Self::Person => 5,
         }
     }
 }
@@ -207,7 +215,7 @@ impl CommitTopics {
 /// One generation counter per topic, in [`CommitTopic::ALL`] order. A
 /// signal moves the counter on; a watch wakes when it moved since the
 /// watch last looked.
-static SIGNALS: LazyLock<[watch::Sender<u64>; 5]> =
+static SIGNALS: LazyLock<[watch::Sender<u64>; 6]> =
     LazyLock::new(|| std::array::from_fn(|_| watch::Sender::new(0)));
 
 /// The topics this process's own commits signalled since
@@ -492,7 +500,7 @@ impl<'de> serde::Deserialize<'de> for CommitTopic {
 }
 
 /// Every topic's wire name, for error messages.
-const WIRE_NAMES: [&str; 5] = ["jobs", "events", "deliveries", "control", "links"];
+const WIRE_NAMES: [&str; 6] = ["jobs", "events", "deliveries", "control", "links", "person"];
 
 impl<'de> serde::Deserialize<'de> for WakeRequest {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -827,6 +835,8 @@ mod tests {
             ("nodes", CommitTopic::Control),
             ("remote_plugin_consents", CommitTopic::Links),
             ("library_links", CommitTopic::Links),
+            ("person_changes", CommitTopic::Person),
+            ("person_outbox", CommitTopic::Person),
         ] {
             assert_eq!(CommitTopic::for_table(table), Some(topic), "{table}");
         }

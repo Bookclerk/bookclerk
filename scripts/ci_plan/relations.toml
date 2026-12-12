@@ -625,6 +625,14 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-node-proto"
+# The person records oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/person_records/**",
+  "fuzz/oracles/person_records.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
 # The shared branch bootstrap oracle is shared with the replay test through `#[path]`.
 paths = [
   "fuzz/corpus/shared_branch_bootstrap/**",

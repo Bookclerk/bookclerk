@@ -64472,7 +64472,8 @@
           "events",
           "deliveries",
           "control",
-          "links"
+          "links",
+          "person"
         ]
       },
       "ConfigOptionValueInfo": {

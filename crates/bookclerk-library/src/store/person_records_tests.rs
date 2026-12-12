@@ -1,0 +1,1202 @@
+//! A person's state carried between two libraries, under every database
+//! profile.
+
+use super::*;
+use crate::models::UserRole;
+use crate::test_support::{sqlite::memory, Profile};
+
+/// A library where a new member holds the title `asin`, ten hours long;
+/// answers the store, the member, the title's edition and its work.
+async fn library(profile: Profile, asin: &str) -> (LibraryStore, i64, String, String) {
+    library_of(profile, asin, Some(600)).await
+}
+
+/// [`library`] with the title's runtime in whole minutes.
+async fn library_of(
+    profile: Profile,
+    asin: &str,
+    length_minutes: Option<i64>,
+) -> (LibraryStore, i64, String, String) {
+    let store = memory(profile).await.into_store();
+    let user = store
+        .create_user(UserRole::Member, Some("Riley"), None)
+        .await
+        .unwrap()
+        .id;
+    store
+        .upsert_account("audible", "riley-acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let mut book = crate::NewBook::minimal(asin, "riley-acct", "us", format!("Title {asin}"));
+    book.length_minutes = length_minutes;
+    let record = store.upsert_book(&book).await.unwrap();
+    let work = store
+        .work_of_holding(&record.holding_id)
+        .await
+        .unwrap()
+        .unwrap();
+    let edition = store
+        .edition_of_holding(&record.holding_id)
+        .await
+        .unwrap()
+        .unwrap();
+    (store, user, edition, work)
+}
+
+/// Milliseconds on the timeline.
+fn ms(ms: u64) -> PlaybackMs {
+    PlaybackMs::new(ms).expect("in range")
+}
+
+/// Turns `store`'s pending changes into records and reads everything
+/// queued on `link`.
+/// Receives `records` over `link` the way a host does: the store's own
+/// local writes become records first.
+async fn deliver(
+    store: &LibraryStore,
+    origin: &str,
+    link: &str,
+    user: i64,
+    records: &[PersonRecord],
+) -> Result<PersonReceipt> {
+    store.materialize_person_changes(origin, 1_000_000).await?;
+    store.receive_person_records(link, user, records).await
+}
+
+async fn outgoing(store: &LibraryStore, origin: &str, link: &str) -> PersonOutboxPage {
+    store
+        .materialize_person_changes(origin, 1_000_000)
+        .await
+        .unwrap();
+    store.person_outbox_page(link, 0).await.unwrap()
+}
+
+#[tokio::test]
+async fn progress_crosses_once_and_does_not_echo_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, b_work) = library(profile, "B0PERSON01").await;
+        let (lib, l_user, l_edition, _) = library(profile, "B0PERSON01").await;
+        assert!(branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap());
+        assert!(!branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap());
+        assert!(lib.bind_person_link("node:n1", l_user).await.unwrap());
+
+        branch
+            .set_playback_progress(
+                b_user,
+                &b_edition,
+                Some(&b_work),
+                &PlaybackProgressEdit {
+                    position: Some(ms(120_000)),
+                    duration: None,
+                    finished: Some(false),
+                },
+            )
+            .await
+            .unwrap();
+        let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+        assert_eq!(page.records.len(), 1, "{name}: {page:?}");
+        assert!(!page.more, "{name}");
+
+        let receipt = deliver(&lib, "lib-l", "node:n1", l_user, &page.records)
+            .await
+            .unwrap();
+        assert_eq!(
+            receipt,
+            PersonReceipt {
+                applied: 1,
+                stale: 0
+            },
+            "{name}"
+        );
+        // The same batch again changes nothing.
+        let again = deliver(&lib, "lib-l", "node:n1", l_user, &page.records)
+            .await
+            .unwrap();
+        assert_eq!(
+            again,
+            PersonReceipt {
+                applied: 0,
+                stale: 1
+            },
+            "{name}"
+        );
+        // An older version of the record is stale.
+        let mut older = page.records.clone();
+        older[0].hlc.ms -= 1;
+        let stale = deliver(&lib, "lib-l", "node:n1", l_user, &older)
+            .await
+            .unwrap();
+        assert_eq!(
+            stale,
+            PersonReceipt {
+                applied: 0,
+                stale: 1
+            },
+            "{name}"
+        );
+
+        assert_eq!(
+            lib.apply_pending_person_records(None).await.unwrap(),
+            1,
+            "{name}"
+        );
+        let progress = lib
+            .playback_progress(l_user, &l_edition)
+            .await
+            .unwrap()
+            .expect("progress applied");
+        assert_eq!(progress.position.get(), 120_000, "{name}");
+
+        // The write it caused reads back as the record it came from: nothing
+        // new to send, and nothing goes back over the link it came on.
+        let echo = outgoing(&lib, "lib-l", "node:n1").await;
+        assert!(echo.records.is_empty(), "{name}: {echo:?}");
+
+        // A later change on the library goes back to the branch.
+        lib.set_playback_progress(
+            l_user,
+            &l_edition,
+            None,
+            &PlaybackProgressEdit {
+                position: Some(ms(240_000)),
+                duration: None,
+                finished: None,
+            },
+        )
+        .await
+        .unwrap();
+        let back = outgoing(&lib, "lib-l", "node:n1").await;
+        assert_eq!(back.records.len(), 1, "{name}");
+        assert!(back.records[0].hlc > page.records[0].hlc, "{name}");
+        deliver(&branch, "lib-b", "library:lib-l", b_user, &back.records)
+            .await
+            .unwrap();
+        branch
+            .apply_pending_person_records(Some(b_user))
+            .await
+            .unwrap();
+        let moved = branch
+            .playback_progress(b_user, &b_edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(moved.position.get(), 240_000, "{name}");
+        // Acknowledged rows are dropped.
+        let acked = lib.person_outbox_page("node:n1", back.next).await.unwrap();
+        assert!(acked.records.is_empty(), "{name}");
+
+        // Ending the link removes what only it put there.
+        lib.forget_person_link("node:n1").await.unwrap();
+        assert!(
+            lib.person_link("node:n1").await.unwrap().is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bookmarks_follows_ratings_and_exclusions_cross_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, b_work) = library(profile, "B0PERSON02").await;
+        let (lib, l_user, l_edition, l_work) = library(profile, "B0PERSON02").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        lib.bind_person_link("node:n1", l_user).await.unwrap();
+
+        let mark = branch
+            .add_bookmark(b_user, &b_edition, ms(5_000), "Chapter 3")
+            .await
+            .unwrap()
+            .unwrap();
+        branch
+            .edit_user_title_state(
+                b_user,
+                &b_work,
+                &UserStateEdit {
+                    is_finished: Some(true),
+                    rating_overall: FieldEdit::Set(4.5),
+                    rating_performance: FieldEdit::Keep,
+                    rating_story: FieldEdit::Keep,
+                    tags: FieldEdit::Set("cozy reread".into()),
+                },
+            )
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(b_user);
+        let work_id = TasteWorkId::parse(&b_work).unwrap();
+        assert!(branch
+            .set_taste_exclusion(&subject, &work_id, true)
+            .await
+            .unwrap());
+
+        let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+        assert_eq!(page.records.len(), 3, "{name}: {page:?}");
+        deliver(&lib, "lib-l", "node:n1", l_user, &page.records)
+            .await
+            .unwrap();
+        assert_eq!(
+            lib.apply_pending_person_records(None).await.unwrap(),
+            3,
+            "{name}"
+        );
+
+        let copied = lib.bookmark(&mark.id).await.unwrap().expect("bookmark");
+        assert_eq!(
+            (
+                copied.user_id,
+                copied.edition_id.as_str(),
+                copied.title.as_str()
+            ),
+            (l_user, l_edition.as_str(), "Chapter 3"),
+            "{name}"
+        );
+        let state = lib
+            .user_title_state(l_user, &l_work)
+            .await
+            .unwrap()
+            .expect("title state");
+        assert!(state.is_finished, "{name}");
+        assert_eq!(state.rating_overall, Some(4.5), "{name}");
+        let choices = lib
+            .taste_choices(&DiscoverSubject::User(l_user))
+            .await
+            .unwrap();
+        assert!(choices.excluded.contains(&l_work), "{name}");
+        assert!(
+            outgoing(&lib, "lib-l", "node:n1").await.records.is_empty(),
+            "{name}"
+        );
+
+        // A delete crosses as a tombstone.
+        branch.delete_bookmark(b_user, &mark.id).await.unwrap();
+        let gone = outgoing(&branch, "lib-b", "library:lib-l").await;
+        let tombstones: Vec<_> = gone
+            .records
+            .iter()
+            .filter(|r| r.record.is_tombstone())
+            .collect();
+        assert_eq!(tombstones.len(), 1, "{name}: {gone:?}");
+        deliver(&lib, "lib-l", "node:n1", l_user, &gone.records)
+            .await
+            .unwrap();
+        lib.apply_pending_person_records(None).await.unwrap();
+        assert!(lib.bookmark(&mark.id).await.unwrap().is_none(), "{name}");
+    }
+}
+
+/// Book 1 of a series at Audible US, with the series' and author's store
+/// ids.
+fn series_book() -> bookclerk_resolve::Listing {
+    series_listing("B0SERIES01", "Sky Road", "Sky Saga", "SER-SKY")
+}
+
+/// A store listing of the title `title` in the series `series` (store id
+/// `series_id`), sold as `product_id`.
+fn series_listing(
+    product_id: &str,
+    title: &str,
+    series: &str,
+    series_id: &str,
+) -> bookclerk_resolve::Listing {
+    use bookclerk_resolve as resolve;
+    let draft = resolve::ListingDraft {
+        plugin_key: "audible".into(),
+        marketplace: Some("us".into()),
+        product_id: product_id.into(),
+        work_kind: Some(resolve::WorkKind::Book),
+        expression_kind: Some(resolve::ExpressionKind::Narration),
+        media_kind: Some(resolve::MediaKind::Audio),
+        language: Some("en".into()),
+        title: title.into(),
+        credits: vec![("Ann Author".into(), resolve::CreditRole::Author, None)],
+        series: vec![(series.into(), Some("1".into()))],
+        store_ids: vec![
+            resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Series),
+                name: series.into(),
+                value: series_id.into(),
+            },
+            resolve::DraftStoreId {
+                kind: Some(resolve::StoreEntityKind::Contributor),
+                name: "Ann Author".into(),
+                value: "AU-ANN".into(),
+            },
+        ],
+        ..resolve::ListingDraft::default()
+    };
+    resolve::Listing::from_draft(&draft).unwrap()
+}
+
+/// The id of the only series in `store`.
+async fn only_series(store: &LibraryStore) -> String {
+    use sea_orm::EntityTrait as _;
+    crate::entities::series::Entity::find()
+        .one(&store.db)
+        .await
+        .unwrap()
+        .unwrap()
+        .id
+}
+
+#[tokio::test]
+async fn follows_and_their_removal_cross_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, b_work) = library(profile, "B0PERSON04").await;
+        let (lib, l_user, _, l_work) = library(profile, "B0PERSON04").await;
+        for store in [&branch, &lib] {
+            store.record_catalog_listing(&series_book()).await.unwrap();
+        }
+        let (b_series, l_series) = (only_series(&branch).await, only_series(&lib).await);
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        lib.bind_person_link("node:n1", l_user).await.unwrap();
+        let b_subject = DiscoverSubject::User(b_user);
+        let l_subject = DiscoverSubject::User(l_user);
+
+        branch
+            .set_follow(
+                &b_subject,
+                None,
+                &FollowChoice {
+                    kind: FollowKind::Series,
+                    id: &b_series,
+                    notify: Some(false),
+                    wish_track: None,
+                },
+            )
+            .await
+            .unwrap()
+            .expect("followed");
+        let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+        assert_eq!(page.records.len(), 1, "{name}: {page:?}");
+        assert_eq!(page.records[0].record.kind(), PersonKind::Follow, "{name}");
+        deliver(&lib, "lib-l", "node:n1", l_user, &page.records)
+            .await
+            .unwrap();
+        assert_eq!(
+            lib.apply_pending_person_records(None).await.unwrap(),
+            1,
+            "{name}"
+        );
+        let follows = lib.list_follows(&l_subject).await.unwrap();
+        assert_eq!(follows.len(), 1, "{name}: {follows:?}");
+        assert_eq!(follows[0].id, l_series, "{name}");
+        assert!(!follows[0].notify, "{name}");
+        // The applied follow does not echo back.
+        assert!(
+            outgoing(&lib, "lib-l", "node:n1").await.records.is_empty(),
+            "{name}"
+        );
+
+        // An unfollow, a cleared title state and an exclusion taken back
+        // cross as tombstones.
+        let work_id = TasteWorkId::parse(&b_work).unwrap();
+        assert!(branch
+            .set_taste_exclusion(&b_subject, &work_id, true)
+            .await
+            .unwrap());
+        branch
+            .set_playback_progress(
+                b_user,
+                &b_edition,
+                Some(&b_work),
+                &PlaybackProgressEdit {
+                    position: Some(ms(1_000)),
+                    duration: None,
+                    finished: Some(true),
+                },
+            )
+            .await
+            .unwrap();
+        let sent = outgoing(&branch, "lib-b", "library:lib-l").await;
+        deliver(&lib, "lib-l", "node:n1", l_user, &sent.records)
+            .await
+            .unwrap();
+        lib.apply_pending_person_records(Some(l_user))
+            .await
+            .unwrap();
+        assert!(lib
+            .taste_choices(&l_subject)
+            .await
+            .unwrap()
+            .excluded
+            .contains(&l_work));
+        branch
+            .person_outbox_page("library:lib-l", sent.next)
+            .await
+            .unwrap();
+
+        assert!(branch
+            .remove_follow(&b_subject, FollowKind::Series, &b_series)
+            .await
+            .unwrap());
+        assert!(branch
+            .set_taste_exclusion(&b_subject, &work_id, false)
+            .await
+            .unwrap());
+        branch
+            .edit_user_title_state(
+                b_user,
+                &b_work,
+                &UserStateEdit {
+                    is_finished: Some(false),
+                    rating_overall: FieldEdit::Clear,
+                    rating_performance: FieldEdit::Clear,
+                    rating_story: FieldEdit::Clear,
+                    tags: FieldEdit::Clear,
+                },
+            )
+            .await
+            .unwrap();
+        let gone = outgoing(&branch, "lib-b", "library:lib-l").await;
+        let tombstones: Vec<PersonKind> = gone
+            .records
+            .iter()
+            .filter(|r| r.record.is_tombstone())
+            .map(|r| r.record.kind())
+            .collect();
+        assert!(tombstones.contains(&PersonKind::Follow), "{name}: {gone:?}");
+        assert!(
+            tombstones.contains(&PersonKind::Exclusion),
+            "{name}: {gone:?}"
+        );
+        deliver(&lib, "lib-l", "node:n1", l_user, &gone.records)
+            .await
+            .unwrap();
+        lib.apply_pending_person_records(None).await.unwrap();
+        assert!(
+            lib.list_follows(&l_subject).await.unwrap().is_empty(),
+            "{name}"
+        );
+        assert!(!lib
+            .taste_choices(&l_subject)
+            .await
+            .unwrap()
+            .excluded
+            .contains(&l_work));
+    }
+}
+
+#[tokio::test]
+async fn a_pass_pages_past_records_that_wait_for_their_book() {
+    let (lib, l_user, l_edition, _) = library(Profile::FirstParty, "B0PERSON05").await;
+    lib.bind_person_link("node:n1", l_user).await.unwrap();
+    let progress = |n: u64, asin: &str| PersonRecord {
+        hlc: Hlc {
+            ms: n,
+            counter: 0,
+            origin: "lib-b".into(),
+        },
+        record: PersonState::Progress {
+            edition: ItemRef {
+                catalog: None,
+                ids: vec![LookupIdentifier {
+                    scheme: LookupScheme::Asin,
+                    value: asin.into(),
+                    marketplace: "us".into(),
+                }],
+            },
+            state: Some(ProgressState {
+                position_ms: 7_000,
+                duration_ms: Some(36_000_000),
+                finished: false,
+            }),
+        },
+    };
+    // More waiting records than one pass reads, older than the one that
+    // lands.
+    let pass = u64::try_from(PERSON_APPLY_PAGES).unwrap() * PERSON_APPLY_PAGE;
+    let waiting: Vec<PersonRecord> = (1..=pass + 5)
+        .map(|n| progress(n, &format!("B0WAIT{n:05}")))
+        .collect();
+    for chunk in waiting.chunks(MAX_PERSON_RECORDS) {
+        deliver(&lib, "lib-l", "node:n1", l_user, chunk)
+            .await
+            .unwrap();
+    }
+    let last = progress(pass + 10, "B0PERSON05");
+    deliver(
+        &lib,
+        "lib-l",
+        "node:n1",
+        l_user,
+        std::slice::from_ref(&last),
+    )
+    .await
+    .unwrap();
+    // The first pass reads only waiting records; they move to the back,
+    // so the next pass reaches the one that lands.
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
+    assert!(lib
+        .playback_progress(l_user, &l_edition)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+    let landed = lib
+        .playback_progress(l_user, &l_edition)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(landed.position.get(), 7_000);
+    // Refused input never reaches the tables.
+    let too_many: Vec<PersonRecord> = (0..=MAX_PERSON_RECORDS as u64)
+        .map(|n| progress(n, "B0PERSON05"))
+        .collect();
+    assert!(deliver(&lib, "lib-l", "node:n1", l_user, &too_many)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn an_unknown_book_waits_and_a_catalog_id_is_matched_first() {
+    let (lib, l_user, l_edition, _) = library(Profile::FirstParty, "B0PERSON03").await;
+    lib.bind_person_link("node:n1", l_user).await.unwrap();
+    let catalog = "E0123456789ABCDEFGHJKMNPQRS";
+    let record = PersonRecord {
+        hlc: Hlc {
+            ms: 5,
+            counter: 0,
+            origin: "lib-b".into(),
+        },
+        record: PersonState::Progress {
+            edition: ItemRef {
+                catalog: Some(catalog.into()),
+                ids: vec![LookupIdentifier {
+                    scheme: LookupScheme::Asin,
+                    value: "B0UNKNOWN9".into(),
+                    marketplace: "us".into(),
+                }],
+            },
+            state: Some(ProgressState {
+                position_ms: 9_000,
+                duration_ms: Some(36_000_000),
+                finished: false,
+            }),
+        },
+    };
+    deliver(
+        &lib,
+        "lib-l",
+        "node:n1",
+        l_user,
+        std::slice::from_ref(&record),
+    )
+    .await
+    .unwrap();
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
+    // Once the catalog names the edition, the waiting record lands.
+    lib.set_entity_catalog_id("edition", &l_edition, catalog)
+        .await
+        .unwrap();
+    assert!(lib
+        .set_entity_catalog_id("edition", &l_edition, "W0123456789ABCDEFGHJKMNPQRS")
+        .await
+        .is_err());
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+    let progress = lib
+        .playback_progress(l_user, &l_edition)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(progress.position.get(), 9_000);
+}
+
+#[test]
+fn ratings_round_to_tenths_and_tags_sort() {
+    assert_eq!(tenths(Some(4.46)), Some(45));
+    assert_eq!(tenths(Some(9.0)), Some(50));
+    assert_eq!(tenths(Some(f64::NAN)), None);
+    assert_eq!(
+        tag_list(Some("b a  b")),
+        vec!["a".to_string(), "b".to_string()]
+    );
+    assert_eq!(truncate_text("ééé", 3), "é");
+}
+
+/// The marker a person's row carries: (token, changed_at).
+async fn marker(store: &LibraryStore, user: i64, local_ref: &str) -> Vec<(String, String)> {
+    bookclerk_db_exec::query_canonical(
+        store.db(),
+        "SELECT token, changed_at FROM person_changes WHERE user_id = ? AND local_ref = ?",
+        [Value::from(user), Value::from(local_ref)],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| {
+        (
+            text_col(row, "token").unwrap(),
+            text_col(row, "changed_at").unwrap(),
+        )
+    })
+    .collect()
+}
+
+#[tokio::test]
+async fn a_write_during_a_pass_keeps_its_marker() {
+    let (lib, user, edition, _) = library(Profile::FirstParty, "B0PERSON07").await;
+    lib.bind_person_link("node:n1", user).await.unwrap();
+    let edit = |position| PlaybackProgressEdit {
+        position: Some(ms(position)),
+        duration: None,
+        finished: None,
+    };
+    lib.set_playback_progress(user, &edition, None, &edit(1_000))
+        .await
+        .unwrap();
+    let first = marker(&lib, user, &edition).await;
+    assert_eq!(first.len(), 1, "{first:?}");
+    // A second write gives the one marker a new token, so a pass that
+    // read the first deletes nothing.
+    lib.set_playback_progress(user, &edition, None, &edit(2_000))
+        .await
+        .unwrap();
+    let second = marker(&lib, user, &edition).await;
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_ne!(first[0].0, second[0].0);
+    let statements = vec![batch::exec(
+        "DELETE FROM person_changes WHERE user_id = ? AND local_ref = ? AND token = ?",
+        vec![
+            batch::int(user),
+            batch::text(&edition),
+            batch::text(&first[0].0),
+        ],
+    )];
+    lib.execute_host_batch(batch::request("test-stale-token", statements))
+        .await
+        .unwrap();
+    assert_eq!(marker(&lib, user, &edition).await, second);
+    // The pass after turns the latest write into a record.
+    let page = outgoing(&lib, "lib-l", "node:n1").await;
+    assert_eq!(page.records.len(), 1, "{page:?}");
+    match &page.records[0].record {
+        PersonState::Progress { state, .. } => {
+            assert_eq!(state.map(|s| s.position_ms), Some(2_000));
+        }
+        other => panic!("not progress: {other:?}"),
+    }
+    assert!(marker(&lib, user, &edition).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_local_write_and_a_received_record_settle_by_time() {
+    let (lib, user, edition, _) = library(Profile::FirstParty, "B0PERSON08").await;
+    lib.bind_person_link("node:n1", user).await.unwrap();
+    let position = |lib: &LibraryStore| {
+        let edition = edition.clone();
+        let lib = lib.clone();
+        async move {
+            lib.playback_progress(user, &edition)
+                .await
+                .unwrap()
+                .map(|p| p.position.get())
+        }
+    };
+    let record = |at: u64, position_ms: u64| PersonRecord {
+        hlc: Hlc {
+            ms: at,
+            counter: 0,
+            origin: "lib-b".into(),
+        },
+        record: PersonState::Progress {
+            edition: ItemRef {
+                catalog: None,
+                ids: vec![LookupIdentifier {
+                    scheme: LookupScheme::Asin,
+                    value: "B0PERSON08".into(),
+                    marketplace: "us".into(),
+                }],
+            },
+            state: Some(ProgressState {
+                position_ms,
+                duration_ms: Some(36_000_000),
+                finished: false,
+            }),
+        },
+    };
+    lib.set_playback_progress(
+        user,
+        &edition,
+        None,
+        &PlaybackProgressEdit {
+            position: Some(ms(7_000)),
+            duration: None,
+            finished: None,
+        },
+    )
+    .await
+    .unwrap();
+    // A record older than the local write (versioned at 1_000_000 here)
+    // does not replace it.
+    let receipt = deliver(&lib, "lib-l", "node:n1", user, &[record(500_000, 3_000)])
+        .await
+        .unwrap();
+    assert_eq!(receipt.stale, 1);
+    lib.apply_pending_person_records(None).await.unwrap();
+    assert_eq!(position(&lib).await, Some(7_000));
+
+    // A newer record received while a local write is not yet a record
+    // waits for it; the record then wins as the newer of the two.
+    lib.set_playback_progress(
+        user,
+        &edition,
+        None,
+        &PlaybackProgressEdit {
+            position: Some(ms(8_000)),
+            duration: None,
+            finished: None,
+        },
+    )
+    .await
+    .unwrap();
+    lib.receive_person_records("node:n1", user, &[record(2_000_000, 9_000)])
+        .await
+        .unwrap();
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
+    assert_eq!(position(&lib).await, Some(8_000));
+    lib.materialize_person_changes("lib-l", 1_000_000)
+        .await
+        .unwrap();
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+    assert_eq!(position(&lib).await, Some(9_000));
+}
+
+#[tokio::test]
+async fn a_bookmark_on_another_runtime_is_not_carried() {
+    let (branch, b_user, b_edition, _) =
+        library_of(Profile::FirstParty, "B0PERSON09", Some(600)).await;
+    let (lib, l_user, l_edition, _) =
+        library_of(Profile::FirstParty, "B0PERSON09", Some(300)).await;
+    branch
+        .bind_person_link("library:lib-l", b_user)
+        .await
+        .unwrap();
+    lib.bind_person_link("node:n1", l_user).await.unwrap();
+    branch
+        .add_bookmark(b_user, &b_edition, ms(5_000), "Chapter 3")
+        .await
+        .unwrap()
+        .expect("bookmark");
+    let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+    let sent: Vec<PersonRecord> = page
+        .records
+        .into_iter()
+        .filter(|r| r.record.kind() == PersonKind::Bookmark)
+        .collect();
+    assert_eq!(sent.len(), 1);
+    match &sent[0].record {
+        PersonState::Bookmark { state, .. } => {
+            assert_eq!(state.as_ref().and_then(|s| s.runtime_ms), Some(36_000_000));
+        }
+        other => panic!("not a bookmark: {other:?}"),
+    }
+    deliver(&lib, "lib-l", "node:n1", l_user, &sent)
+        .await
+        .unwrap();
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
+    assert!(lib
+        .list_bookmarks(l_user, &l_edition)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_bookmark_title_with_line_breaks_crosses_as_plain_text() {
+    let (branch, b_user, b_edition, _) = library(Profile::FirstParty, "B0PERSON10").await;
+    branch
+        .bind_person_link("library:lib-l", b_user)
+        .await
+        .unwrap();
+    branch
+        .add_bookmark(b_user, &b_edition, ms(5_000), "Chapter\t3\nthe storm ")
+        .await
+        .unwrap()
+        .expect("bookmark");
+    let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+    let titles: Vec<&str> = page
+        .records
+        .iter()
+        .filter_map(|r| match &r.record {
+            PersonState::Bookmark { state, .. } => state.as_ref().map(|s| s.title.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(titles, ["Chapter 3 the storm"]);
+    assert_eq!(
+        bookclerk_node_proto::person_records_problem(&page.records, 1_000_000),
+        None
+    );
+}
+
+#[tokio::test]
+async fn outgoing_pages_stay_within_a_frame() {
+    let (lib, user, _, _) = library(Profile::FirstParty, "B0PERSON11").await;
+    lib.bind_person_link("node:n1", user).await.unwrap();
+    lib.bind_person_link("node:n2", user).await.unwrap();
+    // The longest tags a record may carry, on as many records as a frame.
+    let tags: Vec<String> = (0..bookclerk_node_proto::MAX_PERSON_TAGS)
+        .map(|n| {
+            format!(
+                "{n:02}{}",
+                "t".repeat(bookclerk_node_proto::MAX_PERSON_TAG_BYTES - 2)
+            )
+        })
+        .collect();
+    let records: Vec<PersonRecord> = (0..MAX_PERSON_RECORDS)
+        .map(|n| PersonRecord {
+            hlc: Hlc {
+                ms: 500_000 + u64::try_from(n).unwrap(),
+                counter: 0,
+                origin: "lib-b".into(),
+            },
+            record: PersonState::TitleState {
+                work: ItemRef {
+                    catalog: None,
+                    ids: vec![LookupIdentifier {
+                        scheme: LookupScheme::Asin,
+                        value: format!("B0BIG{n:05}"),
+                        marketplace: "us".into(),
+                    }],
+                },
+                state: Some(TitleState {
+                    finished: true,
+                    rating_overall: None,
+                    rating_performance: None,
+                    rating_story: None,
+                    tags: tags.clone(),
+                }),
+            },
+        })
+        .collect();
+    let receipt = deliver(&lib, "lib-l", "node:n1", user, &records)
+        .await
+        .unwrap();
+    assert_eq!(
+        usize::try_from(receipt.applied).unwrap(),
+        MAX_PERSON_RECORDS
+    );
+    // Forwarded to the other link in pages a receiver parses.
+    let mut after = 0;
+    let mut sent = 0;
+    loop {
+        let page = lib.person_outbox_page("node:n2", after).await.unwrap();
+        let bytes = serde_json::to_vec(&page.records).unwrap();
+        assert!(bytes.len() <= bookclerk_node_proto::MAX_PERSON_BATCH_BYTES);
+        assert!(bookclerk_node_proto::parse_person_records(&bytes, 1_000_000).is_ok());
+        sent += page.records.len();
+        after = page.next;
+        if !page.more {
+            break;
+        }
+        assert!(!page.records.is_empty());
+    }
+    assert_eq!(sent, MAX_PERSON_RECORDS);
+}
+
+#[tokio::test]
+async fn resetting_many_exclusions_marks_each_in_small_batches() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (lib, user, _, _) = library(profile, "B0PERSON12").await;
+        lib.bind_person_link("node:n1", user).await.unwrap();
+        lib.materialize_person_changes("lib-l", 1_000_000)
+            .await
+            .unwrap();
+        let subject = DiscoverSubject::User(user);
+        for n in 0..60 {
+            let work = TasteWorkId::parse(&format!("work-{n:03}")).unwrap();
+            assert!(lib
+                .set_taste_exclusion(&subject, &work, true)
+                .await
+                .unwrap());
+        }
+        assert!(lib.reset_taste_choices(&subject).await.unwrap(), "{name}");
+        assert!(lib
+            .taste_choices(&subject)
+            .await
+            .unwrap()
+            .excluded
+            .is_empty());
+        let marked = bookclerk_db_exec::query_canonical(
+            lib.db(),
+            "SELECT local_ref FROM person_changes WHERE user_id = ? AND kind = 'exclusion'",
+            [Value::from(user)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(marked.len(), 60, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_position_waits_while_the_edition_length_is_unknown() {
+    let (branch, b_user, b_edition, b_work) = library(Profile::FirstParty, "B0PERSON12").await;
+    let (lib, l_user, l_edition, _) = library_of(Profile::FirstParty, "B0PERSON12", None).await;
+    branch
+        .bind_person_link("library:lib-l", b_user)
+        .await
+        .unwrap();
+    lib.bind_person_link("node:n1", l_user).await.unwrap();
+    branch
+        .set_playback_progress(
+            b_user,
+            &b_edition,
+            Some(&b_work),
+            &PlaybackProgressEdit {
+                position: Some(ms(120_000)),
+                duration: None,
+                finished: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+    let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+    // The sender measures a position without a saved duration on its
+    // edition's runtime.
+    match &page.records[0].record {
+        PersonState::Progress { state, .. } => {
+            assert_eq!(state.and_then(|s| s.duration_ms), Some(36_000_000));
+        }
+        other => panic!("not progress: {other:?}"),
+    }
+    deliver(&lib, "lib-l", "node:n1", l_user, &page.records)
+        .await
+        .unwrap();
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
+    assert!(lib
+        .playback_progress(l_user, &l_edition)
+        .await
+        .unwrap()
+        .is_none());
+    // It waits: once the library learns the edition's length, it lands.
+    let mut book = crate::NewBook::minimal(
+        "B0PERSON12",
+        "riley-acct",
+        "us",
+        "Title B0PERSON12".to_string(),
+    );
+    book.length_minutes = Some(600);
+    lib.upsert_book(&book).await.unwrap();
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+    assert!(lib
+        .playback_progress(l_user, &l_edition)
+        .await
+        .unwrap()
+        .is_some());
+}
+
+#[tokio::test]
+async fn a_bookmark_past_the_limit_waits_for_room() {
+    let (branch, b_user, b_edition, _) = library(Profile::FirstParty, "B0PERSON13").await;
+    let (lib, l_user, l_edition, _) = library(Profile::FirstParty, "B0PERSON13").await;
+    branch
+        .bind_person_link("library:lib-l", b_user)
+        .await
+        .unwrap();
+    lib.bind_person_link("node:n1", l_user).await.unwrap();
+    let mut local = Vec::new();
+    for n in 0..MAX_BOOKMARKS_PER_EDITION {
+        local.push(
+            lib.add_bookmark(l_user, &l_edition, ms(10_000 + n), "mine")
+                .await
+                .unwrap()
+                .expect("room"),
+        );
+    }
+    lib.materialize_person_changes("lib-l", 1_000_000)
+        .await
+        .unwrap();
+    branch
+        .add_bookmark(b_user, &b_edition, ms(5_000), "theirs")
+        .await
+        .unwrap()
+        .expect("bookmark");
+    let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+    deliver(&lib, "lib-l", "node:n1", l_user, &page.records)
+        .await
+        .unwrap();
+    // Full: the record waits instead of pushing a bookmark out of the list.
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
+    let marks = lib.list_bookmarks(l_user, &l_edition).await.unwrap();
+    assert!(marks.iter().all(|m| m.title == "mine"));
+    // Room made: it lands on a later pass.
+    lib.delete_bookmark(l_user, &local[0].id).await.unwrap();
+    lib.materialize_person_changes("lib-l", 1_000_000)
+        .await
+        .unwrap();
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+    let marks = lib.list_bookmarks(l_user, &l_edition).await.unwrap();
+    assert!(marks.iter().any(|m| m.title == "theirs"));
+}
+
+#[tokio::test]
+async fn unfollowing_after_a_merge_drops_the_follow_held_under_the_old_id() {
+    use sea_orm::{ActiveModelTrait as _, ActiveValue::Set, EntityTrait as _};
+    let (branch, b_user, _, _) = library(Profile::FirstParty, "B0PERSON14").await;
+    let (lib, l_user, _, _) = library(Profile::FirstParty, "B0PERSON14").await;
+    for store in [&branch, &lib] {
+        store.record_catalog_listing(&series_book()).await.unwrap();
+    }
+    let (b_series, l_series) = (only_series(&branch).await, only_series(&lib).await);
+    branch
+        .bind_person_link("library:lib-l", b_user)
+        .await
+        .unwrap();
+    lib.bind_person_link("node:n1", l_user).await.unwrap();
+    let l_subject = DiscoverSubject::User(l_user);
+    branch
+        .set_follow(
+            &DiscoverSubject::User(b_user),
+            None,
+            &FollowChoice {
+                kind: FollowKind::Series,
+                id: &b_series,
+                notify: Some(true),
+                wish_track: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("followed");
+    let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+    deliver(&lib, "lib-l", "node:n1", l_user, &page.records)
+        .await
+        .unwrap();
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+    let seen = outgoing(&lib, "lib-l", "node:n1").await;
+    lib.person_outbox_page("node:n1", seen.next).await.unwrap();
+
+    // The series the follow landed on merges into another one.
+    lib.record_catalog_listing(&series_listing(
+        "B0SERIES02",
+        "Cloud Harbor",
+        "Cloud Saga",
+        "SER-CLOUD",
+    ))
+    .await
+    .unwrap();
+    let survivor = crate::entities::series::Entity::find()
+        .all(&lib.db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.id)
+        .find(|id| *id != l_series)
+        .expect("a second series");
+    crate::entities::entity_merges::ActiveModel {
+        id: Set(format!("merge-{l_series}")),
+        kind: Set("series".into()),
+        loser_id: Set(l_series.clone()),
+        survivor_id: Set(survivor.clone()),
+        merged_at: Set(chrono::Utc::now().to_rfc3339()),
+    }
+    .insert(&lib.db)
+    .await
+    .unwrap();
+
+    assert!(lib
+        .remove_follow(&l_subject, FollowKind::Series, &survivor)
+        .await
+        .unwrap());
+    let gone = outgoing(&lib, "lib-l", "node:n1").await;
+    assert!(
+        gone.records
+            .iter()
+            .any(|r| r.record.kind() == PersonKind::Follow && r.record.is_tombstone()),
+        "{gone:?}"
+    );
+    // The branch drops the follow it sent.
+    deliver(&branch, "lib-b", "library:lib-l", b_user, &gone.records)
+        .await
+        .unwrap();
+    branch.apply_pending_person_records(None).await.unwrap();
+    assert!(branch
+        .list_follows(&DiscoverSubject::User(b_user))
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn an_imported_finish_keeps_the_ratings_that_came_with_it() {
+    let (branch, b_user, b_edition, b_work) = library(Profile::FirstParty, "B0PERSON13").await;
+    let (lib, l_user, l_edition, l_work) = library(Profile::FirstParty, "B0PERSON13").await;
+    branch
+        .bind_person_link("library:lib-l", b_user)
+        .await
+        .unwrap();
+    lib.bind_person_link("node:n1", l_user).await.unwrap();
+    branch
+        .set_playback_progress(
+            b_user,
+            &b_edition,
+            Some(&b_work),
+            &PlaybackProgressEdit {
+                position: Some(ms(36_000_000)),
+                duration: Some(ms(36_000_000)),
+                finished: Some(true),
+            },
+        )
+        .await
+        .unwrap();
+    branch
+        .edit_user_title_state(
+            b_user,
+            &b_work,
+            &UserStateEdit {
+                is_finished: Some(true),
+                rating_overall: FieldEdit::Set(4.5),
+                rating_performance: FieldEdit::Keep,
+                rating_story: FieldEdit::Keep,
+                tags: FieldEdit::Set("cozy".into()),
+            },
+        )
+        .await
+        .unwrap();
+    let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+    assert_eq!(page.records.len(), 2, "{page:?}");
+    deliver(&lib, "lib-l", "node:n1", l_user, &page.records)
+        .await
+        .unwrap();
+    // The imported finish does not hold the title state back as a local
+    // edit: both land in one pass.
+    assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 2);
+    lib.materialize_person_changes("lib-l", 2_000_000)
+        .await
+        .unwrap();
+    lib.apply_pending_person_records(None).await.unwrap();
+    assert!(lib
+        .playback_progress(l_user, &l_edition)
+        .await
+        .unwrap()
+        .is_some_and(|p| p.is_finished));
+    let state = lib
+        .user_title_state(l_user, &l_work)
+        .await
+        .unwrap()
+        .expect("title state");
+    assert!(state.is_finished);
+    assert_eq!(state.rating_overall, Some(4.5));
+    // Nothing goes back the way it came.
+    assert!(lib
+        .person_outbox_page("node:n1", 0)
+        .await
+        .unwrap()
+        .records
+        .is_empty());
+}

@@ -1,0 +1,1 @@
+[{"hlc":{"ms":1700000000000,"counter":0,"origin":"lib-a"},"record":{"kind":"progress","edition":{"ids":[{"scheme":"asin","value":"B00ABC","marketplace":"us"}]},"state":{"position_ms":120000,"duration_ms":3600000}}}]

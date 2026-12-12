@@ -317,7 +317,7 @@ CLI beside the daemon on another machine), a job one host queues wakes the
 others at once rather than at their next one-minute sweep.
 
 - Each write the host commits names the worker topics it touched (`jobs`,
-  `events`, `deliveries`, `control`, `links`). Inside the same
+  `events`, `deliveries`, `control`, `links`, `person`). Inside the same
   transaction, the guest publishes each topic whose statements changed a
   row with `NOTIFY` on the channel `bookclerk_<topic>`. PostgreSQL delivers
   a notification only when its transaction commits, so a rolled-back write

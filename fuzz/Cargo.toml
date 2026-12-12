@@ -471,6 +471,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "person_records"
+path = "fuzz_targets/person_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "shared_branch_bootstrap"
 path = "fuzz_targets/shared_branch_bootstrap.rs"
 test = false

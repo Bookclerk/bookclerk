@@ -911,6 +911,13 @@ input_from = "peer"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.person_records]
+crate = "bookclerk-node-proto"
+boundary = "Records of a person's own state a branch and its library exchange (person.push, person.records)"
+input_from = "peer"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.node_account_bundle]
 crate = "bookclerk-node-proto"
 boundary = "Store accounts and their secrets a library sends a joining branch for its person"

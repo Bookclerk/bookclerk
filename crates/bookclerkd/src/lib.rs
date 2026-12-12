@@ -805,6 +805,8 @@ async fn assemble_host(
     heartbeat::spawn_heartbeat(state.clone());
     // This install as a branch node of the libraries it enrolled into.
     library_link::spawn_library_links(state.clone());
+    // A person's local changes, sent on to the branches of their links.
+    node_api::host_person::spawn_person_changes(state.clone());
     // The libraries this install holds a library card for (as a clerk).
     clerk_link::spawn_clerk_links(state.clone());
     placement::spawn_placement_scheduler(state.clone());
