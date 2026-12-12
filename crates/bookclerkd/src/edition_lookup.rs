@@ -130,6 +130,37 @@ pub(crate) async fn run_edition_lookup(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn without_a_provider_nothing_is_swept_or_looked_up() {
+        let files = tempfile::tempdir().expect("dir");
+        let (state, _library) = crate::node_api::tests::test_state(&files).await;
+        assert!(!sweep_edition_lookups(&state).await.expect("sweep"));
+        let summary = run_edition_lookup(&state, None).await.expect("run");
+        assert_eq!(
+            summary,
+            "looked up 0 ISBN(s) in 0 batch(es): 0 placed, 0 not found, 0 failed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_lookup_folds_into_the_waiting_one() {
+        let files = tempfile::tempdir().expect("dir");
+        let (state, _library) = crate::node_api::tests::test_state(&files).await;
+        let first = enqueue_edition_lookup(&state, JobTrigger::Scheduler)
+            .await
+            .expect("first");
+        let AdmitJob::Created(id) = first else {
+            panic!("the first lookup is created, got {first:?}");
+        };
+        let second = enqueue_edition_lookup(&state, JobTrigger::Scheduler)
+            .await
+            .expect("second");
+        assert!(
+            matches!(second, AdmitJob::Duplicate(ref other) if *other == id),
+            "got {second:?}"
+        );
+    }
+
     #[test]
     fn the_job_kind_folds_into_one_waiting_lookup() {
         let payload = JobPayload::default();

@@ -380,4 +380,26 @@ mod tests {
         let err: PluginError = EditionsReplyError::TooManyGroups { count: 2, asked: 1 }.into();
         assert!(err.message.contains("2 groups"));
     }
+
+    #[test]
+    fn errors_name_the_broken_field() {
+        let fields = [
+            (EditionsField::Identifier, "identifier"),
+            (EditionsField::WorkIdentifiers, "workIdentifiers"),
+            (EditionsField::EditionCount, "editions"),
+            (EditionsField::EditionMediaKind, "editions.mediaKind"),
+            (EditionsField::EditionIdentifiers, "editions.identifiers"),
+            (EditionsField::OtherIdentifiers, "otherIdentifiers"),
+        ];
+        for (field, name) in fields {
+            assert_eq!(
+                EditionsReplyError::Group { index: 2, field }.to_string(),
+                format!("editions group 2 has an invalid {name}")
+            );
+        }
+        assert_eq!(
+            EditionsReplyError::TooManyGroups { count: 3, asked: 2 }.to_string(),
+            "editions reply carries 3 groups for 2 identifiers"
+        );
+    }
 }
