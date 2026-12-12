@@ -341,7 +341,7 @@ class WorkflowTest(unittest.TestCase):
                 if "actions/build_fuzzers@" in step:
                     self.assertIn("uses: ./.github/actions/cflite-free-disk", steps[index - 1], name)
         build = (ROOT / ".clusterfuzzlite" / "build.sh").read_text(encoding="utf-8")
-        self.assertIn('rm -f "$release_dir/$target"', build)
+        self.assertIn('rm -rf "$CARGO_TARGET_DIR"', build)
 
     def test_timeout_inputs_are_kept(self) -> None:
         """ClusterFuzzLite drops timeout inputs unless told to keep them."""

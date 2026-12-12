@@ -17,21 +17,22 @@ targets=$(cargo fuzz list)
 # The sanitized binaries carry debug info for every dependency, so together
 # they take most of the runner's disk, and $OUT is on that same disk. Copying
 # them while the build tree still held them ran out of space once there were
-# about 130 targets, so drop the intermediate artifacts first and move each
-# binary out instead of copying it: the build tree's copy (a hard link in
-# deps/ and one in release/) is gone before the next one is written
+# about 130 targets. So set the binaries aside (a rename on the same disk),
+# delete the rest of the build tree, and move each binary into $OUT, so no
+# binary is on disk twice for longer than its own copy
 # (docs/contributing/fuzzing.md#build-disk-use).
+bins="$PWD/target-bins"
+rm -rf "$bins"
+mkdir "$bins"
+for target in $targets; do
+  mv "$release_dir/$target" "$bins/"
+done
 df -h "$OUT"
-rm -rf "$release_dir/build" "$release_dir/incremental" "$release_dir/.fingerprint"
-find "$release_dir/deps" -maxdepth 1 -type f \( -name '*.rlib' -o -name '*.rmeta' -o -name '*.so' -o -name '*.d' \) -delete
+rm -rf "$CARGO_TARGET_DIR"
 df -h "$OUT"
 
 for target in $targets; do
-  cp "$release_dir/$target" "$OUT/"
-  # Only the hard links of this target's binary: deps/<target>-<16 hex>.
-  rm -f "$release_dir/$target"
-  find "$release_dir/deps" -maxdepth 1 -type f -regextype posix-extended \
-    -regex ".*/deps/$target-[0-9a-f]{16}" -delete
+  mv "$bins/$target" "$OUT/"
   if [ -d "corpus/$target" ]; then
     (cd "corpus/$target" && zip -q -r "$OUT/${target}_seed_corpus.zip" .)
   fi
@@ -45,4 +46,5 @@ for target in $targets; do
     fi
   done
 done
+rmdir "$bins"
 df -h "$OUT"

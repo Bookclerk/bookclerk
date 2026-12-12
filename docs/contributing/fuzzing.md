@@ -3439,9 +3439,9 @@ GitHub-hosted runner's disk. Two measures keep the build inside it:
    preinstalled SDKs the fuzz jobs never use (.NET, Android, Haskell and the
    CodeQL bundle). The removal runs in the background while the build
    compiles, so it adds no time.
-2. `build.sh` deletes the intermediate build artifacts once `cargo fuzz
-   build` finishes, then moves each binary into `$OUT` instead of copying it,
-   so a binary is never on disk twice for long.
+2. Once `cargo fuzz build` finishes, `build.sh` sets the binaries aside,
+   deletes the rest of the build tree, and then moves each binary into `$OUT`
+   instead of copying it, so a binary is never on disk twice for long.
 
 `build.sh` prints the free space before and after this, so a job log shows
 how close the build came to the limit. `scripts/tests/test_fuzz_crash_triage.py`
