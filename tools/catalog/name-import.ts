@@ -17,7 +17,8 @@
 // Steps are plain functions over a Store, like ol-import.ts's.
 
 import { MERGE_BYTES, MERGE_GROUP, type Store } from "./ol-import.ts";
-import { streamNameFiles, type NameFile } from "./name-files.ts";
+import { capLinks } from "./records.ts";
+import { NAME_LAYOUT, RECORD_LAYOUT, streamNameFiles, type NameFile } from "./name-files.ts";
 import {
   decodeSparse,
   encodeSparse,
@@ -26,7 +27,7 @@ import {
   sparseIndex,
   sparseRange,
   splitKeys,
-  type NameSet,
+  type RunSet,
   type RunPieces,
 } from "./name-runs.ts";
 
@@ -48,7 +49,7 @@ const FETCH_CONCURRENCY = 16;
  */
 export function nameScratchPath(
   generation: string,
-  set: NameSet,
+  set: RunSet,
   kind: "run" | "merged" | "sparse" | "plan",
   step: number,
 ): string {
@@ -56,7 +57,8 @@ export function nameScratchPath(
 }
 
 /**
- * Key of a name file.
+ * Key of a name file: `names/<generation>/<set>/` for an autocomplete set,
+ * `records/<generation>/` for the records.
  *
  * @param generation - The generation.
  * @param set - The set.
@@ -64,8 +66,9 @@ export function nameScratchPath(
  * @param file - The file's number within the part.
  * @returns The key.
  */
-export function nameFilePath(generation: string, set: NameSet, part: number, file: number): string {
-  return `names/${generation}/${set}/${part.toString().padStart(3, "0")}-${file.toString().padStart(3, "0")}.parquet`;
+export function nameFilePath(generation: string, set: RunSet, part: number, file: number): string {
+  const name = `${part.toString().padStart(3, "0")}-${file.toString().padStart(3, "0")}.parquet`;
+  return set === "records" ? `records/${generation}/${name}` : `names/${generation}/${set}/${name}`;
 }
 
 /** A merge step's share of the name runs. */
@@ -128,7 +131,7 @@ export function nameGroups(sizes: readonly number[], budget: number = MERGE_BYTE
 export async function nameMergeStep(
   store: Store,
   generation: string,
-  set: NameSet,
+  set: RunSet,
   group: number,
   first: number,
   sizes: readonly number[],
@@ -202,7 +205,7 @@ function fromHex(hex: string): Uint8Array {
 export async function namePlanStep(
   store: Store,
   generation: string,
-  set: NameSet,
+  set: RunSet,
   sizes: readonly number[],
   parts: number = NAME_PARTITIONS,
 ): Promise<number> {
@@ -240,7 +243,7 @@ export async function namePlanStep(
 async function readPlan(
   store: Store,
   generation: string,
-  set: NameSet,
+  set: RunSet,
 ): Promise<{ splits: Uint8Array[]; ranges: [number, number][][] }> {
   const bytes = await store.get(nameScratchPath(generation, set, "plan", 0));
   if (bytes === undefined) throw new Error(`${set} plan is missing`);
@@ -293,7 +296,7 @@ export const PART_BYTES = 32 * 1024 * 1024;
 export async function namePartitionStep(
   store: Store,
   generation: string,
-  set: NameSet,
+  set: RunSet,
   part: number,
   fileRows?: number,
   partBytes: number = PART_BYTES,
@@ -341,9 +344,12 @@ export async function namePartitionStep(
     };
   });
   const files: NameFile[] = [];
+  const merged = mergeNameStreams(runs, low, high);
   for await (const { first: key, bytes } of streamNameFiles(
-    mergeNameStreams(runs, low, high),
+    set === "records" ? capLinks(merged) : merged,
     fileRows,
+    undefined,
+    set === "records" ? RECORD_LAYOUT : NAME_LAYOUT,
   )) {
     const path = nameFilePath(generation, set, part, files.length);
     await store.put(path, bytes);

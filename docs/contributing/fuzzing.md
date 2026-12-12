@@ -2299,8 +2299,8 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `import-params.fuzz.test.ts`, `corpus/import_params/`.
   - Oracle: every accepted URL, read by the WHATWG URL parser, is HTTPS on
     an allowed host with no port, query, user or `latest` link, and the
-    two dumps differ; payloads made only of plainly valid values are
-    accepted.
+    dumps (editions, authors, works) differ; payloads made only of
+    plainly valid values are accepted.
 - **Autocomplete bodies** (`parseNameRequest` in `name-request.ts`). It
   reads the body of an autocomplete request.
   - Test and corpus: `name-request.fuzz.test.ts`, `corpus/name_request/`.
@@ -2315,11 +2315,39 @@ The tests and corpora live in `tools/catalog/` (see the
     HMAC-SHA256 over its signed part, and its payload's JSON holds exactly
     the fields returned, unexpired.
 - **Lookup bodies** (`parseLookupRequest` in `lookup-request.ts`). It reads
-  the body of a batched lookup.
+  the body of a batched lookup, and of a records request, whose prefixes
+  are catalog ids' first 20 bits.
   - Test and corpus: `lookup-request.fuzz.test.ts`,
     `corpus/lookup_request/`.
   - Oracle: an independent validator accepts exactly the same bodies and
     yields the same distinct prefixes in order.
+- **Vector bodies** (`parseVectorRequest` in `vector-request.ts`). It
+  reads the body of a vector request: one model's name and the first 20
+  bits of work ids.
+  - Test and corpus: `vector-request.fuzz.test.ts`,
+    `corpus/vector_request/`.
+  - Oracle: an independent validator of the model's charset and length and
+    of the prefixes accepts exactly the same bodies and yields the same
+    model and distinct prefixes in order.
+- **Vector manifests** (`parseVectorManifest` in `vector-files.ts`). It
+  reads `vectors/manifest.json`, which an operator publishes from an
+  embedding job that ran outside Cloudflare.
+  - Test and corpus: `vector-manifest.fuzz.test.ts`, `corpus/vector_manifest/`.
+  - Oracle: an independent validator (version 1, a generation and at most
+    eight model names of lowercase letters, digits and dashes, whole
+    dimensions from 16 to 4,096, and files named `ppp-fff.parquet` under
+    the model's folder with non-falling first keys and positive sizes)
+    accepts exactly the same documents and yields the same models and
+    files.
+- **Embedding-job output** (`parseVectorLine` in `vector-pack.ts`). It
+  reads each `{"id", "vector"}` line an embedding job outside Cloudflare
+  wrote, which `scripts/pack-vectors.ts` packs into vector files.
+  - Test and corpus: `vector-line.fuzz.test.ts`, `corpus/vector_line/`.
+  - Oracle: an independent validator (a 32-digit lowercase hex id and
+    exactly the model's number of finite values, and for a nonzero vector
+    a 32-bit scale that is neither 0 nor infinite) accepts exactly the
+    same lines and yields the same key and values, which quantize within
+    the int8 range.
 - **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
   It reads the `Content-Range` header of each range of the dump the import
   fetches.

@@ -15,18 +15,29 @@
 
 import { compareBytes } from "./identifiers.ts";
 import { NAME_KINDS, type KindCode } from "./names.ts";
+import { isRecordKind, type RecordKindCode } from "./records.ts";
 
 /** Entries between two sparse index points. */
 export const SPARSE_EVERY = 256;
 
-/** Longest key or name an entry holds, in UTF-8 bytes. */
-export const MAX_ENTRY_TEXT = 4096;
+/**
+ * Longest key or name an entry holds, in UTF-8 bytes: what a 2-byte length
+ * can say. Names are far shorter (names.ts MAX_NAME); a record's JSON can
+ * reach a few tens of kilobytes (records.ts).
+ */
+export const MAX_ENTRY_TEXT = 0xffff;
 
-/** The two sorted sets: by normalized name, and by phonetic code. */
+/** The two autocomplete sets: by normalized name, and by phonetic code. */
 export type NameSet = "names" | "sounds";
 
-/** Both sets, in the order an import writes them. */
-export const NAME_SETS: readonly NameSet[] = ["names", "sounds"];
+/** Every sorted set an import writes: the autocomplete sets and the records. */
+export type RunSet = NameSet | "records";
+
+/** Every set, in the order an import writes them. */
+export const RUN_SETS: readonly RunSet[] = ["names", "sounds", "records"];
+
+/** An entry's kind: a name kind's scheme code or a record kind code. */
+export type EntryKind = KindCode | RecordKindCode;
 
 /** One name entry. */
 export interface NameEntry {
@@ -34,8 +45,11 @@ export interface NameEntry {
   readonly key: string;
   /** The normalized name, when the key is a phonetic code; else empty. */
   readonly name: string;
-  /** The name's kind as its exact scheme code (names.ts NAME_KINDS). */
-  readonly kind: KindCode;
+  /**
+   * The name's kind as its exact scheme code (names.ts NAME_KINDS), or a
+   * record's kind (records.ts RECORD_KINDS).
+   */
+  readonly kind: EntryKind;
   /** 16 bytes of the catalog id the name points at. */
   readonly cid: Uint8Array;
 }
@@ -206,9 +220,10 @@ function concatAll(parts: readonly Uint8Array[]): Uint8Array {
  * @returns The code.
  * @throws EntryError when the byte is no kind's code.
  */
-function kindCode(byte: number | undefined): KindCode {
+function kindCode(byte: number | undefined): EntryKind {
   if (byte === NAME_KINDS.title || byte === NAME_KINDS.person || byte === NAME_KINDS.series)
     return byte;
+  if (byte !== undefined && isRecordKind(byte)) return byte;
   throw new EntryError("name entry kind is unknown");
 }
 

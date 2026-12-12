@@ -31,6 +31,9 @@ use crate::taste_axes::{
 };
 use crate::taste_profile::{profile_of_floored, Evidence, ScaleFloor, SemanticProfile};
 
+#[path = "taste_eval_dated.rs"]
+mod dated;
+
 /// Most works the coverage start groups with the merge step.
 const START_SEEDS: usize = 400;
 
@@ -163,6 +166,9 @@ struct Seed {
     /// How many of the taste's signals are newer than its own: 0 for the
     /// newest.
     age: usize,
+    /// How many of the taste's works first showed up after it: 0 for the
+    /// last to arrive.
+    first_age: usize,
 }
 
 use crate::taste_interests::recency;
@@ -176,6 +182,7 @@ fn plain(seeds: &[(usize, f64)]) -> Vec<Seed> {
             book: *book,
             weight: *weight,
             age: 0,
+            first_age: 0,
         })
         .collect()
 }
@@ -663,6 +670,7 @@ fn build_floored(
         .iter()
         .map(|seed| AxisSeed {
             age: seed.age,
+            first_age: seed.first_age,
             work_id: fixture.items[seed.book].id.clone(),
             weight: if dated {
                 seed.weight * recency(seed.age)
@@ -700,6 +708,13 @@ fn build_floored(
         |seeds| group(seeds, grouping, centres.as_deref(), subject),
         floor,
     );
+    // As an install publishes a profile: an axis that continues one of
+    // the build before keeps its id and is new only while that one was;
+    // with no build before, none is new.
+    let profile = match previous {
+        Some(previous) => profile.continuing(&previous.profile),
+        None => profile.without_new(),
+    };
     let groups: Vec<BTreeSet<String>> = profile
         .axes
         .iter()
@@ -1170,6 +1185,7 @@ fn growth_table(report: &mut String, fixture: &Fixture, groupings: &[Grouping], 
                         book: pool.swap_remove(pick),
                         weight: 1.0,
                         age: 0,
+                        first_age: 0,
                     });
                 }
             };
@@ -1214,6 +1230,7 @@ fn aged(seeds: &[Seed]) -> Vec<Seed> {
         .enumerate()
         .map(|(at, seed)| Seed {
             age: newest - at,
+            first_age: newest - at,
             ..*seed
         })
         .collect()
@@ -1270,6 +1287,7 @@ fn new_interest_table(
                         weight: 3.0,
                         // Older than the 3 added below, in the order drawn.
                         age: 3 + at,
+                        first_age: 3 + at,
                     })
                     .collect();
                 let taken: BTreeSet<usize> = old.iter().map(|seed| seed.book).collect();
@@ -1297,6 +1315,7 @@ fn new_interest_table(
                         book: *book,
                         weight: 3.0,
                         age: at,
+                        first_age: at,
                     }));
                     let after = build(fixture, &seeds, *grouping, Some(&before));
                     let ids: BTreeSet<String> = newcomers
@@ -1717,11 +1736,42 @@ fn recency_variants() {
     for (label, fixture) in &fixtures {
         writeln!(report, "\n## {label}\n").unwrap();
         new_interest_table(&mut report, fixture, &groupings, &FULL);
+        dated::dated_new_interest_table(&mut report, fixture, &groupings, &FULL);
+        dated::dated_large_table(&mut report, fixture, &groupings, FULL.large_sub);
         growth_table(&mut report, fixture, &groupings, &FULL);
         jitter_table(&mut report, fixture, &groupings, &FULL);
     }
     println!("{report}");
     if let Ok(path) = std::env::var("BOOKCLERK_TASTE_GROUPING_REPORT") {
         std::fs::write(path, &report).expect("the report");
+    }
+}
+
+/// The dated measurements end to end at a small scale on the run 7
+/// fixture, so they keep working between runs.
+#[test]
+fn the_dated_measurements_run_on_a_small_scale() {
+    let run7 = parse_fixture(super::FIXTURE.lines(), "run7");
+    let groupings = [Grouping::TwoLevel, Grouping::Recency];
+    let scale = Scale {
+        cases: 1,
+        kinds: 1,
+        trials: 1,
+        large: &[],
+        large_sub: &[],
+    };
+    let mut report = String::new();
+    dated::dated_new_interest_table(&mut report, &run7, &groupings, &scale);
+    dated::dated_large_table(&mut report, &run7, &groupings, &[60]);
+    for section in [
+        "New interests with dated signals",
+        "Newcomers are wishes",
+        "Large dated tastes",
+        "| 60 |",
+    ] {
+        assert!(report.contains(section), "{section} is missing:\n{report}");
+    }
+    for grouping in groupings {
+        assert!(report.contains(grouping.name()), "{}", grouping.name());
     }
 }

@@ -3440,6 +3440,7 @@ pub(crate) fn profile_seeds(
                         weight,
                         evidence: Vec::new(),
                         age: 0,
+                        first_age: 0,
                     },
                 )
             })
@@ -3481,14 +3482,18 @@ pub(crate) fn profile_seeds(
             Evidence::Wished
         });
     }
-    // How new each seed's signal is: its newest purchase, listen or wish.
+    // How new each seed's signal is: its newest purchase, listen or wish,
+    // and when it first showed up: the oldest of them.
     let mut newest: HashMap<String, DateTime<Utc>> = HashMap::new();
+    let mut first: HashMap<String, DateTime<Utc>> = HashMap::new();
     let mut saw = |work: &str, at: Option<DateTime<Utc>>| {
         let Some(at) = at.filter(|_| seeds.contains_key(work)) else {
             return;
         };
         let slot = newest.entry(work.to_string()).or_insert(at);
         *slot = (*slot).max(at);
+        let slot = first.entry(work.to_string()).or_insert(at);
+        *slot = (*slot).min(at);
     };
     for book in &taste.books {
         saw(&book.work_id, book.purchased_at);
@@ -3502,9 +3507,11 @@ pub(crate) fn profile_seeds(
         saw(work, taste.wished_at.get(work).copied());
     }
     let ages = seed_ages(&newest);
+    let first_ages = seed_ages(&first);
     let undated = newest.len();
     for (work, seed) in &mut seeds {
         seed.age = ages.get(work).copied().unwrap_or(undated);
+        seed.first_age = first_ages.get(work).copied().unwrap_or(undated);
     }
     seeds
 }
@@ -3527,8 +3534,9 @@ fn wish_times<'a>(
 ///
 /// # Arguments
 ///
-/// * `newest` - The time of each dated work's newest signal.
-fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<String, usize> {
+/// * `newest` - The time of each dated work's newest signal (or, for
+///   when works first showed up, its oldest).
+pub(crate) fn seed_ages(newest: &HashMap<String, DateTime<Utc>>) -> HashMap<String, usize> {
     let mut times: Vec<DateTime<Utc>> = newest.values().copied().collect();
     times.sort_unstable_by(|a, b| b.cmp(a));
     newest
@@ -3662,10 +3670,11 @@ impl BuildInputs {
         line(&text);
         for (work, seed) in &seeds {
             line(&format!(
-                "seed {work} {:016x} {:?} {}",
+                "seed {work} {:016x} {:?} {} {}",
                 seed.weight.to_bits(),
                 seed.evidence,
-                seed.age
+                seed.age,
+                seed.first_age
             ));
         }
         let mut wishes: Vec<&String> = taste.wish_work_ids.iter().collect();
@@ -4348,6 +4357,53 @@ mod tests {
         assert_eq!(age("w-old"), 3);
         assert_eq!(age("w-undated"), 4, "a work with no date is oldest");
         assert!(!seeds.contains_key("not-a-seed"));
+        // When each work first showed up is the same while each has one
+        // signal.
+        for work in ["w-new", "w-tie-a", "w-old", "w-undated"] {
+            assert_eq!(seeds[work].first_age, seeds[work].age, "{work}");
+        }
+    }
+
+    /// Listening to an old wish again makes it the newest signal, while
+    /// it first showed up before the others.
+    #[test]
+    fn a_relisten_is_new_but_the_work_arrived_long_ago() {
+        let at = |minutes: i64| {
+            DateTime::<Utc>::from_timestamp(1_800_000_000 + minutes * 60, 0).expect("a time")
+        };
+        let wishes: Vec<String> = ["w-old", "w-new"]
+            .iter()
+            .map(|w| (*w).to_string())
+            .collect();
+        let wished_at: HashMap<String, DateTime<Utc>> = [("w-old", at(0)), ("w-new", at(30))]
+            .into_iter()
+            .map(|(work, time)| (work.to_string(), time))
+            .collect();
+        let listening = vec![ListeningSignal {
+            identity_id: None,
+            provider: "local".into(),
+            external_user_id: "u".into(),
+            work_id: Some("w-old".into()),
+            authors: None,
+            progress: Some(0.5),
+            current_time_seconds: None,
+            duration_seconds: None,
+            is_finished: false,
+            last_listened_at: Some(at(60)),
+        }];
+        let taste = SubjectTaste::household(
+            Vec::new(),
+            listening,
+            wishes,
+            wished_at,
+            HashSet::new(),
+            OwnedIdentities::default(),
+        );
+        let seeds = profile_seeds(&DiscoverSubject::Operator, &taste);
+        assert_eq!(seeds["w-old"].age, 0, "the relisten is the newest signal");
+        assert_eq!(seeds["w-old"].first_age, 1, "it arrived first");
+        assert_eq!(seeds["w-new"].age, 1);
+        assert_eq!(seeds["w-new"].first_age, 0);
     }
 
     /// A queue entry for one recording of `work`, holding the wish `uuid`.

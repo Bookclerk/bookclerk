@@ -7,17 +7,38 @@ import { describe, it } from "vitest";
 import { importSecret, signToken, type Tier } from "./access.ts";
 import { INDEX_SHARDS } from "./identifiers.ts";
 import { keyPrefix, prefixShard, writeIndexFile, type IndexRow } from "./parquet-index.ts";
-import { nameFiles } from "./name-files.ts";
+import { nameFiles, RECORD_LAYOUT } from "./name-files.ts";
 import { nameFilePath } from "./name-import.ts";
 import { buildNameRun, type NameEntry } from "./name-runs.ts";
 import { NAME_KINDS } from "./names.ts";
-import { BLOCK, indexPath, MANIFEST_KEY, parseManifest } from "./storage.ts";
+import { formatId } from "./ids.ts";
+import { keyBytes as keyBytesOf, LINK_NAME, RECORD_KINDS, recordKey } from "./records.ts";
+import {
+  dequantize,
+  parseVectorManifest,
+  quantize,
+  VECTOR_MANIFEST_KEY,
+  vectorFilePath,
+  writeVectorFile,
+  type VectorRow,
+} from "./vector-files.ts";
+import {
+  BLOCK,
+  FooterCache,
+  indexPath,
+  lookupRecords,
+  MANIFEST_KEY,
+  parseManifest,
+  RECORD_GROUPS_PER_PREFIX,
+} from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
 import worker, {
   handle,
   LOOKUP_PATH,
   NAMES_PATH,
   readCapped,
+  RECORDS_PATH,
+  VECTORS_PATH,
   type Deps,
   type Env,
 } from "./worker.ts";
@@ -78,11 +99,65 @@ const nameList = [...nameFiles(buildNameRun(entries), 3)].map(({ first, bytes },
   files.set(path, bytes);
   return { path, first, size: bytes.length };
 });
+// Record files: an edition and its work under one prefix, a person under
+// another, and a work known only from its edition's link.
+const edition = Uint8Array.of(0xab, 0xcd, 0xe1, ...new Array<number>(13).fill(1));
+const work = Uint8Array.of(0xab, 0xcd, 0xe0, ...new Array<number>(13).fill(2));
+const person = Uint8Array.of(0x12, 0x34, 0x50, ...new Array<number>(13).fill(3));
+const orphanWork = Uint8Array.of(0x12, 0x34, 0x5f, ...new Array<number>(13).fill(4));
+const recordEntries: NameEntry[] = [
+  {
+    key: recordKey(edition),
+    name: JSON.stringify({ title: "The Hobbit", work: formatId({ kind: "work", bytes: work }) }),
+    kind: RECORD_KINDS.edition,
+    cid: edition,
+  },
+  { key: recordKey(work), name: '{"title":"The Hobbit"}', kind: RECORD_KINDS.work, cid: work },
+  { key: recordKey(work), name: LINK_NAME, kind: RECORD_KINDS.editionOf, cid: edition },
+  { key: recordKey(person), name: '{"name":"Tolkien"}', kind: RECORD_KINDS.person, cid: person },
+  { key: recordKey(orphanWork), name: "", kind: RECORD_KINDS.editionOf, cid: edition },
+  { key: recordKey(person).slice(0, 5) + "f".repeat(27), name: "{", kind: 1, cid: person },
+];
+const recordList = [...nameFiles(buildNameRun(recordEntries), 2)].map(({ first, bytes }, i) => {
+  const path = nameFilePath(generation, "records", 0, i);
+  files.set(path, bytes);
+  return { path, first, size: bytes.length };
+});
 const manifestJson = {
   version: 1,
   generation,
   indexSizes: sizes,
   names: { names: nameList, sounds: [] },
+  records: recordList,
+};
+
+// Vectors: two works under prefix "abcde" (one of them `work`) and one
+// elsewhere, for model "test-model" of 16 dimensions.
+const vectorWork = Uint8Array.of(0xab, 0xcd, 0xef, ...new Array<number>(13).fill(6));
+const farWork = Uint8Array.of(0x00, 0x00, 0x10, ...new Array<number>(13).fill(7));
+const vectorRows: VectorRow[] = [farWork, work, vectorWork]
+  .map((bytes, i) => ({
+    key: recordKey(bytes),
+    ...quantize(Array.from({ length: 16 }, (_, d) => (d - 8) * (i + 1))),
+  }))
+  .sort((a, b) => (a.key < b.key ? -1 : 1));
+const vectorPath = vectorFilePath("v1", "test-model", 0);
+files.set(vectorPath, new Uint8Array(writeVectorFile(vectorRows, 16, 2)));
+const vectorManifestJson = {
+  version: 1,
+  generation: "v1",
+  models: {
+    "test-model": {
+      dims: 16,
+      files: [
+        {
+          path: vectorPath,
+          first: vectorRows[0]?.key ?? "",
+          size: files.get(vectorPath)?.length ?? 0,
+        },
+      ],
+    },
+  },
 };
 
 /**
@@ -91,15 +166,18 @@ const manifestJson = {
  * @param manifest - Manifest JSON, or null for none.
  * @returns The bindings.
  */
-function env(manifest: unknown = manifestJson): Env {
+function env(manifest: unknown = manifestJson, vectorManifest: unknown = vectorManifestJson): Env {
   const limiter = {
     limit: async ({ key }: { key: string }) => ({ success: key !== "over" }),
   };
   const bucket = {
-    get: async (key: string) =>
-      key === MANIFEST_KEY && manifest !== null
-        ? { json: async () => manifest, arrayBuffer: async () => new ArrayBuffer(0) }
-        : null,
+    get: async (key: string) => {
+      const value =
+        key === MANIFEST_KEY ? manifest : key === VECTOR_MANIFEST_KEY ? vectorManifest : null;
+      return value === null
+        ? null
+        : { json: async () => value, arrayBuffer: async () => new ArrayBuffer(0) };
+    },
   } as unknown as R2Bucket;
   return {
     CATALOG: bucket,
@@ -324,6 +402,200 @@ describe("worker", () => {
     assert.equal((await ask({ prefix: "!!" })).status, 400);
     const get = await handle(new Request(`https://api.bookclerk.app${NAMES_PATH}`), env(), deps);
     assert.equal(get.status, 405);
+  });
+
+  it("answers vector reads by work id prefix", async () => {
+    const ask = async (body: unknown, at = NOW, e = env()): Promise<Response> =>
+      handle(
+        new Request(`https://api.bookclerk.app${VECTORS_PATH}`, {
+          method: "POST",
+          headers: {
+            authorization: await bearer("plugin-6", "basic", at + 3600),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        }),
+        e,
+        { ...deps, now: () => at },
+      );
+    const response = await ask({ model: "test-model", prefixes: ["abcde", "99999"] });
+    assert.equal(response.status, 200);
+    const got = (await response.json()) as {
+      generation: string;
+      model: string;
+      dims: number;
+      vectors: Record<string, [string, string, number][]>;
+      truncated: string[];
+    };
+    assert.equal(got.generation, "v1");
+    assert.equal(got.dims, 16);
+    assert.deepEqual(got.truncated, []);
+    assert.deepEqual(got.vectors["99999"], []);
+    const found = got.vectors["abcde"] ?? [];
+    assert.deepEqual(
+      found.map(([id]) => id),
+      [formatId({ kind: "work", bytes: work }), formatId({ kind: "work", bytes: vectorWork })],
+    );
+    for (const [id, bytes, scale] of found) {
+      const row = vectorRows.find(
+        (r) => formatId({ kind: "work", bytes: keyBytesOf(r.key) }) === id,
+      );
+      const vector = Int8Array.from(atob(bytes), (c) => (c.charCodeAt(0) << 24) >> 24);
+      assert.deepEqual(dequantize({ vector, scale }), dequantize(row ?? { vector, scale: 0 }));
+    }
+    assert.equal((await ask({ model: "nope", prefixes: ["abcde"] })).status, 404);
+    assert.equal((await ask({ model: "constructor", prefixes: ["abcde"] })).status, 404);
+    assert.equal((await ask({ model: "test-model", prefixes: [] })).status, 400);
+    // A missing vector manifest is read again after the cache expires.
+    const later = NOW + 10_000;
+    assert.equal(
+      (await ask({ model: "test-model", prefixes: ["abcde"] }, later, env(manifestJson, null)))
+        .status,
+      503,
+    );
+  });
+
+  it("validates vector manifests", () => {
+    assert.ok(parseVectorManifest(vectorManifestJson));
+    const bad = (models: unknown) => parseVectorManifest({ version: 1, generation: "v1", models });
+    assert.equal(bad({ "Bad Name": { dims: 16, files: [] } }), undefined);
+    assert.equal(bad({ m: { dims: 8, files: [] } }), undefined);
+    assert.equal(
+      bad({
+        m: { dims: 16, files: [{ path: "vectors/v2/m/000-000.parquet", first: "a", size: 1 }] },
+      }),
+      undefined,
+    );
+    assert.equal(
+      bad({
+        m: {
+          dims: 16,
+          files: [
+            { path: "vectors/v1/m/000-000.parquet", first: "b", size: 1 },
+            { path: "vectors/v1/m/000-001.parquet", first: "a", size: 1 },
+          ],
+        },
+      }),
+      undefined,
+      "first keys must not fall",
+    );
+    assert.equal(
+      bad({
+        m: { dims: 16, files: [{ path: "vectors/v1/m/000-000.parquet", first: "a", size: 0 }] },
+      }),
+      undefined,
+    );
+    assert.equal(bad([]), undefined);
+    assert.equal(parseVectorManifest({ version: 2, generation: "v1", models: {} }), undefined);
+    assert.equal(parseVectorManifest(null), undefined);
+  });
+
+  it("gives each prefix its own read budget and flags a cut-short read", async () => {
+    // Prefix "aaaaa" holds more rows than its budget reads; "bbbbb" one.
+    const dense = Array.from({ length: RECORD_LAYOUT.rowGroup * 3 }, (_, i): NameEntry => {
+      const cid = Uint8Array.of(
+        0xaa,
+        0xaa,
+        0xa0,
+        i >> 8,
+        i & 0xff,
+        ...new Array<number>(11).fill(0),
+      );
+      return { key: recordKey(cid), name: '{"name":"x"}', kind: RECORD_KINDS.person, cid };
+    });
+    const lone = Uint8Array.of(0xbb, 0xbb, 0xb0, ...new Array<number>(13).fill(5));
+    const entries = [
+      ...dense,
+      { key: recordKey(lone), name: '{"name":"y"}', kind: RECORD_KINDS.person, cid: lone },
+    ];
+    const local = new Map<string, Uint8Array>();
+    const list = [...nameFiles(buildNameRun(entries), 10_000, undefined, RECORD_LAYOUT)].map(
+      ({ first, bytes }, i) => {
+        const path = nameFilePath("g-budget", "records", 0, i);
+        local.set(path, bytes);
+        return { path, first, size: bytes.length };
+      },
+    );
+    const manifest = {
+      generation: "g-budget",
+      indexSizes: [],
+      names: { names: [], sounds: [] },
+      records: list,
+    };
+    const read = async (path: string, index: number): Promise<Uint8Array> =>
+      (local.get(path) ?? new Uint8Array()).subarray(index * BLOCK, (index + 1) * BLOCK);
+    const got = await lookupRecords([0xaaaaa, 0xbbbbb], manifest, read, new FooterCache());
+    const denseAnswer = got.get(0xaaaaa);
+    assert.equal(denseAnswer?.records.length, RECORD_LAYOUT.rowGroup * RECORD_GROUPS_PER_PREFIX);
+    assert.equal(denseAnswer?.truncated, true);
+    assert.equal(
+      got.get(0xbbbbb)?.records.length,
+      1,
+      "the dense prefix spends only its own budget",
+    );
+    assert.equal(got.get(0xbbbbb)?.truncated, false);
+  });
+
+  it("answers record reads by id prefix", async () => {
+    const ask = async (body: unknown): Promise<Response> =>
+      handle(
+        new Request(`https://api.bookclerk.app${RECORDS_PATH}`, {
+          method: "POST",
+          headers: { authorization: await bearer("plugin-5"), "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        env(),
+        deps,
+      );
+    const response = await ask({ prefixes: ["abcde", "12345", "00000"] });
+    assert.equal(response.status, 200);
+    const got = (await response.json()) as {
+      generation: string;
+      records: Record<string, { id: string; type: string; data?: unknown; editions?: string[] }[]>;
+      truncated: string[];
+    };
+    assert.equal(got.generation, generation);
+    const editionId = formatId({ kind: "edition", bytes: edition });
+    assert.deepEqual(got.records["abcde"], [
+      {
+        id: formatId({ kind: "work", bytes: work }),
+        type: "work",
+        data: { title: "The Hobbit" },
+        editions: [editionId],
+      },
+      {
+        id: editionId,
+        type: "edition",
+        data: { title: "The Hobbit", work: formatId({ kind: "work", bytes: work }) },
+      },
+    ]);
+    assert.deepEqual(got.records["12345"], [
+      {
+        id: formatId({ kind: "person", bytes: person }),
+        type: "person",
+        data: { name: "Tolkien" },
+      },
+      { id: formatId({ kind: "work", bytes: orphanWork }), type: "work", editions: [editionId] },
+    ]);
+    assert.deepEqual(got.records["00000"], []);
+    assert.deepEqual(got.truncated, []);
+    assert.equal((await ask({ prefixes: ["xyz"] })).status, 400);
+    const get = await handle(new Request(`https://api.bookclerk.app${RECORDS_PATH}`), env(), deps);
+    assert.equal(get.status, 405);
+  });
+
+  it("validates the manifest's record files", () => {
+    const with_ = (records: unknown): unknown => ({ ...manifestJson, records });
+    assert.deepEqual(parseManifest(with_(undefined))?.records, []);
+    const good = { path: `records/${generation}/000-000.parquet`, first: "00", size: 1 };
+    assert.ok(parseManifest(with_([good])));
+    for (const bad of [
+      3,
+      [{ ...good, path: `names/${generation}/names/000-000.parquet` }],
+      [{ ...good, path: `records/other/000-000.parquet` }],
+      [{ ...good, path: `records/${generation}/x.parquet` }],
+    ])
+      assert.equal(parseManifest(with_(bad)), undefined, JSON.stringify(bad));
   });
 
   it("validates the manifest's name files", () => {

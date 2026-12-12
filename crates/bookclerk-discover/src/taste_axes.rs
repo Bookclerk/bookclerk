@@ -290,6 +290,12 @@ pub struct AxisSeed {
     /// ([`crate::taste_interests::interests`]); the merge step reads no
     /// age.
     pub age: usize,
+    /// How many seed works first showed up after this one (were first
+    /// bought, wished for or listened to later): 0 for the work that
+    /// arrived last. New interests are looked for among the works that
+    /// arrived last, so listening to an old book again makes it count
+    /// more ([`age`](Self::age)) without making it new.
+    pub first_age: usize,
 }
 
 /// The works' unit vectors with what they all share taken out: each less
@@ -1076,6 +1082,7 @@ mod tests {
     fn seed(work_id: &str, weight: f64, vector: [f32; 3]) -> AxisSeed {
         AxisSeed {
             age: 0,
+            first_age: 0,
             work_id: work_id.to_string(),
             weight,
             vector: vector.to_vec(),
@@ -1172,6 +1179,7 @@ mod tests {
         seeds.push(seed("zero", 9.0, [0.0, 0.0, 0.0]));
         seeds.push(AxisSeed {
             age: 0,
+            first_age: 0,
             work_id: "short".into(),
             weight: 0.1,
             vector: vec![1.0, 0.0],
@@ -1217,6 +1225,7 @@ mod tests {
             .enumerate()
             .map(|(at, position)| AxisSeed {
                 age: 0,
+                first_age: 0,
                 work_id: works[*position]["title"].as_str().unwrap().to_string(),
                 weight: if at < light { 0.5 } else { WISH_SEED_WEIGHT },
                 vector: serde_json::from_value(works[*position]["vector"].clone()).unwrap(),
@@ -1242,6 +1251,7 @@ mod tests {
                 let title = work["title"].as_str().unwrap();
                 (!branch.contains(&title)).then(|| AxisSeed {
                     age: 0,
+                    first_age: 0,
                     work_id: title.to_string(),
                     weight: if wishes.contains(&title) {
                         WISH_SEED_WEIGHT
@@ -1440,6 +1450,7 @@ mod tests {
             vector[theme] = 1.0;
             AxisSeed {
                 age: 0,
+                first_age: 0,
                 work_id: id.into(),
                 weight,
                 vector,
