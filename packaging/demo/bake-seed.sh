@@ -120,7 +120,11 @@ quiet=0
 embedded=0
 ranked=0
 while [ "$quiet" -lt 3 ]; do
-	jobs=$(bookclerk daemon jobs 2>/dev/null || true)
+	# A failed query says nothing about the jobs, so it is never an idle
+	# check.
+	if ! jobs=$(bookclerk daemon jobs 2>/dev/null); then
+		jobs='status=running (job list unavailable)'
+	fi
 	if printf '%s\n' "$jobs" |
 		grep 'kind=discover_embed status=succeeded' | grep -q 'serving=true'; then
 		embedded=1
@@ -165,8 +169,10 @@ fi
 # budget on new calls, as a container's fetch at boot did; fetched beside
 # Sam's, both shared a cold cache and the visitor got about half the pool.
 # Done when a ranking of the visitor's subject succeeded on the model's
-# vectors and no job is pending or running, three checks in a row; past
-# the cap the build fails, since the visitor would land on empty shelves.
+# vectors and no job is pending or running, three checks in a row. Past
+# the cap the bake keeps what is stored only when such a ranking finished,
+# as for Sam's (a container finishes the rest after it starts); otherwise
+# the build fails, since the visitor would land on empty shelves.
 if ! visitor=$(/opt/bookclerk/bookclerk-demo-seed --queue-visitor-fetch); then
 	echo "bake-seed: could not queue the visitor's Discover fetch" >&2
 	exit 1
@@ -176,7 +182,11 @@ waited=0
 quiet=0
 visitor_ranked=0
 while [ "$quiet" -lt 3 ]; do
-	jobs=$(bookclerk daemon jobs 2>/dev/null || true)
+	# A failed query says nothing about the jobs, so it is never an idle
+	# check.
+	if ! jobs=$(bookclerk daemon jobs 2>/dev/null); then
+		jobs='status=running (job list unavailable)'
+	fi
 	if printf '%s\n' "$jobs" |
 		grep 'kind=discover_feed status=succeeded' | grep -F "subject=$visitor " |
 		grep ' vectors=' | grep -Evq ' vectors=(none|local-hash-v1)( |$)'; then

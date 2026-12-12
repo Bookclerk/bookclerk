@@ -142,12 +142,13 @@ const LIMITS: JobLimits = JobLimits {
 async fn bakes_the_visitor_owner_and_queues_its_discover_fetch() {
     let dir = tempfile::tempdir().unwrap();
     let store = fresh(dir.path()).await;
+    // Any password will do; the seed only hashes it.
+    let password = format!("{:032x}", rand::random::<u128>());
 
     // No visitor yet: there is nothing to queue.
     assert!(queue_visitor_fetch(&store, LIMITS).await.is_err());
 
-    let VisitorSeeded::Wrote { user_id } = seed_visitor(&store, "visitor-password").await.unwrap()
-    else {
+    let VisitorSeeded::Wrote { user_id } = seed_visitor(&store, &password).await.unwrap() else {
         panic!("a library without an Owner gets the visitor");
     };
     let visitor = store
@@ -180,7 +181,7 @@ async fn bakes_the_visitor_owner_and_queues_its_discover_fetch() {
 
     // Bootstrap would now answer 409; a second run changes nothing.
     assert_eq!(
-        seed_visitor(&store, "visitor-password").await.unwrap(),
+        seed_visitor(&store, &password).await.unwrap(),
         VisitorSeeded::HasOwner
     );
     assert_eq!(store.count_owners().await.unwrap(), 1);
