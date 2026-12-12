@@ -525,12 +525,13 @@ mod tests {
         let (state, library, files) = daemon().await;
         let store = run_store(&state, &library, "aa", Err(PluginError::internal("unused"))).await;
         let instance = PluginInstanceId::parse(&store.instance).expect("instance");
-        let (answering, silent, broken) = (
+        let (answering, silent, broken, older) = (
             "0b6f8e8a-0000-4000-8000-000000000001",
             "0b6f8e8a-0000-4000-8000-000000000002",
             "0b6f8e8a-0000-4000-8000-000000000003",
+            "0b6f8e8a-0000-4000-8000-000000000004",
         );
-        for node in [answering, silent, broken] {
+        for node in [answering, silent, broken, older] {
             bookclerk_library::test_support::register_test_node(&library, node).await;
             record_node_heartbeat(&library, node, &NodeSampler::new(files.path()).sample())
                 .await
@@ -547,9 +548,24 @@ mod tests {
             .await
             .expect("deploy");
         }
-        // Answer for two nodes as soon as the ask is out.
+        // Three run this node's version; `older` keeps the test version and
+        // is left out.
+        {
+            use sea_orm::ConnectionTrait;
+            library
+                .db()
+                .execute_unprepared(&format!(
+                    "UPDATE nodes SET software_version = '{}' \
+                     WHERE node_id IN ('{answering}', '{silent}', '{broken}')",
+                    env!("CARGO_PKG_VERSION")
+                ))
+                .await
+                .expect("versions");
+        }
+        // Answer for two nodes as soon as the ask is out (giving up after a
+        // few seconds, so a broken ask fails the test rather than hangs it).
         let answers = bookclerk_config::task::spawn(async move {
-            loop {
+            for _ in 0..1000 {
                 let ids: Vec<String> = waiters().keys().cloned().collect();
                 if let Some(id) = ids.into_iter().next() {
                     for (node, reply) in [
@@ -581,6 +597,7 @@ mod tests {
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
+            panic!("no ask went out");
         });
         let request = ObservabilityHotRequest {
             tables: vec!["logs".into()],
@@ -590,15 +607,29 @@ mod tests {
         answers.await.expect("answers");
         assert_eq!(out.extra_rows.len(), 1);
         assert_eq!(out.skip_keys, ["logs/k.parquet"]);
-        let mut partial: Vec<(String, bool)> = out
+        let mut partial: Vec<(String, &str)> = out
             .partial
             .iter()
-            .map(|p| (p.node.clone(), p.reason.contains("did not answer")))
+            .map(|p| {
+                let why = if p.reason.contains("did not answer") {
+                    "silent"
+                } else if p.reason.contains("runs Bookclerk test") {
+                    "version"
+                } else {
+                    "refused"
+                };
+                (p.node.clone(), why)
+            })
             .collect();
         partial.sort();
         assert_eq!(
             partial,
-            [(silent.to_string(), true), (broken.to_string(), false)]
+            [
+                (silent.to_string(), "silent"),
+                (broken.to_string(), "refused"),
+                (older.to_string(), "version"),
+            ]
         );
+        assert_eq!(out.rows_from, [answering]);
     }
 }
