@@ -10,7 +10,13 @@
 // strictly: parseVectorLine refuses anything else. VectorPacker quantizes
 // each vector and cuts files of VECTOR_FILE_ROWS rows. Sans-IO.
 
-import { quantize, VECTOR_FILE_ROWS, writeVectorFile, type VectorRow } from "./vector-files.ts";
+import {
+  quantize,
+  vectorScale,
+  VECTOR_FILE_ROWS,
+  writeVectorFile,
+  type VectorRow,
+} from "./vector-files.ts";
 
 /** A work's id as 32 lowercase hex digits. */
 const KEY_PATTERN = /^[0-9a-f]{32}$/;
@@ -39,6 +45,7 @@ export function parseVectorLine(
   if (!Array.isArray(vector) || vector.length !== dims) return { ok: false, reason: "dims" };
   for (const v of vector)
     if (typeof v !== "number" || !Number.isFinite(v)) return { ok: false, reason: "value" };
+  if (vectorScale(vector as number[]) === undefined) return { ok: false, reason: "scale" };
   return { ok: true, key: id, values: vector as number[] };
 }
 

@@ -13,7 +13,13 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
 import type { NameFile } from "../name-files.ts";
-import { MAX_DIMS, MIN_DIMS, MODEL_PATTERN, vectorFilePath } from "../vector-files.ts";
+import {
+  GENERATION_PATTERN,
+  MAX_DIMS,
+  MIN_DIMS,
+  MODEL_PATTERN,
+  vectorFilePath,
+} from "../vector-files.ts";
 import { parseVectorLine, VectorPacker } from "../vector-pack.ts";
 
 const [model, dimsText, input, outFolder, generation] = process.argv.slice(2);
@@ -27,6 +33,8 @@ if (
   throw new Error("usage: pack-vectors.ts <model> <dims> <vectors.jsonl> <out> <generation>");
 const dims = Number(dimsText);
 if (!MODEL_PATTERN.test(model)) throw new Error(`bad model name ${model}`);
+if (!GENERATION_PATTERN.test(generation))
+  throw new Error("generation must be 1 to 40 lowercase letters, digits and dashes");
 if (!Number.isInteger(dims) || dims < MIN_DIMS || dims > MAX_DIMS)
   throw new Error(`dims must be ${MIN_DIMS} to ${MAX_DIMS}`);
 

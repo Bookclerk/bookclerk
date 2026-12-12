@@ -47,6 +47,8 @@ describe("vector packing", () => {
     assert.equal(reason(JSON.stringify({ id: "W1", vector: [1, 2] })), "id");
     assert.equal(reason(JSON.stringify({ id: key(1), vector: [1] })), "dims");
     assert.equal(reason(JSON.stringify({ id: key(1), vector: [1, "2"] })), "value");
+    assert.equal(reason(JSON.stringify({ id: key(1), vector: [1e41, 0] })), "scale");
+    assert.equal(reason(JSON.stringify({ id: key(1), vector: [1e-50, 0] })), "scale");
   });
 
   it("cuts files in key order and refuses keys that do not rise", async () => {

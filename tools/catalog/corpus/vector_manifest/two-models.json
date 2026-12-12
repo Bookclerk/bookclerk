@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "generation": "2026-12-10",
+  "models": {
+    "bge-m3": {
+      "dims": 16,
+      "files": [
+        { "path": "vectors/2026-12-10/bge-m3/000-000.parquet", "first": "00ab", "size": 1200 },
+        { "path": "vectors/2026-12-10/bge-m3/000-001.parquet", "first": "7f00", "size": 900 }
+      ]
+    },
+    "mini": { "dims": 4096, "files": [] }
+  }
+}

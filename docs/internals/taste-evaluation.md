@@ -640,6 +640,45 @@ Looser settings of the finder (the bar at 1 in 10 of the groups' own
 works) raised false new interests to 10% to 17%; a tighter gathering
 (1.0 times the median tightness) found only 67% on Run 7.
 
+`recency_variants` also measures **dated tastes**
+(`taste_eval_dated.rs`): each seed work gets the purchase, listen and
+wish dates a library records, and its ages come from them through the
+server's own `seed_ages`, both the age by its newest signal (how much it
+counts) and the first age by its oldest (when it first showed up). Each
+of 40 old works in three kinds was bought over three years, half
+listened to soon after; 3 newcomers of a fourth kind (or, for false
+alarms, of the old kinds) follow, and each taste is built twice, warm.
+The stories vary how the dates fall: 6 old works listened to again in
+the last month, 30 bought on one day (an account linked), 12 undated,
+newcomers that are wishes, newcomers bought the same day, and
+newcomers over six months among 10 relistens. Results for G4R after
+the fixes below (bekko-a8m / harrier-270m-q4):
+
+| Fixture | New kind found and marked new | Interest of the 3 when they are of old kinds | New mark on any other interest |
+| --- | --- | --- | --- |
+| Run 7 | 0.75 to 0.92 | 0.00 to 0.08 | 0.00 |
+| Open Library | 0.81 to 1.00 / 0.76 to 1.00 | 0.10 to 0.24 / 0.05 to 0.19 | 0.00 / 0.00 |
+| Sub-genres | 0.92 to 0.98 / 0.90 to 0.95 | 0.00 to 0.07 / 0.02 to 0.13 | 0.00 / 0.00 to 0.01 |
+
+The first dated run found three faults the ordered ages hid. The
+**New** mark fell on small old interests whenever their works happened
+to be among the newest 20 signals, in 30% to 86% of tastes. Relistens
+hid a real new interest: with 10 old works listened to again around
+newcomers spread over six months, it was found 17% to 32% of the time.
+And when most works shared one purchase date, nothing was ever marked,
+because tied works took the newest of their shared places. Three
+changes fixed them: new interests and the mark read when a work first
+showed up, so a relisten raises a work's weight without making it new;
+an interest at least half of whose works the profile before already
+had, outside its new interests, is not marked; and a work is among the
+newest 20 only while fewer than 20 others are at least as new. The
+slow arrival is now found 76% to 92% of the time.
+
+A large dated table (held works bought over five years, 30 finished in
+two kinds, 5 recent wishes in a third) checks the ranking: NDCG@10 of G4
+and G4R moved between 0.79 and 1.00 with three tastes per size, in both
+directions, so recency weights neither clearly help nor hurt there.
+
 The ranking tables also give how many books read as similar (an
 aggregate fit above 0.25): of the taste's own kinds and of other kinds,
 and with any fit above 0.
