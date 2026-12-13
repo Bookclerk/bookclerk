@@ -189,6 +189,12 @@ impl FileCache {
             return;
         }
         let partial_name = format!("{name}{PARTIAL}");
+        // A half-written copy at this name that could not be deleted is
+        // not written over: its counted size would no longer match.
+        self.retry_stuck();
+        if self.stuck.borrow().contains_key(&partial_name) {
+            return;
+        }
         let partial = dir.join(&partial_name);
         let written = std::fs::write(&partial, bytes)
             .and_then(|()| std::fs::rename(&partial, dir.join(&name)));
@@ -236,14 +242,9 @@ impl FileCache {
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => {
-                if self
-                    .stuck
-                    .borrow_mut()
-                    .insert(name.to_owned(), size)
-                    .is_none()
-                {
-                    self.total.set(self.total.get().saturating_add(size));
-                }
+                let before = self.stuck.borrow_mut().insert(name.to_owned(), size);
+                let total = self.total.get().saturating_sub(before.unwrap_or(0));
+                self.total.set(total.saturating_add(size));
             }
         }
     }
@@ -461,6 +462,10 @@ mod tests {
         assert_eq!(cache.bytes(), size, "the stuck copy counts");
         cache.put(&key(2), b"bbbb");
         assert_eq!(cache.get(&key(2)), None, "no room is made, so nothing new");
+        assert_eq!(cache.bytes(), size);
+        // The same key's half-written path is not written over while stuck.
+        cache.put(&key(1), b"aa");
+        assert_eq!(cache.get(&key(1)), None);
         assert_eq!(cache.bytes(), size);
         std::fs::remove_dir_all(&half).expect("rm");
         cache.put(&key(2), b"bbbb");
