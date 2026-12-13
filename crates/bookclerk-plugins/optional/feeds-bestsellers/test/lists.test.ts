@@ -10,7 +10,6 @@ import {
   MAX_AUTHORS,
   MAX_ENTRIES,
   MAX_TEXT,
-  NYT_LISTS,
   authorCredits,
   clean,
   decodeEntities,
@@ -33,18 +32,18 @@ test("VERSION matches plugin.toml", () => {
 
 test("feeds are listed per source turned on, as weekly print bestsellers", () => {
   assert.deepEqual(feedsOf([]), []);
-  const nyt = feedsOf(["nyt"]);
-  assert.equal(nyt.length, NYT_LISTS.length);
-  assert.equal(nyt[0]?.feedId, "nyt-hardcover-fiction");
-  assert.equal(nyt[0]?.title, "NYT Hardcover Fiction");
-  assert.equal(nyt[0]?.kind, "bestseller");
-  assert.equal(nyt[0]?.refreshEveryHours, 168);
-  assert.deepEqual(nyt[0]?.mediaKinds, ["print"]);
-  assert.equal(nyt[0]?.attribution.label, "The New York Times");
-  const both = feedsOf(["aba", "nyt"]);
-  assert.equal(both.length, NYT_LISTS.length + ABA_LISTS.length);
+  const aba = feedsOf(["aba"]);
+  assert.equal(aba.length, ABA_LISTS.length);
+  assert.equal(aba[0]?.feedId, "aba-hardcover-fiction");
+  assert.equal(aba[0]?.title, "Indie Hardcover Fiction");
+  assert.equal(aba[0]?.kind, "bestseller");
+  assert.equal(aba[0]?.refreshEveryHours, 168);
+  assert.deepEqual(aba[0]?.mediaKinds, ["print"]);
+  assert.equal(aba[0]?.attribution.label, "American Booksellers Association");
+  const both = feedsOf(["apple", "aba"]);
+  assert.equal(both.length, APPLE_LISTS.length + ABA_LISTS.length);
   // Source order is fixed, whatever order the settings name them in.
-  assert.ok(both[0]?.feedId.startsWith("nyt-"));
+  assert.ok(both[0]?.feedId.startsWith("aba-"));
   const ids = both.map((f) => f.feedId);
   assert.equal(new Set(ids).size, ids.length);
   for (const id of ids) assert.match(id, /^[a-z0-9._-]{1,64}$/);
@@ -63,7 +62,7 @@ test("Apple charts are daily feeds of their own carrier and country", () => {
   );
   assert.ok(apple.every((f) => f.refreshEveryHours === 24));
   // The other sources stay United States lists in English.
-  assert.deepEqual(feedsOf(["nyt"], { country: "fr", language: "fr" })[0]?.regions, ["us"]);
+  assert.deepEqual(feedsOf(["aba"], { country: "fr", language: "fr" })[0]?.regions, ["us"]);
   assert.equal(parseFeedId("apple-free-ebooks")?.list.mediaKind, "ebook");
 });
 
@@ -83,7 +82,9 @@ test("feed ids parse back to their source and list", () => {
     source: "aba",
     list: { name: "young-adult", title: "Young Adult" },
   });
-  assert.equal(parseFeedId("nyt-unknown"), undefined);
+  assert.equal(parseFeedId("aba-unknown"), undefined);
+  // The retired New York Times feeds are no longer this plugin's.
+  assert.equal(parseFeedId("nyt-hardcover-fiction"), undefined);
   assert.equal(parseFeedId("hardcover-fiction"), undefined);
 });
 
