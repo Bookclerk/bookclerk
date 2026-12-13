@@ -198,12 +198,14 @@ pub fn plan(
 /// The SQL that rolls one hour of metric points up to one point per
 /// series: the last point of a cumulative series, the sums of a delta
 /// series, and a gauge's mean with its least and greatest value and the
-/// number of points. A gauge point already rolled up carries its count,
+/// number of points. A cumulative series keeps its last point's start
+/// time too, so a reset inside the hour stays visible. A gauge point already rolled up carries its count,
 /// least and greatest value, so rolling an hour up again (after a late
 /// file) weighs it by its count and keeps its extremes.
 const ROLLUP_SQL: &str = "SELECT \
     max(time) AS time, \
-    min(start_time) AS start_time, \
+    CASE WHEN kind = 'gauge' OR temporality = 'delta' THEN min(start_time) \
+         ELSE last_value(start_time ORDER BY time) END AS start_time, \
     name, unit, kind, \
     CASE WHEN kind = 'gauge' THEN sum(weighted) / sum(weight_f) \
          WHEN temporality = 'delta' THEN sum(value) \

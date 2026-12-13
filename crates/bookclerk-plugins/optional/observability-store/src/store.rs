@@ -516,22 +516,43 @@ impl Store {
                 .into_iter()
                 .filter_map(|(key, size)| parse_key(&key).map(|name| (key, size, name)))
                 .collect();
-            let names: Vec<FileName> = listed.iter().map(|(_, _, name)| name.clone()).collect();
+            // Files whose rows this query already has from memory: this
+            // store's own files written after the snapshot or still being
+            // written, files another replica named, and that replica's
+            // files from its mark on.
+            let held = |key: &str, name: &FileName| {
+                (name.writer == self.writer && name.seq >= next_seq)
+                    || snapshot.paging_keys.iter().any(|k| k == key)
+                    || skip.contains(key)
+                    || after
+                        .get(&name.writer)
+                        .is_some_and(|&from| name.seq >= from)
+            };
+            let held_raw: Vec<&FileName> = listed
+                .iter()
+                .filter(|(key, _, name)| name.level == Level::Raw && held(key, name))
+                .map(|(_, _, name)| name)
+                .collect();
+            // A merged file that covers one of them holds those rows too, so
+            // it is left out and the older files it covers answer instead
+            // (they stay in the bucket until a later pass).
+            let candidates: Vec<&(String, u64, FileName)> = listed
+                .iter()
+                .filter(|(key, _, name)| {
+                    !held(key, name)
+                        && !(name.level != Level::Raw
+                            && held_raw.iter().any(|raw| {
+                                raw.writer == name.writer
+                                    && raw.hour_ns() == name.hour_ns()
+                                    && raw.seq <= name.seq
+                            }))
+                })
+                .collect();
+            let names: Vec<FileName> = candidates.iter().map(|(_, _, name)| name.clone()).collect();
             for index in live_files(&names).live {
-                let (key, size, name) = &listed[index];
-                let wanted_file = name.table == table
-                    && name.overlaps(start, end)
-                    && !(name.writer == self.writer
-                        && name.level == Level::Raw
-                        && name.seq >= next_seq)
-                    && !(name.level == Level::Raw
-                        && after
-                            .get(&name.writer)
-                            .is_some_and(|&from| name.seq >= from));
-                if wanted_file
-                    && !snapshot.paging_keys.contains(key)
-                    && !skip.contains(key.as_str())
-                {
+                let (key, size, name) = candidates[index];
+                let wanted_file = name.table == table && name.overlaps(start, end);
+                if wanted_file {
                     budget.file_bytes = budget.file_bytes.saturating_add(*size);
                     wanted.push(key.clone());
                 }

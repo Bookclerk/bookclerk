@@ -651,3 +651,55 @@ async fn another_stores_memory_joins_a_query_or_pages_out() {
         PluginErrorCode::Unavailable
     );
 }
+
+#[tokio::test]
+async fn a_merge_after_an_answer_does_not_count_its_rows_twice() {
+    let objects = Rc::new(Objects::default());
+    let bucket = |objects: &Rc<Objects>| -> Box<dyn Destination> {
+        Box::new(MemoryBucket(Rc::clone(objects)))
+    };
+    let here = Store::new(Some(bucket(&objects)), StoreSettings::default(), 1, None);
+    let there = Store::new(Some(bucket(&objects)), StoreSettings::default(), 2, None);
+    // One row already written, one only in memory when the answer goes out.
+    there
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS + 1, "written")])),
+            NOW_MS,
+        )
+        .await;
+    there.flush(NOW_MS).await;
+    there
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS + 2, "in memory")])),
+            NOW_MS,
+        )
+        .await;
+    let ObservabilityHotReply::Rows(handed) =
+        there.hot_rows(&hot(40_960), NOW_MS).await.expect("rows")
+    else {
+        panic!("rows expected");
+    };
+    // Then the replica writes that row and merges the hour before this
+    // store reads the bucket.
+    there.flush(NOW_MS).await;
+    let report = there
+        .maintain(NOW_MS + 2 * 3_600_000)
+        .await
+        .expect("maintain");
+    assert_eq!(report.merged, 1);
+    assert_eq!(keys(&objects).len(), 3, "two raw files and their merge");
+
+    let mut request = query("SELECT body FROM logs ORDER BY body");
+    request.extra_rows = handed.tables;
+    request.skip_keys = handed.skip_keys;
+    let answer = here.query(&request, NOW_MS).await.expect("query");
+    let checked = checked_query_rows(&answer, 100).expect("checked");
+    assert_eq!(checked.rows.len(), 2, "{:?}", checked.rows);
+    assert_eq!(
+        rows(&here, "SELECT body FROM logs").await.len(),
+        2,
+        "without the answer the merged file alone answers"
+    );
+}
