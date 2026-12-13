@@ -429,10 +429,11 @@ impl Store {
         let bucket = self.bucket()?;
         let mut report = MaintenanceReport::default();
         let mut errors = Vec::new();
+        let started = std::time::Instant::now();
         for table in Table::ALL {
             // One table's failure leaves the others to run.
             if let Err(err) = self
-                .maintain_table(bucket.as_ref(), table, now, &mut report)
+                .maintain_table(bucket.as_ref(), table, now, started, &mut report)
                 .await
             {
                 errors.push(err);
@@ -447,7 +448,10 @@ impl Store {
 
     /// The maintenance pass over one table, adding what it did to
     /// `report`. A merge or delete that fails leaves the rest to run; the
-    /// files a failed merge read stay live.
+    /// files a failed merge read stay live. `now` is when the pass
+    /// started (`started` on this process's monotonic clock); the plan
+    /// takes the time its listing finished, so a slow earlier table does
+    /// not shorten the grace of what this listing first sees.
     ///
     /// # Errors
     ///
@@ -457,10 +461,10 @@ impl Store {
         bucket: &dyn Destination,
         table: Table,
         now: u64,
+        started: std::time::Instant,
         report: &mut MaintenanceReport,
     ) -> Result<(), String> {
         let settings = self.settings.get();
-        let now_ns = ms_to_ns(now);
         let mut first_error = None;
         let prefix = format!("{}/", table.name());
         let listed: Vec<Listed> = list_keys(bucket, &prefix)
@@ -471,6 +475,8 @@ impl Store {
                 (name.table == table).then_some(Listed { key, name, size })
             })
             .collect();
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let now_ns = ms_to_ns(now.saturating_add(elapsed_ms));
         let before = self
             .covered
             .borrow()

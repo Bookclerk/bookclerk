@@ -900,10 +900,13 @@ async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
     let _ = store.maintain(NOW_MS + 1).await;
     assert_eq!(keys(&objects).len(), 3);
     assert_eq!(rows(&store, sql).await, before);
-    // Once deletes work again, a pass past the grace deletes it (and the
-    // merge it tries again is short, so that goes too).
+    // Once deletes work again, a pass past the grace deletes it. Writes
+    // fail in that pass, so the merge it tries again cannot write (and
+    // then delete) the same key: the grace alone removes the file.
     objects.fail_deletes.set(false);
+    objects.fail_puts.set(true);
     let _ = store.maintain(NOW_MS + 1 + GRACE_MS).await;
+    objects.fail_puts.set(false);
     let left = keys(&objects);
     assert!(!left.contains(&short), "{left:?}");
     assert_eq!(left.len(), 2, "the raw files stay: {left:?}");
