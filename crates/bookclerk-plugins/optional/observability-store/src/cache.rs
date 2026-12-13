@@ -297,7 +297,9 @@ impl FileCache {
                 .min_by_key(|(_, entry)| entry.used)
                 .map(|(name, _)| name.clone());
             let Some(name) = oldest else {
-                return true;
+                // Only half-written copies that could not be deleted are
+                // left, and they still hold the room.
+                return self.total.get() <= limit;
             };
             if !self.forget_copy(&name) {
                 return false;
@@ -440,5 +442,29 @@ mod tests {
         assert!(!half.exists(), "the next put deletes it");
         assert_eq!(cache.bytes(), 4);
         assert_eq!(cache.get(&key(2)).as_deref(), Some(&b"bbbb"[..]));
+    }
+
+    #[test]
+    fn nothing_new_is_kept_while_a_stuck_copy_holds_the_room() {
+        let (_tmp, dir) = folder();
+        std::fs::create_dir_all(&dir).expect("folder");
+        // A folder where a half-written copy would be: deleting it as a
+        // file fails, while writing other copies still works.
+        let half = dir.join(format!("{}{PARTIAL}", file_name(&key(1)).expect("name")));
+        std::fs::create_dir_all(half.join("inside")).expect("stray");
+        let size = std::fs::metadata(&half).expect("meta").len();
+        if size < 4 {
+            // A file system that gives folders no size cannot show it.
+            return;
+        }
+        let cache = FileCache::open(Some(dir.clone()), size.saturating_add(2));
+        assert_eq!(cache.bytes(), size, "the stuck copy counts");
+        cache.put(&key(2), b"bbbb");
+        assert_eq!(cache.get(&key(2)), None, "no room is made, so nothing new");
+        assert_eq!(cache.bytes(), size);
+        std::fs::remove_dir_all(&half).expect("rm");
+        cache.put(&key(2), b"bbbb");
+        assert_eq!(cache.get(&key(2)).as_deref(), Some(&b"bbbb"[..]));
+        assert_eq!(cache.bytes(), 4);
     }
 }
