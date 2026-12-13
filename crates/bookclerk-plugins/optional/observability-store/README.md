@@ -20,8 +20,9 @@ network grant (`[observability] store = true`).
   already written and puts only the rows of the unwritten hours back in
   memory, so a row is never both written and held. (A page-out
   cancelled after the bucket took a file but before it answered puts
-  that file's rows back too, so a later query can count them twice until
-  they are paged out again; that trade keeps them from being lost.) A
+  that file's rows back too, so they can end up in two stored files and
+  a later query, or a merge of the hour, counts them twice; that trade
+  keeps them from being lost.) A
   query skips files this process
   started after it read memory, so a page-out running alongside it cannot
   count rows twice.

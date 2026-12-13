@@ -10,14 +10,15 @@
 //!   hour ([`crate::files::live_files`]); it deletes nothing itself. Two
 //!   stores merging the same files write two covering files, and the one
 //!   with the higher sequence number (or later level) wins.
-//! - A covered file is deleted only by a pass that starts at least
+//! - Coverage cleanup deletes a covered file only in a pass that starts at least
 //!   [`COVERED_GRACE_NS`] after an earlier pass's listing first showed it
 //!   covered (so after the covering file was published), so a query that
 //!   listed it before the covering file existed (queries end within 30
 //!   seconds) has long finished reading it, even when one long pass runs
 //!   straight into the next.
 //! - Retention and the size cap delete by age and size alone, which every
-//!   store computes the same way.
+//!   store computes the same way. They take no grace period, so they can
+//!   delete a file a running query listed, and that query then fails.
 //! - A listed object whose size differs from the length its key names is
 //!   a write that stopped short (or one still under way). It takes no part
 //!   in coverage, merges or the cap, and is deleted the same way (seen so
@@ -279,8 +280,11 @@ const ROLLUP_SQL: &str = "SELECT \
 /// # Errors
 ///
 /// `internal` when the engine fails or answers columns that are not the
-/// metrics table's.
+/// metrics table's, and when the hour's point counts add up past
+/// `u64::MAX` (a sum the rolled point could not hold, which the engine
+/// would wrap): the merge then fails and the raw files stay.
 pub async fn rollup_metrics(batches: Vec<RecordBatch>) -> Result<RecordBatch, PluginError> {
+    check_counts_fit(&batches)?;
     let schema = Table::Metrics.schema();
     let ctx = SessionContext::new_with_config(SessionConfig::new().with_target_partitions(1));
     let provider = MemTable::try_new(Arc::clone(&schema), vec![batches])
@@ -313,6 +317,36 @@ pub async fn rollup_metrics(batches: Vec<RecordBatch>) -> Result<RecordBatch, Pl
     }
     datafusion::arrow::compute::concat_batches(&schema, &out)
         .map_err(|err| PluginError::internal(err.to_string()))
+}
+
+/// Refuses an hour whose `count` values add up past `u64::MAX`. Every sum
+/// the rollup takes is over a part of them, so when the whole fits none of
+/// those sums can wrap.
+///
+/// # Errors
+///
+/// `internal` when a batch has no `UInt64` `count` column or the counts
+/// add up past `u64::MAX`.
+fn check_counts_fit(batches: &[RecordBatch]) -> Result<(), PluginError> {
+    use datafusion::arrow::array::{Array, UInt64Array};
+    let mut total: u64 = 0;
+    for batch in batches {
+        let counts = batch
+            .column_by_name("count")
+            .and_then(|column| column.as_any().downcast_ref::<UInt64Array>())
+            .ok_or_else(|| PluginError::internal("a metrics batch has no count column"))?;
+        for count in counts.iter().flatten() {
+            total = total.checked_add(count).ok_or_else(|| {
+                PluginError::internal("the hour's point counts add up past 2^64; not rolled up")
+            })?;
+        }
+        // A null count is one point, which the weights count too.
+        let nulls = u64::try_from(counts.null_count()).unwrap_or(u64::MAX);
+        total = total.checked_add(nulls).ok_or_else(|| {
+            PluginError::internal("the hour's point counts add up past 2^64; not rolled up")
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -529,6 +563,19 @@ mod tests {
             }
         }
         let _: &Float64Array = values;
+    }
+
+    #[tokio::test]
+    async fn counts_that_would_wrap_are_not_rolled_up() {
+        use datafusion::arrow::array::UInt64Array;
+        let points =
+            decode(Table::Metrics, &metrics_request(1_796_810_400_000_000_000)).expect("decode");
+        let index = points.schema().index_of("count").expect("count");
+        let mut columns = points.columns().to_vec();
+        columns[index] = Arc::new(UInt64Array::from(vec![1_u64 << 63; points.num_rows()]));
+        let huge = RecordBatch::try_new(points.schema(), columns).expect("batch");
+        let refused = rollup_metrics(vec![huge.clone(), huge]).await;
+        assert!(refused.is_err(), "2^63 + 2^63 does not fit, so no rollup");
     }
 
     #[tokio::test]

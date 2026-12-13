@@ -37,6 +37,13 @@ use crate::models::{
     QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
 };
 
+/// Whether `event` is a node message whose records were cleared (handled,
+/// or an observability ask or answer past its ten minutes). Reconciliation
+/// gives it no late first delivery: a handler would only read `{}`.
+pub(super) fn cleared_node_message(event: &DomainEventRecord) -> bool {
+    event.queue_name.starts_with("node.") && event.payload == "{}"
+}
+
 const STATE_PENDING: &str = "pending";
 const STATE_DISPATCHED: &str = "dispatched";
 const STATE_RUNNING: &str = "running";
@@ -2304,6 +2311,9 @@ impl LibraryStore {
                     break;
                 }
                 for event in &page {
+                    if cleared_node_message(event) {
+                        continue;
+                    }
                     let subs = catalog_subscribers_for_event(std::slice::from_ref(row), event);
                     let Some(sub) = subs.into_iter().find(|s| s.plugin_id == row.plugin_id) else {
                         continue;
@@ -2949,6 +2959,12 @@ impl LibraryStore {
                     [now_str().into(), cutoff.clone().into()],
                 )
                 .await?;
+                // The expiry runs on the store connection like a write too
+                // large for a batch, so the counter follows the same way:
+                // only when a delivery changed, after the write committed.
+                if expired > 0 {
+                    self.bump_after_oversized_write(LiveTopic::Deliveries).await;
+                }
                 let cleared = self
                     .clear_stale_node_observability_payloads(&cutoff)
                     .await?;

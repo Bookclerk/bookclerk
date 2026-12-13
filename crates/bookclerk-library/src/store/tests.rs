@@ -4921,10 +4921,10 @@ async fn a_stale_observability_message_with_a_live_delivery_keeps_its_payload() 
             .unwrap(),
         1
     );
-    assert_eq!(
-        store.get_domain_event(&id).await.unwrap().unwrap().payload,
-        "{}"
-    );
+    let cleared = store.get_domain_event(&id).await.unwrap().unwrap();
+    assert_eq!(cleared.payload, "{}");
+    // Reconciliation gives a cleared node message no late first delivery.
+    assert!(super::event_outbox::cleared_node_message(&cleared));
 }
 
 #[tokio::test]

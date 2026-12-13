@@ -653,8 +653,18 @@ impl Store {
                 .await?;
             tables.insert(table, rows);
         }
+        // The other replicas' rows go through this store's window too, so a
+        // row past retention here is left out whether it came inline or in
+        // a file.
         for table in referenced {
-            let extra = extra_rows(table, &request.extra_rows, start, end, &mut budget)?;
+            let (keep_start, keep_end) = self.window(table, start, end, now);
+            let extra = extra_rows(
+                table,
+                &request.extra_rows,
+                keep_start,
+                keep_end,
+                &mut budget,
+            )?;
             tables.entry(table).or_default().extend(extra);
         }
         let max_rows = usize::try_from(request.max_rows).unwrap_or(usize::MAX);
@@ -746,7 +756,7 @@ impl Store {
             let names: Vec<FileName> = candidates.iter().map(|(_, _, name)| name.clone()).collect();
             for index in live_files(&names).live {
                 let (key, size, name) = candidates[index];
-                let wanted_file = name.table == table && name.overlaps(start, end);
+                let wanted_file = name.table == table && name.overlaps(list_start, list_end);
                 if wanted_file {
                     budget.file_bytes = budget.file_bytes.saturating_add(*size);
                     wanted.push(key.clone());

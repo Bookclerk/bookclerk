@@ -304,6 +304,9 @@ records over the queue the nodes already share:
   answers with everything else.
 - A node running another Bookclerk version is not asked, and is listed in
   `partial` too, so a rolling upgrade doesn't make every query wait.
+- At most 32 other replicas are asked. Any beyond that are listed in
+  `partial` with the reason that they were not asked, so they don't read
+  as timeouts.
 - When the other replicas cannot be listed, none is asked and `partial`
   names node `*` with the reason.
 
@@ -311,10 +314,12 @@ A replica answers an ask until a minute past its deadline by its own
 clock, so nodes whose clocks disagree by less still answer. Once a node
 has handled an ask or an answer, it clears the message's records from the
 database's queue rather than keeping them until the queue's retention
-removes the message. The hourly event retention pass clears any ask or
-answer older than 10 minutes that is still there (one whose node stopped
-before reading it, or stopped before clearing it) and expires its
-delivery.
+removes the message. The hourly event retention pass looks at asks and
+answers older than 10 minutes (one whose node stopped before reading it,
+or stopped before clearing it). It expires a delivery still waiting to
+run. It clears the records of a message once it has been dispatched and
+no delivery of it is waiting or running; a delivery that is running keeps
+its records until a later pass.
 
 A [branch](branches.md) of another library keeps its own store, so its
 records are not part of the library's queries.

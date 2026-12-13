@@ -734,6 +734,9 @@ class ObservabilityDestination extends ObservabilityDestinationEntrypoint {
         value: { code: "unavailable", message: "disk write failed", details: "" },
       };
     }
+    if (table === "bad") return { kind: "rows", value: { tables: "bad", skipKeys: [] } };
+    if (table === "badKeys") return { kind: "rows", value: { tables: [], skipKeys: [7] } };
+    if (table === "empty") return { kind: "rows", value: { tables: [], skipKeys: [] } };
     return { kind: "maybe" };
   }
 }
@@ -2968,6 +2971,15 @@ const jobParams = (commandType) => ({
   const odd = await hot("other");
   assert.equal(odd.kind, "err");
   assert.equal(odd.value.code, "internal");
+  // A malformed rows answer is refused, not read as "no rows".
+  for (const table of ["bad", "badKeys"]) {
+    const malformed = await hot(table);
+    assert.equal(malformed.kind, "err", table);
+    assert.equal(malformed.value.code, "internal", table);
+  }
+  const empty = await hot("empty");
+  assert.equal(empty.kind, "rows");
+  assert.equal(empty.value.tables.length, 0);
 }
 
 // --- Notifier -------------------------------------------------------------

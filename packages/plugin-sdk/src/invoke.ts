@@ -603,14 +603,30 @@ const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
   }
   if (v.kind === "rows") {
     const rows = (v.value ?? {}) as { tables?: unknown; skipKeys?: unknown };
+    // A malformed answer is refused rather than read as "no rows", which
+    // would leave this replica's rows out of a query without a note.
+    const malformed = (what: string): PluginError =>
+      new PluginError("internal", `hotRows answered rows with ${what}`);
+    if (rows.tables !== undefined && !Array.isArray(rows.tables)) {
+      throw malformed("tables that is not a list");
+    }
+    if (rows.skipKeys !== undefined && !Array.isArray(rows.skipKeys)) {
+      throw malformed("skipKeys that is not a list");
+    }
     return {
       kind: "rows",
       value: {
-        tables: asList<{ table?: unknown; parquet?: unknown }>(rows.tables).map((t) => ({
-          table: String(t.table ?? ""),
-          parquet: t.parquet instanceof Uint8Array ? t.parquet : new Uint8Array(),
-        })),
-        skipKeys: asList<unknown>(rows.skipKeys).map((k) => String(k)),
+        tables: asList<unknown>(rows.tables).map((entry) => {
+          const t = (entry ?? {}) as { table?: unknown; parquet?: unknown };
+          if (typeof t.table !== "string" || !(t.parquet instanceof Uint8Array)) {
+            throw malformed("a table that is not { table: string, parquet: Uint8Array }");
+          }
+          return { table: t.table, parquet: t.parquet };
+        }),
+        skipKeys: asList<unknown>(rows.skipKeys).map((k) => {
+          if (typeof k !== "string") throw malformed("a skip key that is not a string");
+          return k;
+        }),
       },
     };
   }

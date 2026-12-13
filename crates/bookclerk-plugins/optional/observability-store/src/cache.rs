@@ -73,33 +73,44 @@ fn key_of(name: &str) -> Option<String> {
 impl FileCache {
     /// A cache in `dir` holding at most `cap` bytes, picking up the copies
     /// already there (oldest modified as least recently used). `None`, a
-    /// zero cap or a folder that cannot be made turns it off.
+    /// zero cap, a folder that cannot be made or one that cannot be read
+    /// in full turns it off (copies it could not count would let it pass
+    /// its cap).
     #[must_use]
     pub fn open(dir: Option<PathBuf>, cap: u64) -> Self {
         let dir = dir.filter(|dir| std::fs::create_dir_all(dir).is_ok());
-        let cache = Self {
+        let mut cache = Self {
             dir,
             cap: Cell::new(cap),
             ..Self::default()
         };
-        cache.scan();
+        if !cache.scan() {
+            cache.dir = None;
+            cache.entries.borrow_mut().clear();
+            cache.stuck.borrow_mut().clear();
+            cache.total.set(0);
+        }
         cache.evict();
         cache
     }
 
-    /// Reads what an earlier process left in the folder.
-    fn scan(&self) {
+    /// Reads what an earlier process left in the folder; whether every
+    /// entry could be read.
+    fn scan(&self) -> bool {
         let Some(dir) = &self.dir else {
-            return;
+            return true;
         };
         let Ok(read) = std::fs::read_dir(dir) else {
-            return;
+            return false;
         };
         let mut found = Vec::new();
-        for entry in read.flatten() {
+        for entry in read {
+            let Ok(entry) = entry else {
+                return false;
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(meta) = entry.metadata() else {
-                continue;
+                return false;
             };
             // A copy left half written is removed; a file the cache did not
             // name is not its own, so it is left alone and not counted.
@@ -119,6 +130,7 @@ impl FileCache {
             self.total.set(self.total.get().saturating_add(size));
             entries.insert(name, Entry { size, used });
         }
+        true
     }
 
     /// The next value of the use clock.
@@ -472,6 +484,28 @@ mod tests {
             assert_eq!(cache.get(&key(1)), None);
         }
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_cannot_be_listed_turns_the_cache_off() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, dir) = folder();
+        std::fs::create_dir_all(&dir).expect("folder");
+        std::fs::write(dir.join(file_name(&key(1)).expect("name")), b"aaaa").expect("copy");
+        // Writable but not listable: copies already there cannot be counted.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o300)).expect("chmod");
+        let enforced = std::fs::read_dir(&dir).is_err();
+        let cache = FileCache::open(Some(dir.clone()), 8);
+        if enforced {
+            cache.put(&key(2), b"bbbb");
+            assert_eq!(cache.get(&key(2)), None, "nothing is kept");
+            assert_eq!(cache.bytes(), 0);
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        if enforced {
+            assert!(!dir.join(file_name(&key(2)).expect("name")).exists());
+        }
     }
 
     #[test]
