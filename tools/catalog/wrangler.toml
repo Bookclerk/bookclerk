@@ -28,10 +28,6 @@ B2_BUCKET = "bookclerk-catalog"
 name = "CLAIMS"
 class_name = "CatalogClaims"
 
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["CatalogClaims"]
-
 # Per-key rate limits by access tier (lookup requests per minute).
 [[ratelimits]]
 name = "LIMIT_BASIC"
@@ -81,3 +77,8 @@ class_name = "WikidataImport"
 [[migrations]]
 tag = "v1-wikidata-import"
 new_sqlite_classes = ["WikidataImport"]
+
+# Migrations apply in order; the claims object came after the import's.
+[[migrations]]
+tag = "v2-catalog-claims"
+new_sqlite_classes = ["CatalogClaims"]
