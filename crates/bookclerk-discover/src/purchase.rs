@@ -854,9 +854,12 @@ pub async fn resolve_purchase_hints_batch(
         // A linked library's card keeps the store link and price that
         // library gave, which no store here may be able to give again.
         if let Some(library) = library {
-            match linked_hint(library, query).await {
-                Ok(Some(hint)) => merge_or_push(&mut hints[i], hint),
-                Ok(None) => {}
+            match linked_hints(library, query).await {
+                Ok(linked) => {
+                    for hint in linked {
+                        merge_or_push(&mut hints[i], hint);
+                    }
+                }
                 Err(err) => tracing::debug!(error = %err, "linked purchase hint not read"),
             }
         }
@@ -881,24 +884,63 @@ pub async fn resolve_purchase_hints_batch(
     out.into_iter().map(|r| Ok(r.unwrap_or_default())).collect()
 }
 
-/// The hint a linked library's card carries: its store edition, the store
-/// page that library gave and the non-member price it quoted (while
-/// current), read from the `library:<id>` listing in the pool. `None` for
-/// a card from any other source, or one the pool no longer holds.
+/// The hints a linked library's card carries: for each of its store
+/// editions, the store page that library gave and the non-member price it
+/// quoted (while current), read from the `library:<id>` listings in the
+/// pool. Empty for a card from any other source, or one the pool no longer
+/// holds.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn linked_hints(
+    library: &bookclerk_library::LibraryStore,
+    query: &PurchaseHintsQuery,
+) -> Result<Vec<PurchaseHint>> {
+    let (Some(source), Some(product)) = (
+        query.candidate_source.as_deref(),
+        query.candidate_product_id.as_deref(),
+    ) else {
+        return Ok(Vec::new());
+    };
+    if !source.starts_with(bookclerk_library::LINKED_SOURCE_PREFIX) {
+        return Ok(Vec::new());
+    }
+    // The card's own listing, then its other stores' under the same
+    // linked install.
+    let mut products = vec![product.to_string()];
+    for edition in &query.store_editions {
+        if edition
+            .source
+            .starts_with(bookclerk_library::LINKED_SOURCE_PREFIX)
+        {
+            continue;
+        }
+        let linked = format!("{}:{}", edition.source, edition.product_id);
+        if !products.contains(&linked) {
+            products.push(linked);
+        }
+    }
+    let mut hints = Vec::new();
+    for product in &products {
+        if let Some(hint) = linked_hint(library, source, product).await? {
+            hints.push(hint);
+        }
+    }
+    Ok(hints)
+}
+
+/// The hint of one linked listing, `product` (`<store>:<product>`) of
+/// `source` (`library:<id>`), or `None` when the pool no longer holds it.
 ///
 /// # Errors
 ///
 /// Returns the library read error.
 async fn linked_hint(
     library: &bookclerk_library::LibraryStore,
-    query: &PurchaseHintsQuery,
+    source: &str,
+    product: &str,
 ) -> Result<Option<PurchaseHint>> {
-    let (Some(source), Some(product)) = (
-        query.candidate_source.as_deref(),
-        query.candidate_product_id.as_deref(),
-    ) else {
-        return Ok(None);
-    };
     let Some((store, store_product)) = crate::linked::linked_store_edition(source, product) else {
         return Ok(None);
     };

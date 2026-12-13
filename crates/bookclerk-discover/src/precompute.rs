@@ -6405,6 +6405,33 @@ mod tests {
             .store_editions
             .iter()
             .all(|e| !e.source.starts_with("library:")));
+        // Every store the card came with keeps its link here, even with no
+        // plugin for it.
+        let query = crate::purchase::PurchaseHintsQuery {
+            title: linked.title.clone(),
+            candidate_source: linked.candidate_source.clone(),
+            candidate_product_id: linked.candidate_product_id.clone(),
+            store_editions: linked.store_editions.clone(),
+            ..crate::purchase::PurchaseHintsQuery::default()
+        };
+        let answered = crate::purchase::resolve_purchase_hints_batch(
+            &SourceRegistry::new(),
+            Some(&library),
+            &[query],
+            4,
+        )
+        .await;
+        let stores: std::collections::BTreeSet<String> = answered[0]
+            .as_ref()
+            .unwrap()
+            .hints
+            .iter()
+            .map(|h| h.source.clone())
+            .collect();
+        assert!(
+            stores.contains("audible") && stores.contains("libro"),
+            "{stores:?}"
+        );
         let carried = items
             .iter()
             .find(|c| c.candidate_source.as_deref() == Some("library:lib-c"))
