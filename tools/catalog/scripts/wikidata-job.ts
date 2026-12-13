@@ -53,8 +53,10 @@ async function run(script: string, args: readonly string[]): Promise<void> {
  */
 async function job(url: string, generation: string): Promise<void> {
   const filtered = join(WORK, "filtered");
+  let stage = "filter";
   try {
     await run("filter-wikidata.ts", [url, filtered]);
+    stage = "pack";
     await run("pack-wikidata.ts", [
       join(filtered, "books.jsonl"),
       join(filtered, "linked.jsonl"),
@@ -63,7 +65,9 @@ async function job(url: string, generation: string): Promise<void> {
     ]);
     status = { state: "done", generation };
   } catch (error) {
-    status = { state: "failed", generation, error: String(error) };
+    // The detail goes to the Container's log; the status names only the stage.
+    console.error(error);
+    status = { state: "failed", generation, error: `the ${stage} step failed` };
   }
 }
 
