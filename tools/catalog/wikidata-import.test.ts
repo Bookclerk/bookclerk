@@ -95,11 +95,25 @@ describe("Wikidata import object", () => {
     assert.equal(o.calls.at(-1), "stop");
   });
 
-  it("leaves a going run alone", async () => {
+  it("leaves a going run alone, and gives a stalled one a tick", async () => {
     const going: ImportState = { phase: "running", generation: "wd-0" };
     const o = fakeObject(() => new Response("ok"), going);
+    o.storage.set("ticked", Date.now());
     assert.equal(await begin.call(o.self, url, "wd-1"), going);
     assert.deepEqual(o.calls, []);
+    o.storage.set("ticked", Date.now() - 3 * 3_600_000);
+    assert.equal(await begin.call(o.self, url, "wd-1"), going);
+    assert.deepEqual(o.calls, ["schedule 60 tick"]);
+  });
+
+  it("saves a started run only after its first tick is scheduled", async () => {
+    const o = fakeObject(() => new Response("ok"));
+    const self = o.self as unknown as { schedule: () => Promise<void> };
+    self.schedule = async () => {
+      throw new Error("alarm");
+    };
+    await assert.rejects(begin.call(o.self, url, "wd-1"), /alarm/);
+    assert.equal(o.storage.has("run"), false);
   });
 
   it("ticks: polls the job, copies, publishes and stops", async () => {

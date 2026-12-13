@@ -571,7 +571,8 @@ export default {
     return handle(request, env);
   },
   // The cron in wrangler.toml fires every four months; the object ignores
-  // a start while a run is going.
+  // a start while a run is going, apart from giving a run whose ticks
+  // stopped a new one.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     if (env.WIKIDATA_IMPORT === undefined) return;
     await env.WIKIDATA_IMPORT.getByName("wikidata").begin(

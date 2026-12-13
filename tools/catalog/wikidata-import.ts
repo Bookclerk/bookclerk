@@ -12,7 +12,7 @@
 import { Container } from "@cloudflare/containers";
 
 import type { Env } from "./worker.ts";
-import { runTick, TICK_SECONDS, type ImportState } from "./wikidata-job-protocol.ts";
+import { RETRY_SECONDS, runTick, TICK_SECONDS, type ImportState } from "./wikidata-job-protocol.ts";
 
 /** The job's port inside the Container (scripts/wikidata-job.ts). */
 const JOB_PORT = 8080;
@@ -22,6 +22,12 @@ const STATE_KEY = "run";
 
 /** Storage key of the count of ticks in a row that threw. */
 const ERRORS_KEY = "errors";
+
+/** Storage key of when the last tick started, milliseconds since the epoch. */
+const TICKED_KEY = "ticked";
+
+/** A going run whose last tick is older than this has lost its schedule. */
+const STALE_TICK_MS = 3 * TICK_SECONDS * 1000;
 
 /** The Wikidata import's Container and its run. */
 export class WikidataImport extends Container<Env> {
@@ -41,8 +47,13 @@ export class WikidataImport extends Container<Env> {
    */
   async begin(url: string, generation: string): Promise<ImportState> {
     const current = await this.ctx.storage.get<ImportState>(STATE_KEY);
-    if (current !== undefined && (current.phase === "running" || current.phase === "copying"))
+    if (current !== undefined && (current.phase === "running" || current.phase === "copying")) {
+      // A going run whose ticks stopped (a schedule that failed to save)
+      // gets a new one; a run that still ticks is left alone.
+      const ticked = (await this.ctx.storage.get<number>(TICKED_KEY)) ?? 0;
+      if (Date.now() - ticked > STALE_TICK_MS) await this.schedule(RETRY_SECONDS, "tick");
       return current;
+    }
     await this.startAndWaitForPorts(JOB_PORT);
     const response = await this.containerFetch(
       "http://job/start",
@@ -52,15 +63,26 @@ export class WikidataImport extends Container<Env> {
     const state: ImportState = response.ok
       ? { phase: "running", generation }
       : { phase: "failed", generation, error: `start refused: HTTP ${response.status}` };
+    if (state.phase === "failed") {
+      await this.ctx.storage.put(STATE_KEY, state);
+      await this.stop();
+      return state;
+    }
+    // The first tick is scheduled before the run is saved: if the save
+    // fails, that tick finds no run and does nothing, and the next start
+    // begins again; if the schedule fails, nothing was saved.
+    await this.schedule(TICK_SECONDS, "tick");
+    await this.ctx.storage.put(TICKED_KEY, Date.now());
     await this.ctx.storage.put(STATE_KEY, state);
-    if (state.phase === "running") await this.schedule(TICK_SECONDS, "tick");
-    else await this.stop();
     return state;
   }
 
   /** One tick of the run (runTick); scheduled by begin() and by itself. */
   async tick(): Promise<void> {
     const storage = this.ctx.storage;
+    // Only begin() reads this, to spot a run whose ticks stopped; failing
+    // to save it must not cost the tick its retry.
+    await storage.put(TICKED_KEY, Date.now()).catch(() => undefined);
     await runTick({
       load: () => storage.get<ImportState>(STATE_KEY),
       save: (state) => storage.put(STATE_KEY, state),
