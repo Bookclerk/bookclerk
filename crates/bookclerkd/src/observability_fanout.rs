@@ -200,18 +200,27 @@ pub(crate) async fn ask_replicas(
     mut request: ObservabilityHotRequest,
     deadline: Duration,
 ) -> FanOut {
+    // One clock for listing, asking and waiting: slow publication eats
+    // into the wait rather than adding to it, so the fan-out never
+    // outlasts `deadline`.
+    let started = tokio::time::Instant::now();
+    let until = started.checked_add(deadline).unwrap_or(started);
     let library = state.library_snapshot().await;
     let files_dir = state.config.read().await.paths().files_dir.clone();
     let Some(me) = crate::node_queue::node_id(&files_dir) else {
         return FanOut::default();
     };
-    let (nodes, over) = match other_replicas(&library, instance, &me).await {
-        Ok(found) => found,
-        Err(err) => {
-            warn!(error = %err, "could not list the other observability store replicas");
-            return FanOut::default();
-        }
-    };
+    let (nodes, over) =
+        match tokio::time::timeout_at(until, other_replicas(&library, instance, &me))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the replica list timed out")))
+        {
+            Ok(found) => found,
+            Err(err) => {
+                warn!(error = %err, "could not list the other observability store replicas");
+                return FanOut::default();
+            }
+        };
     let mut out = FanOut {
         partial: over,
         ..FanOut::default()
@@ -236,17 +245,21 @@ pub(crate) async fn ask_replicas(
             request: request.clone(),
             deadline_unix_ms,
         };
-        match publish_node_message(&library, node, &ask).await {
-            Ok(()) => {
+        match tokio::time::timeout_at(until, publish_node_message(&library, node, &ask)).await {
+            Ok(Ok(())) => {
                 waiting.insert(node.clone());
             }
-            Err(err) => out.partial.push(PartialNode {
+            Ok(Err(err)) => out.partial.push(PartialNode {
                 node: node.clone(),
                 reason: format!("could not be asked: {err}"),
             }),
+            Err(_) => out.partial.push(PartialNode {
+                node: node.clone(),
+                reason: "could not be asked in time".into(),
+            }),
         }
     }
-    let wait = tokio::time::sleep(deadline);
+    let wait = tokio::time::sleep_until(until);
     tokio::pin!(wait);
     let mut carried: usize = 0;
     let budget = usize::try_from(MAX_FAN_OUT_BYTES).unwrap_or(usize::MAX);
@@ -652,7 +665,11 @@ mod tests {
             tables: vec!["logs".into()],
             ..ObservabilityHotRequest::default()
         };
-        let out = ask_replicas(&state, &store.instance, request, Duration::from_millis(500)).await;
+        let deadline = Duration::from_millis(500);
+        let started = std::time::Instant::now();
+        let out = ask_replicas(&state, &store.instance, request.clone(), deadline).await;
+        // Listing, asking and waiting share the one deadline.
+        assert!(started.elapsed() < deadline * 3, "{:?}", started.elapsed());
         answers.await.expect("answers");
         assert_eq!(out.extra_rows.len(), 1);
         assert_eq!(out.skip_keys, ["logs/k.parquet"]);
@@ -680,5 +697,17 @@ mod tests {
             ]
         );
         assert_eq!(out.rows_from, [answering]);
+
+        // With no time left, nobody is waited for: the fan-out returns at
+        // once, with no rows.
+        let started = std::time::Instant::now();
+        let none = ask_replicas(&state, &store.instance, request, Duration::ZERO).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(none.extra_rows.is_empty());
+        assert!(none.rows_from.is_empty());
     }
 }
