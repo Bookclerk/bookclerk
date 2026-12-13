@@ -173,10 +173,8 @@ pub fn plan(
             .or_default()
             .push(file);
     }
+    let mut candidates = Vec::new();
     for ((hour_ns, writer), mut files) in groups {
-        if plan.merges.len() == MAX_MERGES_PER_PASS {
-            break;
-        }
         let hour_end = hour_ns.saturating_add(HOUR_NS);
         if hour_end.saturating_add(MERGE_AFTER_NS) > now_ns {
             continue;
@@ -198,7 +196,7 @@ pub fn plan(
         }
         files.sort_by_key(|file| (file.name.seq, file.name.level));
         let seq = files.iter().map(|file| file.name.seq).max().unwrap_or(0);
-        plan.merges.push(Merge {
+        candidates.push(Merge {
             level,
             writer,
             seq,
@@ -206,6 +204,18 @@ pub fn plan(
             keys: files.iter().map(|file| file.key.clone()).collect(),
         });
     }
+    // A pass runs at most MAX_MERGES_PER_PASS merges. With more waiting,
+    // each hour starts at another place in the list, so groups that keep
+    // failing (a file that won't read, rows past the decode budget) cannot
+    // hold every slot pass after pass.
+    if candidates.len() > MAX_MERGES_PER_PASS {
+        let turn = u64::try_from(now_ns.div_euclid(HOUR_NS)).unwrap_or(0);
+        let len = u64::try_from(candidates.len()).unwrap_or(1);
+        let start = usize::try_from(turn % len).unwrap_or(0);
+        candidates.rotate_left(start);
+        candidates.truncate(MAX_MERGES_PER_PASS);
+    }
+    plan.merges = candidates;
     plan
 }
 
@@ -213,15 +223,17 @@ pub fn plan(
 /// series: the last point of a cumulative series, the sums of a delta
 /// series, and a gauge's mean with its least and greatest value and the
 /// number of points. A cumulative series keeps its last point's start
-/// time too, so a reset inside the hour stays visible. A gauge point already rolled up carries its count,
-/// least and greatest value, so rolling an hour up again (after a late
-/// file) weighs it by its count and keeps its extremes.
+/// time too, so a reset inside the hour stays visible. A gauge point
+/// already rolled up carries its count, least and greatest value, so
+/// rolling an hour up again (after a late file) weighs it by its count and
+/// keeps its extremes. The mean adds each value times its share of the
+/// series' weight, so finite values never overflow on the way.
 const ROLLUP_SQL: &str = "SELECT \
     max(time) AS time, \
     CASE WHEN kind = 'gauge' OR temporality = 'delta' THEN min(start_time) \
          ELSE last_value(start_time ORDER BY time) END AS start_time, \
     name, unit, kind, \
-    CASE WHEN kind = 'gauge' THEN sum(weighted) / sum(weight_f) \
+    CASE WHEN kind = 'gauge' THEN sum(weighted) \
          WHEN temporality = 'delta' THEN sum(value) \
          ELSE last_value(value ORDER BY time) END AS value, \
     CASE WHEN kind = 'gauge' THEN sum(weight) \
@@ -237,9 +249,11 @@ const ROLLUP_SQL: &str = "SELECT \
     FROM (SELECT *, \
             CASE WHEN value IS NOT NULL \
                  THEN coalesce(count, CAST(1 AS BIGINT UNSIGNED)) END AS weight, \
-            CASE WHEN value IS NOT NULL \
-                 THEN CAST(coalesce(count, CAST(1 AS BIGINT UNSIGNED)) AS DOUBLE) END AS weight_f, \
-            value * CAST(coalesce(count, CAST(1 AS BIGINT UNSIGNED)) AS DOUBLE) AS weighted \
+            value * (CAST(coalesce(count, CAST(1 AS BIGINT UNSIGNED)) AS DOUBLE) \
+                / sum(CASE WHEN value IS NOT NULL \
+                           THEN CAST(coalesce(count, CAST(1 AS BIGINT UNSIGNED)) AS DOUBLE) END) \
+                  OVER (PARTITION BY name, unit, kind, monotonic, temporality, scope, \
+                        service, node, plugin, attributes)) AS weighted \
           FROM metrics) \
     GROUP BY name, unit, kind, monotonic, temporality, scope, service, node, plugin, attributes";
 
@@ -382,6 +396,28 @@ mod tests {
     }
 
     #[test]
+    fn every_waiting_merge_gets_a_turn() {
+        let settings = StoreSettings::default();
+        let groups = i64::try_from(MAX_MERGES_PER_PASS).expect("count") + 2;
+        let listed: Vec<Listed> = (0..groups)
+            .flat_map(|h| {
+                [
+                    file(Table::Logs, h, 1, 1, Level::Raw, 10),
+                    file(Table::Logs, h, 1, 2, Level::Raw, 10),
+                ]
+            })
+            .collect();
+        let mut seen = BTreeSet::new();
+        for pass in 0..groups {
+            let now = TEN + (groups + 1 + pass) * HOUR_NS;
+            let planned = plan(Table::Logs, &listed, now, &settings, &BTreeSet::new());
+            assert_eq!(planned.merges.len(), MAX_MERGES_PER_PASS);
+            seen.extend(planned.merges.iter().map(|merge| merge.hour_ns));
+        }
+        assert_eq!(seen.len(), usize::try_from(groups).expect("count"));
+    }
+
+    #[test]
     fn a_short_merged_file_covers_nothing_and_goes_on_the_second_pass() {
         let settings = StoreSettings::default();
         let now = TEN + 10 * HOUR_NS;
@@ -503,6 +539,35 @@ mod tests {
             assert_eq!(count2, 3, "the late point joins the rolled-up count");
             assert!((value - value2).abs() < 1e-9, "same points, same mean");
             assert_eq!((min, max), (min2, max2));
+        }
+    }
+
+    #[tokio::test]
+    async fn huge_gauges_average_without_overflowing() {
+        let points =
+            decode(Table::Metrics, &metrics_request(1_796_810_400_000_000_000)).expect("decode");
+        let index = points.schema().index_of("value").expect("value");
+        let mut columns = points.columns().to_vec();
+        columns[index] = Arc::new(Float64Array::from(vec![1e308; points.num_rows()]));
+        let huge = RecordBatch::try_new(points.schema(), columns).expect("batch");
+        let rolled = rollup_metrics(vec![huge.clone(), huge])
+            .await
+            .expect("rollup");
+        let kinds = rolled
+            .column_by_name("kind")
+            .expect("kind")
+            .as_string::<i32>();
+        let values = rolled
+            .column_by_name("value")
+            .expect("value")
+            .as_primitive::<Float64Type>();
+        let gauges: Vec<f64> = (0..rolled.num_rows())
+            .filter(|&row| kinds.value(row) == "gauge")
+            .map(|row| values.value(row))
+            .collect();
+        assert!(!gauges.is_empty());
+        for value in gauges {
+            assert!((value - 1e308).abs() <= 1e293, "{value}");
         }
     }
 }

@@ -296,8 +296,9 @@ pub enum CheckedHotRows {
         /// One Parquet file per table, each beginning and ending with the
         /// Parquet magic `PAR1`.
         tables: Vec<ObservabilityHotTable>,
-        /// File keys the asking store skips: printable ASCII, 1 to
-        /// [`MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES`] bytes each.
+        /// File keys the asking store skips: visible ASCII (no space,
+        /// quote or backslash), 1 to [`MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES`]
+        /// bytes each.
         skip_keys: Vec<String>,
     },
     /// The store wrote its rows to its files instead.
@@ -324,8 +325,8 @@ pub enum HotRowsError {
         "the answer names {0} keys to skip; at most {MAX_OBSERVABILITY_HOT_SKIP_KEYS} are allowed"
     )]
     SkipKeys(usize),
-    /// A key to skip that is empty, too long, not printable ASCII, or
-    /// holds a quote or backslash.
+    /// A key to skip that is empty, too long, not visible ASCII (a space
+    /// counts as not), or holds a quote or backslash.
     #[error("key {0} to skip is unusable")]
     SkipKey(usize),
 }

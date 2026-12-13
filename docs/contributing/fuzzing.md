@@ -673,8 +673,9 @@ only that. The others check:
   node queue carries it. A `pagedOut` answer is kept as such; a `rows`
   answer is accepted exactly when an independent reading agrees: every
   table is `logs`, `spans` or `metrics` at most once, each body starts and
-  ends with `PAR1`, the bodies together stay within `maxBytes` and 40 KiB,
-  and at most 16 skip keys of 1 to 1,024 printable ASCII bytes each. An
+  ends with `PAR1`, there are at most 16 skip keys of 1 to 1,024 visible
+  ASCII bytes each (no space, quote or backslash), and the bodies and keys
+  together stay within `maxBytes` and 40 KiB. An
   error answer is refused with its message cut to 1,024 bytes. The shared
   oracle is `fuzz/oracles/observability_hot_rows.rs`, replayed from
   `bookclerk-plugin-abi`.

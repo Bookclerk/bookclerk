@@ -406,9 +406,11 @@ pub fn read_parquet(
     }
     let declared =
         crate::pages::check_pages(&bytes, builder.metadata(), *budget).map_err(FileError::Pages)?;
-    let batch_rows = match declared.largest_dictionary_bytes {
+    // Each column may repeat its whole dictionary in every row, so the
+    // rows of one batch, times every dictionary together, fit the budget.
+    let batch_rows = match declared.dictionary_bytes {
         0 => BATCH_ROWS,
-        largest => (*budget / largest).clamp(1, BATCH_ROWS),
+        dictionaries => (*budget / dictionaries).clamp(1, BATCH_ROWS),
     };
     let reader = builder.with_batch_size(batch_rows).build()?;
     let mut batches = Vec::new();

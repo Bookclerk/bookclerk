@@ -5795,7 +5795,7 @@ pub struct ObservabilityHotRows {
     pub tables: Vec<ObservabilityHotTable>,
     /// Keys of the store's files being written now, whose rows `tables`
     /// already holds; at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
-    /// printable ASCII bytes with no quote or backslash, and counted in
+    /// visible ASCII bytes (no space, quote or backslash), and counted in
     /// `maxBytes`.
     #[serde(default)]
     pub skip_keys: Vec<String>,

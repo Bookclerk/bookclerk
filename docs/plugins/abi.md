@@ -2676,7 +2676,7 @@ replica of the same store for what it holds in memory, through
   that hold the same rows, plus an `after:` key naming the first sequence
   you will write next, so rows you page out after answering are not read
   twice (at most `MAX_OBSERVABILITY_HOT_SKIP_KEYS`, 16, in all, each 1 to
-  1,024 printable ASCII bytes with no quote or backslash). The Parquet
+  1,024 visible ASCII bytes, with no space, quote or backslash). The Parquet
   files and the keys together stay within `maxBytes`.
 - When the rows don't fit, write them to your files first and answer
   `pagedOut`; the asking replica then reads them from the shared folder.

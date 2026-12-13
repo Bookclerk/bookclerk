@@ -171,12 +171,16 @@ tidies the folder:
    up to one point per series and hour: a gauge keeps its average, least
    and greatest value and its number of points, a counter its total, and
    a cumulative series its last value. A pass merges at most 8 groups per
-   table, so a backlog clears over several hours. A group over 16 MiB of
-   files, or whose rows decode to more than 128 MiB, is never merged: its
-   files stay as written until retention or the size cap deletes them.
-   The files a merge replaces are deleted one pass later, so a query
-   running meanwhile still finds them; until then they take space beside
-   the merged file, on top of the size cap.
+   table. When more are waiting, each pass starts at a different place in
+   the list, so a backlog clears over several hours even when some groups
+   can't be merged. A group over 16 MiB of files, or whose rows decode to
+   more than 128 MiB, is never merged: its files stay as written until
+   retention or the size cap deletes them. The files a merge replaces are
+   deleted one pass later, so a query running meanwhile still finds them;
+   until then they take space beside the merged file, on top of the size
+   cap. Retention and the size cap don't wait a pass, so a query that
+   began just before they ran can fail to read a file they deleted; run
+   it again.
 
 A table that fails its pass (a file it can't read, say) doesn't stop the
 others; the store's health names the failure until a pass succeeds.
@@ -185,7 +189,10 @@ Each file's name records its length. If a write stops short and leaves a
 partial file in the folder, every store sees that the file is the wrong
 size. That includes other nodes and this one after a restart. No store
 reads the partial file, and it never replaces the files it was merging.
-The next pass that finds it still partial deletes it.
+The store that wrote it tries to delete it at once. If that fails, a
+pass that finds the file partial notes it, and the next pass deletes it
+if it is still partial (a store that restarts in between starts noting
+again). Retention deletes a partial file on its own schedule.
 
 The store keeps a copy of the files it writes and reads in a cache on
 this node's disk (`cache_mib`), so repeated queries over recent hours

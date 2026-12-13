@@ -30,9 +30,10 @@ const DICTIONARY_PAGE: i32 = 2;
 pub struct DeclaredPages {
     /// Decoded bytes of every page together.
     pub total_bytes: usize,
-    /// Decoded bytes of the largest dictionary page (0 when none): every
-    /// row of a batch may repeat its largest value.
-    pub largest_dictionary_bytes: usize,
+    /// Decoded bytes of every dictionary page together (0 when none):
+    /// every row of a batch may repeat the largest value of each column,
+    /// so one row can cost up to this much.
+    pub dictionary_bytes: usize,
 }
 
 /// Why a file's pages were refused.
@@ -130,7 +131,7 @@ fn check_chunk(chunk: &[u8], budget: usize, declared: &mut DeclaredPages) -> Res
             return Err(PageError::TooLarge(declared.total_bytes));
         }
         if header.kind == DICTIONARY_PAGE {
-            declared.largest_dictionary_bytes = declared.largest_dictionary_bytes.max(decoded);
+            declared.dictionary_bytes = declared.dictionary_bytes.saturating_add(decoded);
         }
     }
     Ok(())
@@ -367,7 +368,7 @@ mod tests {
         chunk.push(0xcc);
         let declared = walk(&chunk, 1_000).expect("pages");
         assert_eq!(declared.total_bytes, 140);
-        assert_eq!(declared.largest_dictionary_bytes, 40);
+        assert_eq!(declared.dictionary_bytes, 40);
         assert_eq!(walk(&chunk, 100), Err(PageError::TooLarge(140)));
     }
 

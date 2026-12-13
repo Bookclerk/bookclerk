@@ -8825,7 +8825,8 @@ class ObservabilityHotRows(TypedDict):
         tables: One entry per table that held rows in range.
         skipKeys: Keys of the store's files being written now, whose rows `tables`
             already holds; at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
-            printable ASCII bytes with no quote or backslash, and counted in `maxBytes`.
+            visible ASCII bytes (no space, quote or backslash), and counted in
+            `maxBytes`.
     """
 
     tables: list[ObservabilityHotTable]

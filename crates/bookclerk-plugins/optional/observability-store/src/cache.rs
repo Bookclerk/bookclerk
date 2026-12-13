@@ -137,7 +137,9 @@ impl FileCache {
                 Some(Bytes::from(bytes))
             }
             Err(_) => {
-                self.forget(&name);
+                // A copy that is gone, or unreadable and now removed, gives
+                // its room back; one that stays on disk keeps counting.
+                let _ = self.forget_copy(&name);
                 None
             }
         }
