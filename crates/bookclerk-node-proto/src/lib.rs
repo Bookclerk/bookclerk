@@ -59,6 +59,12 @@
 //! questions and wakes the branch, which pulls them with
 //! [`Body::CatalogQuestions`] and answers with [`Body::CatalogFound`].
 //!
+//! A branch Owner's own state (listening progress, bookmarks, finished
+//! marks, ratings, tags, follows, taste exclusions) follows them to the
+//! library: the branch pushes [`PersonRecord`]s with [`Body::PersonPush`]
+//! and pulls the library's with [`Body::PersonPull`], versioned so that
+//! links of any shape converge.
+//!
 //! A member's request for a book a branch listed is a job on the library
 //! pinned to that branch ([`BranchRequest`]): the branch claims it with
 //! [`Body::RequestsClaim`] and reports with [`Body::RequestFinish`]; the
@@ -101,6 +107,7 @@ mod join;
 mod keys;
 mod lookup;
 mod origin;
+mod person;
 mod requests;
 mod sealed;
 mod shared_branch;
@@ -174,6 +181,14 @@ pub use lookup::{
     MAX_LOOKUP_IDENTIFIERS, MAX_LOOKUP_WORKS, MAX_WORK_REF_BYTES,
 };
 pub use origin::{BranchOrigin, MAX_BRANCH_ORIGIN_BYTES};
+pub use person::{
+    is_catalog_id, is_hlc_origin, parse_person_records, person_records_problem, BookmarkState,
+    EntityIdentifier, EntityKind, EntityRef, FollowState, Hlc, ItemRef, PersonBatchError,
+    PersonKind, PersonRecord, PersonState, Present, ProgressState, TitleState, CATALOG_ID_LEN,
+    MAX_BOOKMARK_ID_BYTES, MAX_BOOKMARK_TITLE_BYTES, MAX_ENTITY_ID_BYTES, MAX_HLC_LEAD_MS,
+    MAX_HLC_ORIGIN_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_MS, MAX_PERSON_RECORDS,
+    MAX_PERSON_TAGS, MAX_PERSON_TAG_BYTES, MAX_RATING_TENTHS, MAX_REF_IDENTIFIERS,
+};
 pub use requests::{
     claimed_problem, finish_problem, is_request_job, BranchRequest, RequestOutcome, ITEM_REQUEST,
     MAX_CLAIMED_REQUESTS, MAX_REQUEST_JOB_BYTES,

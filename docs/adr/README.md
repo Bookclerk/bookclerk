@@ -122,6 +122,10 @@ a later change supersedes one, its **Status** says so.
   Open Library's dumps as Parquet files in a private R2 bucket plus D1
   for ratings, reviews and pending contributions, read in batches through
   one Worker.
+- [State that follows the person](person-state.md): a person's progress,
+  bookmarks, ratings, follows and taste choices travel to every library
+  their account is linked to as versioned records; events stay in their
+  library.
 
 ## Adding a record
 

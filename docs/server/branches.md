@@ -481,6 +481,50 @@ seconds. From then on the daemon connects to the library, heartbeats every
 30 s, and reconnects with backoff (1 s up to 60 s) whenever the connection
 drops, resuming any job it still holds.
 
+### A person's state on every library
+
+A person's own activity follows them across the link. Listening progress,
+bookmarks, finished marks, ratings, tags, followed series and people, and
+books left out of their taste, made on the branch, show on the library,
+and the other way round. Each library's Discover reads them from its own
+tables. The join page says so; joining is the consent, and there is no
+separate switch.
+
+- **Who.** The branch's user the link is bound to and the library user
+  who owns the branch's node. Other members of the branch are not
+  linked yet.
+- **How it travels.** Each change becomes a person record with a version
+  (milliseconds, a counter and the library that made it). The branch
+  pushes its records over its socket (`person.push`) and pulls the
+  library's (`person.pull`) when it connects, after each change, when the
+  library says records wait, and every five minutes. Where the newer of
+  two records wins, a record that changes nothing is not passed on, so a
+  library and a branch, or two libraries the person reaches through one
+  branch, end up the same without sending a change back.
+- **How a book is matched.** By global catalog id when both sides have
+  one, otherwise by ASIN with marketplace, store product id, OpenLibrary
+  id or an ISBN that reaches one work. Titles are never compared. A
+  position or bookmark carries over only to the same edition (same
+  catalog edition id, ASIN or OpenLibrary edition) whose runtime is known
+  on both sides and within 1%, or one minute for short books (it waits
+  while the receiving library does not know the length yet). A record for
+  a book, series or person the receiver does not know yet waits until it
+  does, and so does one past a limit (follows, left-out books, bookmarks
+  in a book) until there is room.
+- **Changes on both sides.** When the same thing changes on two installs
+  while they are apart, the later change wins on both once they talk
+  again.
+- **What stays.** Listening sessions, imported listening from other
+  servers, store accounts and other members' state never cross.
+- **Leaving.** Leaving the library or revoking the branch stops the
+  exchange and deletes, on each side, what came over that link: its
+  records, and any progress, bookmark, mark, follow or choice still as the
+  other side wrote it.
+- **Who can read it.** Each server's operator runs its database and could
+  read the rows there.
+
+See the [ADR](../adr/person-state.md) for the design.
+
 ## Shared branches
 
 A shared branch is a second (or third) server for the

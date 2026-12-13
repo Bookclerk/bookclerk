@@ -261,6 +261,7 @@ export const NAV: NavSpec[] = [
       "adr/observability-destinations",
       "adr/storefront-feeds",
       "adr/global-catalog",
+      "adr/person-state",
     ],
   },
 ];

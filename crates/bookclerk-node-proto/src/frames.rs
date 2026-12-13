@@ -834,6 +834,47 @@ pub enum Body {
         /// The copy's files; a file's index here is its `<n>`.
         files: Vec<crate::copies::CopyFile>,
     },
+    /// Branch → library: records of the branch Owner's own state that
+    /// changed since the library last took them (`crate::PersonRecord`),
+    /// for the user who owns the node. Answered with
+    /// [`Body::PersonApplied`], `error {code: "invalid"}` for a batch that
+    /// breaks `crate::person_records_problem`, or `error {code:
+    /// "refused"}` when the node is not a branch this library trusts.
+    #[serde(rename = "person.push")]
+    PersonPush {
+        /// The records, at most [`crate::MAX_PERSON_RECORDS`].
+        records: Vec<crate::person::PersonRecord>,
+    },
+    /// Library → branch: the pushed batch is stored.
+    #[serde(rename = "person.applied")]
+    PersonApplied {
+        /// Records newer than what the library held, now applied.
+        applied: u32,
+        /// Records the library already held at that version or newer.
+        stale: u32,
+    },
+    /// Branch → library: send the person's records the library has for
+    /// this branch. Answered with [`Body::PersonRecords`] or `error`.
+    #[serde(rename = "person.pull")]
+    PersonPull {
+        /// The `next` of the last [`Body::PersonRecords`] the branch
+        /// stored; the library drops what it sent up to it. Zero for none.
+        #[serde(default)]
+        after: u64,
+    },
+    /// Library → branch: records of the person's state that changed on the
+    /// library (or arrived there from another of the person's links) since
+    /// the branch last took them.
+    #[serde(rename = "person.records")]
+    PersonRecords {
+        /// The records, at most [`crate::MAX_PERSON_RECORDS`].
+        records: Vec<crate::person::PersonRecord>,
+        /// What to send as the next pull's `after` once these are stored.
+        next: u64,
+        /// True when more records wait after these.
+        #[serde(default)]
+        more: bool,
+    },
     /// Owner → host: the request with this frame id was applied.
     #[serde(rename = "ok")]
     Accepted {},

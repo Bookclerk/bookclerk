@@ -1,0 +1,1 @@
+[{"hlc":{"ms":1700000000000,"counter":0,"origin":"lib-a"},"record":{"kind":"exclusion","work":{"ids":[{"scheme":"isbn","value":"9780000000002"}]},"state":{}}},{"hlc":{"ms":1700000000001,"counter":0,"origin":"lib-a"},"record":{"kind":"exclusion","work":{"ids":[{"scheme":"isbn","value":"9780000000002"}]}}}]
