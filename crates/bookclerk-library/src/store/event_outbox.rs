@@ -2865,11 +2865,12 @@ impl LibraryStore {
 
     /// Clears the payloads of observability asks and answers on node queues
     /// created at or before `cutoff` (RFC 3339) that no delivery can still
-    /// run: dispatched, and with no delivery left `pending`. One statement
-    /// checks both, so a message dispatched after the expiry step (whose
-    /// new delivery is pending) keeps its payload until a later pass, and
-    /// a message the dispatcher has not reached keeps it too; neither can
-    /// become a delivery of `{}`.
+    /// run: dispatched, and with no delivery left `pending` or `running`.
+    /// One statement checks both, so a message dispatched after the expiry
+    /// step (whose new delivery is pending, or already claimed by a worker
+    /// that has yet to read the event) keeps its payload until a later
+    /// pass, and a message the dispatcher has not reached keeps it too;
+    /// none can become a delivery of `{}`.
     ///
     /// # Returns
     ///
@@ -2891,7 +2892,7 @@ impl LibraryStore {
              AND created_at <= ? AND dispatch_state = 'dispatched' AND payload <> '{}' \
              AND NOT EXISTS ( \
                 SELECT 1 FROM event_deliveries d \
-                WHERE d.event_id = domain_events.id AND d.state = 'pending' \
+                WHERE d.event_id = domain_events.id AND d.state IN ('pending', 'running') \
              )",
             [cutoff.to_owned().into()],
         )

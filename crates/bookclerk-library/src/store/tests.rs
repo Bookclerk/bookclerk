@@ -4851,7 +4851,7 @@ async fn a_handled_events_payload_is_cleared_on_its_own_queue_only() {
 }
 
 #[tokio::test]
-async fn a_stale_observability_message_with_a_pending_delivery_keeps_its_payload() {
+async fn a_stale_observability_message_with_a_live_delivery_keeps_its_payload() {
     // The interleaving where dispatch lands between the sweep's expiry and
     // its clear: the event is dispatched and old, but its delivery is
     // still pending, so its payload must stay for the handler.
@@ -4879,6 +4879,52 @@ async fn a_stale_observability_message_with_a_pending_delivery_keeps_its_payload
     );
     let kept = store.get_domain_event(&id).await.unwrap().unwrap();
     assert!(kept.payload.contains("hot_ask"));
+    // A worker claims the delivery before the clear but has yet to read
+    // the event: the payload stays for it too.
+    let set_state = |state: &'static str| {
+        let store = &store;
+        let id = id.clone();
+        async move {
+            store
+                .db()
+                .execute_raw(sea_orm::Statement::from_sql_and_values(
+                    sea_orm::DatabaseBackend::Sqlite,
+                    "UPDATE event_deliveries SET state = ? WHERE event_id = ?",
+                    [state.into(), id.into()],
+                ))
+                .await
+                .unwrap();
+        }
+    };
+    set_state("running").await;
+    assert_eq!(
+        store
+            .clear_stale_node_observability_payloads(&cutoff)
+            .await
+            .unwrap(),
+        0,
+        "a running delivery keeps its payload"
+    );
+    assert!(store
+        .get_domain_event(&id)
+        .await
+        .unwrap()
+        .unwrap()
+        .payload
+        .contains("hot_ask"));
+    // Once the delivery is acknowledged the payload is cleared.
+    set_state("acked").await;
+    assert_eq!(
+        store
+            .clear_stale_node_observability_payloads(&cutoff)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store.get_domain_event(&id).await.unwrap().unwrap().payload,
+        "{}"
+    );
 }
 
 #[tokio::test]

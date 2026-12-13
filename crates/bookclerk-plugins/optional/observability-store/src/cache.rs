@@ -445,6 +445,35 @@ mod tests {
         assert_eq!(cache.get(&key(2)).as_deref(), Some(&b"bbbb"[..]));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_half_written_copy_is_not_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, dir) = folder();
+        std::fs::create_dir_all(&dir).expect("folder");
+        // A writable half-written copy in a folder that refuses deletes:
+        // writing over it would work, and would change what it holds.
+        let half = dir.join(format!("{}{PARTIAL}", file_name(&key(1)).expect("name")));
+        std::fs::write(&half, b"aaaaaaaa").expect("stray");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        let probe = dir.join("probe");
+        let enforced = std::fs::write(&probe, b"x").is_err();
+        let _ = std::fs::remove_file(&probe);
+        if enforced {
+            let cache = FileCache::open(Some(dir.clone()), 16);
+            assert_eq!(cache.bytes(), 8, "the stuck copy counts");
+            cache.put(&key(1), b"zz");
+            assert_eq!(
+                std::fs::read(&half).expect("read"),
+                b"aaaaaaaa",
+                "the stuck copy is left as it is"
+            );
+            assert_eq!(cache.bytes(), 8, "and so is its count");
+            assert_eq!(cache.get(&key(1)), None);
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
     #[test]
     fn nothing_new_is_kept_while_a_stuck_copy_holds_the_room() {
         let (_tmp, dir) = folder();
