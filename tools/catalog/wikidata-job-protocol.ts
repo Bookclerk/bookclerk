@@ -282,11 +282,20 @@ async function settle(host: TickHost, next: ImportState): Promise<void> {
  * throws in a row fail the run.
  *
  * @param host - The object's storage, scheduler, Container and bucket.
- * @throws When the retry itself cannot be scheduled, or when the count or
- *   the failed state cannot be saved after the retry was scheduled.
+ * @throws When the saved state cannot be read (after scheduling a retry),
+ *   when the retry itself cannot be scheduled, or when the count or the
+ *   failed state cannot be saved after the retry was scheduled.
  */
 export async function runTick(host: TickHost): Promise<void> {
-  const state = await host.load();
+  let state: ImportState | undefined;
+  try {
+    state = await host.load();
+  } catch (error) {
+    // Without the saved state there is nothing to count against; keep
+    // the run ticking and let the next tick read it again.
+    await host.schedule(RETRY_SECONDS);
+    throw error;
+  }
   if (state === undefined || state.phase === "published" || state.phase === "failed") return;
   try {
     await settle(host, await importTick(state, host));

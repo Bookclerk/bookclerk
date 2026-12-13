@@ -238,6 +238,7 @@ describe("Wikidata import steps", () => {
 
 /** Which host call throws, and how many times. */
 interface Faults {
+  load?: number;
   step?: number;
   save?: number;
   errors?: number;
@@ -282,7 +283,10 @@ function objectHost(
       return deps.get(path);
     },
     put: deps.put,
-    load: async () => current,
+    load: async () => {
+      fault("load");
+      return current;
+    },
     save: async (next) => {
       fault("save");
       current = next;
@@ -337,6 +341,7 @@ describe("Wikidata import ticks", () => {
 
   it("keeps a next tick when the step, checkpoint or count write throws", async () => {
     for (const faults of [
+      { load: 1 },
       { step: 1 },
       { save: 1 },
       { step: 1, setErrors: 1 },
