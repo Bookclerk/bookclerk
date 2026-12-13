@@ -58,8 +58,8 @@ pub(crate) const ANY_NODE: &str = "*";
 /// disagree by this much without asks being dropped.
 pub(crate) const ASK_CLOCK_SLACK_MS: i64 = 60_000;
 
-/// Longest a node message's payload clear may hold the delivery worker
-/// after the message is acked.
+/// Longest a node message's ack, and then its payload clear, may each
+/// hold the delivery worker.
 const CLEAR_BUDGET: Duration = Duration::from_secs(5);
 
 /// Answers on their way to the queries waiting for them, by request id.
@@ -385,7 +385,12 @@ pub(crate) async fn try_run_delivery(
     if !run_message(state, library, message).await {
         return false;
     }
-    match library.ack_event_delivery(&delivery.fence()).await {
+    // The ack is bounded too: one that stalls is left to lease recovery,
+    // which hands the delivery out again, rather than hold this worker.
+    let acked = tokio::time::timeout(CLEAR_BUDGET, library.ack_event_delivery(&delivery.fence()))
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("the ack timed out").into()));
+    match acked {
         // An ask or answer is only useful in flight, and an answer can
         // carry tens of KiB of records: once handled, its payload is
         // dropped rather than kept until the outbox's retention prunes it.
