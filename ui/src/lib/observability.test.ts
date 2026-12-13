@@ -17,6 +17,7 @@ import {
   timeMs,
   timeRange,
   toChart,
+  valueAxis,
 } from "./observability";
 
 describe("Query Builder SQL", () => {
@@ -113,6 +114,31 @@ describe("charts", () => {
     );
     expect(chart.buckets).toHaveLength(3);
     expect(chart.series).toEqual([{ label: "ok", slot: 1, values: [0, 4, 0] }]);
+    expect(chart.truncated).toBe(false);
+  });
+
+  it("leaves what a cut answer did not reach as gaps", () => {
+    const chart = toChart(
+      {
+        columns: ["bucket", "series", "value"],
+        rows: [[at(0), "ok", 4], ...Array.from({ length: 7 }, (_, i) => [at(1), `s${i}`, 1])],
+        truncated: true,
+      },
+      start,
+      end,
+      60_000,
+      true,
+    );
+    expect(chart.truncated).toBe(true);
+    for (const series of chart.series) expect(series.values[2]).toBeNull();
+    expect(chart.series.find((s) => s.label === "ok")?.values).toEqual([4, 0, null]);
+  });
+
+  it("scales the value axis to negative values too", () => {
+    expect(valueAxis([0, 0])).toEqual({ bottom: 0, top: 1, step: 0.25 });
+    expect(valueAxis([3, 7])).toEqual({ bottom: 0, top: 8, step: 2 });
+    expect(valueAxis([-3, 7])).toEqual({ bottom: -5, top: 7.5, step: 2.5 });
+    expect(valueAxis([-40, -10])).toEqual({ bottom: -40, top: 0, step: 10 });
   });
 
   it("leaves gaps in averages", () => {

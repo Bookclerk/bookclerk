@@ -305,8 +305,10 @@ minutes, an hour (the default), 6 hours, a day or 7 days.
   or any attribute) and filters, then choose **Run**. The chart shows one
   point per bucket of the range (a minute in an hour, say) and up to six
   lines; smaller ones are added up as "Other", or left out of averages.
-  Below it are the newest 200 matching records. **Write your own SQL**
-  runs any query of your own over the range.
+  When the answer hits its row or size limit, the chart says so and
+  leaves the latest buckets it did not reach empty. Below it are the
+  newest 200 matching records. **Write your own SQL** runs any query of
+  your own over the range.
 - **Dashboards** charts the [built-in metrics](#what-is-sent): units of
   work by outcome, how long they took by kind, web requests by status
   class, how long jobs took, and records destinations dropped. The

@@ -429,6 +429,11 @@ export interface Chart {
   series: ChartSeries[];
   /** Series left out because there were too many (only when values can't be added up). */
   hidden: number;
+  /**
+   * Whether the answer stopped at a row or size cap. Rows come oldest
+   * first, so the buckets after the last one answered are gaps, never 0.
+   */
+  truncated: boolean;
 }
 
 /** Most lines a chart draws; the rest fold into "Other". */
@@ -458,6 +463,7 @@ export function toChart(
   for (let at = first; at < end && buckets.length < 2000; at += bucketMs) buckets.push(at);
   const index = new Map(buckets.map((at, i) => [at, i]));
   const bySeries = new Map<string, (number | null)[]>();
+  let last = -1;
   for (const row of answer.rows) {
     const [when, name, value] = row;
     if (typeof when !== "string" || typeof value !== "number") continue;
@@ -470,6 +476,11 @@ export function toChart(
       bySeries.set(label, values);
     }
     values[at] = (additive ? (values[at] ?? 0) : 0) + value;
+    last = Math.max(last, at);
+  }
+  if (answer.truncated) {
+    // What the cap cut off is unknown, not zero.
+    for (const values of bySeries.values()) values.fill(null, last + 1);
   }
   const total = (values: (number | null)[]) =>
     values.reduce<number>((sum, v) => sum + Math.abs(v ?? 0), 0);
@@ -492,10 +503,40 @@ export function toChart(
     series.push({
       label: `Other (${rest.length})`,
       slot: 0,
-      values: buckets.map((_, i) => rest.reduce((sum, [, values]) => sum + (values[i] ?? 0), 0)),
+      values: buckets.map((_, i) =>
+        answer.truncated && i > last
+          ? null
+          : rest.reduce((sum, [, values]) => sum + (values[i] ?? 0), 0),
+      ),
     });
   }
-  return { buckets, series, hidden: additive ? 0 : rest.length };
+  return { buckets, series, hidden: additive ? 0 : rest.length, truncated: answer.truncated };
+}
+
+/** A value axis: its round bottom and top, and the gap between grid lines. */
+export interface ValueAxis {
+  /** The lowest value the axis shows: 0, or below the smallest negative value. */
+  bottom: number;
+  /** The highest value the axis shows: 0, or above the largest value. */
+  top: number;
+  /** The gap between grid lines; `bottom` and `top` are multiples of it. */
+  step: number;
+}
+
+/**
+ * A round value axis that holds every value and 0, about four steps tall.
+ *
+ * @param values - The values the chart draws.
+ * @returns The axis; `0` to `1` when every value is 0.
+ */
+export function valueAxis(values: number[]): ValueAxis {
+  const low = Math.min(0, ...values);
+  const high = Math.max(0, ...values);
+  if (!(high > low)) return { bottom: 0, top: 1, step: 0.25 };
+  const rough = (high - low) / 4;
+  const power = 10 ** Math.floor(Math.log10(rough));
+  const step = ([1, 2, 2.5, 5, 10].find((m) => m * power >= rough) ?? 10) * power;
+  return { bottom: Math.floor(low / step) * step, top: Math.ceil(high / step) * step, step };
 }
 
 /**

@@ -1,5 +1,11 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { formatValue, type Chart, type ChartSeries, type PanelUnit } from "@/lib/observability";
+import {
+  formatValue,
+  valueAxis,
+  type Chart,
+  type ChartSeries,
+  type PanelUnit,
+} from "@/lib/observability";
 import { cn } from "@/lib/utils";
 
 /** The chart's width until its box is measured, in pixels. */
@@ -26,20 +32,6 @@ function seriesColour(slot: number): string {
   return slot >= 1 && slot <= 6
     ? `var(--color-series-${slot})`
     : "color-mix(in srgb, var(--color-ink) 45%, transparent)";
-}
-
-/**
- * A round upper bound for the value axis and its step.
- *
- * @param max - The largest value.
- * @returns The axis top and the gap between grid lines.
- */
-function niceScale(max: number): { top: number; step: number } {
-  if (!(max > 0)) return { top: 1, step: 0.25 };
-  const rough = max / 4;
-  const power = 10 ** Math.floor(Math.log10(rough));
-  const step = ([1, 2, 2.5, 5, 10].find((m) => m * power >= rough) ?? 10) * power;
-  return { top: Math.ceil(max / step) * step, step };
 }
 
 /**
@@ -133,14 +125,15 @@ export function TimeSeriesChart({
       </p>
     );
   }
-  const { top, step } = niceScale(Math.max(...values));
+  const { bottom, top, step } = valueAxis(values);
   const plotW = width - LEFT - RIGHT;
   const plotH = HEIGHT - TOP - BOTTOM;
   const count = chart.buckets.length;
   const x = (i: number) => LEFT + (count === 1 ? plotW / 2 : (i / (count - 1)) * plotW);
-  const y = (v: number) => TOP + plotH - (Math.max(0, v) / top) * plotH;
+  const y = (v: number) => TOP + plotH - ((v - bottom) / (top - bottom)) * plotH;
   const grid: number[] = [];
-  for (let v = 0; v <= top + step / 2; v += step) grid.push(v);
+  // Counted in steps, so the lines land on round values (and 0).
+  for (let i = 0; i <= Math.round((top - bottom) / step); i += 1) grid.push(bottom + i * step);
   const ticks = Array.from(
     new Set([0, Math.round((count - 1) / 3), Math.round((2 * (count - 1)) / 3), count - 1]),
   );
@@ -310,6 +303,12 @@ export function TimeSeriesChart({
           ) : null}
         </div>
       </div>
+      {chart.truncated ? (
+        <p className="text-xs text-ink/70">
+          The answer hit its size limit, so the latest times are missing; narrow the range or add a
+          filter.
+        </p>
+      ) : null}
       {chart.hidden > 0 ? (
         <p className="text-xs text-ink/70">
           {chart.hidden} smaller series not shown; filter to see them.
