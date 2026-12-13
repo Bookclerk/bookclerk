@@ -3025,8 +3025,9 @@ tree and on the text) in `npm test` (the `workerd_guests` check).
   or without a confirmation set, keep the list oracle below, and an
   ebook entry is kept only when the set confirms its Apple id.
 - **Apple lookups** (`lookedUpEbooks` in `src/apple.ts`). Corpus
-  `fuzz/apple_lookup/`. Oracle: no ids unless `results` is a list, at
-  most twice `MAX_ENTRIES` ids, each a positive whole number named in the
+  `fuzz/apple_lookup/`. Oracle: a body is refused exactly when its
+  `results` is not a list (Apple's `errorMessage` reply fails the read),
+  at most twice `MAX_ENTRIES` ids, each a positive whole number named in the
   input.
 
 Oracle for the list entries of every source, read from the input and the host's feed rules: at most

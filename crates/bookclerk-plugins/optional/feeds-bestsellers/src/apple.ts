@@ -212,12 +212,14 @@ export function appleChart(body: unknown): AppleChartPage | undefined {
  * The Apple ids of the ebooks a lookup body answered.
  *
  * @param body - The parsed JSON body of a lookup.
- * @returns The ids; empty when the body is no lookup answer.
+ * @returns The ids (empty for an answer with no results), or `undefined`
+ *   when the body is no lookup answer, such as Apple's `errorMessage`
+ *   reply, which is a failure rather than an answer that confirms nothing.
  */
-export function lookedUpEbooks(body: unknown): Set<string> {
-  const out = new Set<string>();
+export function lookedUpEbooks(body: unknown): Set<string> | undefined {
   const results = field(body, "results");
-  if (!Array.isArray(results)) return out;
+  if (!Array.isArray(results)) return undefined;
+  const out = new Set<string>();
   for (const result of results.slice(0, MAX_ENTRIES * 2)) {
     if (field(result, "kind") !== "ebook") continue;
     const id = field(result, "trackId");

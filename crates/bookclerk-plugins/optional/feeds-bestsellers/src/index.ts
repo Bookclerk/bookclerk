@@ -185,6 +185,11 @@ async function readAppleChart(
       const lookup = await fetcher(appleLookupUrl(settings.appleCountry, isbns), init);
       if (!lookup.ok) throw statusError("Apple Books", lookup.status);
       confirmed = lookedUpEbooks(await bodyJson(lookup, "Apple Books"));
+      // An error body is no answer: failing keeps the last stored chart
+      // rather than storing one that confirms nothing.
+      if (confirmed === undefined) {
+        throw PluginError.fromWire("unavailable", "Apple Books answered no lookup");
+      }
     }
   }
   const out: { entries: ListEntry[]; date?: string } = {

@@ -405,10 +405,11 @@ test("Apple lookups keep the oracle under seeded mutations", () => {
     reproducible(`apple lookup iteration ${i}`, text, () => {
       const ids = lookedUpEbooks(body);
       const results =
-        typeof body === "object" && body !== null
+        typeof body === "object" && body !== null && !Array.isArray(body)
           ? (body as Record<string, unknown>)["results"]
           : undefined;
-      if (!Array.isArray(results)) assert.equal(ids.size, 0);
+      assert.equal(ids === undefined, !Array.isArray(results));
+      if (ids === undefined) return;
       assert.ok(ids.size <= MAX_ENTRIES * 2);
       for (const id of ids) {
         assert.match(id, /^[1-9][0-9]*$/);

@@ -179,12 +179,12 @@ test("an Apple chart of one entry, none, or broken items still reads", () => {
 
 test("a lookup confirms the ebooks it answered, by Apple id", () => {
   assert.deepEqual(
-    [...lookedUpEbooks(JSON.parse(fixture("apple-lookup.json")))],
+    [...(lookedUpEbooks(JSON.parse(fixture("apple-lookup.json"))) ?? [])],
     ["1000000001", "1000000003", "1999999999"],
   );
   assert.deepEqual(
     [
-      ...lookedUpEbooks({
+      ...(lookedUpEbooks({
         results: [
           { kind: "song", trackId: 1 },
           { kind: "ebook", trackId: "2" },
@@ -192,12 +192,13 @@ test("a lookup confirms the ebooks it answered, by Apple id", () => {
           { kind: "ebook", trackId: 4.5 },
           { kind: "ebook", trackId: 5 },
         ],
-      }),
+      }) ?? []),
     ],
     ["5"],
   );
-  assert.equal(lookedUpEbooks({ errorMessage: "no" }).size, 0);
-  assert.equal(lookedUpEbooks(null).size, 0);
+  assert.equal(lookedUpEbooks({ results: [] })?.size, 0);
+  assert.equal(lookedUpEbooks({ errorMessage: "no" }), undefined);
+  assert.equal(lookedUpEbooks(null), undefined);
 });
 
 test("chart entries become list entries with their ISBN and Apple id", () => {

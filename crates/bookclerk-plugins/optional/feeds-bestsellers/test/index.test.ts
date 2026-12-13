@@ -303,6 +303,26 @@ test("Apple failures fail the read, so the last stored chart stays", async () =>
     ),
     "unavailable",
   );
+  // Apple's error reply to a lookup comes with status 200.
+  await rejectsWith(
+    readList(
+      BOTH,
+      params,
+      appleFetcher(
+        "apple-ebooks.json",
+        seen,
+        () => new Response(fixture("../../fuzz/apple_lookup/seed_02.json")),
+      ),
+    ),
+    "unavailable",
+  );
+  // A lookup that confirms nothing is an answer: the chart is empty.
+  const none = await readList(
+    BOTH,
+    params,
+    appleFetcher("apple-ebooks.json", seen, () => new Response('{"results":[]}')),
+  );
+  assert.deepEqual(none.entries, []);
   const answer = (body: string, init?: ResponseInit) => () =>
     Promise.resolve(new Response(body, init));
   await rejectsWith(readList(BOTH, params, answer("", { status: 429 })), "rate_limited");
