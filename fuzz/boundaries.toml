@@ -266,6 +266,13 @@ input_from = "operator"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.observability_attribute]
+crate = "bookclerk-plugin-observability-store"
+boundary = "The JSON text and key a query hands the observability store's attribute() SQL function (the value it reads out of the object)"
+input_from = "operator"
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.observability_store_key]
 crate = "bookclerk-plugin-observability-store"
 boundary = "An object key a local observability store's FILES bucket lists back (the table, row range, writer and sequence it trusts for query admission, retention and deduplication)"

@@ -263,7 +263,7 @@ export interface BuilderState {
   filters: Filter[];
   /** What the chart measures. */
   measure: MeasureKind;
-  /** The number field `measure` reads (not for counts). */
+  /** The number field `measure` reads (not for counts); always one of the table's number fields. */
   measureField: string;
   /** The field that splits the chart into series, if any. */
   groupBy: string | null;
@@ -280,7 +280,9 @@ export function newBuilder(signal: ObservabilitySignal): BuilderState {
     signal,
     filters: [],
     measure: "count",
-    measureField: signal === "spans" ? "duration_ns" : signal === "metrics" ? "value" : "",
+    // The table's first number field, so an average reads something even
+    // when the picker offers only one.
+    measureField: FIELDS[signal].find((field) => field.type === "number")?.name ?? "",
     groupBy: signal === "logs" ? "level" : signal === "spans" ? "name" : "name",
   };
 }

@@ -66,6 +66,16 @@ describe("Query Builder SQL", () => {
     expect(chartSql(counted, timeRange("15m"))).toContain("'all' AS series, count(*) AS value");
   });
 
+  it("starts every table's measure on a number field", () => {
+    expect(newBuilder("logs").measureField).toBe("severity_number");
+    expect(newBuilder("spans").measureField).toBe("duration_ns");
+    expect(newBuilder("metrics").measureField).toBe("value");
+    const highest = { ...newBuilder("logs"), measure: "max" as const, groupBy: null };
+    expect(chartSql(highest, timeRange("15m"))).toContain(
+      "max(CAST(severity_number AS DOUBLE)) AS value",
+    );
+  });
+
   it("lists the newest records", () => {
     expect(listSql(newBuilder("logs"))).toBe(
       "SELECT time, level, body, service, plugin, trace_id FROM logs ORDER BY time DESC",

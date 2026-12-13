@@ -346,6 +346,25 @@ export function ObservabilityPage({
     logout.current = onLogout;
     builderRef.current = builder;
   });
+  /** The lookup in flight per tab; a newer one aborts it, so a late answer never lands. */
+  const lookups = useRef<Record<"explore" | "dashboards" | "trace", AbortController | null>>({
+    explore: null,
+    dashboards: null,
+    trace: null,
+  });
+  /** Aborts the tab's lookup in flight and starts the next one's. */
+  const nextLookup = useCallback((kind: "explore" | "dashboards" | "trace"): AbortSignal => {
+    lookups.current[kind]?.abort();
+    const controller = new AbortController();
+    lookups.current[kind] = controller;
+    return controller.signal;
+  }, []);
+  useEffect(() => {
+    const inFlight = lookups.current;
+    return () => {
+      for (const controller of Object.values(inFlight)) controller?.abort();
+    };
+  }, []);
   const range = timeRange(rangeKey);
 
   /** Signs out on 401; otherwise answers the failure's words. */
@@ -364,13 +383,15 @@ export function ObservabilityPage({
     const additive = state.measure === "count" || state.measure === "sum";
     const unit: PanelUnit | "value" =
       state.measure === "count" ? "count" : state.measureField === "duration_ns" ? "ms" : "value";
+    const signal = nextLookup("explore");
     setBusy(true);
     setExplore((prev) => ({ ...prev, error: null }));
     setListError(null);
     const [chart, rows] = await Promise.allSettled([
-      queryObservability({ sql: chartSql(state, range), start, max_rows: CHART_ROWS }),
-      queryObservability({ sql: listSql(state), start, max_rows: LIST_ROWS }),
+      queryObservability({ sql: chartSql(state, range), start, max_rows: CHART_ROWS }, signal),
+      queryObservability({ sql: listSql(state), start, max_rows: LIST_ROWS }, signal),
     ]);
+    if (signal.aborted) return;
     setBusy(false);
     const missing: ObservabilityPartialNode[] = [];
     if (chart.status === "fulfilled") {
@@ -392,17 +413,22 @@ export function ObservabilityPage({
       setListError(failed(rows.reason));
     }
     setPartial(missing);
-  }, [range, failed]);
+  }, [range, failed, nextLookup]);
 
   const runDashboards = useCallback(async () => {
     const now = Date.now();
     const start = new Date(now - range.ms).toISOString();
+    const signal = nextLookup("dashboards");
     setPanels({});
     const answers = await Promise.allSettled(
       DASHBOARD_PANELS.map((panel) =>
-        queryObservability({ sql: panelSql(panel, range, start), start, max_rows: CHART_ROWS }),
+        queryObservability(
+          { sql: panelSql(panel, range, start), start, max_rows: CHART_ROWS },
+          signal,
+        ),
       ),
     );
+    if (signal.aborted) return;
     const next: Record<string, ChartResult> = {};
     const missing: ObservabilityPartialNode[] = [];
     DASHBOARD_PANELS.forEach((panel, i) => {
@@ -421,13 +447,14 @@ export function ObservabilityPage({
     });
     setPanels(next);
     setPartial(missing);
-  }, [range, failed]);
+  }, [range, failed, nextLookup]);
 
   const openTrace = useCallback(
     async (id: string) => {
       const wanted = id.trim().toLowerCase();
       setTab("trace");
       setTraceInput(wanted);
+      const signal = nextLookup("trace");
       if (!isTraceId(wanted)) {
         setTraceError("A trace id is 32 hex digits.");
         return;
@@ -442,14 +469,16 @@ export function ObservabilityPage({
         // A trace lookup reads a day back unless the page reads further.
         const start =
           range.ms > 86_400_000 ? new Date(Date.now() - range.ms).toISOString() : undefined;
-        const answer = await fetchObservabilityTrace(wanted, start);
+        const answer = await fetchObservabilityTrace(wanted, start, signal);
+        if (signal.aborted) return;
         setTrace(answer);
         setPartial(answer.partial);
       } catch (err) {
+        if (signal.aborted) return;
         setTraceError(failed(err));
       }
     },
-    [range, failed],
+    [range, failed, nextLookup],
   );
 
   useEffect(() => {

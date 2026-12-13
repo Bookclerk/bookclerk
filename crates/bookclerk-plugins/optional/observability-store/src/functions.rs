@@ -96,12 +96,21 @@ fn attribute_values(objects: &ArrayRef, keys: &ArrayRef) -> Result<ArrayRef> {
     Ok(Arc::new(out.finish()))
 }
 
-/// The value at `key` of the JSON object `object`, as text.
+/// The value at `key` of the JSON object `object`, as text: what
+/// `attribute(object, key)` answers for one row.
+///
+/// The text comes from the query, so it may be anything; a caller can
+/// write `attribute('<any text>', 'key')`.
+///
+/// # Arguments
+///
+/// * `object` - The JSON text of the record's attributes.
+/// * `key` - The attribute to read.
 ///
 /// # Returns
 ///
 /// `None` when `object` is not a JSON object or `key` is missing or null.
-fn attribute_value(object: &str, key: &str) -> Option<String> {
+pub fn attribute_value(object: &str, key: &str) -> Option<String> {
     let serde_json::Value::Object(mut map) = serde_json::from_str(object).ok()? else {
         return None;
     };
