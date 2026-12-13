@@ -1,0 +1,195 @@
+// The Wikidata import object and the Worker's scheduled start, run on a
+// fake object: the Container's own machinery (ports, alarms) is not
+// available in the test runtime, so each method runs with `this` bound to
+// a fake that records what it was asked to do.
+
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+
+import { FACTS_MANIFEST_KEY, isFactObjectKey } from "./wikidata-facts.ts";
+import { TICK_SECONDS, type ImportState } from "./wikidata-job-protocol.ts";
+import { WikidataImport } from "./wikidata-import.ts";
+import worker, { WIKIDATA_DUMP_URL, wikidataGeneration, type Env } from "./worker.ts";
+
+/** What the fake object recorded. */
+interface Fake {
+  /** The object as `this` for WikidataImport's methods. */
+  self: WikidataImport;
+  /** Its storage. */
+  storage: Map<string, unknown>;
+  /** Calls it made, in order. */
+  calls: string[];
+}
+
+/**
+ * A fake import object.
+ *
+ * @param job - Answers the Container's requests.
+ * @param state - The saved run, if any.
+ * @returns The fake and its records.
+ */
+function fakeObject(job: (path: string, init: RequestInit) => Response, state?: ImportState): Fake {
+  const storage = new Map<string, unknown>();
+  if (state !== undefined) storage.set("run", state);
+  const calls: string[] = [];
+  const fake = {
+    ctx: {
+      storage: {
+        get: async (key: string) => storage.get(key),
+        put: async (key: string, value: unknown) => {
+          storage.set(key, value);
+        },
+        delete: async (key: string) => storage.delete(key),
+      },
+    },
+    env: {
+      CATALOG: {
+        put: async (key: string) => {
+          calls.push(`put ${key}`);
+        },
+      },
+    },
+    startAndWaitForPorts: async (port: number) => {
+      calls.push(`start ${port}`);
+    },
+    containerFetch: async (url: string, init: RequestInit) => {
+      calls.push(`fetch ${url}`);
+      return job(new URL(url).pathname, init);
+    },
+    schedule: async (seconds: number, method: string) => {
+      calls.push(`schedule ${seconds} ${method}`);
+    },
+    stop: async () => {
+      calls.push("stop");
+    },
+  };
+  return { self: fake as unknown as WikidataImport, storage, calls };
+}
+
+const url = WIKIDATA_DUMP_URL;
+const begin = WikidataImport.prototype.begin;
+const tick = WikidataImport.prototype.tick;
+const onStop = WikidataImport.prototype.onStop;
+
+describe("Wikidata import object", () => {
+  it("starts a run and schedules its first tick", async () => {
+    let body = "";
+    const o = fakeObject((_path, init) => {
+      body = String(init.body);
+      return new Response("ok");
+    });
+    const state = await begin.call(o.self, url, "wd-1");
+    assert.deepEqual(state, { phase: "running", generation: "wd-1" });
+    assert.deepEqual(JSON.parse(body), { url, generation: "wd-1" });
+    assert.deepEqual(o.calls, [
+      "start 8080",
+      "fetch http://job/start",
+      `schedule ${TICK_SECONDS} tick`,
+    ]);
+  });
+
+  it("fails a refused start and stops the Container", async () => {
+    const o = fakeObject(() => new Response("busy", { status: 409 }));
+    const state = await begin.call(o.self, url, "wd-1");
+    assert.equal(state.phase, "failed");
+    assert.equal(o.calls.at(-1), "stop");
+  });
+
+  it("leaves a going run alone, and gives a stalled one a tick", async () => {
+    const going: ImportState = { phase: "running", generation: "wd-0" };
+    const o = fakeObject(() => new Response("ok"), going);
+    o.storage.set("ticked", Date.now());
+    assert.equal(await begin.call(o.self, url, "wd-1"), going);
+    assert.deepEqual(o.calls, []);
+    o.storage.set("ticked", Date.now() - 3 * 3_600_000);
+    assert.equal(await begin.call(o.self, url, "wd-1"), going);
+    assert.deepEqual(o.calls, ["schedule 60 tick"]);
+  });
+
+  it("saves a started run only after its first tick is scheduled", async () => {
+    const o = fakeObject(() => new Response("ok"));
+    const self = o.self as unknown as { schedule: () => Promise<void> };
+    self.schedule = async () => {
+      throw new Error("alarm");
+    };
+    await assert.rejects(begin.call(o.self, url, "wd-1"), /alarm/);
+    assert.equal(o.storage.has("run"), false);
+  });
+
+  it("ticks: polls the job, copies, publishes and stops", async () => {
+    const manifest = { version: 1, generation: "wd-1", files: [] };
+    const o = fakeObject(
+      (path) =>
+        path === "/status"
+          ? Response.json({ state: "done", generation: "wd-1" })
+          : Response.json(manifest),
+      { phase: "running", generation: "wd-1" },
+    );
+    o.storage.set("errors", 2);
+    await tick.call(o.self);
+    assert.equal((o.storage.get("run") as ImportState).phase, "copying");
+    assert.equal(o.storage.has("errors"), false);
+    await tick.call(o.self);
+    assert.equal((o.storage.get("run") as ImportState).phase, "published");
+    assert.ok(o.calls.includes(`put ${FACTS_MANIFEST_KEY}`));
+    assert.equal(o.calls.at(-1), "stop");
+  });
+
+  it("counts a tick that throws and retries it", async () => {
+    const o = fakeObject(
+      () => {
+        throw new Error("reset");
+      },
+      { phase: "running", generation: "wd-1" },
+    );
+    await tick.call(o.self);
+    assert.equal(o.storage.get("errors"), 1);
+    assert.match(o.calls.at(-1) ?? "", /^schedule 60 tick$/);
+  });
+
+  it("fails a run whose Container stops, and only a going one", async () => {
+    const o = fakeObject(() => new Response("ok"), {
+      phase: "copying",
+      generation: "wd-1",
+      manifest: { generation: "wd-1", files: [] },
+      next: 0,
+    });
+    await onStop.call(o.self);
+    assert.equal((o.storage.get("run") as ImportState).phase, "failed");
+    const published: ImportState = { phase: "published", generation: "wd-1", files: 3 };
+    const p = fakeObject(() => new Response("ok"), published);
+    await onStop.call(p.self);
+    assert.equal(p.storage.get("run"), published);
+  });
+});
+
+describe("Wikidata scheduled start", () => {
+  it("begins the run named after the scheduled day", async () => {
+    const begun: [string, string][] = [];
+    const env = {
+      WIKIDATA_IMPORT: {
+        getByName: (name: string) => {
+          assert.equal(name, "wikidata");
+          return {
+            begin: async (u: string, g: string) => {
+              begun.push([u, g]);
+            },
+          };
+        },
+      },
+    } as unknown as Env;
+    const time = Date.UTC(2027, 0, 2, 4);
+    await worker.scheduled({ scheduledTime: time } as ScheduledController, env);
+    assert.deepEqual(begun, [[url, "wd-2027-01-02"]]);
+    assert.equal(wikidataGeneration(time), "wd-2027-01-02");
+    // Without the binding (local runs) the cron does nothing.
+    await worker.scheduled({ scheduledTime: time } as ScheduledController, {} as Env);
+  });
+
+  it("knows the job's output keys", () => {
+    assert.ok(isFactObjectKey(FACTS_MANIFEST_KEY));
+    assert.ok(isFactObjectKey("wikidata/wd-1/000-000.parquet"));
+    for (const bad of ["wikidata/../x", "records/manifest.json", "wikidata/wd-1/0-0.parquet", ""])
+      assert.ok(!isFactObjectKey(bad), bad);
+  });
+});

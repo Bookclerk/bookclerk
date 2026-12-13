@@ -2393,6 +2393,17 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: an independent check (a 32-digit lowercase hex key, kind 1, 2
     or 3, and a JSON object with a string `qid`) keeps exactly the same
     entries with the same key, type and facts; `factAnswers` never throws.
+- **Wikidata import job statuses** (`parseJobStatus` in
+  `wikidata-job-protocol.ts`). The `WikidataImport` object reads each
+  `/status` reply of the job, which runs over untrusted dump bytes in its
+  Container; the manifest it then reads goes through `parseFactManifest`,
+  fuzzed above.
+  - Test and corpus: `wikidata-job-status.fuzz.test.ts`,
+    `corpus/wikidata_job_status/`.
+  - Oracle: an independent check (state `idle`, or `running` / `done` /
+    `failed` with a generation of lowercase letters, digits and dashes,
+    and a string error for `failed`, cut to 2,000 characters) accepts
+    exactly the same replies with the same values.
 - **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
   It reads the `Content-Range` header of each range of the dump the import
   fetches.

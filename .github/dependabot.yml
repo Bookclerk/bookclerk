@@ -82,6 +82,7 @@ updates:
       - "/.github/actions/cflite-run-fuzzers"
       - "/.github/actions/cflite-private-run"
       - "/tests/abs-integration"
+      - "/tools/catalog"
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

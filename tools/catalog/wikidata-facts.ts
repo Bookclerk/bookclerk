@@ -306,3 +306,17 @@ export function factAnswers(
   }
   return out;
 }
+
+/** A facts file's object key: `wikidata/<generation>/ppp-fff.parquet`. */
+const FACT_FILE_KEY = /^wikidata\/[a-z0-9-]{1,40}\/\d{3}-\d{3}\.parquet$/;
+
+/**
+ * Whether a key names an object the Wikidata import publishes: the facts
+ * manifest or a facts file.
+ *
+ * @param key - Untrusted object key.
+ * @returns True for FACTS_MANIFEST_KEY or `wikidata/<generation>/ppp-fff.parquet`.
+ */
+export function isFactObjectKey(key: string): boolean {
+  return key === FACTS_MANIFEST_KEY || FACT_FILE_KEY.test(key);
+}
