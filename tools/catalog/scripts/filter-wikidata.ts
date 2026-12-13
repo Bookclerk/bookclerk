@@ -1,6 +1,6 @@
 // Filters a Wikidata JSON dump to the entities the catalog keeps
 // (docs/adr/global-catalog.md#wikidata-import), for measuring the filter
-// and inspecting its output before the import runs as a Workflow.
+// and inspecting its output before the import runs in a Container.
 //
 // Usage: node scripts/filter-wikidata.ts <latest-all.json.gz> <out folder>
 //
