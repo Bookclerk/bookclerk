@@ -3639,6 +3639,20 @@ class MetadataProvider(Protocol):
         """
         ...
 
+    async def editions(self, params: MetadataEditionsParams) -> MetadataEditionsReply:
+        """For each asked identifier, the work it belongs to and that work's other
+        editions: the host uses it to place a print or ebook ISBN from a
+        bestseller list under a work and find the work's audio editions. A
+        provider that does not answer it keeps the default `unsupported`.
+
+        Args:
+            params: Identifiers to place and carriers wanted.
+
+        Returns:
+            ``MetadataEditionsReply``
+        """
+        ...
+
 
 class MediaDownloader(Protocol):
     """`mediaDownload` entrypoint: downloads public media (cover images and
@@ -6800,6 +6814,89 @@ MetadataChaptersReply = Union[
     MetadataChaptersReplyErr,
 ]
 """Result union of `MetadataProvider.chapters`."""
+
+
+class MetadataEditionsParams(TypedDict):
+    """Params of `MetadataProvider.editions`.
+
+    Attributes:
+        identifiers: Identifiers to place, at most `maxMetadataEditionIds`; never empty.
+            A provider answers the schemes it serves (ISBN for Open Library) and leaves
+            the rest out of its reply.
+        mediaKinds: Carriers the host wants listed in `MetadataEditionGroup.editions`;
+            empty means every carrier.
+    """
+
+    identifiers: list[Identifier]
+    mediaKinds: list[MediaKind]
+
+
+class MetadataEditionGroup(TypedDict):
+    """What a provider knows about the work one asked identifier belongs to.
+
+    Attributes:
+        identifier: The asked identifier this group answers, as the host sent it.
+        workIdentifiers: Identifiers naming the work (an Open Library work id); empty
+            when the provider knows the identifier but not its work. At most
+            `maxMetadataGroupIdentifiers`.
+        editions: Editions of that work in a wanted carrier, each with its `mediaKind`
+            set and its own identifiers; at most `maxMetadataGroupEditions`. The asked
+            edition itself may be among them.
+        otherIdentifiers: Identifiers of the work's other editions whose carrier the
+            provider does not know; the host may ask storefronts about them. At most
+            `maxMetadataGroupIdentifiers`.
+    """
+
+    identifier: Identifier
+    workIdentifiers: list[Identifier]
+    editions: list[MetadataRecord]
+    otherIdentifiers: list[Identifier]
+
+
+class MetadataEditions(TypedDict):
+    """Success payload of `MetadataProvider.editions`.
+
+    Attributes:
+        groups: One group per asked identifier the provider could place, in any order;
+            an identifier it knows nothing about has no group.
+    """
+
+    groups: list[MetadataEditionGroup]
+
+
+class MetadataEditionsReplyOk(TypedDict):
+    """``MetadataEditionsReply`` member ``ok``.
+
+    Success: the groups the provider could place.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: the groups the provider could place.
+    """
+
+    kind: Literal["ok"]
+    value: MetadataEditions
+
+
+class MetadataEditionsReplyErr(TypedDict):
+    """``MetadataEditionsReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+MetadataEditionsReply = Union[
+    MetadataEditionsReplyOk,
+    MetadataEditionsReplyErr,
+]
+"""Result union of `MetadataProvider.editions`."""
 
 
 class MediaDownloadParams(TypedDict):
@@ -11189,6 +11286,12 @@ __all__ = [
     "MetadataChaptersReplyOk",
     "MetadataChaptersReplyErr",
     "MetadataChaptersReply",
+    "MetadataEditionsParams",
+    "MetadataEditionGroup",
+    "MetadataEditions",
+    "MetadataEditionsReplyOk",
+    "MetadataEditionsReplyErr",
+    "MetadataEditionsReply",
     "MediaDownloadParams",
     "DownloadCondition",
     "DownloadResult",

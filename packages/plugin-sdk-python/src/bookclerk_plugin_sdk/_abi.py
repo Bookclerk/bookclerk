@@ -400,6 +400,17 @@ MAX_NOTIFICATION_WAIT_MS: int = 30000
 in milliseconds; a longer `waitMs` is shortened to this.
 """
 
+MAX_METADATA_EDITION_IDS: int = 50
+"""Most identifiers one `MetadataProvider.editions` call asks about."""
+
+MAX_METADATA_GROUP_EDITIONS: int = 64
+"""Most editions one `MetadataEditionGroup` lists."""
+
+MAX_METADATA_GROUP_IDENTIFIERS: int = 512
+"""Most identifiers in one `MetadataEditionGroup.workIdentifiers` or
+`otherIdentifiers`.
+"""
+
 MAX_PLUGIN_MIGRATION_OPS: int = 256
 """Maximum already-separated operations in one plugin-owned migration."""
 
@@ -847,6 +858,9 @@ __all__ = [
     "MAX_TXN_LOCKS_PER_REQUEST",
     "MAX_TXN_LOCK_NAME_BYTES",
     "MAX_NOTIFICATION_WAIT_MS",
+    "MAX_METADATA_EDITION_IDS",
+    "MAX_METADATA_GROUP_EDITIONS",
+    "MAX_METADATA_GROUP_IDENTIFIERS",
     "MAX_PLUGIN_MIGRATION_OPS",
     "MAX_PLUGIN_MIGRATION_TOTAL_OPS",
     "MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES",

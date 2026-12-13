@@ -1,0 +1,9 @@
+{
+  "docs": [
+    { "key": "/works/OL1W", "title": "First", "isbn": ["0441172717", "978-0-441-17271-9", "bad", 7] },
+    { "key": "/works/OL2W", "title": "Second", "isbn": ["9780441172719", "9780593135204"] },
+    { "key": "/works/OL1W", "title": "First again", "isbn": ["9780593135204"] },
+    { "key": "/works/OL3W", "isbn": ["9780593135204"] },
+    { "key": "OL4M", "title": "Edition key", "isbn": ["9780593135204"] }
+  ]
+}

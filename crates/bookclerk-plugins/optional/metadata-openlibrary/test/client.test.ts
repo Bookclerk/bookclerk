@@ -6,8 +6,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
+import type { MetadataEditionsParams } from "@bookclerk/plugin-sdk/workerd";
+
 import {
   MAX_BODY_BYTES,
+  REQUEST_GAP_MS,
+  editions,
   lookup,
   readCapped,
   search,
@@ -148,7 +152,7 @@ test("a 404 is no match", async () => {
 });
 
 test("error statuses are unavailable", async () => {
-  for (const status of [429, 500, 503, 403]) {
+  for (const status of [500, 503, 403]) {
     const { options } = scripted(() => new Response("", { status }));
     await rejectsWith(
       search(options, { title: "Hobbit" }),
@@ -156,6 +160,102 @@ test("error statuses are unavailable", async () => {
       new RegExp(`HTTP ${status}`),
     );
   }
+});
+
+test("HTTP 429 is rate_limited with the asked wait", async () => {
+  const { options } = scripted(
+    () => new Response("", { status: 429, headers: { "retry-after": "7" } }),
+  );
+  await assert.rejects(search(options, { title: "Hobbit" }), (err: unknown) => {
+    assert.ok(err instanceof ProviderFailure);
+    assert.equal(err.code, "rate_limited");
+    assert.equal(err.retryAfterMs, 7000);
+    return true;
+  });
+  const bare = scripted(() => new Response("", { status: 429 }));
+  await assert.rejects(editions(bare.options, editionsParams(["audio"])), (err: unknown) => {
+    assert.ok(err instanceof ProviderFailure);
+    assert.equal(err.code, "rate_limited");
+    assert.equal(err.retryAfterMs, undefined);
+    return true;
+  });
+});
+
+/**
+ * `editions` params naming one ISBN-13, one ISBN-10 of another work and an ASIN.
+ *
+ * @param mediaKinds - The wanted carriers.
+ * @returns The params.
+ */
+function editionsParams(mediaKinds: MetadataEditionsParams["mediaKinds"]): MetadataEditionsParams {
+  return {
+    identifiers: [
+      { scheme: "isbn", value: "9780593135204" },
+      { scheme: "isbn", value: "0441172717" },
+      { scheme: "asin", value: "B08FHBV4ZX" },
+    ],
+    mediaKinds,
+  };
+}
+
+test("editions places ISBNs, then asks for audio editions a second later", async () => {
+  const placement = readFileSync(
+    new URL("../fuzz/placement_response/seed_00_two_works.json", import.meta.url),
+    "utf8",
+  );
+  const audio = readFileSync(
+    new URL("../fuzz/audio_response/seed_00_two_works.json", import.meta.url),
+    "utf8",
+  );
+  const bodies = [placement, audio];
+  const { options, seen } = scripted(() => new Response(bodies.shift() ?? "{}"));
+  const slept: number[] = [];
+  options.sleep = (ms) => {
+    slept.push(ms);
+    return Promise.resolve();
+  };
+  const answer = await editions(options, editionsParams(["audio"]));
+  assert.equal(seen.length, 2);
+  assert.deepEqual(slept, [REQUEST_GAP_MS]);
+  assert.match(
+    new URL(seen[0]!.url).searchParams.get("q") ?? "",
+    /^isbn:\(9780593135204 OR 9780441172719\)$/,
+  );
+  assert.match(new URL(seen[1]!.url).searchParams.get("q") ?? "", /format:/);
+  for (const request of seen)
+    assert.match(request.headers.get("user-agent") ?? "", /ops@example\.org/);
+  const byIsbn = new Map(answer.groups.map((g) => [g.identifier.value, g]));
+  assert.deepEqual([...byIsbn.keys()].sort(), ["0441172717", "9780593135204"]);
+  const phm = byIsbn.get("9780593135204")!;
+  assert.deepEqual(phm.workIdentifiers, [{ scheme: "openLibraryWork", value: "OL21745884W" }]);
+  assert.equal(phm.editions[0]?.mediaKind, "audio");
+  assert.ok(phm.editions[0]?.identifiers.some((i) => i.value === "9781713630296"));
+  assert.ok(phm.otherIdentifiers.length > 0);
+  assert.ok(!phm.otherIdentifiers.some((i) => i.value === "9780593135204"));
+  assert.equal(byIsbn.get("0441172717")?.editions[0]?.title, "Dune (Unabridged Audio CD)");
+});
+
+test("editions without audio wanted makes one request", async () => {
+  const { options, seen } = scripted(
+    () => new Response('{"docs":[{"key":"/works/OL1W","title":"T","isbn":["9780593135204"]}]}'),
+  );
+  options.sleep = () => assert.fail("no second request");
+  const answer = await editions(options, editionsParams(["print"]));
+  assert.equal(seen.length, 1);
+  assert.equal(answer.groups.length, 1);
+  assert.deepEqual(answer.groups[0]?.editions, []);
+});
+
+test("editions with no ISBN or no placed work stops early", async () => {
+  const none = scripted(() => assert.fail("no request"));
+  const answer = await editions(none.options, {
+    identifiers: [{ scheme: "asin", value: "B08FHBV4ZX" }],
+    mediaKinds: [],
+  });
+  assert.deepEqual(answer, { groups: [] });
+  const missing = scripted(() => new Response("", { status: 404 }));
+  assert.deepEqual(await editions(missing.options, editionsParams([])), { groups: [] });
+  assert.equal(missing.seen.length, 1);
 });
 
 test("a network error is unavailable", async () => {

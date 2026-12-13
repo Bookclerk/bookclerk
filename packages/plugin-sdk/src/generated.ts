@@ -2237,6 +2237,16 @@ export interface MetadataProvider {
    * @returns {@link MetadataChaptersReply}
    */
   chapters(params: MetadataChaptersParams): Promise<MetadataChaptersReply>;
+  /**
+   * For each asked identifier, the work it belongs to and that work's other
+   * editions: the host uses it to place a print or ebook ISBN from a
+   * bestseller list under a work and find the work's audio editions. A
+   * provider that does not answer it keeps the default `unsupported`.
+   *
+   * @param params - Identifiers to place and carriers wanted.
+   * @returns {@link MetadataEditionsReply}
+   */
+  editions(params: MetadataEditionsParams): Promise<MetadataEditionsReply>;
 }
 
 /**
@@ -4578,6 +4588,59 @@ export interface MetadataChapters {
 /** Result union of `MetadataProvider.chapters`. */
 export type MetadataChaptersReply =
   | { kind: "ok"; value: MetadataChapters } // Success: chapter layout or not-found marker.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** Params of `MetadataProvider.editions`. */
+export interface MetadataEditionsParams {
+  /**
+   * Identifiers to place, at most `maxMetadataEditionIds`; never empty. A
+   * provider answers the schemes it serves (ISBN for Open Library) and
+   * leaves the rest out of its reply.
+   */
+  identifiers: Identifier[];
+  /**
+   * Carriers the host wants listed in `MetadataEditionGroup.editions`; empty
+   * means every carrier.
+   */
+  mediaKinds: MediaKind[];
+}
+
+/** What a provider knows about the work one asked identifier belongs to. */
+export interface MetadataEditionGroup {
+  /** The asked identifier this group answers, as the host sent it. */
+  identifier: Identifier;
+  /**
+   * Identifiers naming the work (an Open Library work id); empty when the
+   * provider knows the identifier but not its work. At most
+   * `maxMetadataGroupIdentifiers`.
+   */
+  workIdentifiers: Identifier[];
+  /**
+   * Editions of that work in a wanted carrier, each with its `mediaKind`
+   * set and its own identifiers; at most `maxMetadataGroupEditions`. The
+   * asked edition itself may be among them.
+   */
+  editions: MetadataRecord[];
+  /**
+   * Identifiers of the work's other editions whose carrier the provider does
+   * not know; the host may ask storefronts about them. At most
+   * `maxMetadataGroupIdentifiers`.
+   */
+  otherIdentifiers: Identifier[];
+}
+
+/** Success payload of `MetadataProvider.editions`. */
+export interface MetadataEditions {
+  /**
+   * One group per asked identifier the provider could place, in any order;
+   * an identifier it knows nothing about has no group.
+   */
+  groups: MetadataEditionGroup[];
+}
+
+/** Result union of `MetadataProvider.editions`. */
+export type MetadataEditionsReply =
+  | { kind: "ok"; value: MetadataEditions } // Success: the groups the provider could place.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** Params of `MediaDownloader.downloadMedia`. */

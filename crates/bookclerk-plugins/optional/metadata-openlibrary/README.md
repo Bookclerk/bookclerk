@@ -12,6 +12,12 @@ and reaches only `openlibrary.org`.
   when the hit lists one for that author.
 - `search` takes a title and, optionally, an author and a language. It keeps
   only hits whose title overlaps the one asked for.
+- `editions` places up to 50 ISBNs in their Open Library works with one
+  `search.json` request, then, when audio is wanted, asks for those works'
+  audio editions a second later. Each placed ISBN's group carries the
+  work id, the work's other ISBNs and its audio editions. The Discover
+  `edition_lookup` job calls it for bestseller list entries. A `429`
+  answer is reported as rate limited, so the job backs off.
 - `chapters` is not served: Open Library has no chapter layouts.
 - `health` answers without a request.
 

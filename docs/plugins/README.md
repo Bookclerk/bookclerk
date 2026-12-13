@@ -365,15 +365,15 @@ The Audiobookshelf integration, the Open Library and Audnexus metadata
 providers, the `media_download` downloader, the `metadata_files` reader, the
 `cloudflare_relay`, `ngrok`, `cloudflare_tunnel` and `cloudflare_dns`
 ingresses, the `b2` and `r2` destinations, the
-`webhook` and `email` notifiers and the `chirp`, `libro` and `graphicaudio`
-storefronts are
+`webhook` and `email` notifiers, the `chirp`, `libro` and `graphicaudio`
+storefronts and the `bestsellers` list storefront are
 first-party **workerd TypeScript** guests in the same tree
 (`crates/bookclerk-plugins/optional/integration-audiobookshelf`,
 `metadata-openlibrary`, `metadata-audnexus`, `media-download`, `metadata-files`,
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
 `ingress-cloudflare-dns`, `destination-b2`, `destination-r2`, `notifier-webhook`,
-`notifier-email`, `observability-otlp`, `source-chirp`, `source-libro` and
-`source-graphicaudio`). The `store` observability store
+`notifier-email`, `observability-otlp`, `source-chirp`, `source-libro`,
+`source-graphicaudio` and `feeds-bestsellers`). The `store` observability store
 (`observability-store`) is a native Rust guest with its own Cargo package,
 like the Audible storefront and the PostgreSQL adapter.
 The workerd guests have no Cargo package:

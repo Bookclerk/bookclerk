@@ -1602,6 +1602,11 @@ pub enum JobKind {
     /// whose destinations it reads; it runs only on a node that holds the
     /// library database.
     FileProbe,
+    /// Place the ISBNs of store feed entries under their works
+    /// (`edition_lookup`): asks the metadata providers'
+    /// `MetadataProvider.editions` about the due rows of the lookup queue,
+    /// a batch at a time. One job serves the library.
+    EditionLookup,
     /// Terminal placeholder after an unreadable persisted command is rejected.
     Invalid,
 }
@@ -1609,7 +1614,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1631,6 +1636,7 @@ impl JobKind {
         Self::NotifySend,
         Self::ChapterAlign,
         Self::FileProbe,
+        Self::EditionLookup,
         Self::Invalid,
     ];
 
@@ -1659,6 +1665,7 @@ impl JobKind {
             Self::NotifySend => "notify_send",
             Self::ChapterAlign => "chapter_align",
             Self::FileProbe => "file_probe",
+            Self::EditionLookup => "edition_lookup",
             Self::Invalid => "invalid",
         }
     }
@@ -1688,6 +1695,7 @@ impl JobKind {
             "notify_send" => Some(Self::NotifySend),
             "chapter_align" => Some(Self::ChapterAlign),
             "file_probe" => Some(Self::FileProbe),
+            "edition_lookup" => Some(Self::EditionLookup),
             "invalid" => Some(Self::Invalid),
             _ => None,
         }
@@ -1810,6 +1818,9 @@ impl JobKind {
             // One waiting check for the library: follows and fills made
             // while one waits fold into it.
             Self::FollowCheck => "follow_check".into(),
+            // One waiting lookup for the library: ISBNs queued while one
+            // waits are read by it.
+            Self::EditionLookup => "edition_lookup".into(),
             // One queued or running embedding per node: a second model
             // change folds into the pass already waiting.
             Self::DiscoverEmbed => format!(

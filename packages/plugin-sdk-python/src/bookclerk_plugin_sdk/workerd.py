@@ -3807,7 +3807,7 @@ class MetadataEntrypoint(NamedEntrypoint):
     Records describe editions; the host decides identity.
     """
 
-    bookclerk_methods = ("health", "lookup", "search", "chapters")
+    bookclerk_methods = ("health", "lookup", "search", "chapters", "editions")
 
     async def health(self) -> abi.HealthOk:
         """Liveness / readiness probe (``HealthOk``)."""
@@ -3824,6 +3824,17 @@ class MetadataEntrypoint(NamedEntrypoint):
     async def chapters(self, _params: abi.MetadataChaptersParams) -> abi.MetadataChapters:
         """Chapter layout of one edition (``MetadataChapters``)."""
         raise _unsupported("chapters")
+
+    async def editions(self, _params: abi.MetadataEditionsParams) -> abi.MetadataEditions:
+        """The work each identifier belongs to and that work's other editions.
+
+        The host uses it to place a print or ebook ISBN from a bestseller
+        list under a work and find the work's audio editions. Answer a group
+        only for identifiers you could place, echoing the identifier as
+        sent, and list only editions in ``mediaKinds`` (any when empty)
+        (``MetadataEditionsParams`` → ``MetadataEditions``).
+        """
+        raise _unsupported("editions")
 
 
 class MediaDownloadEntrypoint(NamedEntrypoint):

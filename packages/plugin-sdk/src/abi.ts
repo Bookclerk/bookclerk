@@ -436,6 +436,18 @@ export const MAX_TXN_LOCK_NAME_BYTES = 64 as const;
  */
 export const MAX_NOTIFICATION_WAIT_MS = 30000 as const;
 
+/** Most identifiers one `MetadataProvider.editions` call asks about. */
+export const MAX_METADATA_EDITION_IDS = 50 as const;
+
+/** Most editions one `MetadataEditionGroup` lists. */
+export const MAX_METADATA_GROUP_EDITIONS = 64 as const;
+
+/**
+ * Most identifiers in one `MetadataEditionGroup.workIdentifiers` or
+ * `otherIdentifiers`.
+ */
+export const MAX_METADATA_GROUP_IDENTIFIERS = 512 as const;
+
 /** Maximum already-separated operations in one plugin-owned migration. */
 export const MAX_PLUGIN_MIGRATION_OPS = 256 as const;
 

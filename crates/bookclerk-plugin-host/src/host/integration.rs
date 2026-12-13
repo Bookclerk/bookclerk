@@ -11,8 +11,8 @@ use bookclerk_integrations::{
 };
 use bookclerk_plugin_sdk::{
     AuthenticateUserParams, DomainEvent, EventResult, MetadataChapters, MetadataChaptersParams,
-    MetadataLookupParams, MetadataRecord, MetadataSearchParams, ScanLibraryParams,
-    PRODUCT_API_VERSION,
+    MetadataEditions, MetadataEditionsParams, MetadataLookupParams, MetadataRecord,
+    MetadataSearchParams, ScanLibraryParams, PRODUCT_API_VERSION,
 };
 
 use crate::discover::DiscoveredPlugin;
@@ -1153,6 +1153,30 @@ impl Integration for ExternalIntegration {
             .session
             .metadata(move |provider| async move { provider.chapters(params).await })
             .await?)
+    }
+
+    async fn metadata_editions(
+        &self,
+        params: MetadataEditionsParams,
+    ) -> bookclerk_integrations::Result<Option<MetadataEditions>> {
+        let answer = self
+            .session
+            .metadata(move |provider| async move {
+                match provider.editions(params).await {
+                    Ok(editions) => Ok(Some(editions)),
+                    Err(err) if err.code == bookclerk_plugin_abi::PluginErrorCode::Unsupported => {
+                        Ok(None)
+                    }
+                    Err(err) => Err(err),
+                }
+            })
+            .await?;
+        Ok(answer.map(|mut editions| {
+            for group in &mut editions.groups {
+                group.editions = self.declared_records(std::mem::take(&mut group.editions));
+            }
+            editions
+        }))
     }
 
     fn supports_credential_login(&self) -> bool {

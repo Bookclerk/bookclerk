@@ -104,6 +104,7 @@ pub mod json_bytes;
 pub mod kind;
 mod limits;
 pub mod media;
+pub mod metadata_editions;
 pub mod metadata_files;
 pub mod methods;
 pub mod network_grant;
@@ -362,6 +363,11 @@ pub use media::{
     check_record_kinds, decode_plain_fetch_bytes, encode_plain_fetch_bytes, media_support_is_empty,
     same_media_support, valid_fetch_key, validate_media_support, validate_plain_fetch, FetchError,
     MediaError,
+};
+pub use metadata_editions::{
+    decode_metadata_editions_bytes, encode_metadata_editions_bytes, validate_metadata_editions,
+    EditionsField, EditionsReplyError, MAX_METADATA_EDITION_IDS, MAX_METADATA_GROUP_EDITIONS,
+    MAX_METADATA_GROUP_IDENTIFIERS,
 };
 pub use metadata_files::{
     check_parse_params, check_record_against_dialect, check_render_against_dialect,
