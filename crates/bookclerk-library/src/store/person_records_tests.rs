@@ -1411,3 +1411,59 @@ async fn leaving_returns_a_held_record_to_the_local_write_it_waited_on() {
         assert_eq!(int_col(&held[0], "applied").unwrap(), APPLY_DONE, "{name}");
     }
 }
+
+#[tokio::test]
+async fn leaving_keeps_a_row_a_newer_record_of_another_key_wrote() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, _) = library(profile, "B0PERSON39").await;
+        let (lib, l_user, l_edition, _) = library(profile, "B0PERSON39").await;
+        let catalog = "E0123456789ABCDEFGHJKMNPQRT";
+        lib.set_entity_catalog_id("edition", &l_edition, catalog)
+            .await
+            .unwrap();
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        lib.bind_person_link("node:n1", l_user).await.unwrap();
+        lib.bind_person_link("node:n2", l_user).await.unwrap();
+        // Over one link the book is named by its store id only.
+        let record = sent_progress(&branch, b_user, &b_edition, 120_000).await;
+        deliver(
+            &lib,
+            "lib-l",
+            "node:n1",
+            l_user,
+            std::slice::from_ref(&record),
+        )
+        .await
+        .unwrap();
+        assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+        // Over another, a newer record names it by its catalog id too: a
+        // record of another key, written onto the same row.
+        let mut newer = record.clone();
+        newer.hlc.ms += 1;
+        if let PersonState::Progress {
+            edition,
+            state: Some(progress),
+        } = &mut newer.record
+        {
+            edition.catalog = Some(catalog.into());
+            progress.position_ms = 300_000;
+        }
+        assert_ne!(newer.record.key(), record.record.key(), "{name}");
+        deliver(&lib, "lib-l", "node:n2", l_user, &[newer])
+            .await
+            .unwrap();
+        assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+        // Leaving the first link does not take back the second's write.
+        lib.forget_person_link("node:n1").await.unwrap();
+        let progress = lib
+            .playback_progress(l_user, &l_edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(progress.position.get(), 300_000, "{name}");
+    }
+}

@@ -725,9 +725,10 @@ impl LibraryStore {
             self.execute_host_batch(batch::request(&operation_id, statements))
                 .await?;
         }
-        // A work left out since the read above goes with the rest; its own
-        // marker turns the deletion into a record.
-        self.forget_taste_choices(&key).await?;
+        // A work left out since the read above is newer than the reset
+        // (one that came over a link has no marker here to carry its
+        // deletion), so it stays; the rest of the choices go.
+        self.forget_choices(&key, false).await?;
         if rebuild {
             let statements = touch_settings(&subject.key(), &now_str());
             let operation_id = format!("taste-choices-reset-{}", uuid::Uuid::new_v4());
@@ -744,12 +745,23 @@ impl LibraryStore {
     ///
     /// Returns the database error.
     pub(crate) async fn forget_taste_choices(&self, subject_key: &str) -> Result<()> {
+        self.forget_choices(subject_key, true).await
+    }
+
+    /// Deletes `subject_key`'s axis choices and settings, and its
+    /// exclusions too when `exclusions` is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn forget_choices(&self, subject_key: &str, exclusions: bool) -> Result<()> {
         let statements = [
-            "DELETE FROM discover_taste_axis_choices WHERE subject_key = ?",
-            "DELETE FROM discover_taste_exclusions WHERE subject_key = ?",
-            "DELETE FROM discover_taste_settings WHERE subject_key = ?",
+            Some("DELETE FROM discover_taste_axis_choices WHERE subject_key = ?"),
+            exclusions.then_some("DELETE FROM discover_taste_exclusions WHERE subject_key = ?"),
+            Some("DELETE FROM discover_taste_settings WHERE subject_key = ?"),
         ]
         .into_iter()
+        .flatten()
         .map(|sql| batch::exec(sql, vec![batch::text(subject_key)]))
         .chain(super::taste_inputs::taste_input_bump(
             super::taste_inputs::TasteInputKey::Subject(subject_key),

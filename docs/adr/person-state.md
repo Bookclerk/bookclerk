@@ -51,10 +51,13 @@ as their store connections already do.
 - Leaving or revoking the link deletes what the other side received over
   it: the link's records, and any row whose state is still the one such a
   record wrote. A row is taken back in one batch with its record, only
-  while no local write marked the row since; a held record whose newer
-  version came over the link goes back to the version written before it.
+  while no local write marked the row since and no newer record (another
+  key for the same book, or a local write) was written onto it; a held
+  record whose newer version came over the link goes back to the version
+  written before it.
   Resetting taste choices deletes the left-out works a few dozen at a
-  time, each batch with their change markers.
+  time, each batch with their change markers. A work left out after the
+  reset read them is newer than the reset and stays.
 
 ### Person records
 

@@ -1871,7 +1871,8 @@ impl LibraryStore {
             let mut undone = None;
             // What this link last wrote onto a local row is taken back,
             // only while the row still holds it: the record still names
-            // that write and no local write marked the row since.
+            // that write, no local write marked the row since and no
+            // newer record was written onto it.
             let applied = applied_body
                 .as_deref()
                 .and_then(|body| serde_json::from_str::<PersonState>(body).ok())
@@ -1889,12 +1890,20 @@ impl LibraryStore {
                     batch::int(user),
                     batch::text(&kind),
                     batch::text(target),
+                    batch::int(user),
+                    batch::text(&kind),
+                    batch::text(target),
+                    batch::text(written),
                 ]);
+                // Another record (another key for the same book, or a
+                // local write) that wrote the row since owns it now.
                 let fence = (
                     "EXISTS (SELECT 1 FROM person_records WHERE user_id = ? AND kind = ? \
                      AND record_key = ? AND applied_via = ? AND applied_version = ?) \
                      AND NOT EXISTS (SELECT 1 FROM person_changes \
-                     WHERE user_id = ? AND kind = ? AND local_ref = ?)",
+                     WHERE user_id = ? AND kind = ? AND local_ref = ?) \
+                     AND NOT EXISTS (SELECT 1 FROM person_records WHERE user_id = ? \
+                     AND kind = ? AND applied_target = ? AND applied_version > ?)",
                     params,
                 );
                 let write = self
