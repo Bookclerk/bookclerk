@@ -168,6 +168,29 @@ html.dark {
   --shadow-xl: 0 25px 50px -12px rgb(0 0 0 / 0.82), 0 12px 24px -8px rgb(0 0 0 / 0.7);
 }
 
+/* Chart series, in this fixed order, outside @theme so every one is
+   emitted (no utility class names them). They are checked for colour-blind
+   separation on paper and on the dark paper. The light steps sit below 3:1
+   on paper, so every chart that uses them also names its series in text
+   and offers its numbers as a table. */
+:root {
+  --color-series-1: #257de0;
+  --color-series-2: #f47230;
+  --color-series-3: #00b894;
+  --color-series-4: #f2a600;
+  --color-series-5: #ee7fac;
+  --color-series-6: #008a17;
+}
+
+html.dark {
+  --color-series-1: #338ced;
+  --color-series-2: #e76624;
+  --color-series-3: #00a888;
+  --color-series-4: #d28e05;
+  --color-series-5: #e24d8b;
+  --color-series-6: #0aac23;
+}
+
 html,
 body,
 #root {

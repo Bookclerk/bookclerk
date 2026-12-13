@@ -17,6 +17,13 @@ describe("routes", () => {
     expect(isAppPath("/taste")).toBe(true);
   });
 
+  it("maps the Observability page to its own path", () => {
+    expect(viewFromPath("/observability")).toBe("observability");
+    expect(pathForView("observability")).toBe("/observability");
+    expect(isAppPath("/observability")).toBe(true);
+    expect(normalizeAppView("observability")).toBe("discover");
+  });
+
   it("never makes My Taste the start page", () => {
     expect(normalizeAppView("taste")).toBe("discover");
   });

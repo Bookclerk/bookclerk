@@ -34,7 +34,8 @@ pub const QUERY_MEMORY_BYTES: usize = 128 * 1024 * 1024;
 /// Room left in the reply for the closing bracket.
 const REPLY_SLACK: usize = 16;
 
-/// A session that refuses anything but reads, with the memory cap.
+/// A session that refuses anything but reads, with the memory cap and
+/// the store's own functions.
 fn session() -> Result<SessionContext, PluginError> {
     let config = SessionConfig::new()
         .with_target_partitions(1)
@@ -43,7 +44,9 @@ fn session() -> Result<SessionContext, PluginError> {
         .with_memory_limit(QUERY_MEMORY_BYTES, 1.0)
         .build_arc()
         .map_err(|err| PluginError::internal(format!("query engine: {err}")))?;
-    Ok(SessionContext::new_with_config_rt(config, runtime))
+    let ctx = SessionContext::new_with_config_rt(config, runtime);
+    ctx.register_udf(crate::functions::Attribute::udf());
+    Ok(ctx)
 }
 
 /// The options every query runs under: no DDL, no DML, no `SET`.
@@ -372,6 +375,150 @@ mod tests {
             String::from_utf8(rows.rows).expect("utf8"),
             r#"[["sum",7.0,true,"NaN",1]]"#
         );
+    }
+
+    #[tokio::test]
+    async fn attributes_read_by_key() {
+        let rows = run(
+            "SELECT attribute(attributes, 'job') AS job, attribute(attributes, 'none') AS none, \
+             attribute('{\"a\":1}', 'a') AS literal FROM logs",
+            logs(&[1]),
+            10,
+        )
+        .await
+        .expect("run");
+        assert_eq!(
+            String::from_utf8(rows.rows).expect("utf8"),
+            r#"[["scan",null,"1"]]"#
+        );
+    }
+
+    /// The built-in metrics as the host sends them: cumulative, from a
+    /// process that started at 30 s, with `total` of everything at `time`.
+    fn builtin_metrics(time: u64, total: u64) -> Vec<u8> {
+        use crate::decode::tests::{kv, resource};
+        use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
+        use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
+        use opentelemetry_proto::tonic::metrics::v1::{
+            metric, number_data_point, Histogram, HistogramDataPoint, Metric, NumberDataPoint,
+            ResourceMetrics, ScopeMetrics, Sum,
+        };
+        use prost::Message;
+
+        let start = 30_000_000_000;
+        let int = |key: &str, value: i64| KeyValue {
+            key: key.into(),
+            value: Some(AnyValue {
+                value: Some(any_value::Value::IntValue(value)),
+            }),
+            ..KeyValue::default()
+        };
+        let counter = |name: &str, attributes: Vec<KeyValue>| Metric {
+            name: name.into(),
+            data: Some(metric::Data::Sum(Sum {
+                data_points: vec![NumberDataPoint {
+                    time_unix_nano: time,
+                    start_time_unix_nano: start,
+                    value: Some(number_data_point::Value::AsInt(
+                        i64::try_from(total).expect("small"),
+                    )),
+                    attributes,
+                    ..NumberDataPoint::default()
+                }],
+                aggregation_temporality: 2,
+                is_monotonic: true,
+            })),
+            ..Metric::default()
+        };
+        // Every call takes 250 ms.
+        let histogram = |name: &str, attributes: Vec<KeyValue>| Metric {
+            name: name.into(),
+            unit: "s".into(),
+            data: Some(metric::Data::Histogram(Histogram {
+                data_points: vec![HistogramDataPoint {
+                    time_unix_nano: time,
+                    start_time_unix_nano: start,
+                    count: total,
+                    sum: Some(0.25 * f64::from(u32::try_from(total).expect("small"))),
+                    attributes,
+                    ..HistogramDataPoint::default()
+                }],
+                aggregation_temporality: 2,
+            })),
+            ..Metric::default()
+        };
+        let work = || vec![kv("kind", "job"), kv("outcome", "ok")];
+        let metrics = vec![
+            counter("bookclerk.invocations", work()),
+            histogram("bookclerk.invocation.duration", work()),
+            histogram(
+                "http.server.request.duration",
+                vec![
+                    kv("http.route", "/api/jobs"),
+                    int("http.response.status_code", 200),
+                ],
+            ),
+            histogram(
+                "bookclerk.job.duration",
+                vec![kv("kind", "scan"), kv("outcome", "ok")],
+            ),
+            counter(
+                "bookclerk.observability.dropped",
+                vec![kv("destination", "otlp"), kv("signal", "logs")],
+            ),
+        ];
+        ExportMetricsServiceRequest {
+            resource_metrics: vec![ResourceMetrics {
+                resource: resource(),
+                scope_metrics: vec![ScopeMetrics {
+                    metrics,
+                    ..ScopeMetrics::default()
+                }],
+                ..ResourceMetrics::default()
+            }],
+        }
+        .encode_to_vec()
+    }
+
+    /// The web app's built-in dashboards run on the store and answer each
+    /// bucket's share of a cumulative series.
+    #[tokio::test]
+    async fn the_built_in_dashboards_answer_per_bucket_values() {
+        let dashboards: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../ui/src/lib/observability-dashboards.json"
+        ))
+        .expect("dashboards");
+        let first = decode(Table::Metrics, &builtin_metrics(60_000_000_000, 2)).expect("decode");
+        let second = decode(Table::Metrics, &builtin_metrics(180_000_000_000, 5)).expect("decode");
+        let panels = dashboards["panels"].as_array().expect("panels");
+        assert!(!panels.is_empty());
+        let mut answers = BTreeMap::new();
+        for panel in panels {
+            let sql = panel["sql"]
+                .as_str()
+                .expect("sql")
+                .replace("{bucket}", "1 minute")
+                .replace("{start}", "1970-01-01T00:00:00Z");
+            let tables = BTreeMap::from([(Table::Metrics, vec![first.clone(), second.clone()])]);
+            let rows = run(&sql, tables, 100).await.expect(&sql);
+            assert_eq!(rows.columns, ["bucket", "series", "value"], "{sql}");
+            let id = panel["id"].as_str().expect("id").to_string();
+            answers.insert(id, String::from_utf8(rows.rows).expect("utf8"));
+        }
+        let counted = r#"[["1970-01-01T00:01:00Z","ok",2.0],["1970-01-01T00:03:00Z","ok",3.0]]"#;
+        assert_eq!(answers["invocations"], counted);
+        assert_eq!(
+            answers["web-requests"],
+            counted.replace("\"ok\"", "\"2xx\"")
+        );
+        assert_eq!(
+            answers["dropped"],
+            counted.replace("\"ok\"", "\"otlp logs\"")
+        );
+        let timed =
+            r#"[["1970-01-01T00:01:00Z","job",250.0],["1970-01-01T00:03:00Z","job",250.0]]"#;
+        assert_eq!(answers["invocation-time"], timed);
+        assert_eq!(answers["job-time"], timed.replace("\"job\"", "\"scan\""));
     }
 
     #[test]

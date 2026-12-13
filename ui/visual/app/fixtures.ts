@@ -1011,6 +1011,212 @@ export type Routes = Record<string, (body: unknown) => Answer>;
  * @param viewer - Owner or operator.
  * @returns The routes.
  */
+/** The trace the sample Observability page opens. */
+export const SAMPLE_TRACE = "4bf92f3577b34da6a3ce929d0e0e4736";
+
+/**
+ * A time some milliseconds before NOW, as the observability store writes
+ * times (RFC 3339 with nanoseconds).
+ *
+ * @param ms - Milliseconds before NOW.
+ * @returns The time.
+ */
+function storeTime(ms: number): string {
+  return new Date(NOW_MS - ms).toISOString().replace("Z", "000000Z");
+}
+
+/**
+ * The store's answer to one Observability page query: per-bucket values
+ * for a chart (the query names `AS bucket`), else the newest records of
+ * the table it reads.
+ *
+ * @param body - The request body.
+ * @returns The answer.
+ */
+function observabilityAnswer(body: unknown): Answer {
+  const request = (body ?? {}) as { sql?: string; start?: string };
+  const sql = request.sql ?? "";
+  const reply = (columns: string[], rows: unknown[][]) => ({
+    json: { store: "store", columns, rows, truncated: false, partial: [] },
+  });
+  if (sql.includes("AS bucket")) {
+    const start = Date.parse(request.start ?? "") || NOW_MS - 3_600_000;
+    const width = /INTERVAL '(\d+) (second|minute|hour)/.exec(sql);
+    const unit =
+      { second: 1000, minute: 60_000, hour: 3_600_000 }[width?.[2] ?? "minute"] ?? 60_000;
+    const step = Number(width?.[1] ?? 1) * unit;
+    const series = sql.includes("bookclerk.invocations")
+      ? ["ok", "exception"]
+      : sql.includes("http.server")
+        ? ["2xx", "4xx"]
+        : sql.includes("duration")
+          ? ["job", "request", "plugin call"]
+          : sql.includes("dropped")
+            ? []
+            : ["INFO", "WARN", "ERROR"];
+    const timed = sql.includes("AS added_calls");
+    const rows: unknown[][] = [];
+    let i = 0;
+    for (let at = Math.ceil(start / step) * step; at < NOW_MS; at += step, i += 1) {
+      series.forEach((name, n) => {
+        const wave = Math.round(10 * (1 + Math.sin(i / 4 + n)));
+        const value = timed ? 40 + 30 * n + wave : Math.max(0, wave * (3 - n) - n);
+        rows.push([new Date(at).toISOString(), name, value]);
+      });
+    }
+    return reply(["bucket", "series", "value"], rows);
+  }
+  if (sql.includes("FROM spans")) {
+    return reply(
+      ["start_time", "name", "duration_ms", "status_code", "service", "plugin", "trace_id"],
+      [
+        [
+          storeTime(4_000),
+          "GET /api/library/works",
+          182.4,
+          "unset",
+          "bookclerk",
+          null,
+          SAMPLE_TRACE,
+        ],
+        [
+          storeTime(65_000),
+          "job scan",
+          2410.7,
+          "error",
+          "bookclerk",
+          "libro",
+          "9c1e5b7d4e8a9c0f1a2b3c4d5e6f7a8b",
+        ],
+      ],
+    );
+  }
+  if (sql.includes("FROM metrics")) {
+    return reply(
+      ["time", "name", "kind", "value", "count", "unit", "attributes"],
+      [
+        [
+          storeTime(10_000),
+          "bookclerk.invocations",
+          "sum",
+          1204,
+          null,
+          "",
+          '{"kind":"request","outcome":"ok"}',
+        ],
+      ],
+    );
+  }
+  return reply(
+    ["time", "level", "body", "service", "plugin", "trace_id"],
+    [
+      [storeTime(4_000), "INFO", "listed 25 works", "bookclerk", null, SAMPLE_TRACE],
+      [
+        storeTime(65_000),
+        "ERROR",
+        "scan failed: the store asked to sign in again",
+        "bookclerk",
+        "libro",
+        "9c1e5b7d4e8a9c0f1a2b3c4d5e6f7a8b",
+      ],
+      [
+        storeTime(70_000),
+        "WARN",
+        "retrying the library page after 2 s",
+        "bookclerk",
+        "libro",
+        null,
+      ],
+    ],
+  );
+}
+
+/**
+ * The sample trace: a web request that read the library and asked a
+ * storefront plugin, with one log line, and a node that didn't answer.
+ *
+ * @returns The answer.
+ */
+function observabilityTrace(): Answer {
+  const columns = [
+    "start_time",
+    "duration_ns",
+    "trace_id",
+    "span_id",
+    "parent_span_id",
+    "name",
+    "kind",
+    "status_code",
+    "status_message",
+    "service",
+    "plugin",
+    "attributes",
+  ];
+  const span = (
+    offset: number,
+    ms: number,
+    id: string,
+    parent: string | null,
+    name: string,
+    plugin: string | null,
+    status = "unset",
+  ) => [
+    storeTime(4_000 - offset),
+    ms * 1_000_000,
+    SAMPLE_TRACE,
+    id,
+    parent,
+    name,
+    "internal",
+    status,
+    status === "error" ? "deadline exceeded" : null,
+    "bookclerk",
+    plugin,
+    '{"http.route":"/api/library/works"}',
+  ];
+  return {
+    json: {
+      store: "store",
+      spans: {
+        columns,
+        rows: [
+          span(0, 182.4, "00f067aa0ba902b7", null, "GET /api/library/works", null),
+          span(3, 41.2, "1a2b3c4d5e6f7081", "00f067aa0ba902b7", "db batch", null),
+          span(
+            48,
+            120.5,
+            "2b3c4d5e6f708192",
+            "00f067aa0ba902b7",
+            "plugin call libro.lookup",
+            "libro",
+            "error",
+          ),
+          span(60, 88, "3c4d5e6f708192a3", "2b3c4d5e6f708192", "fetch libro.fm", "libro"),
+        ],
+        truncated: false,
+      },
+      logs: {
+        columns: ["time", "level", "body", "service", "plugin", "span_id", "trace_id"],
+        rows: [
+          [
+            storeTime(3_880),
+            "WARN",
+            "lookup took longer than its deadline",
+            "bookclerk",
+            "libro",
+            "2b3c4d5e6f708192",
+            SAMPLE_TRACE,
+          ],
+        ],
+        truncated: false,
+      },
+      partial: [
+        { node: "6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b", reason: "did not answer within 8 s" },
+      ],
+    },
+  };
+}
+
 function signedIn(viewer: "owner" | "operator"): Routes {
   const operator = viewer === "operator";
   return {
@@ -1311,6 +1517,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         ],
       },
     }),
+    "POST /api/observability/query": (body) => observabilityAnswer(body),
     "GET /api/library-status": () => ({
       json: {
         library: {
@@ -1992,6 +2199,9 @@ export function answer(
       return {
         json: { plugin_instance_id: id, provisioning: id === "s3-default" ? S3_SETUP : null },
       };
+    }
+    if (method === "GET" && pathname === `/api/observability/traces/${SAMPLE_TRACE}`) {
+      return observabilityTrace();
     }
     const report = /^\/api\/diagnostics\/reports\/([^/]+)$/.exec(pathname);
     if (method === "GET" && report)

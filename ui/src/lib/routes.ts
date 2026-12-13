@@ -33,6 +33,7 @@ const APP_PATHS = new Set([
   "/taste",
   "/accounts",
   "/library-status",
+  "/observability",
   "/settings",
   "/invite",
   // Join a library: the library's consent page, and the joining install's
@@ -186,6 +187,8 @@ export function viewFromPath(pathname: string): AppView | null {
       return "accounts";
     case "/library-status":
       return "status";
+    case "/observability":
+      return "observability";
     case "/settings":
       return "settings";
     default:
@@ -214,6 +217,8 @@ export function pathForView(view: AppView): string {
     case "status":
       // `/status` is the daemon's legacy JSON status route.
       return "/library-status";
+    case "observability":
+      return "/observability";
     case "settings":
       return "/settings";
   }
