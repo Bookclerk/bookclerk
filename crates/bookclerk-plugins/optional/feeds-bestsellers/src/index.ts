@@ -40,7 +40,7 @@ import { VERSION } from "./version.ts";
 /** How one request is made; tests pass their own. */
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
-/** The instance's settings, read from `CONFIG` and `SECRETS`. */
+/** The instance's settings, read from `CONFIG`. */
 export interface Settings {
   /** Whether the ABA lists are on. */
   aba: boolean;
@@ -57,10 +57,7 @@ export interface Settings {
  * @param env - The bindings.
  * @returns The settings.
  */
-export function settingsOf(env: {
-  CONFIG?: Record<string, unknown>;
-  SECRETS?: Record<string, string>;
-}): Settings {
+export function settingsOf(env: { CONFIG?: Record<string, unknown> }): Settings {
   const config = env.CONFIG ?? {};
   const country = config["apple_country"];
   const out: Settings = {
