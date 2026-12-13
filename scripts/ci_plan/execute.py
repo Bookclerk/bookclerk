@@ -2136,14 +2136,15 @@ def refresh_cached_build_times(target: Path, now_ns: int | None = None) -> int:
                 continue
             if child.name == "tests":
                 for nested in ("target", "trybuild"):
-                    if (child / nested).is_dir():
+                    if (child / nested).is_dir() and not (child / nested).is_symlink():
                         walk(child / nested)
                 for entry in child.iterdir():
                     touch(entry)
             elif any((child / name).exists() for name in CACHED_PROFILE_DIRS):
                 for name in CACHED_PROFILE_DIRS:
-                    if (child / name).is_dir():
-                        for entry in (child / name).iterdir():
+                    kept = child / name
+                    if kept.is_dir() and not kept.is_symlink():
+                        for entry in kept.iterdir():
                             touch(entry)
             else:
                 walk(child)
