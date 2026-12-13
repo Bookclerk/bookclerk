@@ -219,3 +219,75 @@ export async function importTick(state: ImportState, deps: TickDeps): Promise<Im
     }
   }
 }
+
+/** Ticks in a row that may throw (a storage or transport error) before the run fails. */
+export const MAX_ERRORS = 6;
+
+/** Seconds between ticks while the job runs. */
+export const TICK_SECONDS = 600;
+
+/** Seconds before a tick that threw is tried again. */
+export const RETRY_SECONDS = 60;
+
+/** What a tick needs from its Durable Object. */
+export interface TickHost extends TickDeps {
+  /** Reads the saved state; undefined before the first run. */
+  load(): Promise<ImportState | undefined>;
+  /** Saves the state. */
+  save(state: ImportState): Promise<void>;
+  /** Schedules the next tick in this many seconds. */
+  schedule(seconds: number): Promise<void>;
+  /** Reads the count of ticks in a row that threw (0 when none). */
+  errors(): Promise<number>;
+  /** Saves the count of ticks in a row that threw; 0 clears it. */
+  setErrors(count: number): Promise<void>;
+  /** Stops the Container once the run has ended. */
+  end(state: ImportState): Promise<void>;
+}
+
+/**
+ * Saves a step's outcome and schedules the next tick, or ends the run.
+ *
+ * @param host - The object's storage, scheduler and Container.
+ * @param next - Where the run is now.
+ */
+async function settle(host: TickHost, next: ImportState): Promise<void> {
+  await host.save(next);
+  if (next.phase === "running" || next.phase === "copying") {
+    await host.schedule(next.phase === "copying" ? 1 : TICK_SECONDS);
+    await host.setErrors(0);
+    return;
+  }
+  await host.setErrors(0);
+  await host.end(next);
+}
+
+/**
+ * Runs one tick: one step, its checkpoint and the next tick's schedule.
+ *
+ * A step or checkpoint that throws (a storage or transport error) is
+ * retried from the last saved state, which a batch copied again overwrites
+ * with the same bytes. The retry is scheduled before anything else can
+ * throw, so a failing count or checkpoint write still leaves the run a
+ * next tick; a tick that finds the run ended does nothing. MAX_ERRORS
+ * throws in a row fail the run.
+ *
+ * @param host - The object's storage, scheduler, Container and bucket.
+ * @throws When the retry itself cannot be scheduled, or when the count or
+ *   the failed state cannot be saved after the retry was scheduled.
+ */
+export async function runTick(host: TickHost): Promise<void> {
+  const state = await host.load();
+  if (state === undefined || state.phase === "published" || state.phase === "failed") return;
+  try {
+    await settle(host, await importTick(state, host));
+  } catch (error) {
+    await host.schedule(RETRY_SECONDS);
+    const errors = (await host.errors()) + 1;
+    if (errors < MAX_ERRORS) {
+      await host.setErrors(errors);
+      return;
+    }
+    await settle(host, { phase: "failed", generation: state.generation, error: String(error) });
+  }
+}

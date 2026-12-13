@@ -11,11 +11,16 @@ import { factFilePath, FACTS_MANIFEST_KEY, parseFactManifest } from "./wikidata-
 import {
   COPY_BATCH,
   importTick,
+  MAX_ERRORS,
   MAX_FILE_BYTES,
   parseJobStart,
   readBounded,
+  RETRY_SECONDS,
+  runTick,
+  TICK_SECONDS,
   type ImportState,
   type TickDeps,
+  type TickHost,
 } from "./wikidata-job-protocol.ts";
 
 /** Facts files the fake job serves: more than one copy batch. */
@@ -206,5 +211,143 @@ describe("Wikidata import steps", () => {
       next: 0,
     };
     assert.equal((await importTick(huge, fake({}).deps)).phase, "failed");
+  });
+});
+
+/** Which host call throws, and how many times. */
+interface Faults {
+  step?: number;
+  save?: number;
+  errors?: number;
+  setErrors?: number;
+}
+
+/**
+ * A fake Durable Object around a fake job, with injected throws.
+ *
+ * @param state - The saved state.
+ * @param faults - Calls that throw, each the given number of times.
+ * @param status - What the job's /status answers.
+ * @returns The host and what it recorded.
+ */
+function objectHost(
+  state: ImportState | undefined,
+  faults: Faults = {},
+  status: unknown = { state: "done", generation: "wd-1" },
+): {
+  host: TickHost;
+  saved: () => ImportState | undefined;
+  schedules: number[];
+  ended: ImportState[];
+  count: () => number;
+} {
+  let current = state;
+  let count = 0;
+  const left = { ...faults };
+  const fault = (name: keyof Faults): void => {
+    const n = left[name] ?? 0;
+    if (n > 0) {
+      left[name] = n - 1;
+      throw new Error(`${name} failed`);
+    }
+  };
+  const schedules: number[] = [];
+  const ended: ImportState[] = [];
+  const { deps } = fake(status);
+  const host: TickHost = {
+    get: async (path) => {
+      fault("step");
+      return deps.get(path);
+    },
+    put: deps.put,
+    load: async () => current,
+    save: async (next) => {
+      fault("save");
+      current = next;
+    },
+    schedule: async (seconds) => {
+      schedules.push(seconds);
+    },
+    errors: async () => {
+      fault("errors");
+      return count;
+    },
+    setErrors: async (n) => {
+      fault("setErrors");
+      count = n;
+    },
+    end: async (final) => {
+      ended.push(final);
+    },
+  };
+  return { host, saved: () => current, schedules, ended, count: () => count };
+}
+
+describe("Wikidata import ticks", () => {
+  const running: ImportState = { phase: "running", generation: "wd-1" };
+
+  it("does nothing before a run or after one ended", async () => {
+    for (const state of [
+      undefined,
+      { phase: "failed", generation: "wd-1", error: "x" },
+      { phase: "published", generation: "wd-1", files: 1 },
+    ] satisfies (ImportState | undefined)[]) {
+      const o = objectHost(state);
+      await runTick(o.host);
+      assert.deepEqual(o.schedules, []);
+      assert.deepEqual(o.ended, []);
+    }
+  });
+
+  it("runs to published, scheduling each next tick", async () => {
+    const o = objectHost(running);
+    for (let i = 0; i < 100 && o.ended.length === 0; i++) await runTick(o.host);
+    assert.equal(o.saved()?.phase, "published");
+    assert.equal(o.ended.length, 1);
+    assert.ok(o.schedules.every((s) => s === 1));
+  });
+
+  it("waits TICK_SECONDS while the job runs", async () => {
+    const o = objectHost(running, {}, { state: "running", generation: "wd-1" });
+    await runTick(o.host);
+    assert.deepEqual(o.schedules, [TICK_SECONDS]);
+  });
+
+  it("keeps a next tick when the step, checkpoint or count write throws", async () => {
+    for (const faults of [
+      { step: 1 },
+      { save: 1 },
+      { step: 1, setErrors: 1 },
+      { step: 1, errors: 1 },
+    ]) {
+      const o = objectHost(running, faults);
+      await runTick(o.host).catch(() => undefined);
+      assert.equal(o.schedules.at(-1), RETRY_SECONDS, JSON.stringify(faults));
+      for (let i = 0; i < 100 && o.ended.length === 0; i++)
+        await runTick(o.host).catch(() => undefined);
+      assert.equal(o.saved()?.phase, "published", JSON.stringify(faults));
+      assert.equal(o.count(), 0);
+    }
+  });
+
+  it("fails the run after MAX_ERRORS throws in a row", async () => {
+    const o = objectHost(running, { step: MAX_ERRORS });
+    for (let i = 0; i < MAX_ERRORS; i++) await runTick(o.host);
+    const state = o.saved();
+    assert.equal(state?.phase, "failed");
+    assert.equal(o.ended.length, 1);
+    assert.equal(o.schedules.filter((s) => s === RETRY_SECONDS).length, MAX_ERRORS);
+    await runTick(o.host);
+    assert.equal(o.ended.length, 1);
+  });
+
+  it("still has a retry when saving the failed state throws", async () => {
+    const o = objectHost(running, { step: MAX_ERRORS, save: 1 });
+    for (let i = 0; i < MAX_ERRORS - 1; i++) await runTick(o.host);
+    await assert.rejects(runTick(o.host));
+    assert.equal(o.saved()?.phase, "running");
+    assert.equal(o.schedules.at(-1), RETRY_SECONDS);
+    for (let i = 0; i < 100 && o.ended.length === 0; i++) await runTick(o.host);
+    assert.equal(o.saved()?.phase, "published");
   });
 });

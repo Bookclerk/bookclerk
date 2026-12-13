@@ -12,25 +12,16 @@
 import { Container } from "@cloudflare/containers";
 
 import type { Env } from "./worker.ts";
-import { importTick, type ImportState } from "./wikidata-job-protocol.ts";
+import { runTick, TICK_SECONDS, type ImportState } from "./wikidata-job-protocol.ts";
 
 /** The job's port inside the Container (scripts/wikidata-job.ts). */
 const JOB_PORT = 8080;
-
-/** Seconds between ticks. */
-const TICK_SECONDS = 600;
 
 /** Storage key of the current run's state. */
 const STATE_KEY = "run";
 
 /** Storage key of the count of ticks in a row that threw. */
 const ERRORS_KEY = "errors";
-
-/** Ticks in a row that may throw (a storage or transport error) before the run fails. */
-const MAX_ERRORS = 6;
-
-/** Seconds before a tick that threw is tried again. */
-const RETRY_SECONDS = 60;
 
 /** The Wikidata import's Container and its run. */
 export class WikidataImport extends Container<Env> {
@@ -67,48 +58,29 @@ export class WikidataImport extends Container<Env> {
     return state;
   }
 
-  /** One tick of the run; scheduled by begin() and by itself. */
+  /** One tick of the run (runTick); scheduled by begin() and by itself. */
   async tick(): Promise<void> {
-    const state = await this.ctx.storage.get<ImportState>(STATE_KEY);
-    if (state === undefined) return;
-    try {
-      const next = await importTick(state, {
-        get: (path) => this.containerFetch(`http://job${path}`, {}, JOB_PORT),
-        put: async (key, bytes) => {
-          await this.env.CATALOG.put(key, bytes);
-        },
-      });
-      await this.settle(next);
-    } catch (error) {
-      // A storage or transport error, in the step or in saving its
-      // checkpoint: the retry starts from the last saved state, which a
-      // batch copied again overwrites with the same bytes. A tick that
-      // keeps throwing fails the run.
-      const errors = ((await this.ctx.storage.get<number>(ERRORS_KEY)) ?? 0) + 1;
-      if (errors < MAX_ERRORS) {
-        await this.schedule(RETRY_SECONDS, "tick");
-        await this.ctx.storage.put(ERRORS_KEY, errors);
-        return;
-      }
-      await this.settle({ phase: "failed", generation: state.generation, error: String(error) });
-    }
-  }
-
-  /**
-   * Saves a tick's outcome and schedules the next one, or ends the run.
-   *
-   * @param next - Where the run is now.
-   */
-  private async settle(next: ImportState): Promise<void> {
-    await this.ctx.storage.put(STATE_KEY, next);
-    if (next.phase === "running" || next.phase === "copying") {
-      await this.schedule(next.phase === "copying" ? 1 : TICK_SECONDS, "tick");
-      await this.ctx.storage.delete(ERRORS_KEY);
-      return;
-    }
-    await this.ctx.storage.delete(ERRORS_KEY);
-    console.log(JSON.stringify({ wikidata: next }));
-    await this.stop();
+    const storage = this.ctx.storage;
+    await runTick({
+      load: () => storage.get<ImportState>(STATE_KEY),
+      save: (state) => storage.put(STATE_KEY, state),
+      schedule: async (seconds) => {
+        await this.schedule(seconds, "tick");
+      },
+      errors: async () => (await storage.get<number>(ERRORS_KEY)) ?? 0,
+      setErrors: async (count) => {
+        if (count === 0) await storage.delete(ERRORS_KEY);
+        else await storage.put(ERRORS_KEY, count);
+      },
+      end: async (state) => {
+        console.log(JSON.stringify({ wikidata: state }));
+        await this.stop();
+      },
+      get: (path) => this.containerFetch(`http://job${path}`, {}, JOB_PORT),
+      put: async (key, bytes) => {
+        await this.env.CATALOG.put(key, bytes);
+      },
+    });
   }
 
   /** A Container that stops while a run is going fails the run. */
