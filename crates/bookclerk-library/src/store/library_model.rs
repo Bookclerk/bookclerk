@@ -1706,6 +1706,53 @@ impl LibraryStore {
         self.catalog_work_for_listing(&listing).await
     }
 
+    /// Writes the work identifiers `plan` attaches to the existing work
+    /// `work_id`; an identifier another work already holds stays with it.
+    ///
+    /// # Arguments
+    ///
+    /// * `plan` - The resolver's plan for a listing that reached `work_id`.
+    /// * `work_id` - The stored work.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError`] when the write fails.
+    async fn attach_planned_work_identifiers(
+        &self,
+        plan: &resolve::Plan,
+        work_id: &str,
+    ) -> Result<()> {
+        use crate::control_plane::batch::{exec, text};
+        let now = now_str();
+        let statements: Vec<_> = plan
+            .work_identifiers
+            .iter()
+            .filter(|row| row.work_id == work_id)
+            .map(|row| {
+                exec(
+                    "INSERT OR IGNORE INTO work_identifiers (scheme, value, work_id, created_at) \
+                     VALUES (?, ?, ?, ?)",
+                    vec![
+                        text(row.key.scheme.as_str()),
+                        text(&row.key.value),
+                        text(work_id),
+                        text(&now),
+                    ],
+                )
+            })
+            .collect();
+        if statements.is_empty() {
+            return Ok(());
+        }
+        let operation_id = format!("work-identifiers-{}", Uuid::new_v4());
+        self.execute_host_batch(crate::control_plane::batch::request(
+            &operation_id,
+            statements,
+        ))
+        .await?;
+        Ok(())
+    }
+
     /// The work `listing` belongs to, made as a catalog work when the
     /// library has none: what [`Self::work_for_wish`] does for a wish's
     /// query, for any listing (a metadata provider's edition placed by the
@@ -1739,6 +1786,11 @@ impl LibraryStore {
             .is_none()
             .then(|| plan.listing.edition_id.clone());
         if let Some(work_id) = planned_work_id(&plan, &snapshot) {
+            // An existing work the listing reached keeps the work-level
+            // identifiers it lacked (an Open Library work id), so a later
+            // listing naming them joins it by identifier.
+            self.attach_planned_work_identifiers(&plan, &work_id)
+                .await?;
             return Ok((work_id, edition));
         }
         let Some(planned) = &plan.new_work else {
@@ -3272,6 +3324,31 @@ mod store_tests {
                     .unwrap();
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_reached_work_gains_the_listings_work_id() {
+        let store = self::store().await;
+        let first = resolve::Listing::from_draft(&dune("openlibrary", "9780593288368")).unwrap();
+        let (work, _) = store.catalog_work_for_listing(&first).await.unwrap();
+        let mut draft = dune("openlibrary", "9780593288368");
+        draft.identifiers.push((
+            resolve::IdentifierScheme::OpenLibraryWork,
+            "OL893415W".into(),
+            None,
+        ));
+        let again = resolve::Listing::from_draft(&draft).unwrap();
+        let (reached, _) = store.catalog_work_for_listing(&again).await.unwrap();
+        assert_eq!(reached, work);
+        let rows = work_identifiers::Entity::find()
+            .all(&store.db)
+            .await
+            .unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r.value == "OL893415W" && r.work_id == work),
+            "{rows:?}"
+        );
     }
 
     /// A Dune audiobook draft sold by `plugin` as `product`.
