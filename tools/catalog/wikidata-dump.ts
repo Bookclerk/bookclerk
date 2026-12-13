@@ -237,19 +237,15 @@ export function parseEntityLine(line: string): WikidataParse {
   const claims = isObject(v["claims"]) ? v["claims"] : {};
   const values = (p: string): unknown[] => statements(claims, p).map((s) => s.value);
 
-  const identifiers = [
-    ...list(values("P648"), (x) => (typeof x === "string" ? normalize("olid", x) : undefined)),
+  // Normalized to strings first, so repeats collapse before the cap counts them.
+  const identifiers: Identifier[] = [
+    ...list(values("P648"), (x) =>
+      typeof x === "string" ? normalize("olid", x)?.value : undefined,
+    ).map((value): Identifier => ({ scheme: "olid", value })),
     ...list([...values("P212"), ...values("P957")], (x) =>
-      typeof x === "string" ? normalize("isbn", x) : undefined,
-    ),
+      typeof x === "string" ? normalize("isbn", x)?.value : undefined,
+    ).map((value): Identifier => ({ scheme: "isbn", value })),
   ];
-  const seen = new Set<string>();
-  const uniqueIds = identifiers.filter((id) => {
-    const k = `${id.scheme}:${id.value}`;
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
 
   const series: SeriesLink[] = [];
   for (const s of statements(claims, "P179")) {
@@ -276,7 +272,7 @@ export function parseEntityLine(line: string): WikidataParse {
     ...(name === undefined ? {} : { label: name }),
     ...(wikipedia === undefined ? {} : { wikipedia }),
     instanceOf: list(values("P31"), itemId),
-    identifiers: uniqueIds,
+    identifiers,
     authors: list(values("P50"), itemId),
     series,
     genres: list(values("P136"), itemId),

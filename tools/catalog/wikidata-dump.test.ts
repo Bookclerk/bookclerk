@@ -97,4 +97,21 @@ describe("Wikidata dump lines", () => {
       undefined,
     );
   });
+
+  it("collapses repeated identifiers before the list cap", () => {
+    const olid = (value: string): unknown => ({
+      mainsnak: { snaktype: "value", datavalue: { value } },
+      rank: "normal",
+    });
+    const line = JSON.stringify({
+      type: "item",
+      id: "Q1",
+      claims: { P648: [...Array.from({ length: 70 }, () => olid("OL1A")), olid("OL2W")] },
+    });
+    const book = parseBookLine(line);
+    assert.deepEqual(book?.identifiers, [
+      { scheme: "olid", value: "OL1A" },
+      { scheme: "olid", value: "OL2W" },
+    ]);
+  });
 });

@@ -9,7 +9,7 @@
 // series they link to; the second writes linked.jsonl with those. Each line is one
 // entity as parseEntityLine yields it. The linked ids are held in memory.
 
-import { createReadStream, createWriteStream, mkdirSync } from "node:fs";
+import { createReadStream, createWriteStream, mkdirSync, type WriteStream } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { createGunzip } from "node:zlib";
@@ -33,6 +33,16 @@ function lines(): AsyncIterable<string> {
   });
 }
 
+/**
+ * Writes one line, waiting while the stream's buffer is full.
+ *
+ * @param sink - The output.
+ * @param line - The line, newline included.
+ */
+async function write(sink: WriteStream, line: string): Promise<void> {
+  if (!sink.write(line)) await new Promise((resolve) => sink.once("drain", resolve));
+}
+
 const linked = new Set<string>();
 const books = createWriteStream(join(outFolder, "books.jsonl"));
 let read = 0;
@@ -43,7 +53,7 @@ for await (const line of lines()) {
   const book = parseBookLine(line);
   if (book === undefined) continue;
   kept++;
-  books.write(`${JSON.stringify(book)}\n`);
+  await write(books, `${JSON.stringify(book)}\n`);
   for (const id of linkedIds(book)) linked.add(id);
 }
 books.end();
@@ -68,7 +78,7 @@ for await (const line of lines()) {
   const parsed = parseEntityLine(line);
   if (!parsed.ok || !linked.has(parsed.entity.qid)) continue;
   kept++;
-  out.write(`${JSON.stringify(parsed.entity)}\n`);
+  await write(out, `${JSON.stringify(parsed.entity)}\n`);
 }
 out.end();
 console.log(JSON.stringify({ pass: 2, lines: read, linked: kept, ms: Date.now() - started }));
