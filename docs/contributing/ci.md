@@ -491,17 +491,20 @@ ones. Until the next `main` push saves the new key, runs build that cache
 cold.
 
 A run whose key differs from the saved one (a pull request or merge group
-that changes `Cargo.lock` or a manifest) restores the closest saved key, and
+that changes `Cargo.lock` or a manifest) restores the closest saved key.
 rust-cache then deletes every entry of a profile's `build`, `.fingerprint`
-and `deps` directories modified more than a week before. A `main` push keeps
-the dependencies it restored with the dates they were first compiled, so a
-week after the last cold build every such run compiled all of them again:
-about 1,300 crates, which in December 2026 pushed the Windows and macOS
-merge-queue legs past their 75-minute limit. So once a build-only run has
-built, `ci-exec.py run` dates those entries to one moment
-(`refresh_cached_build_times` in `scripts/ci_plan/execute.py`), and the week
-counts from the save. A key that stays unchanged for more than a week still
-ages, until the next lockfile or manifest change on `main` saves a new one.
+and `deps` directories modified more than a week before.
+
+A `main` push used to keep the dependencies it restored with the dates they
+were first compiled. So a week after the last cold build, every such run
+compiled about 1,300 crates again, which in December 2026 pushed the Windows
+and macOS merge-queue legs past their 75-minute limit.
+
+Now, once a build-only run has built, `ci-exec.py run` dates those entries to
+one moment (`refresh_cached_build_times` in `scripts/ci_plan/execute.py`), so
+the week counts from the save. A key that stays unchanged on `main` for more
+than a week still ages, until the next lockfile or manifest change saves a
+new one.
 
 The digest doesn't see inside a cargo alias (`cargo build-app` and
 `cargo install-platform` run `bookclerk-dev`). A change to what those
