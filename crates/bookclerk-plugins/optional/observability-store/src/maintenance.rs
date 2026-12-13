@@ -227,13 +227,17 @@ pub fn plan(
 /// already rolled up carries its count, least and greatest value, so
 /// rolling an hour up again (after a late file) weighs it by its count and
 /// keeps its extremes. The mean adds each value times its share of the
-/// series' weight, so finite values never overflow on the way.
+/// series' weight, so finite values don't overflow on the way, and is held
+/// between the least and greatest value, which rounding at the edge of the
+/// `f64` range could otherwise push it past.
 const ROLLUP_SQL: &str = "SELECT \
     max(time) AS time, \
     CASE WHEN kind = 'gauge' OR temporality = 'delta' THEN min(start_time) \
          ELSE last_value(start_time ORDER BY time) END AS start_time, \
     name, unit, kind, \
-    CASE WHEN kind = 'gauge' THEN sum(weighted) \
+    CASE WHEN kind = 'gauge' \
+         THEN least(greatest(sum(weighted), min(coalesce(min, value))), \
+                    max(coalesce(max, value))) \
          WHEN temporality = 'delta' THEN sum(value) \
          ELSE last_value(value ORDER BY time) END AS value, \
     CASE WHEN kind = 'gauge' THEN sum(weight) \
@@ -548,11 +552,10 @@ mod tests {
             decode(Table::Metrics, &metrics_request(1_796_810_400_000_000_000)).expect("decode");
         let index = points.schema().index_of("value").expect("value");
         let mut columns = points.columns().to_vec();
-        columns[index] = Arc::new(Float64Array::from(vec![1e308; points.num_rows()]));
+        columns[index] = Arc::new(Float64Array::from(vec![f64::MAX; points.num_rows()]));
         let huge = RecordBatch::try_new(points.schema(), columns).expect("batch");
-        let rolled = rollup_metrics(vec![huge.clone(), huge])
-            .await
-            .expect("rollup");
+        // Eleven shares of the largest double add up past it by rounding.
+        let rolled = rollup_metrics(vec![huge; 11]).await.expect("rollup");
         let kinds = rolled
             .column_by_name("kind")
             .expect("kind")
@@ -567,7 +570,7 @@ mod tests {
             .collect();
         assert!(!gauges.is_empty());
         for value in gauges {
-            assert!((value - 1e308).abs() <= 1e293, "{value}");
+            assert_eq!(value, f64::MAX);
         }
     }
 }
