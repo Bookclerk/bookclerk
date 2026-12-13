@@ -47,6 +47,10 @@ plugin. The design is in the
 | `scripts/export-texts.ts`    | Writes each work's embedding text from a generation's record files                                        |
 | `scripts/pack-vectors.ts`    | Packs an embedding job's vectors into files and prints the manifest entry                                 |
 | `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people, series, genres and awards they link to                   |
+| `wikidata-job-protocol.ts` | What the Wikidata import object and job say to each other, and the object's steps |
+| `wikidata-import.ts` | The Durable Object that runs the Wikidata import job in its Container |
+| `Dockerfile` | The Wikidata import job's Container image |
+| `scripts/wikidata-job.ts` | The Wikidata import job inside its Container: runs the filter and the pack, serves the files |
 | `scripts/pack-wikidata.ts`   | Packs the filtered Wikidata entities into facts files and their manifest                                  |
 
 ## Develop
