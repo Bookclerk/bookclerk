@@ -3756,9 +3756,9 @@ export interface FeedDescriptor {
   /** The credit the shelf shows. */
   attribution: FeedAttribution;
   /**
-   * Carriers the list's entries are (print, ebook, audio). For now the host
-   * shows only audio entries and skips print and ebook ones; matching them
-   * to works across formats comes later.
+   * Carriers the list's entries are (print, ebook, audio). The host places
+   * print and ebook entries, and every entry of a catalog-only storefront,
+   * under their works by ISBN and shows the audio editions found there.
    */
   mediaKinds: MediaKind[];
 }

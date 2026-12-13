@@ -352,23 +352,35 @@ Full Magento and device notes:
 ## Bestseller lists
 
 The `bestsellers` plugin sells nothing and has no account. It publishes
-weekly bestseller lists as Discover shelves, one shelf per list in rank
-order. Each source is off until you turn it on:
+bestseller lists and store charts as Discover shelves, one shelf per list
+in rank order. Each source is off until you turn it on:
 
 ```sh
 bookclerk plugins config set bestsellers aba_enabled true
 bookclerk plugins config set bestsellers nyt_enabled true
 bookclerk plugins config set bestsellers nyt_api_key --secret   # reads the key from stdin
+bookclerk plugins config set bestsellers apple_enabled true
+bookclerk plugins config set bestsellers apple_country gb       # optional; us by default
 ```
 
 - **Indie Bestsellers** (`aba_enabled`): the American Booksellers
-  Association's nine national lists.
-- **New York Times** (`nyt_enabled`): five lists from the NYT Books API.
-  It needs a free API key from developer.nytimes.com; check that the
-  API's terms fit how you use the library.
+  Association's nine national lists, weekly.
+- **New York Times** (`nyt_enabled`): five lists from the NYT Books API,
+  weekly. It needs a free API key from developer.nytimes.com; check that
+  the API's terms fit how you use the library.
+- **Apple Books charts** (`apple_enabled`): the top 100 audiobooks, paid
+  ebooks and free ebooks of one Apple Books country (`apple_country`:
+  `us`, `gb`, `ca`, `au`, `nz`, `ie`, `de`, `fr`, `es` or `it`), daily,
+  from Apple's published chart feeds. The charts name Apple's own ids, so
+  the plugin reads each book's ISBN from its cover's file name. An ebook
+  keeps that ISBN only when Apple's lookup of the ISBN answers the same
+  book. An audiobook keeps it as named, and Open Library decides which
+  work it belongs to. A book with no ISBN in its cover's name is left
+  out.
 
 Approve the plugin's network hosts before you enable it. The lists name
-print editions, so Discover looks each one up in Open Library (the
+print and ebook editions, and the plugin sells none of the audiobooks a
+chart names, so Discover looks each ISBN up in Open Library (the
 `openlibrary` metadata plugin must be deployed) to find the work and its
 audiobooks, then asks the stores that look ISBNs up about those
 audiobooks. A new list fills its shelf over the following hours as the

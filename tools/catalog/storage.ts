@@ -21,6 +21,7 @@ import type { NameRequest } from "./name-request.ts";
 import type { NameEntry, NameSet, RunSet } from "./name-runs.ts";
 import { formatPrefix } from "./lookup-request.ts";
 import { recordAnswers, type RecordAnswer } from "./records.ts";
+import { factAnswers, type FactAnswer, type FactManifest } from "./wikidata-facts.ts";
 import { readVectorPrefix, type VectorModel, type VectorRow } from "./vector-files.ts";
 import { lookupPrefix, prefixShard, readIndexFooter, type IndexRow } from "./parquet-index.ts";
 
@@ -337,30 +338,101 @@ export async function lookupRecords(
 ): Promise<Map<number, PrefixRecords>> {
   const results = new Map<number, PrefixRecords>();
   for (const prefix of prefixes) {
-    // Each prefix has a budget of its own, so its answer never depends on
-    // the other prefixes in the batch or their order.
-    const budget: ReadBudget = { groups: RECORD_GROUPS_PER_PREFIX };
-    const key = formatPrefix(prefix);
-    const entries: NameEntry[] = [];
-    for (const i of prefixFiles(manifest.records, key)) {
-      if (entries.length >= MAX_RECORD_ROWS || budget.groups <= 0) {
-        budget.stopped = true;
-        break;
-      }
-      const listed = manifest.records[i];
-      if (listed === undefined) continue;
-      const file = blockFile(listed.path, listed.size, readBlock);
-      const metadata = await footers.get(listed.path, file);
-      for (const e of await readNamePrefix(
-        file,
-        metadata,
-        key,
-        MAX_RECORD_ROWS - entries.length,
-        budget,
-      ))
-        entries.push(e);
+    const found = await readPrefixEntries(
+      manifest.records,
+      prefix,
+      RECORD_GROUPS_PER_PREFIX,
+      MAX_RECORD_ROWS,
+      readBlock,
+      footers,
+    );
+    results.set(prefix, { records: recordAnswers(found.entries), truncated: found.truncated });
+  }
+  return results;
+}
+
+/**
+ * Reads every entry under one 20-bit prefix from a set of record-layout
+ * files. Each prefix has a budget of its own, so its answer never depends
+ * on the other prefixes in a batch or their order.
+ *
+ * @param files - The files, in key order.
+ * @param prefix - The prefix.
+ * @param groups - Row groups the read may decode.
+ * @param maxRows - Most entries kept.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns The entries, in key order, and whether the read stopped at
+ *   its budget with entries possibly left unread.
+ */
+async function readPrefixEntries(
+  files: readonly NameFile[],
+  prefix: number,
+  groups: number,
+  maxRows: number,
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<{ entries: NameEntry[]; truncated: boolean }> {
+  const budget: ReadBudget = { groups };
+  const key = formatPrefix(prefix);
+  const entries: NameEntry[] = [];
+  for (const i of prefixFiles(files, key)) {
+    if (entries.length >= maxRows || budget.groups <= 0) {
+      budget.stopped = true;
+      break;
     }
-    results.set(prefix, { records: recordAnswers(entries), truncated: budget.stopped === true });
+    const listed = files[i];
+    if (listed === undefined) continue;
+    const file = blockFile(listed.path, listed.size, readBlock);
+    const metadata = await footers.get(listed.path, file);
+    for (const e of await readNamePrefix(file, metadata, key, maxRows - entries.length, budget))
+      entries.push(e);
+  }
+  return { entries, truncated: budget.stopped === true };
+}
+
+/** Row groups the facts route may read for each prefix it is sent. */
+export const FACT_GROUPS_PER_PREFIX = 2;
+
+/** Most facts entries read for one prefix. */
+export const MAX_FACT_ROWS = 500;
+
+/** What the facts route found under one prefix. */
+export interface PrefixFacts {
+  /** The facts, in key order. */
+  readonly facts: FactAnswer[];
+  /** True when the read stopped at its budget with facts possibly left unread. */
+  readonly truncated: boolean;
+}
+
+/**
+ * Answers a batch of 20-bit index key prefixes from the Wikidata facts
+ * files: the facts of every identifier whose index key starts with each
+ * prefix, the same prefixes the lookup route takes.
+ *
+ * @param prefixes - Validated prefixes, the first 20 bits of index keys.
+ * @param manifest - The live facts manifest.
+ * @param readBlock - Reads file blocks.
+ * @param footers - Footer cache.
+ * @returns The facts under each prefix, and whether each read was cut short.
+ */
+export async function lookupFacts(
+  prefixes: readonly number[],
+  manifest: FactManifest,
+  readBlock: BlockReader,
+  footers: FooterCache,
+): Promise<Map<number, PrefixFacts>> {
+  const results = new Map<number, PrefixFacts>();
+  for (const prefix of prefixes) {
+    const found = await readPrefixEntries(
+      manifest.files,
+      prefix,
+      FACT_GROUPS_PER_PREFIX,
+      MAX_FACT_ROWS,
+      readBlock,
+      footers,
+    );
+    results.set(prefix, { facts: factAnswers(found.entries), truncated: found.truncated });
   }
   return results;
 }

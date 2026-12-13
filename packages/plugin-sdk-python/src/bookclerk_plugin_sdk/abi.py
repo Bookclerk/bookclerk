@@ -5426,9 +5426,10 @@ class FeedDescriptor(TypedDict):
             to 720 hours: shorter is read as 24 (never more often than daily), longer as
             720 (30 days). Absent or 0 means 24. Omitted when absent (wire zero value).
         attribution: The credit the shelf shows.
-        mediaKinds: Carriers the list's entries are (print, ebook, audio). For now the
-            host shows only audio entries and skips print and ebook ones; matching them
-            to works across formats comes later.
+        mediaKinds: Carriers the list's entries are (print, ebook, audio). The host
+            places print and ebook entries, and every entry of a catalog-only
+            storefront, under their works by ISBN and shows the audio editions found
+            there.
     """
 
     feedId: str

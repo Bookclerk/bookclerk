@@ -1,9 +1,10 @@
 /**
- * Fuzzing for the two list readers, as the fuzzing ADR asks of boundaries
+ * Fuzzing for the list readers, as the fuzzing ADR asks of boundaries
  * outside the Rust workspace (docs/adr/untrusted-input-fuzzing.md,
  * decision 6).
  *
- * Each seed in `fuzz/nyt_response/` and `fuzz/aba_page/` is replayed, then
+ * Each seed in `fuzz/nyt_response/`, `fuzz/aba_page/`, `fuzz/apple_chart/`
+ * and `fuzz/apple_lookup/` is replayed, then
  * seeded mutations of the seeds (edits to the parsed JSON tree, and to the
  * text) are checked against an oracle read from the input and the host's
  * feed rules rather than from the readers: ranks that never go down, each
@@ -18,7 +19,9 @@ import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 
 import { abaLists } from "../src/aba.ts";
+import { appleChart, appleListEntries, lookedUpEbooks } from "../src/apple.ts";
 import { MAX_ENTRIES, MAX_TEXT, feedEntry, type ListEntry } from "../src/lists.ts";
+import type { MediaKind } from "@bookclerk/plugin-sdk/workerd";
 import { nytList } from "../src/nyt.ts";
 
 /** PRNG seed for this run. */
@@ -186,8 +189,13 @@ function validIsbn(isbn: string): boolean {
  *
  * @param entries - The entries read.
  * @param input - The input they were read from.
+ * @param mediaKind - The carrier the list's entries are.
  */
-function checkEntries(entries: readonly ListEntry[], input: string): void {
+function checkEntries(
+  entries: readonly ListEntry[],
+  input: string,
+  mediaKind: MediaKind = "print",
+): void {
   assert.ok(entries.length <= MAX_ENTRIES);
   const seen = new Set<string>();
   let last = 1;
@@ -209,8 +217,9 @@ function checkEntries(entries: readonly ListEntry[], input: string): void {
     for (const n of [e.previousRank, e.weeksOnList]) {
       if (n !== undefined) assert.ok(Number.isInteger(n) && n > 0);
     }
-    const entry = feedEntry(e, "List");
-    assert.equal(entry.hit.mediaKind, "print");
+    const entry = feedEntry(e, "List", mediaKind);
+    assert.equal(entry.hit.mediaKind, mediaKind);
+    assert.equal(entry.hit.productId, e.productId ?? e.isbn);
     assert.deepEqual(entry.hit.identifiers, [{ scheme: "isbn", value: e.isbn }]);
   }
 }
@@ -306,6 +315,105 @@ test("IndieBound pages keep the oracle under seeded mutations", () => {
       for (const [name, entries] of page.lists) {
         assert.match(name, /^[a-z0-9]+(-[a-z0-9]+)*$/);
         checkEntries(entries, text);
+      }
+    });
+  }
+});
+
+/**
+ * Mutated JSON inputs from one corpus: the seeds, then text or tree
+ * mutations of them.
+ *
+ * @param dir - Directory under `fuzz/`.
+ * @param salt - Mixed into the PRNG seed.
+ * @returns The inputs that parse, with their text.
+ */
+function* jsonInputs(dir: string, salt: number): Generator<[number, string, unknown]> {
+  const seeds = seedsOf(dir);
+  assert.ok(seeds.length > 0);
+  const rand = prng(SEED ^ salt);
+  for (let i = 0; i < seeds.length + ITERATIONS; i += 1) {
+    const seed = seeds[i % seeds.length] ?? "";
+    let text = seed;
+    if (i >= seeds.length) {
+      if (rand() < 0.5) {
+        text = mutateText(seed, rand);
+      } else {
+        let tree: unknown = JSON.parse(seed);
+        for (let n = 0; n < 1 + Math.floor(rand() * 3); n += 1) tree = mutateTree(tree, rand);
+        text = JSON.stringify(tree) ?? "null";
+      }
+    }
+    try {
+      yield [i, text, JSON.parse(text)];
+    } catch {
+      continue;
+    }
+  }
+}
+
+/**
+ * Whether the chart reader must refuse `body`: it has no `feed` object.
+ *
+ * @param body - A parsed body.
+ * @returns Whether it is no chart answer.
+ */
+function refusesApple(body: unknown): boolean {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return true;
+  const feed = (body as Record<string, unknown>)["feed"];
+  return typeof feed !== "object" || feed === null || Array.isArray(feed);
+}
+
+test("Apple charts keep the oracle under seeded mutations", () => {
+  for (const [i, text, body] of jsonInputs("apple_chart", 0xa991e)) {
+    reproducible(`apple chart iteration ${i}`, text, () => {
+      const chart = appleChart(body);
+      assert.equal(chart === undefined, refusesApple(body));
+      if (chart === undefined) return;
+      checkDate(chart.listDate);
+      assert.ok(chart.entries.length <= MAX_ENTRIES);
+      const ids = new Set<string>();
+      let last = 0;
+      for (const e of chart.entries) {
+        assert.ok(e.rank > last && e.rank <= MAX_ENTRIES, `rank ${e.rank} after ${last}`);
+        last = e.rank;
+        assert.match(e.appleId, /^[1-9][0-9]{0,14}$/);
+        assert.ok(text.includes(e.appleId), "an id not in the input");
+        assert.ok(!ids.has(e.appleId), "an id twice");
+        ids.add(e.appleId);
+        if (e.coverIsbn !== undefined) {
+          assert.ok(validIsbn(e.coverIsbn), e.coverIsbn);
+          assert.ok(e.coverUrl?.includes(e.coverIsbn), "an ISBN not in the cover");
+        }
+      }
+      // Every confirmation set keeps the list rules.
+      const some = new Set(chart.entries.filter((_, n) => n % 2 === 0).map((e) => e.appleId));
+      for (const confirmed of [undefined, some]) {
+        const entries = appleListEntries(chart.entries, confirmed);
+        checkEntries(entries, text, confirmed === undefined ? "audio" : "ebook");
+        for (const e of entries) {
+          assert.ok(e.productId !== undefined && ids.has(e.productId));
+          if (confirmed !== undefined) assert.ok(confirmed.has(e.productId));
+        }
+      }
+    });
+  }
+});
+
+test("Apple lookups keep the oracle under seeded mutations", () => {
+  for (const [i, text, body] of jsonInputs("apple_lookup", 0x100c)) {
+    reproducible(`apple lookup iteration ${i}`, text, () => {
+      const ids = lookedUpEbooks(body);
+      const results =
+        typeof body === "object" && body !== null && !Array.isArray(body)
+          ? (body as Record<string, unknown>)["results"]
+          : undefined;
+      assert.equal(ids === undefined, !Array.isArray(results));
+      if (ids === undefined) return;
+      assert.ok(ids.size <= MAX_ENTRIES * 2);
+      for (const id of ids) {
+        assert.match(id, /^[1-9][0-9]*$/);
+        assert.ok(text.includes(id), "an id not in the input");
       }
     });
   }

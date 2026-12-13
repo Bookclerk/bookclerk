@@ -1,0 +1,102 @@
+{
+  "feed": {
+    "updated": {
+      "label": "2026-12-12T20:09:54-07:00"
+    },
+    "entry": [
+      {
+        "im:name": {
+          "label": "It Is Heard"
+        },
+        "im:image": [
+          {
+            "label": "https://is1-ssl.mzstatic.com/image/thumb/Publication1/v4/aa/bb/9780000000019.jpg/0x55bb.png",
+            "attributes": {
+              "height": "55"
+            }
+          },
+          {
+            "label": "https://is1-ssl.mzstatic.com/image/thumb/Publication1/v4/aa/bb/9780000000019.jpg/0x170bb.png",
+            "attributes": {
+              "height": "170"
+            }
+          }
+        ],
+        "im:artist": {
+          "label": "Eve Teller"
+        },
+        "id": {
+          "label": "https://books.apple.com/us/book/x/id2000000001?uo=2",
+          "attributes": {
+            "im:id": "2000000001"
+          }
+        },
+        "title": {
+          "label": "It Is Heard - Eve Teller"
+        }
+      },
+      {
+        "im:name": {
+          "label": "Also Heard"
+        },
+        "im:image": [
+          {
+            "label": "https://is1-ssl.mzstatic.com/image/thumb/Publication1/v4/aa/bb/9792222222223.jpg/0x55bb.png",
+            "attributes": {
+              "height": "55"
+            }
+          },
+          {
+            "label": "https://is1-ssl.mzstatic.com/image/thumb/Publication1/v4/aa/bb/9792222222223.jpg/0x170bb.png",
+            "attributes": {
+              "height": "170"
+            }
+          }
+        ],
+        "im:artist": {
+          "label": "Fay Teller"
+        },
+        "id": {
+          "label": "https://books.apple.com/us/book/x/id2000000002?uo=2",
+          "attributes": {
+            "im:id": "2000000002"
+          }
+        },
+        "title": {
+          "label": "Also Heard - Fay Teller"
+        }
+      },
+      {
+        "im:name": {
+          "label": "Art Only"
+        },
+        "im:image": [
+          {
+            "label": "https://is1-ssl.mzstatic.com/image/thumb/Publication1/v4/aa/bb/art.png/0x55bb.png",
+            "attributes": {
+              "height": "55"
+            }
+          },
+          {
+            "label": "https://is1-ssl.mzstatic.com/image/thumb/Publication1/v4/aa/bb/art.png/0x170bb.png",
+            "attributes": {
+              "height": "170"
+            }
+          }
+        ],
+        "im:artist": {
+          "label": "Gus Teller"
+        },
+        "id": {
+          "label": "https://books.apple.com/us/book/x/id2000000003?uo=2",
+          "attributes": {
+            "im:id": "2000000003"
+          }
+        },
+        "title": {
+          "label": "Art Only - Gus Teller"
+        }
+      }
+    ]
+  }
+}

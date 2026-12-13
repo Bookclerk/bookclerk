@@ -50,8 +50,10 @@ Constraints:
    patron's taste. The patron's language rule still applies.
 5. **Entries reach audiobooks through identifiers.** An entry's audio ids
    resolve directly. A print or ebook entry is a recommendation of its
-   work: its ISBN goes to metadata providers through a new
-   `MetadataProvider.editions` method, which places the ISBN in a work
+   work, and so is every entry of a catalog-only storefront, an audiobook
+   chart included: such a store sells nothing, so its entries can only
+   point at audiobooks other stores sell. A recommendation's ISBN goes
+   to metadata providers through a new `MetadataProvider.editions` method, which places the ISBN in a work
    and names the work's audio editions. The host finds or creates the
    catalog work by strong identifiers, as it does for a wished listing,
    and storefronts that declare ISBN lookup price the audio ISBNs. Whole

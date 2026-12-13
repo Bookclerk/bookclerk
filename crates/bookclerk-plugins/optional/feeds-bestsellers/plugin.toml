@@ -7,9 +7,11 @@ entrypoints = ["storefront"]
 
 [media]
 works = ["book"]
-# Every list entry is a print edition named by its ISBN-13; the host finds
-# the audiobooks through the metadata providers.
-lists = ["print"]
+# Every list entry is an edition named by its ISBN-13: print for the New
+# York Times and IndieBound lists, ebook or audiobook for the Apple Books
+# charts. The store sells nothing, so the host places every entry under
+# its work and finds the audiobooks through the metadata providers.
+lists = ["print", "ebook", "audio"]
 
 [workerd]
 compatibility_date = "2026-08-01"
@@ -20,7 +22,7 @@ entrypoint = "default"
 
 [workerd.limits]
 cpu_ms = 10000
-# One request per list read.
+# One request per list read; an Apple ebook chart adds one ISBN lookup.
 subrequests = 5
 
 # Emitted from `src/` by `npm run build`; CI fails when they drift.
@@ -45,15 +47,20 @@ path = "aba.js"
 type = "js"
 
 [[modules]]
+name = "apple.js"
+path = "apple.js"
+type = "js"
+
+[[modules]]
 name = "version.js"
 path = "version.js"
 type = "js"
 
 [capabilities.network]
 mode = "outbound"
-# The New York Times Books API and the IndieBound list page; covers are
-# linked, not fetched.
-domains = ["api.nytimes.com", "www.indiebound.org"]
+# The New York Times Books API, the IndieBound list page, and Apple's chart
+# feeds and lookups; covers are linked, not fetched.
+domains = ["api.nytimes.com", "www.indiebound.org", "itunes.apple.com"]
 
 [vars]
 
@@ -79,3 +86,18 @@ label = "Indie Bestseller lists"
 type = "bool"
 default = false
 description = "Publish the American Booksellers Association's national Indie Bestseller lists, read weekly from the IndieBound list page."
+
+[[settings]]
+key = "apple_enabled"
+label = "Apple Books charts"
+type = "bool"
+default = false
+description = "Publish the Apple Books top 100 audiobooks, paid ebooks and free ebooks of one country, read daily from Apple's chart feeds. An ebook keeps its ISBN only when Apple's lookup confirms it; an audiobook is matched through Open Library."
+
+[[settings]]
+key = "apple_country"
+label = "Apple Books country"
+type = "enum"
+default = "us"
+values = [{ id = "us", label = "United States" }, { id = "gb", label = "United Kingdom" }, { id = "ca", label = "Canada" }, { id = "au", label = "Australia" }, { id = "nz", label = "New Zealand" }, { id = "ie", label = "Ireland" }, { id = "de", label = "Germany" }, { id = "fr", label = "France" }, { id = "es", label = "Spain" }, { id = "it", label = "Italy" }]
+description = "The Apple Books store whose charts are read."

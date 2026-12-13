@@ -2367,10 +2367,12 @@ fn feed_kind_name(kind: bookclerk_plugin_abi::FeedKind) -> &'static str {
 /// One feed read by [`read_feed_hits`].
 #[derive(Debug)]
 struct FeedRead {
-    /// The audio entries read, as catalog hits in rank order.
+    /// The audio entries of a store that sells, as catalog hits in rank
+    /// order.
     hits: Vec<CatalogHit>,
-    /// The print and ebook entries with an ISBN, as work recommendations
-    /// in rank order ([`feed_work`]).
+    /// The other entries with an ISBN (print and ebook ones, and every
+    /// entry of a catalog-only storefront), as work recommendations in
+    /// rank order ([`feed_work`]).
     works: Vec<bookclerk_library::FeedWork>,
     /// True when the read reached the feed's last page, the entry cap or
     /// the page cap ([`FEED_MAX_PAGES`], the most of any list Discover
@@ -2381,9 +2383,11 @@ struct FeedRead {
 
 /// Reads up to [`FEED_MAX_ENTRIES`] entries of `feed`, page by page, as
 /// catalog hits in rank order: each carries the feed as its origin and its
-/// rank as `rank_hint`. Entries for print or ebook editions do not become
-/// candidates: those with an ISBN are returned as work recommendations
-/// instead ([`feed_work`]), up to [`FEED_MAX_ENTRIES`] of them.
+/// rank as `rank_hint`. Entries for print or ebook editions, and every
+/// entry of a catalog-only storefront (one patrons connect no account to,
+/// so nothing on it can be bought), do not become candidates: those with
+/// an ISBN are returned as work recommendations instead ([`feed_work`]),
+/// up to [`FEED_MAX_ENTRIES`] of them.
 ///
 /// Each page is a store call: at most `max_pages` are read, `pages` counts
 /// them, and every page after the first (which the caller reserved) is
@@ -2413,6 +2417,12 @@ async fn read_feed_hits(
     // Position of the next entry in the feed's answer, over every page.
     let mut position = 0u32;
     let mut cursor = String::new();
+    // A catalog-only storefront sells nothing, so none of its entries is an
+    // audiobook a patron can buy there: its audio entries are work
+    // recommendations too, and the edition lookups find the audiobooks
+    // other stores sell (an audiobook chart from a store Bookclerk cannot
+    // buy from).
+    let sells = source.portal_auth_mode().connects_accounts();
     for page in 0..max_pages.min(FEED_MAX_PAGES) {
         if page > 0 {
             if let Some(allowance) = allowance {
@@ -2467,7 +2477,7 @@ async fn read_feed_hits(
             }
             let at = position;
             position = position.saturating_add(1);
-            if entry.hit.media_kind != bookclerk_source::records::MediaKind::Audio {
+            if !sells || entry.hit.media_kind != bookclerk_source::records::MediaKind::Audio {
                 works.extend(feed_work(at, entry.rank, &entry.hit));
                 continue;
             }
@@ -2496,7 +2506,8 @@ async fn read_feed_hits(
     })
 }
 
-/// The work recommendation a print or ebook feed entry is: its first
+/// The work recommendation a feed entry is (a print or ebook one, or any
+/// entry of a catalog-only storefront): its first
 /// identifier that is an ISBN (as ISBN-13), title and authors. `None` when
 /// it carries no ISBN, since nothing then places it under a work.
 ///
@@ -9557,8 +9568,8 @@ mod tests {
         assert_eq!(wished.evidence, [crate::taste_profile::Evidence::Wished]);
         assert!(rebuilt.scores.seed_work_ids.contains(&wish.work_id));
     }
-    /// A catalog-only storefront double that publishes one feed, `top`:
-    /// nine audiobooks ranked 1 to 9, the ninth listed first in its
+    /// A storefront double that sells audiobooks and publishes one feed,
+    /// `top`: nine audiobooks ranked 1 to 9, the ninth listed first in its
     /// answer to show the host keeps the ranks, plus a print edition.
     struct FeedStore {
         /// `listFeeds` calls made.
@@ -9593,7 +9604,7 @@ mod tests {
         }
 
         fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
-            bookclerk_source::PortalAuthMode::None
+            bookclerk_source::PortalAuthMode::Password
         }
 
         fn portal_brand(&self) -> bookclerk_source::SourceBrand {
@@ -9905,12 +9916,12 @@ mod tests {
         assert_eq!(feed_shelf_age(&feed), chrono::Duration::hours(72));
     }
 
-    /// A list of print books only: every page carries a full entry cap of
-    /// entries with ISBNs, and a cursor to more.
-    struct PrintListStore;
+    /// A catalog-only storefront's list of books of one carrier: every page
+    /// carries a full entry cap of entries with ISBNs, and a cursor to more.
+    struct ListStore(bookclerk_source::records::MediaKind);
 
     #[async_trait::async_trait]
-    impl ContentSource for PrintListStore {
+    impl ContentSource for ListStore {
         fn id(&self) -> &str {
             "lists"
         }
@@ -9982,10 +9993,10 @@ mod tests {
                     weeks_on_list: None,
                     hit: CatalogHit {
                         product_id: format!("p{n}"),
-                        title: format!("Printed {n}"),
+                        title: format!("Listed {n}"),
                         work_kind: bookclerk_source::records::WorkKind::Book,
                         expression_kind: bookclerk_source::records::ExpressionKind::Text,
-                        media_kind: bookclerk_source::records::MediaKind::Print,
+                        media_kind: self.0,
                         identifiers: vec![bookclerk_source::records::Identifier {
                             scheme: bookclerk_source::records::IdentifierScheme::Isbn,
                             value: format!("978{n:010}"),
@@ -10003,8 +10014,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_print_list_reaching_the_entry_cap_is_read_in_full() {
+    /// Reads one page of a [`ListStore`] list of `media_kind` books.
+    async fn read_list_of(media_kind: bookclerk_source::records::MediaKind) -> FeedRead {
         let (library, _) = two_member_library().await;
         let feed = bookclerk_library::StoreFeed {
             store_key: "test:lists".into(),
@@ -10022,23 +10033,39 @@ mod tests {
             listed_at: Utc::now(),
         };
         let pages = std::sync::atomic::AtomicUsize::new(0);
-        let feed_read = read_feed_hits(
+        read_feed_hits(
             &library,
             None,
-            &PrintListStore,
+            &ListStore(media_kind),
             &feed,
             1,
             std::time::Instant::now() + std::time::Duration::from_secs(60),
             &pages,
         )
         .await
-        .unwrap();
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_print_list_reaching_the_entry_cap_is_read_in_full() {
+        let feed_read = read_list_of(bookclerk_source::records::MediaKind::Print).await;
         assert!(feed_read.hits.is_empty());
         assert_eq!(feed_read.works.len(), FEED_MAX_ENTRIES);
         assert!(
             feed_read.finished,
             "the entry cap ends the read, cursor or not"
         );
+    }
+
+    #[tokio::test]
+    async fn a_catalog_only_stores_audiobook_chart_becomes_work_recommendations() {
+        // The store sells nothing, so no entry is a purchase candidate:
+        // every one is placed under its work by its ISBN instead.
+        let feed_read = read_list_of(bookclerk_source::records::MediaKind::Audio).await;
+        assert!(feed_read.hits.is_empty());
+        assert_eq!(feed_read.works.len(), FEED_MAX_ENTRIES);
+        assert_eq!(feed_read.works[0].isbn, "9780000000001");
+        assert_eq!(feed_read.works[0].rank, 1);
     }
 
     #[tokio::test]

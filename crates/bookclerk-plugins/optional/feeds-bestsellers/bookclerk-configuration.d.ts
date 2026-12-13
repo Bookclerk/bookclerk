@@ -12,6 +12,8 @@ export interface Env extends BookclerkEnv {
   CONFIG: {
     nyt_enabled: boolean;
     aba_enabled: boolean;
+    apple_enabled: boolean;
+    apple_country: "us" | "gb" | "ca" | "au" | "nz" | "ie" | "de" | "fr" | "es" | "it";
     [key: string]: unknown;
   };
   /** `[secrets]` values sealed by the operator (present only when granted). */
