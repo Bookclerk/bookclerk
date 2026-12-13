@@ -11,7 +11,9 @@ import { factFilePath, FACTS_MANIFEST_KEY, parseFactManifest } from "./wikidata-
 import {
   COPY_BATCH,
   importTick,
+  MAX_FILE_BYTES,
   parseJobStart,
+  readBounded,
   type ImportState,
   type TickDeps,
 } from "./wikidata-job-protocol.ts";
@@ -166,5 +168,43 @@ describe("Wikidata import steps", () => {
       next: 0,
     };
     assert.equal((await importTick(copying, gone)).phase, "failed");
+  });
+
+  it("reads bodies only up to a limit and lets stream errors through", async () => {
+    assert.deepEqual(await readBounded(new Response("abc"), 3), new TextEncoder().encode("abc"));
+    assert.equal(await readBounded(new Response("abcd"), 3), undefined);
+    assert.deepEqual(await readBounded(new Response(null), 3), new Uint8Array(0));
+    const broken = new Response(
+      new ReadableStream({
+        pull(controller) {
+          controller.error(new Error("reset"));
+        },
+      }),
+    );
+    await assert.rejects(readBounded(broken, 10), /reset/);
+    // A status body that breaks off throws, for the object to retry.
+    const deps: TickDeps = {
+      get: async () =>
+        new Response(
+          new ReadableStream({
+            pull(controller) {
+              controller.error(new Error("reset"));
+            },
+          }),
+        ),
+      put: async () => {},
+    };
+    await assert.rejects(importTick({ phase: "running", generation: "wd-1" }, deps), /reset/);
+    // A listed size past any facts file fails before anything is read.
+    const huge: ImportState = {
+      phase: "copying",
+      generation: "wd-1",
+      manifest: {
+        generation: "wd-1",
+        files: [{ path: factFilePath("wd-1", 0), first: "0", size: MAX_FILE_BYTES + 1 }],
+      },
+      next: 0,
+    };
+    assert.equal((await importTick(huge, fake({}).deps)).phase, "failed");
   });
 });

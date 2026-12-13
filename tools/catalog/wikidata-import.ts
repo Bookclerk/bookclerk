@@ -71,33 +71,44 @@ export class WikidataImport extends Container<Env> {
   async tick(): Promise<void> {
     const state = await this.ctx.storage.get<ImportState>(STATE_KEY);
     if (state === undefined) return;
-    let next: ImportState;
     try {
-      next = await importTick(state, {
+      const next = await importTick(state, {
         get: (path) => this.containerFetch(`http://job${path}`, {}, JOB_PORT),
         put: async (key, bytes) => {
           await this.env.CATALOG.put(key, bytes);
         },
       });
+      await this.settle(next);
     } catch (error) {
-      // The state is unchanged, so the retry resumes from the last
-      // checkpoint; a tick that keeps throwing fails the run.
+      // A storage or transport error, in the step or in saving its
+      // checkpoint: the retry starts from the last saved state, which a
+      // batch copied again overwrites with the same bytes. A tick that
+      // keeps throwing fails the run.
       const errors = ((await this.ctx.storage.get<number>(ERRORS_KEY)) ?? 0) + 1;
       if (errors < MAX_ERRORS) {
-        await this.ctx.storage.put(ERRORS_KEY, errors);
         await this.schedule(RETRY_SECONDS, "tick");
+        await this.ctx.storage.put(ERRORS_KEY, errors);
         return;
       }
-      next = { phase: "failed", generation: state.generation, error: String(error) };
+      await this.settle({ phase: "failed", generation: state.generation, error: String(error) });
+    }
+  }
+
+  /**
+   * Saves a tick's outcome and schedules the next one, or ends the run.
+   *
+   * @param next - Where the run is now.
+   */
+  private async settle(next: ImportState): Promise<void> {
+    await this.ctx.storage.put(STATE_KEY, next);
+    if (next.phase === "running" || next.phase === "copying") {
+      await this.schedule(next.phase === "copying" ? 1 : TICK_SECONDS, "tick");
+      await this.ctx.storage.delete(ERRORS_KEY);
+      return;
     }
     await this.ctx.storage.delete(ERRORS_KEY);
-    await this.ctx.storage.put(STATE_KEY, next);
-    if (next.phase === "running" || next.phase === "copying")
-      await this.schedule(next.phase === "copying" ? 1 : TICK_SECONDS, "tick");
-    else {
-      console.log(JSON.stringify({ wikidata: next }));
-      await this.stop();
-    }
+    console.log(JSON.stringify({ wikidata: next }));
+    await this.stop();
   }
 
   /** A Container that stops while a run is going fails the run. */

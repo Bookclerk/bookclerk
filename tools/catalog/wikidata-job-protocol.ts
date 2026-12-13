@@ -105,16 +105,62 @@ export interface TickDeps {
   readonly put: (key: string, bytes: Uint8Array) => Promise<void>;
 }
 
+/** Largest JSON reply read from the job, in bytes (a manifest of 100,000 files fits). */
+export const MAX_JSON_BYTES = 32 * 1024 * 1024;
+
+/** Largest facts file copied, in bytes: name files close at 16 MB of entries. */
+export const MAX_FILE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Reads a reply's body, stopping once it passes a limit, so an oversized
+ * reply is never buffered whole. A failing body stream throws, so the
+ * caller retries instead of failing the run.
+ *
+ * @param response - The reply.
+ * @param limit - Most bytes accepted.
+ * @returns The bytes, or undefined when the body is longer than limit.
+ */
+export async function readBounded(
+  response: Response,
+  limit: number,
+): Promise<Uint8Array | undefined> {
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  if (response.body !== null) {
+    const reader = response.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.length;
+      if (length > limit) {
+        await reader.cancel();
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  }
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.length;
+  }
+  return out;
+}
+
 /**
  * Reads a reply's body as JSON.
  *
  * @param response - The reply.
- * @returns The value, or undefined when the reply failed or is not JSON.
+ * @returns The value, or undefined when the reply failed, is longer than
+ *   MAX_JSON_BYTES or is not JSON; a failing body stream throws.
  */
 async function jsonOf(response: Response): Promise<unknown> {
   if (!response.ok) return undefined;
+  const bytes = await readBounded(response, MAX_JSON_BYTES);
+  if (bytes === undefined) return undefined;
   try {
-    return await response.json();
+    return JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return undefined;
   }
@@ -155,10 +201,11 @@ export async function importTick(state: ImportState, deps: TickDeps): Promise<Im
       for (let i = state.next; i < end; i++) {
         const file = manifest.files[i];
         if (file === undefined) continue;
+        if (file.size > MAX_FILE_BYTES) return fail(`${file.path} is larger than any facts file`);
         const response = await deps.get(`/out/${file.path}`);
         if (!response.ok) return fail(`the job did not serve ${file.path}`);
-        const bytes = new Uint8Array(await response.arrayBuffer());
-        if (bytes.length !== file.size) return fail(`${file.path} is not its listed size`);
+        const bytes = await readBounded(response, file.size);
+        if (bytes?.length !== file.size) return fail(`${file.path} is not its listed size`);
         await deps.put(file.path, bytes);
       }
       if (end < manifest.files.length) return { ...state, next: end };
