@@ -2350,6 +2350,16 @@ The tests and corpora live in `tools/catalog/` (see the
     same calls with the same values; identifier values and name requests
     go to `normalize` and `parseNameRequest`, fuzzed above against their
     own oracles. No argument may make `checkToolCall` throw.
+- **Wikidata dump lines** (`parseEntityLine`, `mayBeBook`,
+  `entityIdHint` and `parseBookLine` in `wikidata-dump.ts`). They read
+  each line of Wikidata's JSON dump, which `scripts/filter-wikidata.ts`
+  and the Wikidata import filter.
+  - Test and corpus: `wikidata-line.fuzz.test.ts`, `corpus/wikidata_line/`.
+  - Oracle: a separate walk of the same JSON re-derives the id, the
+    authors and the normalized identifiers; every string and list stays
+    within its cap and every other value has its one spelling; the text
+    checks never name another id than the parser or keep a line that is
+    not a book.
 - **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
   It reads the `Content-Range` header of each range of the dump the import
   fetches.

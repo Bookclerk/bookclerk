@@ -1,0 +1,341 @@
+// Wikidata dump lines to catalog facts
+// (docs/adr/global-catalog.md#wikidata-import).
+//
+// The JSON dump is one array with an entity per line: `[`, then lines of
+// `{...},`, the last without its comma, then `]`. The dump is untrusted
+// input, so this parser is sans-IO (one line in, one entity or a reason
+// out), caps every string and list, and keeps only the statements the
+// catalog uses. Deprecated statements are dropped.
+//
+// A full pass reads the dump twice. The first keeps book items: those with
+// an ISBN (P212, P957) or an Open Library edition or work id (P648).
+// mayBeBook rejects every other line by a plain text check before any JSON
+// is parsed. The second keeps the people and series those items link to,
+// found by entityIdHint without parsing either.
+
+import { normalize, type Identifier } from "./identifiers.ts";
+import { list, MAX_ITEMS, text } from "./ol-dump.ts";
+
+/** Longest line the parser reads, in UTF-16 code units. */
+export const MAX_ENTITY_LINE = 2_000_000;
+
+/** Properties that make an item a book. */
+export const BOOK_PROPERTIES = ["P648", "P212", "P957"] as const;
+
+/** A link to a series, with the item's place in it. */
+export interface SeriesLink {
+  /** The series' Wikidata id (`Q8337`). */
+  readonly qid: string;
+  /** Its place as written (P1545 `series ordinal`), such as `3` or `2.5`. */
+  readonly ordinal?: string;
+}
+
+/** The facts the catalog keeps from one Wikidata entity. */
+export interface WikidataEntity {
+  /** Its Wikidata id (`Q42`). */
+  readonly qid: string;
+  /** English label, else the multilingual one. */
+  readonly label?: string;
+  /** Title of its English Wikipedia article. */
+  readonly wikipedia?: string;
+  /** Classes it is an instance of (P31). */
+  readonly instanceOf: readonly string[];
+  /** Normalized identifiers: Open Library ids (P648) and ISBN-13s (P212, P957). */
+  readonly identifiers: readonly Identifier[];
+  /** Authors (P50). */
+  readonly authors: readonly string[];
+  /** Series it belongs to (P179), with its place in each. */
+  readonly series: readonly SeriesLink[];
+  /** Genres (P136). */
+  readonly genres: readonly string[];
+  /** Awards received (P166). */
+  readonly awards: readonly string[];
+  /** First publication date (P577), as precise as Wikidata knows it: `1954`, `1954-07` or `1954-07-29`. */
+  readonly published?: string;
+  /** VIAF ids (P214). */
+  readonly viaf: readonly string[];
+  /** ISNIs (P213), as 16 characters without spaces. */
+  readonly isni: readonly string[];
+}
+
+/** Why a line was skipped. */
+export type WikidataSkip = "bracket" | "too_long" | "json" | "type" | "id";
+
+/** Result of parsing one line. */
+export type WikidataParse =
+  | { readonly ok: true; readonly entity: WikidataEntity }
+  | { readonly ok: false; readonly reason: WikidataSkip };
+
+/** A Wikidata item id. */
+const QID = /^Q[1-9]\d{0,11}$/;
+
+/**
+ * Whether a line can hold a book item: it names one of BOOK_PROPERTIES as
+ * a key. A plain text check, so it may pass lines that are not books; it
+ * never rejects one that is.
+ *
+ * @param line - A dump line.
+ * @returns False when the line cannot be a book item.
+ */
+export function mayBeBook(line: string): boolean {
+  return BOOK_PROPERTIES.some((p) => line.includes(`"${p}"`));
+}
+
+/**
+ * The entity id of a dump line without parsing it, when the line starts
+ * the way Wikidata writes items (`{"type":"item","id":"Q42",`).
+ *
+ * @param line - A dump line.
+ * @returns The id, or undefined when the line does not start that way
+ *   (then only parseEntityLine can tell).
+ */
+export function entityIdHint(line: string): string | undefined {
+  const m = /^\{"type":"item","id":"(Q[1-9]\d{0,11})"/.exec(line);
+  return m?.[1];
+}
+
+/**
+ * Whether a value is a plain object.
+ *
+ * @param v - Untrusted value.
+ * @returns True for an object that is not an array or null.
+ */
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * The statements of one property that are not deprecated and have a value.
+ *
+ * @param claims - The entity's claims.
+ * @param property - The property.
+ * @returns Each statement's data value and qualifiers.
+ */
+function statements(
+  claims: Record<string, unknown>,
+  property: string,
+): { value: unknown; qualifiers: Record<string, unknown> }[] {
+  const raw = Object.hasOwn(claims, property) ? claims[property] : undefined;
+  if (!Array.isArray(raw)) return [];
+  const out: { value: unknown; qualifiers: Record<string, unknown> }[] = [];
+  for (const s of raw) {
+    if (!isObject(s) || s["rank"] === "deprecated") continue;
+    const snak = s["mainsnak"];
+    if (!isObject(snak) || snak["snaktype"] !== "value") continue;
+    const data = snak["datavalue"];
+    if (!isObject(data)) continue;
+    out.push({
+      value: data["value"],
+      qualifiers: isObject(s["qualifiers"]) ? s["qualifiers"] : {},
+    });
+    // Enough to fill any list; the rest are never kept.
+    if (out.length >= MAX_ITEMS * 4) break;
+  }
+  return out;
+}
+
+/**
+ * An item id from an item data value.
+ *
+ * @param value - Untrusted data value.
+ * @returns The id, or undefined.
+ */
+function itemId(value: unknown): string | undefined {
+  if (!isObject(value)) return undefined;
+  const id = value["id"];
+  return typeof id === "string" && QID.test(id) ? id : undefined;
+}
+
+/**
+ * The date of a time data value, as precise as it says (year, month or
+ * day), for years 1 to 9999 of the Gregorian calendar.
+ *
+ * @param value - Untrusted data value.
+ * @returns `YYYY`, `YYYY-MM` or `YYYY-MM-DD`, or undefined.
+ */
+function dateValue(value: unknown): string | undefined {
+  if (!isObject(value)) return undefined;
+  const { time, precision, calendarmodel } = value;
+  if (typeof time !== "string" || typeof precision !== "number") return undefined;
+  if (calendarmodel !== undefined && calendarmodel !== "http://www.wikidata.org/entity/Q1985727")
+    return undefined;
+  const m = /^\+0*(\d{1,4})-(\d{2})-(\d{2})T/.exec(time);
+  if (m === null) return undefined;
+  const year = Number(m[1]);
+  if (year < 1) return undefined;
+  const y = String(year).padStart(4, "0");
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (precision === 9) return y;
+  if (precision === 10 && month >= 1 && month <= 12) return `${y}-${m[2]}`;
+  if (precision >= 11 && month >= 1 && month <= 12 && day >= 1 && day <= 31)
+    return `${y}-${m[2]}-${m[3]}`;
+  return precision > 9 ? y : undefined;
+}
+
+/**
+ * A VIAF id: up to 22 digits.
+ *
+ * @param value - Untrusted data value.
+ * @returns The id, or undefined.
+ */
+function viafValue(value: unknown): string | undefined {
+  return typeof value === "string" && /^[1-9]\d{0,21}$/.test(value) ? value : undefined;
+}
+
+/**
+ * An ISNI: 15 digits and a check character, spaces dropped.
+ *
+ * @param value - Untrusted data value.
+ * @returns The 16 characters, or undefined.
+ */
+function isniValue(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 32) return undefined;
+  const s = value.replaceAll(" ", "");
+  return /^\d{15}[\dX]$/.test(s) ? s : undefined;
+}
+
+/**
+ * A label in English, else the multilingual one.
+ *
+ * @param labels - Untrusted labels map.
+ * @returns The label, or undefined.
+ */
+function label(labels: unknown): string | undefined {
+  if (!isObject(labels)) return undefined;
+  for (const lang of ["en", "mul"]) {
+    const entry = Object.hasOwn(labels, lang) ? labels[lang] : undefined;
+    if (isObject(entry)) {
+      const value = text(entry["value"]);
+      if (value !== undefined) return value;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Parses one dump line.
+ *
+ * @param line - The line, with or without its trailing comma.
+ * @returns The entity's facts, or why the line was skipped: `bracket` for
+ *   the array's own lines, `type` for anything but an item.
+ */
+export function parseEntityLine(line: string): WikidataParse {
+  const trimmed = line.trim();
+  if (trimmed === "[" || trimmed === "]" || trimmed === "") return { ok: false, reason: "bracket" };
+  if (trimmed.length > MAX_ENTITY_LINE) return { ok: false, reason: "too_long" };
+  const body = trimmed.endsWith(",") ? trimmed.slice(0, -1) : trimmed;
+  let v: unknown;
+  try {
+    v = JSON.parse(body);
+  } catch {
+    return { ok: false, reason: "json" };
+  }
+  if (!isObject(v) || v["type"] !== "item") return { ok: false, reason: "type" };
+  const qid = v["id"];
+  if (typeof qid !== "string" || !QID.test(qid)) return { ok: false, reason: "id" };
+  const claims = isObject(v["claims"]) ? v["claims"] : {};
+  const values = (p: string): unknown[] => statements(claims, p).map((s) => s.value);
+
+  const identifiers = [
+    ...list(values("P648"), (x) => (typeof x === "string" ? normalize("olid", x) : undefined)),
+    ...list([...values("P212"), ...values("P957")], (x) =>
+      typeof x === "string" ? normalize("isbn", x) : undefined,
+    ),
+  ];
+  const seen = new Set<string>();
+  const uniqueIds = identifiers.filter((id) => {
+    const k = `${id.scheme}:${id.value}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+
+  const series: SeriesLink[] = [];
+  for (const s of statements(claims, "P179")) {
+    const id = itemId(s.value);
+    if (id === undefined || series.some((x) => x.qid === id)) continue;
+    const ordinals = statementsOf(s.qualifiers["P1545"]);
+    const ordinal = ordinals.map((q) => text(q)).find((o) => o !== undefined && o.length <= 16);
+    series.push(ordinal === undefined ? { qid: id } : { qid: id, ordinal });
+    if (series.length >= MAX_ITEMS) break;
+  }
+
+  const sitelinks = v["sitelinks"];
+  const enwiki =
+    isObject(sitelinks) && Object.hasOwn(sitelinks, "enwiki") ? sitelinks["enwiki"] : undefined;
+  const wikipedia = isObject(enwiki) ? text(enwiki["title"]) : undefined;
+  const name = label(v["labels"]);
+  const published = values("P577")
+    .map(dateValue)
+    .filter((d): d is string => d !== undefined)
+    .sort()[0];
+
+  const entity: WikidataEntity = {
+    qid,
+    ...(name === undefined ? {} : { label: name }),
+    ...(wikipedia === undefined ? {} : { wikipedia }),
+    instanceOf: list(values("P31"), itemId),
+    identifiers: uniqueIds,
+    authors: list(values("P50"), itemId),
+    series,
+    genres: list(values("P136"), itemId),
+    awards: list(values("P166"), itemId),
+    ...(published === undefined ? {} : { published }),
+    viaf: list(values("P214"), viafValue),
+    isni: list(values("P213"), isniValue),
+  };
+  return { ok: true, entity };
+}
+
+/**
+ * The data values of a qualifier's snaks.
+ *
+ * @param snaks - Untrusted qualifier list.
+ * @returns Each snak's value, at most four.
+ */
+function statementsOf(snaks: unknown): unknown[] {
+  if (!Array.isArray(snaks)) return [];
+  const out: unknown[] = [];
+  for (const snak of snaks.slice(0, 4)) {
+    if (!isObject(snak) || snak["snaktype"] !== "value") continue;
+    const data = snak["datavalue"];
+    if (isObject(data)) out.push(data["value"]);
+  }
+  return out;
+}
+
+/**
+ * Parses a line of the first pass: a book item (see isBook). Lines mayBeBook rejects are skipped unparsed, so
+ * an item whose property keys are spelled with JSON escapes (Wikidata
+ * never writes them so) is not a book here.
+ *
+ * @param line - A dump line.
+ * @returns The book, or undefined for any other line.
+ */
+export function parseBookLine(line: string): WikidataEntity | undefined {
+  if (!mayBeBook(line)) return undefined;
+  const parsed = parseEntityLine(line);
+  return parsed.ok && isBook(parsed.entity) ? parsed.entity : undefined;
+}
+
+/**
+ * Whether an entity is a book: it carries an ISBN, or an Open Library
+ * edition or work id (an author's id makes a person, not a book).
+ *
+ * @param entity - A parsed entity.
+ * @returns True for a book.
+ */
+export function isBook(entity: WikidataEntity): boolean {
+  return entity.identifiers.some((i) => i.scheme === "isbn" || !i.value.endsWith("A"));
+}
+
+/**
+ * The people and series a book links to, which the second pass keeps.
+ *
+ * @param entity - A book entity.
+ * @returns Their ids, without duplicates.
+ */
+export function linkedIds(entity: WikidataEntity): string[] {
+  return [...new Set([...entity.authors, ...entity.series.map((s) => s.qid)])];
+}
