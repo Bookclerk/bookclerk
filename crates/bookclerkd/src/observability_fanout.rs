@@ -259,54 +259,80 @@ pub(crate) async fn ask_replicas(
             }),
         }
     }
-    let wait = tokio::time::sleep_until(until);
-    tokio::pin!(wait);
-    let mut carried: usize = 0;
-    let budget = usize::try_from(MAX_FAN_OUT_BYTES).unwrap_or(usize::MAX);
-    while !waiting.is_empty() {
-        tokio::select! {
-            () = &mut wait => break,
-            answer = rx.recv() => {
-                let Some((node, reply)) = answer else { break };
-                if !waiting.remove(&node) {
-                    continue;
-                }
-                match checked_hot_rows(reply, request.max_bytes) {
-                    Ok(CheckedHotRows::Rows { tables, skip_keys }) => {
-                        let size = tables
-                            .iter()
-                            .map(|t| t.parquet.len())
-                            .chain(skip_keys.iter().map(String::len))
-                            .sum::<usize>();
-                        // Each answer fits its share, so this holds unless
-                        // a node answered past it; such an answer is left
-                        // out whole, keys too.
-                        if carried.saturating_add(size) > budget {
-                            out.partial.push(PartialNode {
-                                node,
-                                reason: "its rows did not fit the query".into(),
-                            });
-                            continue;
-                        }
-                        carried = carried.saturating_add(size);
-                        if !tables.is_empty() {
-                            out.rows_from.push(node);
-                        }
-                        out.extra_rows.extend(tables);
-                        out.skip_keys.extend(skip_keys);
-                    }
-                    Ok(CheckedHotRows::PagedOut) => {}
-                    Err(err) => out.partial.push(PartialNode { node, reason: err.to_string() }),
-                }
-            }
-        }
-    }
+    gather(&mut rx, &mut waiting, until, request.max_bytes, &mut out).await;
     out.partial
         .extend(waiting.into_iter().map(|node| PartialNode {
             node,
             reason: format!("did not answer within {} s", deadline.as_secs()),
         }));
     out
+}
+
+/// Reads the answers of the nodes in `waiting` into `out` until each has
+/// answered or `until` passes, taking them off `waiting`.
+///
+/// # Arguments
+///
+/// * `rx` - The answers, as `(node, reply)`.
+/// * `waiting` - The nodes still owed an answer; an answer from any other
+///   node is ignored.
+/// * `until` - When to stop waiting. Answers already queued are read even
+///   when it has passed.
+/// * `max_bytes` - The share each answer must fit.
+/// * `out` - Where rows, skip keys and refused answers go.
+async fn gather(
+    rx: &mut mpsc::UnboundedReceiver<(String, ObservabilityHotReply)>,
+    waiting: &mut BTreeSet<String>,
+    until: tokio::time::Instant,
+    max_bytes: u32,
+    out: &mut FanOut,
+) {
+    let wait = tokio::time::sleep_until(until);
+    tokio::pin!(wait);
+    let mut carried: usize = 0;
+    let budget = usize::try_from(MAX_FAN_OUT_BYTES).unwrap_or(usize::MAX);
+    while !waiting.is_empty() {
+        let answer = tokio::select! {
+            answer = rx.recv() => answer,
+            // Past the deadline, answers already queued are still read: when
+            // asking used up the time, a node that answered early counts.
+            () = &mut wait => rx.try_recv().ok(),
+        };
+        let Some((node, reply)) = answer else { break };
+        if !waiting.remove(&node) {
+            continue;
+        }
+        match checked_hot_rows(reply, max_bytes) {
+            Ok(CheckedHotRows::Rows { tables, skip_keys }) => {
+                let size = tables
+                    .iter()
+                    .map(|t| t.parquet.len())
+                    .chain(skip_keys.iter().map(String::len))
+                    .sum::<usize>();
+                // Each answer fits its share, so this holds unless
+                // a node answered past it; such an answer is left
+                // out whole, keys too.
+                if carried.saturating_add(size) > budget {
+                    out.partial.push(PartialNode {
+                        node,
+                        reason: "its rows did not fit the query".into(),
+                    });
+                    continue;
+                }
+                carried = carried.saturating_add(size);
+                if !tables.is_empty() {
+                    out.rows_from.push(node);
+                }
+                out.extra_rows.extend(tables);
+                out.skip_keys.extend(skip_keys);
+            }
+            Ok(CheckedHotRows::PagedOut) => {}
+            Err(err) => out.partial.push(PartialNode {
+                node,
+                reason: err.to_string(),
+            }),
+        }
+    }
 }
 
 /// Handles a delivery on this node's own queue when it is an
@@ -513,6 +539,30 @@ mod tests {
     /// A fake Parquet file the checks accept.
     fn parquet() -> Vec<u8> {
         b"PAR1....PAR1".to_vec()
+    }
+
+    #[tokio::test]
+    async fn answers_queued_before_the_deadline_count_after_it() {
+        // Asking another node used up the time, so the deadline has passed
+        // by the time the answers are read; `early` answered while asking
+        // went on and still counts, `late` never answered.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let rows = ObservabilityHotReply::Rows(ObservabilityHotRows {
+            tables: vec![ObservabilityHotTable {
+                table: "logs".into(),
+                parquet: parquet(),
+            }],
+            skip_keys: vec![],
+        });
+        tx.send(("early".into(), rows)).expect("send");
+        let mut waiting: BTreeSet<String> = ["early".into(), "late".into()].into();
+        let mut out = FanOut::default();
+        let until = tokio::time::Instant::now();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        gather(&mut rx, &mut waiting, until, 1024, &mut out).await;
+        assert_eq!(out.rows_from, ["early"]);
+        assert_eq!(out.extra_rows.len(), 1);
+        assert_eq!(waiting, BTreeSet::from(["late".to_string()]));
     }
 
     #[tokio::test]

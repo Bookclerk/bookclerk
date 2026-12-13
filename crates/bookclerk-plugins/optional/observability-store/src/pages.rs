@@ -214,7 +214,7 @@ impl Cursor<'_> {
     /// rest.
     fn page_header(&mut self) -> Result<PageHeader, PageError> {
         let (mut kind, mut uncompressed, mut compressed) = (None, None, None);
-        let mut last_id = 0i64;
+        let mut last_id = 0i16;
         loop {
             let head = self.byte()?;
             if head == 0 {
@@ -243,10 +243,17 @@ impl Cursor<'_> {
 
     /// A field's id: the delta in `head`'s high bits, or a zigzag `i16`
     /// that follows when they are zero.
-    fn field_id(&mut self, head: u8, last_id: i64) -> Result<i64, PageError> {
+    ///
+    /// Ids are `i16` as in the Parquet reader, and an explicit id outside
+    /// that range or a delta that overflows it is refused: the reader
+    /// truncates such an id, so it would take a field this scan skipped
+    /// (say id 65538) for one it checks (id 2, the uncompressed size).
+    fn field_id(&mut self, head: u8, last_id: i16) -> Result<i16, PageError> {
         match head >> 4 {
-            0 => Ok(i64::from(self.i32()?)),
-            delta => Ok(last_id.saturating_add(i64::from(delta))),
+            0 => i16::try_from(self.i32()?).map_err(|_| PageError::Malformed("header")),
+            delta => last_id
+                .checked_add(i16::from(delta))
+                .ok_or(PageError::Malformed("header")),
         }
     }
 
@@ -301,7 +308,7 @@ impl Cursor<'_> {
                 Ok(())
             }
             12 => {
-                let mut last_id = 0i64;
+                let mut last_id = 0i16;
                 loop {
                     let head = self.byte()?;
                     if head == 0 {
@@ -392,6 +399,16 @@ mod tests {
             usize::MAX
         )
         .is_err());
+        // An explicit field id past `i16` (65538, which the Parquet reader
+        // truncates to 2, the uncompressed size) or a delta past it.
+        let mut wide = vec![0x05];
+        wide.extend_from_slice(&[0x84, 0x80, 0x08]);
+        wide.extend_from_slice(&[0xfe, 0xff, 0xff, 0xff, 0x0f]);
+        assert!(walk(&header(0, 1, 0, &wide), usize::MAX).is_err());
+        let mut near = vec![0x05, 0xfc, 0xff, 0x03, 0x00];
+        near.push(0xf5);
+        near.push(0x00);
+        assert!(walk(&header(0, 1, 0, &near), usize::MAX).is_err());
         // Structs nested past the depth limit.
         let deep = [vec![0x1c; 40], vec![0; 41]].concat();
         assert!(walk(&header(0, 1, 0, &deep), usize::MAX).is_err());
