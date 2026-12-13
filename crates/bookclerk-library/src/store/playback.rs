@@ -394,15 +394,129 @@ fn truncated(text: &str, max: usize) -> &str {
 const SESSION_MOVED: &str =
     "EXISTS (SELECT 1 FROM playback_sessions WHERE id = ? AND updated_at = ?)";
 
-/// Whether a progress write marks the work's title state as changed when
-/// it finishes the work.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TitleMarker {
-    /// A local write: the finish crosses links as a title-state record.
-    Mark,
-    /// Progress that came over a link: the sender's own title-state record
-    /// carries the finish.
-    Leave,
+/// The statements that store one person's position in one edition,
+/// without the change markers a local write adds (see
+/// [`progress_statements`]).
+pub(crate) struct ProgressStatements {
+    /// The statements, in order.
+    pub(crate) statements: Vec<TypedDbStatement>,
+    /// Index of the read that answers whether the edit finished the
+    /// edition.
+    pub(crate) probe: usize,
+    /// Index of the Library browse bump, for
+    /// [`LibraryStore::record_browse_change`].
+    pub(crate) browse: usize,
+}
+
+/// The statements that store `edit` as one person's position in one
+/// edition, without change markers: a local write adds its own, and a
+/// record that came over a link adds none (the sender's records carry the
+/// change, and its own title-state record the finish).
+///
+/// Whether the edit finishes the edition is decided by the update from
+/// the row as it finds it, not from an earlier read: a field the edit
+/// leaves out is the row's, and an edit that leaves the finished flag out
+/// finishes the edition when the row was finished or the position (the
+/// edit's, else the row's) reaches the end of the runtime (the edit's,
+/// else the row's).
+pub(crate) fn progress_statements(
+    user_id: i64,
+    edition_id: &str,
+    work_id: Option<&str>,
+    edit: &PlaybackProgressEdit,
+    now: &str,
+) -> ProgressStatements {
+    let (reaches, reaches_binds) = reaches_end_sql(
+        &SqlOperand::bound_or(edit.position, "position_ms"),
+        &SqlOperand::bound_or(edit.duration, "duration_ms"),
+    );
+    let finished_sql =
+        format!("COALESCE(?, CASE WHEN is_finished = 1 OR {reaches} THEN 1 ELSE 0 END)");
+    let finished_binds = || {
+        let mut binds = vec![batch::int_opt(edit.finished.map(i64::from))];
+        binds.extend(reaches_binds.iter().cloned());
+        binds
+    };
+    let mut update_binds = vec![ms_opt(edit.position), ms_opt(edit.duration)];
+    update_binds.extend(finished_binds());
+    update_binds.extend(finished_binds());
+    update_binds.extend([
+        batch::text(now),
+        batch::text(now),
+        batch::int(user_id),
+        batch::text(edition_id),
+    ]);
+    let mut statements = vec![
+        batch::exec(
+            "INSERT OR IGNORE INTO playback_progress \
+             (user_id, edition_id, position_ms, is_finished, started_at, updated_at) \
+             VALUES (?, ?, 0, 0, ?, ?)",
+            vec![
+                batch::int(user_id),
+                batch::text(edition_id),
+                batch::text(now),
+                batch::text(now),
+            ],
+        ),
+        batch::exec(
+            // Every `SET` expression reads the row as it was before this
+            // statement, so `finished_at` is stamped exactly on the
+            // unfinished-to-finished transition.
+            &format!(
+                "UPDATE playback_progress SET position_ms = COALESCE(?, position_ms), \
+                 duration_ms = COALESCE(?, duration_ms), \
+                 is_finished = {finished_sql}, \
+                 finished_at = CASE WHEN is_finished = 0 AND {finished_sql} = 1 \
+                 THEN ? ELSE finished_at END, updated_at = ? \
+                 WHERE user_id = ? AND edition_id = ?"
+            ),
+            update_binds,
+        ),
+    ];
+    if let Some(work_id) = work_id {
+        statements.extend(work_finished(user_id, work_id, edition_id, now));
+        statements.extend(finish_is_taste_evidence(user_id, edition_id, now));
+    }
+    let probe = statements.len();
+    statements.push(finished_here_probe(user_id, edition_id, now));
+    // A finish changes which Library pages list the work.
+    let browse = statements.len();
+    if work_id.is_some() {
+        statements.extend(super::library_index::browse_bump(Some(
+            finished_here_probe(user_id, edition_id, now),
+        )));
+    }
+    statements.push(bump(LiveTopic::Playback));
+    ProgressStatements {
+        statements,
+        probe,
+        browse,
+    }
+}
+
+/// The statements that forget one person's progress in one edition,
+/// without change markers. The work's finished flag is left as it is.
+/// Statement 0 is the delete.
+pub(crate) fn progress_delete_statements(user_id: i64, edition_id: &str) -> Vec<TypedDbStatement> {
+    vec![
+        batch::exec(
+            "DELETE FROM playback_progress WHERE user_id = ? AND edition_id = ?",
+            vec![batch::int(user_id), batch::text(edition_id)],
+        ),
+        bump(LiveTopic::Playback),
+    ]
+}
+
+/// The statements that remove one of a person's bookmarks, without change
+/// markers. Statement 0 is the delete.
+pub(crate) fn bookmark_delete_statements(user_id: i64, id: &str) -> Vec<TypedDbStatement> {
+    vec![
+        batch::exec(
+            "DELETE FROM bookmarks WHERE id = ? AND user_id = ?",
+            vec![batch::text(id), batch::int(user_id)],
+        ),
+        bump(LiveTopic::Playback),
+    ]
 }
 
 /// The two statements that set a work's finished flag for one person,
@@ -697,107 +811,20 @@ impl LibraryStore {
         work_id: Option<&str>,
         edit: &PlaybackProgressEdit,
     ) -> Result<PlaybackChange> {
-        self.store_playback_progress(user_id, edition_id, work_id, edit, TitleMarker::Mark)
-            .await
-    }
-
-    /// Stores one person's position in one edition (see
-    /// [`Self::set_playback_progress`]).
-    ///
-    /// # Arguments
-    ///
-    /// * `title_marker` - Whether a finish the edit causes marks the
-    ///   work's title state as changed. Progress that came over a link
-    ///   leaves it unmarked: the sender's own title-state record carries
-    ///   the finish, and a local mark would turn the finish-only row into
-    ///   a newer record that replaces the incoming ratings and tags.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database error.
-    pub(crate) async fn store_playback_progress(
-        &self,
-        user_id: i64,
-        edition_id: &str,
-        work_id: Option<&str>,
-        edit: &PlaybackProgressEdit,
-        title_marker: TitleMarker,
-    ) -> Result<PlaybackChange> {
         let now = now_str();
-        // Whether the edit finishes the edition is decided by the update
-        // from the row as it finds it, not from an earlier read: a field
-        // the edit leaves out is the row's, and an edit that leaves the
-        // finished flag out finishes the edition when the row was finished
-        // or the position (the edit's, else the row's) reaches the end of
-        // the runtime (the edit's, else the row's).
-        let (reaches, reaches_binds) = reaches_end_sql(
-            &SqlOperand::bound_or(edit.position, "position_ms"),
-            &SqlOperand::bound_or(edit.duration, "duration_ms"),
-        );
-        let finished_sql =
-            format!("COALESCE(?, CASE WHEN is_finished = 1 OR {reaches} THEN 1 ELSE 0 END)");
-        let finished_binds = || {
-            let mut binds = vec![batch::int_opt(edit.finished.map(i64::from))];
-            binds.extend(reaches_binds.iter().cloned());
-            binds
-        };
-        let mut update_binds = vec![ms_opt(edit.position), ms_opt(edit.duration)];
-        update_binds.extend(finished_binds());
-        update_binds.extend(finished_binds());
-        update_binds.extend([
-            batch::text(&now),
-            batch::text(&now),
-            batch::int(user_id),
-            batch::text(edition_id),
-        ]);
-        let mut statements = vec![
-            batch::exec(
-                "INSERT OR IGNORE INTO playback_progress \
-                 (user_id, edition_id, position_ms, is_finished, started_at, updated_at) \
-                 VALUES (?, ?, 0, 0, ?, ?)",
-                vec![
-                    batch::int(user_id),
-                    batch::text(edition_id),
-                    batch::text(&now),
-                    batch::text(&now),
-                ],
-            ),
-            batch::exec(
-                // Every `SET` expression reads the row as it was before
-                // this statement, so `finished_at` is stamped exactly on
-                // the unfinished-to-finished transition.
-                &format!(
-                    "UPDATE playback_progress SET position_ms = COALESCE(?, position_ms), \
-                     duration_ms = COALESCE(?, duration_ms), \
-                     is_finished = {finished_sql}, \
-                     finished_at = CASE WHEN is_finished = 0 AND {finished_sql} = 1 \
-                     THEN ? ELSE finished_at END, updated_at = ? \
-                     WHERE user_id = ? AND edition_id = ?"
-                ),
-                update_binds,
-            ),
-        ];
-        if let Some(work_id) = work_id {
-            statements.extend(work_finished(user_id, work_id, edition_id, &now));
-            statements.extend(finish_is_taste_evidence(user_id, edition_id, &now));
-        }
-        let probe = statements.len();
-        statements.push(finished_here_probe(user_id, edition_id, &now));
-        // A finish changes which Library pages list the work.
-        let browse = statements.len();
-        if work_id.is_some() {
-            statements.extend(super::library_index::browse_bump(Some(
-                finished_here_probe(user_id, edition_id, &now),
-            )));
-        }
-        statements.push(bump(LiveTopic::Playback));
+        let ProgressStatements {
+            mut statements,
+            probe,
+            browse,
+        } = progress_statements(user_id, edition_id, work_id, edit, &now);
         statements.extend(person_change(
             user_id,
             PersonKind::Progress,
             edition_id,
             &now,
         ));
-        if let (Some(work_id), TitleMarker::Mark) = (work_id, title_marker) {
+        // A finish crosses links as a title-state record.
+        if let Some(work_id) = work_id {
             statements.extend(person_change(
                 user_id,
                 PersonKind::TitleState,
@@ -836,13 +863,7 @@ impl LibraryStore {
     ///
     /// Returns the database error.
     pub async fn delete_playback_progress(&self, user_id: i64, edition_id: &str) -> Result<bool> {
-        let mut statements = vec![
-            batch::exec(
-                "DELETE FROM playback_progress WHERE user_id = ? AND edition_id = ?",
-                vec![batch::int(user_id), batch::text(edition_id)],
-            ),
-            bump(LiveTopic::Playback),
-        ];
+        let mut statements = progress_delete_statements(user_id, edition_id);
         statements.extend(person_change(
             user_id,
             PersonKind::Progress,
@@ -1357,13 +1378,7 @@ impl LibraryStore {
     ///
     /// Returns the database error.
     pub async fn delete_bookmark(&self, user_id: i64, id: &str) -> Result<bool> {
-        let mut statements = vec![
-            batch::exec(
-                "DELETE FROM bookmarks WHERE id = ? AND user_id = ?",
-                vec![batch::text(id), batch::int(user_id)],
-            ),
-            bump(LiveTopic::Playback),
-        ];
+        let mut statements = bookmark_delete_statements(user_id, id);
         statements.extend(person_change(user_id, PersonKind::Bookmark, id, &now_str()));
         let operation_id = format!("bookmark-delete-{}", uuid::Uuid::new_v4());
         let reply = self

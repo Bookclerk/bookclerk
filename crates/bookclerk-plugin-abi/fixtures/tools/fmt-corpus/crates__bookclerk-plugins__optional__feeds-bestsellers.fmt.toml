@@ -26,11 +26,6 @@ path = "lists.js"
 type = "js"
 
 [[modules]]
-name = "nyt.js"
-path = "nyt.js"
-type = "js"
-
-[[modules]]
 name = "aba.js"
 path = "aba.js"
 type = "js"
@@ -46,19 +41,6 @@ path = "version.js"
 type = "js"
 
 [vars]
-
-[[settings]]
-key = "nyt_enabled"
-label = "New York Times lists"
-type = "bool"
-default = false
-description = "Publish the New York Times bestseller lists (hardcover and paperback fiction and nonfiction, young adult). Needs an API key from developer.nytimes.com; check that its terms fit how you use this library."
-
-[[settings]]
-key = "nyt_api_key"
-label = "New York Times API key"
-type = "secret"
-description = "A Books API key from developer.nytimes.com. It is sent with each list request, as the API requires."
 
 [[settings]]
 key = "aba_enabled"
@@ -121,8 +103,6 @@ label = "Spain"
 id = "it"
 label = "Italy"
 
-[secrets]
-
 [media]
 works = ["book"]
 lists = [
@@ -134,7 +114,6 @@ lists = [
 [capabilities.network]
 mode = "outbound"
 domains = [
-    "api.nytimes.com",
     "www.indiebound.org",
     "itunes.apple.com",
 ]

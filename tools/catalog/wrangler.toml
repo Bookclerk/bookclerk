@@ -58,3 +58,26 @@ simple = { limit = 1200, period = 60 }
 name = "bookclerk-catalog-ol-import"
 binding = "OL_IMPORT"
 class_name = "OpenLibraryImport"
+
+# The Wikidata import (wikidata-import.ts): a Container that streams the
+# dump and packs the facts files, run by the WikidataImport object, which
+# copies the files into the bucket itself. The cron starts a run at 04:00
+# UTC on the 2nd of January, May and September. Nothing deploys this
+# Worker yet (see the top of this file).
+[triggers]
+crons = ["0 4 2 1,5,9 *"]
+
+[[containers]]
+class_name = "WikidataImport"
+image = "./Dockerfile"
+image_build_context = "."
+instance_type = "standard-2"
+max_instances = 1
+
+[[durable_objects.bindings]]
+name = "WIKIDATA_IMPORT"
+class_name = "WikidataImport"
+
+[[migrations]]
+tag = "v1-wikidata-import"
+new_sqlite_classes = ["WikidataImport"]

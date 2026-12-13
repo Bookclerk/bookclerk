@@ -404,6 +404,22 @@ describe("launch and admission", () => {
     assert.match(await res.text(), /busy/);
   });
 
+  it("admits no session when MAX_LIVE_SESSIONS is 0", async () => {
+    const env = makeEnv({ MAX_LIVE_SESSIONS: "0" });
+    const { res } = await startSession(env, makeDeps(), "198.51.100.1");
+    assert.equal(res.status, 429);
+    assert.match(await res.text(), /busy/);
+    assert.equal(env.stubs.size, 0);
+  });
+
+  it("admits no session when DAILY_BUDGET_HOURS is 0", async () => {
+    const env = makeEnv({ DAILY_BUDGET_HOURS: "0" });
+    const { res } = await startSession(env, makeDeps(), "198.51.100.1");
+    assert.equal(res.status, 429);
+    assert.match(await res.text(), /limit for today/);
+    assert.equal(env.stubs.size, 0);
+  });
+
   it("stops at the daily budget and gives unused time back", async () => {
     const env = makeEnv({ DAILY_BUDGET_HOURS: "1", MAX_LIVE_SESSIONS: "9" });
     const deps = makeDeps();

@@ -4,9 +4,9 @@
  *
  * Exports the `storefront` entrypoint `plugin.toml` declares, answering
  * only `health`, `listFeeds` and `readFeed`; the SDK defaults refuse the
- * rest. Each source is a setting the operator turns on: the New York Times
- * lists (with an API key), the American Booksellers Association's national
- * Indie Bestseller lists, and the Apple Books top charts of one country.
+ * rest. Each source is a setting the operator turns on: the American
+ * Booksellers Association's national Indie Bestseller lists and the Apple
+ * Books top charts of one country.
  * Entries are editions named by their ISBN-13; the host places them under
  * their works and finds their audiobooks (see
  * `docs/adr/storefront-feeds.md`).
@@ -35,18 +35,13 @@ import {
   type AppleChart,
 } from "./apple.ts";
 import { feedEntry, feedsOf, parseFeedId, type ListEntry, type SourceId } from "./lists.ts";
-import { nytList, nytListUrl } from "./nyt.ts";
 import { VERSION } from "./version.ts";
 
 /** How one request is made; tests pass their own. */
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
-/** The instance's settings, read from `CONFIG` and `SECRETS`. */
+/** The instance's settings, read from `CONFIG`. */
 export interface Settings {
-  /** Whether the New York Times lists are on. */
-  nyt: boolean;
-  /** The New York Times API key, when set. */
-  nytApiKey?: string;
   /** Whether the ABA lists are on. */
   aba: boolean;
   /** Whether the Apple Books charts are on. */
@@ -57,27 +52,21 @@ export interface Settings {
 
 /**
  * The settings `env` carries. A source is on only when its setting is
- * `true`; the New York Times also needs its key.
+ * `true`.
  *
  * @param env - The bindings.
  * @returns The settings.
  */
-export function settingsOf(env: {
-  CONFIG?: Record<string, unknown>;
-  SECRETS?: Record<string, string>;
-}): Settings {
+export function settingsOf(env: { CONFIG?: Record<string, unknown> }): Settings {
   const config = env.CONFIG ?? {};
-  const key = env.SECRETS?.["nyt_api_key"]?.trim();
   const country = config["apple_country"];
   const out: Settings = {
-    nyt: config["nyt_enabled"] === true,
     aba: config["aba_enabled"] === true,
     apple: config["apple_enabled"] === true,
     // An unknown country reads the United States charts.
     appleCountry:
       typeof country === "string" && Object.hasOwn(APPLE_COUNTRIES, country) ? country : "us",
   };
-  if (key !== undefined && key !== "") out.nytApiKey = key;
   return out;
 }
 
@@ -89,7 +78,6 @@ export function settingsOf(env: {
  */
 export function enabledSources(settings: Settings): SourceId[] {
   const out: SourceId[] = [];
-  if (settings.nyt && settings.nytApiKey !== undefined) out.push("nyt");
   if (settings.aba) out.push("aba");
   if (settings.apple) out.push("apple");
   return out;
@@ -227,16 +215,7 @@ export async function readList(
   };
   let entries: ListEntry[];
   let date: string | undefined;
-  if (feed.source === "nyt") {
-    const response = await fetcher(nytListUrl(feed.list.name, settings.nytApiKey ?? ""), init);
-    if (!response.ok) throw statusError("The New York Times", response.status);
-    const list = nytList(await bodyJson(response, "The New York Times"));
-    if (list === undefined) {
-      throw PluginError.fromWire("unavailable", "The New York Times answered no list");
-    }
-    entries = list.entries;
-    date = list.listDate;
-  } else if (feed.source === "apple") {
+  if (feed.source === "apple") {
     const chart = await readAppleChart(settings, feed.list.name, init, fetcher);
     entries = chart.entries;
     date = chart.date;

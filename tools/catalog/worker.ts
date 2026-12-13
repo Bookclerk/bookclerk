@@ -22,6 +22,7 @@ import {
 } from "./wikidata-facts.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
 import { answerMcp } from "./mcp-server.ts";
+import type { WikidataImport } from "./wikidata-import.ts";
 import {
   FooterCache,
   lookupFacts,
@@ -76,6 +77,22 @@ export interface Env extends BucketEnv {
   readonly LIMIT_CONTRIBUTOR: RateLimiter;
   /** Rate limit for steward tokens. */
   readonly LIMIT_STEWARD: RateLimiter;
+  /** The Wikidata import's object, bound where the import is deployed. */
+  readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
+}
+
+/** The Wikidata dump each scheduled run reads. */
+export const WIKIDATA_DUMP_URL =
+  "https://dumps.wikimedia.org/wikidatawiki/entities/latest-all.json.gz";
+
+/**
+ * The facts generation a scheduled run writes.
+ *
+ * @param time - The run's scheduled time, milliseconds since the epoch.
+ * @returns `wd-YYYY-MM-DD` in UTC.
+ */
+export function wikidataGeneration(time: number): string {
+  return `wd-${new Date(time).toISOString().slice(0, 10)}`;
 }
 
 /** What a request handler needs besides the bindings; tests replace it. */
@@ -583,7 +600,18 @@ export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return handle(request, env);
   },
+  // The cron in wrangler.toml fires every four months; the object ignores
+  // a start while a run is going, apart from giving a run whose ticks
+  // stopped a new one.
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    if (env.WIKIDATA_IMPORT === undefined) return;
+    await env.WIKIDATA_IMPORT.getByName("wikidata").begin(
+      WIKIDATA_DUMP_URL,
+      wikidataGeneration(controller.scheduledTime),
+    );
+  },
 } satisfies ExportedHandler<Env>;
 
 export { OpenLibraryImport } from "./import-workflow.ts";
 export { CatalogClaims } from "./claims.ts";
+export { WikidataImport } from "./wikidata-import.ts";

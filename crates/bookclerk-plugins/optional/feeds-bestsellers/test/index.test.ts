@@ -76,15 +76,13 @@ function fixture(name: string): string {
 
 /** Settings with every source on, reading the United States charts. */
 const BOTH = {
-  nyt: true,
-  nytApiKey: "secret-key",
   aba: true,
   apple: true,
   appleCountry: "us",
 };
 
 /** Settings with every source off. */
-const OFF = { nyt: false, aba: false, apple: false, appleCountry: "us" };
+const OFF = { aba: false, apple: false, appleCountry: "us" };
 
 /**
  * Asserts that `call` fails with a `PluginError` of `code`.
@@ -100,19 +98,13 @@ async function rejectsWith(call: Promise<unknown>, code: string): Promise<void> 
   });
 }
 
-test("settings turn a source on only with its switch, and the NYT with its key", () => {
+test("settings turn a source on only with its switch", () => {
   assert.deepEqual(settingsOf({}), OFF);
-  const s = settingsOf({
-    CONFIG: { nyt_enabled: true, aba_enabled: "yes" },
-    SECRETS: { nyt_api_key: "  key " },
-  });
-  assert.deepEqual(s, { ...OFF, nyt: true, nytApiKey: "key" });
-  assert.deepEqual(enabledSources(s), ["nyt"]);
-  assert.deepEqual(enabledSources({ ...OFF, nyt: true, aba: true, apple: true }), ["aba", "apple"]);
-  assert.deepEqual(settingsOf({ CONFIG: { nyt_enabled: true }, SECRETS: { nyt_api_key: " " } }), {
-    ...OFF,
-    nyt: true,
-  });
+  // A retired setting, or a switch that is no boolean, turns nothing on.
+  const s = settingsOf({ CONFIG: { nyt_enabled: true, aba_enabled: "yes" } });
+  assert.deepEqual(s, OFF);
+  assert.deepEqual(enabledSources(s), []);
+  assert.deepEqual(enabledSources({ ...OFF, aba: true, apple: true }), ["aba", "apple"]);
   assert.deepEqual(settingsOf({ CONFIG: { apple_enabled: true, apple_country: "de" } }), {
     ...OFF,
     apple: true,
@@ -130,28 +122,6 @@ test("statuses map to wire codes", () => {
   assert.equal(statusError("x", 404).code, "not_found");
   assert.equal(statusError("x", 429).code, "rate_limited");
   assert.equal(statusError("x", 500).code, "unavailable");
-});
-
-test("an NYT list is read with the key and becomes print entries", async () => {
-  const seen: string[] = [];
-  const page = await readList(
-    BOTH,
-    { feedId: "nyt-hardcover-fiction", region: "us", cursor: "", limit: 0 },
-    (url) => {
-      seen.push(url);
-      return Promise.resolve(new Response(fixture("nyt.json")));
-    },
-  );
-  assert.equal(seen.length, 1);
-  assert.equal(new URL(seen[0] ?? "").searchParams.get("api-key"), "secret-key");
-  assert.equal(page.listDate, "2026-12-13");
-  assert.deepEqual(
-    page.entries.map((e) => [e.rank, e.hit.productId, e.hit.mediaKind, e.hit.origin]),
-    [
-      [1, "9781954118812", "print", "Hardcover Fiction"],
-      [2, "9780385550345", "print", "Hardcover Fiction"],
-    ],
-  );
 });
 
 test("an ABA list is the matching table of the page", async () => {
@@ -174,7 +144,7 @@ test("an ABA list is the matching table of the page", async () => {
 test("reads refuse cursors, unknown or switched-off feeds and bad answers", async () => {
   const never = (): Promise<Response> => Promise.reject(new Error("no request expected"));
   await rejectsWith(
-    readList(BOTH, { feedId: "nyt-hardcover-fiction", region: "us", cursor: "2", limit: 0 }, never),
+    readList(BOTH, { feedId: "aba-hardcover-fiction", region: "us", cursor: "2", limit: 0 }, never),
     "invalid_cursor",
   );
   await rejectsWith(
@@ -183,13 +153,13 @@ test("reads refuse cursors, unknown or switched-off feeds and bad answers", asyn
   );
   await rejectsWith(
     readList(
-      { ...OFF, nyt: true },
-      { feedId: "nyt-hardcover-fiction", region: "us", cursor: "", limit: 0 },
+      { ...OFF, aba: true },
+      { feedId: "apple-audiobooks", region: "us", cursor: "", limit: 0 },
       never,
     ),
     "not_found",
   );
-  const params = { feedId: "nyt-hardcover-fiction", region: "us", cursor: "", limit: 0 };
+  const params = { feedId: "apple-audiobooks", region: "us", cursor: "", limit: 0 };
   const answer = (body: string, init?: ResponseInit) => () =>
     Promise.resolve(new Response(body, init));
   await rejectsWith(readList(BOTH, params, answer("", { status: 401 })), "unauthorized");

@@ -7,10 +7,10 @@ entrypoints = ["storefront"]
 
 [media]
 works = ["book"]
-# Every list entry is an edition named by its ISBN-13: print for the New
-# York Times and IndieBound lists, ebook or audiobook for the Apple Books
-# charts. The store sells nothing, so the host places every entry under
-# its work and finds the audiobooks through the metadata providers.
+# Every list entry is an edition named by its ISBN-13: print for the
+# IndieBound lists, ebook or audiobook for the Apple Books charts. The
+# store sells nothing, so the host places every entry under its work and
+# finds the audiobooks through the metadata providers.
 lists = ["print", "ebook", "audio"]
 
 [workerd]
@@ -37,11 +37,6 @@ path = "lists.js"
 type = "js"
 
 [[modules]]
-name = "nyt.js"
-path = "nyt.js"
-type = "js"
-
-[[modules]]
 name = "aba.js"
 path = "aba.js"
 type = "js"
@@ -58,27 +53,11 @@ type = "js"
 
 [capabilities.network]
 mode = "outbound"
-# The New York Times Books API, the IndieBound list page, and Apple's chart
-# feeds and lookups; covers are linked, not fetched.
-domains = ["api.nytimes.com", "www.indiebound.org", "itunes.apple.com"]
+# The IndieBound list page and Apple's chart feeds and lookups; covers
+# are linked, not fetched.
+domains = ["www.indiebound.org", "itunes.apple.com"]
 
 [vars]
-
-# The New York Times API key setting is sealed and arrives here.
-[secrets]
-
-[[settings]]
-key = "nyt_enabled"
-label = "New York Times lists"
-type = "bool"
-default = false
-description = "Publish the New York Times bestseller lists (hardcover and paperback fiction and nonfiction, young adult). Needs an API key from developer.nytimes.com; check that its terms fit how you use this library."
-
-[[settings]]
-key = "nyt_api_key"
-label = "New York Times API key"
-type = "secret"
-description = "A Books API key from developer.nytimes.com. It is sent with each list request, as the API requires."
 
 [[settings]]
 key = "aba_enabled"
