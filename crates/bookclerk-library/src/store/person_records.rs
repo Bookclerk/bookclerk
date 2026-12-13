@@ -651,7 +651,7 @@ impl LibraryStore {
     }
 
     /// Lets go of the links whose ids start with `prefix` and whose clerk
-    /// exchanged nothing for [`PERSON_IDLE_LINK_DAYS`]: their queues and
+    /// exchanged nothing for `PERSON_IDLE_LINK_DAYS`: their queues and
     /// bindings are dropped, and what came over them stays, as the
     /// person's own writes here. A clerk that comes back is bound again,
     /// and everything is queued for it once more.
@@ -2197,7 +2197,7 @@ impl LibraryStore {
     }
 
     /// Drops removal records (tombstones) last written more than
-    /// [`PERSON_TOMBSTONE_DAYS`] ago, a page of [`PERSON_SWEEP_PAGE`] at a
+    /// `PERSON_TOMBSTONE_DAYS` ago, a page of `PERSON_SWEEP_PAGE` at a
     /// time: by then every install the person is bound on has had them.
     ///
     /// # Arguments
@@ -2251,7 +2251,7 @@ impl LibraryStore {
     }
 
     /// Queues every record of each link's person on the link again, once
-    /// a day per link ([`PERSON_RECONCILE_INTERVAL_HOURS`]): a record the
+    /// a day per link (`PERSON_RECONCILE_INTERVAL_HOURS`): a record the
     /// other side lost reaches it on the next exchange, and one it already
     /// holds is dropped there as not newer. Records that came over the
     /// link itself, and ones already queued on it, are left out.
