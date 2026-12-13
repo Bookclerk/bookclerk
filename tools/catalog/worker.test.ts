@@ -32,7 +32,11 @@ import {
   RECORD_GROUPS_PER_PREFIX,
 } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
+import { factEntries, factFilePath, FACTS_MANIFEST_KEY } from "./wikidata-facts.ts";
+import { indexKey } from "./identifiers.ts";
+import type { WikidataEntity } from "./wikidata-dump.ts";
 import worker, {
+  FACTS_PATH,
   handle,
   LOOKUP_PATH,
   NAMES_PATH,
@@ -161,20 +165,73 @@ const vectorManifestJson = {
   },
 };
 
+// Wikidata facts: one book filed under its ISBN and its Open Library work
+// id, and one person under their Open Library author id.
+const factBook: WikidataEntity = {
+  qid: "Q74287",
+  label: "The Hobbit",
+  instanceOf: ["Q7725634"],
+  identifiers: [
+    { scheme: "isbn", value: "9780261102217" },
+    { scheme: "olid", value: "OL27482W" },
+  ],
+  authors: ["Q892"],
+  series: [],
+  genres: [],
+  awards: [],
+  viaf: [],
+  isni: [],
+};
+const factPerson: WikidataEntity = {
+  qid: "Q892",
+  label: "J. R. R. Tolkien",
+  instanceOf: ["Q5"],
+  identifiers: [{ scheme: "olid", value: "OL26320A" }],
+  authors: [],
+  series: [],
+  genres: [],
+  awards: [],
+  viaf: ["95218067"],
+  isni: [],
+};
+const factLinked = new Map([["Q892", factPerson]]);
+const factRun = buildNameRun([
+  ...(await factEntries(factBook, "book", factLinked)),
+  ...(await factEntries(factPerson, "person", factLinked)),
+]);
+const factList = [...nameFiles(factRun, 2, undefined, RECORD_LAYOUT)].map(({ first, bytes }, i) => {
+  const path = factFilePath("wd-2026-12", i);
+  files.set(path, bytes);
+  return { path, first, size: bytes.length };
+});
+const factManifestJson = { version: 1, generation: "wd-2026-12", files: factList };
+
 /**
  * Bindings over the in-memory files, with a limiter that refuses one key.
  *
  * @param manifest - Manifest JSON, or null for none.
+ * @param vectorManifest - Vector manifest JSON, or null for none.
+ * @param factManifest - Facts manifest JSON, or null for none.
  * @returns The bindings.
  */
-function env(manifest: unknown = manifestJson, vectorManifest: unknown = vectorManifestJson): Env {
+function env(
+  manifest: unknown = manifestJson,
+  vectorManifest: unknown = vectorManifestJson,
+  factManifest: unknown = factManifestJson,
+): Env {
   const limiter = {
     limit: async ({ key }: { key: string }) => ({ success: key !== "over" }),
   };
   const bucket = {
     get: async (key: string) => {
       const value =
-        key === MANIFEST_KEY ? manifest : key === VECTOR_MANIFEST_KEY ? vectorManifest : null;
+        key === MANIFEST_KEY
+          ? manifest
+          : key === VECTOR_MANIFEST_KEY
+            ? vectorManifest
+            : key === FACTS_MANIFEST_KEY
+              ? factManifest
+              : null;
       return value === null
         ? null
         : { json: async () => value, arrayBuffer: async () => new ArrayBuffer(0) };
@@ -537,6 +594,48 @@ describe("worker", () => {
     const later = NOW + 10_000;
     assert.equal(
       (await ask({ model: "test-model", prefixes: ["abcde"] }, later, env(manifestJson, null)))
+        .status,
+      503,
+    );
+  });
+
+  it("answers Wikidata facts by index key prefix", async () => {
+    const ask = async (body: unknown, at = NOW, e = env()): Promise<Response> =>
+      handle(
+        new Request(`https://api.bookclerk.app${FACTS_PATH}`, {
+          method: "POST",
+          headers: {
+            authorization: await bearer("plugin-8", "basic", at + 3600),
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(body),
+        }),
+        e,
+        { ...deps, now: () => at },
+      );
+    const isbn = hex(await indexKey({ scheme: "isbn", value: "9780261102217" }));
+    const author = hex(await indexKey({ scheme: "olid", value: "OL26320A" }));
+    const response = await ask({ prefixes: [isbn.slice(0, 5), author.slice(0, 5)] });
+    assert.equal(response.status, 200);
+    const got = (await response.json()) as {
+      generation: string;
+      facts: Record<string, { key: string; type: string; facts: Record<string, unknown> }[]>;
+      truncated: string[];
+    };
+    assert.equal(got.generation, "wd-2026-12");
+    assert.deepEqual(got.truncated, []);
+    const book = got.facts[isbn.slice(0, 5)]?.find((f) => f.key === isbn);
+    assert.equal(book?.type, "edition");
+    assert.equal(book?.facts["qid"], "Q74287");
+    assert.deepEqual(book?.facts["authors"], [{ qid: "Q892", label: "J. R. R. Tolkien" }]);
+    const tolkien = got.facts[author.slice(0, 5)]?.find((f) => f.key === author);
+    assert.equal(tolkien?.type, "person");
+    assert.deepEqual(tolkien?.facts["viaf"], ["95218067"]);
+    assert.equal((await ask({ prefixes: [] })).status, 400);
+    // A missing facts manifest is read again after the cache expires.
+    const later = NOW + 20_000;
+    assert.equal(
+      (await ask({ prefixes: ["00000"] }, later, env(manifestJson, vectorManifestJson, null)))
         .status,
       503,
     );

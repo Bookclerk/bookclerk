@@ -2375,6 +2375,24 @@ The tests and corpora live in `tools/catalog/` (see the
     within its cap and every other value has its one spelling; the text
     checks never name another id than the parser or keep a line that is
     not a book.
+- **Wikidata facts manifests** (`parseFactManifest` in
+  `wikidata-facts.ts`). It reads `wikidata/manifest.json`, which the
+  Wikidata import job writes from a Container outside the Worker.
+  - Test and corpus: `wikidata-manifest.fuzz.test.ts`,
+    `corpus/wikidata_manifest/`.
+  - Oracle: an independent validator (version 1, a generation of
+    lowercase letters, digits and dashes, at most 100,000 files named
+    `ppp-fff.parquet` under `wikidata/<generation>/` with first keys of at
+    most 64 characters that do not fall in UTF-8 byte order, and positive
+    sizes) accepts exactly the same documents and yields the same files.
+- **Wikidata facts entries** (`factAnswers` in `wikidata-facts.ts`). It
+  reads each entry's key, kind and facts JSON from the facts files the
+  Wikidata import job writes.
+  - Test and corpus: `wikidata-facts.fuzz.test.ts`,
+    `corpus/wikidata_facts/` (each seed a JSON array of entries).
+  - Oracle: an independent check (a 32-digit lowercase hex key, kind 1, 2
+    or 3, and a JSON object with a string `qid`) keeps exactly the same
+    entries with the same key, type and facts; `factAnswers` never throws.
 - **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
   It reads the `Content-Range` header of each range of the dump the import
   fetches.

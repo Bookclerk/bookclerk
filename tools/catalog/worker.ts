@@ -13,10 +13,17 @@ import { keyBytes, type RecordAnswer } from "./records.ts";
 import { formatId } from "./ids.ts";
 import { parseVectorManifest, VECTOR_MANIFEST_KEY, type VectorManifest } from "./vector-files.ts";
 import { MAX_VECTOR_BODY, parseVectorRequest } from "./vector-request.ts";
+import {
+  FACTS_MANIFEST_KEY,
+  parseFactManifest,
+  type FactAnswer,
+  type FactManifest,
+} from "./wikidata-facts.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
 import { answerMcp } from "./mcp-server.ts";
 import {
   FooterCache,
+  lookupFacts,
   lookupNames,
   lookupPrefixes,
   lookupRecords,
@@ -42,6 +49,9 @@ export const RECORDS_PATH = `${BASE_PATH}/v1/records`;
 
 /** Path of the vectors route. */
 export const VECTORS_PATH = `${BASE_PATH}/v1/vectors`;
+
+/** Path of the Wikidata facts route. */
+export const FACTS_PATH = `${BASE_PATH}/v1/facts`;
 
 /** Path of the MCP endpoint. */
 export const MCP_PATH = `${BASE_PATH}/mcp`;
@@ -184,6 +194,31 @@ async function liveVectorManifest(env: Env, now: number): Promise<VectorManifest
   return manifest;
 }
 
+/** The facts manifest last read, and when. */
+let factCache: { manifest: FactManifest | undefined; at: number } | undefined;
+
+/**
+ * The live Wikidata facts manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param env - Bindings.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveFactManifest(env: Env, now: number): Promise<FactManifest | undefined> {
+  if (factCache !== undefined && now - factCache.at < MANIFEST_TTL) return factCache.manifest;
+  let manifest: FactManifest | undefined;
+  const object = await env.CATALOG.get(FACTS_MANIFEST_KEY);
+  if (object !== null) {
+    try {
+      manifest = parseFactManifest(await object.json());
+    } catch {
+      manifest = undefined;
+    }
+  }
+  factCache = { manifest, at: now };
+  return manifest;
+}
+
 /**
  * Bytes as base64.
  *
@@ -262,6 +297,33 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
     if (found.truncated) truncated.push(formatPrefix(prefix));
   }
   return json({ generation: manifest.generation, records: out, truncated }, 200);
+}
+
+/**
+ * Answers a batch of Wikidata facts reads: the body is a lookup body, and
+ * the prefixes are the same 20-bit index key prefixes the lookup takes.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: the facts under each prefix.
+ */
+async function facts(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseLookupRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveFactManifest(env, now);
+  if (manifest === undefined) return reply("facts not loaded\n", 503);
+  const results = await lookupFacts(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  const out: Record<string, FactAnswer[]> = {};
+  const truncated: string[] = [];
+  for (const [prefix, found] of results) {
+    out[formatPrefix(prefix)] = found.facts;
+    if (found.truncated) truncated.push(formatPrefix(prefix));
+  }
+  return json({ generation: manifest.generation, facts: out, truncated }, 200);
 }
 
 /**
@@ -417,6 +479,7 @@ const POST_ROUTES: ReadonlyMap<
   [NAMES_PATH, names],
   [RECORDS_PATH, records],
   [VECTORS_PATH, vectors],
+  [FACTS_PATH, facts],
   [MCP_PATH, mcp],
 ]);
 

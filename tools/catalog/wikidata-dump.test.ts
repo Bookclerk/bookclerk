@@ -36,7 +36,12 @@ describe("Wikidata dump lines", () => {
       viaf: [],
       isni: [],
     });
-    assert.deepEqual(book === undefined ? [] : linkedIds(book), ["Q892", "Q190192"]);
+    assert.deepEqual(book === undefined ? [] : linkedIds(book), [
+      "Q892",
+      "Q190192",
+      "Q132311",
+      "Q2943",
+    ]);
   });
 
   it("reads a person's authority ids and a series, which are not books", () => {

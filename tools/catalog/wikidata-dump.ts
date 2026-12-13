@@ -10,7 +10,7 @@
 // A full pass reads the dump twice. The first keeps book items: those with
 // an ISBN (P212, P957) or an Open Library edition or work id (P648).
 // mayBeBook rejects every other line by a plain text check before any JSON
-// is parsed. The second keeps the people and series those items link to,
+// is parsed. The second keeps the people, series, genres and awards they link to,
 // found by entityIdHint without parsing either.
 
 import { normalize, type Identifier } from "./identifiers.ts";
@@ -327,11 +327,19 @@ export function isBook(entity: WikidataEntity): boolean {
 }
 
 /**
- * The people and series a book links to, which the second pass keeps.
+ * The people, series, genres and awards a book links to, which the second
+ * pass keeps for their labels (and people for their authority ids).
  *
  * @param entity - A book entity.
  * @returns Their ids, without duplicates.
  */
 export function linkedIds(entity: WikidataEntity): string[] {
-  return [...new Set([...entity.authors, ...entity.series.map((s) => s.qid)])];
+  return [
+    ...new Set([
+      ...entity.authors,
+      ...entity.series.map((s) => s.qid),
+      ...entity.genres,
+      ...entity.awards,
+    ]),
+  ];
 }
