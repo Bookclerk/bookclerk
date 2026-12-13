@@ -1,4 +1,4 @@
-// Work vectors: embeddings of catalog works stored as Parquet files in R2
+// Work vectors: embeddings of catalog works stored as Parquet files in the B2 bucket
 // (docs/adr/global-catalog.md#vectors).
 //
 // Vectors are computed outside Cloudflare (a maintainer's GPU) and packed
@@ -20,7 +20,7 @@ import { parquetWriteBuffer } from "hyparquet-writer";
 
 import { prefixRowGroups, type NameFile, type ReadBudget } from "./name-files.ts";
 
-/** R2 key of the vector manifest. */
+/** Bucket key of the vector manifest. */
 export const VECTOR_MANIFEST_KEY = "vectors/manifest.json";
 
 /** Rows per row group of a vector file. */
@@ -234,7 +234,7 @@ export function vectorFilePath(generation: string, model: string, index: number)
 }
 
 /**
- * Validates a vector manifest read from R2.
+ * Validates a vector manifest read from the bucket.
  *
  * @param value - Untrusted value.
  * @returns The manifest, or undefined when malformed: each model needs a

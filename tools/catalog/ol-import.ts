@@ -254,7 +254,8 @@ export interface Store {
   /**
    * Writes an object only if none exists under its key, atomically.
    *
-   * @returns True when this call wrote it.
+   * @returns True when this call wrote it, or the same bytes were already
+   *   written (the writer retrying); false when other bytes are held.
    */
   putIfAbsent(key: string, bytes: Uint8Array): Promise<boolean>;
   /** Lists up to 1,000 keys under a prefix, from a cursor. */

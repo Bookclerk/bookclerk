@@ -13,10 +13,20 @@ workers_dev = false
 [limits]
 subrequests = 200_000
 
-# The private catalog bucket: no public access, read only by this Worker.
-[[r2_buckets]]
-binding = "CATALOG"
-bucket_name = "bookclerk-catalog"
+# The private catalog bucket in Backblaze B2, reached over B2's native API
+# (bucket.ts): no public access, read only by this Worker. B2_KEY_ID and
+# B2_APPLICATION_KEY are secrets (wrangler secret put), never in this file:
+# an application key restricted to this bucket, which is how the Worker
+# learns the bucket's id. The bucket keeps only the last version of each
+# file (lifecycle rule), since manifests are rewritten in place.
+[vars]
+B2_BUCKET = "bookclerk-catalog"
+
+# Generation claims (claims.ts): B2 has no conditional writes, so one
+# Durable Object serializes them.
+[[durable_objects.bindings]]
+name = "CLAIMS"
+class_name = "CatalogClaims"
 
 # Per-key rate limits by access tier (lookup requests per minute).
 [[ratelimits]]
@@ -67,3 +77,8 @@ class_name = "WikidataImport"
 [[migrations]]
 tag = "v1-wikidata-import"
 new_sqlite_classes = ["WikidataImport"]
+
+# Migrations apply in order; the claims object came after the import's.
+[[migrations]]
+tag = "v2-catalog-claims"
+new_sqlite_classes = ["CatalogClaims"]

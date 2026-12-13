@@ -1,4 +1,4 @@
-// The import's bindings: the R2 store, HTTP range reads of the dump, and
+// The import's bindings: the bucket store, HTTP range reads of the dump, and
 // the Workflow entrypoint's parameter check.
 
 import assert from "node:assert/strict";
@@ -6,69 +6,52 @@ import assert from "node:assert/strict";
 import type { WorkflowStep } from "cloudflare:workers";
 import { describe, it } from "vitest";
 
-import {
-  contentRangeStart,
-  httpSource,
-  r2Store,
-  readAtMost,
-  startImport,
-} from "./import-workflow.ts";
+import { contentRangeStart, readAtMost } from "./bucket.ts";
+import { bucketStore, httpSource, startImport } from "./import-workflow.ts";
+import type { Store } from "./ol-import.ts";
+import { memoryBucket } from "./test-support/memory-bucket.ts";
 
-/** A bucket double with the four calls the store makes. */
-function fakeBucket(): { bucket: R2Bucket; objects: Map<string, Uint8Array> } {
+/**
+ * A store over an in-memory bucket, with claims held in a map as the
+ * claims object holds them.
+ *
+ * @returns The store and the bucket's objects.
+ */
+function memoryStore(): { store: Store; objects: Map<string, Uint8Array> } {
   const objects = new Map<string, Uint8Array>();
-  const body = (bytes: Uint8Array): { arrayBuffer: () => Promise<ArrayBuffer> } => ({
-    arrayBuffer: async () => bytes.slice().buffer,
+  const claims = new Map<string, string>();
+  const store = bucketStore(memoryBucket(objects), async (key, bytes) => {
+    const text = new TextDecoder().decode(bytes);
+    const held = claims.get(key);
+    if (held === undefined) claims.set(key, text);
+    return held === undefined || held === text;
   });
-  const bucket = {
-    async get(key: string, options?: { range?: { offset: number; length: number } }) {
-      const bytes = objects.get(key);
-      if (bytes === undefined) return null;
-      const range = options?.range;
-      return body(
-        range === undefined ? bytes : bytes.slice(range.offset, range.offset + range.length),
-      );
-    },
-    async put(key: string, bytes: Uint8Array, options?: { onlyIf?: Headers }) {
-      if (options?.onlyIf?.get("if-none-match") === "*" && objects.has(key)) return null;
-      objects.set(key, bytes.slice());
-      return {};
-    },
-    async list(options: { prefix: string; limit: number; cursor?: string }) {
-      const keys = [...objects.keys()].filter((k) => k.startsWith(options.prefix)).sort();
-      const start = options.cursor === undefined ? 0 : Number(options.cursor);
-      const page = keys.slice(start, start + 2);
-      const truncated = start + 2 < keys.length;
-      return {
-        objects: page.map((key) => ({ key })),
-        truncated,
-        ...(truncated ? { cursor: String(start + 2) } : {}),
-      };
-    },
-    async delete(keys: string[]) {
-      for (const key of keys) objects.delete(key);
-    },
-  };
-  return { bucket: bucket as unknown as R2Bucket, objects };
+  return { store, objects };
 }
 
-describe("r2Store", () => {
+describe("bucketStore", () => {
   it("reads, writes, lists in pages and deletes", async () => {
-    const { bucket } = fakeBucket();
-    const store = r2Store(bucket);
+    const { store } = memoryStore();
     assert.equal(await store.get("a"), undefined);
     for (const key of ["p/a", "p/b", "p/c", "q/a"]) await store.put(key, Uint8Array.of(1, 2, 3));
     assert.deepEqual(await store.get("p/a"), Uint8Array.of(1, 2, 3));
-    assert.equal(await store.putIfAbsent("p/a", Uint8Array.of(9)), false);
-    assert.deepEqual(await store.get("p/a"), Uint8Array.of(1, 2, 3));
-    assert.equal(await store.putIfAbsent("r/a", Uint8Array.of(9)), true);
-    await store.delete(["r/a"]);
     assert.deepEqual(await store.get("p/a", { offset: 1, length: 1 }), Uint8Array.of(2));
     const first = await store.list("p/");
     assert.deepEqual(first, { keys: ["p/a", "p/b"], cursor: "2" });
     assert.deepEqual(await store.list("p/", first.cursor), { keys: ["p/c"] });
     await store.delete(["p/a", "p/b"]);
     assert.deepEqual((await store.list("p/")).keys, ["p/c"]);
+  });
+
+  it("claims through the claims object and copies the claim to the bucket", async () => {
+    const { store, objects } = memoryStore();
+    assert.equal(await store.putIfAbsent("claims/g.json", Uint8Array.of(1)), true);
+    assert.deepEqual(objects.get("claims/g.json"), Uint8Array.of(1));
+    // The holder retrying gets true again; another writer does not, and
+    // the bucket copy keeps the holder's bytes.
+    assert.equal(await store.putIfAbsent("claims/g.json", Uint8Array.of(1)), true);
+    assert.equal(await store.putIfAbsent("claims/g.json", Uint8Array.of(2)), false);
+    assert.deepEqual(objects.get("claims/g.json"), Uint8Array.of(1));
   });
 });
 
@@ -153,18 +136,15 @@ describe("readAtMost", () => {
 
 describe("startImport", () => {
   it("refuses malformed parameters before any step", async () => {
-    const { bucket } = fakeBucket();
+    const { store } = memoryStore();
     let steps = 0;
     const step = { do: async () => steps++ } as unknown as WorkflowStep;
-    await assert.rejects(
-      startImport({ generation: "x" }, "i", step, { CATALOG: bucket }),
-      /malformed/,
-    );
+    await assert.rejects(startImport({ generation: "x" }, "i", step, store), /malformed/);
     assert.equal(steps, 0);
   });
 
   it("runs the steps with retries over the bucket and the dump", async () => {
-    const { bucket } = fakeBucket();
+    const { store } = memoryStore();
     const configs: unknown[] = [];
     const step = {
       do: async (_name: string, config: unknown, callback: () => Promise<unknown>) => {
@@ -179,13 +159,7 @@ describe("startImport", () => {
         headers: { "content-range": "bytes 0-9/10" },
       })) as unknown as typeof fetch;
     await assert.rejects(
-      startImport(
-        { generation: "g", url: "https://archive.org/x.gz" },
-        "i",
-        step,
-        { CATALOG: bucket },
-        fetcher,
-      ),
+      startImport({ generation: "g", url: "https://archive.org/x.gz" }, "i", step, store, fetcher),
       /not a gzip file/,
     );
     const config = {

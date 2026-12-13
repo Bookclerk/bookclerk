@@ -20,6 +20,9 @@ plugin. The design is in the
 | `access.ts`                  | Signed access tokens and their tiers                                                                      |
 | `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                                  |
 | `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                                 |
+| `bucket.ts` | The private Backblaze B2 bucket over B2's native API (Backblaze's SDK): sign-in, reads, range reads, writes, listings, deletes |
+| `b2-replies.ts` | Sans-IO checks of the B2 replies the bucket uses: session hosts and bucket id, listings, upload URLs |
+| `claims.ts` | Durable Object that records generation claims once (B2 has no conditional writes) |
 | `ids.ts`                     | Catalog ids: minting, text form, buckets                                                                  |
 | `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN) and index keys                            |
 | `names.ts`                   | Name normalization and the exact and phonetic keys of the name index                                      |
@@ -64,6 +67,21 @@ npm test
 
 `npm test` runs the Worker's tests in the Workers runtime and the gzip
 decoder's fuzz test in Node, where `node:zlib` is its oracle.
+
+## Bucket
+
+The catalog's files live in a private Backblaze B2 bucket, reached over
+B2's native API. `wrangler.toml` names the bucket (`B2_BUCKET`); an
+application key restricted to that bucket is set as two secrets:
+
+```bash
+npx wrangler secret put B2_KEY_ID
+npx wrangler secret put B2_APPLICATION_KEY
+```
+
+Give the bucket a lifecycle rule that keeps only the last version of each
+file: manifests are rewritten in place, and B2 otherwise keeps every
+version.
 
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:

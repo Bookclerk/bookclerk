@@ -3,14 +3,15 @@
 //
 // The Worker's scheduled handler calls begin() once every four months.
 // The object starts the Container, posts the start, and then ticks every
-// TICK_SECONDS: polling the job, copying its facts files into the bucket
-// through its own R2 binding, and publishing the manifest last
+// TICK_SECONDS: polling the job, copying its facts files into the B2
+// bucket with the Worker's bucket key, and publishing the manifest last
 // (wikidata-job-protocol.ts). The Container holds no bucket credentials.
 // Once the run is published or has failed, the object stops the
 // Container; a Container that stops on its own fails the run.
 
 import { Container } from "@cloudflare/containers";
 
+import { b2Bucket, bucketConfig, type CatalogBucket } from "./bucket.ts";
 import type { Env } from "./worker.ts";
 import { RETRY_SECONDS, runTick, TICK_SECONDS, type ImportState } from "./wikidata-job-protocol.ts";
 
@@ -100,9 +101,23 @@ export class WikidataImport extends Container<Env> {
       },
       get: (path) => this.containerFetch(`http://job${path}`, {}, JOB_PORT),
       put: async (key, bytes) => {
-        await this.env.CATALOG.put(key, bytes);
+        await this.catalogBucket().put(key, bytes);
       },
     });
+  }
+
+  /** The bucket client, built once so its B2 session is reused across ticks. */
+  private bucket: CatalogBucket | undefined;
+
+  /**
+   * The catalog bucket.
+   *
+   * @returns The bucket.
+   * @throws Error naming a missing or malformed bucket setting.
+   */
+  catalogBucket(): CatalogBucket {
+    this.bucket ??= b2Bucket(bucketConfig(this.env));
+    return this.bucket;
   }
 
   /** A Container that stops while a run is going fails the run. */

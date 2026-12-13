@@ -711,11 +711,14 @@ only that. The others check:
   The reader must refuse it or return batches that carry exactly the
   table's columns, whose time column the range filter reads, and that write
   back to a file that reads to the same number of rows and writes the same
-  bytes again. When the Parquet crate's own page reader can walk its pages,
-  they must decompress to no more than the page check counted (a file that
-  reader cannot walk skips this comparison). A budget one
-  byte short of that count must be refused by the page check before
-  anything is decoded. The shared oracle is
+  bytes again. A file whose footer places a column chunk at a negative
+  offset or past its end is refused before any page is read (the
+  `parquet` reader would panic on it; regression input
+  `regression_negative_column_offset.bin`). When the Parquet crate's own
+  page reader can walk its pages, they must decompress to no more than the
+  page check counted (a file that reader cannot walk skips this
+  comparison). A budget one byte short of that count must be refused by
+  the page check before anything is decoded. The shared oracle is
   `fuzz/oracles/observability_store_file.rs`, replayed from
   `bookclerk-plugin-observability-store`.
 - **`observability_store_key`**: the bytes of a key (UTF-8, lossily
@@ -2426,12 +2429,25 @@ The tests and corpora live in `tools/catalog/` (see the
     `failed` with a generation of lowercase letters, digits and dashes,
     and a string error for `failed`, cut to 2,000 characters) accepts
     exactly the same replies with the same values.
-- **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
-  It reads the `Content-Range` header of each range of the dump the import
-  fetches.
+- **Range responses** (`contentRangeStart` in `bucket.ts`). It reads the
+  `Content-Range` header of each range of the dump the import fetches, and
+  of each range read from the B2 bucket.
   - Test and corpus: `content-range.fuzz.test.ts`, `corpus/content_range/`.
   - Oracle: an independent reading of `bytes A-B/N` accepts exactly the
     same headers and yields the same first byte.
+- **B2 replies** (`parseSession`, `parseFileNames`, `parseVersions`,
+  `parseUploadTarget` and `parseErrorReply` in `b2-replies.ts`). They decide
+  what of B2's sign-in, listing, version, upload-URL and error replies the
+  bucket client trusts, including the hosts its tokens are sent to and the
+  error code that decides whether it signs in again.
+  - Test and corpus: `b2-replies.fuzz.test.ts`, `corpus/b2_replies/` (each
+    seed named for its reply: `session-*`, `names-*`, `versions-*`,
+    `upload-*`, `error-*`).
+  - Oracle: an independent reading (hosts through URL parsing, one label
+    under `backblazeb2.com`, or `backblaze.com` for upload pods, written as
+    parsed; error codes of 1 to 64 lowercase letters or underscores)
+    accepts exactly the same replies and yields the same session, names,
+    versions, target and error; pages over 1,000 entries are refused.
 
 ### Member dashboard
 

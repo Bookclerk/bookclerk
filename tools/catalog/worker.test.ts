@@ -32,6 +32,8 @@ import {
   RECORD_GROUPS_PER_PREFIX,
 } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
+import { memoryBucket } from "./test-support/memory-bucket.ts";
+import type { CatalogBucket } from "./bucket.ts";
 import { factEntries, factFilePath, FACTS_MANIFEST_KEY } from "./wikidata-facts.ts";
 import { indexKey } from "./identifiers.ts";
 import type { WikidataEntity } from "./wikidata-dump.ts";
@@ -207,38 +209,43 @@ const factList = [...nameFiles(factRun, 2, undefined, RECORD_LAYOUT)].map(({ fir
 const factManifestJson = { version: 1, generation: "wd-2026-12", files: factList };
 
 /**
- * Bindings over the in-memory files, with a limiter that refuses one key.
+ * A bucket holding the three manifests.
  *
  * @param manifest - Manifest JSON, or null for none.
  * @param vectorManifest - Vector manifest JSON, or null for none.
  * @param factManifest - Facts manifest JSON, or null for none.
- * @returns The bindings.
+ * @returns The bucket.
  */
-function env(
+function manifests(
   manifest: unknown = manifestJson,
   vectorManifest: unknown = vectorManifestJson,
   factManifest: unknown = factManifestJson,
-): Env {
+): CatalogBucket {
+  const objects = new Map<string, Uint8Array>();
+  const utf8 = new TextEncoder();
+  for (const [key, value] of [
+    [MANIFEST_KEY, manifest],
+    [VECTOR_MANIFEST_KEY, vectorManifest],
+    [FACTS_MANIFEST_KEY, factManifest],
+  ] as const)
+    if (value !== null) objects.set(key, utf8.encode(JSON.stringify(value)));
+  return memoryBucket(objects);
+}
+
+/**
+ * Bindings with a limiter that refuses one key; the bucket settings are
+ * well formed but never used, since tests pass their own bucket.
+ *
+ * @returns The bindings.
+ */
+function env(): Env {
   const limiter = {
     limit: async ({ key }: { key: string }) => ({ success: key !== "over" }),
   };
-  const bucket = {
-    get: async (key: string) => {
-      const value =
-        key === MANIFEST_KEY
-          ? manifest
-          : key === VECTOR_MANIFEST_KEY
-            ? vectorManifest
-            : key === FACTS_MANIFEST_KEY
-              ? factManifest
-              : null;
-      return value === null
-        ? null
-        : { json: async () => value, arrayBuffer: async () => new ArrayBuffer(0) };
-    },
-  } as unknown as R2Bucket;
   return {
-    CATALOG: bucket,
+    B2_BUCKET: "bookclerk-catalog",
+    B2_KEY_ID: "key-id",
+    B2_APPLICATION_KEY: "key",
     TOKEN_SECRET: SECRET,
     LIMIT_BASIC: limiter,
     LIMIT_CONTRIBUTOR: limiter,
@@ -251,6 +258,7 @@ let blocksRead = 0;
 
 /** Test dependencies: blocks from memory, fixed clock. */
 const deps: Deps = {
+  bucket: manifests(),
   readBlock: async (path, index) => {
     blocksRead++;
     const bytes = files.get(path);
@@ -304,6 +312,19 @@ describe("worker", () => {
     assert.equal(await response.text(), "ok\n");
     assert.equal(response.headers.get("x-content-type-options"), "nosniff");
     assert.equal(response.headers.get("cache-control"), "no-store");
+  });
+
+  it("builds the B2 bucket only for catalog routes and refuses bad settings", async () => {
+    const post = new Request(`https://api.bookclerk.app${LOOKUP_PATH}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    // The token check comes before any bucket read.
+    assert.equal((await worker.fetch(post.clone(), env())).status, 401);
+    await assert.rejects(worker.fetch(post, { ...env(), B2_BUCKET: "bad_bucket" }), /B2_BUCKET/);
+    const health = new Request("https://api.bookclerk.app/catalog/health");
+    assert.equal((await worker.fetch(health, { ...env(), B2_BUCKET: "" })).status, 200);
   });
 
   it("keeps crawlers out", async () => {
@@ -549,7 +570,7 @@ describe("worker", () => {
   });
 
   it("answers vector reads by work id prefix", async () => {
-    const ask = async (body: unknown, at = NOW, e = env()): Promise<Response> =>
+    const ask = async (body: unknown, at = NOW, bucket = manifests()): Promise<Response> =>
       handle(
         new Request(`https://api.bookclerk.app${VECTORS_PATH}`, {
           method: "POST",
@@ -559,8 +580,8 @@ describe("worker", () => {
           },
           body: JSON.stringify(body),
         }),
-        e,
-        { ...deps, now: () => at },
+        env(),
+        { ...deps, bucket, now: () => at },
       );
     const response = await ask({ model: "test-model", prefixes: ["abcde", "99999"] });
     assert.equal(response.status, 200);
@@ -593,14 +614,19 @@ describe("worker", () => {
     // A missing vector manifest is read again after the cache expires.
     const later = NOW + 10_000;
     assert.equal(
-      (await ask({ model: "test-model", prefixes: ["abcde"] }, later, env(manifestJson, null)))
-        .status,
+      (
+        await ask(
+          { model: "test-model", prefixes: ["abcde"] },
+          later,
+          manifests(manifestJson, null),
+        )
+      ).status,
       503,
     );
   });
 
   it("answers Wikidata facts by index key prefix", async () => {
-    const ask = async (body: unknown, at = NOW, e = env()): Promise<Response> =>
+    const ask = async (body: unknown, at = NOW, bucket = manifests()): Promise<Response> =>
       handle(
         new Request(`https://api.bookclerk.app${FACTS_PATH}`, {
           method: "POST",
@@ -610,8 +636,8 @@ describe("worker", () => {
           },
           body: JSON.stringify(body),
         }),
-        e,
-        { ...deps, now: () => at },
+        env(),
+        { ...deps, bucket, now: () => at },
       );
     const isbn = hex(await indexKey({ scheme: "isbn", value: "9780261102217" }));
     const author = hex(await indexKey({ scheme: "olid", value: "OL26320A" }));
@@ -635,7 +661,7 @@ describe("worker", () => {
     // A missing facts manifest is read again after the cache expires.
     const later = NOW + 20_000;
     assert.equal(
-      (await ask({ prefixes: ["00000"] }, later, env(manifestJson, vectorManifestJson, null)))
+      (await ask({ prefixes: ["00000"] }, later, manifests(manifestJson, vectorManifestJson, null)))
         .status,
       503,
     );

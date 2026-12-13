@@ -555,9 +555,14 @@ const BATCH_ROWS: usize = 1024;
 /// largest value), and decoding stops at the first batch that passes it.
 /// `budget` is left with what remains.
 ///
+/// The footer's column chunk ranges are checked against the file before
+/// any page is read: the `parquet` reader panics on a negative offset or
+/// size, and a file in the bucket is not trusted.
+///
 /// # Errors
 ///
-/// [`FileError::Parquet`] when the bytes are not Parquet,
+/// [`FileError::Parquet`] when the bytes are not Parquet or a column
+/// chunk lies outside the file,
 /// [`FileError::Schema`] when its columns are not the table's,
 /// [`FileError::Pages`] when its page headers are malformed or declare too
 /// much, and [`FileError::TooLarge`] when its rows pass `budget`.
@@ -590,6 +595,20 @@ pub fn read_parquet_in(
     if builder.schema().fields() != table.schema().fields() {
         return Err(FileError::Schema(key.into()));
     }
+    for row_group in builder.metadata().row_groups() {
+        for column in row_group.columns() {
+            if !chunk_in_file(
+                column.dictionary_page_offset(),
+                column.data_page_offset(),
+                column.compressed_size(),
+                bytes.len(),
+            ) {
+                return Err(FileError::Parquet(ParquetError::General(format!(
+                    "{key} has a column chunk outside the file"
+                ))));
+            }
+        }
+    }
     let declared =
         crate::pages::check_pages(&bytes, builder.metadata(), *budget).map_err(FileError::Pages)?;
     // Each column may repeat its whole dictionary in every row, so the
@@ -618,6 +637,39 @@ pub fn read_parquet_in(
         )?);
     }
     Ok(batches)
+}
+
+/// Whether a column chunk lies inside a file of `file_len` bytes.
+///
+/// The chunk starts at its dictionary page when it has one, else at its
+/// first data page (as `ColumnChunkMetaData::byte_range` reads it), and
+/// spans `compressed_size` bytes.
+///
+/// # Arguments
+///
+/// * `dictionary_page_offset` - The dictionary page's offset, if any.
+/// * `data_page_offset` - The first data page's offset.
+/// * `compressed_size` - The chunk's size in bytes.
+/// * `file_len` - The file's size in bytes.
+///
+/// # Returns
+///
+/// `true` when the start and size are not negative and the chunk ends
+/// within the file.
+fn chunk_in_file(
+    dictionary_page_offset: Option<i64>,
+    data_page_offset: i64,
+    compressed_size: i64,
+    file_len: usize,
+) -> bool {
+    let start = dictionary_page_offset.unwrap_or(data_page_offset);
+    let (Ok(start), Ok(size)) = (u64::try_from(start), u64::try_from(compressed_size)) else {
+        return false;
+    };
+    start
+        .checked_add(size)
+        .and_then(|end| usize::try_from(end).ok())
+        .is_some_and(|end| end <= file_len)
 }
 
 /// Keeps the rows of `batch` whose time is in `[start_ns, end_ns)`.
@@ -925,5 +977,16 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    #[test]
+    fn column_chunks_must_lie_inside_the_file() {
+        assert!(chunk_in_file(None, 4, 10, 14));
+        assert!(chunk_in_file(Some(4), 9, 10, 14));
+        assert!(!chunk_in_file(None, 4, 11, 14));
+        assert!(!chunk_in_file(Some(-1), 4, 1, 14));
+        assert!(!chunk_in_file(None, -4, 1, 14));
+        assert!(!chunk_in_file(None, 4, -1, 14));
+        assert!(!chunk_in_file(None, i64::MAX, 1, 14));
     }
 }

@@ -1,0 +1,8 @@
+{
+  "files": [
+    { "fileName": "manifest.json", "fileId": "4_v2", "action": "upload" },
+    { "fileName": "manifest.json", "fileId": "4_v1", "action": "hide" }
+  ],
+  "nextFileName": "manifest.json",
+  "nextFileId": "4_v0"
+}
