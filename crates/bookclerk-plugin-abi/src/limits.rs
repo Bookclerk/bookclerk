@@ -243,6 +243,22 @@ pub const MAX_OBSERVABILITY_QUERY_REPLY_BYTES: u32 =
 pub const MAX_OBSERVABILITY_QUERY_COLUMNS: u32 =
     crate::plugin_capnp::MAX_OBSERVABILITY_QUERY_COLUMNS;
 
+/// Largest Parquet payload of one `hotRows` answer, in bytes.
+pub const MAX_OBSERVABILITY_HOT_ROWS_BYTES: u32 =
+    crate::plugin_capnp::MAX_OBSERVABILITY_HOT_ROWS_BYTES;
+
+/// Most in-flight file keys one `hotRows` answer names.
+pub const MAX_OBSERVABILITY_HOT_SKIP_KEYS: u32 =
+    crate::plugin_capnp::MAX_OBSERVABILITY_HOT_SKIP_KEYS;
+
+/// Most `extraRows` entries one observability query carries.
+pub const MAX_OBSERVABILITY_QUERY_EXTRA_TABLES: u32 =
+    crate::plugin_capnp::MAX_OBSERVABILITY_QUERY_EXTRA_TABLES;
+
+/// Most `skipKeys` one observability query carries.
+pub const MAX_OBSERVABILITY_QUERY_SKIP_KEYS: u32 =
+    crate::plugin_capnp::MAX_OBSERVABILITY_QUERY_SKIP_KEYS;
+
 /// Most checks one notifier deliverability report lists.
 pub const MAX_DELIVERABILITY_CHECKS: u32 = crate::plugin_capnp::MAX_DELIVERABILITY_CHECKS;
 

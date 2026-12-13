@@ -159,13 +159,74 @@ storage destination writes.
    ```
 
 New records wait in memory, where queries already see them, and are
-written as one zstd-compressed Parquet file per table and hour under
-`<table>/<yyyy>/<mm>/<dd>/<hh>/` in the folder. Files older than their
-table's retention are deleted once an hour. A store stays running rather
-than sleep, so what it holds in memory is not lost. When the daemon stops
-it on Linux or macOS, the store spends up to 4 seconds writing what it
-holds before it exits. On Windows the daemon stops a guest by closing its
-connection, so records not yet written are lost there.
+written as zstd-compressed Parquet files under
+`<table>/<yyyy>/<mm>/<dd>/<hh>/` in the folder. A query reads records
+only within their table's retention (and no more than a day ahead of
+now), whether they are in memory, in files or on another node. Once an
+hour the store tidies the folder:
+
+1. Files older than their table's retention are deleted.
+2. When a table's live files (those no merged file replaces yet) hold
+   more than its size cap, its oldest hours are deleted until they fit.
+3. An hour's small files that are at least 15 minutes old are merged into
+   one file per writer (a node's store gets a new writer each time it
+   starts), and metric data points older than 7 days are rolled up to one
+   point per series, writer and hour: a gauge keeps its average, least
+   and greatest value and its number of points, a counter its total, and
+   a cumulative series its last value. A pass merges at most 8 groups per
+   table. When more are waiting, each pass starts at a different place in
+   the list, so a backlog clears over several hours even when some groups
+   can't be merged. A group over 16 MiB of files, or whose rows decode to
+   more than 128 MiB, is never merged: its files stay as written until
+   retention or the size cap deletes them. A merged file is first written
+   under a pending name (its level followed by `p`), which no store reads
+   and which replaces nothing. The store then lists the hour again: if a
+   file landed that the merge didn't read, it gives up and a later pass
+   merges the hour again; otherwise it writes the file under its final
+   name and deletes the pending one. A pending file left by a store that
+   failed or stopped in between is deleted like a partial file (below).
+   The files a merge replaces stay until a pass at least 10
+   minutes after the one whose listing first showed them replaced, so a
+   query running meanwhile still finds them; until then they take space
+   beside the merged file, on top of the size cap. Retention and the size cap don't wait a pass, so a query that
+   began just before they ran can fail to read a file they deleted; run
+   it again.
+
+A table that fails its pass (a file it can't read, say) doesn't stop the
+others; the store's health names the failure until a pass succeeds.
+
+Each file's name records its length. If a write stops short and leaves a
+partial file in the folder, every store sees that the file is the wrong
+size. That includes other nodes and this one after a restart. No store
+reads the partial file, and it never replaces the files it was merging.
+The store that wrote it tries to delete it at once. If that fails, a
+pass that finds the file partial notes it, and a pass at least 10
+minutes later deletes it if it is still partial (a store that restarts
+in between starts noting again). Retention deletes a partial file on its own schedule.
+
+The store keeps a copy of the files it writes and reads in a cache on
+this node's disk (`cache_mib`), so repeated queries over recent hours
+don't read them from the storage destination again. A copy is kept once
+it decodes, or when it is refused only because it would decode past the
+query's memory budget (the same query refuses it again from the cache). A
+file that doesn't decode isn't kept, and a cached copy that doesn't
+decode is dropped and read from the destination again.
+
+> [!IMPORTANT]
+> The cache lives in the plugin's own state folder, which counts toward
+> the plugin's disk grant (512 MiB by default; you may have approved
+> more or less). The daemon refuses to start a plugin whose folder is
+> already past its grant, so keep `cache_mib` well below the grant: check
+> the grant you approved before keeping the default of 256, which leaves
+> room only in a grant of 512 MiB or more.
+> If the store won't start for that reason, delete the `cache` folder in
+> its state folder.
+
+A store stays running rather than sleep, so what it holds in memory is
+not lost. When the daemon stops it on Linux or macOS, the store spends up
+to 4 seconds writing what it holds before it exits. On Windows the daemon
+stops a guest by closing its connection, so records not yet written are
+lost there.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -174,6 +235,10 @@ connection, so records not yet written are lost there.
 | `logs_retention_days` | `7` | Days log records are kept |
 | `traces_retention_days` | `7` | Days spans are kept |
 | `metrics_retention_days` | `90` | Days metric data points are kept |
+| `logs_max_mib` | `1024` | Most MiB of live log files kept; `0` for no cap |
+| `traces_max_mib` | `1024` | Most MiB of live span files kept; `0` for no cap |
+| `metrics_max_mib` | `1024` | Most MiB of live metric files kept; `0` for no cap |
+| `cache_mib` | `256` | MiB of files cached on this node's disk, 0 to 3072; keep it below the plugin's disk grant. `0` turns the cache off |
 
 The store's health says when its folder can't be written, and counts the
 records it dropped.
@@ -206,7 +271,7 @@ A query reads from `--start` (default: an hour ago; a day ago for
 `trace`) up to `--end` (default: now and later), and prints at most
 `--max-rows` rows (default 1000, at most 10000). Over HTTP,
 `POST /api/observability/query` takes `{sql, start?, end?, max_rows?, store?}`
-with RFC 3339 times and returns `{store, columns, rows, truncated}`, and
+with RFC 3339 times and returns `{store, columns, rows, truncated, partial}`, and
 `GET /api/observability/traces/{trace_id}` returns the trace's `spans`
 and `logs` the same way. Both need the operator or an Administrator,
 since stored records can name people, books and paths.
@@ -214,8 +279,59 @@ since stored records can name people, books and paths.
 Queries can only read: a write, `CREATE`, `DROP` or `SET` is refused. A
 query reads at most 64 MiB of files, holding at most 256 MiB of their
 rows in range, and uses at most 128 MiB of memory for sorts and joins; a
-range that holds more is refused, so narrow it. An answer is at most 480 KiB, and `truncated` says when rows were
-left out. A query reads the store on the node that answers it.
+range that holds more is refused, so narrow it. The store checks a file's
+page headers before it decodes the file, and refuses one whose pages
+declare more than that. An answer is at most 480 KiB, and `truncated` says when rows were
+left out.
+
+### More than one node
+
+When the library's [shared branches](branches.md#shared-branches) deploy the store too,
+each node runs its own replica, and every replica writes to the same
+`FILES` folder. Map that bucket to a storage destination every node
+reaches, such as an S3 bucket: a folder on one machine's disk only holds
+that machine's history.
+
+A query still sees the last minutes every node holds in memory. Before it
+runs, the node that takes it asks each other live replica for its unwritten
+records over the queue the nodes already share:
+
+- A replica whose records fit its share sends them with its answer. The
+  share is 40 KiB, less when more than six replicas are asked (the share
+  is set before the asks go out), since all the answers together go to the store in one query (at most 256 KiB).
+- A replica holding more writes them to the folder first and says so, and
+  the asking store reads them from there.
+- Each replica's part is what it held when it answered. Records it
+  receives after that, even ones timed inside the query's range, are not
+  part of this query (the asking store skips the files they are written
+  to, which repeat the records already sent); the next query sees them.
+- A replica that does not answer within 8 seconds, or fails (a page-out
+  that fails answers so), is listed in the answer's `partial` field
+  (`{node, reason}`), and the CLI prints a note for it. The query still
+  answers with everything else.
+- A node running another Bookclerk version is not asked, and is listed in
+  `partial` too, so a rolling upgrade doesn't make every query wait.
+- At most 32 other replicas are asked. Any beyond that are listed in
+  `partial` with the reason that they were not asked, so they don't read
+  as timeouts.
+- When the other replicas cannot be listed, none is asked and `partial`
+  names node `*` with the reason.
+
+A replica takes an ask it receives up to a minute past the ask's deadline
+by its own clock, so nodes whose clocks disagree by less still answer.
+That only decides whether it starts: the asking node still stops waiting
+at its own deadline, and an answer that arrives later is not used. Once a node
+has handled an ask or an answer, it clears the message's records from the
+database's queue rather than keeping them until the queue's retention
+removes the message. The hourly event retention pass looks at asks and
+answers older than 10 minutes (one whose node stopped before reading it,
+or stopped before clearing it). It expires a delivery still waiting to
+run. It clears the records of a message once it has been dispatched and
+no delivery of it is waiting or running; a delivery that is running keeps
+its records until a later pass.
+
+A [branch](branches.md) of another library keeps its own store, so its
+records are not part of the library's queries.
 
 ## Settings
 

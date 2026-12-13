@@ -130,7 +130,15 @@ The plan lands in six pull requests:
    single-node store, with its query routes and CLI, are **done**. The
    store keeps no manifest table: each file's key carries its table, hour
    and time range, so a query lists only the days it reads. Asking other
-   nodes' hot windows, metric rollups and the pages follow.
+   nodes' hot windows (their rows over the node links when they fit
+   the asker's share for each replica, 256 KiB split between them with
+   the keys they list counted in, else they page out and the asker reads
+   the files; a failed page-out answers `unavailable` and the node is
+   named partial),
+   metric rollups, merged files, size caps and a local file cache are
+   **done**: a merged or rolled-up file names its level in its key and
+   replaces its writer's older files of the hour, so there is still no
+   manifest table. The pages follow.
 3. Custom metrics (`[[metrics.datasets]]`).
 4. Cloud plugins: `cloudwatch`, `google-cloud`, `azure-monitor`.
 5. Other plugins: `loki`, `splunk-hec`, `syslog`, `gelf`.

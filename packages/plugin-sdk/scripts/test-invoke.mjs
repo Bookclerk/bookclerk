@@ -715,6 +715,32 @@ class ObservabilityDestination extends ObservabilityDestinationEntrypoint {
       truncated: request.maxRows < 2,
     };
   }
+
+  async hotRows(request) {
+    const [table] = request.tables;
+    if (table === "logs") {
+      return {
+        kind: "rows",
+        value: {
+          tables: [{ table: "logs", parquet: new Uint8Array([80, 65, 82, 49]) }],
+          skipKeys: ["after:0000000000000001-3"],
+        },
+      };
+    }
+    if (table === "spans") return { kind: "pagedOut" };
+    if (table === "metrics") {
+      return {
+        kind: "err",
+        value: { code: "unavailable", message: "disk write failed", details: "" },
+      };
+    }
+    if (table === "bad") return { kind: "rows", value: { tables: "bad", skipKeys: [] } };
+    if (table === "badKeys") return { kind: "rows", value: { tables: [], skipKeys: [7] } };
+    if (table === "empty") return { kind: "rows", value: { tables: [], skipKeys: [] } };
+    if (table === "noValue") return { kind: "rows" };
+    if (table === "primitive") return { kind: "rows", value: 7 };
+    return { kind: "maybe" };
+  }
 }
 
 class Notifier extends NotifierEntrypoint {
@@ -2911,6 +2937,51 @@ const jobParams = (commandType) => ({
   const refused = await query("refuse", 5);
   assert.equal(refused.kind, "err");
   assert.equal(refused.value.code, "invalid_params");
+
+  const hot = async (table) =>
+    decodeReply(
+      await invoke(
+        "ObservabilityDestination",
+        "hotRows",
+        W.ObservabilityDestinationHotRowsParamsCodec,
+        {
+          request: {
+            tables: [table],
+            startTimeUnixNano: 0,
+            endTimeUnixNano: 10,
+            maxBytes: 40960,
+          },
+        },
+      ),
+      W.ObservabilityDestinationHotRowsResultsCodec,
+    );
+  const held = await hot("logs");
+  assert.equal(held.kind, "rows");
+  assert.equal(held.value.tables[0].table, "logs");
+  assert.deepEqual(
+    Array.from(held.value.tables[0].parquet),
+    [80, 65, 82, 49],
+    "the Parquet bytes survive /invoke",
+  );
+  assert.deepEqual(held.value.skipKeys, ["after:0000000000000001-3"]);
+  assert.equal((await hot("spans")).kind, "pagedOut");
+  // The author's own error keeps its code and message.
+  const failed = await hot("metrics");
+  assert.equal(failed.kind, "err");
+  assert.equal(failed.value.code, "unavailable");
+  assert.equal(failed.value.message, "disk write failed");
+  const odd = await hot("other");
+  assert.equal(odd.kind, "err");
+  assert.equal(odd.value.code, "internal");
+  // A malformed rows answer is refused, not read as "no rows".
+  for (const table of ["bad", "badKeys", "noValue", "primitive"]) {
+    const malformed = await hot(table);
+    assert.equal(malformed.kind, "err", table);
+    assert.equal(malformed.value.code, "internal", table);
+  }
+  const empty = await hot("empty");
+  assert.equal(empty.kind, "rows");
+  assert.equal(empty.value.tables.length, 0);
 }
 
 // --- Notifier -------------------------------------------------------------

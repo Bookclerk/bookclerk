@@ -93,6 +93,40 @@ pub enum NodeMessage {
     /// `requests.claim`; the message itself carries none.
     #[serde(rename = "requests.queued", rename_all = "camelCase")]
     RequestsQueued {},
+    /// Another shared node runs a query over its observability store and
+    /// asks this node's replica of the store for the rows it holds in
+    /// memory. The node answers with [`NodeMessage::ObservabilityHotAnswer`]
+    /// on `reply_node`'s queue. The asker stops waiting at its deadline;
+    /// the answering node still takes an ask until a minute past it by its
+    /// own clock (clocks disagree), so it may run the store, and page rows
+    /// out, for an asker that is no longer waiting.
+    #[serde(rename = "observability.hot_ask", rename_all = "camelCase")]
+    ObservabilityHotAsk {
+        /// Matches the answer to the query waiting for it.
+        request_id: String,
+        /// The node whose queue takes the answer.
+        reply_node: String,
+        /// The store's plugin instance.
+        instance_id: String,
+        /// The ask itself: tables, range and byte cap.
+        request: bookclerk_plugin_abi::ObservabilityHotRequest,
+        /// When the asking query stops waiting, in milliseconds since the
+        /// Unix epoch.
+        deadline_unix_ms: i64,
+    },
+    /// The answer to an [`NodeMessage::ObservabilityHotAsk`]: the rows the
+    /// store held, `pagedOut` (it wrote them to its files instead) or why
+    /// it could not answer. The asking node checks it again
+    /// (`bookclerk_plugin_abi::observability::checked_hot_rows`).
+    #[serde(rename = "observability.hot_answer", rename_all = "camelCase")]
+    ObservabilityHotAnswer {
+        /// The ask's `request_id`.
+        request_id: String,
+        /// The node that answers.
+        node_id: String,
+        /// The store's answer.
+        reply: bookclerk_plugin_abi::ObservabilityHotReply,
+    },
     /// Records of the branch owner's own state wait for this branch
     /// (`store::person_records`). The branch pulls them with
     /// `person.pull`; the message itself carries none.
@@ -123,6 +157,14 @@ impl NodeMessage {
             // Each request is its own wakeup; the branch claims whatever
             // waits.
             Self::RequestsQueued {} => format!("requests.queued:{}", uuid::Uuid::new_v4()),
+            Self::ObservabilityHotAsk { request_id, .. } => {
+                format!("observability.hot_ask:{request_id}")
+            }
+            Self::ObservabilityHotAnswer {
+                request_id,
+                node_id,
+                ..
+            } => format!("observability.hot_answer:{request_id}:{node_id}"),
             // Each change is its own wakeup; the branch pulls whatever
             // waits.
             Self::PersonChanged {} => format!("person.changed:{}", uuid::Uuid::new_v4()),

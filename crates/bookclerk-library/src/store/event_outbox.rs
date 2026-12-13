@@ -37,6 +37,13 @@ use crate::models::{
     QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
 };
 
+/// Whether `event` is a node message whose records were cleared (handled,
+/// or an observability ask or answer past its ten minutes). Reconciliation
+/// gives it no late first delivery: a handler would only read `{}`.
+pub(super) fn cleared_node_message(event: &DomainEventRecord) -> bool {
+    event.queue_name.starts_with("node.") && event.payload == "{}"
+}
+
 const STATE_PENDING: &str = "pending";
 const STATE_DISPATCHED: &str = "dispatched";
 const STATE_RUNNING: &str = "running";
@@ -1107,6 +1114,39 @@ impl LibraryStore {
     /// Returns [`LibraryError::Orm`] when the update fails.
     pub async fn ack_event_delivery(&self, fence: &EventDeliveryFence) -> Result<bool> {
         finalize_delivery(self, fence, STATE_ACKED, Some("ack"), None).await
+    }
+
+    /// Replaces the payload of event `event_id` on queue `queue_name` with
+    /// `{}`, once it has been handled, so a message whose payload is only
+    /// useful while in flight does not stay in the outbox until retention
+    /// prunes it. The row, its deliveries and their outcome are kept.
+    ///
+    /// # Arguments
+    ///
+    /// * `event_id` - The event's id.
+    /// * `queue_name` - The queue it was published on; an event on any
+    ///   other queue is left alone.
+    ///
+    /// # Returns
+    ///
+    /// Whether a payload was replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the update fails.
+    pub async fn clear_event_payload(&self, event_id: &str, queue_name: &str) -> Result<bool> {
+        let res = domain_events::Entity::update_many()
+            .col_expr(
+                domain_events::Column::Payload,
+                sea_orm::sea_query::Expr::value("{}"),
+            )
+            .filter(domain_events::Column::Id.eq(event_id))
+            .filter(domain_events::Column::QueueName.eq(queue_name))
+            .filter(domain_events::Column::Payload.ne("{}"))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(res.rows_affected == 1)
     }
 
     /// Mark a fenced delivery permanently `rejected`.
@@ -2271,6 +2311,9 @@ impl LibraryStore {
                     break;
                 }
                 for event in &page {
+                    if cleared_node_message(event) {
+                        continue;
+                    }
                     let subs = catalog_subscribers_for_event(std::slice::from_ref(row), event);
                     let Some(sub) = subs.into_iter().find(|s| s.plugin_id == row.plugin_id) else {
                         continue;
@@ -2830,6 +2873,42 @@ impl LibraryStore {
         Ok(removed)
     }
 
+    /// Clears the payloads of observability asks and answers on node queues
+    /// created at or before `cutoff` (RFC 3339) that no delivery can still
+    /// run: dispatched, and with no delivery left `pending` or `running`.
+    /// One statement checks both, so a message dispatched after the expiry
+    /// step (whose new delivery is pending, or already claimed by a worker
+    /// that has yet to read the event) keeps its payload until a later
+    /// pass, and a message the dispatcher has not reached keeps it too;
+    /// none can become a delivery of `{}`.
+    ///
+    /// # Returns
+    ///
+    /// How many payloads were cleared.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the update fails.
+    pub(crate) async fn clear_stale_node_observability_payloads(
+        &self,
+        cutoff: &str,
+    ) -> Result<u64> {
+        exec_host_sql(
+            &self.db,
+            self.leftover_in_process(),
+            "UPDATE domain_events SET payload = '{}' \
+             WHERE substr(queue_name, 1, 5) = 'node.' \
+             AND substr(dedup_key, 1, 18) = 'observability.hot_' \
+             AND created_at <= ? AND dispatch_state = 'dispatched' AND payload <> '{}' \
+             AND NOT EXISTS ( \
+                SELECT 1 FROM event_deliveries d \
+                WHERE d.event_id = domain_events.id AND d.state IN ('pending', 'running') \
+             )",
+            [cutoff.to_owned().into()],
+        )
+        .await
+    }
+
     /// Runs one delete of [`Self::prune_event_deliveries`].
     ///
     /// # Arguments
@@ -2858,6 +2937,59 @@ impl LibraryStore {
                 .to_rfc3339()
         };
         match step {
+            EventPruneStep::StaleNodeObservability => {
+                let cutoff = (Utc::now() - Duration::seconds(NODE_OBSERVABILITY_MESSAGE_TTL_SECS))
+                    .to_rfc3339();
+                // Node messages carry no event type, so the dedup key (which
+                // names the message kind first) picks them out; `substr`
+                // with literal bounds stays inside the contract on every
+                // engine, where a `LIKE` pattern this long would not.
+                let stale = "substr(queue_name, 1, 5) = 'node.' \
+                     AND substr(dedup_key, 1, 18) = 'observability.hot_' \
+                     AND created_at <= ?";
+                let expire_sql = format!(
+                    "UPDATE event_deliveries SET state = 'expired', updated_at = ? \
+                     WHERE state = 'pending' AND event_id IN ( \
+                        SELECT id FROM domain_events WHERE {stale} \
+                     )"
+                );
+                let now = now_str();
+                let expire = crate::control_plane::batch::exec(
+                    &expire_sql,
+                    vec![
+                        crate::control_plane::batch::text(&now),
+                        crate::control_plane::batch::text(&cutoff),
+                    ],
+                );
+                // The expiry and the counter bump commit as one batch; the
+                // bump only moves when a delivery carries this sweep's
+                // stamp, so an empty sweep notifies no one.
+                let expired = if self.admits_statement(&expire) {
+                    let reply = self
+                        .execute_host_batch(crate::control_plane::batch::request(
+                            &format!("event-prune.stale-node:{}", Uuid::new_v4()),
+                            vec![expire, bump_if_stamped(LiveTopic::Deliveries, &now)?],
+                        ))
+                        .await?;
+                    crate::control_plane::batch::rows_affected(&reply, 0)
+                } else {
+                    let expired = exec_host_sql(
+                        &self.db,
+                        self.leftover_in_process(),
+                        &expire_sql,
+                        [now.clone().into(), cutoff.clone().into()],
+                    )
+                    .await?;
+                    if expired > 0 {
+                        self.bump_after_oversized_write(LiveTopic::Deliveries).await;
+                    }
+                    expired
+                };
+                let cleared = self
+                    .clear_stale_node_observability_payloads(&cutoff)
+                    .await?;
+                Ok(expired + cleared)
+            }
             EventPruneStep::ExpireUnleased => {
                 self.expire_unleased_event_deliveries(retention_days, Utc::now())
                     .await
@@ -2927,9 +3059,21 @@ impl LibraryStore {
     }
 }
 
+/// How long an observability ask or answer between nodes keeps its
+/// payload: well past the 8 s a query waits for answers and the minute of
+/// clock slack an ask is still answered within.
+pub const NODE_OBSERVABILITY_MESSAGE_TTL_SECS: i64 = 600;
+
 /// One delete of [`LibraryStore::prune_event_deliveries`], in run order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventPruneStep {
+    /// Observability asks and answers on node queues older than ten
+    /// minutes (`NODE_OBSERVABILITY_MESSAGE_TTL_SECS`): deliveries still pending
+    /// become `expired` (a node that stopped never consumes them) and the
+    /// payloads, records included, are cleared (a node that stopped after
+    /// its ack never cleared them). The rows themselves keep the usual
+    /// retention.
+    StaleNodeObservability,
     /// Pending deliveries never leased within their retention period become
     /// `expired` (see [`LibraryStore::expire_unleased_event_deliveries`]).
     ExpireUnleased,
@@ -2946,7 +3090,8 @@ pub enum EventPruneStep {
 impl EventPruneStep {
     /// Every step, in the order the deletes must run (deliveries before the
     /// events they belong to).
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::StaleNodeObservability,
         Self::ExpireUnleased,
         Self::TerminalDeliveries,
         Self::DeadLetters,

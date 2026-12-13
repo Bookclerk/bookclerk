@@ -174,6 +174,8 @@ import type {
   NotifyDeliverabilityReport,
   ObservabilityBatch,
   ObservabilityOutcome,
+  ObservabilityHotReply,
+  ObservabilityHotRequest,
   ObservabilityQuery,
   ObservabilityRows,
   OidcClientTemplate,
@@ -313,6 +315,8 @@ export type {
   NotifyDeliverabilityReport,
   ObservabilityBatch,
   ObservabilityOutcome,
+  ObservabilityHotReply,
+  ObservabilityHotRequest,
   ObservabilityQuery,
   ObservabilityRows,
   OidcClientTemplate,
@@ -4085,6 +4089,7 @@ export class ObservabilityDestinationEntrypoint<
     "traces",
     "metrics",
     "query",
+    "hotRows",
   ]);
 
   /**
@@ -4133,6 +4138,19 @@ export class ObservabilityDestinationEntrypoint<
    */
   query(_request: ObservabilityQuery): Promise<ObservabilityRows> {
     return Promise.reject(unsupported("query"));
+  }
+  /**
+   * Hands over the rows a local store holds in memory, for a query another
+   * node's store runs (`{ kind: "rows", value }`), or writes them to the
+   * store's files and answers `{ kind: "pagedOut" }` when they do not fit
+   * `request.maxBytes`. Other destinations keep this default, which
+   * answers `unsupported`.
+   *
+   * @param _request - The tables, the time range and the byte cap.
+   * @returns The rows as one Parquet file per table, or `pagedOut`.
+   */
+  hotRows(_request: ObservabilityHotRequest): Promise<ObservabilityHotReply> {
+    return Promise.reject(unsupported("hotRows"));
   }
 }
 

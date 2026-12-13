@@ -112,6 +112,9 @@ pub fn wake_for(message: &NodeMessage) {
         NodeMessage::CatalogAsked {}
         | NodeMessage::RequestsQueued {}
         | NodeMessage::PersonChanged {} => {}
+        // Answered by the event worker, which can reach this node's store
+        // (`crate::observability_fanout`); they wake no reconciler.
+        NodeMessage::ObservabilityHotAsk { .. } | NodeMessage::ObservabilityHotAnswer { .. } => {}
     }
 }
 

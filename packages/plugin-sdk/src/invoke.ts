@@ -26,6 +26,7 @@ import { PluginError } from "./errors.js";
 import type {
   NotifyDeliverabilityAdvice,
   ObservabilityOutcome,
+  ObservabilityHotReply,
   ObservabilityRows,
   NotifyDeliverabilityCheck,
   AdapterDatabaseSession as WireAdapterDatabaseSession,
@@ -574,6 +575,69 @@ function observabilitySpec<P extends { batch: unknown }>(
     ok: okObservabilityOutcome,
   });
 }
+
+/**
+ * Normalizes a store's `hotRows` answer: `{ kind: "rows", value }` with its
+ * tables' names and Parquet bytes and the skip keys as strings,
+ * `{ kind: "pagedOut" }`, or the author's own `{ kind: "err", value }` with
+ * its code and message kept. The host checks the sizes and keys.
+ *
+ * @param value - What the author's `hotRows` resolved to.
+ * @returns The hot rows reply.
+ * @throws PluginError `internal` for any other answer.
+ */
+const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
+  const v = (value ?? {}) as { kind?: unknown; value?: unknown };
+  if (v.kind === "pagedOut") return { kind: "pagedOut" };
+  if (v.kind === "err") {
+    // The author's own failure, with its code, message and details kept.
+    const e = (v.value ?? {}) as { code?: unknown; message?: unknown; details?: unknown };
+    return {
+      kind: "err",
+      value: {
+        code: typeof e.code === "string" ? e.code : "internal",
+        message: typeof e.message === "string" ? e.message : "",
+        details: typeof e.details === "string" ? e.details : wireDetails(e),
+      },
+    } as ObservabilityHotReply;
+  }
+  if (v.kind === "rows") {
+    // A malformed answer is refused rather than read as "no rows", which
+    // would leave this replica's rows out of a query without a note.
+    const malformed = (what: string): PluginError =>
+      new PluginError("internal", `hotRows answered rows with ${what}`);
+    if (typeof v.value !== "object" || v.value === null || Array.isArray(v.value)) {
+      throw malformed("a value that is not { tables, skipKeys }");
+    }
+    const rows = v.value as { tables?: unknown; skipKeys?: unknown };
+    if (rows.tables !== undefined && !Array.isArray(rows.tables)) {
+      throw malformed("tables that is not a list");
+    }
+    if (rows.skipKeys !== undefined && !Array.isArray(rows.skipKeys)) {
+      throw malformed("skipKeys that is not a list");
+    }
+    return {
+      kind: "rows",
+      value: {
+        tables: asList<unknown>(rows.tables).map((entry) => {
+          const t = (entry ?? {}) as { table?: unknown; parquet?: unknown };
+          if (typeof t.table !== "string" || !(t.parquet instanceof Uint8Array)) {
+            throw malformed("a table that is not { table: string, parquet: Uint8Array }");
+          }
+          return { table: t.table, parquet: t.parquet };
+        }),
+        skipKeys: asList<unknown>(rows.skipKeys).map((k) => {
+          if (typeof k !== "string") throw malformed("a skip key that is not a string");
+          return k;
+        }),
+      },
+    };
+  }
+  throw new PluginError(
+    "internal",
+    'hotRows must answer { kind: "rows" }, { kind: "pagedOut" } or { kind: "err" }',
+  );
+};
 
 /**
  * Normalizes a store's `query` answer: column names as strings, the rows
@@ -1582,6 +1646,16 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       stub: "observabilityDestination",
       call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), "query", [p.request]),
       ok: okObservabilityRows,
+    }),
+    hotRows: spec<
+      W.ObservabilityDestinationHotRowsParams,
+      W.ObservabilityDestinationHotRowsResults["result"]
+    >({
+      params: W.ObservabilityDestinationHotRowsParamsCodec,
+      results: W.ObservabilityDestinationHotRowsResultsCodec,
+      stub: "observabilityDestination",
+      call: (s, p, cx) => named(s, cx.host.bindContext(cx.ctx), "hotRows", [p.request]),
+      ok: okObservabilityHotReply,
     }),
   },
   MetadataFiles: {

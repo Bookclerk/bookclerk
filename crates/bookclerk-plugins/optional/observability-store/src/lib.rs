@@ -3,15 +3,20 @@
 //!
 //! The host routes every signal an operator marks `persist` to the store
 //! (`[observability] store = true`). [`decode`] turns each OTLP batch into
-//! Arrow rows, [`hot`] holds them in memory, [`files`] pages them out as one
-//! zstd Parquet file per table and hour, and [`query`] runs DataFusion over
+//! Arrow rows, [`hot`] holds them in memory, [`files`] pages them out as
+//! zstd Parquet files partitioned by table and hour (an hour too large for
+//! one query's budget takes several files; [`pages`] checks a file's page
+//! headers before it is decoded), and [`query`] runs DataFusion over
 //! memory and the files a query's range reaches. [`store`] ties them
 //! together and [`worker`] serves it as the `observabilityDestination`
 //! entrypoint.
 
+pub mod cache;
 pub mod decode;
 pub mod files;
 pub mod hot;
+pub mod maintenance;
+pub mod pages;
 pub mod query;
 pub mod schema;
 pub mod settings;
@@ -20,3 +25,5 @@ pub mod worker;
 
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod test_dir;

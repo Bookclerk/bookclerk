@@ -337,39 +337,91 @@ fn query_admission_refuses_unknown_tables_and_writes() {
     assert_eq!(answer.columns, ["time", "body"]);
 }
 
-/// Seeds: keys the store writes for each table, a key at the epoch, keys
-/// with swapped times, a negative time, an extra or missing field, an
-/// unknown table, a bad writer, no suffix, a sign, an overflowing time and
-/// a key with no folder.
+/// Seeds: keys in the shape the store accepts for each table and level
+/// (examples of the grammar, not copies of keys a store wrote), a pending
+/// merge, a key at
+/// the epoch, keys with swapped times, a negative time, an extra field, a
+/// missing length, an unknown table, a bad writer or level, no suffix, a
+/// sign, an overflowing length and a key with no folder.
 #[test]
 fn observability_store_key_seeds_are_current() {
-    let seeds: [(&str, &str); 14] = [
+    let seeds: [(&str, &str); 19] = [
         (
             "logs.key",
-            "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000003.parquet",
+            "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000003-812.parquet",
         ),
         (
             "spans.key",
-            "spans/2026/12/09/15/01765292400000000000-01765292401000000000-0000019b0c3f2a10-00000000.parquet",
+            "spans/2026/12/09/15/01765292400000000000-01765292401000000000-0000019b0c3f2a10-00000000-77.parquet",
         ),
         (
             "metrics.key",
-            "metrics/2026/12/09/15/01765292400000000000-01765292400000000000-ffffffffffffffff-99999999.parquet",
+            "metrics/2026/12/09/15/01765292400000000000-01765292400000000000-ffffffffffffffff-99999999-18446744073709551615.parquet",
+        ),
+        (
+            "compacted.key",
+            "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000007-4096-c.parquet",
+        ),
+        (
+            "hourly.key",
+            "metrics/2026/12/01/03/01764558000000000000-01764561599000000000-00000000000000ab-00000011-2048-h.parquet",
+        ),
+        (
+            "pending.key",
+            "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000007-4096-cp.parquet",
         ),
         (
             "epoch.key",
-            "logs/1970/01/01/00/00000000000000000000-00000000000000000000-0000000000000000-00000000.parquet",
+            "logs/1970/01/01/00/00000000000000000000-00000000000000000000-0000000000000000-00000000-0.parquet",
         ),
-        ("swapped.key", "logs/2026/12/09/15/20-10-ab-1.parquet"),
-        ("negative.key", "logs/1969/12/31/23/-5-10-ab-1.parquet"),
-        ("extra_field.key", "logs/2026/12/09/15/1-2-ab-1-9.parquet"),
-        ("missing_field.key", "logs/2026/12/09/15/1-2-ab.parquet"),
-        ("unknown_table.key", "users/2026/12/09/15/1-2-ab-1.parquet"),
-        ("bad_writer.key", "spans/2026/12/09/15/1-2-zz-1.parquet"),
-        ("no_suffix.key", "metrics/2026/12/09/15/1-2-ab-1"),
-        ("plus_sign.key", "logs/2026/12/09/15/+1-+2-+ab-+1.parquet"),
-        ("overflow.key", "logs/2026/12/09/15/1-99999999999999999999-ab-1.parquet"),
-        ("no_folder.key", "1-2-ab-1.parquet"),
+        (
+            "swapped.key",
+            "logs/2026/12/09/15/20-10-ab-1-9.parquet",
+        ),
+        (
+            "negative.key",
+            "logs/1969/12/31/23/-5-10-ab-1-9.parquet",
+        ),
+        (
+            "extra_field.key",
+            "logs/2026/12/09/15/1-2-ab-1-9-9.parquet",
+        ),
+        (
+            "missing_field.key",
+            "logs/2026/12/09/15/1-2-ab-1.parquet",
+        ),
+        (
+            "unknown_table.key",
+            "users/2026/12/09/15/1-2-ab-1-9.parquet",
+        ),
+        (
+            "bad_writer.key",
+            "spans/2026/12/09/15/1-2-zz-1-9.parquet",
+        ),
+        (
+            "bad_level.key",
+            "logs/2026/12/09/15/1-2-ab-1-9-x.parquet",
+        ),
+        (
+            "seven_fields.key",
+            "logs/2026/12/09/15/1-2-ab-1-9-c-c.parquet",
+        ),
+        (
+            "no_suffix.key",
+            "metrics/2026/12/09/15/1-2-ab-1-9",
+        ),
+        (
+            "plus_sign.key",
+            "logs/2026/12/09/15/+1-+2-+ab-+1-+9.parquet",
+        ),
+        (
+            "overflow.key",
+            "logs/2026/12/09/15/1-2-ab-1-99999999999999999999.parquet",
+        ),
+        (
+            "no_folder.key",
+            "1-2-ab-1-9.parquet",
+        ),
     ];
     for (name, key) in seeds {
         let path = corpus_dir(KEY_TARGET).join(name);

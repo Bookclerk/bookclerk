@@ -9,20 +9,56 @@ network grant (`[observability] store = true`).
   `persist`, as OTLP protobuf. `src/decode.rs` flattens each batch into
   the Arrow rows of the `logs`, `spans` or `metrics` table.
 - New rows wait in memory (`src/hot.rs`) for `page_out_seconds`, or until
-  a table holds `memory_mib`, then `src/files.rs` writes one zstd Parquet
-  file per table and hour through the `FILES` bucket, under
-  `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>.parquet`.
+  a table holds `memory_mib`, then `src/files.rs` writes zstd Parquet
+  files per table and hour through the `FILES` bucket (an hour too large
+  to decode within one query's budget is split into several files), under
+  `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-c|-h|-cp|-hp].parquet`.
   The key carries the file's time range, so a query lists only the days
-  it reads and the store needs no index. A failed write keeps the files
+  it reads and the store needs no index, and its length: an object of
+  another size is a write that stopped short, which every store skips
+  and the maintenance pass deletes. A failed write keeps the files
   already written and puts only the rows of the unwritten hours back in
-  memory, so no row is ever in both. A query skips files this process
+  memory, so a row is never both written and held. (A page-out
+  cancelled after the bucket took a file but before it answered puts
+  that file's rows back too, so they can end up in two stored files and
+  a later query, or a merge of the hour, counts them twice; that trade
+  keeps them from being lost.) A
+  query skips files this process
   started after it read memory, so a page-out running alongside it cannot
   count rows twice.
 - `query` (`src/query.rs`) loads the tables a query names, from memory
   and from the files whose range overlaps the request (at most 64 MiB of
   files that decode to at most 256 MiB of rows in range), and runs it in DataFusion with DDL, DML and `SET` refused and a 128 MiB
   memory cap.
-- Retention deletes files older than each table's days once an hour.
+  `extraRows` and `skipKeys` add other replicas' unwritten rows.
+- `hotRows` answers another node's query with this replica's unwritten
+  rows as Parquet when they fit the request's `maxBytes` (the asking
+  node's share of 256 KiB for each replica it asks, never more than
+  `maxObservabilityHotRowsBytes`; the keys it lists in `skipKeys` count
+  toward it), else pages them out and answers `pagedOut`. A page-out
+  that fails, or one that drops rows because memory filled meanwhile,
+  answers `unavailable`, and the asker names the node partial.
+- Maintenance (`src/maintenance.rs`, once an hour, planned sans-IO)
+  deletes files past each table's retention, then the oldest hours past
+  its size cap, and merges an hour's files per writer: `-c` compacted, or
+  `-h` for metric points older than 7 days rolled up to one point per
+  series and hour. A merged file with sequence S covers its writer's
+  files of that hour with sequence up to S (`files::live_files`). A merge
+  is written first under its pending key (`-cp`/`-hp`, never complete, so
+  read by nothing and covering nothing); the hour is listed again, and
+  only if no file it would cover is missing from its inputs is it written
+  under its final key. Covered files, pending ones and files of the
+  wrong length, are deleted by the first pass at least 10 minutes after
+  a pass first saw them so. That grace is only for this cleanup:
+  retention and the size cap delete files on the pass that finds them
+  due, even one a query may be reading or one just covered.
+- `src/cache.rs` keeps an LRU copy of the files on the node's disk
+  (`$HOME/cache`, `cache_mib`, 256 MiB by default and at most 3072 MiB),
+  inside the plugin's disk grant. A file is cached once it decodes or is
+  refused only for its size (which says nothing against its bytes, so a
+  cached copy answers the same refusal); a file that does not decode is
+  not cached, and a cached copy that no longer decodes is dropped and
+  read again.
 - The host keeps the store running rather than asleep. When the host
   stops it (SIGTERM on Unix), the store spends up to four seconds writing
   what it holds while its bucket still answers (`src/main.rs`). On
