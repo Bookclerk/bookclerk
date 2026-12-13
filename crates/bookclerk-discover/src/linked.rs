@@ -154,6 +154,22 @@ fn shared_edition(
     })
 }
 
+/// The linked listing key a received card stores the storefront edition
+/// `key` under: `(library:<origin>, <store>:<product>)`, when the card's
+/// own source is a linked install and `key` is a storefront pair.
+///
+/// # Arguments
+///
+/// * `source` - The card's candidate source.
+/// * `key` - One of the card's edition keys.
+fn linked_key(source: Option<&str>, key: (&str, &str)) -> Option<(String, String)> {
+    let source = source.filter(|s| s.starts_with(LINKED_SOURCE_PREFIX))?;
+    if key.0.starts_with(LINKED_SOURCE_PREFIX) {
+        return None;
+    }
+    Some((source.to_string(), format!("{}:{}", key.0, key.1)))
+}
+
 /// The person's stored feed on this install, as the cards it shares with
 /// the install `receiver` over a link.
 ///
@@ -216,8 +232,16 @@ pub async fn linked_feed_for(
         .collect();
     let products: Vec<String> = ranked
         .iter()
-        .flat_map(CandidatePool::edition_keys)
-        .map(|(_, product)| product.to_string())
+        .flat_map(|card| {
+            let source = card.candidate_source.as_deref();
+            CandidatePool::edition_keys(card)
+                .into_iter()
+                .flat_map(move |key| {
+                    let linked = linked_key(source, key);
+                    std::iter::once(key.1.to_string()).chain(linked.map(|(_, product)| product))
+                })
+                .collect::<Vec<_>>()
+        })
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -253,7 +277,15 @@ pub async fn linked_feed_for(
         };
         let mut editions = Vec::new();
         for key in &keys {
-            let Some(row) = by_key.get(key) else {
+            // A received card's other editions are stored under its
+            // linked listing keys, not the store's own pair.
+            let linked = linked_key(card.candidate_source.as_deref(), *key);
+            let row = by_key.get(key).or_else(|| {
+                linked
+                    .as_ref()
+                    .and_then(|(source, product)| by_key.get(&(source.as_str(), product.as_str())))
+            });
+            let Some(row) = row else {
                 continue;
             };
             if class_of(row) != class || editions.len() == MAX_LINKED_EDITIONS {

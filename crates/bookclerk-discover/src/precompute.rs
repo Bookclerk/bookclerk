@@ -6325,8 +6325,22 @@ mod tests {
         let subject = DiscoverSubject::User(user);
         let link = "library:lib-a";
         library.bind_person_link(link, user).await.unwrap();
+        let mut two_stores = linked_card("lib-a", 1, "B0LINKED01");
+        // One book on two stores: the same ISBN makes them one edition.
+        two_stores.editions[0].isbn = Some("9780000000017".into());
+        two_stores
+            .editions
+            .push(bookclerk_node_proto::LinkedEdition {
+                store: "libro".into(),
+                marketplace: String::new(),
+                product_id: "9780000000017".into(),
+                asin: None,
+                isbn: Some("9780000000017".into()),
+                url: Some("https://libro.fm/audiobooks/9780000000017".into()),
+                price: None,
+            });
         let cards = vec![
-            linked_card("lib-a", 1, "B0LINKED01"),
+            two_stores,
             // This install's own pick, sent back: dropped.
             linked_card("lib-self", 1, "B0LINKED02"),
             // Ranked by a third library and carried by lib-a.
@@ -6423,6 +6437,15 @@ mod tests {
         assert_eq!(from_a.hops, 2);
         assert_eq!(from_a.origin_label.as_deref(), Some("Riley's library"));
         assert_eq!(from_a.editions[0].product_id, "B0LINKED01");
+        // Its other store goes on too, found under its linked key.
+        assert!(
+            from_a
+                .editions
+                .iter()
+                .any(|e| e.store == "libro" && e.product_id == "9780000000017"),
+            "{:?}",
+            from_a.editions
+        );
         assert_eq!(
             from_a.editions[0].price.as_ref().map(|p| p.cents),
             Some(2499)
@@ -6445,8 +6468,18 @@ mod tests {
             .unwrap();
         assert!(back.cards.iter().all(|c| c.origin != "lib-a"));
 
-        // Leaving the link takes its cards with it.
+        // Leaving the link takes its cards with it, from the stored feed
+        // too, before the next ranking.
         library.forget_person_link(link).await.unwrap();
+        let read =
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(read.feed.shelves.iter().flat_map(|s| &s.items).all(|c| !c
+            .candidate_source
+            .as_deref()
+            .is_some_and(|s| s.starts_with("library:"))));
         assert!(library
             .list_discover_candidates(&subject)
             .await
