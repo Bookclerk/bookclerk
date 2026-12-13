@@ -1126,6 +1126,68 @@ permissions that every deploy uses: D1 for `bookclerk-diagnostics` and
 > Renaming a Worker in `wrangler.toml` creates a new Worker. That repeats
 > this step and leaves the old one behind, so keep the names as they are.
 
+### Moving to another Cloudflare account
+
+Workers, their D1 databases, KV namespaces, Durable Objects, container
+applications and Turnstile widgets can't be moved between Cloudflare
+accounts. They are recreated in the new one. None of the `wrangler.toml`
+files names a resource id, so a deploy into the new account creates them,
+and the workflows read the account only from `CLOUDFLARE_ACCOUNT_ID`. No
+workflow changes.
+
+The new account needs **Workers Paid** before the demo can deploy, because
+Containers are not on the Free plan. Durable Objects, Workers AI, D1 and KV
+work on either plan.
+
+1. Add the `<DOMAIN>` zone to the new account. It stays *Pending* and
+   serves nothing until the domain moves, so its DNS records and settings
+   (HSTS, minimum TLS version, Hotlink Protection, bot and AI-crawler
+   settings, managed headers) can be copied over first. Don't copy the
+   records that Worker custom domains and Email Routing create; they are
+   made again.
+2. Deploy `bookclerk-diagnostics` first, then `bookclerk-demo`, then
+   `bookclerk-site` into the new account on its workers.dev subdomain,
+   while the old account keeps serving. The demo's `USAGE` service
+   binding only reaches a Worker in the same account, so the diagnostics
+   Worker must be there first. A first deploy needs the Admin role (see
+   [First deploy of a new Worker](#first-deploy-of-a-new-worker)), so the
+   staging deploys are made by hand rather than by the workflows.
+3. Copy the data that has to survive: the diagnostics `DASHBOARD_DB`
+   (`wrangler d1 export` from the old account, `wrangler d1 execute
+   --file` into the new one) and the `OAUTH_KV` namespace, so MCP clients
+   stay signed in. The demo's `DB`, the `TRIAGE_BUDGET` namespace and both
+   Durable Objects hold only short-lived state and start empty.
+4. Turn DNSSEC off on the old zone and let the old DS record expire.
+5. Move the domain. A domain registered with Cloudflare Registrar moves
+   with the Registrar's
+   [inter-account move](https://developers.cloudflare.com/registrar/account-options/inter-account-transfer/),
+   which the new account accepts. Elsewhere, change the nameservers at
+   the registrar to the ones the new zone shows. Only the registration
+   moves; the zone in the old account becomes *Moved Away*.
+6. As soon as the new zone is *Active*, attach the custom domains
+   (`<DOMAIN>`, `demo.<DOMAIN>`, `diagnostics.<DOMAIN>`). The old
+   account's custom domains stop answering when the zone moves, and a
+   custom domain can only be added on an active zone, so the sites are
+   unreachable between the two. With HSTS preloaded, browsers refuse the
+   site in that window rather than warn, so do it at a quiet hour.
+7. Replace `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` with a token
+   from the new account that has the
+   [permissions above](#api-token-permissions), then run the three deploy
+   workflows by hand. Turn Web Analytics, Email Routing and DNSSEC back on
+   for the new zone.
+8. Once everything has run cleanly for a while, delete the old Workers,
+   databases, namespaces, container application, Turnstile widget and API
+   token.
+
+> [!NOTE]
+> Sealed CI reports made before the move can't be opened afterwards. Their
+> key, `SEALED_REPORTS_KEY`, exists only as a secret on the old Worker and
+> can't be read back, so the first deploy in the new account makes a new
+> one. The old reports expire within 90 days anyway (see the
+> [sealed CI reports ADR](../adr/sealed-ci-reports.md)). Demo sessions and
+> dashboard sign-ins also end, since `SESSION_KEY` and the dashboard
+> sessions are new.
+
 ## IndexNow
 
 `indexnow.yml` tells search engines which pages of the website are new or
