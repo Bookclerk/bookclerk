@@ -689,7 +689,7 @@ pub(crate) fn deadline_left(deadline_unix_ms: u64) -> Option<Duration> {
 
 /// Resolves once `deadline_unix_ms` has passed, at once when it already
 /// has, and never for `0` (no deadline).
-async fn deadline_passes(deadline_unix_ms: u64) {
+pub(crate) async fn deadline_passes(deadline_unix_ms: u64) {
     match deadline_left(deadline_unix_ms) {
         None => std::future::pending().await,
         Some(left) if left.is_zero() => {}

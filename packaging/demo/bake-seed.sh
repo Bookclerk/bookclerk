@@ -5,12 +5,17 @@
 # network access, with BOOKCLERK_FILES_DIR pointing at an empty template dir.
 #
 #   1. bookclerk-demo-seed adds Sam, his books, wishlist and offline branch,
-#      and approves and deploys the storefronts and media_download.
+#      and approves and deploys the storefronts and media_download. It also
+#      adds the visitor's Owner account (public password, no ticket or
+#      session).
 #   2. bookclerkd runs until it has replayed the seed's events, downloaded
 #      the default embedding model into the embedder's data dir (verified
 #      against the digests pinned in the plugin package), embedded the
 #      library with it and stored Sam's Discover shelves ranked on those
-#      vectors, then stops. The vectors ship in the template and the model
+#      vectors, then stops. bookclerk-demo-seed --queue-visitor-fetch then
+#      queues the visitor's fetch, and bookclerkd runs again until the
+#      visitor's shelves are stored too (after Sam's, so the visitor's
+#      fetch reuses Sam's cached store answers). The vectors ship in the template and the model
 #      beside it (step 5), so a container neither downloads the model nor
 #      embeds the library.
 #   3. With bookclerkd stopped, bookclerk-demo-seed --list-covers lists the
@@ -61,7 +66,11 @@ for old_models in /opt/bookclerk/seeded/plugin-state/*/data/models; do
 		echo "bake-seed: could not reuse the image's model; downloading it" >&2
 done
 
-/opt/bookclerk/bookclerk-demo-seed
+# The visitor's password is public (the demo banner shows it) and must match
+# VISITOR_PASSWORD in tools/demo/src/lifecycle.ts; a test in
+# crates/bookclerk-demo-seed checks both. It reaches the seed in its
+# environment only, never on argv.
+BOOKCLERK_DEMO_VISITOR_PASSWORD=bookclerk-demo /opt/bookclerk/bookclerk-demo-seed
 
 # A token for this build step only: it lives in the environment of
 # bookclerkd and the CLI, never on argv or on disk, and the daemon does not
@@ -111,7 +120,11 @@ quiet=0
 embedded=0
 ranked=0
 while [ "$quiet" -lt 3 ]; do
-	jobs=$(bookclerk daemon jobs 2>/dev/null || true)
+	# A failed query says nothing about the jobs, so it is never an idle
+	# check.
+	if ! jobs=$(bookclerk daemon jobs 2>/dev/null); then
+		jobs='status=running (job list unavailable)'
+	fi
 	if printf '%s\n' "$jobs" |
 		grep 'kind=discover_embed status=succeeded' | grep -q 'serving=true'; then
 		embedded=1
@@ -147,6 +160,54 @@ if [ -z "$model" ] || [ "$embedded" -ne 1 ]; then
 fi
 if [ "$ranked" -ne 1 ]; then
 	echo "bake-seed: no Discover ranking finished on the model's vectors" >&2
+	exit 1
+fi
+
+# Step 2, second half: the visitor's shelves. Their fetch runs only now,
+# after Sam's, so it reads Sam's store answers from the day's call cache
+# (a cached answer costs none of a fetch's call budget) and spends its
+# budget on new calls, as a container's fetch at boot did; fetched beside
+# Sam's, both shared a cold cache and the visitor got about half the pool.
+# Done when a ranking of the visitor's subject succeeded on the model's
+# vectors and no job is pending or running, three checks in a row. Past
+# the cap the bake keeps what is stored only when such a ranking finished,
+# as for Sam's (a container finishes the rest after it starts); otherwise
+# the build fails, since the visitor would land on empty shelves.
+if ! visitor=$(/opt/bookclerk/bookclerk-demo-seed --queue-visitor-fetch); then
+	echo "bake-seed: could not queue the visitor's Discover fetch" >&2
+	exit 1
+fi
+start_daemon || exit 1
+waited=0
+quiet=0
+visitor_ranked=0
+while [ "$quiet" -lt 3 ]; do
+	# A failed query says nothing about the jobs, so it is never an idle
+	# check.
+	if ! jobs=$(bookclerk daemon jobs 2>/dev/null); then
+		jobs='status=running (job list unavailable)'
+	fi
+	if printf '%s\n' "$jobs" |
+		grep 'kind=discover_feed status=succeeded' | grep -F "subject=$visitor " |
+		grep ' vectors=' | grep -Evq ' vectors=(none|local-hash-v1)( |$)'; then
+		visitor_ranked=1
+	fi
+	if [ "$visitor_ranked" -eq 1 ] &&
+		! printf '%s\n' "$jobs" | grep -Eq 'status=(pending|running)'; then
+		quiet=$((quiet + 1))
+	else
+		quiet=0
+	fi
+	waited=$((waited + 1))
+	if [ "$waited" -gt 420 ]; then
+		echo "bake-seed: the visitor's Discover still busy after 420 s" >&2
+		break
+	fi
+	sleep 1
+done
+stop_daemon
+if [ "$visitor_ranked" -ne 1 ]; then
+	echo "bake-seed: no Discover ranking of the visitor finished on the model's vectors" >&2
 	exit 1
 fi
 
