@@ -36,14 +36,16 @@ const TRACE_ROWS: u32 = 5_000;
 /// Longest one call to the store may take (the host's own deadline on an
 /// observability call).
 const STORE_CALL: Duration = Duration::from_secs(30);
-/// The API deadline of `POST /api/observability/query`: the fan-out, one
-/// store call and a margin, so a silent replica leaves a partial answer
-/// rather than a timeout.
+/// The API deadline of `POST /api/observability/query`: the fan-out, two
+/// store calls (the first may refuse the other replicas' rows, and
+/// [`ask_with_others`] then asks once more without them) and a margin, so
+/// a silent replica leaves a partial answer rather than a timeout.
 pub(crate) const QUERY_ROUTE_BUDGET: Duration = FAN_OUT_DEADLINE
-    .saturating_add(STORE_CALL)
+    .saturating_add(STORE_CALL.saturating_mul(2))
     .saturating_add(Duration::from_secs(2));
-/// The API deadline of `GET /api/observability/traces/{trace_id}`, which
-/// makes two store calls.
+/// The API deadline of `GET /api/observability/traces/{trace_id}`: one
+/// store call more, since it queries spans and then logs (only one of
+/// them can be asked twice: a refusal drops the rows for the other).
 pub(crate) const TRACE_ROUTE_BUDGET: Duration = QUERY_ROUTE_BUDGET.saturating_add(STORE_CALL);
 
 /// Whether `path` is a trace lookup.

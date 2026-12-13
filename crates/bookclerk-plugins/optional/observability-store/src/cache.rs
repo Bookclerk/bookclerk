@@ -239,7 +239,7 @@ mod tests {
 
     /// A key the store would write, numbered `seq`.
     fn key(seq: u64) -> String {
-        format!("logs/2026/12/09/10/00000000000000000001-00000000000000000002-00000000000000ab-{seq:08}.parquet")
+        format!("logs/2026/12/09/10/00000000000000000001-00000000000000000002-00000000000000ab-{seq:08}-4.parquet")
     }
 
     /// A fresh folder, deleted when the test ends (also when it fails).

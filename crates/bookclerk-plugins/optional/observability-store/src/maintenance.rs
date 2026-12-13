@@ -16,6 +16,10 @@
 //!   finished reading it.
 //! - Retention and the size cap delete by age and size alone, which every
 //!   store computes the same way.
+//! - A listed object whose size differs from the length its key names is
+//!   a write that stopped short (or one still under way). It takes no part
+//!   in coverage, merges or the cap, and is deleted once two passes in a
+//!   row saw it so, or once it passes retention.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -73,7 +77,7 @@ pub struct Plan {
     /// Keys to delete: past retention, past the size cap, or covered for
     /// two passes.
     pub delete: Vec<String>,
-    /// Keys covered now and kept for one more pass.
+    /// Keys covered or incomplete now, kept for one more pass.
     pub covered: BTreeSet<String>,
     /// Merges to run.
     pub merges: Vec<Merge>,
@@ -102,6 +106,16 @@ pub fn plan(
     let (old, kept): (Vec<&Listed>, Vec<&Listed>) =
         listed.iter().partition(|file| file.name.last_ns < cutoff);
     plan.delete.extend(old.iter().map(|file| file.key.clone()));
+    let (kept, incomplete): (Vec<&Listed>, Vec<&Listed>) = kept
+        .into_iter()
+        .partition(|file| file.name.is_complete(file.size));
+    for file in incomplete {
+        if covered_before.contains(&file.key) {
+            plan.delete.push(file.key.clone());
+        } else {
+            plan.covered.insert(file.key.clone());
+        }
+    }
 
     // Oldest hours go first until the table fits its cap.
     let mut kept: Vec<&Listed> = kept;
@@ -296,6 +310,7 @@ mod tests {
             writer,
             seq,
             level,
+            size,
         );
         let name = parse_key(&key).expect("parse");
         Listed { key, name, size }
@@ -364,6 +379,36 @@ mod tests {
         let plan = plan(Table::Logs, &listed, now, &settings, &BTreeSet::new());
         assert!(plan.delete.is_empty(), "{:?}", plan.delete);
         assert_eq!(plan.covered, BTreeSet::from([listed[0].key.clone()]));
+    }
+
+    #[test]
+    fn a_short_merged_file_covers_nothing_and_goes_on_the_second_pass() {
+        let settings = StoreSettings::default();
+        let now = TEN + 10 * HOUR_NS;
+        let mut short = file(Table::Logs, 0, 1, 2, Level::Compacted, 50);
+        short.size = 20;
+        let listed = vec![
+            file(Table::Logs, 0, 1, 1, Level::Raw, 10),
+            file(Table::Logs, 0, 1, 2, Level::Raw, 10),
+            short,
+        ];
+        let first = plan(Table::Logs, &listed, now, &settings, &BTreeSet::new());
+        assert!(first.delete.is_empty(), "{:?}", first.delete);
+        assert_eq!(first.covered, BTreeSet::from([listed[2].key.clone()]));
+        // The raw files are still live, so they merge again.
+        assert_eq!(first.merges.len(), 1);
+        assert_eq!(
+            first.merges[0].keys,
+            vec![listed[0].key.clone(), listed[1].key.clone()]
+        );
+        let second = plan(Table::Logs, &listed, now, &settings, &first.covered);
+        assert_eq!(second.delete, vec![listed[2].key.clone()]);
+
+        // One still being written when a pass looks, whole at the next,
+        // stays.
+        let whole = file(Table::Logs, 0, 1, 2, Level::Compacted, 50);
+        let later = plan(Table::Logs, &[whole], now, &settings, &first.covered);
+        assert!(later.delete.is_empty(), "{:?}", later.delete);
     }
 
     #[test]

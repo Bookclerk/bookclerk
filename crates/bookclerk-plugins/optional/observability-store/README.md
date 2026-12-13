@@ -11,9 +11,11 @@ network grant (`[observability] store = true`).
 - New rows wait in memory (`src/hot.rs`) for `page_out_seconds`, or until
   a table holds `memory_mib`, then `src/files.rs` writes one zstd Parquet
   file per table and hour through the `FILES` bucket, under
-  `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>[-c|-h].parquet`.
+  `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-c|-h].parquet`.
   The key carries the file's time range, so a query lists only the days
-  it reads and the store needs no index. A failed write keeps the files
+  it reads and the store needs no index, and its length: an object of
+  another size is a write that stopped short, which every store skips
+  and the maintenance pass deletes. A failed write keeps the files
   already written and puts only the rows of the unwritten hours back in
   memory, so no row is ever in both. A query skips files this process
   started after it read memory, so a page-out running alongside it cannot

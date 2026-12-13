@@ -8799,8 +8799,10 @@ mod tests {
         let query = super::api_timeout_for_path("/api/observability/query");
         let trace =
             super::api_timeout_for_path(&format!("/api/observability/traces/{}", "a".repeat(32)));
-        assert!(query > fan_out + std::time::Duration::from_secs(25));
-        assert!(trace > query);
+        // A refused handoff costs a second store call, the trace a third.
+        let store_call = std::time::Duration::from_secs(30);
+        assert!(query > fan_out + 2 * store_call);
+        assert!(trace > fan_out + 3 * store_call);
         assert_eq!(
             super::api_timeout_for_path("/api/observability/traces/a/b"),
             std::time::Duration::from_secs(8)

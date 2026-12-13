@@ -120,10 +120,11 @@ impl Destination for MemoryBucket {
         }
         let mut bytes = Vec::new();
         body.read_to_end(&mut bytes).await.expect("read body");
-        let mut written = u64::try_from(bytes.len()).expect("size");
         if self.0.short_puts.get() {
-            written -= 1;
+            // The write stops one byte short, and what arrived stays.
+            bytes.pop();
         }
+        let written = u64::try_from(bytes.len()).expect("size");
         self.0.map.borrow_mut().insert(key.into(), bytes);
         Ok(PutResult {
             key: key.into(),
@@ -153,6 +154,19 @@ fn store() -> (Store, Rc<Objects>) {
         Store::new(Some(bucket), StoreSettings::default(), 0xab, None),
         objects,
     )
+}
+
+/// The stored size of `key`.
+fn size_of(objects: &Objects, key: &str) -> u64 {
+    u64::try_from(objects.map.borrow()[key].len()).expect("size")
+}
+
+/// Overwrites `key` with as many bytes of garbage, so its length still
+/// matches its key.
+fn spoil(objects: &Objects, key: &str) {
+    let mut map = objects.map.borrow_mut();
+    let bytes = map.get_mut(key).expect("spoiled key");
+    bytes.fill(b'x');
 }
 
 /// A protobuf batch with `body`.
@@ -484,7 +498,7 @@ async fn the_cache_answers_without_the_bucket() {
     store.flush(NOW_MS).await;
     let key = keys(&objects).pop().expect("key");
     // Spoil the bucket's copy: the query reads the cached one.
-    objects.map.borrow_mut().insert(key, b"spoiled".to_vec());
+    spoil(&objects, &key);
     assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 1);
 }
 
@@ -762,14 +776,33 @@ async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
         before,
         "the short file is not read"
     );
+    // Its length is in its key, so another store, or this one after a
+    // restart, leaves it out too, and deletes nothing it would cover.
+    let other = Store::new(
+        Some(Box::new(MemoryBucket(Rc::clone(&objects)))),
+        StoreSettings::default(),
+        0xcd,
+        None,
+    );
+    assert_eq!(rows(&other, sql).await, before, "another store");
+    let _ = other.maintain(NOW_MS + 1).await;
+    assert_eq!(keys(&objects).len(), 3);
     // Its inputs are not taken as covered, so nothing is deleted.
     objects.short_puts.set(false);
     let _ = store.maintain(NOW_MS + 1).await;
     assert_eq!(keys(&objects).len(), 3);
     assert_eq!(rows(&store, sql).await, before);
-    // Once deletes work again, the short file goes on the next pass.
+    // Once deletes work again, the short file goes: two passes in a row
+    // saw it short.
     objects.fail_deletes.set(false);
     store.maintain(NOW_MS + 2).await.expect("maintain");
+    assert!(
+        !keys(&objects)
+            .iter()
+            .any(|k| !parse_key(k).expect("key").is_complete(size_of(&objects, k))),
+        "{:?}",
+        keys(&objects)
+    );
     assert_eq!(rows(&store, sql).await, before);
     let left = keys(&objects);
     assert!(left.iter().all(|k| parse_key(k).is_some()), "{left:?}");
@@ -815,10 +848,7 @@ async fn one_tables_failure_leaves_the_others_maintained() {
         .into_iter()
         .find(|k| k.starts_with("logs/"))
         .expect("log file");
-    objects
-        .map
-        .borrow_mut()
-        .insert(spoiled, b"PAR1 not parquet PAR1".to_vec());
+    spoil(&objects, &spoiled);
     store.tick(NOW_MS).await;
     assert!(!store.health().ok, "the failure shows");
     let left = keys(&objects);

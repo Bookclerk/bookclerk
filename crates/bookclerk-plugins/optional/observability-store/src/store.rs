@@ -85,6 +85,11 @@ pub fn new_writer_id() -> u64 {
     hasher.finish()
 }
 
+/// The length of `bytes`, as a file key names it.
+fn length(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+}
+
 /// Milliseconds as nanoseconds, saturating.
 fn ms_to_ns(ms: u64) -> i64 {
     i64::try_from(ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX)
@@ -110,10 +115,6 @@ pub struct Store {
     covered: RefCell<BTreeMap<Table, BTreeSet<String>>>,
     /// Copies of recent files on local disk.
     cache: FileCache,
-    /// Keys of short writes this store could not delete: they are read by
-    /// nothing (their name would claim rows they lack, and a merged one
-    /// would cover files it does not hold) and deleted again each pass.
-    broken: RefCell<BTreeSet<String>>,
     /// Why the last page-out failed; cleared by the next that succeeds.
     page_out_error: RefCell<Option<String>>,
     /// Why the last maintenance pass failed; cleared by the next that
@@ -147,7 +148,6 @@ impl Store {
             covered: RefCell::new(BTreeMap::new()),
             page_out_error: RefCell::new(None),
             maintenance_error: RefCell::new(None),
-            broken: RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -241,8 +241,8 @@ impl Store {
         for rows in hours {
             let seq = self.seq.get();
             self.seq.set(seq.saturating_add(1));
-            let key = file_key(table, &rows, self.writer, seq, Level::Raw);
             let bytes = write_parquet(&rows.batch).map_err(|err| err.to_string())?;
+            let key = file_key(table, &rows, self.writer, seq, Level::Raw, length(&bytes));
             files.push((key, bytes, rows.batch));
         }
         if let Some(entry) = self.hot.borrow_mut().get_mut(&table) {
@@ -286,23 +286,19 @@ impl Store {
             format!("could not write {key}: {err}")
         })?;
         if written.bytes_written != expected {
-            // A short file must not stay readable: its key would cover rows
-            // it does not hold.
+            // The key names the full length, so a short object left behind
+            // is read by nothing and the maintenance pass removes it; delete
+            // it now when the bucket lets us.
             self.cache.remove(key);
             let deleted = match bucket.delete(key).await {
                 Ok(()) => String::new(),
-                Err(err) => {
-                    self.broken.borrow_mut().insert(key.to_string());
-                    format!(", and could not delete it: {err}")
-                }
+                Err(err) => format!(", and could not delete it: {err}"),
             };
             return Err(format!(
                 "the bucket took {} of {expected} bytes of {key}{deleted}",
                 written.bytes_written
             ));
         }
-        // A whole file now stands under a key an earlier short write left.
-        self.broken.borrow_mut().remove(key);
         Ok(())
     }
 
@@ -412,28 +408,9 @@ impl Store {
         let now_ns = ms_to_ns(now);
         let mut first_error = None;
         let prefix = format!("{}/", table.name());
-        let broken: Vec<String> = self
-            .broken
-            .borrow()
-            .iter()
-            .filter(|key| key.starts_with(&prefix))
-            .cloned()
-            .collect();
-        for key in broken {
-            match self.delete_file(bucket, &key).await {
-                Ok(()) => {
-                    self.broken.borrow_mut().remove(&key);
-                }
-                Err(err) => {
-                    first_error.get_or_insert(err);
-                }
-            }
-        }
-        let broken = self.broken.borrow().clone();
         let listed: Vec<Listed> = list_keys(bucket, &prefix)
             .await?
             .into_iter()
-            .filter(|(key, _)| !broken.contains(key))
             .filter_map(|(key, size)| {
                 let name = parse_key(&key)?;
                 (name.table == table).then_some(Listed { key, name, size })
@@ -512,8 +489,15 @@ impl Store {
         let Some(rows) = hour_rows(table, merge.hour_ns, batch) else {
             return Ok(false);
         };
-        let key = file_key(table, &rows, merge.writer, merge.seq, merge.level);
         let bytes = write_parquet(&rows.batch).map_err(|err| err.to_string())?;
+        let key = file_key(
+            table,
+            &rows,
+            merge.writer,
+            merge.seq,
+            merge.level,
+            length(&bytes),
+        );
         self.put_file(bucket, &key, bytes).await?;
         Ok(true)
     }
@@ -618,13 +602,15 @@ impl Store {
         let list_end = end.min(now_ns.saturating_add(DAY_NS));
         let mut wanted = Vec::new();
         for prefix in day_prefixes(table, list_start, list_end) {
-            let broken = self.broken.borrow().clone();
+            // An object shorter or longer than its key says is a write that
+            // stopped short: it holds fewer rows than it claims, and a
+            // merged one would hide the files it was to replace.
             let listed: Vec<(String, u64, FileName)> = list_keys(bucket.as_ref(), &prefix)
                 .await
                 .map_err(PluginError::unavailable)?
                 .into_iter()
-                .filter(|(key, _)| !broken.contains(key))
                 .filter_map(|(key, size)| parse_key(&key).map(|name| (key, size, name)))
+                .filter(|(_, size, name)| name.is_complete(*size))
                 .collect();
             // Files whose rows this query already has from memory: this
             // store's own files written after the snapshot or still being

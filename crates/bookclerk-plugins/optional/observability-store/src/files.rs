@@ -2,11 +2,18 @@
 //!
 //! A file holds the rows of one table from one hour, written zstd
 //! compressed, under
-//! `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>[-<level>].parquet`,
+//! `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-<level>].parquet`,
 //! where `first` and `last` are the oldest and newest row times in
-//! nanoseconds (20 digits, so keys sort by time) and `writer` and `seq`
-//! keep two processes' files apart. A query lists only the days it reads
-//! and skips files whose range misses it, so the store needs no index.
+//! nanoseconds (20 digits, so keys sort by time), `writer` and `seq`
+//! keep two processes' files apart and `bytes` is the file's length. A
+//! query lists only the days it reads and skips files whose range misses
+//! it, so the store needs no index.
+//!
+//! Buckets have no rename, so a write that stops short can leave an object
+//! under its final key. Its listed size then differs from the length its
+//! key names, and every store, this one after a restart included, treats
+//! it as incomplete ([`FileName::is_complete`]): nothing reads it, and a
+//! merged one covers nothing.
 //!
 //! A page-out writes raw files (no level). The hourly maintenance pass
 //! merges one writer's files of a closed hour into one file: `c`
@@ -143,6 +150,8 @@ pub struct FileName {
     pub seq: u64,
     /// How far its rows were merged.
     pub level: Level,
+    /// The file's length in bytes, as written.
+    pub bytes: u64,
 }
 
 impl FileName {
@@ -156,6 +165,14 @@ impl FileName {
     #[must_use]
     pub fn hour_ns(&self) -> i64 {
         self.first_ns.div_euclid(HOUR_NS) * HOUR_NS
+    }
+
+    /// Whether an object the bucket lists at `size` bytes holds the whole
+    /// file; a short write leaves one that does not, which is read by
+    /// nothing and covers nothing.
+    #[must_use]
+    pub fn is_complete(&self, size: u64) -> bool {
+        size == self.bytes
     }
 }
 
@@ -186,14 +203,21 @@ fn hour_folder(table: Table, ns: i64) -> String {
 }
 
 /// The key of a file of `rows` written by `writer` as its `seq`th, at
-/// `level`.
+/// `level`, `bytes` long.
 #[must_use]
-pub fn file_key(table: Table, rows: &HourRows, writer: u64, seq: u64, level: Level) -> String {
+pub fn file_key(
+    table: Table,
+    rows: &HourRows,
+    writer: u64,
+    seq: u64,
+    level: Level,
+    bytes: u64,
+) -> String {
     let level = level
         .suffix()
         .map_or_else(String::new, |suffix| format!("-{suffix}"));
     format!(
-        "{}{:020}-{:020}-{writer:016x}-{seq:08}{level}{SUFFIX}",
+        "{}{:020}-{:020}-{writer:016x}-{seq:08}-{bytes}{level}{SUFFIX}",
         hour_folder(table, rows.hour_ns),
         rows.first_ns.max(0),
         rows.last_ns.max(0),
@@ -211,6 +235,7 @@ pub fn parse_key(key: &str) -> Option<FileName> {
     let last_ns = parts.next()?.parse().ok()?;
     let writer = u64::from_str_radix(parts.next()?, 16).ok()?;
     let seq = parts.next()?.parse().ok()?;
+    let bytes = parts.next()?.parse().ok()?;
     let level = match parts.next() {
         None => Level::Raw,
         Some(suffix) => Level::from_suffix(suffix)?,
@@ -225,6 +250,7 @@ pub fn parse_key(key: &str) -> Option<FileName> {
         writer,
         seq,
         level,
+        bytes,
     })
 }
 
@@ -451,17 +477,19 @@ mod tests {
         assert_eq!(parts[0].batch.num_rows(), 2);
         assert_eq!(parts[0].first_ns, 1_796_810_400_000_000_003);
         assert_eq!(parts[0].last_ns, 1_796_810_400_000_000_007);
-        let key = file_key(Table::Logs, &parts[0], 0xbeef, 3, Level::Raw);
+        let key = file_key(Table::Logs, &parts[0], 0xbeef, 3, Level::Raw, 812);
         assert_eq!(
             key,
-            "logs/2026/12/09/10/01796810400000000003-01796810400000000007-000000000000beef-00000003.parquet"
+            "logs/2026/12/09/10/01796810400000000003-01796810400000000007-000000000000beef-00000003-812.parquet"
         );
-        let later = file_key(Table::Logs, &parts[1], 0xbeef, 4, Level::Raw);
+        let later = file_key(Table::Logs, &parts[1], 0xbeef, 4, Level::Raw, 9);
         assert!(later > key);
         assert!(later.starts_with("logs/2026/12/09/11/"));
         let name = parse_key(&key).expect("parse");
         assert_eq!(name.table, Table::Logs);
-        assert_eq!((name.writer, name.seq), (0xbeef, 3));
+        assert_eq!((name.writer, name.seq, name.bytes), (0xbeef, 3, 812));
+        assert!(name.is_complete(812));
+        assert!(!name.is_complete(811));
         assert!(name.overlaps(1_796_810_400_000_000_007, i64::MAX));
         assert!(!name.overlaps(1_796_810_400_000_000_008, i64::MAX));
         assert!(!name.overlaps(0, 1_796_810_400_000_000_003));
@@ -472,8 +500,10 @@ mod tests {
             "logs/a-b.parquet",
             "logs/2026/12/09/10/1-2.parquet",
             "logs/2026/12/09/10/1-2-zz-1.parquet",
-            "logs/2026/12/09/10/1-2-a-1-9.parquet",
-            "logs/2026/12/09/10/1-2-a-1-c-c.parquet",
+            "logs/2026/12/09/10/1-2-a-1.parquet",
+            "logs/2026/12/09/10/1-2-a-1-c.parquet",
+            "logs/2026/12/09/10/1-2-a-1-9-x.parquet",
+            "logs/2026/12/09/10/1-2-a-1-9-c-c.parquet",
         ] {
             assert_eq!(parse_key(bad), None, "{bad}");
         }
@@ -494,6 +524,7 @@ mod tests {
                 writer,
                 seq,
                 level,
+                100,
             );
             let parsed = parse_key(&key).expect("parse");
             assert_eq!(parsed.level, level, "{key}");

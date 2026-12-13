@@ -181,6 +181,12 @@ tidies the folder:
 A table that fails its pass (a file it can't read, say) doesn't stop the
 others; the store's health names the failure until a pass succeeds.
 
+Each file's name records its length. If a write stops short and leaves a
+partial file in the folder, every store sees that the file is the wrong
+size. That includes other nodes and this one after a restart. No store
+reads the partial file, and it never replaces the files it was merging.
+The next pass that finds it still partial deletes it.
+
 The store keeps a copy of the files it writes and reads in a cache on
 this node's disk (`cache_mib`), so repeated queries over recent hours
 don't read them from the storage destination again.
