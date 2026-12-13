@@ -24,7 +24,8 @@ async fn scan(library: &LibraryStore, asin: &str, title: &str, position: &str) -
         .expect("a scanned title has a work")
 }
 
-/// Records Dune book `position` as a narrated Audible listing nobody holds.
+/// Records Dune book `position` as a narrated Audible listing nobody holds,
+/// its ASIN `product`.
 async fn pool_book(library: &LibraryStore, product: &str, title: &str, position: &str) {
     pool_book_by(library, product, title, position, "Frank Herbert").await;
 }
@@ -48,6 +49,11 @@ async fn pool_book_by(
         title: title.into(),
         credits: vec![(author.into(), resolve::CreditRole::Author, None)],
         series: vec![("Dune".into(), Some(position.into()))],
+        identifiers: vec![(
+            resolve::IdentifierScheme::Asin,
+            product.into(),
+            Some("us".into()),
+        )],
         store_ids: vec![resolve::DraftStoreId {
             kind: Some(resolve::StoreEntityKind::Series),
             name: "Dune".into(),
@@ -477,5 +483,123 @@ fn notification_text_fits_the_message_rules() {
     assert_eq!(
         cut.len(),
         super::notification_cap(super::MAX_NOTIFICATION_TITLE_BYTES)
+    );
+}
+
+#[tokio::test]
+async fn a_linked_follower_hears_of_a_title_once_across_libraries() {
+    use bookclerk_library::FollowKind;
+    let (state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let held = scan(&library, "B001", "Dune", "1").await;
+    library
+        .refresh_library_works(&[held])
+        .await
+        .expect("refresh");
+    let series = dune_id(&app).await;
+    let cookie = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+    let member = library
+        .get_portal_identity("test", "member-ext")
+        .await
+        .expect("read")
+        .expect("identity")
+        .user_id
+        .expect("a member user");
+    let (status, follow) = call(
+        &app,
+        Some(&cookie),
+        Method::PUT,
+        &format!("/api/follows/series/{series}"),
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{follow}");
+    // The member's state follows them to another library.
+    assert!(library
+        .bind_person_link("node:n1", member)
+        .await
+        .expect("bind"));
+    let works = |library: LibraryStore| {
+        let series = series.clone();
+        async move {
+            library
+                .followed_works(FollowKind::Series, &series)
+                .await
+                .expect("works")
+                .expect("followed")
+                .work_ids
+        }
+    };
+    let before = works(library.clone()).await;
+
+    // A store lists book 2: the check waits for another library's notice.
+    pool_book(&library, "B002", "Dune Messiah", "2").await;
+    let now = chrono::Utc::now();
+    let summary = crate::follows::run_follow_check_at(&state, None, now)
+        .await
+        .expect("check");
+    assert!(summary.contains("sent 0"), "{summary}");
+    // Past the wait, none came: this library tells the member, and says
+    // so to their other libraries.
+    let later = now + chrono::Duration::minutes(11);
+    let summary = crate::follows::run_follow_check_at(&state, None, later)
+        .await
+        .expect("check");
+    assert!(summary.contains("sent 1"), "{summary}");
+    let messiah: Vec<String> = works(library.clone())
+        .await
+        .into_iter()
+        .filter(|w| !before.contains(w))
+        .collect();
+    assert_eq!(messiah.len(), 1);
+    assert_eq!(
+        library
+            .notified_works(member, &messiah)
+            .await
+            .expect("notified")
+            .len(),
+        1
+    );
+    library
+        .materialize_person_changes("lib-a", 1_000_000)
+        .await
+        .expect("materialize");
+    let page = library
+        .person_outbox_page("node:n1", 0)
+        .await
+        .expect("outbox");
+    assert!(page
+        .records
+        .iter()
+        .any(|r| r.record.kind() == bookclerk_node_proto::PersonKind::Notified));
+
+    // Book 3 arrives, and another library already told the member.
+    let known = works(library.clone()).await;
+    pool_book(&library, "B003", "Children of Dune", "3").await;
+    let children: Vec<String> = works(library.clone())
+        .await
+        .into_iter()
+        .filter(|w| !known.contains(w))
+        .collect();
+    library
+        .record_follow_notices(member, &children)
+        .await
+        .expect("notice");
+    let summary =
+        crate::follows::run_follow_check_at(&state, None, later + chrono::Duration::minutes(11))
+            .await
+            .expect("check");
+    assert!(summary.contains("sent 0"), "{summary}");
+    assert_eq!(
+        library
+            .inbox(member, None, 10)
+            .await
+            .expect("inbox")
+            .items
+            .len(),
+        1
     );
 }

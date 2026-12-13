@@ -1,9 +1,10 @@
 # ADR: State that follows the person across libraries
 
-- **Status:** Accepted (2026-12-09). Step 1, person records over branch
-  links (progress, bookmarks, finished marks, ratings, tags, follows and
-  taste exclusions), is implemented. The other steps are planned and
-  listed under [Consequences](#consequences).
+- **Status:** Accepted (2026-12-09). Person records over branch links
+  and library cards (progress, bookmarks, finished marks, ratings, tags,
+  follows, taste exclusions, wishes, held evidence and follow notices)
+  and linked recommendations are implemented. Patron links are planned
+  and listed under [Consequences](#consequences).
 - **Date:** 2026-12-09
 - **Related:** [Library catalog network](library-catalog-network.md)
   (libraries are boundaries), [Event delivery model](event-delivery-model.md),
@@ -72,7 +73,8 @@ as their store connections already do.
   (`person_records`): one per person, kind and record key, with a
   version and the record's body. The kinds are progress, bookmark, title
   state (finished, ratings in tenths of a star, tags), follow, exclusion,
-  wish and held. A delete is a tombstone: a record with no state.
+  wish, held and notified. A delete is a tombstone: a record with no
+  state.
 - A wish crosses as open for its work, with the work's title and
   authors; only a cancel is its tombstone. A wish fulfilled or approved
   on one library stays open as a record, so nothing is cancelled behind
@@ -94,6 +96,17 @@ as their store connections already do.
   record from another library that says they hold a work counts, so a
   library whose own accounts dropped it may hold the other library's
   word until that library's next daily pass.
+- A notified record says a follow's new-title notice named a work for
+  the person. The library that sent the notice records each work it
+  named (`person_notified_works`), and the receiver keeps the same row,
+  so its own follow check skips that title: the person hears of a new
+  title once, not once per library. A follow of a person bound on any
+  link waits 10 minutes for a new title before naming it, so a library
+  that learned of it at the same time has a chance to say it already
+  sent the notice; the check first applies the records waiting for the
+  person, so a notice for a work this library has only just learned of
+  is in place. A notice the person has seen is not taken back, so a
+  notified record is a tombstone only when the link it came over ends.
 - A finish crosses as the sender's title-state record. Progress that
   came over a link and finishes the work here marks the work finished
   but does not mark its title state as a local change, so it cannot
@@ -279,6 +292,12 @@ as their store connections already do.
 - The receiving operator runs the database and could read the rows.
 - A person's Discover shelves on one install include picks ranked by
   their other linked installs, ordered by this install's profile.
+- A new title by a series or person followed on several linked installs
+  reaches the person as one notice. When two installs learn of it more
+  than 10 minutes apart, the later one has the earlier one's record by
+  then; when they learn of it within the same 10 minutes and neither
+  record arrives in time, each may send one. A linked person's notices
+  come 10 minutes after the title is known.
 - Planned steps:
   - patron links: any patron of a branch binds themselves through a
     `person:sync` sign-in.

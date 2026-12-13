@@ -11,8 +11,14 @@
 //! asked for it), wishes for the new entries of a series followed on a
 //! track, and moves the follow's check time on. See
 //! `docs/internals/discovery.md`, *Follows*.
+//!
+//! A person whose state follows them to other libraries
+//! (`docs/adr/person-state.md`) hears of a title once: their follows wait
+//! [`NOTICE_WAIT`] for a new title, so another library that learned of it
+//! too has time to say it sent the notice, and skip a title such a
+//! notified record names.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -55,6 +61,11 @@ const MAX_TRACK_WISHES: usize = 100;
 
 /// Most titles one notification names; the rest are counted.
 const MAX_TITLES_NAMED: usize = 5;
+
+/// How long a follow of a person linked to other libraries waits for a
+/// new title before naming it, so a notice another of their libraries
+/// sent for it meanwhile can arrive and the person hears of it once.
+pub(crate) const NOTICE_WAIT: Duration = Duration::from_secs(600);
 
 /// How often the waiter for a running check looks whether it ended.
 const RECHECK_POLL: Duration = Duration::from_secs(15);
@@ -583,7 +594,7 @@ pub(crate) async fn queue_check(state: &Arc<AppState>, delay: Duration) {
             }
         }
         RECHECK_WAITING.store(false, Ordering::Release);
-        if let Err(err) = enqueue_follow_check(&state, JobTrigger::Api, CHECK_DEBOUNCE).await {
+        if let Err(err) = enqueue_follow_check(&state, JobTrigger::Api, delay).await {
             warn!(error = %err, "a follow check could not be queued after a running one");
         }
     });
@@ -602,13 +613,31 @@ async fn check_waiting(state: &AppState, id: &str) -> bool {
 ///
 /// Returns the library error, or a cancellation.
 pub(crate) async fn run_follow_check(
-    state: &AppState,
+    state: &Arc<AppState>,
     ctx: Option<&JobExecCtx>,
+) -> anyhow::Result<String> {
+    run_follow_check_at(state, ctx, Utc::now()).await
+}
+
+/// [`run_follow_check`] as if it started at `now`.
+///
+/// # Errors
+///
+/// Returns the library error, or a cancellation.
+pub(crate) async fn run_follow_check_at(
+    state: &Arc<AppState>,
+    ctx: Option<&JobExecCtx>,
+    now: chrono::DateTime<Utc>,
 ) -> anyhow::Result<String> {
     let library = state.library_snapshot().await;
     // Stored seen times keep microseconds, so the bound does too: a work
     // known within the same microsecond is not new again next time.
-    let started = Utc::now().trunc_subsecs(6);
+    let started = now.trunc_subsecs(6);
+    let mut pass = Pass {
+        started,
+        linked: BTreeMap::new(),
+        young: false,
+    };
     let (mut checked, mut notified, mut wished, mut failed) = (0usize, 0usize, 0usize, 0usize);
     // Follows a merge made one, checked once.
     let mut done: BTreeSet<(String, FollowKind, String)> = BTreeSet::new();
@@ -629,7 +658,7 @@ pub(crate) async fn run_follow_check(
             }
             // One follow that cannot be checked does not stop the rest; it
             // keeps its seen time, so the next check retries it.
-            match check_one(state, &library, row, started, &mut done).await {
+            match check_one(state, &library, row, &mut pass, &mut done).await {
                 Ok((sent, made)) => {
                     notified += usize::from(sent);
                     wished += made;
@@ -651,6 +680,10 @@ pub(crate) async fn run_follow_check(
             break;
         }
     }
+    // Titles left to wait are checked once their wait is over.
+    if pass.young {
+        queue_check(state, NOTICE_WAIT).await;
+    }
     let summary = format!(
         "checked {checked} follow(s), sent {notified} notification(s), made {wished} wish(es), \
          {failed} failed"
@@ -663,10 +696,64 @@ pub(crate) async fn run_follow_check(
     Ok(summary)
 }
 
+/// What one check run knows across its follows.
+struct Pass {
+    /// When the run started: titles first known after it are left to the
+    /// next run.
+    started: chrono::DateTime<Utc>,
+    /// Whether each local user read so far exchanges state over a link.
+    linked: BTreeMap<i64, bool>,
+    /// Set when a follow left titles to wait out [`NOTICE_WAIT`].
+    young: bool,
+}
+
+impl Pass {
+    /// The newest first-known time a follow of `subject_key` takes up this
+    /// run: the run's start, or [`NOTICE_WAIT`] before it for a person
+    /// linked to other libraries. The first time a linked person is seen,
+    /// the records waiting for them are applied, so a notice another
+    /// library sent for a work this one only now knows is in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns the library error.
+    async fn until(
+        &mut self,
+        library: &LibraryStore,
+        subject_key: &str,
+    ) -> anyhow::Result<chrono::DateTime<Utc>> {
+        let Some(DiscoverSubject::User(user_id)) = DiscoverSubject::parse(subject_key) else {
+            return Ok(self.started);
+        };
+        let linked = match self.linked.get(&user_id) {
+            Some(linked) => *linked,
+            None => {
+                let linked = library.person_has_links(user_id).await?;
+                if linked {
+                    // Best effort: a record that cannot land yet waits for
+                    // the next pass, as on any other pass.
+                    if let Err(err) = library.apply_pending_person_records(Some(user_id)).await {
+                        warn!(error = %err, user_id, "follow check: waiting records not applied");
+                    }
+                }
+                self.linked.insert(user_id, linked);
+                linked
+            }
+        };
+        if !linked {
+            return Ok(self.started);
+        }
+        let wait =
+            chrono::Duration::from_std(NOTICE_WAIT).unwrap_or_else(|_| chrono::Duration::zero());
+        Ok(self.started - wait)
+    }
+}
+
 /// Checks one follow: wishes for its series track's new entries, then
 /// notifies about its new titles since its last check, then moves its
-/// check time to `started`. Titles first known after `started` are left
-/// to the next check. A failed wish or notification so leaves the follow
+/// check time to the run's start ([`NOTICE_WAIT`] before it for a person
+/// linked to other libraries). Titles first known after that are left to
+/// the next check. A failed wish or notification so leaves the follow
 /// not moved on, and the next check retries it; a wish made already is
 /// not made twice.
 ///
@@ -687,9 +774,10 @@ async fn check_one(
     state: &AppState,
     library: &LibraryStore,
     stored: &FollowRow,
-    started: chrono::DateTime<Utc>,
+    pass: &mut Pass,
     done: &mut BTreeSet<(String, FollowKind, String)>,
 ) -> anyhow::Result<(bool, usize)> {
+    let started = pass.until(library, &stored.subject_key).await?;
     let Some(followed) = library
         .followed_works(stored.kind, &stored.entity_id)
         .await?
@@ -707,6 +795,18 @@ async fn check_one(
     }
     // Done only once checked: a failed check leaves the other rows of the
     // follow unmarked too, so the retry still finds its titles new.
+    if started < pass.started
+        && !library
+            .works_known_after(
+                &followed.work_ids,
+                started.max(stored.seen_at),
+                pass.started,
+            )
+            .await?
+            .is_empty()
+    {
+        pass.young = true;
+    }
     let checked = check_followed(state, library, stored, &followed, started).await;
     if checked.is_ok() {
         done.insert(key);
@@ -813,10 +913,22 @@ async fn check_followed(
                 .await
                 .map_err(scope_failed)?;
             let held = library.held_works(&visible).await?;
-            visible.into_iter().filter(|w| !held.contains(w)).collect()
+            // A notice another of the person's libraries sent already.
+            let notified = library.notified_works(user_id, &visible).await?;
+            visible
+                .into_iter()
+                .filter(|w| !held.contains(w) && !notified.contains(w))
+                .collect()
         };
         if !new.is_empty() {
             sent = notify_new_titles(state, library, user_id, row.kind, followed, &new).await?;
+            if sent {
+                // Best effort once sent: a lost record only lets another
+                // library send its own notice.
+                if let Err(err) = library.record_follow_notices(user_id, &new).await {
+                    warn!(error = %err, user_id, "follow check: a notice was not recorded");
+                }
+            }
         }
     }
     library.mark_follow_seen(&row, started).await?;

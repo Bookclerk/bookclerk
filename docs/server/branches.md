@@ -521,6 +521,11 @@ separate switch.
   …" with that store's link and price. A pick travels two links at most
   and never back to where it was ranked, and one the other side stops
   naming is gone after two days.
+- **One notice for a new title.** When a followed series or person gets
+  a new title, whichever side tells the person first says so to the
+  other, which then skips its own notice. A side waits 10 minutes before
+  telling the person, so both sides learning of the title at once still
+  send one notice.
 - **What stays.** Listening sessions, imported listening from other
   servers, store accounts and other members' state never cross.
 - **Leaving.** Leaving the library or revoking the branch stops the

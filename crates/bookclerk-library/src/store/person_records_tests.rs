@@ -1814,3 +1814,80 @@ async fn an_idle_card_link_is_let_go_and_keeps_what_it_brought_under_every_profi
         assert_eq!(page.records.len(), 1, "{name}: {page:?}");
     }
 }
+
+/// The notified records `page` carries.
+fn notified_records(page: PersonOutboxPage) -> Vec<PersonRecord> {
+    page.records
+        .into_iter()
+        .filter(|r| r.record.kind() == PersonKind::Notified)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_follow_notice_crosses_and_waits_for_its_book_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, _, b_work) = library(profile, "B0PERSON40").await;
+        // The library does not know the book yet.
+        let (lib, l_user, _, _) = library(profile, "B0PERSON41").await;
+        // A notice from before the link is seeded when the link is bound.
+        branch
+            .record_follow_notices(b_user, std::slice::from_ref(&b_work))
+            .await
+            .unwrap();
+        assert!(!branch.person_has_links(b_user).await.unwrap(), "{name}");
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        lib.bind_person_link("node:n1", l_user).await.unwrap();
+        assert!(branch.person_has_links(b_user).await.unwrap(), "{name}");
+        let sent = notified_records(outgoing(&branch, "lib-b", "library:lib-l").await);
+        assert_eq!(sent.len(), 1, "{name}: {sent:?}");
+        assert!(!sent[0].record.is_tombstone(), "{name}");
+        deliver(&lib, "lib-l", "node:n1", l_user, &sent)
+            .await
+            .unwrap();
+        // Unknown here: it waits for the book.
+        assert_eq!(
+            lib.apply_pending_person_records(None).await.unwrap(),
+            0,
+            "{name}"
+        );
+        // The library learns of the book; the waiting notice lands on it.
+        let mut book =
+            crate::NewBook::minimal("B0PERSON40", "riley-acct", "us", "Title B0PERSON40");
+        book.length_minutes = Some(600);
+        let record = lib.upsert_book(&book).await.unwrap();
+        let l_work = lib
+            .work_of_holding(&record.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            lib.apply_pending_person_records(Some(l_user))
+                .await
+                .unwrap(),
+            1,
+            "{name}"
+        );
+        let asked = vec![l_work.clone(), "no-such-work".to_string()];
+        assert_eq!(
+            lib.notified_works(l_user, &asked).await.unwrap(),
+            BTreeSet::from([l_work.clone()]),
+            "{name}"
+        );
+        // Not echoed back; and a second notice here changes nothing.
+        lib.record_follow_notices(l_user, std::slice::from_ref(&l_work))
+            .await
+            .unwrap();
+        let echo = notified_records(outgoing(&lib, "lib-l", "node:n1").await);
+        assert!(echo.is_empty(), "{name}: {echo:?}");
+        // Leaving takes back what crossed.
+        lib.forget_person_link("node:n1").await.unwrap();
+        assert!(
+            lib.notified_works(l_user, &asked).await.unwrap().is_empty(),
+            "{name}"
+        );
+    }
+}

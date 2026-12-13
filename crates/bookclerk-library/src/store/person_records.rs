@@ -245,6 +245,7 @@ fn seed_changes(user_id: i64, now: &str) -> Vec<TypedDbStatement> {
                 batch::text(&subject),
             ],
         ),
+        by_user(PersonKind::Notified, "work_id", "person_notified_works"),
     ]
     .into_iter()
     .chain(held::held_change_markers(user_id, now, &token))
@@ -429,6 +430,7 @@ fn same_state(a: &PersonState, b: &PersonState) -> bool {
             x.is_some() == y.is_some()
         }
         (PersonState::Held { state: x, .. }, PersonState::Held { state: y, .. }) => x == y,
+        (PersonState::Notified { state: x, .. }, PersonState::Notified { state: y, .. }) => x == y,
         _ => false,
     }
 }
@@ -465,6 +467,10 @@ fn tombstone_of(state: &PersonState) -> PersonState {
             state: None,
         },
         PersonState::Held { work, .. } => PersonState::Held {
+            work: work.clone(),
+            state: None,
+        },
+        PersonState::Notified { work, .. } => PersonState::Notified {
             work: work.clone(),
             state: None,
         },
@@ -1042,6 +1048,10 @@ impl LibraryStore {
             PersonKind::Held => PersonState::Held {
                 work: self.work_ref(local_ref).await?,
                 state: self.held_here(user_id, local_ref).await?,
+            },
+            PersonKind::Notified => PersonState::Notified {
+                work: self.work_ref(local_ref).await?,
+                state: self.notified_here(user_id, local_ref).await?,
             },
         };
         // A tombstone for a row whose identifiers went with it names what
@@ -1777,6 +1787,12 @@ impl LibraryStore {
             // work this library knows: it waits for the work, as other
             // records for an unknown book do.
             PersonState::Held { work, .. } => self.resolve_work(work).await?.map(Resolved::Here),
+            // A notice names a work this library may not know yet: it
+            // waits for the work, and the follow check applies what
+            // waits before it sends a notice of its own.
+            PersonState::Notified { work, .. } => {
+                self.resolve_work(work).await?.map(Resolved::Here)
+            }
         })
     }
 
@@ -1932,6 +1948,12 @@ impl LibraryStore {
             PersonState::Held { state, .. } => {
                 done(held::imported_held(user_id, target, state.is_some(), &now))
             }
+            PersonState::Notified { state, .. } => done(notified::imported_notified(
+                user_id,
+                target,
+                state.is_some(),
+                &now,
+            )),
         })
     }
 
@@ -2741,6 +2763,7 @@ pub use linked_cards::{
 };
 mod held;
 mod linked_cards;
+mod notified;
 mod wishes;
 
 #[cfg(test)]

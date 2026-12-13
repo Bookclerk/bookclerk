@@ -121,6 +121,7 @@ pub mod pending_joins;
 pub mod person_changes;
 pub mod person_held_works;
 pub mod person_links;
+pub mod person_notified_works;
 pub mod person_outbox;
 pub mod person_records;
 pub mod playback_progress;

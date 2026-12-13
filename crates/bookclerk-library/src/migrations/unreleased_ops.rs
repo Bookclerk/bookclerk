@@ -618,7 +618,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS person_records (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        kind TEXT NOT NULL CHECK (kind IN ('progress', 'bookmark', 'title_state', 'follow', 'exclusion', 'wish', 'held')),
+        kind TEXT NOT NULL CHECK (kind IN ('progress', 'bookmark', 'title_state', 'follow', 'exclusion', 'wish', 'held', 'notified')),
         record_key TEXT NOT NULL,
         version TEXT NOT NULL,
         body TEXT NOT NULL,
@@ -683,6 +683,17 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // evidence for Discover here, never a holding.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS person_held_works (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, work_id)
+    )",
+    ),
+    // The works a follow's new-title notice named for a person, here or
+    // in another of their libraries: a library skips a notice another
+    // already sent, so the person hears of a title once.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_notified_works (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         work_id TEXT NOT NULL,
         created_at TEXT NOT NULL,
