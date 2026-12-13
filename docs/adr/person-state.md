@@ -50,7 +50,11 @@ as their store connections already do.
   say that the person's activity is kept in step with the other library.
 - Leaving or revoking the link deletes what the other side received over
   it: the link's records, and any row whose state is still the one such a
-  record wrote.
+  record wrote. A row is taken back in one batch with its record, only
+  while no local write marked the row since; a held record whose newer
+  version came over the link goes back to the version written before it.
+  Resetting taste choices deletes the left-out works a few dozen at a
+  time, each batch with their change markers.
 
 ### Person records
 
@@ -94,7 +98,7 @@ as their store connections already do.
   received version may lead the receiver's clock by at most a day.
 - **Last writer wins** per person, kind and key. Each write is one atomic
   batch whose statements are guarded by the version (`version < ?` on the
-  delete, `WHERE NOT EXISTS` on the insert), so a newer record written
+  update of the held row, `WHERE NOT EXISTS` on the insert), so a newer record written
   concurrently is never overwritten. A record made from a marker is
   stored only while the marker still carries the token the pass read,
   and a received record only while its link is still bound, both checked
@@ -102,12 +106,25 @@ as their store connections already do.
 - A received record is written into the library's own tables through the
   same store writes the web app uses, so the receiving library's own
   bumps and events fire. No event crosses.
+- Writing a received record is one atomic batch too: its writes into
+  the person's table, built by the same helpers but without change
+  markers, then the update that marks it written. Every statement is
+  guarded by the same condition: the record is still the waiting
+  version, the row carries no marker, and no newer version was written
+  onto the row. So a local write that lands while a pass runs is never
+  overwritten, and a record is marked written exactly when its row was.
+  A write that would pass a limit marks nothing and waits.
+- Each held record keeps the version last written onto a local row
+  (version, body, row and link) apart from a newer version that waits or
+  is not carried, so leaving a link can still take back what it wrote.
 
 ### Forwarding without loops
 
 - A local write in the person tables also writes a **change marker**
   (`person_changes`) in the same batch, only for a person with a link. A
-  pass turns markers into records. A marker produces nothing when the
+  pass turns markers into records. A written received record leaves no
+  marker (the record itself is queued on the person's other links). A
+  marker produces nothing when the
   local state read back equals the newest record for that row, which is
   what stops an applied record from echoing back. Every write gives the
   marker a new token, and a pass deletes only the marker whose token it

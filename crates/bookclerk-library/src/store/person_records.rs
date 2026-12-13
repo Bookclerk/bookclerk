@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 
 use super::playback::{PlaybackMs, PlaybackProgressEdit, MAX_BOOKMARKS_PER_EDITION};
 use super::user_title_state::{FieldEdit, UserStateEdit};
-use super::{now_str, DiscoverSubject, FollowChoice, FollowKind, LibraryStore, TasteWorkId};
+use super::{now_str, DiscoverSubject, FollowKind, LibraryStore, TasteWorkId};
 use crate::control_plane::{batch, bump, LiveTopic};
 use crate::error::{LibraryError, Result};
 
@@ -263,8 +263,6 @@ struct StoredRecord {
     hlc: Hlc,
     /// The record.
     state: PersonState,
-    /// `person_records.target`.
-    target: Option<String>,
     /// `person_records.applied`.
     applied: i64,
 }
@@ -304,7 +302,6 @@ fn stored_record(row: &QueryResult) -> Result<Option<StoredRecord>> {
         record_key: text_col(row, "record_key")?,
         hlc,
         state,
-        target: text_opt_col(row, "target")?,
         applied: int_col(row, "applied")?,
     }))
 }
@@ -1044,7 +1041,7 @@ impl LibraryStore {
                 .await?;
             // The record's insert: none when a newer version is held or
             // the marker moved on.
-            if wrote && batch::rows_affected(&reply, 1) > 0 {
+            if wrote && record_stored(&reply, 0) {
                 stored += 1;
                 self.wake_person_nodes(user_id, "").await;
             }
@@ -1126,7 +1123,7 @@ impl LibraryStore {
                 .await?;
             // Taken only when the insert ran: a newer version stored
             // since the read, or a link forgotten meanwhile, keeps it out.
-            if batch::rows_affected(&reply, 1) > 0 {
+            if record_stored(&reply, 0) {
                 receipt.applied += 1;
             } else {
                 receipt.stale += 1;
@@ -1163,8 +1160,6 @@ impl LibraryStore {
         // such a row waits until the next pass (by then the write is a
         // record of its own, and the newer of the two wins).
         let marked = self.marked_rows(user_id).await?;
-        // Rows this pass wrote: their own markers are not a local write.
-        let mut written_here = BTreeSet::new();
         // A record that still waits is stamped with this pass's time, so
         // the next page skips it and the next pass tries it after the
         // records not tried yet: those that cannot land yet rotate to the
@@ -1187,35 +1182,12 @@ impl LibraryStore {
             let rows = bookclerk_db_exec::query_canonical(self.db(), &sql, values)
                 .await
                 .map_err(orm)?;
-            written += self
-                .apply_person_rows(&rows, &marked, &mut written_here, &pass)
-                .await?;
+            written += self.apply_person_rows(&rows, &marked, &pass).await?;
             if u64::try_from(rows.len()).unwrap_or(u64::MAX) < PERSON_APPLY_PAGE {
                 break;
             }
         }
         Ok(written)
-    }
-
-    /// Whether the row (person, kind, local ref) carries a change marker.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database error.
-    async fn has_marker(&self, (user_id, kind, local_ref): &(i64, String, String)) -> Result<bool> {
-        let rows = bookclerk_db_exec::query_canonical(
-            self.db(),
-            "SELECT 1 AS found FROM person_changes \
-             WHERE user_id = ? AND kind = ? AND local_ref = ?",
-            [
-                Value::from(*user_id),
-                Value::from(kind.as_str()),
-                Value::from(local_ref.as_str()),
-            ],
-        )
-        .await
-        .map_err(orm)?;
-        Ok(!rows.is_empty())
     }
 
     /// The rows (person, kind, local ref) that carry a change marker now.
@@ -1257,6 +1229,15 @@ impl LibraryStore {
     /// Writes one page of pending records (see
     /// [`Self::apply_pending_person_records`]).
     ///
+    /// Each record is one atomic batch: its writes into the person's
+    /// table, built by the same helpers as a local write but without
+    /// change markers, then the update that marks it written. Every
+    /// statement is guarded by the [`apply_fence`]: the record is still
+    /// the waiting version, its row carries no marker (no local write
+    /// since the pass began) and no newer version was written onto the
+    /// row. A record that would add a row past a limit marks nothing
+    /// written and waits.
+    ///
     /// # Returns
     ///
     /// How many records were written.
@@ -1264,22 +1245,17 @@ impl LibraryStore {
         &self,
         rows: &[sea_orm::QueryResult],
         marked: &BTreeSet<(i64, String, String)>,
-        written_here: &mut BTreeSet<(i64, String, String)>,
         pass: &str,
     ) -> Result<usize> {
         let mut written = 0;
         let mut waiting = Vec::new();
         let wait = |row: &sea_orm::QueryResult| -> Result<TypedDbStatement> {
-            Ok(batch::exec(
-                "UPDATE person_records SET waited_at = ? \
-                 WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ?",
-                vec![
-                    batch::text(pass),
-                    batch::int(int_col(row, "user_id")?),
-                    batch::text(&text_col(row, "kind")?),
-                    batch::text(&text_col(row, "record_key")?),
-                    batch::text(&text_col(row, "version")?),
-                ],
+            Ok(waited(
+                int_col(row, "user_id")?,
+                &text_col(row, "kind")?,
+                &text_col(row, "record_key")?,
+                &text_col(row, "version")?,
+                pass,
             ))
         };
         for row in rows {
@@ -1297,77 +1273,70 @@ impl LibraryStore {
                 Resolved::Bookmark { edition, bookmark } => (Some(bookmark), Some(edition)),
                 Resolved::NotCarried => (None, None),
             };
-            if let Some(target) = &target {
-                let key = (
-                    user,
-                    record.state.kind().as_str().to_string(),
-                    target.clone(),
-                );
-                if marked.contains(&key) {
-                    waiting.push(wait(row)?);
-                    continue;
-                }
-                // Read again just before the write, so a local write since
-                // the pass began is not overwritten either.
-                if !written_here.contains(&key) && self.has_marker(&key).await? {
-                    waiting.push(wait(row)?);
-                    continue;
-                }
-            }
-            let outcome = match target {
-                Some(target) => {
-                    let newer = self
-                        .records_for_target(user, record.state.kind(), &target)
-                        .await?
-                        .into_iter()
-                        .any(|held| held.applied == APPLY_DONE && held.hlc > record.hlc);
-                    if newer {
-                        (APPLY_SKIPPED, Some(target))
-                    } else {
-                        // The record names its row before the row is
-                        // written, so a pass that reads the write's marker
-                        // in between finds the record and sees no local
-                        // edit (the record stays pending until written).
-                        self.set_record_target(user, &record, Some(&target)).await?;
-                        match self
-                            .write_local(user, &record.state, &target, edition.as_deref())
-                            .await?
-                        {
-                            LocalWrite::Written => {}
-                            // Full here for now: it waits, and lands once
-                            // the person makes room.
-                            LocalWrite::Full => {
-                                self.set_record_target(user, &record, None).await?;
-                                waiting.push(wait(row)?);
-                                continue;
-                            }
-                        }
-                        written_here.insert((
-                            user,
-                            record.state.kind().as_str().to_string(),
-                            target.clone(),
-                        ));
-                        written += 1;
-                        (APPLY_DONE, Some(target))
-                    }
-                }
-                None => (APPLY_SKIPPED, None),
+            let kind = record.state.kind().as_str();
+            let version = record.hlc.encode();
+            let Some(target) = target else {
+                self.settle_record(user, &record, APPLY_SKIPPED, None)
+                    .await?;
+                continue;
             };
-            let statements = vec![batch::exec(
-                "UPDATE person_records SET applied = ?, target = ? \
-                 WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ?",
-                vec![
-                    batch::int(outcome.0),
-                    batch::text_opt(outcome.1.as_deref()),
-                    batch::int(user),
-                    batch::text(record.state.kind().as_str()),
-                    batch::text(&record.record_key),
-                    batch::text(&record.hlc.encode()),
-                ],
-            )];
-            let operation_id = format!("person-applied-{}", uuid::Uuid::new_v4());
-            self.execute_host_batch(batch::request(&operation_id, statements))
+            if marked.contains(&(user, kind.to_string(), target.clone())) {
+                waiting.push(wait(row)?);
+                continue;
+            }
+            let newer = self
+                .records_for_target(user, record.state.kind(), &target)
+                .await?
+                .into_iter()
+                .any(|held| held.applied == APPLY_DONE && held.hlc > record.hlc);
+            if newer {
+                self.settle_record(user, &record, APPLY_SKIPPED, Some(&target))
+                    .await?;
+                continue;
+            }
+            let fence = apply_fence(user, kind, &record.record_key, &version, &target);
+            let write = self
+                .imported_write(user, &record.state, &target, edition.as_deref())
                 .await?;
+            let mut statements = write
+                .statements
+                .into_iter()
+                .map(|statement| batch::guarded(statement, &fence.0, &fence.1))
+                .collect::<Result<Vec<_>>>()?;
+            let flip = statements.len();
+            let mut params = vec![
+                batch::text(&target),
+                batch::text(&target),
+                batch::int(user),
+                batch::text(kind),
+                batch::text(&record.record_key),
+                batch::text(&version),
+            ];
+            params.extend(fence.1.iter().cloned());
+            params.extend(write.landed.1.iter().cloned());
+            statements.push(batch::exec(
+                &format!(
+                    "UPDATE person_records SET applied = {APPLY_DONE}, target = ?, \
+                     applied_version = version, applied_body = body, applied_target = ?, \
+                     applied_via = via_link, waited_at = '' \
+                     WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ? \
+                     AND applied = {APPLY_PENDING} AND ({}) AND ({})",
+                    fence.0, write.landed.0
+                ),
+                params,
+            ));
+            // Still waiting when the write did not land (a local write
+            // since the read, or no room): tried again on a later pass.
+            statements.push(waited(user, kind, &record.record_key, &version, pass));
+            let operation_id = format!("person-apply-{}", uuid::Uuid::new_v4());
+            let reply = self
+                .execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+            if batch::rows_affected(&reply, flip) == 0 {
+                continue;
+            }
+            written += 1;
+            self.after_imported_write(user, &reply, write.after).await;
         }
         // Well under the smallest batch statement limit a profile allows.
         for chunk in waiting.chunks(50) {
@@ -1378,30 +1347,35 @@ impl LibraryStore {
         Ok(written)
     }
 
-    /// Points a held record (still pending) at the local row it is being
-    /// written to, or at none again.
+    /// Marks a waiting record as known but not written onto a row
+    /// (`applied` [`APPLY_SKIPPED`]): a newer version is already on the
+    /// row, or the record is not carried here. What was last written
+    /// (`applied_*`) stays.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    async fn set_record_target(
+    async fn settle_record(
         &self,
         user_id: i64,
         record: &StoredRecord,
+        applied: i64,
         target: Option<&str>,
     ) -> Result<()> {
         let statements = vec![batch::exec(
-            "UPDATE person_records SET target = ? \
-             WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ?",
+            "UPDATE person_records SET applied = ?, target = ? \
+             WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ? AND applied = ?",
             vec![
+                batch::int(applied),
                 batch::text_opt(target),
                 batch::int(user_id),
                 batch::text(record.state.kind().as_str()),
                 batch::text(&record.record_key),
                 batch::text(&record.hlc.encode()),
+                batch::int(APPLY_PENDING),
             ],
         )];
-        let operation_id = format!("person-target-{}", uuid::Uuid::new_v4());
+        let operation_id = format!("person-settled-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
         Ok(())
@@ -1630,22 +1604,30 @@ impl LibraryStore {
         })
     }
 
-    /// Writes one record into the person's own table at `target`; a
-    /// bookmark also needs the local `edition` it is in, unless it is a
-    /// tombstone.
+    /// The writes that put one record into the person's own table at
+    /// `target`, without change markers (the record itself crosses the
+    /// person's other links); a bookmark also needs the local `edition` it
+    /// is in, unless it is a tombstone. The caller guards them (see
+    /// [`batch::guarded`]): they read what they need first, and a write
+    /// since that read makes the guard fail.
     ///
-    /// # Returns
+    /// # Errors
     ///
-    /// [`LocalWrite::Full`] when the person is at a limit here (follows,
-    /// exclusions, bookmarks in the edition) and the record adds a row.
-    async fn write_local(
+    /// Returns the database error.
+    async fn imported_write(
         &self,
         user_id: i64,
         state: &PersonState,
         target: &str,
         edition: Option<&str>,
-    ) -> Result<LocalWrite> {
-        match state {
+    ) -> Result<ImportedWrite> {
+        let now = now_str();
+        let done = |statements: Vec<TypedDbStatement>| ImportedWrite {
+            statements,
+            landed: ("1 = 1".to_string(), Vec::new()),
+            after: AfterWrite::Nothing,
+        };
+        Ok(match state {
             PersonState::Progress { state, .. } => match state {
                 Some(progress) => {
                     let work_id = self
@@ -1657,27 +1639,39 @@ impl LibraryStore {
                         duration: progress.duration_ms.and_then(PlaybackMs::new),
                         finished: Some(progress.finished),
                     };
-                    self.store_playback_progress(
+                    let built = super::playback::progress_statements(
                         user_id,
                         target,
                         work_id.as_deref(),
                         &edit,
-                        super::playback::TitleMarker::Leave,
-                    )
-                    .await?;
+                        &now,
+                    );
+                    ImportedWrite {
+                        statements: built.statements,
+                        landed: ("1 = 1".to_string(), Vec::new()),
+                        after: match work_id {
+                            Some(work_id) => AfterWrite::Browse {
+                                index: built.browse,
+                                work_id,
+                            },
+                            None => AfterWrite::Nothing,
+                        },
+                    }
                 }
-                None => {
-                    self.delete_playback_progress(user_id, target).await?;
-                }
+                None => done(super::playback::progress_delete_statements(user_id, target)),
             },
             PersonState::Bookmark { state, .. } => match (state, edition) {
-                (Some(mark), Some(edition_id)) => {
-                    return self.put_bookmark(user_id, edition_id, target, mark).await;
-                }
-                (Some(_), None) => {}
-                (None, _) => {
-                    self.delete_bookmark(user_id, target).await?;
-                }
+                (Some(mark), Some(edition_id)) => ImportedWrite {
+                    statements: bookmark_put_statements(user_id, edition_id, target, mark, &now),
+                    // A full edition wrote nothing: the record waits.
+                    landed: (
+                        "EXISTS (SELECT 1 FROM bookmarks WHERE id = ? AND user_id = ?)".to_string(),
+                        vec![batch::text(target), batch::int(user_id)],
+                    ),
+                    after: AfterWrite::Nothing,
+                },
+                (Some(_), None) => done(Vec::new()),
+                (None, _) => done(super::playback::bookmark_delete_statements(user_id, target)),
             },
             PersonState::TitleState { state, .. } => {
                 let edit = match state {
@@ -1700,135 +1694,61 @@ impl LibraryStore {
                         tags: FieldEdit::Clear,
                     },
                 };
-                self.edit_user_title_state(user_id, target, &edit).await?;
+                let (statements, browse) =
+                    super::user_title_state::title_state_edit_statements(user_id, target, &edit);
+                ImportedWrite {
+                    statements,
+                    landed: ("1 = 1".to_string(), Vec::new()),
+                    after: match browse {
+                        Some(index) => AfterWrite::Browse {
+                            index,
+                            work_id: target.to_string(),
+                        },
+                        None => AfterWrite::Nothing,
+                    },
+                }
             }
             PersonState::Follow { state, .. } => {
-                let Some((kind_text, entity_id)) = target.split_once(':') else {
-                    return Ok(LocalWrite::Written);
+                let parsed = target
+                    .split_once(':')
+                    .and_then(|(kind, id)| FollowKind::parse(kind).map(|kind| (kind, id)));
+                let Some((kind, entity_id)) = parsed else {
+                    return Ok(done(Vec::new()));
                 };
-                let Some(kind) = FollowKind::parse(kind_text) else {
-                    return Ok(LocalWrite::Written);
-                };
-                let subject = DiscoverSubject::User(user_id);
-                match state {
-                    Some(follow) => {
-                        // How a series follow wishes is this library's own
-                        // choice: a synced change keeps it.
-                        let kept = self
-                            .effective_follow_row(&subject.key(), kind, entity_id)
-                            .await?
-                            .and_then(|row| row.wish_track);
-                        let choice = FollowChoice {
+                let notify = state.as_ref().map(|follow| follow.notify);
+                match self
+                    .imported_follow(user_id, kind, entity_id, notify)
+                    .await?
+                {
+                    Some(follow) => ImportedWrite {
+                        statements: follow.statements,
+                        landed: follow.landed,
+                        after: AfterWrite::Follow {
                             kind,
-                            id: entity_id,
-                            notify: Some(follow.notify),
-                            wish_track: kept.as_deref(),
-                        };
-                        // Past the follow limit the record waits.
-                        match self.set_follow(&subject, None, &choice).await {
-                            Ok(_) => {}
-                            Err(LibraryError::Invalid(_)) => return Ok(LocalWrite::Full),
-                            Err(err) => return Err(err),
-                        }
-                    }
-                    None => {
-                        self.remove_follow(&subject, kind, entity_id).await?;
-                    }
+                            entity_id: follow.entity_id,
+                            following: notify.is_some(),
+                        },
+                    },
+                    None => done(Vec::new()),
                 }
             }
             PersonState::Exclusion { state, .. } => {
                 let Some(work) = TasteWorkId::parse(target) else {
-                    return Ok(LocalWrite::Written);
+                    return Ok(done(Vec::new()));
                 };
-                let subject = DiscoverSubject::User(user_id);
-                match self
-                    .set_taste_exclusion(&subject, &work, state.is_some())
-                    .await
-                {
-                    Ok(_) => {}
-                    Err(LibraryError::Invalid(_)) => return Ok(LocalWrite::Full),
-                    Err(err) => return Err(err),
+                let subject = DiscoverSubject::User(user_id).key();
+                let (statements, landed) = super::taste_choices::imported_exclusion(
+                    &subject,
+                    &work,
+                    state.is_some(),
+                    &now,
+                );
+                ImportedWrite {
+                    statements,
+                    landed,
+                    after: AfterWrite::Nothing,
                 }
             }
-        }
-        Ok(LocalWrite::Written)
-    }
-
-    /// Stores a bookmark under the id it has on every install: created
-    /// when the person has none by that id (and fewer than
-    /// [`MAX_BOOKMARKS_PER_EDITION`] in the edition), else moved and
-    /// renamed.
-    ///
-    /// # Returns
-    ///
-    /// [`LocalWrite::Full`] when the bookmark is new and the edition is
-    /// full.
-    async fn put_bookmark(
-        &self,
-        user_id: i64,
-        edition_id: &str,
-        bookmark_id: &str,
-        mark: &BookmarkState,
-    ) -> Result<LocalWrite> {
-        let now = now_str();
-        let position = i64::try_from(mark.position_ms).unwrap_or(i64::MAX);
-        let title = truncate_text(mark.title.trim(), MAX_BOOKMARK_TITLE_BYTES);
-        let cap = i64::try_from(MAX_BOOKMARKS_PER_EDITION).unwrap_or(i64::MAX);
-        let mut statements = vec![
-            // First, so two additions queue on the topic's row and the
-            // second counts the first's bookmark, as a local add does.
-            bump(LiveTopic::Playback),
-            batch::exec(
-                "INSERT INTO bookmarks \
-                 (id, user_id, edition_id, position_ms, title, created_at, updated_at) \
-                 SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (\
-                 SELECT 1 FROM bookmarks WHERE id = ?) AND \
-                 (SELECT COUNT(*) FROM bookmarks WHERE user_id = ? AND edition_id = ?) < ?",
-                vec![
-                    batch::text(bookmark_id),
-                    batch::int(user_id),
-                    batch::text(edition_id),
-                    batch::int(position),
-                    batch::text(&title),
-                    batch::text(&now),
-                    batch::text(&now),
-                    batch::text(bookmark_id),
-                    batch::int(user_id),
-                    batch::text(edition_id),
-                    batch::int(cap),
-                ],
-            ),
-            batch::exec(
-                "UPDATE bookmarks SET position_ms = ?, title = ?, updated_at = ? \
-                 WHERE id = ? AND user_id = ?",
-                vec![
-                    batch::int(position),
-                    batch::text(&title),
-                    batch::text(&now),
-                    batch::text(bookmark_id),
-                    batch::int(user_id),
-                ],
-            ),
-        ];
-        // Only when the bookmark is there: a full edition wrote nothing.
-        let exists = [batch::text(bookmark_id), batch::int(user_id)];
-        statements.extend(person_change_if(
-            user_id,
-            PersonKind::Bookmark,
-            bookmark_id,
-            &now,
-            "EXISTS (SELECT 1 FROM bookmarks WHERE id = ? AND user_id = ?)",
-            &exists,
-        ));
-        let operation_id = format!("bookmark-put-{}", uuid::Uuid::new_v4());
-        let reply = self
-            .execute_host_batch(batch::request(&operation_id, statements))
-            .await?;
-        // The update touches the row whether it was there or just made.
-        Ok(if batch::rows_affected(&reply, 2) > 0 {
-            LocalWrite::Written
-        } else {
-            LocalWrite::Full
         })
     }
 
@@ -1918,44 +1838,127 @@ impl LibraryStore {
         let Some(link) = self.person_link(link_id).await? else {
             return Ok(0);
         };
+        let user = link.user_id;
         let rows = bookclerk_db_exec::query_canonical(
             self.db(),
-            "SELECT record_key, version, body, target, applied FROM person_records \
-             WHERE user_id = ? AND via_link = ?",
-            [Value::from(link.user_id), Value::from(link_id)],
+            "SELECT kind, record_key, version, via_link, applied_version, applied_body, \
+             applied_target, applied_via FROM person_records \
+             WHERE user_id = ? AND (via_link = ? OR applied_via = ?)",
+            [
+                Value::from(user),
+                Value::from(link_id),
+                Value::from(link_id),
+            ],
         )
         .await
         .map_err(orm)?;
         let mut dropped = 0;
         for row in &rows {
-            let Some(record) = stored_record(row)? else {
-                continue;
-            };
-            if let (APPLY_DONE, Some(target)) = (record.applied, record.target.as_deref()) {
-                let current = self
-                    .local_state(link.user_id, record.state.kind(), target, Some(&record))
+            let kind = text_col(row, "kind")?;
+            let record_key = text_col(row, "record_key")?;
+            let version = text_col(row, "version")?;
+            let via = text_col(row, "via_link")?;
+            let applied_version = text_opt_col(row, "applied_version")?;
+            let applied_body = text_opt_col(row, "applied_body")?;
+            let applied_target = text_opt_col(row, "applied_target")?;
+            let applied_via = text_opt_col(row, "applied_via")?;
+            let key = [
+                batch::int(user),
+                batch::text(&kind),
+                batch::text(&record_key),
+            ];
+            let mut statements = Vec::new();
+            let mut undone = None;
+            // What this link last wrote onto a local row is taken back,
+            // only while the row still holds it: the record still names
+            // that write and no local write marked the row since.
+            let applied = applied_body
+                .as_deref()
+                .and_then(|body| serde_json::from_str::<PersonState>(body).ok())
+                .filter(|state| !state.is_tombstone());
+            if let (Some(state), Some(target), Some(written), Some(true)) = (
+                applied,
+                applied_target.as_deref(),
+                applied_version.as_deref(),
+                applied_via.as_deref().map(|via| via == link_id),
+            ) {
+                let mut params = key.to_vec();
+                params.extend([
+                    batch::text(link_id),
+                    batch::text(written),
+                    batch::int(user),
+                    batch::text(&kind),
+                    batch::text(target),
+                ]);
+                let fence = (
+                    "EXISTS (SELECT 1 FROM person_records WHERE user_id = ? AND kind = ? \
+                     AND record_key = ? AND applied_via = ? AND applied_version = ?) \
+                     AND NOT EXISTS (SELECT 1 FROM person_changes \
+                     WHERE user_id = ? AND kind = ? AND local_ref = ?)",
+                    params,
+                );
+                let write = self
+                    .imported_write(user, &tombstone_of(&state), target, None)
                     .await?;
-                if current.is_some_and(|c| same_state(&c, &record.state))
-                    && !record.state.is_tombstone()
-                {
-                    self.write_local(link.user_id, &tombstone_of(&record.state), target, None)
-                        .await?;
+                for statement in write.statements {
+                    statements.push(batch::guarded(statement, fence.0, &fence.1)?);
+                }
+                // The removal crosses the person's other links: a local
+                // write, so it gets a marker, written last (it ends the
+                // fence) and only when the fence held.
+                statements.extend(person_change_if(
+                    user,
+                    state.kind(),
+                    target,
+                    &now_str(),
+                    fence.0,
+                    &fence.1,
+                ));
+                undone = Some((statements.len() - 1, write.after));
+            }
+            if via == link_id {
+                dropped += 1;
+                let mut params = vec![];
+                let restore = matches!(
+                    (&applied_via, &applied_version, &applied_body),
+                    (Some(other), Some(_), Some(_)) if other != link_id
+                );
+                let sql = if restore {
+                    // A newer version from this link waited on a row
+                    // another write is on: the record goes back to that
+                    // write.
+                    "UPDATE person_records SET version = applied_version, body = applied_body, \
+                     target = applied_target, via_link = applied_via, applied = 1, \
+                     waited_at = '' \
+                     WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ? \
+                     AND via_link = ?"
+                } else {
+                    "DELETE FROM person_records \
+                     WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ? \
+                     AND via_link = ?"
+                };
+                params.extend(key.iter().cloned());
+                params.extend([batch::text(&version), batch::text(link_id)]);
+                statements.push(batch::exec(sql, params));
+            } else {
+                let mut params = key.to_vec();
+                params.push(batch::text(link_id));
+                statements.push(batch::exec(
+                    "UPDATE person_records SET applied_version = NULL, applied_body = NULL, \
+                     applied_target = NULL, applied_via = NULL \
+                     WHERE user_id = ? AND kind = ? AND record_key = ? AND applied_via = ?",
+                    params,
+                ));
+            }
+            let operation_id = format!("person-forget-{}", uuid::Uuid::new_v4());
+            let reply = self
+                .execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+            if let Some((marker, after)) = undone {
+                if batch::rows_affected(&reply, marker) > 0 {
+                    self.after_imported_write(user, &reply, after).await;
                 }
             }
-            let statements = vec![batch::exec(
-                "DELETE FROM person_records WHERE user_id = ? AND kind = ? AND record_key = ? \
-                 AND via_link = ?",
-                vec![
-                    batch::int(link.user_id),
-                    batch::text(record.state.kind().as_str()),
-                    batch::text(&record.record_key),
-                    batch::text(link_id),
-                ],
-            )];
-            let operation_id = format!("person-forget-{}", uuid::Uuid::new_v4());
-            self.execute_host_batch(batch::request(&operation_id, statements))
-                .await?;
-            dropped += 1;
         }
         let statements = vec![
             batch::exec(
@@ -1970,9 +1973,33 @@ impl LibraryStore {
         let operation_id = format!("person-unlink-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
-        // The tombstones written above leave markers; with the link gone
+        // The removals written above leave markers; with the link gone
         // and no other link they are dropped by the next pass.
         Ok(dropped)
+    }
+
+    /// What follows a write that came over a link, once it landed.
+    async fn after_imported_write(
+        &self,
+        user_id: i64,
+        reply: &bookclerk_plugin_abi::ExecuteReply,
+        after: AfterWrite,
+    ) {
+        match after {
+            AfterWrite::Nothing => {}
+            AfterWrite::Browse { index, work_id } => {
+                self.record_browse_change(reply, index, &work_id);
+            }
+            AfterWrite::Follow {
+                kind,
+                entity_id,
+                following,
+            } => {
+                let subject = DiscoverSubject::User(user_id).key();
+                self.publish_follow_changed(&subject, kind, &entity_id, following)
+                    .await;
+            }
+        }
     }
 }
 
@@ -2014,14 +2041,154 @@ fn truncate_text(text: &str, max: usize) -> String {
     text[..end].trim_end().to_string()
 }
 
-/// How writing a record into the person's own table went.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LocalWrite {
-    /// The row holds the record's state.
-    Written,
-    /// The person is at a limit here and the record would add a row; it
-    /// waits until there is room.
-    Full,
+/// The writes that put a record that came over a link into the person's
+/// own table (see [`LibraryStore::imported_write`]).
+struct ImportedWrite {
+    /// The writes, without change markers, unguarded.
+    statements: Vec<TypedDbStatement>,
+    /// The SQL condition (and its parameters) that holds once the write
+    /// landed; false when the person is at a limit here (follows,
+    /// exclusions, bookmarks in the edition) and the record would add a
+    /// row, so it waits until there is room.
+    landed: (String, Vec<DbValue>),
+    /// What follows once it landed.
+    after: AfterWrite,
+}
+
+/// What follows a write that came over a link, once it landed.
+enum AfterWrite {
+    /// Nothing.
+    Nothing,
+    /// The Library pages that list the work may have changed: the browse
+    /// bump at `index` of the batch's reply says.
+    Browse {
+        /// Index of the browse bump in the batch.
+        index: usize,
+        /// The work.
+        work_id: String,
+    },
+    /// A follow was set or stopped.
+    Follow {
+        /// What is followed.
+        kind: FollowKind,
+        /// The id it is kept under here.
+        entity_id: String,
+        /// True when it is followed now.
+        following: bool,
+    },
+}
+
+/// The condition every statement of an imported write is guarded by (see
+/// [`LibraryStore::apply_person_rows`]): the record is still the waiting
+/// version, the row carries no change marker, and no newer version was
+/// written onto the row.
+fn apply_fence(
+    user_id: i64,
+    kind: &str,
+    record_key: &str,
+    version: &str,
+    target: &str,
+) -> (String, Vec<DbValue>) {
+    (
+        format!(
+            "EXISTS (SELECT 1 FROM person_records WHERE user_id = ? AND kind = ? \
+             AND record_key = ? AND version = ? AND applied = {APPLY_PENDING}) \
+             AND NOT EXISTS (SELECT 1 FROM person_changes \
+             WHERE user_id = ? AND kind = ? AND local_ref = ?) \
+             AND NOT EXISTS (SELECT 1 FROM person_records WHERE user_id = ? AND kind = ? \
+             AND applied_target = ? AND applied_version > ?)"
+        ),
+        vec![
+            batch::int(user_id),
+            batch::text(kind),
+            batch::text(record_key),
+            batch::text(version),
+            batch::int(user_id),
+            batch::text(kind),
+            batch::text(target),
+            batch::int(user_id),
+            batch::text(kind),
+            batch::text(target),
+            batch::text(version),
+        ],
+    )
+}
+
+/// The statement that stamps a waiting record with the pass that found
+/// it still waiting.
+fn waited(
+    user_id: i64,
+    kind: &str,
+    record_key: &str,
+    version: &str,
+    pass: &str,
+) -> TypedDbStatement {
+    batch::exec(
+        &format!(
+            "UPDATE person_records SET waited_at = ? \
+             WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ? \
+             AND applied = {APPLY_PENDING}"
+        ),
+        vec![
+            batch::text(pass),
+            batch::int(user_id),
+            batch::text(kind),
+            batch::text(record_key),
+            batch::text(version),
+        ],
+    )
+}
+
+/// The writes that store a bookmark under the id it has on every
+/// install: created when the person has none by that id (and fewer than
+/// [`MAX_BOOKMARKS_PER_EDITION`] in the edition), else moved and renamed.
+/// A full edition gets nothing.
+fn bookmark_put_statements(
+    user_id: i64,
+    edition_id: &str,
+    bookmark_id: &str,
+    mark: &BookmarkState,
+    now: &str,
+) -> Vec<TypedDbStatement> {
+    let position = i64::try_from(mark.position_ms).unwrap_or(i64::MAX);
+    let title = truncate_text(mark.title.trim(), MAX_BOOKMARK_TITLE_BYTES);
+    let cap = i64::try_from(MAX_BOOKMARKS_PER_EDITION).unwrap_or(i64::MAX);
+    vec![
+        // First, so two additions queue on the topic's row and the second
+        // counts the first's bookmark, as a local add does.
+        bump(LiveTopic::Playback),
+        batch::exec(
+            "INSERT INTO bookmarks \
+             (id, user_id, edition_id, position_ms, title, created_at, updated_at) \
+             SELECT ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (\
+             SELECT 1 FROM bookmarks WHERE id = ?) AND \
+             (SELECT COUNT(*) FROM bookmarks WHERE user_id = ? AND edition_id = ?) < ?",
+            vec![
+                batch::text(bookmark_id),
+                batch::int(user_id),
+                batch::text(edition_id),
+                batch::int(position),
+                batch::text(&title),
+                batch::text(now),
+                batch::text(now),
+                batch::text(bookmark_id),
+                batch::int(user_id),
+                batch::text(edition_id),
+                batch::int(cap),
+            ],
+        ),
+        batch::exec(
+            "UPDATE bookmarks SET position_ms = ?, title = ?, updated_at = ? \
+             WHERE id = ? AND user_id = ?",
+            vec![
+                batch::int(position),
+                batch::text(&title),
+                batch::text(now),
+                batch::text(bookmark_id),
+                batch::int(user_id),
+            ],
+        ),
+    ]
 }
 
 /// What must still hold, in the batch itself, for a record to be stored.
@@ -2067,6 +2234,14 @@ impl WriteGuard<'_> {
 /// its kind and key only when its version is newer, and is queued on the
 /// person's links other than `via_link` only when it was stored. Guarded in
 /// SQL, so a concurrent write of a newer version is never overwritten.
+///
+/// The replacement updates the held row in place, so the version last
+/// written onto a local row (`applied_*`) stays with it while a newer one
+/// waits; a record stored as written (`applied` is [`APPLY_DONE`]) is that
+/// version itself.
+///
+/// Statement 0 replaces a held row and statement 1 adds one when none is
+/// held: the record was stored when either changed a row.
 #[allow(clippy::too_many_arguments)] // One row's columns, all needed.
 fn record_write(
     user_id: i64,
@@ -2083,13 +2258,55 @@ fn record_write(
     let body = body_json(state)?;
     let version = hlc.encode();
     let (guard_sql, guard_params) = guard.clause(user_id, kind);
-    let mut delete_params = vec![
+    let written = applied == APPLY_DONE;
+    let (applied_set, mut update_params) = if written {
+        (
+            "applied_version = ?, applied_body = ?, applied_target = ?, applied_via = ?",
+            vec![
+                batch::text(&version),
+                batch::text(&body),
+                batch::text_opt(target),
+                batch::text(via_link),
+            ],
+        )
+    } else {
+        ("applied_version = applied_version", Vec::new())
+    };
+    let mut head = vec![
+        batch::text(&version),
+        batch::text(&body),
+        batch::text_opt(target),
+        batch::text(via_link),
+        batch::int(applied),
+        batch::text(now),
+    ];
+    head.append(&mut update_params);
+    head.extend([
         batch::int(user_id),
         batch::text(kind),
         batch::text(record_key),
         batch::text(&version),
-    ];
-    delete_params.extend(guard_params.iter().cloned());
+    ]);
+    head.extend(guard_params.iter().cloned());
+    let applied_cols = |on: bool| -> (Vec<DbValue>, [&'static str; 2]) {
+        if on {
+            (
+                vec![
+                    batch::text(&version),
+                    batch::text(&body),
+                    batch::text_opt(target),
+                    batch::text(via_link),
+                ],
+                [
+                    ", applied_version, applied_body, applied_target, applied_via",
+                    ", ?, ?, ?, ?",
+                ],
+            )
+        } else {
+            (Vec::new(), ["", ""])
+        }
+    };
+    let (applied_values, [applied_names, applied_marks]) = applied_cols(written);
     let mut insert_params = vec![
         batch::int(user_id),
         batch::text(kind),
@@ -2100,24 +2317,29 @@ fn record_write(
         batch::text(via_link),
         batch::int(applied),
         batch::text(now),
+    ];
+    insert_params.extend(applied_values);
+    insert_params.extend([
         batch::int(user_id),
         batch::text(kind),
         batch::text(record_key),
-    ];
+    ]);
     insert_params.extend(guard_params);
     Ok(vec![
         batch::exec(
             &format!(
-                "DELETE FROM person_records \
+                "UPDATE person_records SET version = ?, body = ?, target = ?, via_link = ?, \
+                 applied = ?, updated_at = ?, waited_at = '', {applied_set} \
                  WHERE user_id = ? AND kind = ? AND record_key = ? AND version < ?{guard_sql}"
             ),
-            delete_params,
+            head,
         ),
         batch::exec(
             &format!(
                 "INSERT INTO person_records \
-                 (user_id, kind, record_key, version, body, target, via_link, applied, updated_at) \
-                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (\
+                 (user_id, kind, record_key, version, body, target, via_link, applied, \
+                 updated_at{applied_names}) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?{applied_marks} WHERE NOT EXISTS (\
                  SELECT 1 FROM person_records WHERE user_id = ? AND kind = ? AND record_key = ?)\
                  {guard_sql}"
             ),
@@ -2142,6 +2364,11 @@ fn record_write(
             ],
         ),
     ])
+}
+
+/// Whether the statements of [`record_write`] stored the record.
+fn record_stored(reply: &bookclerk_plugin_abi::ExecuteReply, first: usize) -> bool {
+    batch::rows_affected(reply, first) + batch::rows_affected(reply, first + 1) > 0
 }
 
 #[cfg(test)]

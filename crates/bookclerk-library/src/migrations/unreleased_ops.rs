@@ -603,6 +603,10 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // `target` the local row it applied to, `via_link` the link it came
     // over (empty for a local write) and `applied` 0 while it waits for
     // its row, 1 once written, 2 when known but not carried into a row.
+    // The `applied_*` columns keep the version last written onto a local
+    // row (its version, body, row and link), apart from a newer version
+    // that waits or is not carried, so leaving a link can still undo what
+    // it wrote; NULL when none was written.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS person_records (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -615,6 +619,10 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         applied INTEGER NOT NULL DEFAULT 0 CHECK (applied IN (0, 1, 2)),
         updated_at TEXT NOT NULL,
         waited_at TEXT NOT NULL DEFAULT '',
+        applied_version TEXT,
+        applied_body TEXT,
+        applied_target TEXT,
+        applied_via TEXT,
         PRIMARY KEY (user_id, kind, record_key)
     )",
     ),
@@ -629,6 +637,9 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_person_records_via ON person_records(via_link)",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_person_records_applied_via ON person_records(applied_via)",
     ),
     // Records waiting to go out on one link, written with the record.
     MigrationOp::Schema(

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::models::UserRole;
+use crate::store::FollowChoice;
 use crate::test_support::{sqlite::memory, Profile};
 
 /// A library where a new member holds the title `asin`, ten hours long;
@@ -1199,4 +1200,214 @@ async fn an_imported_finish_keeps_the_ratings_that_came_with_it() {
         .unwrap()
         .records
         .is_empty());
+}
+
+/// A progress record from the branch at `position_ms`, read from what the
+/// branch queued on its link.
+async fn sent_progress(
+    branch: &LibraryStore,
+    user: i64,
+    edition: &str,
+    position_ms: u64,
+) -> PersonRecord {
+    branch
+        .set_playback_progress(
+            user,
+            edition,
+            None,
+            &PlaybackProgressEdit {
+                position: Some(ms(position_ms)),
+                duration: None,
+                finished: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+    let page = outgoing(branch, "lib-b", "library:lib-l").await;
+    page.records
+        .into_iter()
+        .rev()
+        .find(|r| r.record.kind() == PersonKind::Progress)
+        .expect("a progress record")
+}
+
+/// `record`, one millisecond newer, with a player runtime far from the
+/// edition's, so it is kept but not written onto the edition.
+fn on_another_runtime(record: &PersonRecord) -> PersonRecord {
+    let mut newer = record.clone();
+    newer.hlc.ms += 1;
+    if let PersonState::Progress {
+        state: Some(progress),
+        ..
+    } = &mut newer.record
+    {
+        progress.position_ms = 9_000;
+        progress.duration_ms = Some(60_000);
+    }
+    newer
+}
+
+/// The waiting rows a pass reads.
+async fn waiting_rows(store: &LibraryStore) -> Vec<sea_orm::QueryResult> {
+    bookclerk_db_exec::query_canonical(
+        store.db(),
+        "SELECT user_id, kind, record_key, version, body, target, applied \
+         FROM person_records WHERE applied = 0",
+        [],
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_local_write_after_the_pass_read_its_markers_is_not_overwritten() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, _) = library(profile, "B0PERSON31").await;
+        let (lib, l_user, l_edition, _) = library(profile, "B0PERSON31").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        lib.bind_person_link("node:n1", l_user).await.unwrap();
+        let record = sent_progress(&branch, b_user, &b_edition, 120_000).await;
+        deliver(&lib, "lib-l", "node:n1", l_user, &[record])
+            .await
+            .unwrap();
+        // The pass reads the markers (none), then the person seeks here
+        // before the record is written.
+        let marked = lib.marked_rows(None).await.unwrap();
+        lib.set_playback_progress(
+            l_user,
+            &l_edition,
+            None,
+            &PlaybackProgressEdit {
+                position: Some(ms(50_000)),
+                duration: None,
+                finished: None,
+            },
+        )
+        .await
+        .unwrap();
+        let rows = waiting_rows(&lib).await;
+        assert_eq!(rows.len(), 1, "{name}");
+        let written = lib
+            .apply_person_rows(&rows, &marked, "pass-1")
+            .await
+            .unwrap();
+        assert_eq!(written, 0, "{name}");
+        let progress = lib
+            .playback_progress(l_user, &l_edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(progress.position.get(), 50_000, "{name}");
+        // The record still waits; the local write settles with it by
+        // version on the next pass.
+        assert_eq!(waiting_rows(&lib).await.len(), 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn leaving_takes_back_a_write_whose_newer_record_was_not_carried() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, _) = library(profile, "B0PERSON32").await;
+        let (lib, l_user, l_edition, _) = library(profile, "B0PERSON32").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        lib.bind_person_link("node:n1", l_user).await.unwrap();
+        let record = sent_progress(&branch, b_user, &b_edition, 120_000).await;
+        deliver(
+            &lib,
+            "lib-l",
+            "node:n1",
+            l_user,
+            std::slice::from_ref(&record),
+        )
+        .await
+        .unwrap();
+        assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+        // A newer version on another runtime is kept but not written.
+        deliver(
+            &lib,
+            "lib-l",
+            "node:n1",
+            l_user,
+            &[on_another_runtime(&record)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
+        let progress = lib
+            .playback_progress(l_user, &l_edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(progress.position.get(), 120_000, "{name}");
+        // Leaving still finds what the link wrote, and takes it back.
+        lib.forget_person_link("node:n1").await.unwrap();
+        assert!(
+            lib.playback_progress(l_user, &l_edition)
+                .await
+                .unwrap()
+                .is_none(),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn leaving_returns_a_held_record_to_the_local_write_it_waited_on() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, _) = library(profile, "B0PERSON33").await;
+        let (lib, l_user, l_edition, _) = library(profile, "B0PERSON33").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        lib.bind_person_link("node:n1", l_user).await.unwrap();
+        lib.set_playback_progress(
+            l_user,
+            &l_edition,
+            None,
+            &PlaybackProgressEdit {
+                position: Some(ms(50_000)),
+                duration: None,
+                finished: None,
+            },
+        )
+        .await
+        .unwrap();
+        lib.materialize_person_changes("lib-l", 1_000)
+            .await
+            .unwrap();
+        let record = sent_progress(&branch, b_user, &b_edition, 120_000).await;
+        let mut newer = on_another_runtime(&record);
+        newer.hlc.ms = 2_000_000;
+        lib.receive_person_records("node:n1", l_user, &[newer])
+            .await
+            .unwrap();
+        assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 0);
+        lib.forget_person_link("node:n1").await.unwrap();
+        let progress = lib
+            .playback_progress(l_user, &l_edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(progress.position.get(), 50_000, "{name}");
+        let held = bookclerk_db_exec::query_canonical(
+            lib.db(),
+            "SELECT via_link, applied FROM person_records WHERE kind = 'progress'",
+            [],
+        )
+        .await
+        .unwrap();
+        assert_eq!(held.len(), 1, "{name}");
+        assert_eq!(text_col(&held[0], "via_link").unwrap(), "", "{name}");
+        assert_eq!(int_col(&held[0], "applied").unwrap(), APPLY_DONE, "{name}");
+    }
 }

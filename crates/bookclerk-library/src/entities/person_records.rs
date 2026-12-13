@@ -34,6 +34,16 @@ pub struct Model {
     /// any): waiting records are tried oldest first, so the ones that
     /// cannot land yet move to the back.
     pub waited_at: String,
+    /// The version last written onto a local row; `None` when none was.
+    /// Kept apart from `version` while a newer version waits or is not
+    /// carried, so leaving the link it came over can undo the write.
+    pub applied_version: Option<String>,
+    /// The body of the version last written onto a local row.
+    pub applied_body: Option<String>,
+    /// The local row that version was written onto.
+    pub applied_target: Option<String>,
+    /// The link that version came over; empty for a local write.
+    pub applied_via: Option<String>,
 }
 
 /// Declared SeaORM relations (none).
