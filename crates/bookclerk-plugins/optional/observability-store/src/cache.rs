@@ -42,12 +42,28 @@ pub struct FileCache {
     clock: Cell<u64>,
 }
 
-/// The file name a bucket key is cached under; `None` for a key the store
-/// did not write. Accepted keys hold only ASCII digits, letters, `-`, `.`
-/// and `/`, so swapping `/` for `_` is a safe, flat name.
+/// The file name a bucket key is cached under; `None` for a key not in the
+/// shape the store writes (`<table>/<yyyy>/<mm>/<dd>/<hh>/<name>`, the date
+/// folders all digits). Such a key holds no `_`, so swapping `/` for `_`
+/// gives a flat name that maps back to exactly one key; a key with other
+/// folders is read from the bucket every time rather than risk two keys
+/// sharing one copy.
 fn file_name(key: &str) -> Option<String> {
     parse_key(key)?;
-    Some(key.replace('/', "_"))
+    let segments: Vec<&str> = key.split('/').collect();
+    let dated = segments.len() == 6
+        && segments[1..5]
+            .iter()
+            .zip([4, 2, 2, 2])
+            .all(|(part, len)| part.len() == len && part.bytes().all(|b| b.is_ascii_digit()));
+    (dated && !key.contains('_')).then(|| key.replace('/', "_"))
+}
+
+/// The bucket key a cached file name stands for, when it is one
+/// [`file_name`] gives.
+fn key_of(name: &str) -> Option<String> {
+    let key = name.replace('_', "/");
+    (file_name(&key).as_deref() == Some(name)).then_some(key)
 }
 
 impl FileCache {
@@ -81,8 +97,13 @@ impl FileCache {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if name.ends_with(PARTIAL) || parse_key(&name.replace('_', "/")).is_none() {
+            // A copy left half written is removed; a file the cache did not
+            // name is not its own, so it is left alone and not counted.
+            if name.ends_with(PARTIAL) && key_of(name.trim_end_matches(PARTIAL)).is_some() {
                 let _ = std::fs::remove_file(entry.path());
+                continue;
+            }
+            if key_of(&name).is_none() {
                 continue;
             }
             found.push((meta.modified().ok(), name, meta.len()));
@@ -269,12 +290,17 @@ mod tests {
         assert_eq!(cache.get(&key(1)), None);
         assert_eq!(cache.bytes(), 4);
 
-        std::fs::write(dir.join("stray.partial"), b"x").expect("stray");
+        let half = format!("{}{PARTIAL}", file_name(&key(6)).expect("name"));
+        std::fs::write(dir.join(&half), b"x").expect("stray");
         std::fs::write(dir.join("notes.txt"), b"x").expect("stray");
         let reopened = FileCache::open(Some(dir.clone()), 10);
         assert_eq!(reopened.get(&key(3)).as_deref(), Some(&b"cccc"[..]));
         assert_eq!(reopened.bytes(), 4);
-        assert!(!dir.join("notes.txt").exists());
+        assert!(!dir.join(&half).exists(), "a half-written copy goes");
+        assert!(
+            dir.join("notes.txt").exists(),
+            "a file it did not write stays"
+        );
         reopened.set_cap(0);
         assert_eq!(reopened.bytes(), 0);
         reopened.put(&key(5), b"x");
@@ -283,6 +309,26 @@ mod tests {
         let off = FileCache::open(None, 10);
         off.put(&key(1), b"x");
         assert_eq!(off.get(&key(1)), None);
+    }
+
+    #[test]
+    fn keys_outside_the_written_shape_are_not_cached() {
+        let (_tmp, dir) = folder();
+        let cache = FileCache::open(Some(dir), 100);
+        let name = key(1);
+        let name = name.rsplit('/').next().expect("name");
+        // Both parse, and would flatten to one name with `/` swapped for `_`.
+        for odd in [
+            format!("logs/2026/12/09/a_b/{name}"),
+            format!("logs/2026/12/09/a/b/{name}"),
+            format!("logs/2026/12/9/10/{name}"),
+        ] {
+            assert!(parse_key(&odd).is_some());
+            assert_eq!(file_name(&odd), None, "{odd}");
+            cache.put(&odd, b"x");
+            assert_eq!(cache.get(&odd), None);
+        }
+        assert_eq!(key_of(&file_name(&key(1)).expect("name")), Some(key(1)));
     }
 
     #[test]

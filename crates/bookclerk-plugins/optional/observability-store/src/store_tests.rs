@@ -25,6 +25,8 @@ use crate::store::Store;
 const NOW_MS: u64 = 1_796_810_400_000;
 /// The same instant in nanoseconds.
 const NOW_NS: u64 = NOW_MS * 1_000_000;
+/// [`maintenance::COVERED_GRACE_NS`] in milliseconds.
+const GRACE_MS: u64 = 600_000;
 
 /// Objects shared between a test and the bucket it hands the store.
 #[derive(Default)]
@@ -46,6 +48,9 @@ struct Objects {
     /// Whether a put yields once before writing, so another task can run
     /// while a page-out is in flight.
     yield_on_put: Cell<bool>,
+    /// A key listings leave out until the next put, as a listing paged
+    /// through while files land can miss one.
+    hidden_until_put: RefCell<Option<String>>,
 }
 
 /// An in-memory bucket that lists two keys a page.
@@ -70,6 +75,7 @@ impl Destination for MemoryBucket {
         let mut objects: Vec<ObjectInfo> = map
             .iter()
             .filter(|(key, _)| key.starts_with(&options.prefix) && key.as_str() > after.as_str())
+            .filter(|(key, _)| self.0.hidden_until_put.borrow().as_ref() != Some(*key))
             .take(2)
             .map(|(key, bytes)| ObjectInfo {
                 key: key.clone(),
@@ -112,6 +118,7 @@ impl Destination for MemoryBucket {
         if self.0.fail_puts.get() {
             return Err(PluginError::unavailable("bucket down"));
         }
+        self.0.hidden_until_put.borrow_mut().take();
         if let Some(left) = self.0.puts_left.get() {
             if left == 0 {
                 return Err(PluginError::unavailable("bucket full"));
@@ -437,13 +444,21 @@ async fn retention_deletes_files_past_their_days() {
     assert_eq!(left.len(), 3, "{left:?}");
     assert!(left.iter().any(|k| k.ends_with("-h.parquet")));
     assert_eq!(rows(&store, "SELECT name FROM metrics").await.len(), 4);
-    // The next pass deletes the file the rollup covers.
+    // The next pass notes the file the rollup covers, and one past the
+    // grace deletes it.
     let report = store.maintain(NOW_MS + 2).await.expect("maintain");
+    assert_eq!((report.deleted, report.merged), (0, 0), "{report:?}");
+    assert_eq!(
+        i64::try_from(GRACE_MS * 1_000_000).expect("ns"),
+        crate::maintenance::COVERED_GRACE_NS
+    );
+    let later = NOW_MS + 2 + GRACE_MS;
+    let report = store.maintain(later).await.expect("maintain");
     assert_eq!((report.deleted, report.merged), (1, 0), "{report:?}");
     assert_eq!(keys(&objects).len(), 2);
     // The tick runs a pass, then none until an hour has passed.
-    store.tick(NOW_MS + 3).await;
-    store.tick(NOW_MS + 4).await;
+    store.tick(later + 1).await;
+    store.tick(later + 2).await;
     assert_eq!(keys(&objects).len(), 2);
 }
 
@@ -468,11 +483,49 @@ async fn merged_files_answer_the_same_rows_and_replace_theirs_a_pass_later() {
         before,
         "the merged file covers its inputs"
     );
+    // A pass notes the covered files; one past the grace deletes them.
     let report = store.maintain(NOW_MS + 1).await.expect("maintain");
+    assert_eq!((report.deleted, report.merged), (0, 0));
+    let report = store
+        .maintain(NOW_MS + 1 + GRACE_MS)
+        .await
+        .expect("maintain");
     assert_eq!((report.deleted, report.merged), (2, 0));
     let left = keys(&objects);
     assert_eq!(left.len(), 1);
     assert!(left[0].ends_with("-c.parquet"), "{left:?}");
+    assert_eq!(rows(&store, sql).await, before);
+}
+
+#[tokio::test]
+async fn a_merge_that_missed_a_file_is_taken_back() {
+    let (store, objects) = store();
+    let hour = 3_600_000_000_000;
+    for (at, body) in [
+        (NOW_NS - 2 * hour, "a"),
+        (NOW_NS - 2 * hour + 5, "b"),
+        (NOW_NS - 2 * hour + 9, "c"),
+    ] {
+        store
+            .receive(Table::Logs, &batch(logs_request(&[(at, body)])), NOW_MS)
+            .await;
+        store.flush(NOW_MS).await;
+    }
+    let sql = "SELECT body FROM logs ORDER BY body";
+    let before = rows(&store, sql).await;
+    let raw = keys(&objects);
+    assert_eq!(raw.len(), 3);
+    // The pass's listing misses the first file; the merge of the other two
+    // would cover it without its row, so it is taken back.
+    *objects.hidden_until_put.borrow_mut() = Some(raw[0].clone());
+    let report = store.maintain(NOW_MS).await.expect("maintain");
+    assert_eq!((report.merged, report.skipped), (0, 1), "{report:?}");
+    assert_eq!(keys(&objects), raw);
+    assert_eq!(rows(&store, sql).await, before);
+    // A pass that sees all three merges them.
+    let report = store.maintain(NOW_MS + 1).await.expect("maintain");
+    assert_eq!(report.merged, 1, "{report:?}");
+    assert_eq!(keys(&objects).len(), 4);
     assert_eq!(rows(&store, sql).await, before);
 }
 
@@ -769,8 +822,10 @@ async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
     objects.short_puts.set(true);
     objects.fail_deletes.set(true);
     assert!(store.maintain(NOW_MS).await.is_err());
-    let left = keys(&objects);
-    assert!(left.iter().any(|k| k.ends_with("-c.parquet")), "{left:?}");
+    let short = keys(&objects)
+        .into_iter()
+        .find(|k| k.ends_with("-c.parquet"))
+        .expect("the short merge stays");
     assert_eq!(
         rows(&store, sql).await,
         before,
@@ -787,25 +842,34 @@ async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
     assert_eq!(rows(&other, sql).await, before, "another store");
     let _ = other.maintain(NOW_MS + 1).await;
     assert_eq!(keys(&objects).len(), 3);
-    // Its inputs are not taken as covered, so nothing is deleted.
-    objects.short_puts.set(false);
+    // Its inputs are not taken as covered, so nothing is deleted. Writes
+    // still come back short, so no pass can replace the short file with a
+    // whole one at the same key: it can only go by being deleted.
     let _ = store.maintain(NOW_MS + 1).await;
     assert_eq!(keys(&objects).len(), 3);
     assert_eq!(rows(&store, sql).await, before);
-    // Once deletes work again, the short file goes: two passes in a row
-    // saw it short.
+    // Once deletes work again, a pass past the grace deletes it (and the
+    // merge it tries again is short, so that goes too).
     objects.fail_deletes.set(false);
-    store.maintain(NOW_MS + 2).await.expect("maintain");
+    let _ = store.maintain(NOW_MS + 1 + GRACE_MS).await;
+    let left = keys(&objects);
+    assert!(!left.contains(&short), "{left:?}");
+    assert_eq!(left.len(), 2, "the raw files stay: {left:?}");
+    assert_eq!(rows(&store, sql).await, before);
+    // With whole writes, the merge lands at that key.
+    objects.short_puts.set(false);
+    store
+        .maintain(NOW_MS + 2 + GRACE_MS)
+        .await
+        .expect("maintain");
+    let left = keys(&objects);
+    assert!(left.contains(&short), "{left:?}");
     assert!(
-        !keys(&objects)
-            .iter()
-            .any(|k| !parse_key(k).expect("key").is_complete(size_of(&objects, k))),
-        "{:?}",
-        keys(&objects)
+        left.iter()
+            .all(|k| parse_key(k).expect("key").is_complete(size_of(&objects, k))),
+        "{left:?}"
     );
     assert_eq!(rows(&store, sql).await, before);
-    let left = keys(&objects);
-    assert!(left.iter().all(|k| parse_key(k).is_some()), "{left:?}");
 }
 
 #[tokio::test]

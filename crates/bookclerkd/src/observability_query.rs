@@ -147,8 +147,10 @@ pub(crate) struct ObservabilityQueryResponse {
     #[serde(flatten)]
     answer: QueryAnswer,
     /// Other nodes whose last minutes (the rows their stores had not yet
-    /// written to files) the answer lacks: they did not answer in time or
-    /// could not. Empty when every node answered.
+    /// written to files) the answer lacks: they did not answer in time,
+    /// could not, or run another Bookclerk version. Node `*` means the
+    /// other replicas could not be listed, so none was asked. Empty when
+    /// every eligible node's contribution was available.
     partial: Vec<PartialNode>,
 }
 

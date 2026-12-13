@@ -337,8 +337,9 @@ fn query_admission_refuses_unknown_tables_and_writes() {
     assert_eq!(answer.columns, ["time", "body"]);
 }
 
-/// Seeds: keys the store writes for each table and level, a key at the
-/// epoch, keys with swapped times, a negative time, an extra field, a
+/// Seeds: keys in the shape the store accepts for each table and level
+/// (examples of the grammar, not copies of keys a store wrote), a key at
+/// the epoch, keys with swapped times, a negative time, an extra field, a
 /// missing length, an unknown table, a bad writer or level, no suffix, a
 /// sign, an overflowing length and a key with no folder.
 #[test]

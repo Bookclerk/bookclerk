@@ -175,10 +175,13 @@ tidies the folder:
    the list, so a backlog clears over several hours even when some groups
    can't be merged. A group over 16 MiB of files, or whose rows decode to
    more than 128 MiB, is never merged: its files stay as written until
-   retention or the size cap deletes them. The files a merge replaces are
-   deleted one pass later, so a query running meanwhile still finds them;
-   until then they take space beside the merged file, on top of the size
-   cap. Retention and the size cap don't wait a pass, so a query that
+   retention or the size cap deletes them. After writing a merged file the
+   store lists the hour again; if a file landed that the merge didn't
+   read, the merged file is deleted and a later pass merges the hour
+   again. The files a merge replaces stay until a pass at least 10
+   minutes after the one whose listing first showed them replaced, so a
+   query running meanwhile still finds them; until then they take space
+   beside the merged file, on top of the size cap. Retention and the size cap don't wait a pass, so a query that
    began just before they ran can fail to read a file they deleted; run
    it again.
 
@@ -190,13 +193,23 @@ partial file in the folder, every store sees that the file is the wrong
 size. That includes other nodes and this one after a restart. No store
 reads the partial file, and it never replaces the files it was merging.
 The store that wrote it tries to delete it at once. If that fails, a
-pass that finds the file partial notes it, and the next pass deletes it
-if it is still partial (a store that restarts in between starts noting
-again). Retention deletes a partial file on its own schedule.
+pass that finds the file partial notes it, and a pass at least 10
+minutes later deletes it if it is still partial (a store that restarts
+in between starts noting again). Retention deletes a partial file on its own schedule.
 
 The store keeps a copy of the files it writes and reads in a cache on
 this node's disk (`cache_mib`), so repeated queries over recent hours
-don't read them from the storage destination again.
+don't read them from the storage destination again. A copy is kept only
+once it decodes, and a cached copy that doesn't decode is dropped and
+read from the destination again.
+
+> [!IMPORTANT]
+> The cache lives in the plugin's own state folder, which counts toward
+> the plugin's disk grant (512 MiB unless you approved more). The daemon
+> refuses to start a plugin whose folder is already past its grant, so
+> keep `cache_mib` well below the grant: the default of 256 leaves room.
+> If the store won't start for that reason, delete the `cache` folder in
+> its state folder.
 
 A store stays running rather than sleep, so what it holds in memory is
 not lost. When the daemon stops it on Linux or macOS, the store spends up
@@ -214,7 +227,7 @@ lost there.
 | `logs_max_mib` | `1024` | Most MiB of live log files kept; `0` for no cap |
 | `traces_max_mib` | `1024` | Most MiB of live span files kept; `0` for no cap |
 | `metrics_max_mib` | `1024` | Most MiB of live metric files kept; `0` for no cap |
-| `cache_mib` | `512` | MiB of files cached on this node's disk; `0` turns the cache off |
+| `cache_mib` | `256` | MiB of files cached on this node's disk, 0 to 3072; keep it below the plugin's disk grant. `0` turns the cache off |
 
 The store's health says when its folder can't be written, and counts the
 records it dropped.
@@ -277,11 +290,20 @@ records over the queue the nodes already share:
   answers together go to the store in one query (at most 256 KiB).
 - A replica holding more writes them to the folder first and says so, and
   the asking store reads them from there.
-- A replica that does not answer within 8 seconds, or fails, is listed in
-  the answer's `partial` field (`{node, reason}`), and the CLI prints a
-  note for it. The query still answers with everything else.
+- A replica that does not answer within 8 seconds, or fails (a page-out
+  that fails answers so), is listed in the answer's `partial` field
+  (`{node, reason}`), and the CLI prints a note for it. The query still
+  answers with everything else.
 - A node running another Bookclerk version is not asked, and is listed in
   `partial` too, so a rolling upgrade doesn't make every query wait.
+- When the other replicas cannot be listed, none is asked and `partial`
+  names node `*` with the reason.
+
+A replica answers an ask until a minute past its deadline by its own
+clock, so nodes whose clocks disagree by less still answer. Once a node
+has handled an ask or an answer, it clears the message's records from the
+database's queue rather than keeping them until the queue's retention
+removes the message.
 
 A [branch](branches.md) of another library keeps its own store, so its
 records are not part of the library's queries.

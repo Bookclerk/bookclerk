@@ -1109,6 +1109,38 @@ impl LibraryStore {
         finalize_delivery(self, fence, STATE_ACKED, Some("ack"), None).await
     }
 
+    /// Replaces the payload of event `event_id` on queue `queue_name` with
+    /// `{}`, once it has been handled, so a message whose payload is only
+    /// useful while in flight does not stay in the outbox until retention
+    /// prunes it. The row, its deliveries and their outcome are kept.
+    ///
+    /// # Arguments
+    ///
+    /// * `event_id` - The event's id.
+    /// * `queue_name` - The queue it was published on; an event on any
+    ///   other queue is left alone.
+    ///
+    /// # Returns
+    ///
+    /// Whether a payload was replaced.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the update fails.
+    pub async fn clear_event_payload(&self, event_id: &str, queue_name: &str) -> Result<bool> {
+        let res = domain_events::Entity::update_many()
+            .col_expr(
+                domain_events::Column::Payload,
+                sea_orm::sea_query::Expr::value("{}"),
+            )
+            .filter(domain_events::Column::Id.eq(event_id))
+            .filter(domain_events::Column::QueueName.eq(queue_name))
+            .exec(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(res.rows_affected == 1)
+    }
+
     /// Mark a fenced delivery permanently `rejected`.
     ///
     /// # Errors

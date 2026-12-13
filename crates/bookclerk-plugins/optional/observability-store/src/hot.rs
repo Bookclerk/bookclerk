@@ -25,6 +25,9 @@ pub struct HotTable {
     /// Records dropped because memory was full and a page-out failed, since
     /// the last health report.
     dropped_records: u64,
+    /// Every pending batch ever dropped, never reset, so a handoff can tell
+    /// whether rows it meant to write were dropped meanwhile.
+    shed_batches: u64,
 }
 
 /// One page-out in flight.
@@ -147,10 +150,17 @@ impl HotTable {
             self.dropped_records = self
                 .dropped_records
                 .saturating_add(u64::try_from(batch.num_rows()).unwrap_or(u64::MAX));
+            self.shed_batches = self.shed_batches.saturating_add(1);
         }
         if self.pending.is_empty() {
             self.oldest_ms = None;
         }
+    }
+
+    /// How many pending batches were ever dropped; it only grows.
+    #[must_use]
+    pub fn shed_batches(&self) -> u64 {
+        self.shed_batches
     }
 
     /// Records dropped so far; the count starts again from zero.

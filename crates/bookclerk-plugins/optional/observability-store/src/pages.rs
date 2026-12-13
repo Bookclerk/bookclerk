@@ -180,11 +180,15 @@ impl Cursor<'_> {
         Ok(())
     }
 
-    /// An unsigned LEB128 varint of at most ten bytes.
+    /// An unsigned LEB128 varint of at most ten bytes whose value fits a
+    /// `u64` (the tenth byte may carry one bit).
     fn varint(&mut self) -> Result<u64, PageError> {
         let mut value = 0u64;
         for shift in (0..70).step_by(7) {
             let byte = self.byte()?;
+            if shift == 63 && byte & 0x7e != 0 {
+                return Err(PageError::Malformed("header"));
+            }
             value |= u64::from(byte & 0x7f) << shift;
             if byte & 0x80 == 0 {
                 return Ok(value);
@@ -409,6 +413,17 @@ mod tests {
         near.push(0xf5);
         near.push(0x00);
         assert!(walk(&header(0, 1, 0, &near), usize::MAX).is_err());
+        // A varint whose tenth byte carries more than the one bit a u64
+        // has left; the same with one bit is a valid (if huge) field id.
+        let mut wide_varint = vec![0x05];
+        wide_varint.extend_from_slice(&[0xff; 9]);
+        wide_varint.push(0x02);
+        assert!(walk(&header(0, 1, 0, &wide_varint), usize::MAX).is_err());
+        let mut reader = Cursor {
+            bytes: &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01],
+            pos: 0,
+        };
+        assert_eq!(reader.varint(), Ok(u64::MAX));
         // Structs nested past the depth limit.
         let deep = [vec![0x1c; 40], vec![0; 41]].concat();
         assert!(walk(&header(0, 1, 0, &deep), usize::MAX).is_err());

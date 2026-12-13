@@ -26,17 +26,26 @@ network grant (`[observability] store = true`).
   memory cap.
   `extraRows` and `skipKeys` add other replicas' unwritten rows.
 - `hotRows` answers another node's query with this replica's unwritten
-  rows as Parquet when they fit `maxObservabilityHotRowsBytes`, else
-  pages them out and answers `pagedOut`.
+  rows as Parquet when they fit the request's `maxBytes` (the asking
+  node's share of 256 KiB for each replica it asks, never more than
+  `maxObservabilityHotRowsBytes`; the keys it lists in `skipKeys` count
+  toward it), else pages them out and answers `pagedOut`. A page-out
+  that fails, or one that drops rows because memory filled meanwhile,
+  answers `unavailable`, and the asker names the node partial.
 - Maintenance (`src/maintenance.rs`, once an hour, planned sans-IO)
   deletes files past each table's retention, then the oldest hours past
   its size cap, and merges an hour's files per writer: `-c` compacted, or
   `-h` for metric points older than 7 days rolled up to one point per
   series and hour. A merged file with sequence S covers its writer's
-  files of that hour with sequence up to S (`files::live_files`), which
-  are deleted on the second pass that sees them covered.
+  files of that hour with sequence up to S (`files::live_files`). After
+  writing it, the merge lists the hour again and takes the file back if a
+  file it covers appeared meanwhile. Covered files, and files of the
+  wrong length, are deleted by the first pass at least 10 minutes after
+  a pass first saw them so.
 - `src/cache.rs` keeps an LRU copy of the files on the node's disk
-  (`$HOME/cache`, `cache_mib`).
+  (`$HOME/cache`, `cache_mib`, 256 MiB by default and at most 3072 MiB),
+  inside the plugin's disk grant. Only files that decode are cached, and
+  a cached copy that no longer decodes is dropped and read again.
 - The host keeps the store running rather than asleep. When the host
   stops it (SIGTERM on Unix), the store spends up to four seconds writing
   what it holds while its bucket still answers (`src/main.rs`). On

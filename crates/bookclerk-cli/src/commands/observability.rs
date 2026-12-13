@@ -249,11 +249,12 @@ fn print_rows(answer: &serde_json::Value) {
 /// because its store missed the deadline or failed.
 fn print_partial(answer: &serde_json::Value) {
     for node in answer["partial"].as_array().into_iter().flatten() {
-        println!(
-            "(partial: the records node {} holds in memory are missing: {})",
-            node["node"].as_str().unwrap_or("?"),
-            node["reason"].as_str().unwrap_or("unknown")
-        );
+        let reason = node["reason"].as_str().unwrap_or("unknown");
+        match node["node"].as_str().unwrap_or("?") {
+            // The other replicas could not be listed, so none was asked.
+            "*" => println!("(partial: recent records from other nodes may be missing: {reason})"),
+            name => println!("(partial: recent records from node {name} may be missing: {reason})"),
+        }
     }
 }
 
@@ -383,7 +384,10 @@ mod tests {
             "truncated": true
         }));
         print_partial(&json!({
-            "partial": [{"node": "node-b", "reason": "did not answer within 8 s"}]
+            "partial": [
+                {"node": "node-b", "reason": "did not answer within 8 s"},
+                {"node": "*", "reason": "the other replicas could not be listed"}
+            ]
         }));
     }
 

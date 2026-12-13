@@ -4820,6 +4820,30 @@ async fn malformed_dispatch_snapshot_fails_closed() {
 }
 
 #[tokio::test]
+async fn a_handled_events_payload_is_cleared_on_its_own_queue_only() {
+    let store = kit_store().await;
+    let mut spec = outbox_spec("", "node.message:clear", r#"{"rows":"big"}"#);
+    spec.queue_name = "node.6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b".into();
+    let id = expect_created(persist_outbox_event(&store, spec).await.unwrap());
+    assert!(
+        !store.clear_event_payload(&id, "core.events").await.unwrap(),
+        "another queue's name leaves the event alone"
+    );
+    let kept = store.get_domain_event(&id).await.unwrap().unwrap();
+    assert_eq!(kept.payload, r#"{"rows":"big"}"#);
+    assert!(store
+        .clear_event_payload(&id, "node.6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b")
+        .await
+        .unwrap());
+    let cleared = store.get_domain_event(&id).await.unwrap().unwrap();
+    assert_eq!(cleared.payload, "{}");
+    assert_eq!(
+        cleared.dedup_key, "node.message:clear",
+        "the row itself stays"
+    );
+}
+
+#[tokio::test]
 async fn dispatch_twenty_five_subscribers_on_sqlite_caps_are_all_inserted() {
     let store = in_process_store()
         .await

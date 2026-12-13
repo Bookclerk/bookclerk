@@ -50,6 +50,14 @@ pub(crate) const MAX_REPLICAS: usize = 32;
 /// replica is asked for its share, so one with more rows pages them out.
 pub(crate) const MAX_FAN_OUT_BYTES: u32 = 256 * 1024;
 
+/// The `node` a partial answer names when the other replicas could not
+/// be listed, so it cannot say which nodes' rows are missing.
+pub(crate) const ANY_NODE: &str = "*";
+/// How far past an ask's deadline, by this node's clock, it is still
+/// answered: the deadline comes from the asker's clock, and the two may
+/// disagree by this much without asks being dropped.
+pub(crate) const ASK_CLOCK_SLACK_MS: i64 = 60_000;
+
 /// Answers on their way to the queries waiting for them, by request id.
 type Waiters = HashMap<String, mpsc::UnboundedSender<(String, ObservabilityHotReply)>>;
 
@@ -191,9 +199,10 @@ impl Drop for WaiterGuard {
 ///
 /// # Returns
 ///
-/// The rows, the files they cover and the nodes missing. A failure to list
-/// or ask the replicas leaves the answer with this node's rows only and
-/// names no node: there is then no node to name.
+/// The rows, the files they cover and the nodes missing. When the other
+/// replicas cannot be listed, none is asked and the answer names node
+/// [`ANY_NODE`] as partial, with the reason. A node without an identity
+/// (one that never joined a library) has no other replicas.
 pub(crate) async fn ask_replicas(
     state: &AppState,
     instance: &str,
@@ -218,7 +227,13 @@ pub(crate) async fn ask_replicas(
             Ok(found) => found,
             Err(err) => {
                 warn!(error = %err, "could not list the other observability store replicas");
-                return FanOut::default();
+                return FanOut {
+                    partial: vec![PartialNode {
+                        node: ANY_NODE.to_string(),
+                        reason: format!("the other replicas could not be listed: {err}"),
+                    }],
+                    ..FanOut::default()
+                };
             }
         };
     let mut out = FanOut {
@@ -336,7 +351,8 @@ async fn gather(
 }
 
 /// Handles a delivery on this node's own queue when it is an
-/// observability ask or answer, and acks it.
+/// observability ask or answer, acks it, and then clears its payload
+/// (records in flight are not kept in the outbox).
 ///
 /// # Returns
 ///
@@ -356,8 +372,22 @@ pub(crate) async fn try_run_delivery(
     if !run_message(state, library, message).await {
         return false;
     }
-    if let Err(err) = library.ack_event_delivery(&delivery.fence()).await {
-        warn!(delivery_id = %delivery.id, error = %err, "node queue ack failed");
+    match library.ack_event_delivery(&delivery.fence()).await {
+        // An ask or answer is only useful in flight, and an answer can
+        // carry tens of KiB of records: once handled, its payload is
+        // dropped rather than kept until the outbox's retention prunes it.
+        Ok(true) => {
+            if let Err(err) = library
+                .clear_event_payload(&event.id, &event.queue_name)
+                .await
+            {
+                warn!(event_id = %event.id, error = %err, "could not clear a node message");
+            }
+        }
+        Ok(false) => {}
+        Err(err) => {
+            warn!(delivery_id = %delivery.id, error = %err, "node queue ack failed");
+        }
     }
     true
 }
@@ -381,8 +411,10 @@ pub(crate) async fn run_message(
             request,
             deadline_unix_ms,
         } => {
-            let left_ms = deadline_unix_ms.saturating_sub(chrono::Utc::now().timestamp_millis());
-            if left_ms > 0 {
+            if ask_is_current(deadline_unix_ms, chrono::Utc::now().timestamp_millis()) {
+                // The asker's deadline is on its own clock, so this node
+                // does not time its work by it: it gets the asker's whole
+                // wait, and an answer that arrives late is dropped there.
                 answer_ask(
                     state,
                     library,
@@ -390,11 +422,11 @@ pub(crate) async fn run_message(
                     &reply_node,
                     &instance_id,
                     request,
-                    Duration::from_millis(u64::try_from(left_ms).unwrap_or(0)),
+                    FAN_OUT_DEADLINE,
                 )
                 .await;
             } else {
-                debug!(%request_id, "observability ask arrived after its deadline");
+                debug!(%request_id, "observability ask arrived long after its deadline");
             }
             true
         }
@@ -419,9 +451,19 @@ pub(crate) async fn run_message(
     }
 }
 
+/// Whether an ask whose deadline is `deadline_unix_ms` (the asker's
+/// clock) is still worth answering at `now_ms` (this node's clock): until
+/// [`ASK_CLOCK_SLACK_MS`] past it, so clocks that disagree by less never
+/// drop an ask the asker still waits for, while one left in a queue for
+/// minutes is not answered.
+fn ask_is_current(deadline_unix_ms: i64, now_ms: i64) -> bool {
+    now_ms.saturating_sub(deadline_unix_ms) <= ASK_CLOCK_SLACK_MS
+}
+
 /// Asks this node's replica of `instance_id` and publishes its answer on
-/// `reply_node`'s queue. The asker stops waiting after `left`, so the
-/// replica gets no longer: this holds a delivery worker until it ends.
+/// `reply_node`'s queue. The asker waits [`FAN_OUT_DEADLINE`] at most, so
+/// the replica gets `left` (that long) and no more: this holds a delivery
+/// worker until it ends.
 async fn answer_ask(
     state: &AppState,
     library: &LibraryStore,
@@ -541,6 +583,19 @@ mod tests {
         b"PAR1....PAR1".to_vec()
     }
 
+    #[test]
+    fn asks_survive_clock_skew_but_not_minutes_in_a_queue() {
+        let deadline = 1_000_000;
+        assert!(ask_is_current(deadline, deadline - 5_000));
+        assert!(
+            ask_is_current(deadline, deadline + 30_000),
+            "a clock 30 s ahead"
+        );
+        assert!(ask_is_current(deadline, deadline + ASK_CLOCK_SLACK_MS));
+        assert!(!ask_is_current(deadline, deadline + ASK_CLOCK_SLACK_MS + 1));
+        assert!(!ask_is_current(i64::MIN, i64::MAX));
+    }
+
     #[tokio::test]
     async fn answers_queued_before_the_deadline_count_after_it() {
         // Asking another node used up the time, so the deadline has passed
@@ -628,7 +683,13 @@ mod tests {
             Duration::from_millis(10),
         )
         .await;
-        assert!(bad.partial.is_empty());
+        // The replicas of an instance that cannot be parsed cannot be
+        // listed: none is asked, and the answer says so.
+        assert_eq!(bad.partial.len(), 1, "{:?}", bad.partial);
+        assert_eq!(bad.partial[0].node, ANY_NODE);
+        assert!(bad.partial[0]
+            .reason
+            .starts_with("the other replicas could not be listed"));
     }
 
     #[tokio::test]

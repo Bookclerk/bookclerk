@@ -10,16 +10,19 @@
 //!   hour ([`crate::files::live_files`]); it deletes nothing itself. Two
 //!   stores merging the same files write two covering files, and the one
 //!   with the higher sequence number (or later level) wins.
-//! - A covered file is deleted only once two passes in a row saw it
-//!   covered, so a query that listed it before the covering file existed
-//!   (queries end within 30 seconds; passes are an hour apart) has long
-//!   finished reading it.
+//! - A covered file is deleted only by a pass that starts at least
+//!   [`COVERED_GRACE_NS`] after an earlier pass's listing first showed it
+//!   covered (so after the covering file was published), so a query that
+//!   listed it before the covering file existed (queries end within 30
+//!   seconds) has long finished reading it, even when one long pass runs
+//!   straight into the next.
 //! - Retention and the size cap delete by age and size alone, which every
 //!   store computes the same way.
 //! - A listed object whose size differs from the length its key names is
 //!   a write that stopped short (or one still under way). It takes no part
-//!   in coverage, merges or the cap, and is deleted once two passes in a
-//!   row saw it so, or once it passes retention.
+//!   in coverage, merges or the cap, and is deleted the same way (seen so
+//!   by an earlier pass at least [`COVERED_GRACE_NS`] before), or once it
+//!   passes retention.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -42,6 +45,12 @@ pub const ROLLUP_AFTER_NS: i64 = 7 * DAY_NS;
 /// Most compressed bytes one merge reads, so its decoded rows stay small
 /// beside the store's memory; a bigger group stays as it is.
 pub const MAX_MERGE_BYTES: u64 = 16 * 1024 * 1024;
+/// How long after a pass's listing first shows a file covered (or short)
+/// a later pass may delete it.
+pub const COVERED_GRACE_NS: i64 = 10 * 60 * 1_000_000_000;
+/// Keys found covered or short, with when a pass's listing first showed
+/// them so, in nanoseconds since the epoch.
+pub type Seen = BTreeMap<String, i64>;
 /// Most merges one pass runs per table, so a backlog spreads over passes.
 pub const MAX_MERGES_PER_PASS: usize = 8;
 
@@ -74,11 +83,12 @@ pub struct Merge {
 /// What one pass over a table does.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Plan {
-    /// Keys to delete: past retention, past the size cap, or covered for
-    /// two passes.
+    /// Keys to delete: past retention, past the size cap, or covered (or
+    /// short) since a pass at least [`COVERED_GRACE_NS`] ago.
     pub delete: Vec<String>,
-    /// Keys covered or incomplete now, kept for one more pass.
-    pub covered: BTreeSet<String>,
+    /// Keys covered or incomplete now and kept for now, with when a pass
+    /// first saw them so.
+    pub covered: Seen,
     /// Merges to run.
     pub merges: Vec<Merge>,
 }
@@ -91,16 +101,28 @@ pub struct Plan {
 /// * `listed` - Every file of the table the bucket lists.
 /// * `now_ns` - The time now, in nanoseconds since the epoch.
 /// * `settings` - Retention and size cap.
-/// * `covered_before` - Keys the previous pass found covered.
+/// * `covered_before` - Keys the previous pass found covered or short, with
+///   when a pass first did.
 #[must_use]
 pub fn plan(
     table: Table,
     listed: &[Listed],
     now_ns: i64,
     settings: &StoreSettings,
-    covered_before: &BTreeSet<String>,
+    covered_before: &Seen,
 ) -> Plan {
     let mut plan = Plan::default();
+    // Delete what an earlier pass saw covered or short long enough ago;
+    // note the rest, keeping when it was first seen.
+    let settle = |plan: &mut Plan, key: &String| match covered_before.get(key) {
+        Some(&seen) if now_ns.saturating_sub(seen) >= COVERED_GRACE_NS => {
+            plan.delete.push(key.clone());
+        }
+        seen => {
+            plan.covered
+                .insert(key.clone(), seen.copied().unwrap_or(now_ns));
+        }
+    };
     let days = i64::try_from(settings.retention_days(table)).unwrap_or(i64::MAX);
     let cutoff = now_ns.saturating_sub(days.saturating_mul(DAY_NS));
     let (old, kept): (Vec<&Listed>, Vec<&Listed>) =
@@ -110,11 +132,7 @@ pub fn plan(
         .into_iter()
         .partition(|file| file.name.is_complete(file.size));
     for file in incomplete {
-        if covered_before.contains(&file.key) {
-            plan.delete.push(file.key.clone());
-        } else {
-            plan.covered.insert(file.key.clone());
-        }
+        settle(&mut plan, &file.key);
     }
 
     // Oldest hours go first until the table fits its cap.
@@ -157,12 +175,7 @@ pub fn plan(
     let names: Vec<FileName> = kept.iter().map(|file| file.name.clone()).collect();
     let coverage = live_files(&names);
     for index in coverage.covered {
-        let key = &kept[index].key;
-        if covered_before.contains(key) {
-            plan.delete.push(key.clone());
-        } else {
-            plan.covered.insert(key.clone());
-        }
+        settle(&mut plan, &kept[index].key);
     }
 
     let mut groups: BTreeMap<(i64, u64), Vec<&Listed>> = BTreeMap::new();
@@ -314,6 +327,11 @@ mod tests {
     /// 2026-12-09T10:00:00Z in nanoseconds.
     const TEN: i64 = 1_796_810_400_000_000_000;
 
+    /// The keys of `seen`.
+    fn keys(seen: &Seen) -> Vec<String> {
+        seen.keys().cloned().collect()
+    }
+
     /// A listed file of `table` in hour `h` after [`TEN`].
     fn file(table: Table, h: i64, writer: u64, seq: u64, level: Level, size: u64) -> Listed {
         let hour_ns = TEN + h * HOUR_NS;
@@ -353,12 +371,12 @@ mod tests {
             file(Table::Logs, 9, 1, 1, Level::Raw, 10),       // 7: hour not closed
             file(Table::Logs, 9, 1, 2, Level::Raw, 10),       // 8
         ];
-        let first = plan(Table::Logs, &listed, now, &settings, &BTreeSet::new());
+        let first = plan(Table::Logs, &listed, now, &settings, &Seen::new());
         assert_eq!(
             first.delete,
             vec![listed[0].key.clone(), listed[1].key.clone()]
         );
-        assert_eq!(first.covered, BTreeSet::from([listed[5].key.clone()]));
+        assert_eq!(keys(&first.covered), [listed[5].key.clone()]);
         assert_eq!(
             first.merges,
             vec![Merge {
@@ -369,7 +387,18 @@ mod tests {
                 keys: vec![listed[2].key.clone(), listed[3].key.clone()],
             }]
         );
-        let second = plan(Table::Logs, &listed[2..], now, &settings, &first.covered);
+        // Not yet: the grace counts from the listing that first showed it.
+        let soon = plan(
+            Table::Logs,
+            &listed[2..],
+            now + HOUR_NS / 60,
+            &settings,
+            &first.covered,
+        );
+        assert!(soon.delete.is_empty(), "{:?}", soon.delete);
+        assert_eq!(soon.covered, first.covered, "first seen is kept");
+        let later = now + COVERED_GRACE_NS;
+        let second = plan(Table::Logs, &listed[2..], later, &settings, &soon.covered);
         assert_eq!(second.delete, vec![listed[5].key.clone()]);
         assert!(second.covered.is_empty());
 
@@ -377,7 +406,7 @@ mod tests {
             logs_max_mib: 0,
             ..StoreSettings::default()
         };
-        let all = plan(Table::Logs, &listed, now, &uncapped, &BTreeSet::new());
+        let all = plan(Table::Logs, &listed, now, &uncapped, &Seen::new());
         assert_eq!(all.delete, vec![listed[0].key.clone()]);
     }
 
@@ -394,9 +423,9 @@ mod tests {
             file(Table::Logs, 0, 1, 1, Level::Compacted, six),
             file(Table::Logs, 1, 1, 1, Level::Raw, six / 2),
         ];
-        let plan = plan(Table::Logs, &listed, now, &settings, &BTreeSet::new());
+        let plan = plan(Table::Logs, &listed, now, &settings, &Seen::new());
         assert!(plan.delete.is_empty(), "{:?}", plan.delete);
-        assert_eq!(plan.covered, BTreeSet::from([listed[0].key.clone()]));
+        assert_eq!(keys(&plan.covered), [listed[0].key.clone()]);
     }
 
     #[test]
@@ -414,7 +443,7 @@ mod tests {
         let mut seen = BTreeSet::new();
         for pass in 0..groups {
             let now = TEN + (groups + 1 + pass) * HOUR_NS;
-            let planned = plan(Table::Logs, &listed, now, &settings, &BTreeSet::new());
+            let planned = plan(Table::Logs, &listed, now, &settings, &Seen::new());
             assert_eq!(planned.merges.len(), MAX_MERGES_PER_PASS);
             seen.extend(planned.merges.iter().map(|merge| merge.hour_ns));
         }
@@ -432,23 +461,24 @@ mod tests {
             file(Table::Logs, 0, 1, 2, Level::Raw, 10),
             short,
         ];
-        let first = plan(Table::Logs, &listed, now, &settings, &BTreeSet::new());
+        let first = plan(Table::Logs, &listed, now, &settings, &Seen::new());
         assert!(first.delete.is_empty(), "{:?}", first.delete);
-        assert_eq!(first.covered, BTreeSet::from([listed[2].key.clone()]));
+        assert_eq!(keys(&first.covered), [listed[2].key.clone()]);
         // The raw files are still live, so they merge again.
         assert_eq!(first.merges.len(), 1);
         assert_eq!(
             first.merges[0].keys,
             vec![listed[0].key.clone(), listed[1].key.clone()]
         );
-        let second = plan(Table::Logs, &listed, now, &settings, &first.covered);
+        let later = now + COVERED_GRACE_NS;
+        let second = plan(Table::Logs, &listed, later, &settings, &first.covered);
         assert_eq!(second.delete, vec![listed[2].key.clone()]);
 
         // One still being written when a pass looks, whole at the next,
         // stays.
         let whole = file(Table::Logs, 0, 1, 2, Level::Compacted, 50);
-        let later = plan(Table::Logs, &[whole], now, &settings, &first.covered);
-        assert!(later.delete.is_empty(), "{:?}", later.delete);
+        let whole_later = plan(Table::Logs, &[whole], later, &settings, &first.covered);
+        assert!(whole_later.delete.is_empty(), "{:?}", whole_later.delete);
     }
 
     #[test]
@@ -463,7 +493,7 @@ mod tests {
             file(Table::Metrics, 24 * 7 + 5, 1, 1, Level::Raw, 1), // recent: compact
             file(Table::Metrics, 24 * 7 + 5, 1, 2, Level::Raw, 1),
         ];
-        let plan = plan(Table::Metrics, &listed, now, &settings, &BTreeSet::new());
+        let plan = plan(Table::Metrics, &listed, now, &settings, &Seen::new());
         let levels: Vec<(Level, usize)> = plan
             .merges
             .iter()

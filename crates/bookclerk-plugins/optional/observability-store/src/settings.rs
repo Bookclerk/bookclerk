@@ -6,6 +6,9 @@ use crate::schema::Table;
 
 /// The largest size cap and cache a setting may ask for: 1 TiB, in MiB.
 const MAX_CAP_MIB: u64 = 1_048_576;
+/// Largest `cache_mib`: below the host's largest disk grant (4096 MiB),
+/// with room for the rest of the plugin's folder.
+pub const MAX_CACHE_MIB: u64 = 3_072;
 
 /// How the store keeps what it receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +31,9 @@ pub struct StoreSettings {
     /// Most MiB of metric files kept; 0 for no cap.
     pub metrics_max_mib: u64,
     /// Local disk the store may fill with copies of files it read or
-    /// wrote, in MiB; 0 turns the cache off.
+    /// wrote, in MiB; 0 turns the cache off. It counts toward the plugin's
+    /// disk grant, so the default leaves room under the host's default
+    /// grant of 512 MiB, and it never passes [`MAX_CACHE_MIB`].
     pub cache_mib: u64,
 }
 
@@ -43,7 +48,7 @@ impl Default for StoreSettings {
             logs_max_mib: 1_024,
             spans_max_mib: 1_024,
             metrics_max_mib: 1_024,
-            cache_mib: 512,
+            cache_mib: 256,
         }
     }
 }
@@ -72,7 +77,7 @@ impl StoreSettings {
             logs_max_mib: read("logs_max_mib", defaults.logs_max_mib, 0, MAX_CAP_MIB),
             spans_max_mib: read("traces_max_mib", defaults.spans_max_mib, 0, MAX_CAP_MIB),
             metrics_max_mib: read("metrics_max_mib", defaults.metrics_max_mib, 0, MAX_CAP_MIB),
-            cache_mib: read("cache_mib", defaults.cache_mib, 0, MAX_CAP_MIB),
+            cache_mib: read("cache_mib", defaults.cache_mib, 0, MAX_CACHE_MIB),
         }
     }
 
@@ -128,7 +133,7 @@ mod tests {
         assert_eq!(settings.retention_days(Table::Metrics), 30);
         assert_eq!(settings.memory_bytes(), 1024 * 1024 * 1024);
         assert_eq!(settings.max_bytes(Table::Logs), Some(1 << 30));
-        assert_eq!(settings.cache_bytes(), 512 << 20);
+        assert_eq!(settings.cache_bytes(), 256 << 20);
         let off = StoreSettings::from_config(
             br#"{"traces_max_mib":0,"metrics_max_mib":2,"cache_mib":0,"logs_max_mib":9999999}"#,
         );

@@ -20,9 +20,10 @@
 //! (compacted) keeps every row, `h` (hourly) holds metrics rolled up to one
 //! point per series and hour. A merged file with sequence number `S`
 //! covers every file of its writer and hour numbered `S` or lower, so a
-//! query reads it instead of them ([`live_files`]) and the pass deletes
-//! what it covers one pass later, after any query that listed the old
-//! files has finished. Everything here is sans-IO.
+//! query reads it instead of them ([`live_files`]). A later pass deletes
+//! what it covers once a pass's listing has shown it covered for at least
+//! [`crate::maintenance::COVERED_GRACE_NS`], after any query that listed
+//! the old files has finished. Everything here is sans-IO.
 
 use bytes::Bytes;
 use chrono::{DateTime, Datelike, Timelike, Utc};
@@ -313,6 +314,17 @@ pub fn live_files(names: &[FileName]) -> Coverage {
     coverage
 }
 
+/// Whether `merged` covers `other`: both are of one writer, table and hour,
+/// and `merged` is a merged file that ranks higher ([`live_files`]).
+#[must_use]
+pub fn covers(merged: &FileName, other: &FileName) -> bool {
+    merged.level != Level::Raw
+        && merged.table == other.table
+        && merged.writer == other.writer
+        && merged.hour_ns() == other.hour_ns()
+        && rank(other) < rank(merged)
+}
+
 /// The day folders a query of `[start_ns, end_ns)` lists, oldest first.
 #[must_use]
 pub fn day_prefixes(table: Table, start_ns: i64, end_ns: i64) -> Vec<String> {
@@ -419,6 +431,25 @@ pub fn read_parquet(
     bytes: Bytes,
     budget: &mut usize,
 ) -> Result<Vec<RecordBatch>, FileError> {
+    read_parquet_in(table, key, bytes, budget, None)
+}
+
+/// [`read_parquet`], keeping only the rows whose time is in `keep`
+/// (`[start, end)` in nanoseconds; `None` keeps every row). Each batch is
+/// cut to its kept rows before it counts against `budget`, so a narrow
+/// query over a file of many large rows holds only what it keeps (one
+/// batch at a time is decoded whole).
+///
+/// # Errors
+///
+/// As [`read_parquet`], and [`FileError::Arrow`] when filtering fails.
+pub fn read_parquet_in(
+    table: Table,
+    key: &str,
+    bytes: Bytes,
+    budget: &mut usize,
+    keep: Option<(i64, i64)>,
+) -> Result<Vec<RecordBatch>, FileError> {
     let builder = ParquetRecordBatchReaderBuilder::try_new(bytes.clone())?;
     if builder.schema().fields() != table.schema().fields() {
         return Err(FileError::Schema(key.into()));
@@ -434,7 +465,13 @@ pub fn read_parquet(
     let reader = builder.with_batch_size(batch_rows).build()?;
     let mut batches = Vec::new();
     for batch in reader {
-        let batch = batch?;
+        let mut batch = batch?;
+        if let Some((start, end)) = keep {
+            batch = filter_range(table, &batch, start, end)?;
+            if batch.num_rows() == 0 {
+                continue;
+            }
+        }
         *budget = budget
             .checked_sub(batch.get_array_memory_size())
             .ok_or(FileError::TooLarge)?;
