@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import {
   ABA_LISTS,
+  APPLE_LISTS,
   MAX_AUTHORS,
   MAX_ENTRIES,
   MAX_TEXT,
@@ -47,6 +48,34 @@ test("feeds are listed per source turned on, as weekly print bestsellers", () =>
   const ids = both.map((f) => f.feedId);
   assert.equal(new Set(ids).size, ids.length);
   for (const id of ids) assert.match(id, /^[a-z0-9._-]{1,64}$/);
+});
+
+test("Apple charts are daily feeds of their own carrier and country", () => {
+  const apple = feedsOf(["apple"], { country: "fr", language: "fr" });
+  assert.equal(apple.length, APPLE_LISTS.length);
+  assert.deepEqual(
+    apple.map((f) => [f.feedId, f.title, f.mediaKinds, f.regions, f.languages]),
+    [
+      ["apple-audiobooks", "Apple Books Top Audiobooks", ["audio"], ["fr"], ["fr"]],
+      ["apple-paid-ebooks", "Apple Books Top Paid Ebooks", ["ebook"], ["fr"], ["fr"]],
+      ["apple-free-ebooks", "Apple Books Top Free Ebooks", ["ebook"], ["fr"], ["fr"]],
+    ],
+  );
+  assert.ok(apple.every((f) => f.refreshEveryHours === 24));
+  // The other sources stay United States lists in English.
+  assert.deepEqual(feedsOf(["nyt"], { country: "fr", language: "fr" })[0]?.regions, ["us"]);
+  assert.equal(parseFeedId("apple-free-ebooks")?.list.mediaKind, "ebook");
+});
+
+test("an audiobook entry is a narration with its source's product id", () => {
+  const entry = feedEntry(
+    { rank: 1, isbn: "9781954118812", productId: "42", title: "T", authors: "A" },
+    "Top Audiobooks",
+    "audio",
+  );
+  assert.equal(entry.hit.productId, "42");
+  assert.equal(entry.hit.mediaKind, "audio");
+  assert.equal(entry.hit.expressionKind, "narration");
 });
 
 test("feed ids parse back to their source and list", () => {
