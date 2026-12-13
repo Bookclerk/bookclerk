@@ -2816,9 +2816,12 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    also leaves the fetch incomplete. A feed the store answers to its last
    page with no audio entries is stored as an empty answer, so its old
    entries leave the shelf at once. A store answer whose cache write fails
-   leaves the fetch incomplete too, so the saved candidates stay. Each audio entry becomes a candidate whose origin is
+   leaves the fetch incomplete too, so the saved candidates stay. Each audio entry of a store that sells becomes a candidate whose origin is
    `on {feed title}` and whose `rank_hint` is its list rank. A print or
-   ebook entry recommends its work instead: a finished read writes each
+   ebook entry, and every entry of a catalog-only storefront (one whose
+   `portalAuthMode` is `none`, so nothing on it can be bought, such as an
+   audiobook chart from the `bestsellers` plugin), recommends its work
+   instead: a finished read writes each
    entry that carries a valid ISBN to `store_feed_works` (position, rank,
    ISBN-13, title and authors), and an entry without one is no
    recommendation. The ISBN also joins the

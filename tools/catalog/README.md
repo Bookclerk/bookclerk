@@ -14,38 +14,44 @@ plugin. The design is in the
 
 ## What is here
 
-| File                         | What it does                                                                                          |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `worker.ts`                  | The Worker: health check, `robots.txt`, the batched lookup, autocomplete, records, vectors and MCP    |
-| `access.ts`                  | Signed access tokens and their tiers                                                                  |
-| `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                              |
-| `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                             |
-| `ids.ts`                     | Catalog ids: minting, text form, buckets                                                              |
-| `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN) and index keys                        |
-| `names.ts`                   | Name normalization and the exact and phonetic keys of the name index                                  |
-| `name-request.ts`            | Sans-IO parser for autocomplete request bodies                                                        |
-| `name-runs.ts`               | Sorted name entries the import writes between steps, with sparse indexes                              |
-| `name-files.ts`              | The autocomplete files as Parquet: writing and prefix reads by row group                              |
-| `name-import.ts`             | The import's autocomplete and record phases: merge, plan, partition                                   |
-| `records.ts`                 | Catalog records: what an edition, work or person record holds, and the records route's answers        |
-| `vector-files.ts`            | Work vectors as Parquet: int8 quantizing, writing, prefix reads and the vector manifest               |
-| `vector-request.ts`          | Sans-IO parser for vector request bodies                                                              |
-| `vector-pack.ts`             | Packs an embedding job's output lines into vector files                                               |
-| `work-texts.ts`              | The text each work is embedded from                                                                   |
-| `mcp-request.ts`             | Sans-IO checks of an MCP POST: JSON-RPC body and transport headers                                    |
-| `mcp-tools.ts`               | The MCP tools' descriptions and argument checks                                                       |
-| `mcp-server.ts`              | Answers MCP discovery, the tool list and tool calls over the catalog files                            |
-| `ol-dump.ts`                 | Sans-IO parser for Open Library dump lines                                                            |
-| `wikidata-dump.ts`           | Sans-IO parser and text filters for Wikidata dump lines                                               |
-| `inflate.ts`                 | Resumable gzip decoder that stops at DEFLATE block boundaries                                         |
-| `parquet-index.ts`           | The identifier index as Parquet files: writing and lookups by row group                               |
-| `index-runs.ts`              | Packed, sorted index rows the import writes between steps                                             |
-| `ol-import.ts`               | The Open Library import's steps: decode (editions, then authors and works), merge, partition, publish |
-| `import-workflow.ts`         | The import as a Workflow, over the bucket and HTTP range reads                                        |
-| `scripts/measure-dump.ts`    | Measures decoding, parsing and the index on a dump sample                                             |
-| `scripts/export-texts.ts`    | Writes each work's embedding text from a generation's record files                                    |
-| `scripts/pack-vectors.ts`    | Packs an embedding job's vectors into files and prints the manifest entry                             |
-| `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people and series they link to                               |
+| File                         | What it does                                                                                              |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `worker.ts`                  | The Worker: health check, `robots.txt`, the batched lookup, autocomplete, records, vectors, facts and MCP |
+| `access.ts`                  | Signed access tokens and their tiers                                                                      |
+| `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                                  |
+| `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                                 |
+| `ids.ts`                     | Catalog ids: minting, text form, buckets                                                                  |
+| `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN) and index keys                            |
+| `names.ts`                   | Name normalization and the exact and phonetic keys of the name index                                      |
+| `name-request.ts`            | Sans-IO parser for autocomplete request bodies                                                            |
+| `name-runs.ts`               | Sorted name entries the import writes between steps, with sparse indexes                                  |
+| `name-files.ts`              | The autocomplete files as Parquet: writing and prefix reads by row group                                  |
+| `name-import.ts`             | The import's autocomplete and record phases: merge, plan, partition                                       |
+| `records.ts`                 | Catalog records: what an edition, work or person record holds, and the records route's answers            |
+| `vector-files.ts`            | Work vectors as Parquet: int8 quantizing, writing, prefix reads and the vector manifest                   |
+| `vector-request.ts`          | Sans-IO parser for vector request bodies                                                                  |
+| `vector-pack.ts`             | Packs an embedding job's output lines into vector files                                                   |
+| `work-texts.ts`              | The text each work is embedded from                                                                       |
+| `mcp-request.ts`             | Sans-IO checks of an MCP POST: JSON-RPC body and transport headers                                        |
+| `mcp-tools.ts`               | The MCP tools' descriptions and argument checks                                                           |
+| `mcp-server.ts`              | Answers MCP discovery, the tool list and tool calls over the catalog files                                |
+| `ol-dump.ts`                 | Sans-IO parser for Open Library dump lines                                                                |
+| `wikidata-dump.ts`           | Sans-IO parser and text filters for Wikidata dump lines                                                   |
+| `wikidata-facts.ts`          | Wikidata facts filed under identifier index keys, their files, manifest and answers                       |
+| `inflate.ts`                 | Resumable gzip decoder that stops at DEFLATE block boundaries                                             |
+| `parquet-index.ts`           | The identifier index as Parquet files: writing and lookups by row group                                   |
+| `index-runs.ts`              | Packed, sorted index rows the import writes between steps                                                 |
+| `ol-import.ts`               | The Open Library import's steps: decode (editions, then authors and works), merge, partition, publish     |
+| `import-workflow.ts`         | The import as a Workflow, over the bucket and HTTP range reads                                            |
+| `scripts/measure-dump.ts`    | Measures decoding, parsing and the index on a dump sample                                                 |
+| `scripts/export-texts.ts`    | Writes each work's embedding text from a generation's record files                                        |
+| `scripts/pack-vectors.ts`    | Packs an embedding job's vectors into files and prints the manifest entry                                 |
+| `scripts/filter-wikidata.ts` | Filters a Wikidata dump to books and the people, series, genres and awards they link to                   |
+| `wikidata-job-protocol.ts` | What the Wikidata import object and job say to each other, and the object's steps |
+| `wikidata-import.ts` | The Durable Object that runs the Wikidata import job in its Container |
+| `Dockerfile` | The Wikidata import job's Container image |
+| `scripts/wikidata-job.ts` | The Wikidata import job inside its Container: runs the filter and the pack, serves the files |
+| `scripts/pack-wikidata.ts`   | Packs the filtered Wikidata entities into facts files and their manifest                                  |
 
 ## Develop
 

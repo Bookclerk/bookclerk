@@ -4,11 +4,12 @@
  *
  * Exports the `storefront` entrypoint `plugin.toml` declares, answering
  * only `health`, `listFeeds` and `readFeed`; the SDK defaults refuse the
- * rest. Each source is a setting the operator turns on: the New York Times
- * lists (with an API key) and the American Booksellers Association's
- * national Indie Bestseller lists. Entries are print editions named by
- * their ISBN-13; the host places them under their works and finds their
- * audiobooks (see `docs/adr/storefront-feeds.md`).
+ * rest. Each source is a setting the operator turns on: the American
+ * Booksellers Association's national Indie Bestseller lists and the Apple
+ * Books top charts of one country.
+ * Entries are editions named by their ISBN-13; the host places them under
+ * their works and finds their audiobooks (see
+ * `docs/adr/storefront-feeds.md`).
  */
 
 import {
@@ -24,41 +25,48 @@ import {
 import type { Env } from "../bookclerk-configuration.js";
 
 import { ABA_URL, MAX_PAGE_BYTES, abaLists } from "./aba.ts";
+import {
+  APPLE_COUNTRIES,
+  appleChart,
+  appleChartUrl,
+  appleListEntries,
+  appleLookupUrl,
+  lookedUpEbooks,
+  type AppleChart,
+} from "./apple.ts";
 import { feedEntry, feedsOf, parseFeedId, type ListEntry, type SourceId } from "./lists.ts";
-import { nytList, nytListUrl } from "./nyt.ts";
 import { VERSION } from "./version.ts";
 
 /** How one request is made; tests pass their own. */
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
 
-/** The instance's settings, read from `CONFIG` and `SECRETS`. */
+/** The instance's settings, read from `CONFIG`. */
 export interface Settings {
-  /** Whether the New York Times lists are on. */
-  nyt: boolean;
-  /** The New York Times API key, when set. */
-  nytApiKey?: string;
   /** Whether the ABA lists are on. */
   aba: boolean;
+  /** Whether the Apple Books charts are on. */
+  apple: boolean;
+  /** The Apple storefront country read (a key of `APPLE_COUNTRIES`). */
+  appleCountry: string;
 }
 
 /**
  * The settings `env` carries. A source is on only when its setting is
- * `true`; the New York Times also needs its key.
+ * `true`.
  *
  * @param env - The bindings.
  * @returns The settings.
  */
-export function settingsOf(env: {
-  CONFIG?: Record<string, unknown>;
-  SECRETS?: Record<string, string>;
-}): Settings {
+export function settingsOf(env: { CONFIG?: Record<string, unknown> }): Settings {
   const config = env.CONFIG ?? {};
-  const key = env.SECRETS?.["nyt_api_key"]?.trim();
+  const country = config["apple_country"];
   const out: Settings = {
-    nyt: config["nyt_enabled"] === true,
     aba: config["aba_enabled"] === true,
+    apple: config["apple_enabled"] === true,
+    // An unknown country reads the United States charts.
+    appleCountry:
+      typeof country === "string" && Object.hasOwn(APPLE_COUNTRIES, country) ? country : "us",
   };
-  if (key !== undefined && key !== "") out.nytApiKey = key;
   return out;
 }
 
@@ -70,10 +78,17 @@ export function settingsOf(env: {
  */
 export function enabledSources(settings: Settings): SourceId[] {
   const out: SourceId[] = [];
-  if (settings.nyt && settings.nytApiKey !== undefined) out.push("nyt");
   if (settings.aba) out.push("aba");
+  if (settings.apple) out.push("apple");
   return out;
 }
+
+/** The RSS chart each Apple feed reads. */
+const APPLE_CHARTS: Record<string, AppleChart> = {
+  audiobooks: "topaudiobooks",
+  "paid-ebooks": "toppaidebooks",
+  "free-ebooks": "topfreeebooks",
+};
 
 /**
  * The failure a non-success HTTP status is.
@@ -108,7 +123,73 @@ async function bodyText(response: Response, limit: number): Promise<string> {
 }
 
 /**
- * Reads one feed whole: one request to its source.
+ * The JSON body of `response`, read as {@link bodyText} reads it.
+ *
+ * @param response - The response.
+ * @param source - Which source answered, for the error.
+ * @returns The parsed body.
+ * @throws {PluginError} `payload_too_large` past the page limit, and
+ *   `unavailable` when the body is no JSON.
+ */
+async function bodyJson(response: Response, source: string): Promise<unknown> {
+  const text = await bodyText(response, MAX_PAGE_BYTES);
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw PluginError.fromWire("unavailable", `${source} answered no JSON`);
+  }
+}
+
+/**
+ * One Apple Books chart: the chart, then, for an ebook chart, one lookup
+ * of its cover ISBNs that keeps the ones Apple confirms.
+ *
+ * @param settings - The instance's settings.
+ * @param list - The feed's list name.
+ * @param init - The request options.
+ * @param fetcher - How requests are made.
+ * @returns The entries with an ISBN, and the chart's date.
+ * @throws {PluginError} The chart's or the lookup's HTTP failures, and
+ *   `unavailable` for an answer that is no chart.
+ */
+async function readAppleChart(
+  settings: Settings,
+  list: string,
+  init: RequestInit,
+  fetcher: Fetcher,
+): Promise<{ entries: ListEntry[]; date?: string }> {
+  const chart = APPLE_CHARTS[list];
+  if (chart === undefined) throw PluginError.fromWire("not_found", `no Apple chart ${list}`);
+  const response = await fetcher(appleChartUrl(settings.appleCountry, chart), init);
+  if (!response.ok) throw statusError("Apple Books", response.status);
+  const page = appleChart(await bodyJson(response, "Apple Books"));
+  if (page === undefined)
+    throw PluginError.fromWire("unavailable", "Apple Books answered no chart");
+  let confirmed: Set<string> | undefined;
+  if (chart !== "topaudiobooks") {
+    const isbns = page.entries.flatMap((e) => (e.coverIsbn === undefined ? [] : [e.coverIsbn]));
+    confirmed = new Set();
+    if (isbns.length > 0) {
+      const lookup = await fetcher(appleLookupUrl(settings.appleCountry, isbns), init);
+      if (!lookup.ok) throw statusError("Apple Books", lookup.status);
+      confirmed = lookedUpEbooks(await bodyJson(lookup, "Apple Books"));
+      // An error body is no answer: failing keeps the last stored chart
+      // rather than storing one that confirms nothing.
+      if (confirmed === undefined) {
+        throw PluginError.fromWire("unavailable", "Apple Books answered no lookup");
+      }
+    }
+  }
+  const out: { entries: ListEntry[]; date?: string } = {
+    entries: appleListEntries(page.entries, confirmed),
+  };
+  if (page.listDate !== undefined) out.date = page.listDate;
+  return out;
+}
+
+/**
+ * Reads one feed whole: one request to its source (two for an Apple
+ * ebook chart).
  *
  * @param settings - The instance's settings.
  * @param params - Which feed; only the first page exists.
@@ -134,22 +215,10 @@ export async function readList(
   };
   let entries: ListEntry[];
   let date: string | undefined;
-  if (feed.source === "nyt") {
-    const response = await fetcher(nytListUrl(feed.list.name, settings.nytApiKey ?? ""), init);
-    if (!response.ok) throw statusError("The New York Times", response.status);
-    let body: unknown;
-    try {
-      body = JSON.parse(await bodyText(response, MAX_PAGE_BYTES));
-    } catch (err) {
-      if (err instanceof PluginError) throw err;
-      throw PluginError.fromWire("unavailable", "The New York Times answered no JSON");
-    }
-    const list = nytList(body);
-    if (list === undefined) {
-      throw PluginError.fromWire("unavailable", "The New York Times answered no list");
-    }
-    entries = list.entries;
-    date = list.listDate;
+  if (feed.source === "apple") {
+    const chart = await readAppleChart(settings, feed.list.name, init, fetcher);
+    entries = chart.entries;
+    date = chart.date;
   } else {
     const response = await fetcher(ABA_URL, init);
     if (!response.ok) throw statusError("IndieBound", response.status);
@@ -162,7 +231,9 @@ export async function readList(
     entries = list;
     date = lists.listDate;
   }
-  const page: FeedPage = { entries: entries.map((e) => feedEntry(e, feed.list.title)) };
+  const page: FeedPage = {
+    entries: entries.map((e) => feedEntry(e, feed.list.title, feed.list.mediaKind)),
+  };
   if (date !== undefined) page.listDate = date;
   return page;
 }
@@ -184,7 +255,13 @@ export class Storefront extends StorefrontEntrypoint<Env> {
    * @returns The feeds; none until a source is turned on.
    */
   override listFeeds(): Promise<FeedList> {
-    return Promise.resolve({ feeds: feedsOf(enabledSources(settingsOf(this.env))) });
+    const settings = settingsOf(this.env);
+    return Promise.resolve({
+      feeds: feedsOf(enabledSources(settings), {
+        country: settings.appleCountry,
+        language: APPLE_COUNTRIES[settings.appleCountry] ?? "en",
+      }),
+    });
   }
 
   /**

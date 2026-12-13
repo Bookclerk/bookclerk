@@ -466,9 +466,7 @@ book-related items: those with an Open Library ID (P648) or an ISBN (P212,
 P957), and the people and series they link to. It adds what Open Library
 is weak on: series and their order (P179, P1545), Wikipedia articles,
 authority ids for people (VIAF P214, ISNI P213), awards (P166), genres
-(P136) and original publication dates (P577). The filtered result is a
-few hundred MB of Parquet, joined to the catalog's records by Open Library
-id and ISBN, and each value becomes a claim whose source is Wikidata.
+(P136) and original publication dates (P577).
 
 `wikidata-dump.ts` reads the dump's lines. A book is an item with an ISBN
 or an Open Library edition or work id; an author's Open Library id makes
@@ -477,15 +475,55 @@ label, English Wikipedia title, instance-of classes, identifiers,
 authors, series with their ordinals, genres, awards, the earliest
 publication date at the precision given, and VIAF ids and ISNIs;
 deprecated statements are dropped. The first pass keeps books, the second
-the people and series they link to, which `entityIdHint` finds without
-parsing the line. `scripts/filter-wikidata.ts` runs both passes over a
-local copy of the dump, to measure the filter and check its output before
-the import runs as a Workflow.
+the people, series, genres and awards they link to, which `entityIdHint`
+finds without parsing the line.
+
+The import does not join Wikidata to catalog ids. `wikidata-facts.ts`
+files each book's facts under the index key of every ISBN and Open
+Library edition and work id it carries, and each person's under their
+Open Library author ids, with the labels of a book's authors, series,
+genres and awards written into its facts. The facts files use the record
+layout (hex key, facts JSON of at most 32 KB, 250-row groups) under
+`wikidata/<generation>/`, with their own manifest,
+`wikidata/manifest.json`, because the full pass runs on its own schedule.
+Since the keys are index keys, the facts share the identifier index's
+20-bit prefixes: `POST /catalog/v1/facts` takes the same body as the
+lookup and answers every identifier's facts under each prefix, so a node
+that knows an identifier reads its facts with one more request and the
+Worker still learns only the prefix. As with records, each prefix reads
+at most two row groups and 500 entries of its own, and `truncated` lists
+any prefix cut short. Turning the facts into claims on
+catalog records waits for the claims layer.
+
+The dump inflates to about 1.5 TB of JSON lines, about 94,000 decoding
+steps of 16 MB, far past one Workflow instance's 10,000 steps, so the
+pass runs as one job in a Container (standard-2: 1 vCPU, 6 GiB, 12 GB
+disk) instead. `scripts/filter-wikidata.ts` streams the dump twice and
+writes `books.jsonl` and `linked.jsonl`, then `scripts/pack-wikidata.ts`
+sorts the entries in spilled runs, merges them into facts files and
+writes the manifest last. The same scripts run on a workstation to
+measure the filter.
+
+The Worker's cron starts a run at 04:00 UTC on the 2nd of January, May
+and September. The `WikidataImport` Durable Object (`wikidata-import.ts`)
+starts the Container from `tools/catalog/Dockerfile` and posts the dump URL
+and generation to the job (`scripts/wikidata-job.ts`), which runs both
+scripts on the Container's own disk. The object polls the job every ten
+minutes; once it is done, the object reads the manifest and each facts
+file from the job and writes them to the bucket through its own R2
+binding, sixteen files per step and the manifest last, so readers never
+see a manifest whose files are missing. The Container holds no bucket
+credentials, and dumps are only taken from `dumps.wikimedia.org`. The
+object treats the job's replies as untrusted, since the job processes
+untrusted dump bytes: it parses each status, checks the manifest, and
+copies only the files the manifest lists, at their listed sizes. A job
+that fails, restarts or stops leaves the previous facts generation live.
 
 To keep it cheap:
 
-- The dump is copied into R2 once per run and deleted afterwards, so
-  Workflow steps read it from R2, not from Wikimedia's servers.
+- The job streams the dump from Wikimedia's servers, once for each of
+  the two filter passes, and nothing of the dump is stored in R2; only
+  the facts files are.
 - A plain text check for the identifier properties skips every entity
   that cannot be a book before its JSON is parsed; only a few million of
   more than 110 million items survive.
@@ -494,8 +532,10 @@ To keep it cheap:
   that changed.
 
 A full pass is about 6 to 10 CPU-hours (estimated from the decoder's
-measured speed), about a dollar a month averaged over four months at
-Workers' CPU pricing.
+measured speed). That is more than one month's included Container
+allowance, so a pass costs about one to two dollars at Containers'
+CPU and memory rates, well under a dollar a month averaged over four
+months.
 
 ### Podcast Index import
 

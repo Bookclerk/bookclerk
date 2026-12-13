@@ -1704,11 +1704,13 @@ Each entry is `{ rank, previousRank?, weeksOnList?, hit }`. `rank` is
 identifiers the list carries (ISBN, ASIN, Open Library ids) and its
 `mediaKind` (a print list's entries are `print`). Leave `rankHint` at 0:
 the feed's own rank is the order. The shelf places an entry by its store
-edition (your storefront and `productId`). An audio entry is recorded as
-a catalog listing like any search hit, so the catalog resolver joins it
-to a work by its identifiers or, with none that match, by a unique title
-and author match. A print or ebook entry with an ISBN is a work
-recommendation: the host records it, asks the metadata providers'
+edition (your storefront and `productId`). An audio entry from a
+storefront that sells is recorded as a catalog listing like any search
+hit, so the catalog resolver joins it to a work by its identifiers or,
+with none that match, by a unique title and author match. A print or
+ebook entry with an ISBN, and any entry with an ISBN from a catalog-only
+storefront (an audiobook chart included, since nothing on it can be
+bought), is a work recommendation: the host records it, asks the metadata providers'
 [`editions`](#metadata-providers) which work the ISBN's edition belongs
 to and which audio editions that work has, and asks the storefronts that
 look ISBNs up (`detailByIsbn`) about those audio editions. Entries reach
@@ -1743,9 +1745,10 @@ one from its first page, up to 100 entries over at most five pages, again
 once its `refreshEveryHours` have passed. A page that fails fails the
 whole read; the last answer stays. A
 store that declares `catalog.feeds` is not asked `listDeals`. Each feed
-becomes its own shelf in rank order. For now only `audio` entries reach a
-shelf; print and ebook entries are skipped until feed entries are matched
-as works (see the [storefront feeds ADR](../adr/storefront-feeds.md)).
+becomes its own shelf in rank order. Discover shows audiobooks: audio
+entries a store sells reach the shelf as they are, and work
+recommendations reach it through the audio editions their lookups find
+(see the [storefront feeds ADR](../adr/storefront-feeds.md)).
 
 #### Declaring media
 

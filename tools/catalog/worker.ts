@@ -13,10 +13,18 @@ import { keyBytes, type RecordAnswer } from "./records.ts";
 import { formatId } from "./ids.ts";
 import { parseVectorManifest, VECTOR_MANIFEST_KEY, type VectorManifest } from "./vector-files.ts";
 import { MAX_VECTOR_BODY, parseVectorRequest } from "./vector-request.ts";
+import {
+  FACTS_MANIFEST_KEY,
+  parseFactManifest,
+  type FactAnswer,
+  type FactManifest,
+} from "./wikidata-facts.ts";
 import { MAX_MCP_BODY, parseMcpRequest } from "./mcp-request.ts";
 import { answerMcp } from "./mcp-server.ts";
+import type { WikidataImport } from "./wikidata-import.ts";
 import {
   FooterCache,
+  lookupFacts,
   lookupNames,
   lookupPrefixes,
   lookupRecords,
@@ -43,6 +51,9 @@ export const RECORDS_PATH = `${BASE_PATH}/v1/records`;
 /** Path of the vectors route. */
 export const VECTORS_PATH = `${BASE_PATH}/v1/vectors`;
 
+/** Path of the Wikidata facts route. */
+export const FACTS_PATH = `${BASE_PATH}/v1/facts`;
+
 /** Path of the MCP endpoint. */
 export const MCP_PATH = `${BASE_PATH}/mcp`;
 
@@ -67,6 +78,22 @@ export interface Env {
   readonly LIMIT_CONTRIBUTOR: RateLimiter;
   /** Rate limit for steward tokens. */
   readonly LIMIT_STEWARD: RateLimiter;
+  /** The Wikidata import's object, bound where the import is deployed. */
+  readonly WIKIDATA_IMPORT?: DurableObjectNamespace<WikidataImport>;
+}
+
+/** The Wikidata dump each scheduled run reads. */
+export const WIKIDATA_DUMP_URL =
+  "https://dumps.wikimedia.org/wikidatawiki/entities/latest-all.json.gz";
+
+/**
+ * The facts generation a scheduled run writes.
+ *
+ * @param time - The run's scheduled time, milliseconds since the epoch.
+ * @returns `wd-YYYY-MM-DD` in UTC.
+ */
+export function wikidataGeneration(time: number): string {
+  return `wd-${new Date(time).toISOString().slice(0, 10)}`;
 }
 
 /** What a request handler needs besides the bindings; tests replace it. */
@@ -184,6 +211,31 @@ async function liveVectorManifest(env: Env, now: number): Promise<VectorManifest
   return manifest;
 }
 
+/** The facts manifest last read, and when. */
+let factCache: { manifest: FactManifest | undefined; at: number } | undefined;
+
+/**
+ * The live Wikidata facts manifest, read again after MANIFEST_TTL seconds.
+ *
+ * @param env - Bindings.
+ * @param now - Current time in seconds.
+ * @returns The manifest, or undefined when there is none or it is malformed.
+ */
+async function liveFactManifest(env: Env, now: number): Promise<FactManifest | undefined> {
+  if (factCache !== undefined && now - factCache.at < MANIFEST_TTL) return factCache.manifest;
+  let manifest: FactManifest | undefined;
+  const object = await env.CATALOG.get(FACTS_MANIFEST_KEY);
+  if (object !== null) {
+    try {
+      manifest = parseFactManifest(await object.json());
+    } catch {
+      manifest = undefined;
+    }
+  }
+  factCache = { manifest, at: now };
+  return manifest;
+}
+
 /**
  * Bytes as base64.
  *
@@ -262,6 +314,33 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
     if (found.truncated) truncated.push(formatPrefix(prefix));
   }
   return json({ generation: manifest.generation, records: out, truncated }, 200);
+}
+
+/**
+ * Answers a batch of Wikidata facts reads: the body is a lookup body, and
+ * the prefixes are the same 20-bit index key prefixes the lookup takes.
+ *
+ * @param request - The POST request.
+ * @param env - Bindings.
+ * @param deps - Block reader and clock.
+ * @returns The response: the facts under each prefix.
+ */
+async function facts(request: Request, env: Env, deps: Deps): Promise<Response> {
+  const now = deps.now();
+  const body = await authorizedBody(request, env, now, MAX_BODY);
+  if (body instanceof Response) return body;
+  const parsed = parseLookupRequest(body);
+  if (!parsed.ok) return json({ error: parsed.reason }, 400);
+  const manifest = await liveFactManifest(env, now);
+  if (manifest === undefined) return reply("facts not loaded\n", 503);
+  const results = await lookupFacts(parsed.request.prefixes, manifest, deps.readBlock, footers);
+  const out: Record<string, FactAnswer[]> = {};
+  const truncated: string[] = [];
+  for (const [prefix, found] of results) {
+    out[formatPrefix(prefix)] = found.facts;
+    if (found.truncated) truncated.push(formatPrefix(prefix));
+  }
+  return json({ generation: manifest.generation, facts: out, truncated }, 200);
 }
 
 /**
@@ -417,6 +496,7 @@ const POST_ROUTES: ReadonlyMap<
   [NAMES_PATH, names],
   [RECORDS_PATH, records],
   [VECTORS_PATH, vectors],
+  [FACTS_PATH, facts],
   [MCP_PATH, mcp],
 ]);
 
@@ -490,6 +570,17 @@ export default {
   fetch(request: Request, env: Env): Promise<Response> {
     return handle(request, env);
   },
+  // The cron in wrangler.toml fires every four months; the object ignores
+  // a start while a run is going, apart from giving a run whose ticks
+  // stopped a new one.
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    if (env.WIKIDATA_IMPORT === undefined) return;
+    await env.WIKIDATA_IMPORT.getByName("wikidata").begin(
+      WIKIDATA_DUMP_URL,
+      wikidataGeneration(controller.scheduledTime),
+    );
+  },
 } satisfies ExportedHandler<Env>;
 
 export { OpenLibraryImport } from "./import-workflow.ts";
+export { WikidataImport } from "./wikidata-import.ts";

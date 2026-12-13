@@ -1,0 +1,322 @@
+// Wikidata facts keyed by the identifiers they belong to
+// (docs/adr/global-catalog.md#wikidata-import).
+//
+// The import does not join Wikidata to catalog ids while it runs. Each book
+// it keeps is filed under the index key of every identifier it carries (an
+// ISBN, an Open Library edition or work id), and each person under their
+// Open Library author id, so the facts sit in the same 20-bit prefixes as
+// the identifier index and a reader that already knows an identifier finds
+// them with one more prefix read. A book's facts carry the labels of its
+// authors, series, genres and awards from the second pass, so a reader
+// needs no further lookup. Sans-IO: entities in, name-run entries out;
+// files and manifest out of the import, answers out of read entries.
+//
+// The facts have their own manifest, wikidata/manifest.json, because the
+// full Wikidata pass runs every four months, not with each Open Library
+// generation. The manifest is written by a job outside the Worker, so the
+// Worker validates it as untrusted (wikidata-manifest.fuzz.test.ts).
+
+import { compareBytes, indexKey, type Identifier } from "./identifiers.ts";
+import type { NameFile } from "./name-files.ts";
+import type { NameEntry } from "./name-runs.ts";
+import { RECORD_BYTES, RECORD_KINDS, recordKey } from "./records.ts";
+import type { WikidataEntity } from "./wikidata-dump.ts";
+
+/** Object key of the facts manifest. */
+export const FACTS_MANIFEST_KEY = "wikidata/manifest.json";
+
+/** A generation name: lowercase letters, digits and dashes. */
+export const FACTS_GENERATION_PATTERN = /^[a-z0-9-]{1,40}$/;
+
+/** Most files a facts manifest may list. */
+export const MAX_FACT_FILES = 100_000;
+
+/** What the facts manifest says is live. */
+export interface FactManifest {
+  /** The live generation; its files sit under `wikidata/<generation>/`. */
+  readonly generation: string;
+  /** The facts files, in key order. */
+  readonly files: readonly NameFile[];
+}
+
+/** One identifier's facts as the facts route answers them. */
+export interface FactAnswer {
+  /** The identifier's index key, 32 lowercase hex digits. */
+  readonly key: string;
+  /** What the identifier names. */
+  readonly type: "edition" | "work" | "person";
+  /** The facts. */
+  readonly facts: BookFacts | PersonFacts;
+}
+
+/** A linked item as a book's facts name it. */
+export interface LinkedFact {
+  /** Its Wikidata id. */
+  readonly qid: string;
+  /** Its label, when the second pass found one. */
+  readonly label?: string;
+}
+
+/** What the catalog keeps of a book from Wikidata. */
+export interface BookFacts {
+  /** The book's Wikidata id. */
+  readonly qid: string;
+  /** Its label. */
+  readonly label?: string;
+  /** Its English Wikipedia article title. */
+  readonly wikipedia?: string;
+  /** Authors, with their labels. */
+  readonly authors: readonly LinkedFact[];
+  /** Series, with labels and the book's place in each. */
+  readonly series: readonly (LinkedFact & { readonly ordinal?: string })[];
+  /** Genres, with labels. */
+  readonly genres: readonly LinkedFact[];
+  /** Awards, with labels. */
+  readonly awards: readonly LinkedFact[];
+  /** First publication date. */
+  readonly published?: string;
+}
+
+/** What the catalog keeps of a person from Wikidata. */
+export interface PersonFacts {
+  /** The person's Wikidata id. */
+  readonly qid: string;
+  /** Their label. */
+  readonly label?: string;
+  /** Their English Wikipedia article title. */
+  readonly wikipedia?: string;
+  /** VIAF ids. */
+  readonly viaf: readonly string[];
+  /** ISNIs. */
+  readonly isni: readonly string[];
+}
+
+/** Zero catalog id: facts files are keyed by identifier, not by catalog id. */
+const NO_CID = new Uint8Array(16);
+
+/**
+ * A linked item with its label, when the second pass kept it.
+ *
+ * @param qid - The item.
+ * @param linked - Entities of the second pass, by id.
+ * @returns The fact.
+ */
+function linkedFact(qid: string, linked: ReadonlyMap<string, WikidataEntity>): LinkedFact {
+  const label = linked.get(qid)?.label;
+  return label === undefined ? { qid } : { qid, label };
+}
+
+/**
+ * A book's facts.
+ *
+ * @param book - The book.
+ * @param linked - Entities of the second pass, by id.
+ * @returns Its facts.
+ */
+export function bookFacts(
+  book: WikidataEntity,
+  linked: ReadonlyMap<string, WikidataEntity>,
+): BookFacts {
+  const at = (qid: string): LinkedFact => linkedFact(qid, linked);
+  return {
+    qid: book.qid,
+    ...(book.label === undefined ? {} : { label: book.label }),
+    ...(book.wikipedia === undefined ? {} : { wikipedia: book.wikipedia }),
+    authors: book.authors.map(at),
+    series: book.series.map((s) =>
+      s.ordinal === undefined ? at(s.qid) : { ...at(s.qid), ordinal: s.ordinal },
+    ),
+    genres: book.genres.map(at),
+    awards: book.awards.map(at),
+    ...(book.published === undefined ? {} : { published: book.published }),
+  };
+}
+
+/**
+ * A person's facts.
+ *
+ * @param person - The person.
+ * @returns Their facts.
+ */
+export function personFacts(person: WikidataEntity): PersonFacts {
+  return {
+    qid: person.qid,
+    ...(person.label === undefined ? {} : { label: person.label }),
+    ...(person.wikipedia === undefined ? {} : { wikipedia: person.wikipedia }),
+    viaf: person.viaf,
+    isni: person.isni,
+  };
+}
+
+/**
+ * JSON of a fact object, within the record size: lists are halved until it fits.
+ *
+ * @param facts - The facts.
+ * @returns The JSON, at most RECORD_BYTES bytes of UTF-8.
+ */
+export function factJson(facts: BookFacts | PersonFacts): string {
+  let current: Record<string, unknown> = { ...facts };
+  for (;;) {
+    const json = JSON.stringify(current);
+    if (new TextEncoder().encode(json).length <= RECORD_BYTES) return json;
+    const next: Record<string, unknown> = {};
+    let shrunk = false;
+    for (const [k, v] of Object.entries(current)) {
+      if (Array.isArray(v) && v.length > 0) {
+        next[k] = v.slice(0, Math.floor(v.length / 2));
+        shrunk = true;
+      } else if (typeof v === "string" && k !== "qid" && v.length > 64) {
+        next[k] = v.slice(0, 64);
+        shrunk = true;
+      } else next[k] = v;
+    }
+    // Only the id is left: it always fits.
+    if (!shrunk) return JSON.stringify({ qid: facts.qid });
+    current = next;
+  }
+}
+
+/**
+ * The record kind an identifier's facts are filed as.
+ *
+ * @param id - The identifier.
+ * @returns Edition for an ISBN or an Open Library edition id, work or
+ *   person for Open Library work and author ids.
+ */
+function kindOf(id: Identifier): (typeof RECORD_KINDS)["edition" | "work" | "person"] {
+  if (id.scheme === "olid" && id.value.endsWith("W")) return RECORD_KINDS.work;
+  if (id.scheme === "olid" && id.value.endsWith("A")) return RECORD_KINDS.person;
+  return RECORD_KINDS.edition;
+}
+
+/**
+ * The facts entries of one entity: one per identifier it is filed under.
+ *
+ * @param entity - A book of the first pass or a person of the second.
+ * @param role - Whether the entity is filed as a book or as a person.
+ * @param linked - Entities of the second pass, by id; a book's links take
+ *   their labels from it.
+ * @returns Entries keyed by each identifier's index key in hex: a book is
+ *   filed under its ISBNs and Open Library edition and work ids, a person
+ *   under their Open Library author ids; other identifiers are skipped.
+ */
+export async function factEntries(
+  entity: WikidataEntity,
+  role: "book" | "person",
+  linked: ReadonlyMap<string, WikidataEntity>,
+): Promise<NameEntry[]> {
+  const out: NameEntry[] = [];
+  let json: string | undefined;
+  for (const id of entity.identifiers) {
+    const kind = kindOf(id);
+    if ((kind === RECORD_KINDS.person) !== (role === "person")) continue;
+    json ??= factJson(role === "person" ? personFacts(entity) : bookFacts(entity, linked));
+    out.push({ key: recordKey(await indexKey(id)), name: json, kind, cid: NO_CID });
+  }
+  return out;
+}
+
+/**
+ * Path of one facts file.
+ *
+ * @param generation - The facts generation.
+ * @param index - The file's position, 0 to 999,999.
+ * @returns `wikidata/<generation>/ppp-fff.parquet`.
+ */
+export function factFilePath(generation: string, index: number): string {
+  const part = Math.floor(index / 1000);
+  const n = index % 1000;
+  return `wikidata/${generation}/${String(part).padStart(3, "0")}-${String(n).padStart(3, "0")}.parquet`;
+}
+
+/** UTF-8 encoder: facts files sort by the UTF-8 bytes of their keys. */
+const utf8 = new TextEncoder();
+
+/**
+ * Validates a facts manifest read from the bucket.
+ *
+ * @param value - Untrusted value.
+ * @returns The manifest, or undefined when malformed: version 1, a
+ *   generation FACTS_GENERATION_PATTERN accepts, and at most MAX_FACT_FILES
+ *   files under `wikidata/<generation>/` named `ppp-fff.parquet`, with
+ *   string first keys of at most 64 characters that do not fall and
+ *   positive whole sizes.
+ */
+export function parseFactManifest(value: unknown): FactManifest | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { version, generation, files } = value as Record<string, unknown>;
+  if (version !== 1 || typeof generation !== "string" || !FACTS_GENERATION_PATTERN.test(generation))
+    return undefined;
+  if (!Array.isArray(files) || files.length > MAX_FACT_FILES) return undefined;
+  const folder = `wikidata/${generation}/`;
+  const list: NameFile[] = [];
+  for (const item of files) {
+    if (typeof item !== "object" || item === null) return undefined;
+    const { path, first, size } = item as Record<string, unknown>;
+    if (
+      typeof path !== "string" ||
+      !path.startsWith(folder) ||
+      !/^\d{3}-\d{3}\.parquet$/.test(path.slice(folder.length))
+    )
+      return undefined;
+    if (typeof first !== "string" || first.length > 64) return undefined;
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0) return undefined;
+    const previous = list[list.length - 1];
+    if (previous !== undefined && compareBytes(utf8.encode(previous.first), utf8.encode(first)) > 0)
+      return undefined;
+    list.push({ path, first, size });
+  }
+  return { generation, files: list };
+}
+
+/** The answer type of each kind code facts are filed as. */
+const FACT_TYPES: ReadonlyMap<number, FactAnswer["type"]> = new Map([
+  [RECORD_KINDS.edition, "edition"],
+  [RECORD_KINDS.work, "work"],
+  [RECORD_KINDS.person, "person"],
+]);
+
+/** An index key in hex. */
+const KEY_PATTERN = /^[0-9a-f]{32}$/;
+
+/**
+ * Turns facts entries read from the files into answers.
+ *
+ * @param entries - Entries in key order: hex index key, kind code and facts JSON.
+ * @returns One answer per entry, in key order; entries with a malformed
+ *   key, a kind facts are not filed as, or a payload that is not a JSON
+ *   object with a string `qid` are left out.
+ */
+export function factAnswers(
+  entries: readonly { key: string; kind: number; name: string }[],
+): FactAnswer[] {
+  const out: FactAnswer[] = [];
+  for (const e of entries) {
+    const type = FACT_TYPES.get(e.kind);
+    if (type === undefined || !KEY_PATTERN.test(e.key)) continue;
+    let facts: unknown;
+    try {
+      facts = JSON.parse(e.name);
+    } catch {
+      continue;
+    }
+    if (typeof facts !== "object" || facts === null || Array.isArray(facts)) continue;
+    if (typeof (facts as Record<string, unknown>)["qid"] !== "string") continue;
+    out.push({ key: e.key, type, facts: facts as BookFacts | PersonFacts });
+  }
+  return out;
+}
+
+/** A facts file's object key: `wikidata/<generation>/ppp-fff.parquet`. */
+const FACT_FILE_KEY = /^wikidata\/[a-z0-9-]{1,40}\/\d{3}-\d{3}\.parquet$/;
+
+/**
+ * Whether a key names an object the Wikidata import publishes: the facts
+ * manifest or a facts file.
+ *
+ * @param key - Untrusted object key.
+ * @returns True for FACTS_MANIFEST_KEY or `wikidata/<generation>/ppp-fff.parquet`.
+ */
+export function isFactObjectKey(key: string): boolean {
+  return key === FACTS_MANIFEST_KEY || FACT_FILE_KEY.test(key);
+}

@@ -1,11 +1,13 @@
 /**
- * What the two list sources share: the feed descriptors, the shape of an
+ * What the list sources share: the feed descriptors, the shape of an
  * entry, and the text rules every entry keeps.
  *
- * Every entry is a print edition named by its ISBN-13. The host records it
- * as a work recommendation and places it under its work through the
- * metadata providers (see `docs/adr/storefront-feeds.md`); this plugin
- * never matches titles.
+ * Every entry is an edition named by its ISBN-13 (print for the
+ * IndieBound lists, ebook or audiobook for the Apple Books
+ * charts). This store sells nothing, so the host records each entry as a
+ * work recommendation and places it under its work through the metadata
+ * providers (see `docs/adr/storefront-feeds.md`); this plugin never
+ * matches titles.
  */
 /** Most entries one list keeps: the host reads at most 100 per feed. */
 export const MAX_ENTRIES = 100;
@@ -13,16 +15,12 @@ export const MAX_ENTRIES = 100;
 export const MAX_TEXT = 1024;
 /** Most authors kept for one entry. */
 export const MAX_AUTHORS = 8;
-/** A source's lists change weekly. */
+/** The IndieBound lists change weekly. */
 export const WEEKLY_HOURS = 168;
-/** The New York Times lists read, by their API names. */
-export const NYT_LISTS = [
-    { name: "hardcover-fiction", title: "Hardcover Fiction" },
-    { name: "hardcover-nonfiction", title: "Hardcover Nonfiction" },
-    { name: "trade-fiction-paperback", title: "Paperback Trade Fiction" },
-    { name: "paperback-nonfiction", title: "Paperback Nonfiction" },
-    { name: "young-adult-hardcover", title: "Young Adult Hardcover" },
-];
+/** Apple's charts change daily. */
+export const DAILY_HOURS = 24;
+/** Every source, in the order their feeds are listed. */
+export const SOURCE_IDS = ["aba", "apple"];
 /**
  * The American Booksellers Association's national Indie Bestseller lists,
  * by the slug of the caption each table carries.
@@ -38,19 +36,27 @@ export const ABA_LISTS = [
     { name: "children-s-illustrated", title: "Children's Illustrated" },
     { name: "children-s-interest", title: "Children's Interest" },
 ];
-/** How each source is credited on its shelves. */
+/** The Apple Books charts read, by their feed names. */
+export const APPLE_LISTS = [
+    { name: "audiobooks", title: "Top Audiobooks", mediaKind: "audio" },
+    { name: "paid-ebooks", title: "Top Paid Ebooks", mediaKind: "ebook" },
+    { name: "free-ebooks", title: "Top Free Ebooks", mediaKind: "ebook" },
+];
+/** How each source is credited on its shelves, and how often it changes. */
 const SOURCES = {
-    nyt: {
-        lists: NYT_LISTS,
-        label: "The New York Times",
-        url: "https://www.nytimes.com/books/best-sellers/",
-        prefix: "NYT",
-    },
     aba: {
         lists: ABA_LISTS,
         label: "American Booksellers Association",
         url: "https://www.indiebound.org/indie-bestsellers",
         prefix: "Indie",
+        refreshEveryHours: WEEKLY_HOURS,
+    },
+    apple: {
+        lists: APPLE_LISTS,
+        label: "Apple Books",
+        url: "https://www.apple.com/apple-books/",
+        prefix: "Apple Books",
+        refreshEveryHours: DAILY_HOURS,
     },
 };
 /**
@@ -71,7 +77,7 @@ export function feedId(source, list) {
  * @returns The source and list, or `undefined`.
  */
 export function parseFeedId(id) {
-    for (const source of ["nyt", "aba"]) {
+    for (const source of SOURCE_IDS) {
         const list = SOURCES[source].lists.find((l) => feedId(source, l.name) === id);
         if (list !== undefined)
             return { source, list };
@@ -82,24 +88,27 @@ export function parseFeedId(id) {
  * The feeds of the sources turned on, in source order.
  *
  * @param enabled - The sources the instance's settings turn on.
- * @returns One weekly bestseller feed per list.
+ * @param apple - The Apple storefront country read and its books' main
+ *   language; the other sources are United States lists in English.
+ * @returns One bestseller feed per list.
  */
-export function feedsOf(enabled) {
+export function feedsOf(enabled, apple = { country: "us", language: "en" }) {
     const out = [];
-    for (const source of ["nyt", "aba"]) {
+    for (const source of SOURCE_IDS) {
         if (!enabled.includes(source))
             continue;
-        const { lists, label, url, prefix } = SOURCES[source];
+        const { lists, label, url, prefix, refreshEveryHours } = SOURCES[source];
+        const region = source === "apple" ? apple : { country: "us", language: "en" };
         for (const list of lists) {
             out.push({
                 feedId: feedId(source, list.name),
                 title: `${prefix} ${list.title}`,
                 kind: "bestseller",
-                regions: ["us"],
-                languages: ["en"],
-                refreshEveryHours: WEEKLY_HOURS,
+                regions: [region.country],
+                languages: [region.language],
+                refreshEveryHours,
                 attribution: { label, url },
-                mediaKinds: ["print"],
+                mediaKinds: [list.mediaKind ?? "print"],
             });
         }
     }
@@ -196,23 +205,24 @@ export function authorCredits(byline) {
     return out;
 }
 /**
- * The feed entry a list entry is: a print book named by its ISBN-13, with
- * its author credits.
+ * The feed entry a list entry is: a book of `mediaKind` named by its
+ * ISBN-13, with its author credits.
  *
  * @param entry - The entry.
  * @param origin - Where it was found (the list's title).
+ * @param mediaKind - The carrier the list's entries are.
  * @returns The feed entry.
  */
-export function feedEntry(entry, origin) {
+export function feedEntry(entry, origin, mediaKind = "print") {
     const hit = {
-        productId: entry.isbn,
+        productId: entry.productId ?? entry.isbn,
         title: entry.title,
         origin,
         genres: [],
         abridgement: "unknown",
         workKind: "book",
-        expressionKind: "text",
-        mediaKind: "print",
+        expressionKind: mediaKind === "audio" ? "narration" : "text",
+        mediaKind,
         identifiers: [{ scheme: "isbn", value: entry.isbn }],
         credits: authorCredits(entry.authors),
         seriesEntries: [],

@@ -698,16 +698,42 @@ impl LibraryStore {
     pub async fn reset_taste_choices(&self, subject: &DiscoverSubject) -> Result<bool> {
         let before = self.taste_choices(subject).await?;
         let rebuild = !before.excluded.is_empty() || before.library_prior == LibraryPrior::Off;
-        // Each work no longer left out follows the person as taken back.
-        // The deletion is not one batch with its markers (there may be
-        // hundreds), so they are written before it (a stop after the
-        // deletion still leaves them) and again after it (a pass between
-        // the two read the rows still there), in small batches.
-        self.note_exclusion_changes(subject, &before.excluded)
-            .await?;
-        self.forget_taste_choices(&subject.key()).await?;
-        self.note_exclusion_changes(subject, &before.excluded)
-            .await?;
+        // Each work no longer left out follows the person as taken back:
+        // the works are deleted a few dozen at a time, each batch with
+        // their change markers, so a stop part way leaves no deletion
+        // without its marker and a reset run again finishes the rest.
+        let key = subject.key();
+        let now = now_str();
+        let works: Vec<&String> = before.excluded.iter().collect();
+        for chunk in works.chunks(20) {
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let mut params = vec![batch::text(&key)];
+            params.extend(chunk.iter().map(|work| batch::text(work)));
+            let mut statements = vec![batch::exec(
+                &format!(
+                    "DELETE FROM discover_taste_exclusions \
+                     WHERE subject_key = ? AND work_id IN ({marks})"
+                ),
+                params,
+            )];
+            statements.extend(
+                chunk
+                    .iter()
+                    .flat_map(|work| subject_change(subject, PersonKind::Exclusion, work, &now)),
+            );
+            // Each chunk moves the subject's counter with it, so a reset
+            // cut short still marks every taste built before it stale.
+            statements.extend(super::taste_inputs::taste_input_bump(
+                super::taste_inputs::TasteInputKey::Subject(&key),
+            ));
+            let operation_id = format!("taste-exclusions-reset-{}", uuid::Uuid::new_v4());
+            self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+        }
+        // A work left out since the read above is newer than the reset
+        // (one that came over a link has no marker here to carry its
+        // deletion), so it stays; the rest of the choices go.
+        self.forget_choices(&key, false).await?;
         if rebuild {
             let statements = touch_settings(&subject.key(), &now_str());
             let operation_id = format!("taste-choices-reset-{}", uuid::Uuid::new_v4());
@@ -717,29 +743,6 @@ impl LibraryStore {
         Ok(rebuild)
     }
 
-    /// Writes an exclusion change marker for each of `works`, a few dozen
-    /// statements a batch.
-    ///
-    /// # Errors
-    ///
-    /// Returns the database error.
-    async fn note_exclusion_changes(
-        &self,
-        subject: &DiscoverSubject,
-        works: &BTreeSet<String>,
-    ) -> Result<()> {
-        let now = now_str();
-        let works: Vec<&String> = works.iter().collect();
-        for chunk in works.chunks(20) {
-            let statements: Vec<_> = chunk
-                .iter()
-                .flat_map(|work| subject_change(subject, PersonKind::Exclusion, work, &now))
-                .collect();
-            self.note_person_change(statements).await?;
-        }
-        Ok(())
-    }
-
     /// Deletes every taste choice of `subject_key`, for a reset or a
     /// patron who is gone.
     ///
@@ -747,12 +750,23 @@ impl LibraryStore {
     ///
     /// Returns the database error.
     pub(crate) async fn forget_taste_choices(&self, subject_key: &str) -> Result<()> {
+        self.forget_choices(subject_key, true).await
+    }
+
+    /// Deletes `subject_key`'s axis choices and settings, and its
+    /// exclusions too when `exclusions` is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn forget_choices(&self, subject_key: &str, exclusions: bool) -> Result<()> {
         let statements = [
-            "DELETE FROM discover_taste_axis_choices WHERE subject_key = ?",
-            "DELETE FROM discover_taste_exclusions WHERE subject_key = ?",
-            "DELETE FROM discover_taste_settings WHERE subject_key = ?",
+            Some("DELETE FROM discover_taste_axis_choices WHERE subject_key = ?"),
+            exclusions.then_some("DELETE FROM discover_taste_exclusions WHERE subject_key = ?"),
+            Some("DELETE FROM discover_taste_settings WHERE subject_key = ?"),
         ]
         .into_iter()
+        .flatten()
         .map(|sql| batch::exec(sql, vec![batch::text(subject_key)]))
         .chain(super::taste_inputs::taste_input_bump(
             super::taste_inputs::TasteInputKey::Subject(subject_key),
@@ -763,6 +777,56 @@ impl LibraryStore {
             .await?;
         Ok(())
     }
+}
+
+/// The writes for a work a person left out of their taste (or took back)
+/// over a link, without the change marker a local write adds.
+///
+/// # Returns
+///
+/// The statements, and the SQL condition (with its parameters) that holds
+/// once the write landed: leaving out a work past
+/// [`MAX_TASTE_EXCLUSIONS`] writes nothing.
+pub(crate) fn imported_exclusion(
+    subject_key: &str,
+    work_id: &TasteWorkId,
+    excluded: bool,
+    now: &str,
+) -> (
+    Vec<bookclerk_plugin_abi::TypedDbStatement>,
+    (String, Vec<bookclerk_plugin_abi::DbValue>),
+) {
+    let change = if excluded {
+        batch::exec(
+            "INSERT OR IGNORE INTO discover_taste_exclusions (subject_key, work_id, created_at) \
+             SELECT ?, ?, ? WHERE \
+             (SELECT COUNT(*) FROM discover_taste_exclusions WHERE subject_key = ?) < ?",
+            vec![
+                batch::text(subject_key),
+                batch::text(work_id.as_str()),
+                batch::text(now),
+                batch::text(subject_key),
+                batch::int(i64::try_from(MAX_TASTE_EXCLUSIONS).unwrap_or(i64::MAX)),
+            ],
+        )
+    } else {
+        batch::exec(
+            "DELETE FROM discover_taste_exclusions WHERE subject_key = ? AND work_id = ?",
+            vec![batch::text(subject_key), batch::text(work_id.as_str())],
+        )
+    };
+    let mut statements = vec![change];
+    statements.extend(touch_settings(subject_key, now));
+    let landed = if excluded {
+        (
+            "EXISTS (SELECT 1 FROM discover_taste_exclusions WHERE subject_key = ? AND work_id = ?)"
+                .to_string(),
+            vec![batch::text(subject_key), batch::text(work_id.as_str())],
+        )
+    } else {
+        ("1 = 1".to_string(), Vec::new())
+    };
+    (statements, landed)
 }
 
 #[cfg(test)]

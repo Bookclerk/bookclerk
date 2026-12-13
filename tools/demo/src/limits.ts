@@ -39,15 +39,28 @@ export const DEFAULT_LIMITS: Limits = Object.freeze({
 });
 
 /**
+ * Reads one non-negative integer var, falling back to a default.
+ *
+ * @param raw - Var value (a string from wrangler.toml or `--var`).
+ * @param fallback - Default.
+ * @returns The value when it is a safe integer of 0 or more; otherwise the
+ *   default.
+ */
+function nonNegative(raw: unknown, fallback: number): number {
+  const n = typeof raw === "string" && /^[0-9]{1,9}$/.test(raw) ? Number(raw) : NaN;
+  return Number.isSafeInteger(n) ? n : fallback;
+}
+
+/**
  * Reads one positive integer var, falling back to a default.
  *
- * @param raw - Var value (a string from wrangler.toml).
+ * @param raw - Var value (a string from wrangler.toml or `--var`).
  * @param fallback - Default.
  * @returns The value when it is a positive safe integer; otherwise the default.
  */
 function positive(raw: unknown, fallback: number): number {
-  const n = typeof raw === "string" && /^[0-9]{1,9}$/.test(raw) ? Number(raw) : NaN;
-  return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+  const n = nonNegative(raw, fallback);
+  return n > 0 ? n : fallback;
 }
 
 /**
@@ -57,13 +70,15 @@ function positive(raw: unknown, fallback: number): number {
  *   `DAILY_BUDGET_HOURS`, `SESSION_MINUTES`, `SESSIONS_PER_HOUR`,
  *   `SIGNINS_PER_SESSION`, `SIGNINS_PER_DAY`).
  * @returns Limits, with defaults for missing or malformed vars;
- *   `SESSION_MINUTES` is capped at {@link MAX_SESSION_MINUTES}.
+ *   `SESSION_MINUTES` is capped at {@link MAX_SESSION_MINUTES}. A
+ *   `MAX_LIVE_SESSIONS` or `DAILY_BUDGET_HOURS` of 0 is kept, not replaced
+ *   by the default, and closes the demo to new sessions.
  */
 export function limitsFrom(env: Env): Limits {
   const d = DEFAULT_LIMITS;
   return {
-    maxLive: positive(env.MAX_LIVE_SESSIONS, d.maxLive),
-    dailyBudgetSeconds: positive(env.DAILY_BUDGET_HOURS, d.dailyBudgetSeconds / 3600) * 3600,
+    maxLive: nonNegative(env.MAX_LIVE_SESSIONS, d.maxLive),
+    dailyBudgetSeconds: nonNegative(env.DAILY_BUDGET_HOURS, d.dailyBudgetSeconds / 3600) * 3600,
     sessionSeconds:
       Math.min(positive(env.SESSION_MINUTES, d.sessionSeconds / 60), MAX_SESSION_MINUTES) * 60,
     sessionsPerHour: positive(env.SESSIONS_PER_HOUR, d.sessionsPerHour),
