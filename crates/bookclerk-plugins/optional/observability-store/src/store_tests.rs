@@ -740,6 +740,42 @@ async fn a_short_write_is_a_failed_write() {
 }
 
 #[tokio::test]
+async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
+    let (store, objects) = store();
+    let hour = 3_600_000_000_000;
+    for (at, body) in [(NOW_NS - 2 * hour, "a"), (NOW_NS - 2 * hour + 5, "b")] {
+        store
+            .receive(Table::Logs, &batch(logs_request(&[(at, body)])), NOW_MS)
+            .await;
+        store.flush(NOW_MS).await;
+    }
+    let sql = "SELECT body FROM logs ORDER BY body";
+    let before = rows(&store, sql).await;
+    // The merge's file comes back short and stays in the bucket.
+    objects.short_puts.set(true);
+    objects.fail_deletes.set(true);
+    assert!(store.maintain(NOW_MS).await.is_err());
+    let left = keys(&objects);
+    assert!(left.iter().any(|k| k.ends_with("-c.parquet")), "{left:?}");
+    assert_eq!(
+        rows(&store, sql).await,
+        before,
+        "the short file is not read"
+    );
+    // Its inputs are not taken as covered, so nothing is deleted.
+    objects.short_puts.set(false);
+    let _ = store.maintain(NOW_MS + 1).await;
+    assert_eq!(keys(&objects).len(), 3);
+    assert_eq!(rows(&store, sql).await, before);
+    // Once deletes work again, the short file goes on the next pass.
+    objects.fail_deletes.set(false);
+    store.maintain(NOW_MS + 2).await.expect("maintain");
+    assert_eq!(rows(&store, sql).await, before);
+    let left = keys(&objects);
+    assert!(left.iter().all(|k| parse_key(k).is_some()), "{left:?}");
+}
+
+#[tokio::test]
 async fn a_cancelled_page_out_hands_its_rows_back() {
     let (store, objects) = store();
     objects.yield_on_put.set(true);

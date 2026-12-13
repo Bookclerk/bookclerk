@@ -110,6 +110,10 @@ pub struct Store {
     covered: RefCell<BTreeMap<Table, BTreeSet<String>>>,
     /// Copies of recent files on local disk.
     cache: FileCache,
+    /// Keys of short writes this store could not delete: they are read by
+    /// nothing (their name would claim rows they lack, and a merged one
+    /// would cover files it does not hold) and deleted again each pass.
+    broken: RefCell<BTreeSet<String>>,
     /// Why the last page-out failed; cleared by the next that succeeds.
     page_out_error: RefCell<Option<String>>,
     /// Why the last maintenance pass failed; cleared by the next that
@@ -143,6 +147,7 @@ impl Store {
             covered: RefCell::new(BTreeMap::new()),
             page_out_error: RefCell::new(None),
             maintenance_error: RefCell::new(None),
+            broken: RefCell::new(BTreeSet::new()),
         }
     }
 
@@ -286,13 +291,18 @@ impl Store {
             self.cache.remove(key);
             let deleted = match bucket.delete(key).await {
                 Ok(()) => String::new(),
-                Err(err) => format!(", and could not delete it: {err}"),
+                Err(err) => {
+                    self.broken.borrow_mut().insert(key.to_string());
+                    format!(", and could not delete it: {err}")
+                }
             };
             return Err(format!(
                 "the bucket took {} of {expected} bytes of {key}{deleted}",
                 written.bytes_written
             ));
         }
+        // A whole file now stands under a key an earlier short write left.
+        self.broken.borrow_mut().remove(key);
         Ok(())
     }
 
@@ -400,9 +410,30 @@ impl Store {
     ) -> Result<(), String> {
         let settings = self.settings.get();
         let now_ns = ms_to_ns(now);
-        let listed: Vec<Listed> = list_keys(bucket, &format!("{}/", table.name()))
+        let mut first_error = None;
+        let prefix = format!("{}/", table.name());
+        let broken: Vec<String> = self
+            .broken
+            .borrow()
+            .iter()
+            .filter(|key| key.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for key in broken {
+            match self.delete_file(bucket, &key).await {
+                Ok(()) => {
+                    self.broken.borrow_mut().remove(&key);
+                }
+                Err(err) => {
+                    first_error.get_or_insert(err);
+                }
+            }
+        }
+        let broken = self.broken.borrow().clone();
+        let listed: Vec<Listed> = list_keys(bucket, &prefix)
             .await?
             .into_iter()
+            .filter(|(key, _)| !broken.contains(key))
             .filter_map(|(key, size)| {
                 let name = parse_key(&key)?;
                 (name.table == table).then_some(Listed { key, name, size })
@@ -416,7 +447,6 @@ impl Store {
             .unwrap_or_default();
         let plan = maintenance::plan(table, &listed, now_ns, &settings, &before);
         let mut covered = plan.covered;
-        let mut first_error = None;
         for key in &plan.delete {
             match self.delete_file(bucket, key).await {
                 Ok(()) => report.deleted += 1,
@@ -588,10 +618,12 @@ impl Store {
         let list_end = end.min(now_ns.saturating_add(DAY_NS));
         let mut wanted = Vec::new();
         for prefix in day_prefixes(table, list_start, list_end) {
+            let broken = self.broken.borrow().clone();
             let listed: Vec<(String, u64, FileName)> = list_keys(bucket.as_ref(), &prefix)
                 .await
                 .map_err(PluginError::unavailable)?
                 .into_iter()
+                .filter(|(key, _)| !broken.contains(key))
                 .filter_map(|(key, size)| parse_key(&key).map(|name| (key, size, name)))
                 .collect();
             // Files whose rows this query already has from memory: this
