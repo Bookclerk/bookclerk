@@ -2783,7 +2783,8 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    Descriptors are read in keyset pages within the database plugin's
    result limits.
 2. It reads each feed through the store-call cache like any other store
-   call (one call key per feed and region), up to 100 entries. A feed's
+   call (one call key per feed and region), up to 100 entries (audio
+   entries and work recommendations together). A feed's
    answer is reused for as long as its `refreshEveryHours` says (never
    under a day, at most 30 days); a feed that declares none is read
    daily. Each page is a call: a feed reads no more pages than the

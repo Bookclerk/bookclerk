@@ -2458,16 +2458,17 @@ async fn read_feed_hits(
             // A page that takes too long fails the read like any page error.
             Err(_) => return Err(bookclerk_source::SourceError::api("feed page timed out")),
         };
+        // Audio entries and work recommendations share the entry cap, so
+        // a list of print books reaching it is read in full too.
+        let full = |hits: &Vec<_>, works: &Vec<_>| hits.len() + works.len() >= FEED_MAX_ENTRIES;
         for entry in read.entries {
-            if hits.len() >= FEED_MAX_ENTRIES {
+            if full(&hits, &works) {
                 break;
             }
             let at = position;
             position = position.saturating_add(1);
             if entry.hit.media_kind != bookclerk_source::records::MediaKind::Audio {
-                if works.len() < FEED_MAX_ENTRIES {
-                    works.extend(feed_work(at, entry.rank, &entry.hit));
-                }
+                works.extend(feed_work(at, entry.rank, &entry.hit));
                 continue;
             }
             let mut hit = entry.hit;
@@ -2476,7 +2477,7 @@ async fn read_feed_hits(
             hits.push(hit);
         }
         match read.next_cursor {
-            Some(next) if hits.len() < FEED_MAX_ENTRIES => cursor = next,
+            Some(next) if !full(&hits, &works) => cursor = next,
             _ => {
                 return Ok(FeedRead {
                     hits,
@@ -9869,6 +9870,142 @@ mod tests {
         );
         feed.refresh_hours = None;
         assert_eq!(feed_shelf_age(&feed), chrono::Duration::hours(72));
+    }
+
+    /// A list of print books only: every page carries a full entry cap of
+    /// entries with ISBNs, and a cursor to more.
+    struct PrintListStore;
+
+    #[async_trait::async_trait]
+    impl ContentSource for PrintListStore {
+        fn id(&self) -> &str {
+            "lists"
+        }
+
+        fn plugin_key(&self) -> &str {
+            "test:lists"
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            bookclerk_source::PortalAuthMode::None
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            bookclerk_source::SourceBrand {
+                id: "lists",
+                name: "Lists",
+                bg: "#000000",
+                fg: "#ffffff",
+                accent: "#000000",
+                icon_url: "",
+            }
+        }
+
+        async fn login(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            Err(bookclerk_source::SourceError::api("no sign-in"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            Ok(bookclerk_source::ScanSummary::default())
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            _opts: &bookclerk_source::FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            Err(bookclerk_source::SourceError::api("unused"))
+        }
+
+        fn answers_feeds(&self) -> bool {
+            true
+        }
+
+        async fn read_feed(
+            &self,
+            _query: &bookclerk_source::FeedQuery,
+        ) -> bookclerk_source::Result<Option<bookclerk_source::FeedHits>> {
+            let entries = (1..=u32::try_from(FEED_MAX_ENTRIES).unwrap())
+                .map(|n| bookclerk_source::FeedHit {
+                    rank: n,
+                    previous_rank: None,
+                    weeks_on_list: None,
+                    hit: CatalogHit {
+                        product_id: format!("p{n}"),
+                        title: format!("Printed {n}"),
+                        work_kind: bookclerk_source::records::WorkKind::Book,
+                        expression_kind: bookclerk_source::records::ExpressionKind::Text,
+                        media_kind: bookclerk_source::records::MediaKind::Print,
+                        identifiers: vec![bookclerk_source::records::Identifier {
+                            scheme: bookclerk_source::records::IdentifierScheme::Isbn,
+                            value: format!("978{n:010}"),
+                            marketplace: None,
+                        }],
+                        ..CatalogHit::default()
+                    },
+                })
+                .collect();
+            Ok(Some(bookclerk_source::FeedHits {
+                list_date: Some("2026-12-06".into()),
+                entries,
+                next_cursor: Some("more".into()),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_print_list_reaching_the_entry_cap_is_read_in_full() {
+        let (library, _) = two_member_library().await;
+        let feed = bookclerk_library::StoreFeed {
+            store_key: "test:lists".into(),
+            source: "lists".into(),
+            plugin_key: "test:lists".into(),
+            marketplace: "us".into(),
+            feed_id: "top".into(),
+            title: "Top reads".into(),
+            subtitle: None,
+            kind: "bestseller".into(),
+            attribution_label: "The Lists".into(),
+            attribution_url: None,
+            refresh_hours: None,
+            call_key: "k".into(),
+            listed_at: Utc::now(),
+        };
+        let pages = std::sync::atomic::AtomicUsize::new(0);
+        let feed_read = read_feed_hits(
+            &library,
+            None,
+            &PrintListStore,
+            &feed,
+            1,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+            &pages,
+        )
+        .await
+        .unwrap();
+        assert!(feed_read.hits.is_empty());
+        assert_eq!(feed_read.works.len(), FEED_MAX_ENTRIES);
+        assert!(
+            feed_read.finished,
+            "the entry cap ends the read, cursor or not"
+        );
     }
 
     #[tokio::test]
