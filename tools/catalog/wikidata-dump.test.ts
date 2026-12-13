@@ -1,0 +1,117 @@
+// Wikidata dump lines: what a book, a person and a series yield.
+
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+
+import { seed } from "./test-support/fuzz.ts";
+import {
+  entityIdHint,
+  linkedIds,
+  mayBeBook,
+  parseBookLine,
+  parseEntityLine,
+} from "./wikidata-dump.ts";
+
+describe("Wikidata dump lines", () => {
+  it("keeps a book's identifiers, links and facts", () => {
+    const line = seed("wikidata_line", "book.txt").trim();
+    assert.equal(entityIdHint(line), "Q15228");
+    const book = parseBookLine(line);
+    assert.deepEqual(book, {
+      qid: "Q15228",
+      label: "The Lord of the Rings",
+      wikipedia: "The Lord of the Rings",
+      instanceOf: ["Q7725634"],
+      identifiers: [
+        { scheme: "olid", value: "OL27448W" },
+        { scheme: "isbn", value: "9780618640157" },
+      ],
+      // The deprecated author is dropped.
+      authors: ["Q892"],
+      series: [{ qid: "Q190192", ordinal: "2" }],
+      genres: ["Q132311"],
+      awards: ["Q2943"],
+      // The earliest date wins.
+      published: "1954-07-29",
+      viaf: [],
+      isni: [],
+    });
+    assert.deepEqual(book === undefined ? [] : linkedIds(book), ["Q892", "Q190192"]);
+  });
+
+  it("reads a person's authority ids and a series, which are not books", () => {
+    const person = parseEntityLine(seed("wikidata_line", "person.txt"));
+    assert.ok(person.ok);
+    assert.equal(person.entity.label, "J. R. R. Tolkien");
+    assert.deepEqual(person.entity.viaf, ["95218067"]);
+    assert.deepEqual(person.entity.isni, ["0000000121334693"]);
+    // An author's Open Library id does not make a book.
+    assert.equal(parseBookLine(seed("wikidata_line", "person.txt")), undefined);
+    const series = seed("wikidata_line", "series.txt");
+    assert.equal(mayBeBook(series), false);
+    assert.equal(parseBookLine(series), undefined);
+    const parsed = parseEntityLine(series);
+    assert.ok(parsed.ok);
+    assert.deepEqual(parsed.entity.genres, []);
+  });
+
+  it("skips the array's lines, other entity types and bad ids", () => {
+    const reason = (line: string): string | undefined => {
+      const r = parseEntityLine(line);
+      return r.ok ? undefined : r.reason;
+    };
+    assert.equal(reason("["), "bracket");
+    assert.equal(reason("]"), "bracket");
+    assert.equal(reason("{"), "json");
+    assert.equal(reason('{"type":"property","id":"P31"},'), "type");
+    assert.equal(reason('{"type":"item","id":"Q0"}'), "id");
+    assert.equal(reason("x".repeat(2_000_001)), "too_long");
+    assert.equal(entityIdHint('{"id":"Q1","type":"item"}'), undefined);
+  });
+
+  it("reads dates to the precision Wikidata gives and drops others", () => {
+    const at = (time: string, precision: number, calendar?: string): string | undefined => {
+      const value = {
+        time,
+        precision,
+        ...(calendar === undefined ? {} : { calendarmodel: calendar }),
+      };
+      const line = JSON.stringify({
+        type: "item",
+        id: "Q1",
+        claims: {
+          P577: [{ mainsnak: { snaktype: "value", datavalue: { value } }, rank: "normal" }],
+        },
+      });
+      const r = parseEntityLine(line);
+      return r.ok ? r.entity.published : undefined;
+    };
+    assert.equal(at("+1954-00-00T00:00:00Z", 9), "1954");
+    assert.equal(at("+1954-07-00T00:00:00Z", 10), "1954-07");
+    assert.equal(at("+0800-07-29T00:00:00Z", 11), "0800-07-29");
+    assert.equal(at("+1954-13-01T00:00:00Z", 11), "1954");
+    assert.equal(at("+1950-00-00T00:00:00Z", 8), undefined);
+    assert.equal(at("-0500-00-00T00:00:00Z", 9), undefined);
+    assert.equal(
+      at("+1954-07-29T00:00:00Z", 11, "http://www.wikidata.org/entity/Q1985786"),
+      undefined,
+    );
+  });
+
+  it("collapses repeated identifiers before the list cap", () => {
+    const olid = (value: string): unknown => ({
+      mainsnak: { snaktype: "value", datavalue: { value } },
+      rank: "normal",
+    });
+    const line = JSON.stringify({
+      type: "item",
+      id: "Q1",
+      claims: { P648: [...Array.from({ length: 70 }, () => olid("OL1A")), olid("OL2W")] },
+    });
+    const book = parseBookLine(line);
+    assert.deepEqual(book?.identifiers, [
+      { scheme: "olid", value: "OL1A" },
+      { scheme: "olid", value: "OL2W" },
+    ]);
+  });
+});

@@ -470,6 +470,18 @@ authority ids for people (VIAF P214, ISNI P213), awards (P166), genres
 few hundred MB of Parquet, joined to the catalog's records by Open Library
 id and ISBN, and each value becomes a claim whose source is Wikidata.
 
+`wikidata-dump.ts` reads the dump's lines. A book is an item with an ISBN
+or an Open Library edition or work id; an author's Open Library id makes
+a person, not a book. Each entity keeps its English (or multilingual)
+label, English Wikipedia title, instance-of classes, identifiers,
+authors, series with their ordinals, genres, awards, the earliest
+publication date at the precision given, and VIAF ids and ISNIs;
+deprecated statements are dropped. The first pass keeps books, the second
+the people and series they link to, which `entityIdHint` finds without
+parsing the line. `scripts/filter-wikidata.ts` runs both passes over a
+local copy of the dump, to measure the filter and check its output before
+the import runs as a Workflow.
+
 To keep it cheap:
 
 - The dump is copied into R2 once per run and deleted afterwards, so

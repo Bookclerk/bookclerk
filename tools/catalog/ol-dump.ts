@@ -134,7 +134,7 @@ const TYPE_PREFIX: ReadonlyMap<string, string> = new Map([
  * @param value - Untrusted value.
  * @returns The text, or undefined when the value is not a non-empty string.
  */
-function text(value: unknown): string | undefined {
+export function text(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   let s = value.trim();
   if (s.length > MAX_TEXT) {
@@ -153,7 +153,7 @@ function text(value: unknown): string | undefined {
  * @param map - Maps one item, undefined to drop it.
  * @returns The kept items, without duplicates.
  */
-function list<T>(value: unknown, map: (item: unknown) => T | undefined): T[] {
+export function list<T>(value: unknown, map: (item: unknown) => T | undefined): T[] {
   if (!Array.isArray(value)) return [];
   const out: T[] = [];
   for (const item of value) {
