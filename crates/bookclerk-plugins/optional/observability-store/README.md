@@ -49,7 +49,9 @@ network grant (`[observability] store = true`).
   only if no file it would cover is missing from its inputs is it written
   under its final key. Covered files, pending ones and files of the
   wrong length, are deleted by the first pass at least 10 minutes after
-  a pass first saw them so.
+  a pass first saw them so. That grace is only for this cleanup:
+  retention and the size cap delete files on the pass that finds them
+  due, even one a query may be reading or one just covered.
 - `src/cache.rs` keeps an LRU copy of the files on the node's disk
   (`$HOME/cache`, `cache_mib`, 256 MiB by default and at most 3072 MiB),
   inside the plugin's disk grant. A file is cached once it decodes or is

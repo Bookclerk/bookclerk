@@ -602,11 +602,14 @@ const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
     } as ObservabilityHotReply;
   }
   if (v.kind === "rows") {
-    const rows = (v.value ?? {}) as { tables?: unknown; skipKeys?: unknown };
     // A malformed answer is refused rather than read as "no rows", which
     // would leave this replica's rows out of a query without a note.
     const malformed = (what: string): PluginError =>
       new PluginError("internal", `hotRows answered rows with ${what}`);
+    if (typeof v.value !== "object" || v.value === null || Array.isArray(v.value)) {
+      throw malformed("a value that is not { tables, skipKeys }");
+    }
+    const rows = v.value as { tables?: unknown; skipKeys?: unknown };
     if (rows.tables !== undefined && !Array.isArray(rows.tables)) {
       throw malformed("tables that is not a list");
     }

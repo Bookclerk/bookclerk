@@ -4,7 +4,8 @@ use serde_json::Value;
 
 use crate::schema::Table;
 
-/// The largest size cap and cache a setting may ask for: 1 TiB, in MiB.
+/// The largest table size cap a setting may ask for: 1 TiB, in MiB
+/// (`cache_mib` has its own, [`MAX_CACHE_MIB`]).
 const MAX_CAP_MIB: u64 = 1_048_576;
 /// Largest `cache_mib`: below the host's largest disk grant (4096 MiB),
 /// with room for the rest of the plugin's folder.

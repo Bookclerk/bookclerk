@@ -302,23 +302,29 @@ impl FileCache {
         if self.total.get() > limit {
             self.retry_stuck();
         }
-        while self.total.get() > limit {
-            let oldest = self
-                .entries
-                .borrow()
-                .iter()
-                .min_by_key(|(_, entry)| entry.used)
-                .map(|(name, _)| name.clone());
-            let Some(name) = oldest else {
-                // Only half-written copies that could not be deleted are
-                // left, and they still hold the room.
-                return self.total.get() <= limit;
-            };
+        if self.total.get() <= limit {
+            return true;
+        }
+        // Ordered once, oldest first, so clearing many copies (a cap cut
+        // to nothing) does not rescan the rest for every one.
+        let mut oldest_first: Vec<(u64, String)> = self
+            .entries
+            .borrow()
+            .iter()
+            .map(|(name, entry)| (entry.used, name.clone()))
+            .collect();
+        oldest_first.sort_unstable();
+        for (_, name) in oldest_first {
+            if self.total.get() <= limit {
+                return true;
+            }
             if !self.forget_copy(&name) {
                 return false;
             }
         }
-        true
+        // Only half-written copies that could not be deleted are left, and
+        // they still hold the room.
+        self.total.get() <= limit
     }
 }
 

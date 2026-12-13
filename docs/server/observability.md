@@ -169,8 +169,9 @@ hour the store tidies the folder:
 2. When a table's live files (those no merged file replaces yet) hold
    more than its size cap, its oldest hours are deleted until they fit.
 3. An hour's small files that are at least 15 minutes old are merged into
-   one file per node, and metric data points older than 7 days are rolled
-   up to one point per series and hour: a gauge keeps its average, least
+   one file per writer (a node's store gets a new writer each time it
+   starts), and metric data points older than 7 days are rolled up to one
+   point per series, writer and hour: a gauge keeps its average, least
    and greatest value and its number of points, a counter its total, and
    a cumulative series its last value. A pass merges at most 8 groups per
    table. When more are waiting, each pass starts at a different place in
@@ -213,9 +214,11 @@ decode is dropped and read from the destination again.
 
 > [!IMPORTANT]
 > The cache lives in the plugin's own state folder, which counts toward
-> the plugin's disk grant (512 MiB unless you approved more). The daemon
-> refuses to start a plugin whose folder is already past its grant, so
-> keep `cache_mib` well below the grant: the default of 256 leaves room.
+> the plugin's disk grant (512 MiB by default; you may have approved
+> more or less). The daemon refuses to start a plugin whose folder is
+> already past its grant, so keep `cache_mib` well below the grant: check
+> the grant you approved before keeping the default of 256, which leaves
+> room only in a grant of 512 MiB or more.
 > If the store won't start for that reason, delete the `cache` folder in
 > its state folder.
 
@@ -294,10 +297,14 @@ runs, the node that takes it asks each other live replica for its unwritten
 records over the queue the nodes already share:
 
 - A replica whose records fit its share sends them with its answer. The
-  share is 40 KiB, less when more than six replicas answer, since all the
-  answers together go to the store in one query (at most 256 KiB).
+  share is 40 KiB, less when more than six replicas are asked (the share
+  is set before the asks go out), since all the answers together go to the store in one query (at most 256 KiB).
 - A replica holding more writes them to the folder first and says so, and
   the asking store reads them from there.
+- Each replica's part is what it held when it answered. Records it
+  receives after that, even ones timed inside the query's range, are not
+  part of this query (the asking store skips the files they are written
+  to, which repeat the records already sent); the next query sees them.
 - A replica that does not answer within 8 seconds, or fails (a page-out
   that fails answers so), is listed in the answer's `partial` field
   (`{node, reason}`), and the CLI prints a note for it. The query still
@@ -310,8 +317,10 @@ records over the queue the nodes already share:
 - When the other replicas cannot be listed, none is asked and `partial`
   names node `*` with the reason.
 
-A replica answers an ask until a minute past its deadline by its own
-clock, so nodes whose clocks disagree by less still answer. Once a node
+A replica takes an ask it receives up to a minute past the ask's deadline
+by its own clock, so nodes whose clocks disagree by less still answer.
+That only decides whether it starts: the asking node still stops waiting
+at its own deadline, and an answer that arrives later is not used. Once a node
 has handled an ask or an answer, it clears the message's records from the
 database's queue rather than keeping them until the queue's retention
 removes the message. The hourly event retention pass looks at asks and

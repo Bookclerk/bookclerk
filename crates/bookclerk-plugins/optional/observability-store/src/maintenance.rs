@@ -582,10 +582,20 @@ mod tests {
     async fn rolling_an_hour_up_again_keeps_counts_and_extremes() {
         let points =
             decode(Table::Metrics, &metrics_request(1_796_810_400_000_000_000)).expect("decode");
-        let once = rollup_metrics(vec![points.clone(), points.clone()])
+        // Distinct values, so a mean that weighed the rolled-up row like a
+        // single point (7.5 here) cannot pass for the weighted one (6).
+        let valued = |value: f64| {
+            let mut columns = points.columns().to_vec();
+            for name in ["value", "min", "max"] {
+                let index = points.schema().index_of(name).expect("column");
+                columns[index] = Arc::new(Float64Array::from(vec![value; points.num_rows()]));
+            }
+            RecordBatch::try_new(points.schema(), columns).expect("batch")
+        };
+        let once = rollup_metrics(vec![valued(2.0), valued(4.0)])
             .await
             .expect("rollup");
-        let again = rollup_metrics(vec![once.clone(), points])
+        let again = rollup_metrics(vec![once.clone(), valued(12.0)])
             .await
             .expect("rollup again");
         let column =
@@ -617,9 +627,14 @@ mod tests {
             before.into_iter().zip(after)
         {
             assert_eq!(count, 2);
+            assert!((value - 3.0).abs() < 1e-9, "{value}");
+            assert_eq!((min, max), (2.0, 4.0));
             assert_eq!(count2, 3, "the late point joins the rolled-up count");
-            assert!((value - value2).abs() < 1e-9, "same points, same mean");
-            assert_eq!((min, max), (min2, max2));
+            assert!(
+                (value2 - 6.0).abs() < 1e-9,
+                "weighted mean, not 7.5: {value2}"
+            );
+            assert_eq!((min2, max2), (2.0, 12.0));
         }
     }
 

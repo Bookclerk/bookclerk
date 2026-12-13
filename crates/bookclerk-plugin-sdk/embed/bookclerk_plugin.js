@@ -15586,8 +15586,11 @@ var okObservabilityHotReply = (value) => {
     };
   }
   if (v.kind === "rows") {
-    const rows = v.value ?? {};
     const malformed = (what) => new PluginError("internal", `hotRows answered rows with ${what}`);
+    if (typeof v.value !== "object" || v.value === null || Array.isArray(v.value)) {
+      throw malformed("a value that is not { tables, skipKeys }");
+    }
+    const rows = v.value;
     if (rows.tables !== void 0 && !Array.isArray(rows.tables)) {
       throw malformed("tables that is not a list");
     }

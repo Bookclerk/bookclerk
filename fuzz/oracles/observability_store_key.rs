@@ -35,6 +35,45 @@ use datafusion::arrow::record_batch::RecordBatch;
 /// Longest key worth reading; buckets cap keys at 1 KiB.
 pub const MAX_KEY_BYTES: usize = 1024;
 
+/// Whether the key grammar admits `key`, read without [`parse_key`]: a
+/// kept table's folder, then a last segment ending in `.parquet` whose
+/// name is two decimal times (the first not after the second), a
+/// hexadecimal writer, a decimal sequence and a decimal length, then
+/// optionally one of the level suffixes.
+fn admitted(key: &str) -> bool {
+    let Some((folder, rest)) = key.split_once('/') else {
+        return false;
+    };
+    if Table::from_name(folder).is_none() {
+        return false;
+    }
+    let Some(file) = rest
+        .rsplit('/')
+        .next()
+        .and_then(|file| file.strip_suffix(".parquet"))
+    else {
+        return false;
+    };
+    let fields: Vec<&str> = file.split('-').collect();
+    let numbers = fields.len() >= 5
+        && matches!(
+            (
+                fields[0].parse::<i64>(),
+                fields[1].parse::<i64>(),
+                u64::from_str_radix(fields[2], 16),
+                fields[3].parse::<u64>(),
+                fields[4].parse::<u64>(),
+            ),
+            (Ok(first), Ok(last), Ok(_), Ok(_), Ok(_)) if first <= last
+        );
+    numbers
+        && match fields.len() {
+            5 => true,
+            6 => matches!(fields[5], "c" | "h" | "cp" | "hp"),
+            _ => false,
+        }
+}
+
 /// Runs the invariants on one input.
 ///
 /// # Panics
@@ -45,7 +84,13 @@ pub fn check(data: &[u8]) {
         return;
     }
     let key = String::from_utf8_lossy(data);
-    let Some(name) = parse_key(&key) else {
+    let parsed = parse_key(&key);
+    assert_eq!(
+        parsed.is_some(),
+        admitted(&key),
+        "{key:?} admission disagrees with the key grammar"
+    );
+    let Some(name) = parsed else {
         return;
     };
     let (folder, _) = key.split_once('/').expect("an accepted key has a folder");
@@ -92,6 +137,9 @@ pub fn check(data: &[u8]) {
     assert!(name.is_complete(name.bytes), "{key:?}");
     if let Some(less) = name.bytes.checked_sub(1) {
         assert!(!name.is_complete(less), "{key:?} short");
+    }
+    if let Some(more) = name.bytes.checked_add(1) {
+        assert!(!name.is_complete(more), "{key:?} long");
     }
     assert!(name.first_ns <= name.last_ns, "{key:?} range");
     // A file's rows end at `last_ns`, so the range up to just past it

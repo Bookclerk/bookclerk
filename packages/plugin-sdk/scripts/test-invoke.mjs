@@ -737,6 +737,8 @@ class ObservabilityDestination extends ObservabilityDestinationEntrypoint {
     if (table === "bad") return { kind: "rows", value: { tables: "bad", skipKeys: [] } };
     if (table === "badKeys") return { kind: "rows", value: { tables: [], skipKeys: [7] } };
     if (table === "empty") return { kind: "rows", value: { tables: [], skipKeys: [] } };
+    if (table === "noValue") return { kind: "rows" };
+    if (table === "primitive") return { kind: "rows", value: 7 };
     return { kind: "maybe" };
   }
 }
@@ -2972,7 +2974,7 @@ const jobParams = (commandType) => ({
   assert.equal(odd.kind, "err");
   assert.equal(odd.value.code, "internal");
   // A malformed rows answer is refused, not read as "no rows".
-  for (const table of ["bad", "badKeys"]) {
+  for (const table of ["bad", "badKeys", "noValue", "primitive"]) {
     const malformed = await hot(table);
     assert.equal(malformed.kind, "err", table);
     assert.equal(malformed.value.code, "internal", table);

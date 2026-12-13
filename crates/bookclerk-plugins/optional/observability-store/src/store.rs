@@ -491,11 +491,16 @@ impl Store {
         // The inputs of this pass's merges are noted by the next pass's
         // listing, which comes after their covering file was published, so
         // the grace before they go counts from then.
-        let covered = plan.covered;
+        let mut covered = plan.covered;
         for key in &plan.delete {
             match self.delete_file(bucket, key).await {
                 Ok(()) => report.deleted += 1,
                 Err(err) => {
+                    // A cleanup that failed keeps when it was first seen,
+                    // so the next pass retries it rather than wait again.
+                    if let Some(&seen) = before.get(key) {
+                        covered.insert(key.clone(), seen);
+                    }
                     first_error.get_or_insert(err);
                 }
             }

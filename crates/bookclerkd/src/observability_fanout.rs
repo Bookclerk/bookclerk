@@ -58,6 +58,10 @@ pub(crate) const ANY_NODE: &str = "*";
 /// disagree by this much without asks being dropped.
 pub(crate) const ASK_CLOCK_SLACK_MS: i64 = 60_000;
 
+/// Longest a node message's payload clear may hold the delivery worker
+/// after the message is acked.
+const CLEAR_BUDGET: Duration = Duration::from_secs(5);
+
 /// Answers on their way to the queries waiting for them, by request id.
 type Waiters = HashMap<String, mpsc::UnboundedSender<(String, ObservabilityHotReply)>>;
 
@@ -201,8 +205,8 @@ impl Drop for WaiterGuard {
 ///
 /// The rows, the files they cover and the nodes missing. When the other
 /// replicas cannot be listed, none is asked and the answer names node
-/// [`ANY_NODE`] as partial, with the reason. A node without an identity
-/// (one that never joined a library) has no other replicas.
+/// [`ANY_NODE`] as partial, with the reason; so does a node whose own
+/// identity cannot be read.
 pub(crate) async fn ask_replicas(
     state: &AppState,
     instance: &str,
@@ -216,8 +220,17 @@ pub(crate) async fn ask_replicas(
     let until = started.checked_add(deadline).unwrap_or(started);
     let library = state.library_snapshot().await;
     let files_dir = state.config.read().await.paths().files_dir.clone();
+    // The identity is created when missing, so no id means it could not
+    // be read: the other replicas cannot be asked, which the answer says.
     let Some(me) = crate::node_queue::node_id(&files_dir) else {
-        return FanOut::default();
+        return FanOut {
+            partial: vec![PartialNode {
+                node: ANY_NODE.to_string(),
+                reason: "this node's identity could not be read, so no other replica was asked"
+                    .to_string(),
+            }],
+            ..FanOut::default()
+        };
     };
     let (nodes, over) =
         match tokio::time::timeout_at(until, other_replicas(&library, instance, &me))
@@ -376,12 +389,23 @@ pub(crate) async fn try_run_delivery(
         // An ask or answer is only useful in flight, and an answer can
         // carry tens of KiB of records: once handled, its payload is
         // dropped rather than kept until the outbox's retention prunes it.
+        // The clear is bounded so a stalled database cannot hold this
+        // worker: a payload left behind is cleared by the hourly
+        // stale-message pass instead.
         Ok(true) => {
-            if let Err(err) = library
-                .clear_event_payload(&event.id, &event.queue_name)
-                .await
+            match tokio::time::timeout(
+                CLEAR_BUDGET,
+                library.clear_event_payload(&event.id, &event.queue_name),
+            )
+            .await
             {
-                warn!(event_id = %event.id, error = %err, "could not clear a node message");
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    warn!(event_id = %event.id, error = %err, "could not clear a node message");
+                }
+                Err(_) => {
+                    warn!(event_id = %event.id, "clearing a node message timed out");
+                }
             }
         }
         Ok(false) => {}
@@ -750,10 +774,35 @@ mod tests {
         }
         // Answer for two nodes as soon as the ask is out (giving up after a
         // few seconds, so a broken ask fails the test rather than hangs it).
+        // The request id comes from this test's own ask, read from this
+        // test's database, never from the process-wide waiter map that
+        // other tests share.
+        let asked = library.clone();
         let answers = bookclerk_config::task::spawn(async move {
+            let queue = bookclerk_library::control_plane::node_queue_name(answering);
             for _ in 0..1000 {
-                let ids: Vec<String> = waiters().keys().cloned().collect();
-                if let Some(id) = ids.into_iter().next() {
+                let mut asked_id = None;
+                let rows = {
+                    use sea_orm::ConnectionTrait;
+                    asked
+                        .db()
+                        .query_all_raw(sea_orm::Statement::from_sql_and_values(
+                            sea_orm::DatabaseBackend::Sqlite,
+                            "SELECT payload FROM domain_events WHERE queue_name = ?",
+                            [queue.clone().into()],
+                        ))
+                        .await
+                        .expect("asks")
+                };
+                for row in rows {
+                    let payload: String = row.try_get("", "payload").expect("payload");
+                    if let Ok(NodeMessage::ObservabilityHotAsk { request_id, .. }) =
+                        serde_json::from_str(&payload)
+                    {
+                        asked_id = Some(request_id);
+                    }
+                }
+                if let Some(id) = asked_id.filter(|id| waiters().contains_key(id)) {
                     for (node, reply) in [
                         (
                             answering,
