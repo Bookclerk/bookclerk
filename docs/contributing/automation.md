@@ -1151,12 +1151,23 @@ work on either plan.
    binding only reaches a Worker in the same account, so the diagnostics
    Worker must be there first. A first deploy needs the Admin role (see
    [First deploy of a new Worker](#first-deploy-of-a-new-worker)), so the
-   staging deploys are made by hand rather than by the workflows.
+   staging deploys are made by hand rather than by the workflows. Deploy
+   the demo with `--var MAX_LIVE_SESSIONS:0` so it starts no containers.
+   Without the automation App's secrets the diagnostics dashboard stays
+   off, and its root answers with JSON. Once each Worker answers, turn its
+   workers.dev and preview URLs off again (**Settings > Domains & Routes**),
+   so nothing is served twice before the cutover.
 3. Copy the data that has to survive: the diagnostics `DASHBOARD_DB`
    (`wrangler d1 export` from the old account, `wrangler d1 execute
    --file` into the new one) and the `OAUTH_KV` namespace, so MCP clients
    stay signed in. The demo's `DB`, the `TRIAGE_BUDGET` namespace and both
-   Durable Objects hold only short-lived state and start empty.
+   Durable Objects hold only short-lived state and start empty. A trial
+   copy can be made at any time, but the copy that counts is made last,
+   right before the domain moves, into an emptied database: the old
+   collector keeps taking writes until then. Reports that arrive after it
+   are still in B2, and the collector's scheduled recovery picks them up.
+   Repeat any MCP approval revoked after the final copy, since the copy
+   still holds it.
 4. Turn DNSSEC off on the old zone and let the old DS record expire.
 5. Move the domain. A domain registered with Cloudflare Registrar moves
    with the Registrar's
