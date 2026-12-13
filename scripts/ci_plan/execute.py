@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 import uuid
 from dataclasses import dataclass, field, replace
@@ -2083,8 +2084,74 @@ def run_check(
         if marker is not None:
             markers.mkdir(parents=True, exist_ok=True)
             marker.write_text(line + "\n", encoding="utf-8")
+    if commands and artifact.get("build_only") and not dry_run:
+        refresh_cached_build_times(ctx.workspace / "target")
     if failed:
         raise ExecError(f"{check}: {len(failed)} command(s) failed: " + "; ".join(failed))
+
+
+# The directories under a Cargo profile whose entries rust-cache ages
+# (`cleanProfileTarget` in Swatinem/rust-cache's src/cleanup.ts).
+CACHED_PROFILE_DIRS = ("build", ".fingerprint", "deps")
+
+
+def refresh_cached_build_times(target: Path, now_ns: int | None = None) -> int:
+    """Dates every cached build entry under ``target`` to one moment.
+
+    A run that restores a cache saved under another key (a pull request or
+    merge group that changes a manifest) has rust-cache delete every entry of
+    a profile's ``build``, ``.fingerprint`` and ``deps`` directories modified
+    more than a week earlier. A build-only ``main`` push keeps the
+    dependencies it restored with the dates they were first compiled, so a
+    week after the last cold build every such run compiled all of them again
+    (docs/contributing/ci.md#caches). Dating the entries when ``main`` saves
+    a cache makes the week count from that save instead. One timestamp for
+    all keeps Cargo's dependency-newer-than-dependent check satisfied.
+
+    Mirrors rust-cache's walk: a directory is a profile when it is named
+    ``tests`` or holds ``build``, ``.fingerprint`` or ``deps``; other
+    directories are searched for profiles. Symbolic links are left alone.
+
+    Args:
+        target: The Cargo target directory; a missing one is skipped.
+        now_ns: The timestamp to set, in nanoseconds since the epoch;
+            defaults to the current time.
+
+    Returns:
+        The number of entries re-dated.
+    """
+    stamp = time.time_ns() if now_ns is None else now_ns
+    count = 0
+
+    def touch(entry: Path) -> None:
+        nonlocal count
+        if entry.is_symlink():
+            return
+        os.utime(entry, ns=(stamp, stamp))
+        count += 1
+
+    def walk(directory: Path) -> None:
+        for child in sorted(directory.iterdir()):
+            if child.is_symlink() or not child.is_dir():
+                continue
+            if child.name == "tests":
+                for nested in ("target", "trybuild"):
+                    if (child / nested).is_dir():
+                        walk(child / nested)
+                for entry in child.iterdir():
+                    touch(entry)
+            elif any((child / name).exists() for name in CACHED_PROFILE_DIRS):
+                for name in CACHED_PROFILE_DIRS:
+                    if (child / name).is_dir():
+                        for entry in (child / name).iterdir():
+                            touch(entry)
+            else:
+                walk(child)
+
+    if target.is_dir():
+        walk(target)
+        print(f"::notice::dated {count} cached build entries to this save", flush=True)
+    return count
 
 
 # ---------------------------------------------------------------------------
@@ -2266,6 +2333,7 @@ __all__ = [
     "load_artifact",
     "planned_commands",
     "prereq_commands",
+    "refresh_cached_build_times",
     "resolve",
     "run_check",
     "validate",

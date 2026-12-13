@@ -44,6 +44,7 @@ from ci_plan.execute import (  # noqa: E402
     job_outputs,
     planned_commands,
     resolve,
+    refresh_cached_build_times,
     run_check,
     validate,
 )
@@ -2552,6 +2553,27 @@ class RunnerLayoutTests(unittest.TestCase):
                     planned_commands(pr, check, CTX, saved_cache_current=True), planned_commands(pr, check, CTX)
                 )
 
+    def test_build_only_run_dates_cached_build_entries(self) -> None:
+        """A build-only run re-dates what it will save; a pull request run and a current cache leave dates alone."""
+        old_ns = 1_000_000_000 * 1_000_000_000
+
+        def run(art: dict, *, saved_cache_current: bool = False) -> int:
+            with tempfile.TemporaryDirectory(prefix="bc-exec-") as tmp:
+                ctx = Context(Path(tmp), "Linux", Path(tmp) / "tmp", Path(tmp) / "files", Path(tmp) / "plugins")
+                dep = Path(tmp) / "target" / "debug" / "deps" / "libserde-0123.rlib"
+                dep.parent.mkdir(parents=True)
+                dep.write_bytes(b"")
+                os.utime(dep, ns=(old_ns, old_ns))
+                with mock.patch(
+                    "ci_plan.execute.subprocess.run", side_effect=lambda argv, **_: subprocess.CompletedProcess(argv, 0)
+                ):
+                    run_check(art, "rust_test", ctx, saved_cache_current=saved_cache_current)
+                return dep.stat().st_mtime_ns
+
+        self.assertGreater(run(self.build_only_artifact()), old_ns)
+        self.assertEqual(run(self.build_only_artifact(), saved_cache_current=True), old_ns)
+        self.assertEqual(run(artifact(plan("crates/bookclerk-cli/src/main.rs"))), old_ns)
+
     def test_build_only_keeps_bench_compiles(self) -> None:
         bench = ["cargo", "bench", "-p", "bookclerk-naming", "--benches", "--no-run"]
         kept = build_only_command(Command("bench targets build", bench))
@@ -2856,6 +2878,52 @@ class RunnerLayoutTests(unittest.TestCase):
         self.assertEqual(labels, ["npm ci (tools/lint)", "prettier --check", "markdownlint"])
         self.assertEqual(job_outputs(art)["check_needs_cargo"], "false")
         self.assertEqual(job_outputs(art)["check_needs_node"], "true")
+
+
+class CachedBuildTimesTests(unittest.TestCase):
+    """``refresh_cached_build_times`` dates exactly what rust-cache ages."""
+
+    OLD_NS = 1_000_000_000 * 1_000_000_000
+    NOW_NS = 2_000_000_000 * 1_000_000_000
+
+    def test_dates_profile_entries_like_rust_cache_walks_them(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bc-times-") as tmp:
+            target = Path(tmp) / "target"
+            aged = [
+                target / "debug" / "deps" / "libserde-0123.rlib",
+                target / "debug" / "build" / "ring-4567",
+                target / "debug" / ".fingerprint" / "ring-4567",
+                target / "x86_64-pc-windows-msvc" / "release" / "deps" / "zstd-89ab.rlib",
+                target / "tests" / "trybuild" / "debug" / "deps" / "libfoo-cdef.rmeta",
+                target / "tests" / "stray-file",
+                # rust-cache ages a `tests` profile's own entries, its nested target dirs included.
+                target / "tests" / "trybuild",
+            ]
+            kept = [
+                target / "debug" / "bookclerk",
+                target / "debug" / "build" / "ring-4567" / "output",
+                target / "debug" / ".fingerprint" / "ring-4567" / "invoked.timestamp",
+                target / "CACHEDIR.TAG",
+            ]
+            for path in aged + kept:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.name.endswith(("-4567",)):
+                    path.mkdir(exist_ok=True)
+                elif not path.exists():
+                    path.write_bytes(b"")
+            for path in aged + kept:
+                os.utime(path, ns=(self.OLD_NS, self.OLD_NS))
+            self.assertEqual(refresh_cached_build_times(target, now_ns=self.NOW_NS), len(aged))
+            for path in aged:
+                with self.subTest(aged=str(path.relative_to(target))):
+                    self.assertEqual(path.stat().st_mtime_ns, self.NOW_NS)
+            for path in kept:
+                with self.subTest(kept=str(path.relative_to(target))):
+                    self.assertEqual(path.stat().st_mtime_ns, self.OLD_NS)
+
+    def test_a_missing_target_is_skipped(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bc-times-") as tmp:
+            self.assertEqual(refresh_cached_build_times(Path(tmp) / "target"), 0)
 
 
 if __name__ == "__main__":
