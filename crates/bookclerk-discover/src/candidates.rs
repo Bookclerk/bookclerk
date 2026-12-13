@@ -113,6 +113,11 @@ pub struct StorefrontCandidate {
     /// sold by different stores, so one card carries both prices.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expression_id: Option<String>,
+    /// The store's own page for the edition, when the pool has one. A
+    /// card recommended by a linked library (`library:<id>` source) links
+    /// to it, since this install may run no plugin for that store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_url: Option<String>,
     /// The publisher each store listing merged into this row named, one
     /// entry per listing that named one, in arrival order. Empty until a
     /// second listing merges in; [`Self::publisher`] is then the name most
@@ -485,6 +490,7 @@ pub(crate) fn hit_to_candidate(source_id: &str, hit: CatalogHit) -> StorefrontCa
         work_id: None,
         expression_id: None,
         publisher_votes: Vec::new(),
+        store_url: None,
     }
 }
 
@@ -739,7 +745,7 @@ pub(crate) fn insert_candidate(
 
     push_edition(
         &mut c.store_editions,
-        StoreEdition::new(&c.source, &c.product_id),
+        StoreEdition::of_candidate(&c.source, &c.product_id),
     );
 
     let match_key = same_recording_key(map, &c);
@@ -1165,6 +1171,7 @@ mod tests {
                 work_id: None,
                 expression_id: Some("x-hail".into()),
                 publisher_votes: Vec::new(),
+                store_url: None,
             },
             &owned_asins,
             &owned_isbns,
@@ -1206,6 +1213,7 @@ mod tests {
                 work_id: None,
                 expression_id: Some("x-hail".into()),
                 publisher_votes: Vec::new(),
+                store_url: None,
             },
             &owned_asins,
             &owned_isbns,
@@ -1247,6 +1255,7 @@ mod tests {
                 work_id: None,
                 expression_id: Some("x-hail".into()),
                 publisher_votes: Vec::new(),
+                store_url: None,
             },
             &owned_asins,
             &owned_isbns,
@@ -1304,6 +1313,7 @@ mod tests {
             work_id: Some("w-sunlit".into()),
             expression_id: Some(format!("x-{product_id}")),
             publisher_votes: Vec::new(),
+            store_url: None,
         };
         let none = HashSet::new();
         let mut map = HashMap::new();
@@ -1362,6 +1372,7 @@ mod tests {
                 .filter(|l| *l == "Spanish")
                 .map(|_| String::from("x-es")),
             publisher_votes: Vec::new(),
+            store_url: None,
         };
         let none = HashSet::new();
         let mut map = HashMap::new();

@@ -1616,6 +1616,36 @@ impl HostClientHandle {
         }
     }
 
+    /// `discover.feed`: sends this branch's own Discover feed for its
+    /// Owner (`bookclerk_node_proto::LinkedCard`) and takes the person's
+    /// feed on the library in return. An answer that breaks
+    /// `bookclerk_node_proto::linked_cards_problem` is refused as
+    /// [`OwnerCallError::Unavailable`].
+    ///
+    /// # Returns
+    ///
+    /// The library's cards, best first, and whether the library is
+    /// ranking its feed again.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OwnerCallError`]; `Refused` when the library does not
+    /// count this node as a branch, `Unavailable` when it refuses the list
+    /// or cannot be reached.
+    pub async fn discover_feed(
+        &self,
+        cards: Vec<bookclerk_node_proto::LinkedCard>,
+    ) -> Result<(Vec<bookclerk_node_proto::LinkedCard>, bool), OwnerCallError> {
+        match self.catalog_call(Body::DiscoverFeed { cards }).await? {
+            Body::DiscoverCards { cards, refreshing }
+                if bookclerk_node_proto::linked_cards_problem(&cards).is_none() =>
+            {
+                Ok((cards, refreshing))
+            }
+            _ => Err(OwnerCallError::Unavailable),
+        }
+    }
+
     /// `copy.grant`: asks the library for the copy it holds of the edition
     /// named by its store listing, for this node's owner, and opens the
     /// sealed token (bound to this node and the copy).

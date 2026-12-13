@@ -63,6 +63,7 @@ pub mod host_jobs;
 pub mod join;
 pub mod keeper;
 pub(crate) mod library_copies;
+pub mod linked_feed;
 pub mod person_sync;
 pub mod remote_bindings;
 pub mod requests;
@@ -980,6 +981,19 @@ async fn start_clients(
             }
             .run(link_shutdown.clone()),
         )));
+        // The link's Discover picks (this install's person's feed and the
+        // library's, traded both ways) stop with its client the same way.
+        let linked_feed = AbortOnDrop(Some(bookclerk_config::task::spawn(
+            linked_feed::LinkedFeedSync {
+                library: library.clone(),
+                library_id: library_id.clone(),
+                handle: handle.clone(),
+                ranker: linked_feed::DaemonRanker {
+                    state: Arc::clone(state),
+                },
+            }
+            .run(link_shutdown.clone()),
+        )));
         // The link's interlibrary requests (the library asking this branch
         // for a book it listed) stop with its client the same way.
         let request_taker = AbortOnDrop(Some(bookclerk_config::task::spawn(
@@ -1052,7 +1066,7 @@ async fn start_clients(
             let _ = link_stop.send(true);
             // All exit before a client for a new enrollment can start, so
             // one library never has two consent supervisors (or two catalog
-            // syncs, answerers, person syncs, request takers, window readers
+            // syncs, answerers, person syncs, feed trades, request takers, window readers
             // or sign-in pushers). They wind down side by side, so the client's exit
             // waits for the slowest of them only.
             let (
@@ -1060,6 +1074,7 @@ async fn start_clients(
                 mut catalog_sync,
                 mut catalog_answers,
                 mut person_sync,
+                mut linked_feed,
                 mut request_taker,
                 mut window_reader,
                 mut sign_ins,
@@ -1068,6 +1083,7 @@ async fn start_clients(
                 catalog_sync,
                 catalog_answers,
                 person_sync,
+                linked_feed,
                 request_taker,
                 window_reader,
                 sign_ins,
@@ -1091,6 +1107,11 @@ async fn start_clients(
                 async {
                     if let Some(person_sync) = person_sync.0.take() {
                         join_or_abort(person_sync).await;
+                    }
+                },
+                async {
+                    if let Some(linked_feed) = linked_feed.0.take() {
+                        join_or_abort(linked_feed).await;
                     }
                 },
                 async {

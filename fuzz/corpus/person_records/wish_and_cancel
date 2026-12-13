@@ -1,0 +1,1 @@
+[{"hlc":{"ms":1700000000000,"counter":0,"origin":"lib-b"},"record":{"kind":"wish","work":{"ids":[{"scheme":"isbn","value":"9780000000003"}]},"state":{"title":"The Wished Book","authors":["A. Writer"]}}},{"hlc":{"ms":1700000000001,"counter":0,"origin":"lib-b"},"record":{"kind":"wish","work":{"catalog":"W0123456789ABCDEFGHJKMNPQRS"}}}]

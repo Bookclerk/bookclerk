@@ -35,6 +35,8 @@
 
 pub mod api;
 pub(crate) mod copies;
+pub mod linked_feed;
+pub mod person;
 pub mod requests;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -55,8 +57,10 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
 use self::copies::GrantAsk;
+use self::person::{PersonAsk, PersonPass, Step, PERSON_GAP, PERSON_POLL};
 use crate::api::AppState;
 use crate::live::CLOSE_UNAUTHORIZED;
+use bookclerk_library::commit_signal::{self, CommitTopic};
 
 /// Between reads while connected, besides the library's `changed` frames.
 pub const READ_POLL: Duration = Duration::from_secs(1800);
@@ -153,6 +157,7 @@ async fn supervise_clerk_links(state: Arc<AppState>) {
                         let reader = ClerkReader {
                             library: library.clone(),
                             library_id: id.clone(),
+                            daemon: Some(Arc::clone(&state)),
                         };
                         let task = bookclerk_config::task::spawn(reader.run(shutdown));
                         running.insert(id, Running { stop, task });
@@ -197,6 +202,9 @@ pub struct ClerkReader {
     pub library: LibraryStore,
     /// The library the card is for.
     pub library_id: String,
+    /// The daemon, to queue the person's ranking after a feed exchange;
+    /// `None` queues none.
+    pub daemon: Option<Arc<AppState>>,
 }
 
 /// A frame sent to the library that waits for its answer.
@@ -205,6 +213,10 @@ enum Asked {
     Books,
     /// A `copy.grant` an acquire waits on.
     Grant(GrantAsk),
+    /// A `person.push` or `person.pull` of the person pass in progress.
+    Person(PersonAsk),
+    /// The `discover.feed` in flight.
+    Feed,
 }
 
 /// One read in progress over the socket.
@@ -320,7 +332,32 @@ impl ClerkReader {
         // Read at once on connecting.
         let mut want_read = true;
         let mut next_read = tokio::time::Instant::now() + READ_POLL;
+        // The person's own state: a pass at once on connecting, then on
+        // the library's `person` topic, local commits and the poll.
+        let mut commits = commit_signal::subscribe(CommitTopic::Person);
+        let mut person: Option<(PersonPass, tokio::time::Instant)> = None;
+        let mut want_person = true;
+        let mut next_person = tokio::time::Instant::now() + PERSON_POLL;
+        let mut person_not_before = tokio::time::Instant::now();
+        // The person's Discover picks: looked at once on connecting, then
+        // every check.
+        let mut feed: Option<(linked_feed::FeedAsk, tokio::time::Instant)> = None;
+        let mut next_feed = tokio::time::Instant::now();
         loop {
+            let now = tokio::time::Instant::now();
+            if person.is_none() && want_person && now >= person_not_before {
+                want_person = false;
+                next_person = now + PERSON_POLL;
+                person_not_before = now + PERSON_GAP;
+                commits.mark_seen();
+                if let Some((pass, step)) =
+                    PersonPass::start(&self.library, &self.library_id).await?
+                {
+                    person = self
+                        .person_step(&mut socket, &mut waiting, pass, step)
+                        .await?;
+                }
+            }
             if read.is_none() && want_read {
                 want_read = false;
                 next_read = tokio::time::Instant::now() + READ_POLL;
@@ -330,17 +367,45 @@ impl ClerkReader {
                 );
                 waiting.push_back(Asked::Books);
             }
-            let deadline = read.as_ref().map_or(next_read, |read| read.deadline);
+            // After the person pass, which binds the card's person link.
+            if feed.is_none() && now >= next_feed {
+                next_feed = now + linked_feed::FEED_CHECK;
+                feed = self.start_feed(&mut socket, &mut waiting).await?;
+            }
+            let read_deadline = read.as_ref().map_or(next_read, |read| read.deadline);
+            let person_deadline = match &person {
+                Some((_, deadline)) => *deadline,
+                None if want_person => person_not_before,
+                None => next_person,
+            };
+            let feed_deadline = feed.as_ref().map_or(next_feed, |(_, deadline)| *deadline);
+            let deadline = read_deadline.min(person_deadline).min(feed_deadline);
             let message = tokio::select! {
                 _ = shutdown.changed() => {
                     let _ = socket.close(None).await;
                     return Ok(SessionEnd::Shutdown);
                 }
                 () = tokio::time::sleep_until(deadline) => {
-                    if read.take().is_some() {
-                        anyhow::bail!("the library did not answer a page of books in time");
+                    let now = tokio::time::Instant::now();
+                    if person.as_ref().is_some_and(|(_, deadline)| now >= *deadline) {
+                        anyhow::bail!("the library did not answer a person frame in time");
                     }
-                    want_read = true;
+                    if feed.as_ref().is_some_and(|(_, deadline)| now >= *deadline) {
+                        anyhow::bail!("the library did not answer a feed frame in time");
+                    }
+                    if person.is_none() && now >= next_person {
+                        want_person = true;
+                    }
+                    if now >= read_deadline {
+                        if read.take().is_some() {
+                            anyhow::bail!("the library did not answer a page of books in time");
+                        }
+                        want_read = true;
+                    }
+                    continue;
+                }
+                () = commits.changed() => {
+                    want_person = true;
                     continue;
                 }
                 Some(ask) = asks.recv() => {
@@ -395,6 +460,62 @@ impl ClerkReader {
                 LibraryFrame::Changed { topics } => {
                     if topics.contains(&ClerkTopic::Library) {
                         want_read = true;
+                    }
+                    if topics.contains(&ClerkTopic::Person) {
+                        want_person = true;
+                    }
+                }
+                LibraryFrame::PersonApplied { .. } => {
+                    let (Some(Asked::Person(PersonAsk::Push { next, more })), Some((mut pass, _))) =
+                        (waiting.pop_front(), person.take())
+                    else {
+                        anyhow::bail!("the library stored person records nobody pushed");
+                    };
+                    let step = pass.applied(&self.library, next, more).await?;
+                    person = self
+                        .person_step(&mut socket, &mut waiting, pass, step)
+                        .await?;
+                }
+                LibraryFrame::PersonRecords {
+                    records,
+                    cursor,
+                    more,
+                } => {
+                    let (Some(Asked::Person(PersonAsk::Pull { after })), Some((mut pass, _))) =
+                        (waiting.pop_front(), person.take())
+                    else {
+                        anyhow::bail!("the library sent person records nobody pulled");
+                    };
+                    let step = pass
+                        .records(&self.library, after, &records, cursor, more)
+                        .await?;
+                    person = self
+                        .person_step(&mut socket, &mut waiting, pass, step)
+                        .await?;
+                }
+                LibraryFrame::DiscoverCards {
+                    cards,
+                    refreshing: _,
+                } => {
+                    let (Some(Asked::Feed), Some((ask, _))) = (waiting.pop_front(), feed.take())
+                    else {
+                        anyhow::bail!("the library sent picks nobody asked for");
+                    };
+                    match linked_feed::finish(&self.library, &self.library_id, &ask, &cards).await {
+                        Ok(Some(stored)) => {
+                            tracing::debug!(
+                                library_id = %self.library_id,
+                                stored,
+                                "traded Discover picks with the library"
+                            );
+                            self.rank(ask.person).await;
+                        }
+                        Ok(None) => {}
+                        Err(err) => tracing::warn!(
+                            library_id = %self.library_id,
+                            error = %err,
+                            "could not store the library's Discover picks; trying again later"
+                        ),
                     }
                 }
                 LibraryFrame::BooksPage { after, works, next } => {
@@ -472,9 +593,94 @@ impl ClerkReader {
                         );
                         let _ = ask.reply.send(None);
                     }
+                    Some(Asked::Person(_)) => {
+                        person = None;
+                        tracing::debug!(
+                            library_id = %self.library_id,
+                            ?code,
+                            "the library could not exchange the person's records; trying again later"
+                        );
+                        want_person = true;
+                        person_not_before = tokio::time::Instant::now() + ERROR_RETRY;
+                    }
+                    Some(Asked::Feed) => {
+                        feed = None;
+                        tracing::debug!(
+                            library_id = %self.library_id,
+                            ?code,
+                            "the library could not trade Discover picks; trying again later"
+                        );
+                        next_feed = tokio::time::Instant::now() + ERROR_RETRY;
+                    }
                     None => anyhow::bail!("the library answered a frame nobody sent"),
                 },
             }
+        }
+    }
+
+    /// Sends the person's feed when the card's link is due.
+    ///
+    /// # Returns
+    ///
+    /// The exchange and its answer's deadline, or `None` when nothing was
+    /// sent. A feed that cannot be read here is logged and skipped, so
+    /// the socket's other work goes on.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the frame cannot be sent.
+    async fn start_feed(
+        &self,
+        socket: &mut OwnerSocket,
+        waiting: &mut VecDeque<Asked>,
+    ) -> anyhow::Result<Option<(linked_feed::FeedAsk, tokio::time::Instant)>> {
+        let (ask, frame, stale) = match linked_feed::start(&self.library, &self.library_id).await {
+            Ok(Some(start)) => start,
+            Ok(None) => return Ok(None),
+            Err(err) => {
+                tracing::warn!(
+                    library_id = %self.library_id,
+                    error = %err,
+                    "could not read the person's Discover picks; trying again later"
+                );
+                return Ok(None);
+            }
+        };
+        if stale {
+            self.rank(ask.person).await;
+        }
+        send(socket, frame).await?;
+        waiting.push_back(Asked::Feed);
+        Ok(Some((ask, tokio::time::Instant::now() + PAGE_TIMEOUT)))
+    }
+
+    /// Queues `person`'s Discover ranking, when this reader has a daemon.
+    async fn rank(&self, person: i64) {
+        if let Some(daemon) = &self.daemon {
+            crate::node_api::host_linked_feed::queue_rank(daemon, person).await;
+        }
+    }
+
+    /// Carries out one step of a person pass: sends its frame and keeps
+    /// the pass waiting for the answer, or ends it.
+    ///
+    /// # Returns
+    ///
+    /// The pass and its answer's deadline, or `None` once it is over.
+    async fn person_step(
+        &self,
+        socket: &mut OwnerSocket,
+        waiting: &mut VecDeque<Asked>,
+        pass: PersonPass,
+        step: Step,
+    ) -> anyhow::Result<Option<(PersonPass, tokio::time::Instant)>> {
+        match step {
+            Step::Send(frame, ask) => {
+                send(socket, frame).await?;
+                waiting.push_back(Asked::Person(ask));
+                Ok(Some((pass, tokio::time::Instant::now() + PAGE_TIMEOUT)))
+            }
+            Step::Done => Ok(None),
         }
     }
 

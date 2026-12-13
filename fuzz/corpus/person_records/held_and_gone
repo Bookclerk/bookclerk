@@ -1,0 +1,1 @@
+[{"hlc":{"ms":1700000000000,"counter":0,"origin":"lib-b"},"record":{"kind":"held","work":{"ids":[{"scheme":"isbn","value":"9780000000004"}]},"state":{}}},{"hlc":{"ms":1700000000001,"counter":0,"origin":"lib-b"},"record":{"kind":"held","work":{"catalog":"W0123456789ABCDEFGHJKMNPQRS"}}}]

@@ -44,6 +44,9 @@ pub struct Model {
     pub applied_target: Option<String>,
     /// The link that version came over; empty for a local write.
     pub applied_via: Option<String>,
+    /// 1 for a record with no state (a removal), swept 180 days after its
+    /// last write; 0 otherwise.
+    pub tombstone: i64,
 }
 
 /// Declared SeaORM relations (none).

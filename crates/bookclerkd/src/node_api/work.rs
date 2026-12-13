@@ -644,6 +644,9 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
         Body::PersonPull { after } => {
             super::host_person::pull(library, host, id.clone(), after).await
         }
+        Body::DiscoverFeed { cards } => {
+            super::host_linked_feed::feed(library, host, id.clone(), &cards).await
+        }
         Body::CopyGrant {
             store,
             marketplace,

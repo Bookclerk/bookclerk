@@ -586,13 +586,20 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // (docs/adr/person-state.md, `store::person_records`). `person_links`
     // binds each link the state goes over to one local user
     // (`library:<id>` on a branch, `node:<id>` on a library), with how far
-    // this side has pulled the other's records.
+    // this side has pulled the other's records, when every record was
+    // last queued on it again (the daily reconcile) and, for a library
+    // card's link, when the clerk last exchanged records on it (to the
+    // hour; a card unused for 30 days is let go), and when the two sides
+    // last traded Discover feeds on it.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS person_links (
         link_id TEXT PRIMARY KEY NOT NULL,
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         pulled_after INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        reconciled_at TEXT NOT NULL DEFAULT '',
+        seen_at TEXT NOT NULL DEFAULT '',
+        feed_at TEXT NOT NULL DEFAULT ''
     )",
     ),
     MigrationOp::Schema(
@@ -606,11 +613,12 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // The `applied_*` columns keep the version last written onto a local
     // row (its version, body, row and link), apart from a newer version
     // that waits or is not carried, so leaving a link can still undo what
-    // it wrote; NULL when none was written.
+    // it wrote; NULL when none was written. `tombstone` is 1 for a record
+    // with no state (a removal), swept 180 days after its last write.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS person_records (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-        kind TEXT NOT NULL CHECK (kind IN ('progress', 'bookmark', 'title_state', 'follow', 'exclusion')),
+        kind TEXT NOT NULL CHECK (kind IN ('progress', 'bookmark', 'title_state', 'follow', 'exclusion', 'wish', 'held')),
         record_key TEXT NOT NULL,
         version TEXT NOT NULL,
         body TEXT NOT NULL,
@@ -623,6 +631,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         applied_body TEXT,
         applied_target TEXT,
         applied_via TEXT,
+        tombstone INTEGER NOT NULL DEFAULT 0 CHECK (tombstone IN (0, 1)),
         PRIMARY KEY (user_id, kind, record_key)
     )",
     ),
@@ -640,6 +649,9 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_person_records_applied_via ON person_records(applied_via)",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_person_records_tombstone ON person_records(tombstone, updated_at)",
     ),
     // Records waiting to go out on one link, written with the record.
     MigrationOp::Schema(
@@ -664,6 +676,17 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         changed_at TEXT NOT NULL,
         token TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (user_id, kind, local_ref)
+    )",
+    ),
+    // Works a person holds on store accounts linked to them in another of
+    // their libraries, as that library's held records said: taste
+    // evidence for Discover here, never a holding.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS person_held_works (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, work_id)
     )",
     ),
     // The global catalog id of a local work, edition, series or
@@ -2471,7 +2494,9 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // On a clerk: the libraries this install holds a library card for
     // (`control_plane::clerk_links`). The card itself is sealed in
     // `encrypted_secrets` (`kind = clerk_card`); `state` turns
-    // `signed_out` once the library ends the card.
+    // `signed_out` once the library ends the card. `person_user_id` is the
+    // local user whose own state the card keeps in step with the
+    // library's person (docs/adr/person-state.md), bound after sign-in.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS clerk_links (
         library_id TEXT PRIMARY KEY NOT NULL,
@@ -2483,7 +2508,8 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         clerk_name TEXT NOT NULL,
         state TEXT NOT NULL CHECK (state IN ('active', 'signed_out')),
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        person_user_id INTEGER
     )",
     ),
     // On a branch (each active link) or a clerk (each library card): the

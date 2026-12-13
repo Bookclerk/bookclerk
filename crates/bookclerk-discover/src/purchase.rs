@@ -851,6 +851,15 @@ pub async fn resolve_purchase_hints_batch(
 
     for &i in &pending {
         let query = &queries[i];
+        // A linked library's card keeps the store link and price that
+        // library gave, which no store here may be able to give again.
+        if let Some(library) = library {
+            match linked_hint(library, query).await {
+                Ok(Some(hint)) => merge_or_push(&mut hints[i], hint),
+                Ok(None) => {}
+                Err(err) => tracing::debug!(error = %err, "linked purchase hint not read"),
+            }
+        }
         let preferred = preferred_source_set(&query.preferred_sources);
         let mut found = std::mem::take(&mut hints[i]);
         sort_hints_for_display(&mut found, &preferred);
@@ -870,6 +879,43 @@ pub async fn resolve_purchase_hints_batch(
         out[i] = Some(response);
     }
     out.into_iter().map(|r| Ok(r.unwrap_or_default())).collect()
+}
+
+/// The hint a linked library's card carries: its store edition, the store
+/// page that library gave and the non-member price it quoted (while
+/// current), read from the `library:<id>` listing in the pool. `None` for
+/// a card from any other source, or one the pool no longer holds.
+///
+/// # Errors
+///
+/// Returns the library read error.
+async fn linked_hint(
+    library: &bookclerk_library::LibraryStore,
+    query: &PurchaseHintsQuery,
+) -> Result<Option<PurchaseHint>> {
+    let (Some(source), Some(product)) = (
+        query.candidate_source.as_deref(),
+        query.candidate_product_id.as_deref(),
+    ) else {
+        return Ok(None);
+    };
+    let Some((store, store_product)) = crate::linked::linked_store_edition(source, product) else {
+        return Ok(None);
+    };
+    let Some(listing) = library.linked_listing(source, product).await? else {
+        return Ok(None);
+    };
+    let candidate = crate::pool::candidate_from_listing(source, &listing, chrono::Utc::now());
+    let url = candidate
+        .store_url
+        .filter(|url| bookclerk_node_proto::is_linked_url(url));
+    let mut hint = PurchaseHint::link(store, store_product, Some(candidate.title), url);
+    hint.price_cents = candidate.price_cents;
+    hint.list_price_cents = candidate.price_cents;
+    hint.currency = candidate.currency;
+    hint.list_price_label.clone_from(&candidate.price_label);
+    hint.price_label = candidate.price_label;
+    Ok(Some(hint))
 }
 
 /// What one store answered for a batch: its queries and answers, in order.

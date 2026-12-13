@@ -41,6 +41,17 @@ impl StoreEdition {
             product_id: product_id.into(),
         }
     }
+
+    /// The store edition a candidate's `(source, product id)` sells: the
+    /// pair itself, or for a linked library's listing (`library:<id>`,
+    /// `<store>:<product id>`) the store's own pair, so a card never names
+    /// a linked library as a store.
+    #[must_use]
+    pub fn of_candidate(source: &str, product_id: &str) -> Self {
+        let (source, product_id) =
+            crate::linked::linked_store_edition(source, product_id).unwrap_or((source, product_id));
+        Self::new(source, product_id)
+    }
 }
 
 /// Hard bibliographic key: canonical ISBN first, then ASIN.
@@ -697,7 +708,7 @@ fn authors_match_lists(a: &[String], b: &[String]) -> bool {
 pub fn merge_candidate_metadata(into: &mut StorefrontCandidate, from: &StorefrontCandidate) {
     push_edition(
         &mut into.store_editions,
-        StoreEdition::new(&from.source, &from.product_id),
+        StoreEdition::of_candidate(&from.source, &from.product_id),
     );
     if into.asin.is_none() {
         into.asin = from.asin.clone();
@@ -806,13 +817,13 @@ pub fn merge_recommendation(into: &mut Recommendation, mut from: Recommendation)
         from.candidate_source.as_deref(),
         from.candidate_product_id.as_deref(),
     ) {
-        push_edition(&mut into.store_editions, StoreEdition::new(s, p));
+        push_edition(&mut into.store_editions, StoreEdition::of_candidate(s, p));
     }
     if let (Some(s), Some(p)) = (
         into.candidate_source.as_deref(),
         into.candidate_product_id.as_deref(),
     ) {
-        push_edition(&mut into.store_editions, StoreEdition::new(s, p));
+        push_edition(&mut into.store_editions, StoreEdition::of_candidate(s, p));
     }
 
     if from.score > into.score {
@@ -1107,6 +1118,7 @@ mod tests {
             work_id: None,
             expression_id: None,
             publisher_votes: Vec::new(),
+            store_url: None,
             starter_genre: None,
         }
     }

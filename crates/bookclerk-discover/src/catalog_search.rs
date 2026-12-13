@@ -617,6 +617,7 @@ pub async fn catalog_search_page(
                         work_id: None,
                         expression_id: None,
                         publisher_votes: Vec::new(),
+                        store_url: None,
                     });
                 }
             }
@@ -1461,6 +1462,7 @@ pub(crate) mod tests {
             work_id: None,
             expression_id: None,
             publisher_votes: Vec::new(),
+            store_url: None,
         }
     }
 
@@ -1718,6 +1720,7 @@ pub(crate) mod tests {
                     work_id: None,
                     expression_id: None,
                     publisher_votes: Vec::new(),
+                    store_url: None,
                 },
             }],
         };

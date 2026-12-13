@@ -339,7 +339,8 @@ library never sends work on it.
 1. The clerk connects with `Authorization: Bookclerk-Clerk <token>` and
    the subprotocol `bookclerk-clerk.v1`, over TLS except on loopback.
 2. The library answers `hello` with the topics the card hears about
-   (`library` and `discover`), then `changed` whenever one of them moves.
+   (`library`, `discover` and `person`), then `changed` whenever one of
+   them moves.
 3. The clerk asks for the library's books a page at a time with
    `{"v":1,"type":"books","after":""}`. The library answers `books.page`
    with up to 100 works, each with its identifiers and the library's
@@ -379,6 +380,30 @@ library never sends work on it.
    broken download resumes. An edition the person may not take, or one
    the library holds no copy of, gets `error` with code `not_found`; the
    two are not told apart. `unavailable` means try again later.
+5. The clerk keeps the card's person's own state in step with the
+   library (listening, bookmarks, finishes, ratings, tags, follows, works
+   left out, wishes and books held; see
+   [State that follows the person](../adr/person-state.md)).
+   `{"v":1,"type":"person.push","clerk":"…","records":[…]}` sends the
+   records that changed on the clerk, up to 60 KiB of them; the library
+   answers `person.applied` with how many were newer (`applied`) and how
+   many it already had (`stale`), or `error` `refused` when a record
+   breaks a rule. `{"v":1,"type":"person.pull","clerk":"…","cursor":0}`
+   asks for the records waiting for this clerk; the library answers
+   `person.records` with `records`, the `cursor` to send on the next pull
+   once they are stored, and `more`. `clerk` names the clerk install (its
+   library id), so each clerk of one person has its own queue. The
+   library sends `changed` for `person` when the person's state may have
+   changed there. A card whose clerk exchanges nothing for 30 days is let
+   go on the library, and bound again when the clerk comes back; what it
+   brought stays.
+6. The clerk trades Discover picks for the card's person with the
+   library, at most once every 30 minutes (see
+   [Linked recommendations](../adr/person-state.md#linked-recommendations)).
+   `{"v":1,"type":"discover.feed","clerk":"…","cards":[…]}` sends the
+   clerk's own stored feed; the library answers `discover.cards` with
+   the person's stored feed there (`cards`) and `refreshing` when it is
+   ranking it again, or `error` `refused` when the list breaks a rule.
 
 Answers come in the order the frames were asked.
 
@@ -410,7 +435,8 @@ expired, its user disabled, or its person must enroll a second factor (a
 new socket then gets 403 `mfa_enrollment_required`). A socket the clerk
 leaves silent for 60 seconds is closed, as is one that has not taken a
 frame within 10 seconds, and a library serves at most 512 clerk sockets at
-once (more get 503 `clerk_sockets_busy`).
+once (more get 503 `clerk_sockets_busy`). A frame from the clerk is at
+most 64 KiB.
 
 ### Signing in with a library card
 
@@ -429,7 +455,10 @@ library. The daemon, never the browser, talks to the library:
 3. `POST /api/config/clerk/callback` `{ code, state }` redeems the code
    with the verifier, checks the answer is for the library that was
    inspected, and seals the card into the database (`encrypted_secrets`,
-   kind `clerk_card`). A sign-in is used once, whatever the outcome.
+   kind `clerk_card`). A sign-in is used once, whatever the outcome. The
+   card is bound to the Owner who signed in (or, for the operator, the
+   install's only active Owner): that user's own state follows the
+   library's person. A card no Owner settles keeps no state in step.
 
 Then the daemon keeps the library's clerk socket open with the card:
 
@@ -446,11 +475,17 @@ Then the daemon keeps the library's clerk socket open with the card:
   library's own work id (`work_id`) and where a copy would come from
   (`from`): `library` when one of the library's own store accounts holds
   it, `branch` when only one of its branches lists it.
+- It exchanges the bound user's person records with the library on each
+  connection, whenever the library sends `changed` for `person`, on
+  every local change to that state, and every 5 minutes, at most once
+  every 2 seconds.
 - A lost connection is dialed again after 5 seconds, doubling up to 5
   minutes.
 - When the library ends the card (close 4401, or 401 on connecting), the
   card and its books are dropped here, and the library stays listed as
-  `signed_out` so the person can sign in again.
+  `signed_out` so the person can sign in again. Signing out, or in again
+  as another person, also takes back here what the person's state
+  brought from the library.
 
 `POST /api/config/clerk/request` `{ library_id, work_id, from, node_id? }`
 asks the library for a copy of a book it has none of, with `work_id` and

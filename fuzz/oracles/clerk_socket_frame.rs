@@ -13,9 +13,10 @@
 //! an untyped JSON value (a key whose value is `null` counts as absent for
 //! the optional fields):
 //!
-//! - A clerk frame parses exactly when it is at most 4 KiB, one object
+//! - A clerk frame parses exactly when it is at most 64 KiB, one object
 //!   with no repeated keys, no key but `v`, `type`, `after`, `store`,
-//!   `marketplace` and `product_id`, `v` the integer 1, and either:
+//!   `marketplace`, `product_id`, `clerk`, `records` and `cursor`, `v` the
+//!   integer 1, and one of:
 //!   `type` is `books`, `after` is a cursor (a string, empty or 1 to 64
 //!   ASCII letters, digits and `-`) and no listing field is stated, and
 //!   then it is `books` with that `after`; or `type` is `copy.grant`, no
@@ -23,15 +24,31 @@
 //!   ASCII letters, digits, `_`, `-` and `.`), `marketplace`, when stated,
 //!   is at most 16 lowercase ASCII letters and digits, and `product_id` is
 //!   1 to 256 bytes with no whitespace at its ends and no control
-//!   character, and then it is `copy.grant` with that listing.
+//!   character, and then it is `copy.grant` with that listing; or `type`
+//!   is `person.push` or `person.pull`, no `after` or listing field is
+//!   stated, `clerk` is 1 to 64 ASCII letters, digits, `-` and `_`, and
+//!   then a push states no `cursor` and `records` is a list of at most 500
+//!   records (each read by the record's own rules, which the
+//!   `person_records` target checks), and a pull states no `records` and
+//!   `cursor` is a non-negative integer; or `type` is `discover.feed`, no
+//!   `after`, listing field, `records` or `cursor` is stated, `clerk` follows
+//!   the same rule, and `cards` is a list of at most 60 cards (each read by
+//!   the card's own rules, which the `linked_feed` target checks).
 //! - A library frame is refused when it is over 1 MiB, not one object, has
 //!   a repeated key, `v` is not the integer 1, its `type` is not `hello`,
-//!   `changed`, `books.page`, `copy.granted` or `error`, or it carries a
+//!   `changed`, `books.page`, `copy.granted`, `person.applied`,
+//!   `person.records`, `discover.cards` or `error`, or it carries a
 //!   field of another type. `hello` and `changed` parse exactly when `topics` is an array
 //!   of at most 16 strings, each 1 to 32 bytes of lowercase ASCII letters,
-//!   digits, `_` and `.`, and then carry the names `library` and
-//!   `discover` among them and nothing else. `error` parses exactly when
-//!   `code` is `invalid`, `unavailable` or `not_found`. `books.page` parses exactly
+//!   digits, `_` and `.`, and then carry the names `library`, `discover`
+//!   and `person` among them and nothing else. `error` parses exactly when
+//!   `code` is `invalid`, `unavailable`, `not_found` or `refused`.
+//!   `person.applied` parses exactly when `applied` and `stale` are
+//!   integers from 0 to 2^32 - 1. `person.records` parses exactly when
+//!   `records` is a list of at most 500 records, `cursor` a non-negative
+//!   integer and `more` a boolean. `discover.cards` parses exactly when
+//!   `cards` is a list of at most 60 cards and `refreshing` a boolean.
+//!   `books.page` parses exactly
 //!   when `after` is a cursor, `works` is an array of at most 100 works
 //!   with distinct `work` ids, each valid by the window boundary's own
 //!   rules, and `next`, when present, is a non-empty cursor sorting
@@ -53,18 +70,24 @@ use std::collections::BTreeSet;
 
 use bookclerk_node_proto::{
     parse_clerk_frame, parse_library_frame, ClerkCopy, ClerkFrame, ClerkSocketError, ClerkTopic,
-    CopyFile, CopyRole, CopyToken, LibraryFrame, WindowCopy, WindowCursor, WindowWork,
-    MAX_WINDOW_WORKS,
+    CopyFile, CopyRole, CopyToken, LibraryFrame, LinkedCard, PersonRecord, WindowCopy,
+    WindowCursor, WindowWork, MAX_WINDOW_WORKS,
 };
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value};
 
-/// Largest input worth checking: a clerk frame is at most 4 KiB, and a
+/// Largest input worth checking: a clerk frame is at most 64 KiB, and a
 /// library frame's rules are all reached well under this.
-pub const MAX_INPUT_BYTES: usize = 64 * 1024;
+pub const MAX_INPUT_BYTES: usize = 65 * 1024;
 
 /// Largest clerk frame, written out.
-const MAX_CLERK_BYTES: usize = 4 * 1024;
+const MAX_CLERK_BYTES: usize = 64 * 1024;
+
+/// Most records one person frame carries.
+const MAX_RECORDS: usize = 500;
+
+/// Most cards one feed frame carries.
+const MAX_CARDS: usize = 60;
 
 /// Checks one input against the invariant.
 ///
@@ -113,7 +136,7 @@ fn check_clerk(frame: &[u8]) -> bool {
     let expected = (frame.len() <= MAX_CLERK_BYTES)
         .then(|| object(frame))
         .flatten()
-        .and_then(|fields| expected_clerk(&fields));
+        .and_then(|fields| expected_clerk(frame, &fields));
     assert_eq!(
         parsed,
         expected,
@@ -130,12 +153,64 @@ fn check_clerk(frame: &[u8]) -> bool {
     accepted
 }
 
+/// The records list of a person frame, read from the frame's own bytes
+/// (so a nested repeated key is refused here as it is by the parser),
+/// when it is at most [`MAX_RECORDS`] long.
+fn records(frame: &[u8]) -> Option<Vec<PersonRecord>> {
+    /// Just the records.
+    #[derive(serde::Deserialize)]
+    struct Records {
+        /// The frame's records.
+        records: Vec<PersonRecord>,
+    }
+
+    let records = serde_json::from_slice::<Records>(frame).ok()?.records;
+    (records.len() <= MAX_RECORDS).then_some(records)
+}
+
+/// The cards list of a feed frame, read from the frame's own bytes (so a
+/// nested repeated key is refused here as it is by the parser), when it
+/// is at most [`MAX_CARDS`] long.
+fn cards(frame: &[u8]) -> Option<Vec<LinkedCard>> {
+    /// Just the cards.
+    #[derive(serde::Deserialize)]
+    struct Cards {
+        /// The frame's cards.
+        cards: Vec<LinkedCard>,
+    }
+
+    let cards = serde_json::from_slice::<Cards>(frame).ok()?.cards;
+    (cards.len() <= MAX_CARDS).then_some(cards)
+}
+
+/// True when `clerk` could name a clerk install: 1 to 64 ASCII letters,
+/// digits, `-` and `_`.
+fn is_clerk(clerk: &str) -> bool {
+    (1..=64).contains(&clerk.len())
+        && clerk
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// `value` as a non-negative integer written without a fraction.
+fn whole(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|_| !value.is_f64())
+}
+
 /// The clerk frame `fields` should parse as.
-fn expected_clerk(fields: &Map<String, Value>) -> Option<ClerkFrame> {
+fn expected_clerk(frame: &[u8], fields: &Map<String, Value>) -> Option<ClerkFrame> {
     let known = fields.keys().all(|key| {
         matches!(
             key.as_str(),
-            "v" | "type" | "after" | "store" | "marketplace" | "product_id"
+            "v" | "type"
+                | "after"
+                | "store"
+                | "marketplace"
+                | "product_id"
+                | "clerk"
+                | "records"
+                | "cursor"
+                | "cards"
         )
     });
     if !known || !is_version(fields.get("v")) {
@@ -144,11 +219,57 @@ fn expected_clerk(fields: &Map<String, Value>) -> Option<ClerkFrame> {
     let listed = ["store", "marketplace", "product_id"]
         .iter()
         .any(|key| field(fields, key).is_some());
+    let person = ["clerk", "records", "cursor", "cards"]
+        .iter()
+        .any(|key| field(fields, key).is_some());
+    let after = field(fields, "after").is_some();
     match fields.get("type").and_then(Value::as_str)? {
-        "books" if !listed => {
+        "books" if !listed && !person => {
             cursor(field(fields, "after")?).map(|after| ClerkFrame::Books { after })
         }
-        "copy.grant" if field(fields, "after").is_none() => {
+        "discover.feed" if !listed && !after => {
+            if field(fields, "records").is_some() || field(fields, "cursor").is_some() {
+                return None;
+            }
+            let clerk = field(fields, "clerk")?.as_str()?;
+            if !is_clerk(clerk) {
+                return None;
+            }
+            field(fields, "cards")?;
+            Some(ClerkFrame::DiscoverFeed {
+                clerk: clerk.to_owned(),
+                cards: cards(frame)?,
+            })
+        }
+        kind @ ("person.push" | "person.pull") if !listed && !after => {
+            if field(fields, "cards").is_some() {
+                return None;
+            }
+            let clerk = field(fields, "clerk")?.as_str()?;
+            if !is_clerk(clerk) {
+                return None;
+            }
+            let clerk = clerk.to_owned();
+            if kind == "person.push" {
+                if field(fields, "cursor").is_some() {
+                    return None;
+                }
+                field(fields, "records")?;
+                Some(ClerkFrame::PersonPush {
+                    clerk,
+                    records: records(frame)?,
+                })
+            } else {
+                if field(fields, "records").is_some() {
+                    return None;
+                }
+                Some(ClerkFrame::PersonPull {
+                    clerk,
+                    cursor: whole(field(fields, "cursor")?)?,
+                })
+            }
+        }
+        "copy.grant" if !after && !person => {
             let (store, marketplace, product_id) = listing(fields)?;
             Some(ClerkFrame::CopyGrant {
                 store,
@@ -320,6 +441,9 @@ fn topics(value: &Value) -> Option<BTreeSet<ClerkTopic>> {
             "discover" => {
                 known.insert(ClerkTopic::Discover);
             }
+            "person" => {
+                known.insert(ClerkTopic::Person);
+            }
             _ => {}
         }
     }
@@ -342,6 +466,9 @@ fn check_library(frame: &[u8]) -> bool {
         "hello" | "changed" => &["topics"],
         "books.page" => &["after", "works", "next"],
         "error" => &["code"],
+        "person.applied" => &["applied", "stale"],
+        "person.records" => &["records", "cursor", "more"],
+        "discover.cards" => &["cards", "refreshing"],
         "copy.granted" => &[
             "store",
             "marketplace",
@@ -379,6 +506,13 @@ fn check_library(frame: &[u8]) -> bool {
                 | "expires_in_secs"
                 | "copy"
                 | "files"
+                | "applied"
+                | "stale"
+                | "records"
+                | "cursor"
+                | "more"
+                | "cards"
+                | "refreshing"
         )
     });
     if foreign || unknown_key || !is_version(fields.get("v")) {
@@ -407,9 +541,44 @@ fn check_library(frame: &[u8]) -> bool {
                 Some("not_found") => Some(LibraryFrame::Error {
                     code: ClerkSocketError::NotFound,
                 }),
+                Some("refused") => Some(LibraryFrame::Error {
+                    code: ClerkSocketError::Refused,
+                }),
                 _ => None,
             };
             assert_eq!(parsed, expected, "error frame {text:?}");
+        }
+        "person.applied" => {
+            let count = |key: &str| {
+                field(&fields, key)
+                    .and_then(whole)
+                    .and_then(|n| u32::try_from(n).ok())
+            };
+            let expected = count("applied")
+                .zip(count("stale"))
+                .map(|(applied, stale)| LibraryFrame::PersonApplied { applied, stale });
+            assert_eq!(parsed, expected, "person.applied frame {text:?}");
+        }
+        "person.records" => {
+            let expected = (|| {
+                field(&fields, "records")?;
+                Some(LibraryFrame::PersonRecords {
+                    records: records(frame)?,
+                    cursor: whole(field(&fields, "cursor")?)?,
+                    more: field(&fields, "more")?.as_bool()?,
+                })
+            })();
+            assert_eq!(parsed, expected, "person.records frame {text:?}");
+        }
+        "discover.cards" => {
+            let expected = (|| {
+                field(&fields, "cards")?;
+                Some(LibraryFrame::DiscoverCards {
+                    cards: cards(frame)?,
+                    refreshing: field(&fields, "refreshing")?.as_bool()?,
+                })
+            })();
+            assert_eq!(parsed, expected, "discover.cards frame {text:?}");
         }
         "copy.granted" => {
             let expected = expected_granted(frame, &fields);

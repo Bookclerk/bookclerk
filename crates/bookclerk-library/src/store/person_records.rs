@@ -71,6 +71,25 @@ const RUNTIME_TOLERANCE_PERMILLE: u64 = 10;
 
 /// `person_records.applied`: waiting for its local row.
 const APPLY_PENDING: i64 = 0;
+
+/// Days a removal record (tombstone) is kept after its last write.
+pub const PERSON_TOMBSTONE_DAYS: i64 = 180;
+
+/// Tombstones one sweep drops at most.
+const PERSON_SWEEP_PAGE: u64 = 200;
+
+/// Hours between two reconciles of one link.
+pub const PERSON_RECONCILE_INTERVAL_HOURS: i64 = 24;
+
+/// Days a library card's link may go without an exchange before it is let
+/// go ([`LibraryStore::retire_idle_person_links`]).
+pub const PERSON_IDLE_LINK_DAYS: i64 = 30;
+
+/// `at` as the RFC 3339 text, to the millisecond, stored in the person
+/// tables' time columns.
+fn stamp(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
 /// `person_records.applied`: written into (or read from) its local row.
 const APPLY_DONE: i64 = 1;
 /// `person_records.applied`: known here but not carried into a row (a
@@ -205,6 +224,18 @@ fn seed_changes(user_id: i64, now: &str) -> Vec<TypedDbStatement> {
         ),
         batch::exec(
             "INSERT OR IGNORE INTO person_changes (user_id, kind, local_ref, changed_at, token) \
+             SELECT DISTINCT p.user_id, ?, r.work_id, ?, ? FROM title_requests r \
+             JOIN portal_identities p ON p.id = r.identity_id \
+             WHERE p.user_id = ? AND r.status <> 'cancelled'",
+            vec![
+                batch::text(PersonKind::Wish.as_str()),
+                batch::text(now),
+                batch::text(&token),
+                batch::int(user_id),
+            ],
+        ),
+        batch::exec(
+            "INSERT OR IGNORE INTO person_changes (user_id, kind, local_ref, changed_at, token) \
              SELECT ?, ?, work_id, ?, ? FROM discover_taste_exclusions WHERE subject_key = ?",
             vec![
                 batch::int(user_id),
@@ -215,6 +246,9 @@ fn seed_changes(user_id: i64, now: &str) -> Vec<TypedDbStatement> {
             ],
         ),
     ]
+    .into_iter()
+    .chain(held::held_change_markers(user_id, now, &token))
+    .collect()
 }
 
 /// The `local_ref` of a follow.
@@ -389,6 +423,12 @@ fn same_state(a: &PersonState, b: &PersonState) -> bool {
         (PersonState::Exclusion { state: x, .. }, PersonState::Exclusion { state: y, .. }) => {
             x == y
         }
+        // A wish is open or not; its title and people only help a library
+        // that does not know the book place it.
+        (PersonState::Wish { state: x, .. }, PersonState::Wish { state: y, .. }) => {
+            x.is_some() == y.is_some()
+        }
+        (PersonState::Held { state: x, .. }, PersonState::Held { state: y, .. }) => x == y,
         _ => false,
     }
 }
@@ -417,6 +457,14 @@ fn tombstone_of(state: &PersonState) -> PersonState {
             state: None,
         },
         PersonState::Exclusion { work, .. } => PersonState::Exclusion {
+            work: work.clone(),
+            state: None,
+        },
+        PersonState::Wish { work, .. } => PersonState::Wish {
+            work: work.clone(),
+            state: None,
+        },
+        PersonState::Held { work, .. } => PersonState::Held {
             work: work.clone(),
             state: None,
         },
@@ -544,10 +592,17 @@ impl LibraryStore {
                 "DELETE FROM person_links WHERE link_id = ?",
                 vec![batch::text(link_id)],
             ),
+            // Cards the link brought for the person it was bound to before.
+            linked_cards::forget_linked_cards(link_id),
             batch::exec(
-                "INSERT INTO person_links (link_id, user_id, pulled_after, created_at) \
-                 VALUES (?, ?, 0, ?)",
-                vec![batch::text(link_id), batch::int(user_id), batch::text(&now)],
+                "INSERT INTO person_links (link_id, user_id, pulled_after, created_at, seen_at) \
+                 VALUES (?, ?, 0, ?, ?)",
+                vec![
+                    batch::text(link_id),
+                    batch::int(user_id),
+                    batch::text(&now),
+                    batch::text(&now),
+                ],
             ),
             batch::exec(
                 "INSERT INTO person_outbox (link_id, user_id, kind, record_key, created_at) \
@@ -567,6 +622,103 @@ impl LibraryStore {
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
         Ok(true)
+    }
+
+    /// Notes that the clerk on `link_id` exchanged records now, at most
+    /// once an hour, so [`Self::retire_idle_person_links`] keeps it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn touch_person_link(
+        &self,
+        link_id: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<()> {
+        let hour_ago = stamp(now - chrono::Duration::hours(1));
+        let statements = vec![batch::exec(
+            "UPDATE person_links SET seen_at = ? WHERE link_id = ? AND seen_at < ?",
+            vec![
+                batch::text(&stamp(now)),
+                batch::text(link_id),
+                batch::text(&hour_ago),
+            ],
+        )];
+        let operation_id = format!("person-link-seen-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(())
+    }
+
+    /// Lets go of the links whose ids start with `prefix` and whose clerk
+    /// exchanged nothing for [`PERSON_IDLE_LINK_DAYS`]: their queues and
+    /// bindings are dropped, and what came over them stays, as the
+    /// person's own writes here. A clerk that comes back is bound again,
+    /// and everything is queued for it once more.
+    ///
+    /// # Arguments
+    ///
+    /// * `prefix` - The links' common start, such as `clerk:`.
+    /// * `now` - The current time.
+    ///
+    /// # Returns
+    ///
+    /// How many links were let go.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn retire_idle_person_links(
+        &self,
+        prefix: &str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<usize> {
+        let cutoff = stamp(now - chrono::Duration::days(PERSON_IDLE_LINK_DAYS));
+        // The ids from `prefix` up to the next prefix of the same length.
+        let mut end = prefix.to_string();
+        let Some(last) = end.pop() else {
+            return Ok(0);
+        };
+        end.push(char::from_u32(u32::from(last) + 1).unwrap_or(char::MAX));
+        let rows = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT link_id FROM person_links \
+             WHERE link_id >= ? AND link_id < ? AND seen_at < ? ORDER BY link_id LIMIT 50",
+            [
+                Value::from(prefix),
+                Value::from(end.as_str()),
+                Value::from(cutoff.as_str()),
+            ],
+        )
+        .await
+        .map_err(orm)?;
+        let mut retired = 0;
+        for row in &rows {
+            let link_id = text_col(row, "link_id")?;
+            let idle = "EXISTS (SELECT 1 FROM person_links WHERE link_id = ? AND seen_at < ?)";
+            let params = [batch::text(&link_id), batch::text(&cutoff)];
+            let statements = vec![
+                batch::guarded(
+                    batch::exec(
+                        "DELETE FROM person_outbox WHERE link_id = ?",
+                        vec![batch::text(&link_id)],
+                    ),
+                    idle,
+                    &params,
+                )?,
+                batch::guarded(linked_cards::forget_linked_cards(&link_id), idle, &params)?,
+                batch::exec(
+                    "DELETE FROM person_links WHERE link_id = ? AND seen_at < ?",
+                    params.to_vec(),
+                ),
+            ];
+            let operation_id = format!("person-link-retire-{}", uuid::Uuid::new_v4());
+            let reply = self
+                .execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+            retired += usize::from(batch::rows_affected(&reply, 2) > 0);
+        }
+        Ok(retired)
     }
 
     /// Stores how far this side has pulled the other side's records.
@@ -883,6 +1035,14 @@ impl LibraryStore {
                     state: (!rows.is_empty()).then_some(Present {}),
                 }
             }
+            PersonKind::Wish => PersonState::Wish {
+                work: self.work_ref(local_ref).await?,
+                state: self.open_wish(user_id, local_ref).await?,
+            },
+            PersonKind::Held => PersonState::Held {
+                work: self.work_ref(local_ref).await?,
+                state: self.held_here(user_id, local_ref).await?,
+            },
         };
         // A tombstone for a row whose identifiers went with it names what
         // the held record named.
@@ -1601,6 +1761,22 @@ impl LibraryStore {
                 .resolve_entity(entity)
                 .await?
                 .map(|id| Resolved::Here(follow_ref(follow_kind(entity.kind), &id))),
+            PersonState::Wish { work, state } => match self.resolve_work(work).await? {
+                Some(found) => Some(Resolved::Here(found)),
+                // A wish is placed even for a book nobody here holds: its
+                // title, people and identifiers find or make the work, as
+                // a wish made here does.
+                None => match state {
+                    Some(wish) => Some(Resolved::Here(
+                        self.work_for_imported_wish(work, wish).await?,
+                    )),
+                    None => Some(Resolved::NotCarried),
+                },
+            },
+            // What the person holds elsewhere is evidence only about a
+            // work this library knows: it waits for the work, as other
+            // records for an unknown book do.
+            PersonState::Held { work, .. } => self.resolve_work(work).await?.map(Resolved::Here),
         })
     }
 
@@ -1749,6 +1925,13 @@ impl LibraryStore {
                     after: AfterWrite::Nothing,
                 }
             }
+            PersonState::Wish { work, state } => {
+                self.imported_wish(user_id, target, work, state.as_ref(), &now)
+                    .await?
+            }
+            PersonState::Held { state, .. } => {
+                done(held::imported_held(user_id, target, state.is_some(), &now))
+            }
         })
     }
 
@@ -1760,6 +1943,24 @@ impl LibraryStore {
     ///
     /// Returns the database error.
     pub async fn person_outbox_page(&self, link_id: &str, after: u64) -> Result<PersonOutboxPage> {
+        self.person_outbox_page_within(link_id, after, MAX_PERSON_BATCH_BYTES)
+            .await
+    }
+
+    /// [`Self::person_outbox_page`] with the page's records held to
+    /// `max_bytes` of JSON (a page always carries at least one record when
+    /// one waits), for a socket whose frames are smaller than a node's.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn person_outbox_page_within(
+        &self,
+        link_id: &str,
+        after: u64,
+        max_bytes: usize,
+    ) -> Result<PersonOutboxPage> {
+        let max_bytes = max_bytes.min(MAX_PERSON_BATCH_BYTES);
         let after = i64::try_from(after).unwrap_or(i64::MAX);
         if after > 0 {
             let statements = vec![batch::exec(
@@ -1806,7 +2007,7 @@ impl LibraryStore {
                     .map_err(|err| LibraryError::Other(err.into()))?
                     .len()
                     + 1;
-                if !picked.is_empty() && bytes + size > MAX_PERSON_BATCH_BYTES {
+                if !picked.is_empty() && bytes + size > max_bytes {
                     more = true;
                     break;
                 }
@@ -1927,6 +2128,10 @@ impl LibraryStore {
             }
             if via == link_id {
                 dropped += 1;
+                let restored_tombstone = applied_body
+                    .as_deref()
+                    .and_then(|body| serde_json::from_str::<PersonState>(body).ok())
+                    .is_some_and(|state| state.is_tombstone());
                 let mut params = vec![];
                 let restore = matches!(
                     (&applied_via, &applied_version, &applied_body),
@@ -1938,7 +2143,7 @@ impl LibraryStore {
                     // write.
                     "UPDATE person_records SET version = applied_version, body = applied_body, \
                      target = applied_target, via_link = applied_via, applied = 1, \
-                     waited_at = '' \
+                     waited_at = '', tombstone = ? \
                      WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ? \
                      AND via_link = ?"
                 } else {
@@ -1946,6 +2151,9 @@ impl LibraryStore {
                      WHERE user_id = ? AND kind = ? AND record_key = ? AND version = ? \
                      AND via_link = ?"
                 };
+                if restore {
+                    params.push(batch::int(i64::from(restored_tombstone)));
+                }
                 params.extend(key.iter().cloned());
                 params.extend([batch::text(&version), batch::text(link_id)]);
                 statements.push(batch::exec(sql, params));
@@ -1978,6 +2186,7 @@ impl LibraryStore {
                 "DELETE FROM person_links WHERE link_id = ?",
                 vec![batch::text(link_id)],
             ),
+            linked_cards::forget_linked_cards(link_id),
         ];
         let operation_id = format!("person-unlink-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
@@ -1985,6 +2194,146 @@ impl LibraryStore {
         // The removals written above leave markers; with the link gone
         // and no other link they are dropped by the next pass.
         Ok(dropped)
+    }
+
+    /// Drops removal records (tombstones) last written more than
+    /// [`PERSON_TOMBSTONE_DAYS`] ago, a page of [`PERSON_SWEEP_PAGE`] at a
+    /// time: by then every install the person is bound on has had them.
+    ///
+    /// # Arguments
+    ///
+    /// * `now` - The current time.
+    ///
+    /// # Returns
+    ///
+    /// How many were dropped; fewer than a page means none are left.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn sweep_person_tombstones(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<usize> {
+        let cutoff = (now - chrono::Duration::days(PERSON_TOMBSTONE_DAYS))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let rows = bookclerk_db_exec::query_canonical(
+            self.db(),
+            &format!(
+                "SELECT user_id, kind, record_key, version FROM person_records \
+                 WHERE tombstone = 1 AND updated_at < ? \
+                 ORDER BY updated_at, user_id, kind, record_key LIMIT {PERSON_SWEEP_PAGE}"
+            ),
+            [Value::from(cutoff.as_str())],
+        )
+        .await
+        .map_err(orm)?;
+        let mut statements = Vec::new();
+        for row in &rows {
+            // Only the version read: a newer write since keeps the row.
+            statements.push(batch::exec(
+                "DELETE FROM person_records WHERE user_id = ? AND kind = ? AND record_key = ? \
+                 AND version = ? AND tombstone = 1",
+                vec![
+                    batch::int(int_col(row, "user_id")?),
+                    batch::text(&text_col(row, "kind")?),
+                    batch::text(&text_col(row, "record_key")?),
+                    batch::text(&text_col(row, "version")?),
+                ],
+            ));
+        }
+        for chunk in statements.chunks(50) {
+            let operation_id = format!("person-sweep-{}", uuid::Uuid::new_v4());
+            self.execute_host_batch(batch::request(&operation_id, chunk.to_vec()))
+                .await?;
+        }
+        Ok(rows.len())
+    }
+
+    /// Queues every record of each link's person on the link again, once
+    /// a day per link ([`PERSON_RECONCILE_INTERVAL_HOURS`]): a record the
+    /// other side lost reaches it on the next exchange, and one it already
+    /// holds is dropped there as not newer. Records that came over the
+    /// link itself, and ones already queued on it, are left out.
+    /// The same pass marks the works the person's linked accounts here
+    /// gained or lost, for their held records.
+    ///
+    /// # Arguments
+    ///
+    /// * `now` - The current time.
+    ///
+    /// # Returns
+    ///
+    /// How many links were reconciled.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn reconcile_person_links(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<usize> {
+        let due = stamp(now - chrono::Duration::hours(PERSON_RECONCILE_INTERVAL_HOURS));
+        let now = stamp(now);
+        let rows = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT link_id, user_id, reconciled_at FROM person_links \
+             WHERE reconciled_at < ? ORDER BY reconciled_at, link_id LIMIT 50",
+            [Value::from(due.as_str())],
+        )
+        .await
+        .map_err(orm)?;
+        for row in &rows {
+            let link_id = text_col(row, "link_id")?;
+            let user_id = int_col(row, "user_id")?;
+            let reconciled_at = text_col(row, "reconciled_at")?;
+            let token = uuid::Uuid::new_v4().to_string();
+            let mut statements = vec![
+                batch::exec(
+                    "INSERT INTO person_outbox (link_id, user_id, kind, record_key, created_at) \
+                     SELECT ?, user_id, kind, record_key, ? FROM person_records \
+                     WHERE user_id = ? AND via_link <> ? AND NOT EXISTS (\
+                     SELECT 1 FROM person_outbox WHERE person_outbox.link_id = ? \
+                     AND person_outbox.user_id = person_records.user_id \
+                     AND person_outbox.kind = person_records.kind \
+                     AND person_outbox.record_key = person_records.record_key) \
+                     AND EXISTS (SELECT 1 FROM person_links \
+                     WHERE link_id = ? AND user_id = ? AND reconciled_at = ?)",
+                    vec![
+                        batch::text(&link_id),
+                        batch::text(&now),
+                        batch::int(user_id),
+                        batch::text(&link_id),
+                        batch::text(&link_id),
+                        batch::text(&link_id),
+                        batch::int(user_id),
+                        batch::text(&reconciled_at),
+                    ],
+                ),
+                // Only the reconcile read: another pass that took this
+                // link meanwhile queued nothing twice.
+                batch::exec(
+                    "UPDATE person_links SET reconciled_at = ? \
+                     WHERE link_id = ? AND reconciled_at = ?",
+                    vec![
+                        batch::text(&now),
+                        batch::text(&link_id),
+                        batch::text(&reconciled_at),
+                    ],
+                ),
+            ];
+            // What the person's accounts here gained or lost since: the
+            // next pass turns it into held records.
+            statements.extend(held::held_change_markers(user_id, &now, &token));
+            let operation_id = format!("person-reconcile-{}", uuid::Uuid::new_v4());
+            let reply = self
+                .execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+            if batch::rows_affected(&reply, 0) > 0 {
+                self.wake_person_nodes(user_id, "").await;
+            }
+        }
+        Ok(rows.len())
     }
 
     /// What follows a write that came over a link, once it landed.
@@ -1999,6 +2348,7 @@ impl LibraryStore {
             AfterWrite::Browse { index, work_id } => {
                 self.record_browse_change(reply, index, &work_id);
             }
+            AfterWrite::Wish(landed) => self.after_imported_wish(reply, landed).await,
             AfterWrite::Follow {
                 kind,
                 entity_id,
@@ -2076,6 +2426,8 @@ enum AfterWrite {
         /// The work.
         work_id: String,
     },
+    /// A wish was added or cancelled.
+    Wish(wishes::WishLanded),
     /// A follow was set or stopped.
     Follow {
         /// What is followed.
@@ -2281,6 +2633,7 @@ fn record_write(
     } else {
         ("applied_version = applied_version", Vec::new())
     };
+    let tombstone = i64::from(state.is_tombstone());
     let mut head = vec![
         batch::text(&version),
         batch::text(&body),
@@ -2288,6 +2641,7 @@ fn record_write(
         batch::text(via_link),
         batch::int(applied),
         batch::text(now),
+        batch::int(tombstone),
     ];
     head.append(&mut update_params);
     head.extend([
@@ -2326,6 +2680,7 @@ fn record_write(
         batch::text(via_link),
         batch::int(applied),
         batch::text(now),
+        batch::int(tombstone),
     ];
     insert_params.extend(applied_values);
     insert_params.extend([
@@ -2338,7 +2693,7 @@ fn record_write(
         batch::exec(
             &format!(
                 "UPDATE person_records SET version = ?, body = ?, target = ?, via_link = ?, \
-                 applied = ?, updated_at = ?, waited_at = '', {applied_set} \
+                 applied = ?, updated_at = ?, waited_at = '', tombstone = ?, {applied_set} \
                  WHERE user_id = ? AND kind = ? AND record_key = ? AND version < ?{guard_sql}"
             ),
             head,
@@ -2347,8 +2702,8 @@ fn record_write(
             &format!(
                 "INSERT INTO person_records \
                  (user_id, kind, record_key, version, body, target, via_link, applied, \
-                 updated_at{applied_names}) \
-                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?{applied_marks} WHERE NOT EXISTS (\
+                 updated_at, tombstone{applied_names}) \
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{applied_marks} WHERE NOT EXISTS (\
                  SELECT 1 FROM person_records WHERE user_id = ? AND kind = ? AND record_key = ?)\
                  {guard_sql}"
             ),
@@ -2379,6 +2734,14 @@ fn record_write(
 fn record_stored(reply: &bookclerk_plugin_abi::ExecuteReply, first: usize) -> bool {
     batch::rows_affected(reply, first) + batch::rows_affected(reply, first + 1) > 0
 }
+
+pub use linked_cards::{
+    linked_source, linked_store_key, parse_linked_store_key, LinkedRow, LINKED_CARD_TTL,
+    LINKED_FEED_EVERY, LINKED_SOURCE_PREFIX, LINKED_STORE_PREFIX,
+};
+mod held;
+mod linked_cards;
+mod wishes;
 
 #[cfg(test)]
 #[path = "person_records_tests.rs"]

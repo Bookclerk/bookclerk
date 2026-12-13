@@ -295,6 +295,7 @@ async fn a_card_signs_in_reads_the_books_and_signs_out_when_the_library_ends_it(
         ClerkReader {
             library: clerk_store.clone(),
             library_id: library_id.clone(),
+            daemon: None,
         }
         .run(shutdown),
     );
@@ -972,6 +973,7 @@ async fn one_session(store: &LibraryStore, library_id: &str) -> anyhow::Result<s
         ClerkReader {
             library: store.clone(),
             library_id: library_id.into(),
+            daemon: None,
         }
         .session(&mut shutdown),
     )
@@ -1185,6 +1187,7 @@ async fn the_supervisor_starts_and_stops_readers_and_shutdown_ends_a_session() {
     let reader = ClerkReader {
         library: store.clone(),
         library_id: library.clone(),
+        daemon: None,
     };
     let session = bookclerk_config::task::spawn(async move { reader.session(&mut shutdown).await });
     eventually("a read", 20, || async {
@@ -1401,6 +1404,7 @@ async fn a_grant_is_answered_in_order_and_a_copy_of_another_edition_ends_the_ses
             ClerkReader {
                 library: store,
                 library_id: "fake-grants".into(),
+                daemon: None,
             }
             .session(&mut shutdown)
             .await
@@ -1523,6 +1527,7 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
             ClerkReader {
                 library: store,
                 library_id: "fake-late-grant".into(),
+                daemon: None,
             }
             .session(&mut shutdown)
             .await
@@ -1655,6 +1660,7 @@ async fn a_card_takes_the_librarys_copy_of_its_persons_book() {
         ClerkReader {
             library: clerk_store.clone(),
             library_id: library_id.clone(),
+            daemon: None,
         }
         .run(shutdown),
     );
@@ -2139,4 +2145,139 @@ async fn a_card_asks_its_library_for_a_copy() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+/// The edition the store listing `asin` is of, on `store`.
+async fn edition_of(store: &LibraryStore, asin: &str) -> String {
+    use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+    bookclerk_library::entities::store_listings::Entity::find()
+        .filter(bookclerk_library::entities::store_listings::Column::ProductId.eq(asin))
+        .one(store.db())
+        .await
+        .unwrap()
+        .unwrap()
+        .edition_id
+}
+
+/// Saves `user`'s position in `edition` on `store`.
+async fn listen(store: &LibraryStore, user: i64, edition: &str, position_ms: u64) {
+    store
+        .set_playback_progress(
+            user,
+            edition,
+            None,
+            &bookclerk_library::PlaybackProgressEdit {
+                position: Some(bookclerk_library::PlaybackMs::new(position_ms).unwrap()),
+                duration: None,
+                finished: Some(false),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// `user`'s position in `edition` on `store`, if any.
+async fn position(store: &LibraryStore, user: i64, edition: &str) -> Option<u64> {
+    store
+        .playback_progress(user, edition)
+        .await
+        .unwrap()
+        .map(|progress| progress.position.get())
+}
+
+#[tokio::test]
+async fn a_cards_person_keeps_their_listening_in_step_with_the_library() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let library_files = tempfile::tempdir().unwrap();
+    let (library_state, library_store, origin, member) = library(&library_files).await;
+    hold(&library_store, member, "riley-acct", "B0CLERK010").await;
+    let clerk_files = tempfile::tempdir().unwrap();
+    let (clerk_state, clerk_store) = crate::node_api::tests::test_state(&clerk_files).await;
+    // The clerk's only Owner is the card's person here.
+    let owner = clerk_store
+        .create_user(UserRole::Owner, Some("Riley"), None)
+        .await
+        .unwrap()
+        .id;
+    hold(&clerk_store, owner, "own-acct", "B0CLERK010").await;
+    let clerk = clerk_routes(&clerk_state, UserCaller::Operator);
+    let library_id = sign_in(&clerk, &library_state, &origin, member).await;
+    let card = load_clerk_link(&clerk_store, &library_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.person_user_id, Some(owner));
+
+    let here = edition_of(&clerk_store, "B0CLERK010").await;
+    let there = edition_of(&library_store, "B0CLERK010").await;
+    listen(&clerk_store, owner, &here, 120_000).await;
+    let (stop, shutdown) = watch::channel(false);
+    let reader = bookclerk_config::task::spawn(
+        ClerkReader {
+            library: clerk_store.clone(),
+            library_id: library_id.clone(),
+            daemon: None,
+        }
+        .run(shutdown),
+    );
+    // What the person listened to on the clerk reaches the library...
+    eventually("the clerk's position at the library", 30, || async {
+        position(&library_store, member, &there).await == Some(120_000)
+    })
+    .await;
+    // ...and what they listen to at the library comes back.
+    listen(&library_store, member, &there, 300_000).await;
+    eventually("the library's position on the clerk", 30, || async {
+        position(&clerk_store, owner, &here).await == Some(300_000)
+    })
+    .await;
+    // The person's Discover picks were traded once on connecting: neither
+    // side's link is due again yet.
+    let card_link = bookclerk_library::control_plane::clerk_card_person_link(&library_id);
+    let clerk_id = crate::node_api::host_person::origin(&clerk_store)
+        .await
+        .unwrap();
+    let library_link = crate::node_api::host_person::clerk_link(member, &clerk_id);
+    eventually("the feed exchange", 30, || async {
+        let now = chrono::Utc::now();
+        library_store
+            .person_link(&library_link)
+            .await
+            .unwrap()
+            .is_some()
+            && !clerk_store.linked_feed_due(&card_link, now).await.unwrap()
+            && !library_store
+                .linked_feed_due(&library_link, now)
+                .await
+                .unwrap()
+    })
+    .await;
+
+    // Signing out here takes back what the card brought.
+    let _ = stop.send(true);
+    tokio::time::timeout(Duration::from_secs(10), reader)
+        .await
+        .expect("the reader stops")
+        .unwrap();
+    let (status, _, out) = call(
+        &clerk,
+        "POST",
+        "/api/config/clerk/sign-out",
+        Some(json!({ "library_id": library_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(position(&clerk_store, owner, &here).await, None);
+    assert!(clerk_store
+        .person_link(&bookclerk_library::control_plane::clerk_card_person_link(
+            &library_id
+        ))
+        .await
+        .unwrap()
+        .is_none());
+    // The library keeps what the clerk sent, as the person's own writes.
+    assert_eq!(
+        position(&library_store, member, &there).await,
+        Some(300_000)
+    );
 }

@@ -786,6 +786,7 @@ dependencies = [
  "bookclerk-enrich",
  "bookclerk-genres",
  "bookclerk-library",
+ "bookclerk-node-proto",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-sdk",
  "bookclerk-resolve",

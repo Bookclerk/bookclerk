@@ -100,6 +100,7 @@ boundary extends it.
 | `node_frame` | Node-to-node frames on the library socket, including the public origin a branch reports in its heartbeat | `bookclerk-node-proto::Frame`, `BranchOrigin::parse` |
 | `node_account_bundle` | Store accounts and their secrets a library sends a joining branch for its person, a branch offers its library (`accounts.add`), and a sign-in a keeping branch pushes there (`accounts.update`) or the library answers its first push with (`reconcile`) | `bookclerk-node-proto::parse_account_bundle` |
 | `person_records` | Records of a person's own state a branch pushes to its library (`person.push`) and the library answers a pull with (`person.records`): versions, references, kinds and limits, checked against an independent restatement of the rules (`fuzz/oracles/person_records.rs`); an accepted batch re-encodes to the same records | `bookclerk-node-proto::parse_person_records`, `person_records_problem` |
+| `linked_feed` | Recommendation cards a branch or clerk sends its library with `discover.feed` and the library answers with `discover.cards`: origins, hops, labels, links, editions, prices and limits, checked against an independent restatement of the rules (`fuzz/oracles/linked_feed.rs`); an accepted list re-encodes to the same cards | `bookclerk-node-proto::parse_linked_feed`, `linked_feed_problem` |
 | `shared_branch_bootstrap` | The bootstrap a library sends a joining shared branch: its `[database]` connection, its PostgreSQL URL and the data-encryption key, which the shared branch writes as its own and keeps in its master key store | `bookclerk-node-proto::parse_shared_branch_bootstrap` |
 | `destination_filter` | A storage destination's filter: the body of `PUT /api/config/plugin-instances/{id}/filter` and the stored `core.destination` document | `bookclerk-config::parse_destination_filter` |
 | `intake_settings` | A drop folder's settings: the body of `PUT /api/config/plugin-instances/{id}/intake` and the stored `core.intake` document | `bookclerk-config::parse_intake_settings` |
@@ -126,7 +127,7 @@ boundary extends it.
 | `upload_part` | The `Content-Range` header of an upload `PUT`, `/api/node/v1/uploads/{upload_id}/files/{n}`, which decides which bytes of a declared file the body is, or that it only asks where the owner is | `bookclerk-node-proto::parse_upload_range` |
 | `tunnel_policy` | Paths of requests a relay ingress plugin carries from the public internet on the `tunnel` transport, which reach the router unless refused as operator-only or outside the exposure the operator chose | `bookclerk-node-proto::normalize_tunnel_path`, `tunnel_refusal` |
 | `copy_answer` | A library's answer to a copy download, read on the branch or clerk that took the copy: where its head ends, how many bytes follow and where in the file they are written | `bookclerk-node-proto::copy_answer_head_end`, `parse_copy_answer` |
-| `clerk_socket_frame` | The clerk socket's frames, `GET /api/clerk/v1/connect`: what a library reads from a clerk, and what a clerk reads back (changed topics, pages of the library's books with the person's marked, and the grant of a copy with its download token) | `bookclerk-node-proto::parse_clerk_frame`, `parse_library_frame` |
+| `clerk_socket_frame` | The clerk socket's frames, `GET /api/clerk/v1/connect`: what a library reads from a clerk, and what a clerk reads back (changed topics, pages of the library's books with the person's marked, the grant of a copy with its download token, and the person's own records both ways) | `bookclerk-node-proto::parse_clerk_frame`, `parse_library_frame` |
 | `instance_config` | A plugin instance's settings, table rows included: the `settings` object of `PUT /api/config/plugin-instances/{id}/config` and the row text of `bookclerk plugins config set` | `bookclerk-library::control_plane::PluginInstanceConfigV1::validate`, `parse_setting_text` |
 | `job_cap_request` | A branch's job cap for one library, the body of `POST /api/config/join/capacity` | `bookclerk-library::control_plane::parse_job_cap_request` |
 | `sharing_request` | A branch's sharing and work settings for one library, the body of `POST /api/config/join/sharing` | `bookclerk-library::control_plane::parse_sharing_request` |
@@ -1238,15 +1239,19 @@ only that. The others check:
 - **`clerk_socket_frame`**: the first byte picks the direction (even:
   clerk to library; odd: library to clerk) and the rest is the frame,
   checked against the frame read as an untyped JSON value. A clerk frame
-  parses exactly when it is at most 4 KiB, one object with no repeated
-  keys and `v` the integer 1, and is either `books` with `after` (a
+  parses exactly when it is at most 64 KiB, one object with no repeated
+  keys and `v` the integer 1, and is `books` with `after` (a
   cursor string: empty, or up to 64 letters, digits and `-`) and no
-  listing field, or `copy.grant` with a well-formed `store`, `product_id`
-  and optional `marketplace` and no `after`. A library frame is refused when it is not one
+  listing field, `copy.grant` with a well-formed `store`, `product_id`
+  and optional `marketplace` and no `after`, or `person.push` (a
+  `clerk` id of 1 to 64 letters, digits, `-` and `_` and at most 500
+  `records`) or `person.pull` (a `clerk` id and an integer `cursor`). A library frame is refused when it is not one
   object, repeats a key, has another `v` or an unknown `type`, or carries
   another type's field; `hello` and `changed` parse exactly when `topics`
   holds at most 16 well-formed names, and keep only the ones the clerk
-  knows; `error` parses exactly for a known `code`; an accepted
+  knows; `error` parses exactly for a known `code`; `person.applied`
+  parses exactly with two 32-bit counts, `person.records` with at most
+  500 records, an integer `cursor` and a boolean `more`; an accepted
   `books.page` passes `window_page_problem`; `copy.granted` parses
   exactly when its listing is well formed, `copy_id` is a lowercase UUID,
   `token` is 1 to 1024 base64url characters, the life is 1 to 86 400

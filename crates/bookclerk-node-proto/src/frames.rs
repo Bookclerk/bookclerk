@@ -875,6 +875,29 @@ pub enum Body {
         #[serde(default)]
         more: bool,
     },
+    /// Branch → library: the branch's own Discover feed for the person the
+    /// link is bound to (`crate::LinkedCard`, at most
+    /// [`crate::MAX_LINKED_CARDS`]), and a request for the library's.
+    /// Answered with [`Body::DiscoverCards`], `error {code: "invalid"}` for
+    /// a list that breaks `crate::linked_cards_problem`, or `error {code:
+    /// "refused"}` when the node is not a branch this library trusts.
+    #[serde(rename = "discover.feed")]
+    DiscoverFeed {
+        /// The branch's cards, best first; empty when it has none to share.
+        #[serde(default)]
+        cards: Vec<crate::linked_feed::LinkedCard>,
+    },
+    /// Library → branch: the person's stored feed on the library, as it
+    /// stands.
+    #[serde(rename = "discover.cards")]
+    DiscoverCards {
+        /// The library's cards, best first.
+        cards: Vec<crate::linked_feed::LinkedCard>,
+        /// True when the feed was older than its inputs and the library
+        /// queued its own refresh; asking again later gets the new one.
+        #[serde(default)]
+        refreshing: bool,
+    },
     /// Owner → host: the request with this frame id was applied.
     #[serde(rename = "ok")]
     Accepted {},

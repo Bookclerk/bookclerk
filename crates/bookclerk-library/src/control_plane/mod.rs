@@ -135,8 +135,9 @@ pub use catalog_lookup::{
     LOOKUP_ANSWER_TTL, LOOKUP_RESEND,
 };
 pub use clerk_links::{
-    forget_clerk_link, list_clerk_links, load_clerk_card, load_clerk_link, record_clerk_link,
-    sign_out_clerk_link, ClerkLink, ClerkLinkState, LibraryCard, NewClerkLink, CLERK_CARD_NAME,
+    clerk_card_person_link, forget_clerk_link, list_clerk_links, load_clerk_card, load_clerk_link,
+    record_clerk_link, set_clerk_link_person, sign_out_clerk_link, ClerkLink, ClerkLinkState,
+    LibraryCard, NewClerkLink, CLERK_CARD_NAME,
 };
 pub use collections::{
     collections_revision, library_collections, load_collections, parse_collections_request,

@@ -55,6 +55,15 @@ pub const MAX_PERSON_TAG_BYTES: usize = 64;
 /// Longest bookmark title, in bytes.
 pub const MAX_BOOKMARK_TITLE_BYTES: usize = 512;
 
+/// Most bytes of a wished title.
+pub const MAX_WISH_TITLE_BYTES: usize = 512;
+
+/// Most people a wish names.
+pub const MAX_WISH_AUTHORS: usize = 8;
+
+/// Most bytes of one person a wish names.
+pub const MAX_WISH_AUTHOR_BYTES: usize = 256;
+
 /// Longest bookmark id, in bytes.
 pub const MAX_BOOKMARK_ID_BYTES: usize = 64;
 
@@ -424,6 +433,18 @@ pub struct TitleState {
     pub tags: Vec<String>,
 }
 
+/// An open wish for a work: its title and people, so a library that does
+/// not know the book yet can still place the wish.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WishState {
+    /// The work's title, at most [`MAX_WISH_TITLE_BYTES`].
+    pub title: String,
+    /// Its authors, at most [`MAX_WISH_AUTHORS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authors: Vec<String>,
+}
+
 /// A follow's settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -486,6 +507,24 @@ pub enum PersonState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<Present>,
     },
+    /// A work the person holds on a store account linked to them there:
+    /// taste evidence for the receiver, never a holding.
+    Held {
+        /// The work.
+        work: ItemRef,
+        /// Present, or `None` once no linked account holds it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<Present>,
+    },
+    /// An open wish for a work (`title_requests`). A wish fulfilled stays
+    /// open as a record; only a cancel is a tombstone.
+    Wish {
+        /// The work.
+        work: ItemRef,
+        /// The wish, or `None` once cancelled.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<WishState>,
+    },
 }
 
 /// The kind of a record, as `person_records.kind` stores it.
@@ -501,16 +540,22 @@ pub enum PersonKind {
     Follow,
     /// [`PersonState::Exclusion`].
     Exclusion,
+    /// [`PersonState::Wish`].
+    Wish,
+    /// [`PersonState::Held`].
+    Held,
 }
 
 impl PersonKind {
     /// Every kind.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Progress,
         Self::Bookmark,
         Self::TitleState,
         Self::Follow,
         Self::Exclusion,
+        Self::Wish,
+        Self::Held,
     ];
 
     /// The stored spelling.
@@ -522,6 +567,8 @@ impl PersonKind {
             Self::TitleState => "title_state",
             Self::Follow => "follow",
             Self::Exclusion => "exclusion",
+            Self::Wish => "wish",
+            Self::Held => "held",
         }
     }
 
@@ -542,6 +589,8 @@ impl PersonState {
             Self::TitleState { .. } => PersonKind::TitleState,
             Self::Follow { .. } => PersonKind::Follow,
             Self::Exclusion { .. } => PersonKind::Exclusion,
+            Self::Wish { .. } => PersonKind::Wish,
+            Self::Held { .. } => PersonKind::Held,
         }
     }
 
@@ -554,6 +603,8 @@ impl PersonState {
             Self::TitleState { state, .. } => state.is_none(),
             Self::Follow { state, .. } => state.is_none(),
             Self::Exclusion { state, .. } => state.is_none(),
+            Self::Wish { state, .. } => state.is_none(),
+            Self::Held { state, .. } => state.is_none(),
         }
     }
 
@@ -566,7 +617,10 @@ impl PersonState {
             Self::Bookmark {
                 edition, bookmark, ..
             } => edition.key().map(|key| format!("{key}#{bookmark}")),
-            Self::TitleState { work, .. } | Self::Exclusion { work, .. } => work.key(),
+            Self::TitleState { work, .. }
+            | Self::Exclusion { work, .. }
+            | Self::Wish { work, .. }
+            | Self::Held { work, .. } => work.key(),
             Self::Follow { entity, .. } => entity.key(),
         }
     }
@@ -640,7 +694,22 @@ impl PersonState {
                 })
             }),
             Self::Follow { entity, .. } => entity.problem(),
-            Self::Exclusion { work, .. } => work.problem(b'W'),
+            Self::Exclusion { work, .. } | Self::Held { work, .. } => work.problem(b'W'),
+            Self::Wish { work, state } => work.problem(b'W').or_else(|| {
+                state.as_ref().and_then(|state| {
+                    if !is_text(&state.title, MAX_WISH_TITLE_BYTES, false) {
+                        return Some("bad_title");
+                    }
+                    if state.authors.len() > MAX_WISH_AUTHORS {
+                        return Some("too_many_authors");
+                    }
+                    state
+                        .authors
+                        .iter()
+                        .any(|author| !is_text(author, MAX_WISH_AUTHOR_BYTES, false))
+                        .then_some("bad_author")
+                })
+            }),
         }
     }
 }

@@ -784,7 +784,9 @@ impl LibraryStore {
     /// that stay under the database plugin's result limit
     /// ([`LibraryStore::catalog_listings`]), then the rows are ordered by
     /// fetch time (ties keep id order). Rows whose scope text is unknown
-    /// (written by a newer release), or whose listing is gone, are skipped.
+    /// (written by a newer release), or whose listing is gone, are skipped,
+    /// and so are a linked install's cards its sender has not named for
+    /// [`super::person_records::LINKED_CARD_TTL`].
     ///
     /// # Errors
     ///
@@ -895,10 +897,20 @@ impl LibraryStore {
             .into_iter()
             .map(|l| (l.id.clone(), l))
             .collect();
+        // A linked install's card counts only while its sender keeps
+        // naming it.
+        let linked_cutoff = Utc::now() - super::person_records::LINKED_CARD_TTL;
         let mut out: Vec<StoredCandidate> = rows
             .into_iter()
             .filter_map(|m| {
                 let seed_scope = SeedScope::parse(&m.seed_scope)?;
+                let fetched_at = parse_dt(&m.fetched_at);
+                if m.store_key
+                    .starts_with(super::person_records::LINKED_STORE_PREFIX)
+                    && fetched_at < linked_cutoff
+                {
+                    return None;
+                }
                 // Two instances of one storefront can both return a
                 // listing, so each row takes its own copy.
                 let listing = listings.get(&m.listing_id)?.clone();
@@ -911,7 +923,7 @@ impl LibraryStore {
                     seed_title: m.seed_title,
                     seed_categories: m.seed_categories,
                     starter_genre: m.starter_genre,
-                    fetched_at: parse_dt(&m.fetched_at),
+                    fetched_at,
                 })
             })
             .collect();

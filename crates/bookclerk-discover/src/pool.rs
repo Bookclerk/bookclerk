@@ -122,6 +122,7 @@ pub(crate) fn candidate_from_listing(
         work_id: listing.work_id.clone(),
         expression_id: listing.expression_id.clone(),
         publisher_votes: Vec::new(),
+        store_url: detail.url.clone(),
     }
 }
 

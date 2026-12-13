@@ -1586,7 +1586,7 @@ async fn attach_purchase_hints(
             rec.candidate_source.as_deref(),
             rec.candidate_product_id.as_deref(),
         ) {
-            push_edition(&mut editions, StoreEdition::new(source, pid));
+            push_edition(&mut editions, StoreEdition::of_candidate(source, pid));
         }
         rec.store_editions = editions.clone();
 
@@ -1863,7 +1863,7 @@ fn fold_recording_into_wish(wish: &mut Recommendation, listing: Recommendation) 
         listing.candidate_source.as_deref(),
         listing.candidate_product_id.as_deref(),
     ) {
-        push_edition(&mut wish.store_editions, StoreEdition::new(s, p));
+        push_edition(&mut wish.store_editions, StoreEdition::of_candidate(s, p));
     }
     for hint in listing.purchase_hints {
         if !wish.purchase_hints.iter().any(|h| {
@@ -2005,15 +2005,34 @@ pub(crate) fn listed_card(
     region: &str,
 ) -> Recommendation {
     let mut store_editions = c.store_editions;
+    let linked = crate::linked::linked_store_edition(&c.source, &c.product_id);
+    // A linked library's card names the store edition it sells; this
+    // install may run no plugin for that store, so the card links to the
+    // store page the library gave and shows the price it quoted.
     push_edition(
         &mut store_editions,
-        StoreEdition::new(&c.source, &c.product_id),
+        StoreEdition::of_candidate(&c.source, &c.product_id),
     );
     let mut purchase_hints = Vec::new();
     let label = c.price_label.clone().filter(|s| !s.is_empty());
-    // A listing priced in minor units with no store text still carries its
-    // price; only a listing with neither gets no hint here.
-    if label.is_some() || (c.price_cents.is_some() && c.currency.is_some()) {
+    if let Some((store, product)) = linked {
+        let url = c
+            .store_url
+            .clone()
+            .filter(|url| bookclerk_node_proto::is_linked_url(url));
+        let priced = label.is_some() || (c.price_cents.is_some() && c.currency.is_some());
+        if url.is_some() || priced {
+            let mut hint = PurchaseHint::link(store, product, Some(c.title.clone()), url);
+            hint.price_cents = c.price_cents;
+            hint.list_price_cents = c.price_cents;
+            hint.currency = c.currency.clone();
+            hint.list_price_label.clone_from(&label);
+            hint.price_label = label;
+            purchase_hints.push(hint);
+        }
+    } else if label.is_some() || (c.price_cents.is_some() && c.currency.is_some()) {
+        // A listing priced in minor units with no store text still carries
+        // its price; only a listing with neither gets no hint here.
         let mut hint = if seed_source_is_trusted(&c.source) {
             seed_purchase_hint(&c.source, &c.product_id, Some(c.title.clone()), region)
         } else {
@@ -2962,6 +2981,7 @@ mod tests {
                 work_id: None,
                 expression_id: None,
                 publisher_votes: Vec::new(),
+                store_url: None,
             };
         let opts = RecommendOptions {
             include_purchase_hints: false,

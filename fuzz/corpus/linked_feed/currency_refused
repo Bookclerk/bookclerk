@@ -1,0 +1,1 @@
+[{"origin": "lib-a", "hops": 1, "position": 0, "metadata": {"title": "Dune", "authors": "Frank Herbert"}, "cover_url": "https://images.example/d.jpg", "editions": [{"store": "audible", "marketplace": "us", "product_id": "B010", "asin": "B010", "url": "https://www.audible.com/pd/B010", "price": {"cents": 1, "currency": "usd"}}]}]

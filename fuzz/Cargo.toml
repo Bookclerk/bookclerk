@@ -478,6 +478,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "linked_feed"
+path = "fuzz_targets/linked_feed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "person_records"
 path = "fuzz_targets/person_records.rs"
 test = false

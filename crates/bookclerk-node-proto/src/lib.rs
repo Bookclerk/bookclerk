@@ -105,6 +105,7 @@ mod copies;
 mod frames;
 mod join;
 mod keys;
+mod linked_feed;
 mod lookup;
 mod origin;
 mod person;
@@ -142,9 +143,10 @@ pub use clerk::{
     MAX_CLERK_STATE_BYTES,
 };
 pub use clerk_socket::{
-    is_topic_name, parse_clerk_frame, parse_library_frame, ClerkCopy, ClerkFrame, ClerkSocketError,
-    ClerkTopic, CopyToken, LibraryFrame, CLERK_CONNECT_PATH, CLERK_SOCKET_VERSION,
-    CLERK_SUBPROTOCOL, MAX_CLERK_FRAME_BYTES, MAX_CLERK_TOPICS, MAX_CLERK_TOPIC_BYTES,
+    is_clerk_id, is_topic_name, parse_clerk_frame, parse_library_frame, ClerkCopy, ClerkFrame,
+    ClerkSocketError, ClerkTopic, CopyToken, LibraryFrame, CLERK_CONNECT_PATH,
+    CLERK_SOCKET_VERSION, CLERK_SUBPROTOCOL, MAX_CLERK_FRAME_BYTES, MAX_CLERK_ID_BYTES,
+    MAX_CLERK_PERSON_BYTES, MAX_CLERK_TOPICS, MAX_CLERK_TOPIC_BYTES,
 };
 pub use copies::{
     catalog_offer_problem, copy_answer_head_end, copy_grant_problem, copy_granted_problem,
@@ -175,6 +177,12 @@ pub use keys::{
     box_public_key, sign_public_key, validate_box_public_key, validate_sign_public_key, KeyError,
     PUBLIC_KEY_LEN,
 };
+pub use linked_feed::{
+    fit_linked_feed, is_linked_url, linked_cards_problem, linked_feed_problem, parse_linked_feed,
+    LinkedCard, LinkedEdition, LinkedFeedError, LinkedPrice, MAX_LINKED_CARDS, MAX_LINKED_EDITIONS,
+    MAX_LINKED_FEED_BYTES, MAX_LINKED_HOPS, MAX_LINKED_LABEL_BYTES, MAX_LINKED_PRICE_CENTS,
+    MAX_LINKED_PRICE_LABEL_BYTES, MAX_LINKED_TEXT_BYTES, MAX_LINKED_URL_BYTES,
+};
 pub use lookup::{
     found_problem, is_work_ref, questions_problem, Availability, LookupAnswer, LookupEdition,
     LookupFormat, LookupIdentifier, LookupScheme, LookupWork, MAX_LOOKUP_EDITIONS,
@@ -184,10 +192,11 @@ pub use origin::{BranchOrigin, MAX_BRANCH_ORIGIN_BYTES};
 pub use person::{
     is_catalog_id, is_hlc_origin, parse_person_records, person_records_problem, BookmarkState,
     EntityIdentifier, EntityKind, EntityRef, FollowState, Hlc, ItemRef, PersonBatchError,
-    PersonKind, PersonRecord, PersonState, Present, ProgressState, TitleState, CATALOG_ID_LEN,
-    MAX_BOOKMARK_ID_BYTES, MAX_BOOKMARK_TITLE_BYTES, MAX_ENTITY_ID_BYTES, MAX_HLC_LEAD_MS,
-    MAX_HLC_ORIGIN_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_MS, MAX_PERSON_RECORDS,
-    MAX_PERSON_TAGS, MAX_PERSON_TAG_BYTES, MAX_RATING_TENTHS, MAX_REF_IDENTIFIERS,
+    PersonKind, PersonRecord, PersonState, Present, ProgressState, TitleState, WishState,
+    CATALOG_ID_LEN, MAX_BOOKMARK_ID_BYTES, MAX_BOOKMARK_TITLE_BYTES, MAX_ENTITY_ID_BYTES,
+    MAX_HLC_LEAD_MS, MAX_HLC_ORIGIN_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_MS,
+    MAX_PERSON_RECORDS, MAX_PERSON_TAGS, MAX_PERSON_TAG_BYTES, MAX_RATING_TENTHS,
+    MAX_REF_IDENTIFIERS, MAX_WISH_AUTHORS, MAX_WISH_AUTHOR_BYTES, MAX_WISH_TITLE_BYTES,
 };
 pub use requests::{
     claimed_problem, finish_problem, is_request_job, BranchRequest, RequestOutcome, ITEM_REQUEST,

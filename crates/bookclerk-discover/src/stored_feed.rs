@@ -518,7 +518,10 @@ pub fn candidates_digest(
     // In the order the ranking reads them: where two rows merge into one
     // card, the first one's fields win, so the order is input too.
     let mut digest = sha2::Sha256::new();
-    for row in rows.iter().filter(|row| row.seed_scope == scope) {
+    for row in rows
+        .iter()
+        .filter(|row| crate::linked::ranked_in(row, scope))
+    {
         let c = candidate_from_stored(row, now);
         let text = serde_json::to_string(&(&c, &row.listing.work_id)).unwrap_or_default();
         digest.update(text.as_bytes());

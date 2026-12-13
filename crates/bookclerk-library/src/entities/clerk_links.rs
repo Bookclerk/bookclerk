@@ -30,6 +30,8 @@ pub struct Model {
     pub created_at: String,
     /// RFC 3339 time of the last change.
     pub updated_at: String,
+    /// The local user whose own state the card keeps in step, once bound.
+    pub person_user_id: Option<i64>,
 }
 
 /// Declared SeaORM relations (none).
