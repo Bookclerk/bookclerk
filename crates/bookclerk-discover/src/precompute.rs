@@ -1835,6 +1835,9 @@ async fn fetch_one_store(
         calls += usize::from(asked);
         isbn_calls += usize::from(asked);
         let Some(answer) = answer else { continue };
+        // An answer whose pooling or cache write fell short keeps the
+        // fetch incomplete, so the subject's saved candidates stay.
+        complete &= answer.complete;
         let hits = answer.candidates;
         // A store that does not sell the ISBN answers nothing: that answer
         // is kept like any other, so the store is not asked again until it

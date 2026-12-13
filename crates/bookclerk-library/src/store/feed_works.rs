@@ -35,6 +35,40 @@ pub const EDITION_LOOKUP_MAX_BACKOFF: Duration = Duration::hours(1);
 /// The most audio ISBNs kept for one placed ISBN.
 pub const MAX_LOOKUP_AUDIO_ISBNS: usize = 16;
 
+/// Feed entries one multi-row insert carries: six binds each keeps a
+/// statement far under the smallest `maxBinds` a database plugin may
+/// advertise, and a 100-entry feed is nine statements.
+const FEED_WORK_ROWS_PER_STATEMENT: usize = 25;
+
+/// Longest title or author text kept for a feed entry, in bytes, so a
+/// full feed's batch stays within the smallest request payload.
+const MAX_FEED_WORK_TEXT_BYTES: usize = 256;
+
+/// Lookups one batch finishes: one statement each, well under the
+/// smallest `maxStatements` floor.
+const FINISH_LOOKUPS_PER_BATCH: usize = 50;
+
+/// `text` cut to at most [`MAX_FEED_WORK_TEXT_BYTES`] bytes, at a
+/// character boundary.
+///
+/// # Arguments
+///
+/// * `text` - A title or author line from a feed entry.
+///
+/// # Returns
+///
+/// The longest prefix within the cap.
+fn clip(text: &str) -> &str {
+    if text.len() <= MAX_FEED_WORK_TEXT_BYTES {
+        return text;
+    }
+    let mut end = MAX_FEED_WORK_TEXT_BYTES;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
 /// One print or ebook entry of a feed, as Discover records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeedWork {
@@ -150,32 +184,49 @@ impl LibraryStore {
             ));
         }
         let due = stamp(now);
+        // Rows go in multi-row inserts, so a full feed is a handful of
+        // statements whatever its length, within every database plugin's
+        // statement and bind floors.
         let mut statements = vec![batch::exec(
             "DELETE FROM store_feed_works WHERE call_key = ?",
             vec![batch::text(call_key)],
         )];
-        for work in works {
-            statements.push(batch::exec(
-                "INSERT INTO store_feed_works (call_key, position, rank, isbn, title, authors) \
-                 VALUES (?, ?, ?, ?, ?, ?)",
-                vec![
+        for rows in works.chunks(FEED_WORK_ROWS_PER_STATEMENT) {
+            let mut binds = Vec::with_capacity(rows.len() * 6);
+            for work in rows {
+                binds.extend([
                     batch::text(call_key),
                     batch::int(i64::from(work.position)),
                     batch::int(i64::from(work.rank)),
                     batch::text(&work.isbn),
-                    batch::text(&work.title),
-                    batch::text_opt(work.authors.as_deref()),
-                ],
-            ));
+                    batch::text(clip(&work.title)),
+                    batch::text_opt(work.authors.as_deref().map(clip)),
+                ]);
+            }
             statements.push(batch::exec(
-                "INSERT OR IGNORE INTO edition_lookups (isbn, title, authors, state, attempts, \
-                 retry_at, work_id, audio_isbns) VALUES (?, ?, ?, 'queued', 0, ?, NULL, NULL)",
-                vec![
+                &format!(
+                    "INSERT INTO store_feed_works (call_key, position, rank, isbn, title, authors) \
+                     VALUES {}",
+                    vec!["(?, ?, ?, ?, ?, ?)"; rows.len()].join(", ")
+                ),
+                binds,
+            ));
+            let mut binds = Vec::with_capacity(rows.len() * 4);
+            for work in rows {
+                binds.extend([
                     batch::text(&work.isbn),
-                    batch::text(&work.title),
-                    batch::text_opt(work.authors.as_deref()),
+                    batch::text(clip(&work.title)),
+                    batch::text_opt(work.authors.as_deref().map(clip)),
                     batch::text(&due),
-                ],
+                ]);
+            }
+            statements.push(batch::exec(
+                &format!(
+                    "INSERT OR IGNORE INTO edition_lookups (isbn, title, authors, state, attempts, \
+                     retry_at, work_id, audio_isbns) VALUES {}",
+                    vec!["(?, ?, ?, 'queued', 0, ?, NULL, NULL)"; rows.len()].join(", ")
+                ),
+                binds,
             ));
         }
         let operation_id = format!("store-feed-works-{}", uuid::Uuid::new_v4());
@@ -300,6 +351,31 @@ impl LibraryStore {
             return Ok(());
         }
         let refresh = stamp(now + EDITION_LOOKUP_REFRESH);
+        for part in outcomes.chunks(FINISH_LOOKUPS_PER_BATCH) {
+            self.finish_edition_lookup_batch(part, &refresh, now)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Records one batch of [`Self::finish_edition_lookups`]: each row's
+    /// update stands on its own, so batches need not be atomic together.
+    ///
+    /// # Arguments
+    ///
+    /// * `outcomes` - At most [`FINISH_LOOKUPS_PER_BATCH`] outcomes.
+    /// * `refresh` - When a placed or missed ISBN is looked up again.
+    /// * `now` - When the lookups finished.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn finish_edition_lookup_batch(
+        &self,
+        outcomes: &[(EditionLookup, EditionLookupOutcome)],
+        refresh: &str,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
         let statements = outcomes
             .iter()
             .map(|(lookup, outcome)| match outcome {
@@ -316,7 +392,7 @@ impl LibraryStore {
                         "UPDATE edition_lookups SET state = 'placed', attempts = 0, \
                          retry_at = ?, work_id = ?, audio_isbns = ? WHERE isbn = ?",
                         vec![
-                            batch::text(&refresh),
+                            batch::text(refresh),
                             batch::text(work_id),
                             batch::text(&audio.join(" ")),
                             batch::text(&lookup.isbn),
@@ -326,7 +402,7 @@ impl LibraryStore {
                 EditionLookupOutcome::Missed => batch::exec(
                     "UPDATE edition_lookups SET state = 'missed', attempts = 0, \
                      retry_at = ?, work_id = NULL, audio_isbns = NULL WHERE isbn = ?",
-                    vec![batch::text(&refresh), batch::text(&lookup.isbn)],
+                    vec![batch::text(refresh), batch::text(&lookup.isbn)],
                 ),
                 EditionLookupOutcome::Failed => {
                     let attempts = lookup.attempts.saturating_add(1);
@@ -388,6 +464,66 @@ mod tests {
             isbn: isbn.into(),
             title: format!("Title {isbn}"),
             authors: Some("A. Author".into()),
+        }
+    }
+
+    #[test]
+    fn long_text_is_clipped_at_a_character_boundary() {
+        assert_eq!(clip("short"), "short");
+        let long = "é".repeat(MAX_FEED_WORK_TEXT_BYTES);
+        let cut = clip(&long);
+        assert!(cut.len() <= MAX_FEED_WORK_TEXT_BYTES);
+        assert_eq!(cut.len(), MAX_FEED_WORK_TEXT_BYTES);
+        let odd = format!("a{long}");
+        assert_eq!(clip(&odd).len(), MAX_FEED_WORK_TEXT_BYTES - 1);
+    }
+
+    #[tokio::test]
+    async fn a_full_feed_fits_every_profile() {
+        for profile in crate::test_support::Profile::ALL {
+            let store = crate::test_support::sqlite::memory(profile)
+                .await
+                .into_store();
+            let works: Vec<FeedWork> = (0..100u32)
+                .map(|i| {
+                    let mut work = entry(i, &format!("978{i:010}"));
+                    work.title = "T".repeat(2 * MAX_FEED_WORK_TEXT_BYTES);
+                    work.authors = Some("A".repeat(2 * MAX_FEED_WORK_TEXT_BYTES));
+                    work
+                })
+                .collect();
+            store
+                .replace_store_feed_works("feed-full", &works, at())
+                .await
+                .unwrap_or_else(|e| panic!("{profile:?}: {e}"));
+            // Replaced again, the same rows stay and nothing is queued twice.
+            store
+                .replace_store_feed_works("feed-full", &works, at())
+                .await
+                .unwrap_or_else(|e| panic!("{profile:?}: {e}"));
+            let read = store
+                .store_feed_works(&["feed-full".to_string()])
+                .await
+                .unwrap();
+            assert_eq!(read.len(), 100, "{profile:?}");
+            assert_eq!(read[99].entry.position, 99);
+            assert_eq!(read[0].entry.title.len(), MAX_FEED_WORK_TEXT_BYTES);
+            let states = store.edition_lookup_states().await.unwrap();
+            assert_eq!(states.len(), 100, "{profile:?}");
+
+            // Finishing more lookups than one batch holds.
+            let due = store.edition_lookups_due(at(), 100).await.unwrap();
+            assert_eq!(due.len(), 100, "{profile:?}");
+            let outcomes: Vec<_> = due
+                .into_iter()
+                .map(|l| (l, EditionLookupOutcome::Missed))
+                .collect();
+            store.finish_edition_lookups(&outcomes, at()).await.unwrap();
+            assert!(store
+                .edition_lookups_due(at(), 100)
+                .await
+                .unwrap()
+                .is_empty());
         }
     }
 
