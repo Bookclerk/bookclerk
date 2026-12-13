@@ -107,31 +107,7 @@ impl LibraryStore {
         work_id: &str,
         edit: &UserStateEdit,
     ) -> Result<Option<UserTitleState>> {
-        let mut statements = user_title_state_edit(user_id, work_id, edit, &now_str()).to_vec();
-        match &edit.tags {
-            FieldEdit::Keep => {}
-            FieldEdit::Clear => statements.extend(user_work_tags_replace(user_id, work_id, "")),
-            FieldEdit::Set(tags) => {
-                statements.extend(user_work_tags_replace(user_id, work_id, tags));
-            }
-        }
-        // A rating, a finish or a tag is evidence of taste: a taste being
-        // built without it is not published.
-        statements.extend(super::taste_inputs::taste_input_bump(
-            super::taste_inputs::TasteInputKey::Evidence,
-        ));
-        // A finish or a tag changes which Library pages list the work; a
-        // rating alone does not.
-        let bump_index = (edit.is_finished.is_some() || !matches!(edit.tags, FieldEdit::Keep))
-            .then_some(statements.len());
-        if bump_index.is_some() {
-            let existing_work = batch::query(
-                "SELECT 1 FROM works WHERE id = ?",
-                vec![batch::text(work_id)],
-                1,
-            );
-            statements.extend(super::library_index::browse_bump(Some(existing_work)));
-        }
+        let (mut statements, bump_index) = title_state_edit_statements(user_id, work_id, edit);
         statements.extend(person_change(
             user_id,
             PersonKind::TitleState,
@@ -507,6 +483,47 @@ pub(super) fn map_state(m: user_title_state::Model) -> UserTitleState {
         tags: m.tags,
         updated_at: parse_dt(&m.updated_at),
     }
+}
+
+/// The statements that apply `edit` to one person's state for one work,
+/// without the change marker a local write adds (see
+/// [`LibraryStore::edit_user_title_state`]).
+///
+/// # Returns
+///
+/// The statements, and the index of the Library browse bump when the edit
+/// changes which pages list the work.
+pub(crate) fn title_state_edit_statements(
+    user_id: i64,
+    work_id: &str,
+    edit: &UserStateEdit,
+) -> (Vec<TypedDbStatement>, Option<usize>) {
+    let mut statements = user_title_state_edit(user_id, work_id, edit, &now_str()).to_vec();
+    match &edit.tags {
+        FieldEdit::Keep => {}
+        FieldEdit::Clear => statements.extend(user_work_tags_replace(user_id, work_id, "")),
+        FieldEdit::Set(tags) => {
+            statements.extend(user_work_tags_replace(user_id, work_id, tags));
+        }
+    }
+    // A rating, a finish or a tag is evidence of taste: a taste being
+    // built without it is not published.
+    statements.extend(super::taste_inputs::taste_input_bump(
+        super::taste_inputs::TasteInputKey::Evidence,
+    ));
+    // A finish or a tag changes which Library pages list the work; a
+    // rating alone does not.
+    let bump_index = (edit.is_finished.is_some() || !matches!(edit.tags, FieldEdit::Keep))
+        .then_some(statements.len());
+    if bump_index.is_some() {
+        let existing_work = batch::query(
+            "SELECT 1 FROM works WHERE id = ?",
+            vec![batch::text(work_id)],
+            1,
+        );
+        statements.extend(super::library_index::browse_bump(Some(existing_work)));
+    }
+    (statements, bump_index)
 }
 
 #[cfg(test)]

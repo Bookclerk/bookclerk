@@ -25,6 +25,7 @@ use crate::control_plane::batch;
 use crate::entities::{entity_merges, patron_follows, store_listings, works};
 use crate::error::{LibraryError, Result};
 use bookclerk_node_proto::PersonKind;
+use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
 
 /// Most ids an unfollow marks inside its own batch (two statements each,
 /// beside the delete, well under the smallest statement limit a profile
@@ -865,7 +866,7 @@ impl LibraryStore {
 
     /// Publishes [`crate::FOLLOW_CHANGED`]. Best effort: the follow is
     /// written, and Discover's daily refresh catches a missed event.
-    async fn publish_follow_changed(
+    pub(crate) async fn publish_follow_changed(
         &self,
         subject_key: &str,
         kind: FollowKind,
@@ -890,6 +891,140 @@ impl LibraryStore {
         if let Err(err) = self.publish_domain_event(spec).await {
             tracing::warn!(subject = %subject_key, error = %err, "could not publish follow_changed");
         }
+    }
+}
+
+/// The statements that write a follow that came over a link (see
+/// [`LibraryStore::imported_follow`]).
+pub(crate) struct ImportedFollow {
+    /// The writes, without change markers.
+    pub(crate) statements: Vec<TypedDbStatement>,
+    /// The SQL condition (and its parameters) that holds once the write
+    /// landed: a follow that would pass [`MAX_FOLLOWS`] writes nothing.
+    pub(crate) landed: (String, Vec<DbValue>),
+    /// The id the follow is kept under here.
+    pub(crate) entity_id: String,
+}
+
+impl LibraryStore {
+    /// The writes for a person's follow (or stop) that came over a link,
+    /// without change markers: the sender's record carries the change.
+    ///
+    /// A follow updates how the person's row for the series or person
+    /// (under any id merged into it) notifies, or adds one while the
+    /// person follows fewer than [`MAX_FOLLOWS`]; how a series follow
+    /// wishes stays this library's own choice. A stop removes the row
+    /// under every such id. The ids are read first: the caller guards the
+    /// statements, so a write since the read changes nothing.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The person.
+    /// * `kind` - What is followed.
+    /// * `id` - Its id here.
+    /// * `notify` - `Some` with whether to notify for a follow, `None` for
+    ///   a stop.
+    ///
+    /// # Returns
+    ///
+    /// `None` when a follow names no series or person known here.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub(crate) async fn imported_follow(
+        &self,
+        user_id: i64,
+        kind: FollowKind,
+        id: &str,
+        notify: Option<bool>,
+    ) -> Result<Option<ImportedFollow>> {
+        let subject_key = DiscoverSubject::User(user_id).key();
+        let (ids, survivor) = match self.resolve_followed(kind, id).await? {
+            Some(entity) => {
+                let mut ids = self.follow_aliases(kind, &entity.id).await?;
+                for known in [id, entity.id.as_str()] {
+                    if !ids.iter().any(|a| a == known) {
+                        ids.push(known.to_string());
+                    }
+                }
+                (ids, entity.id)
+            }
+            None if notify.is_some() => return Ok(None),
+            None => (vec![id.to_string()], id.to_string()),
+        };
+        let marks = vec!["?"; ids.len()].join(", ");
+        let rows = |params: &mut Vec<DbValue>| {
+            params.extend([batch::text(&subject_key), batch::text(kind.as_str())]);
+            params.extend(ids.iter().map(|id| batch::text(id)));
+        };
+        let in_rows = format!("subject_key = ? AND entity_kind = ? AND entity_id IN ({marks})");
+        let now = now_rfc3339();
+        let statements = match notify {
+            Some(notify) => {
+                let mut update = vec![batch::int(i64::from(notify)), batch::text(&now)];
+                rows(&mut update);
+                let mut insert = vec![
+                    batch::text(&subject_key),
+                    batch::int_opt(None),
+                    batch::text(kind.as_str()),
+                    batch::text(&survivor),
+                    batch::int(i64::from(notify)),
+                    batch::text_opt(None),
+                    batch::text(&now),
+                    batch::text(&now),
+                    batch::text(&now),
+                ];
+                rows(&mut insert);
+                insert.extend([
+                    batch::text(&subject_key),
+                    batch::int(i64::try_from(MAX_FOLLOWS).unwrap_or(i64::MAX)),
+                ]);
+                vec![
+                    batch::exec(
+                        &format!(
+                            "UPDATE patron_follows SET notify = ?, updated_at = ? WHERE {in_rows}"
+                        ),
+                        update,
+                    ),
+                    batch::exec(
+                        &format!(
+                            "INSERT OR IGNORE INTO patron_follows \
+                             (subject_key, identity_id, entity_kind, entity_id, notify, \
+                              wish_track, seen_at, created_at, updated_at) \
+                             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? \
+                             WHERE NOT EXISTS (SELECT 1 FROM patron_follows WHERE {in_rows}) \
+                             AND (SELECT COUNT(*) FROM patron_follows WHERE subject_key = ?) < ?"
+                        ),
+                        insert,
+                    ),
+                ]
+            }
+            None => {
+                let mut params = Vec::new();
+                rows(&mut params);
+                vec![batch::exec(
+                    &format!("DELETE FROM patron_follows WHERE {in_rows}"),
+                    params,
+                )]
+            }
+        };
+        let landed = match notify {
+            Some(_) => {
+                let mut params = Vec::new();
+                rows(&mut params);
+                (
+                    format!("EXISTS (SELECT 1 FROM patron_follows WHERE {in_rows})"),
+                    params,
+                )
+            }
+            None => ("1 = 1".to_string(), Vec::new()),
+        };
+        Ok(Some(ImportedFollow {
+            statements,
+            landed,
+            entity_id: survivor,
+        }))
     }
 }
 
