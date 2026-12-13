@@ -1,0 +1,5 @@
+node_modules
+corpus
+coverage
+*.test.ts
+test-support

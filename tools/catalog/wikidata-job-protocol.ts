@@ -1,0 +1,174 @@
+// What the Wikidata import job and the Worker object that runs it say to
+// each other (docs/adr/global-catalog.md#wikidata-import), and the
+// object's steps over a job, sans-IO.
+//
+// The object posts a start to the job and polls its status; once the job
+// is done it copies the facts files from the job into the bucket, a batch
+// per tick, and the manifest last, so readers never see a manifest whose
+// files are missing. The job processes untrusted dump bytes, so the
+// object treats its replies as untrusted too: statuses are parsed by
+// parseJobStatus, the manifest by parseFactManifest, and each file must
+// be one of the manifest's keys with the listed size.
+
+import {
+  FACTS_GENERATION_PATTERN,
+  FACTS_MANIFEST_KEY,
+  parseFactManifest,
+  type FactManifest,
+} from "./wikidata-facts.ts";
+
+/** Where dumps may come from: Wikimedia's dump server only. */
+export const DUMP_ORIGIN = "https://dumps.wikimedia.org/";
+
+/** Facts files copied per tick. */
+export const COPY_BATCH = 16;
+
+/** A start the object posts to the job. */
+export interface JobStart {
+  /** The dump URL, under DUMP_ORIGIN. */
+  readonly url: string;
+  /** The facts generation to write. */
+  readonly generation: string;
+}
+
+/** What the job reports at /status. */
+export type JobStatus =
+  | { readonly state: "idle" }
+  | { readonly state: "running" | "done"; readonly generation: string }
+  | { readonly state: "failed"; readonly generation: string; readonly error: string };
+
+/** Longest error text kept from a failed job. */
+const MAX_ERROR = 2000;
+
+/**
+ * Parses a start body.
+ *
+ * @param text - The body.
+ * @returns The start, or undefined unless it is exactly {url, generation}
+ *   with an https URL under DUMP_ORIGIN of at most 512 characters and a
+ *   generation FACTS_GENERATION_PATTERN accepts.
+ */
+export function parseJobStart(text: string): JobStart | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const fields = value as Record<string, unknown>;
+  const { url, generation } = fields;
+  if (Object.keys(fields).length !== 2) return undefined;
+  if (typeof url !== "string" || url.length > 512 || !url.startsWith(DUMP_ORIGIN)) return undefined;
+  if (url.includes("..") || /[\s#?]/.test(url)) return undefined;
+  if (typeof generation !== "string" || !FACTS_GENERATION_PATTERN.test(generation))
+    return undefined;
+  return { url, generation };
+}
+
+/**
+ * Parses a status the job sent.
+ *
+ * @param value - Untrusted JSON value.
+ * @returns The status, or undefined when malformed; a failed job's error
+ *   is cut to MAX_ERROR characters.
+ */
+export function parseJobStatus(value: unknown): JobStatus | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  const { state, generation, error } = value as Record<string, unknown>;
+  if (state === "idle") return { state };
+  if (typeof generation !== "string" || !FACTS_GENERATION_PATTERN.test(generation))
+    return undefined;
+  if (state === "running" || state === "done") return { state, generation };
+  if (state === "failed" && typeof error === "string")
+    return { state, generation, error: error.slice(0, MAX_ERROR) };
+  return undefined;
+}
+
+/** Where the object is with one run. */
+export type ImportState =
+  | { readonly phase: "running"; readonly generation: string }
+  | {
+      readonly phase: "copying";
+      readonly generation: string;
+      readonly manifest: FactManifest;
+      readonly next: number;
+    }
+  | { readonly phase: "published"; readonly generation: string; readonly files: number }
+  | { readonly phase: "failed"; readonly generation: string; readonly error: string };
+
+/** What a tick needs from outside. */
+export interface TickDeps {
+  /** A GET of a path on the job. */
+  readonly get: (path: string) => Promise<Response>;
+  /** Writes one object to the bucket. */
+  readonly put: (key: string, bytes: Uint8Array) => Promise<void>;
+}
+
+/**
+ * Reads a reply's body as JSON.
+ *
+ * @param response - The reply.
+ * @returns The value, or undefined when the reply failed or is not JSON.
+ */
+async function jsonOf(response: Response): Promise<unknown> {
+  if (!response.ok) return undefined;
+  try {
+    return await response.json();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * One step of a run: polls a running job, or copies the next batch of
+ * files, or publishes the manifest.
+ *
+ * @param state - Where the run is.
+ * @param deps - The job and the bucket.
+ * @returns Where it is after this step; "published" and "failed" are final.
+ */
+export async function importTick(state: ImportState, deps: TickDeps): Promise<ImportState> {
+  const { generation } = state;
+  const fail = (error: string): ImportState => ({ phase: "failed", generation, error });
+  switch (state.phase) {
+    case "published":
+    case "failed":
+      return state;
+    case "running": {
+      const status = parseJobStatus(await jsonOf(await deps.get("/status")));
+      if (status === undefined) return fail("the job sent a malformed status");
+      if (status.state === "idle") return fail("the job restarted and lost its run");
+      if (status.generation !== generation) return fail("the job runs another generation");
+      if (status.state === "failed") return fail(status.error);
+      if (status.state === "running") return state;
+      const manifest = parseFactManifest(
+        await jsonOf(await deps.get(`/out/${FACTS_MANIFEST_KEY}`)),
+      );
+      if (manifest === undefined || manifest.generation !== generation)
+        return fail("the job wrote a malformed manifest");
+      return { phase: "copying", generation, manifest, next: 0 };
+    }
+    case "copying": {
+      const { manifest } = state;
+      const end = Math.min(state.next + COPY_BATCH, manifest.files.length);
+      for (let i = state.next; i < end; i++) {
+        const file = manifest.files[i];
+        if (file === undefined) continue;
+        const response = await deps.get(`/out/${file.path}`);
+        if (!response.ok) return fail(`the job did not serve ${file.path}`);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.length !== file.size) return fail(`${file.path} is not its listed size`);
+        await deps.put(file.path, bytes);
+      }
+      if (end < manifest.files.length) return { ...state, next: end };
+      await deps.put(
+        FACTS_MANIFEST_KEY,
+        new TextEncoder().encode(
+          JSON.stringify({ version: 1, generation, files: manifest.files }, null, 2),
+        ),
+      );
+      return { phase: "published", generation, files: manifest.files.length };
+    }
+  }
+}

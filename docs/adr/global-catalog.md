@@ -498,17 +498,32 @@ catalog records waits for the claims layer.
 The dump inflates to about 1.5 TB of JSON lines, about 94,000 decoding
 steps of 16 MB, far past one Workflow instance's 10,000 steps, so the
 pass runs as one job in a Container (standard-2: 1 vCPU, 6 GiB, 12 GB
-disk) instead:
-`scripts/filter-wikidata.ts` streams the dump twice and writes
-`books.jsonl` and `linked.jsonl`, then `scripts/pack-wikidata.ts` sorts
-the entries in spilled runs, merges them into facts files and writes the
-manifest last. The same scripts run on a workstation to measure the
-filter.
+disk) instead. `scripts/filter-wikidata.ts` streams the dump twice and
+writes `books.jsonl` and `linked.jsonl`, then `scripts/pack-wikidata.ts`
+sorts the entries in spilled runs, merges them into facts files and
+writes the manifest last. The same scripts run on a workstation to
+measure the filter.
+
+The Worker's cron starts a run at 04:00 UTC on the 2nd of January, May
+and September. The `WikidataImport` Durable Object (`wikidata-import.ts`)
+starts the Container from `wikidata.Dockerfile` and posts the dump URL
+and generation to the job (`scripts/wikidata-job.ts`), which runs both
+scripts on the Container's own disk. The object polls the job every ten
+minutes; once it is done, the object reads the manifest and each facts
+file from the job and writes them to the bucket through its own R2
+binding, sixteen files per step and the manifest last, so readers never
+see a manifest whose files are missing. The Container holds no bucket
+credentials, and dumps are only taken from `dumps.wikimedia.org`. The
+object treats the job's replies as untrusted, since the job processes
+untrusted dump bytes: it parses each status, checks the manifest, and
+copies only the files the manifest lists, at their listed sizes. A job
+that fails, restarts or stops leaves the previous facts generation live.
 
 To keep it cheap:
 
-- The job streams the dump from Wikimedia's servers once per pass, and
-  nothing of the dump is stored in R2; only the facts files are.
+- The job streams the dump from Wikimedia's servers, once for each of
+  the two filter passes, and nothing of the dump is stored in R2; only
+  the facts files are.
 - A plain text check for the identifier properties skips every entity
   that cannot be a book before its JSON is parsed; only a few million of
   more than 110 million items survive.
