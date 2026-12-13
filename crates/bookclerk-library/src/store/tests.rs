@@ -4844,6 +4844,97 @@ async fn a_handled_events_payload_is_cleared_on_its_own_queue_only() {
 }
 
 #[tokio::test]
+async fn stale_node_observability_messages_expire_and_lose_their_payload() {
+    let store = kit_store().await;
+    let queue = "node.6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b";
+    let publish = |dedup: &'static str, payload: &'static str| {
+        let mut spec = outbox_spec("", dedup, payload);
+        spec.queue_name = queue.into();
+        spec
+    };
+    let mut ids = Vec::new();
+    for (dedup, payload) in [
+        (
+            "observability.hot_answer:old:n",
+            r#"{"type":"observability.hot_answer","rows":"big"}"#,
+        ),
+        (
+            "observability.hot_ask:old",
+            r#"{"type":"observability.hot_ask"}"#,
+        ),
+        (
+            "observability.hot_answer:new:n",
+            r#"{"type":"observability.hot_answer","rows":"new"}"#,
+        ),
+        ("catalog.asked:old", r#"{"type":"catalog.asked"}"#),
+    ] {
+        let id = expect_created(
+            persist_outbox_event(&store, publish(dedup, payload))
+                .await
+                .unwrap(),
+        );
+        ids.push(id);
+    }
+    let db = store.db().clone();
+    let store = store.with_atomic_txn(Arc::new(InProcessSqliteAtomic::on(db)));
+    for id in &ids {
+        store
+            .dispatch_event_deliveries(id, &[EventSubscriber::plugin("echo")], &format!("d-{id}"))
+            .await
+            .unwrap();
+    }
+    // Every message but the new answer is an hour old.
+    let hour_ago = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    for id in [&ids[0], &ids[1], &ids[3]] {
+        store
+            .db()
+            .execute_raw(sea_orm::Statement::from_sql_and_values(
+                sea_orm::DatabaseBackend::Sqlite,
+                "UPDATE domain_events SET created_at = ? WHERE id = ?",
+                [hour_ago.clone().into(), id.clone().into()],
+            ))
+            .await
+            .unwrap();
+    }
+    let changed = store
+        .prune_event_step(crate::EventPruneStep::StaleNodeObservability, 7, 30)
+        .await
+        .unwrap();
+    assert_eq!(
+        changed, 4,
+        "two deliveries expired and two payloads cleared"
+    );
+    let payload = |index: usize| {
+        let store = &store;
+        let id = ids[index].clone();
+        async move { store.get_domain_event(&id).await.unwrap().unwrap().payload }
+    };
+    assert_eq!(payload(0).await, "{}");
+    assert_eq!(payload(1).await, "{}");
+    assert!(payload(2).await.contains("new"), "a recent answer is kept");
+    assert!(
+        payload(3).await.contains("catalog"),
+        "other node messages are kept"
+    );
+    let deliveries = store
+        .list_event_deliveries_for_queue(queue, None, 10)
+        .await
+        .unwrap();
+    for delivery in deliveries {
+        let stale = delivery.event_id == ids[0] || delivery.event_id == ids[1];
+        assert_eq!(delivery.state == "expired", stale, "{delivery:?}");
+    }
+    // A second run finds nothing left to change.
+    assert_eq!(
+        store
+            .prune_event_step(crate::EventPruneStep::StaleNodeObservability, 7, 30)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
 async fn dispatch_twenty_five_subscribers_on_sqlite_caps_are_all_inserted() {
     let store = in_process_store()
         .await

@@ -2890,6 +2890,37 @@ impl LibraryStore {
                 .to_rfc3339()
         };
         match step {
+            EventPruneStep::StaleNodeObservability => {
+                let cutoff = (Utc::now() - Duration::seconds(NODE_OBSERVABILITY_MESSAGE_TTL_SECS))
+                    .to_rfc3339();
+                // Node messages carry no event type, so the dedup key (which
+                // names the message kind first) picks them out; `substr`
+                // with literal bounds stays inside the contract on every
+                // engine, where a `LIKE` pattern this long would not.
+                let stale = "substr(queue_name, 1, 5) = 'node.' \
+                     AND substr(dedup_key, 1, 18) = 'observability.hot_' \
+                     AND created_at <= ?";
+                let expired = exec_host_sql(
+                    &self.db,
+                    self.leftover_in_process(),
+                    &format!(
+                        "UPDATE event_deliveries SET state = 'expired', updated_at = ? \
+                         WHERE state = 'pending' AND event_id IN ( \
+                            SELECT id FROM domain_events WHERE {stale} \
+                         )"
+                    ),
+                    [now_str().into(), cutoff.clone().into()],
+                )
+                .await?;
+                let cleared = exec_host_sql(
+                    &self.db,
+                    self.leftover_in_process(),
+                    &format!("UPDATE domain_events SET payload = '{{}}' WHERE {stale} AND payload <> '{{}}'"),
+                    [cutoff.into()],
+                )
+                .await?;
+                Ok(expired + cleared)
+            }
             EventPruneStep::ExpireUnleased => {
                 self.expire_unleased_event_deliveries(retention_days, Utc::now())
                     .await
@@ -2959,9 +2990,21 @@ impl LibraryStore {
     }
 }
 
+/// How long an observability ask or answer between nodes keeps its
+/// payload: well past the 8 s a query waits for answers and the minute of
+/// clock slack an ask is still answered within.
+pub const NODE_OBSERVABILITY_MESSAGE_TTL_SECS: i64 = 600;
+
 /// One delete of [`LibraryStore::prune_event_deliveries`], in run order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventPruneStep {
+    /// Observability asks and answers on node queues older than
+    /// [`NODE_OBSERVABILITY_MESSAGE_TTL_SECS`]: deliveries still pending
+    /// become `expired` (a node that stopped never consumes them) and the
+    /// payloads, records included, are cleared (a node that stopped after
+    /// its ack never cleared them). The rows themselves keep the usual
+    /// retention.
+    StaleNodeObservability,
     /// Pending deliveries never leased within their retention period become
     /// `expired` (see [`LibraryStore::expire_unleased_event_deliveries`]).
     ExpireUnleased,
@@ -2978,7 +3021,8 @@ pub enum EventPruneStep {
 impl EventPruneStep {
     /// Every step, in the order the deletes must run (deliveries before the
     /// events they belong to).
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::StaleNodeObservability,
         Self::ExpireUnleased,
         Self::TerminalDeliveries,
         Self::DeadLetters,

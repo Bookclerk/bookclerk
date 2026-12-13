@@ -307,7 +307,10 @@ A replica answers an ask until a minute past its deadline by its own
 clock, so nodes whose clocks disagree by less still answer. Once a node
 has handled an ask or an answer, it clears the message's records from the
 database's queue rather than keeping them until the queue's retention
-removes the message.
+removes the message. The hourly event retention pass clears any ask or
+answer older than 10 minutes that is still there (one whose node stopped
+before reading it, or stopped before clearing it) and expires its
+delivery.
 
 A [branch](branches.md) of another library keeps its own store, so its
 records are not part of the library's queries.
