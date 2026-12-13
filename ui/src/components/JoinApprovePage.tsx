@@ -224,9 +224,9 @@ export function JoinApprovePage({ onSignOut }: JoinApprovePageProps) {
             <li>
               Your finished books, ratings, tags, follows, wishes, books you left out of your taste
               and the books on your linked store accounts are kept in step between this library and
-              the branch, until it leaves. Listening progress and bookmarks carry over for the same
-              edition when both sides know its length and it matches. Whoever runs each server can
-              read them there.
+              the branch, and each side's Discover picks show on the other, until it leaves.
+              Listening progress and bookmarks carry over for the same edition when both sides know
+              its length and it matches. Whoever runs each server can read them there.
             </li>
           </ul>
           {connections.length > 0 ? (
