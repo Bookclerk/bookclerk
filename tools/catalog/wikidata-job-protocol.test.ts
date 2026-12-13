@@ -179,6 +179,28 @@ describe("Wikidata import steps", () => {
     assert.deepEqual(await readBounded(new Response("abc"), 3), new TextEncoder().encode("abc"));
     assert.equal(await readBounded(new Response("abcd"), 3), undefined);
     assert.deepEqual(await readBounded(new Response(null), 3), new Uint8Array(0));
+    // Many chunks, growing the buffer up to the facts-file limit exactly.
+    const chunked = (count: number, size: number): Response =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (let i = 0; i < count; i++) controller.enqueue(new Uint8Array(size).fill(i));
+            controller.close();
+          },
+        }),
+      );
+    const mib = 1024 * 1024;
+    const whole = await readBounded(chunked(MAX_FILE_BYTES / mib, mib), MAX_FILE_BYTES);
+    assert.equal(whole?.length, MAX_FILE_BYTES);
+    assert.equal(whole?.[MAX_FILE_BYTES - 1], MAX_FILE_BYTES / mib - 1);
+    assert.equal(whole?.[mib], 1);
+    assert.equal(
+      await readBounded(chunked(MAX_FILE_BYTES / mib + 1, mib), MAX_FILE_BYTES),
+      undefined,
+    );
+    const odd = await readBounded(chunked(1000, 777), 777_000);
+    assert.equal(odd?.length, 777_000);
+    assert.equal(odd?.[776_999], 999 % 256);
     const broken = new Response(
       new ReadableStream({
         pull(controller) {

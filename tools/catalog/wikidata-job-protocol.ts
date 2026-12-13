@@ -108,13 +108,21 @@ export interface TickDeps {
 /** Largest JSON reply read from the job, in bytes (a manifest of 100,000 files fits). */
 export const MAX_JSON_BYTES = 32 * 1024 * 1024;
 
-/** Largest facts file copied, in bytes: name files close at 16 MB of entries. */
-export const MAX_FILE_BYTES = 64 * 1024 * 1024;
+/**
+ * Largest facts file copied, in bytes: name files close at 16 MB of
+ * entries, and a copy holds at most one file and its growing buffer.
+ */
+export const MAX_FILE_BYTES = 32 * 1024 * 1024;
+
+/** First size of readBounded's buffer, in bytes. */
+const FIRST_BUFFER = 64 * 1024;
 
 /**
- * Reads a reply's body, stopping once it passes a limit, so an oversized
- * reply is never buffered whole. A failing body stream throws, so the
- * caller retries instead of failing the run.
+ * Reads a reply's body into one buffer, stopping once it passes a limit,
+ * so an oversized reply is never buffered whole. Each chunk is copied in
+ * as it arrives and the buffer doubles up to the limit, so a read holds
+ * at most the old and new buffer while it grows. A failing body stream
+ * throws, so the caller retries instead of failing the run.
  *
  * @param response - The reply.
  * @param limit - Most bytes accepted.
@@ -124,28 +132,29 @@ export async function readBounded(
   response: Response,
   limit: number,
 ): Promise<Uint8Array | undefined> {
-  const chunks: Uint8Array[] = [];
+  let buffer = new Uint8Array(Math.min(limit, FIRST_BUFFER));
   let length = 0;
   if (response.body !== null) {
     const reader = response.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      length += value.length;
-      if (length > limit) {
+      if (length + value.length > limit) {
         await reader.cancel();
         return undefined;
       }
-      chunks.push(value);
+      if (length + value.length > buffer.length) {
+        let size = buffer.length * 2;
+        while (size < length + value.length) size *= 2;
+        const grown = new Uint8Array(Math.min(size, limit));
+        grown.set(buffer.subarray(0, length));
+        buffer = grown;
+      }
+      buffer.set(value, length);
+      length += value.length;
     }
   }
-  const out = new Uint8Array(length);
-  let at = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, at);
-    at += chunk.length;
-  }
-  return out;
+  return buffer.subarray(0, length);
 }
 
 /**
