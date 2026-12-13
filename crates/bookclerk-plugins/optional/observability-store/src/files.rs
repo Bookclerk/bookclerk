@@ -304,10 +304,10 @@ fn chunk_in_file(
     let (Ok(start), Ok(size)) = (u64::try_from(start), u64::try_from(compressed_size)) else {
         return false;
     };
-    let Ok(file_len) = u64::try_from(file_len) else {
-        return false;
-    };
-    start.checked_add(size).is_some_and(|end| end <= file_len)
+    start
+        .checked_add(size)
+        .and_then(|end| usize::try_from(end).ok())
+        .is_some_and(|end| end <= file_len)
 }
 
 /// Keeps the rows of `batch` whose time is in `[start_ns, end_ns)`.
