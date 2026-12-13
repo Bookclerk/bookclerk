@@ -2393,12 +2393,20 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: an independent check (a 32-digit lowercase hex key, kind 1, 2
     or 3, and a JSON object with a string `qid`) keeps exactly the same
     entries with the same key, type and facts; `factAnswers` never throws.
-- **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
-  It reads the `Content-Range` header of each range of the dump the import
-  fetches.
+- **Range responses** (`contentRangeStart` in `bucket.ts`). It reads the
+  `Content-Range` header of each range of the dump the import fetches, and
+  of each range read from the B2 bucket.
   - Test and corpus: `content-range.fuzz.test.ts`, `corpus/content_range/`.
   - Oracle: an independent reading of `bytes A-B/N` accepts exactly the
     same headers and yields the same first byte.
+- **B2 listings** (`parseListObjects` in `s3-list.ts`). It reads the
+  `ListObjectsV2` XML the bucket answers when the import lists or cleans
+  up its files.
+  - Test and corpus: `s3-list.fuzz.test.ts`, `corpus/s3_list/`.
+  - Oracle: an independent reading that splits the reply on `<Key>` and
+    decodes the five XML entities yields the same keys, truncation flag
+    and continuation token; replies over 4 MiB, with more than 1,000 keys
+    or a key over 1,024 bytes are refused.
 
 ### Member dashboard
 

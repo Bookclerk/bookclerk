@@ -20,6 +20,10 @@ plugin. The design is in the
 | `access.ts`                  | Signed access tokens and their tiers                                                                  |
 | `lookup-request.ts`          | Sans-IO parser for lookup request bodies                                                              |
 | `storage.ts`                 | The manifest and index files in the private bucket, read in cached blocks                             |
+| `bucket.ts` | The private Backblaze B2 bucket over its S3 API: settings, reads, range reads, writes, listings, deletes |
+| `s3-sign.ts` | AWS Signature Version 4 for the bucket's requests |
+| `s3-list.ts` | Sans-IO parser for the bucket's `ListObjectsV2` replies |
+| `claims.ts` | Durable Object that records generation claims once (B2 has no conditional writes) |
 | `ids.ts`                     | Catalog ids: minting, text form, buckets                                                              |
 | `identifiers.ts`             | Identifier normalization (ISBN, OCLC, LCCN, Open Library, ASIN) and index keys                        |
 | `names.ts`                   | Name normalization and the exact and phonetic keys of the name index                                  |
@@ -60,6 +64,17 @@ npm test
 
 `npm test` runs the Worker's tests in the Workers runtime and the gzip
 decoder's fuzz test in Node, where `node:zlib` is its oracle.
+
+## Bucket
+
+The catalog's files live in a private Backblaze B2 bucket. `wrangler.toml`
+names its S3 endpoint and bucket (`B2_ENDPOINT`, `B2_BUCKET`); the
+application key, limited to that bucket, is set as two secrets:
+
+```bash
+npx wrangler secret put B2_KEY_ID
+npx wrangler secret put B2_APPLICATION_KEY
+```
 
 To measure a dump sample, download an editions dump (or its first tens of
 megabytes) from Open Library and run:

@@ -13,10 +13,25 @@ workers_dev = false
 [limits]
 subrequests = 200_000
 
-# The private catalog bucket: no public access, read only by this Worker.
-[[r2_buckets]]
-binding = "CATALOG"
-bucket_name = "bookclerk-catalog"
+# The private catalog bucket in Backblaze B2, reached over its S3 API
+# (bucket.ts): no public access, read only by this Worker. The endpoint is
+# the bucket's own region's; set it when the bucket is created in the
+# Bookclerk B2 account. B2_KEY_ID and B2_APPLICATION_KEY are secrets
+# (wrangler secret put), never in this file: an application key limited to
+# this bucket.
+[vars]
+B2_ENDPOINT = "https://s3.us-west-004.backblazeb2.com"
+B2_BUCKET = "bookclerk-catalog"
+
+# Generation claims (claims.ts): B2 has no conditional writes, so one
+# Durable Object serializes them.
+[[durable_objects.bindings]]
+name = "CLAIMS"
+class_name = "CatalogClaims"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["CatalogClaims"]
 
 # Per-key rate limits by access tier (lookup requests per minute).
 [[ratelimits]]
