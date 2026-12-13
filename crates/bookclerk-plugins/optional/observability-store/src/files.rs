@@ -282,8 +282,10 @@ fn rank(name: &FileName) -> Rank {
 
 /// Splits `names` into the files to read and the files merged files
 /// cover: within one writer and hour, the merged file with the highest
-/// [`Rank`] covers every other file ranked lower, so of two merged files
-/// with the same sequence number and level only one is read.
+/// rank (sequence number, then level, then the earliest first time, the
+/// latest last time and the length) covers every other file ranked lower,
+/// so of two merged files with the same sequence number and level only one
+/// is read.
 #[must_use]
 pub fn live_files(names: &[FileName]) -> Coverage {
     let mut cover: std::collections::HashMap<(Table, i64, u64), Rank> =
