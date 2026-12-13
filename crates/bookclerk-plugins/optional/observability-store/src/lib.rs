@@ -25,3 +25,5 @@ pub mod worker;
 
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod test_dir;

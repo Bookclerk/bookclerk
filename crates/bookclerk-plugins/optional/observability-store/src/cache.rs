@@ -320,8 +320,8 @@ mod tests {
     }
 
     /// A fresh folder, deleted when the test ends (also when it fails).
-    fn folder() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().expect("temporary folder");
+    fn folder() -> (crate::test_dir::TempDir, PathBuf) {
+        let dir = crate::test_dir::TempDir::new();
         let path = dir.path().join("cache");
         (dir, path)
     }

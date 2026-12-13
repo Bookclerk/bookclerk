@@ -586,7 +586,7 @@ async fn a_merge_that_could_not_be_checked_covers_nothing() {
 
 #[tokio::test]
 async fn the_cache_answers_without_the_bucket() {
-    let tmp = tempfile::tempdir().expect("temporary folder");
+    let tmp = crate::test_dir::TempDir::new();
     let dir = tmp.path().join("cache");
     let objects = Rc::new(Objects::default());
     let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
