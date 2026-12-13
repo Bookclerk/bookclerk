@@ -18,7 +18,11 @@ network grant (`[observability] store = true`).
   another size is a write that stopped short, which every store skips
   and the maintenance pass deletes. A failed write keeps the files
   already written and puts only the rows of the unwritten hours back in
-  memory, so no row is ever in both. A query skips files this process
+  memory, so a row is never both written and held. (A page-out
+  cancelled after the bucket took a file but before it answered puts
+  that file's rows back too, so a later query can count them twice until
+  they are paged out again; that trade keeps them from being lost.) A
+  query skips files this process
   started after it read memory, so a page-out running alongside it cannot
   count rows twice.
 - `query` (`src/query.rs`) loads the tables a query names, from memory
@@ -47,8 +51,11 @@ network grant (`[observability] store = true`).
   a pass first saw them so.
 - `src/cache.rs` keeps an LRU copy of the files on the node's disk
   (`$HOME/cache`, `cache_mib`, 256 MiB by default and at most 3072 MiB),
-  inside the plugin's disk grant. Only files that decode are cached, and
-  a cached copy that no longer decodes is dropped and read again.
+  inside the plugin's disk grant. A file is cached once it decodes or is
+  refused only for its size (which says nothing against its bytes, so a
+  cached copy answers the same refusal); a file that does not decode is
+  not cached, and a cached copy that no longer decodes is dropped and
+  read again.
 - The host keeps the store running rather than asleep. When the host
   stops it (SIGTERM on Unix), the store spends up to four seconds writing
   what it holds while its bucket still answers (`src/main.rs`). On

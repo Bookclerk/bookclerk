@@ -36,8 +36,12 @@ pub struct FileCache {
     cap: Cell<u64>,
     /// Copies by file name.
     entries: RefCell<BTreeMap<String, Entry>>,
-    /// Bytes the copies hold.
+    /// Bytes the copies hold, with the half-written copies in `stuck`.
     total: Cell<u64>,
+    /// Half-written copies whose delete failed, by file name, with their
+    /// size: they still take room, so they count toward the cap until a
+    /// later delete succeeds.
+    stuck: RefCell<BTreeMap<String, u64>>,
     /// Counts uses, so entries order by recency.
     clock: Cell<u64>,
 }
@@ -100,7 +104,7 @@ impl FileCache {
             // A copy left half written is removed; a file the cache did not
             // name is not its own, so it is left alone and not counted.
             if name.ends_with(PARTIAL) && key_of(name.trim_end_matches(PARTIAL)).is_some() {
-                let _ = std::fs::remove_file(entry.path());
+                self.drop_partial(&name, meta.len());
                 continue;
             }
             if key_of(&name).is_none() {
@@ -184,11 +188,13 @@ impl FileCache {
         if !self.evict_to(self.cap.get().saturating_sub(size)) {
             return;
         }
-        let partial = dir.join(format!("{name}{PARTIAL}"));
+        let partial_name = format!("{name}{PARTIAL}");
+        let partial = dir.join(&partial_name);
         let written = std::fs::write(&partial, bytes)
             .and_then(|()| std::fs::rename(&partial, dir.join(&name)));
         if written.is_err() {
-            let _ = std::fs::remove_file(&partial);
+            let left = std::fs::metadata(&partial).map_or(0, |meta| meta.len());
+            self.drop_partial(&partial_name, left);
             return;
         }
         let used = self.tick();
@@ -220,6 +226,48 @@ impl FileCache {
         self.forget(name)
     }
 
+    /// Deletes the half-written copy `name` of `size` bytes; one that cannot
+    /// be deleted is kept in `stuck` and counted, so the cap still holds.
+    fn drop_partial(&self, name: &str, size: u64) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        match std::fs::remove_file(dir.join(name)) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                if self
+                    .stuck
+                    .borrow_mut()
+                    .insert(name.to_owned(), size)
+                    .is_none()
+                {
+                    self.total.set(self.total.get().saturating_add(size));
+                }
+            }
+        }
+    }
+
+    /// Tries again to delete the half-written copies whose delete failed,
+    /// giving back the room of each one that goes.
+    fn retry_stuck(&self) {
+        let Some(dir) = &self.dir else {
+            return;
+        };
+        let names: Vec<String> = self.stuck.borrow().keys().cloned().collect();
+        for name in names {
+            let gone = match std::fs::remove_file(dir.join(&name)) {
+                Ok(()) => true,
+                Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+            };
+            if gone {
+                if let Some(size) = self.stuck.borrow_mut().remove(&name) {
+                    self.total.set(self.total.get().saturating_sub(size));
+                }
+            }
+        }
+    }
+
     /// Takes `name` out of the index; whether it was there.
     fn forget(&self, name: &str) -> bool {
         let Some(entry) = self.entries.borrow_mut().remove(name) else {
@@ -238,6 +286,9 @@ impl FileCache {
     /// remain. Whether that holds: it stops at the first copy it cannot
     /// delete rather than try the same one again.
     fn evict_to(&self, limit: u64) -> bool {
+        if self.total.get() > limit {
+            self.retry_stuck();
+        }
         while self.total.get() > limit {
             let oldest = self
                 .entries
@@ -365,5 +416,29 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         cache.set_cap(4);
         assert_eq!(cache.bytes(), 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_half_written_copy_that_cannot_be_deleted_keeps_its_room() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, dir) = folder();
+        std::fs::create_dir_all(&dir).expect("folder");
+        let half = dir.join(format!("{}{PARTIAL}", file_name(&key(1)).expect("name")));
+        std::fs::write(&half, b"aaaaaaaa").expect("stray");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        let probe = dir.join("probe");
+        let enforced = std::fs::write(&probe, b"x").is_err();
+        let _ = std::fs::remove_file(&probe);
+        let cache = FileCache::open(Some(dir.clone()), 8);
+        if enforced {
+            assert!(half.exists());
+            assert_eq!(cache.bytes(), 8, "the half-written copy still counts");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        cache.put(&key(2), b"bbbb");
+        assert!(!half.exists(), "the next put deletes it");
+        assert_eq!(cache.bytes(), 4);
+        assert_eq!(cache.get(&key(2)).as_deref(), Some(&b"bbbb"[..]));
     }
 }

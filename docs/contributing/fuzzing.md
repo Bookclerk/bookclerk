@@ -711,7 +711,10 @@ only that. The others check:
   The reader must refuse it or return batches that carry exactly the
   table's columns, whose time column the range filter reads, and that write
   back to a file that reads to the same number of rows and writes the same
-  bytes again. The shared oracle is
+  bytes again. Its pages, walked by the Parquet crate's own page reader,
+  must decompress to no more than the page check counted, and a budget one
+  byte short of that count must be refused by the page check before
+  anything is decoded. The shared oracle is
   `fuzz/oracles/observability_store_file.rs`, replayed from
   `bookclerk-plugin-observability-store`.
 - **`observability_store_key`**: the bytes of a key (UTF-8, lossily
@@ -723,8 +726,10 @@ only that. The others check:
   not after the last; only an object of exactly the named length counts
   as whole, and a pending merge never does and covers nothing; its range overlaps itself and
   nothing past it, a key the store would write for the same fields parses
-  back to them, and a merged file covers exactly its writer's files of the
-  same hour with a lower or equal sequence. The shared oracle is `fuzz/oracles/observability_store_key.rs`,
+  back to them, and a merged file covers exactly its writer's raw files of
+  the same table and hour with a lower or equal sequence (coverage between
+  merged files, which also compares their level, is checked by the
+  crate's unit tests). The shared oracle is `fuzz/oracles/observability_store_key.rs`,
   replayed from `bookclerk-plugin-observability-store`.
 - **`observability_store_query`**: the bytes of a query (UTF-8, lossily
   decoded, at most the ABI's SQL limit). The store admits it only when it

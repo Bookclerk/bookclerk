@@ -425,9 +425,10 @@ pub fn split_by_hour(table: Table, batches: &[RecordBatch]) -> Result<Vec<HourRo
 }
 
 /// Splits `batches` into the files a page-out writes: one per hour, and
-/// an hour holding more than `max_bytes` of rows in memory split further
-/// into runs of rows of about half that each, so every file decodes back
-/// to well under `max_bytes` (as long as no single row is that large).
+/// an hour holding more than half of `max_bytes` in memory halved by rows,
+/// again and again, until each run of rows holds at most half of it (or is
+/// a single row), so every file decodes back to well under `max_bytes`
+/// even when a few large rows sit among many small ones.
 ///
 /// # Errors
 ///
@@ -440,22 +441,29 @@ pub fn split_for_files(
     let target = (max_bytes / 2).max(1);
     let mut out = Vec::new();
     for hour in split_by_hour(table, batches)? {
-        let size = hour.batch.get_array_memory_size();
         let rows = hour.batch.num_rows();
-        let parts = size.div_ceil(target).clamp(1, rows.max(1));
-        if parts == 1 {
+        // Halves a piece by rows until each one's own bytes fit, so rows
+        // much larger than their neighbours end up split apart too.
+        let mut pending = vec![(0usize, rows, hour.batch.get_array_memory_size())];
+        let mut pieces = Vec::new();
+        while let Some((start, len, size)) = pending.pop() {
+            if size <= target || len <= 1 {
+                pieces.push((start, len));
+                continue;
+            }
+            let half = len / 2;
+            for (from, count) in [(start, half), (start + half, len - half)] {
+                let piece = compact(table, &hour.batch, from, count)?;
+                pending.push((from, count, piece.get_array_memory_size()));
+            }
+        }
+        if pieces.len() == 1 {
             out.push(hour);
             continue;
         }
-        let per = rows.div_ceil(parts);
-        let mut start = 0;
-        while start < rows {
-            let len = per.min(rows - start);
-            // A compact copy, so the piece's size is its own rows'.
-            let indexes = (start..start + len)
-                .map(|row| u32::try_from(row).map_err(|_| FileError::Schema(table.name().into())))
-                .collect::<Result<Vec<u32>, FileError>>()?;
-            let batch = take_record_batch(&hour.batch, &UInt32Array::from(indexes))?;
+        pieces.sort_unstable();
+        for (start, len) in pieces {
+            let batch = compact(table, &hour.batch, start, len)?;
             let times = times(table, &batch)?;
             out.push(HourRows {
                 hour_ns: hour.hour_ns,
@@ -463,10 +471,62 @@ pub fn split_for_files(
                 last_ns: times.iter().copied().max().unwrap_or(hour.last_ns),
                 batch,
             });
-            start += len;
         }
     }
     Ok(out)
+}
+
+/// A compact copy of `len` rows of `batch` from `start`, so its size is
+/// its own rows' (a slice would report the whole batch's buffers).
+fn compact(
+    table: Table,
+    batch: &RecordBatch,
+    start: usize,
+    len: usize,
+) -> Result<RecordBatch, FileError> {
+    let indexes = (start..start + len)
+        .map(|row| u32::try_from(row).map_err(|_| FileError::Schema(table.name().into())))
+        .collect::<Result<Vec<u32>, FileError>>()?;
+    Ok(take_record_batch(batch, &UInt32Array::from(indexes))?)
+}
+
+/// The bytes every page of `file` decompresses to, read with the Parquet
+/// crate's own page reader rather than [`crate::pages`]: an independent
+/// count the fuzz oracle holds the page check to. `None` when the reader
+/// cannot walk the file.
+///
+/// Only call it on a file [`read_parquet`] accepted: the reader allocates
+/// what the headers declare, which that check has already bounded.
+#[must_use]
+pub fn reader_page_bytes(file: &Bytes) -> Option<usize> {
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+    let reader = SerializedFileReader::new(file.clone()).ok()?;
+    let mut total = 0usize;
+    for index in 0..reader.num_row_groups() {
+        let row_group = reader.get_row_group(index).ok()?;
+        for column in 0..row_group.num_columns() {
+            let mut pages = row_group.get_column_page_reader(column).ok()?;
+            while let Some(page) = pages.get_next_page().ok()? {
+                total = total.checked_add(page.buffer().len())?;
+            }
+        }
+    }
+    Some(total)
+}
+
+/// What the page headers of `file` declare, as [`read_parquet`] checks it
+/// against `budget` before decoding.
+///
+/// # Errors
+///
+/// [`FileError::Parquet`] when the footer does not parse,
+/// [`FileError::Pages`] as [`crate::pages::check_pages`].
+pub fn declared_pages(
+    file: &Bytes,
+    budget: usize,
+) -> Result<crate::pages::DeclaredPages, FileError> {
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file.clone())?;
+    crate::pages::check_pages(file, builder.metadata(), budget).map_err(FileError::Pages)
 }
 
 /// Encodes one batch as a zstd-compressed Parquet file.
@@ -621,6 +681,22 @@ mod tests {
             assert!(piece.first_ns <= piece.last_ns);
         }
         assert_eq!(pieces[0].first_ns, i64::try_from(TEN).expect("time"));
+        // Large rows together at the start are split apart by their bytes,
+        // not given an even share of the rows.
+        let body = "y".repeat(16 * 1024);
+        let mut records: Vec<(u64, &str)> = (0..32).map(|i| (TEN + i, body.as_str())).collect();
+        records.extend((32..2_048).map(|i| (TEN + i, "x")));
+        let clustered = decode(Table::Logs, &logs_request(&records)).expect("decode");
+        let limit = clustered.get_array_memory_size() / 3;
+        let pieces = split_for_files(Table::Logs, &[clustered], limit).expect("split");
+        assert_eq!(
+            pieces.iter().map(|p| p.batch.num_rows()).sum::<usize>(),
+            2_048
+        );
+        for piece in &pieces {
+            assert!(piece.batch.get_array_memory_size() <= limit / 2);
+        }
+        assert!(pieces.windows(2).all(|w| w[0].first_ns <= w[1].first_ns));
         assert_eq!(
             split_for_files(Table::Logs, &[logs(&many)], usize::MAX)
                 .expect("split")

@@ -96,7 +96,10 @@ pub enum NodeMessage {
     /// Another shared node runs a query over its observability store and
     /// asks this node's replica of the store for the rows it holds in
     /// memory. The node answers with [`NodeMessage::ObservabilityHotAnswer`]
-    /// on `reply_node`'s queue, unless the deadline has passed.
+    /// on `reply_node`'s queue. The asker stops waiting at its deadline;
+    /// the answering node still takes an ask until a minute past it by its
+    /// own clock (clocks disagree), so it may run the store, and page rows
+    /// out, for an asker that is no longer waiting.
     #[serde(rename = "observability.hot_ask", rename_all = "camelCase")]
     ObservabilityHotAsk {
         /// Matches the answer to the query waiting for it.

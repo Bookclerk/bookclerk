@@ -10,8 +10,14 @@
 //! than the budget, carry exactly the table's columns, whose time
 //! column the range filter reads, and that the store can write back: a
 //! written copy reads back to the same rows and writes the same bytes again.
+//! The page check is held to the Parquet crate's own page reader: the
+//! pages of an accepted file decompress to no more than its headers
+//! declared, and a budget one byte short of that is refused by the page
+//! check itself, before anything is decoded.
 
-use bookclerk_plugin_observability_store::files::{filter_range, read_parquet, write_parquet};
+use bookclerk_plugin_observability_store::files::{
+    declared_pages, filter_range, read_parquet, reader_page_bytes, write_parquet, FileError,
+};
 use bookclerk_plugin_observability_store::schema::Table;
 use bytes::Bytes;
 
@@ -48,6 +54,26 @@ pub fn check(data: &[u8]) {
     };
     let held: usize = batches.iter().map(|b| b.get_array_memory_size()).sum();
     assert!(held <= DECODED_BUDGET, "an accepted file fits its budget");
+    let bytes = Bytes::copy_from_slice(file);
+    let declared =
+        declared_pages(&bytes, DECODED_BUDGET).expect("an accepted file passes its page check");
+    if let Some(real) = reader_page_bytes(&bytes) {
+        assert!(
+            real <= declared.total_bytes,
+            "pages decompress to {real} bytes, past the {} declared",
+            declared.total_bytes
+        );
+    }
+    if let Some(short) = declared.total_bytes.checked_sub(1) {
+        let mut left = short;
+        assert!(
+            matches!(
+                read_parquet(table, "short.parquet", bytes.clone(), &mut left),
+                Err(FileError::Pages(_))
+            ),
+            "a budget short of the declared pages is refused before decoding"
+        );
+    }
     let schema = table.schema();
     for batch in &batches {
         assert_eq!(

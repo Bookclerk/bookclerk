@@ -4835,6 +4835,13 @@ async fn a_handled_events_payload_is_cleared_on_its_own_queue_only() {
         .clear_event_payload(&id, "node.6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b")
         .await
         .unwrap());
+    assert!(
+        !store
+            .clear_event_payload(&id, "node.6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b")
+            .await
+            .unwrap(),
+        "a payload already clear is not replaced again"
+    );
     let cleared = store.get_domain_event(&id).await.unwrap().unwrap();
     assert_eq!(cleared.payload, "{}");
     assert_eq!(
@@ -4883,9 +4890,22 @@ async fn stale_node_observability_messages_expire_and_lose_their_payload() {
             .await
             .unwrap();
     }
+    // An ask the dispatcher has not reached yet keeps its payload, so it
+    // never becomes a delivery of `{}`.
+    let undispatched = expect_created(
+        persist_outbox_event(
+            &store,
+            publish(
+                "observability.hot_ask:undispatched",
+                r#"{"type":"observability.hot_ask"}"#,
+            ),
+        )
+        .await
+        .unwrap(),
+    );
     // Every message but the new answer is an hour old.
     let hour_ago = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
-    for id in [&ids[0], &ids[1], &ids[3]] {
+    for id in [&ids[0], &ids[1], &ids[3], &undispatched] {
         store
             .db()
             .execute_raw(sea_orm::Statement::from_sql_and_values(
@@ -4916,6 +4936,13 @@ async fn stale_node_observability_messages_expire_and_lose_their_payload() {
         payload(3).await.contains("catalog"),
         "other node messages are kept"
     );
+    assert!(store
+        .get_domain_event(&undispatched)
+        .await
+        .unwrap()
+        .unwrap()
+        .payload
+        .contains("hot_ask"));
     let deliveries = store
         .list_event_deliveries_for_queue(queue, None, 10)
         .await

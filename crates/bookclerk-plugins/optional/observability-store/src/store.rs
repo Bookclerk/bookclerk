@@ -688,17 +688,17 @@ impl Store {
         // already has (or rows newer than it), so the listing skips them.
         let next_seq = self.seq.get();
         let after = after_marks(skip);
+        // Memory and files are read over the same window, the one a
+        // replica's hot rows use too ([`Self::window`]), so a row is
+        // either seen wherever it sits or nowhere.
+        let (list_start, list_end) = self.window(table, start, end, now);
         let mut rows = Vec::new();
         for batch in &snapshot.batches {
-            rows.push(filter(table, batch, start, end)?);
+            rows.push(filter(table, batch, list_start, list_end)?);
         }
         let Ok(bucket) = self.bucket() else {
             return Ok(rows);
         };
-        let days = i64::try_from(self.settings.get().retention_days(table)).unwrap_or(i64::MAX);
-        let now_ns = ms_to_ns(now);
-        let list_start = start.max(now_ns.saturating_sub(days.saturating_mul(DAY_NS)));
-        let list_end = end.min(now_ns.saturating_add(DAY_NS));
         let mut wanted = Vec::new();
         for prefix in day_prefixes(table, list_start, list_end) {
             // An object shorter or longer than its key says is a write that
@@ -768,7 +768,7 @@ impl Store {
                     table,
                     &key,
                     &mut budget.decoded_left,
-                    Some((start, end)),
+                    Some((list_start, list_end)),
                 )
                 .await;
             match read {
@@ -784,6 +784,19 @@ impl Store {
             }
         }
         Ok(rows)
+    }
+
+    /// The part of `start..end` a query reads of `table` at `now` (in
+    /// milliseconds): no older than the table's retention, and no later
+    /// than a day ahead of now. A row outside it is not read from memory,
+    /// from files or from another replica.
+    fn window(&self, table: Table, start: i64, end: i64, now: u64) -> (i64, i64) {
+        let days = i64::try_from(self.settings.get().retention_days(table)).unwrap_or(i64::MAX);
+        let now_ns = ms_to_ns(now);
+        (
+            start.max(now_ns.saturating_sub(days.saturating_mul(DAY_NS))),
+            end.min(now_ns.saturating_add(DAY_NS)),
+        )
     }
 
     /// Hands over the rows held in memory for `request` at `now`, as one
@@ -841,9 +854,10 @@ impl Store {
                 .get(&table)
                 .map(HotTable::snapshot)
                 .unwrap_or_default();
+            let (from, to) = self.window(table, start, end, now);
             let mut kept = Vec::new();
             for batch in &snapshot.batches {
-                let rows = filter(table, batch, start, end)?;
+                let rows = filter(table, batch, from, to)?;
                 if rows.num_rows() > 0 {
                     kept.push(rows);
                 }
@@ -1169,17 +1183,33 @@ async fn list_keys(bucket: &dyn Destination, prefix: &str) -> Result<Vec<(String
     }
 }
 
-/// Reads a whole object.
+/// Reads all of `key`, refusing a body longer or shorter than the length
+/// its name records, so a read never buffers more than the store admitted
+/// from the listing.
+///
+/// # Errors
+///
+/// Why the bucket could not be read, a key the store never writes, or a
+/// body of another length.
 async fn read_object(bucket: &dyn Destination, key: &str) -> Result<Bytes, String> {
-    let mut read = bucket
+    let expected = parse_key(key)
+        .ok_or_else(|| format!("could not read {key}: not a file the store writes"))?
+        .bytes;
+    let read = bucket
         .get(key, None)
         .await
         .map_err(|err| format!("could not read {key}: {err}"))?;
     let mut bytes = Vec::new();
     read.body
+        .take(expected.saturating_add(1))
         .read_to_end(&mut bytes)
         .await
         .map_err(|err| format!("could not read {key}: {err}"))?;
+    if u64::try_from(bytes.len()).ok() != Some(expected) {
+        return Err(format!(
+            "could not read {key}: its body is not the {expected} bytes its name records"
+        ));
+    }
     Ok(Bytes::from(bytes))
 }
 

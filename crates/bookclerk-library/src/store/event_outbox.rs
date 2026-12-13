@@ -1135,6 +1135,7 @@ impl LibraryStore {
             )
             .filter(domain_events::Column::Id.eq(event_id))
             .filter(domain_events::Column::QueueName.eq(queue_name))
+            .filter(domain_events::Column::Payload.ne("{}"))
             .exec(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
@@ -2912,10 +2913,17 @@ impl LibraryStore {
                     [now_str().into(), cutoff.clone().into()],
                 )
                 .await?;
+                // Only a dispatched message loses its payload: one the
+                // dispatcher has not reached yet would otherwise become a
+                // delivery of `{}`. The next pass after it is dispatched
+                // expires and clears it, and a handler drops a stale ask.
                 let cleared = exec_host_sql(
                     &self.db,
                     self.leftover_in_process(),
-                    &format!("UPDATE domain_events SET payload = '{{}}' WHERE {stale} AND payload <> '{{}}'"),
+                    &format!(
+                        "UPDATE domain_events SET payload = '{{}}' \
+                         WHERE {stale} AND dispatch_state = 'dispatched' AND payload <> '{{}}'"
+                    ),
                     [cutoff.into()],
                 )
                 .await?;

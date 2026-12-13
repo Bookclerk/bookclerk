@@ -2953,6 +2953,11 @@ const jobParams = (commandType) => ({
   const held = await hot("logs");
   assert.equal(held.kind, "rows");
   assert.equal(held.value.tables[0].table, "logs");
+  assert.deepEqual(
+    Array.from(held.value.tables[0].parquet),
+    [80, 65, 82, 49],
+    "the Parquet bytes survive /invoke",
+  );
   assert.deepEqual(held.value.skipKeys, ["after:0000000000000001-3"]);
   assert.equal((await hot("spans")).kind, "pagedOut");
   // The author's own error keeps its code and message.

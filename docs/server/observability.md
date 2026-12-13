@@ -160,8 +160,10 @@ storage destination writes.
 
 New records wait in memory, where queries already see them, and are
 written as zstd-compressed Parquet files under
-`<table>/<yyyy>/<mm>/<dd>/<hh>/` in the folder. Once an hour the store
-tidies the folder:
+`<table>/<yyyy>/<mm>/<dd>/<hh>/` in the folder. A query reads records
+only within their table's retention (and no more than a day ahead of
+now), whether they are in memory, in files or on another node. Once an
+hour the store tidies the folder:
 
 1. Files older than their table's retention are deleted.
 2. When a table's live files (those no merged file replaces yet) hold
@@ -203,9 +205,11 @@ in between starts noting again). Retention deletes a partial file on its own sch
 
 The store keeps a copy of the files it writes and reads in a cache on
 this node's disk (`cache_mib`), so repeated queries over recent hours
-don't read them from the storage destination again. A copy is kept only
-once it decodes, and a cached copy that doesn't decode is dropped and
-read from the destination again.
+don't read them from the storage destination again. A copy is kept once
+it decodes, or when it is refused only because it would decode past the
+query's memory budget (the same query refuses it again from the cache). A
+file that doesn't decode isn't kept, and a cached copy that doesn't
+decode is dropped and read from the destination again.
 
 > [!IMPORTANT]
 > The cache lives in the plugin's own state folder, which counts toward

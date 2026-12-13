@@ -27,6 +27,10 @@ const NOW_MS: u64 = 1_796_810_400_000;
 const NOW_NS: u64 = NOW_MS * 1_000_000;
 /// [`maintenance::COVERED_GRACE_NS`] in milliseconds.
 const GRACE_MS: u64 = 600_000;
+/// Past the grace by more than a pass can take: each pass adds its own
+/// elapsed time to the clock it is given, so a pass exactly `GRACE_MS`
+/// after another may still fall short of the grace.
+const PAST_GRACE_MS: u64 = GRACE_MS + 60_000;
 
 /// Objects shared between a test and the bucket it hands the store.
 #[derive(Default)]
@@ -463,7 +467,7 @@ async fn retention_deletes_files_past_their_days() {
         i64::try_from(GRACE_MS * 1_000_000).expect("ns"),
         crate::maintenance::COVERED_GRACE_NS
     );
-    let later = NOW_MS + 2 + GRACE_MS;
+    let later = NOW_MS + 2 + PAST_GRACE_MS;
     let report = store.maintain(later).await.expect("maintain");
     assert_eq!((report.deleted, report.merged), (1, 0), "{report:?}");
     assert_eq!(keys(&objects).len(), 2);
@@ -498,7 +502,7 @@ async fn merged_files_answer_the_same_rows_and_replace_theirs_a_pass_later() {
     let report = store.maintain(NOW_MS + 1).await.expect("maintain");
     assert_eq!((report.deleted, report.merged), (0, 0));
     let report = store
-        .maintain(NOW_MS + 1 + GRACE_MS)
+        .maintain(NOW_MS + 1 + PAST_GRACE_MS)
         .await
         .expect("maintain");
     assert_eq!((report.deleted, report.merged), (2, 0));
@@ -569,7 +573,7 @@ async fn a_merge_that_could_not_be_checked_covers_nothing() {
     // A pass after the grace deletes the pending file and merges the hour.
     store.maintain(NOW_MS + 1).await.expect("maintain");
     store
-        .maintain(NOW_MS + GRACE_MS + 2)
+        .maintain(NOW_MS + PAST_GRACE_MS + 2)
         .await
         .expect("maintain");
     assert!(!keys(&objects).contains(pending[0]));
@@ -905,7 +909,7 @@ async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
     // then delete) the same key: the grace alone removes the file.
     objects.fail_deletes.set(false);
     objects.fail_puts.set(true);
-    let _ = store.maintain(NOW_MS + 1 + GRACE_MS).await;
+    let _ = store.maintain(NOW_MS + 1 + PAST_GRACE_MS).await;
     objects.fail_puts.set(false);
     let left = keys(&objects);
     assert!(!left.contains(&short), "{left:?}");
@@ -915,7 +919,7 @@ async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
     // one, and the pending file is gone.
     objects.short_puts.set(false);
     store
-        .maintain(NOW_MS + 2 + GRACE_MS)
+        .maintain(NOW_MS + 2 + PAST_GRACE_MS)
         .await
         .expect("maintain");
     let left = keys(&objects);

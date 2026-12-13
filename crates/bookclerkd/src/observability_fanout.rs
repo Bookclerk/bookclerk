@@ -463,8 +463,8 @@ fn ask_is_current(deadline_unix_ms: i64, now_ms: i64) -> bool {
 
 /// Asks this node's replica of `instance_id` and publishes its answer on
 /// `reply_node`'s queue. The asker waits [`FAN_OUT_DEADLINE`] at most, so
-/// the replica gets `left` (that long) and no more: this holds a delivery
-/// worker until it ends.
+/// the replica's answer and its publication together get `left` (that
+/// long) and no more: this holds a delivery worker until it ends.
 async fn answer_ask(
     state: &AppState,
     library: &LibraryStore,
@@ -477,7 +477,11 @@ async fn answer_ask(
     let Some(me) = crate::node_queue::node_id(&state.config.read().await.paths().files_dir) else {
         return;
     };
-    let Ok(reply) = tokio::time::timeout(left, local_hot_rows(state, instance_id, request)).await
+    // One deadline covers the store's answer and both publications, so a
+    // stalled database never holds the delivery worker past it.
+    let deadline = tokio::time::Instant::now() + left;
+    let Ok(reply) =
+        tokio::time::timeout_at(deadline, local_hot_rows(state, instance_id, request)).await
     else {
         debug!(%request_id, "the observability store answered after the ask's deadline");
         return;
@@ -487,7 +491,13 @@ async fn answer_ask(
         node_id: me.clone(),
         reply,
     };
-    if let Err(err) = publish_node_message(library, reply_node, &answer).await {
+    let published =
+        tokio::time::timeout_at(deadline, publish_node_message(library, reply_node, &answer)).await;
+    let Ok(published) = published else {
+        debug!(%request_id, "the observability answer was not published by the ask's deadline");
+        return;
+    };
+    if let Err(err) = published {
         // Most likely the answer did not fit a queue message; say so, so
         // the asker names this node rather than waiting out its deadline.
         warn!(%request_id, error = %err, "could not publish an observability answer");
@@ -498,7 +508,9 @@ async fn answer_ask(
                 "the answer could not be sent: {err}"
             ))),
         };
-        let _ = publish_node_message(library, reply_node, &answer).await;
+        let _ =
+            tokio::time::timeout_at(deadline, publish_node_message(library, reply_node, &answer))
+                .await;
     }
 }
 
