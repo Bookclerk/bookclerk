@@ -338,13 +338,14 @@ fn query_admission_refuses_unknown_tables_and_writes() {
 }
 
 /// Seeds: keys in the shape the store accepts for each table and level
-/// (examples of the grammar, not copies of keys a store wrote), a key at
+/// (examples of the grammar, not copies of keys a store wrote), a pending
+/// merge, a key at
 /// the epoch, keys with swapped times, a negative time, an extra field, a
 /// missing length, an unknown table, a bad writer or level, no suffix, a
 /// sign, an overflowing length and a key with no folder.
 #[test]
 fn observability_store_key_seeds_are_current() {
-    let seeds: [(&str, &str); 18] = [
+    let seeds: [(&str, &str); 19] = [
         (
             "logs.key",
             "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000003-812.parquet",
@@ -364,6 +365,10 @@ fn observability_store_key_seeds_are_current() {
         (
             "hourly.key",
             "metrics/2026/12/01/03/01764558000000000000-01764561599000000000-00000000000000ab-00000011-2048-h.parquet",
+        ),
+        (
+            "pending.key",
+            "logs/2026/12/09/15/01765292400000000000-01765292400000000999-00000000000000ab-00000007-4096-cp.parquet",
         ),
         (
             "epoch.key",

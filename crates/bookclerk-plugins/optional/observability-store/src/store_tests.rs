@@ -16,7 +16,7 @@ use bookclerk_plugin_sdk::{
 use tokio::io::{AsyncRead, AsyncReadExt};
 
 use crate::decode::tests::{logs_request, metrics_request, spans_request};
-use crate::files::{parse_key, DAY_NS};
+use crate::files::{parse_key, Level, DAY_NS};
 use crate::schema::Table;
 use crate::settings::StoreSettings;
 use crate::store::Store;
@@ -51,6 +51,11 @@ struct Objects {
     /// A key listings leave out until the next put, as a listing paged
     /// through while files land can miss one.
     hidden_until_put: RefCell<Option<String>>,
+    /// Whether every listing fails once a put has landed, as a bucket
+    /// that goes down in the middle of a merge.
+    lists_fail_after_put: Cell<bool>,
+    /// Whether a put has landed while `lists_fail_after_put` was set.
+    put_landed: Cell<bool>,
 }
 
 /// An in-memory bucket that lists two keys a page.
@@ -69,6 +74,9 @@ impl Destination for MemoryBucket {
     async fn list(&self, options: ListOptions) -> Result<ListPage, PluginError> {
         if self.0.yield_on_list.get() {
             tokio::task::yield_now().await;
+        }
+        if self.0.put_landed.get() {
+            return Err(PluginError::unavailable("bucket down"));
         }
         let map = self.0.map.borrow();
         let after = options.cursor.unwrap_or_default();
@@ -133,6 +141,9 @@ impl Destination for MemoryBucket {
         }
         let written = u64::try_from(bytes.len()).expect("size");
         self.0.map.borrow_mut().insert(key.into(), bytes);
+        if self.0.lists_fail_after_put.get() {
+            self.0.put_landed.set(true);
+        }
         Ok(PutResult {
             key: key.into(),
             bytes_written: written,
@@ -530,6 +541,46 @@ async fn a_merge_that_missed_a_file_is_taken_back() {
 }
 
 #[tokio::test]
+async fn a_merge_that_could_not_be_checked_covers_nothing() {
+    let (store, objects) = store();
+    let hour = 3_600_000_000_000;
+    for (at, body) in [(NOW_NS - 2 * hour, "a"), (NOW_NS - 2 * hour + 5, "b")] {
+        store
+            .receive(Table::Logs, &batch(logs_request(&[(at, body)])), NOW_MS)
+            .await;
+        store.flush(NOW_MS).await;
+    }
+    let sql = "SELECT body FROM logs ORDER BY body";
+    let before = rows(&store, sql).await;
+    let raw = keys(&objects);
+    // The bucket goes down once the merge is written under its pending
+    // key, so the hour cannot be listed again: the merge stays pending.
+    objects.lists_fail_after_put.set(true);
+    assert!(store.maintain(NOW_MS).await.is_err());
+    let left = keys(&objects);
+    assert_eq!(left.len(), 3, "{left:?}");
+    let pending: Vec<&String> = left.iter().filter(|key| !raw.contains(key)).collect();
+    let name = parse_key(pending[0]).expect("pending key");
+    assert!(name.pending && !name.is_complete(name.bytes), "{name:?}");
+    objects.lists_fail_after_put.set(false);
+    objects.put_landed.set(false);
+    // Every file is still read, and the pending one is not.
+    assert_eq!(rows(&store, sql).await, before);
+    // A pass after the grace deletes the pending file and merges the hour.
+    store.maintain(NOW_MS + 1).await.expect("maintain");
+    store
+        .maintain(NOW_MS + GRACE_MS + 2)
+        .await
+        .expect("maintain");
+    assert!(!keys(&objects).contains(pending[0]));
+    assert!(keys(&objects)
+        .iter()
+        .any(|key| parse_key(key)
+            .is_some_and(|name| name.level == Level::Compacted && !name.pending)));
+    assert_eq!(rows(&store, sql).await, before);
+}
+
+#[tokio::test]
 async fn the_cache_answers_without_the_bucket() {
     let tmp = tempfile::tempdir().expect("temporary folder");
     let dir = tmp.path().join("cache");
@@ -818,13 +869,14 @@ async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
     }
     let sql = "SELECT body FROM logs ORDER BY body";
     let before = rows(&store, sql).await;
-    // The merge's file comes back short and stays in the bucket.
+    // The merge's file (written under its pending key first) comes back
+    // short and stays in the bucket.
     objects.short_puts.set(true);
     objects.fail_deletes.set(true);
     assert!(store.maintain(NOW_MS).await.is_err());
     let short = keys(&objects)
         .into_iter()
-        .find(|k| k.ends_with("-c.parquet"))
+        .find(|k| k.ends_with("-cp.parquet"))
         .expect("the short merge stays");
     assert_eq!(
         rows(&store, sql).await,
@@ -856,14 +908,16 @@ async fn a_short_merge_that_cannot_be_deleted_is_never_read() {
     assert!(!left.contains(&short), "{left:?}");
     assert_eq!(left.len(), 2, "the raw files stay: {left:?}");
     assert_eq!(rows(&store, sql).await, before);
-    // With whole writes, the merge lands at that key.
+    // With whole writes, the merge lands at the final key of that pending
+    // one, and the pending file is gone.
     objects.short_puts.set(false);
     store
         .maintain(NOW_MS + 2 + GRACE_MS)
         .await
         .expect("maintain");
     let left = keys(&objects);
-    assert!(left.contains(&short), "{left:?}");
+    let merged = short.replace("-cp.parquet", "-c.parquet");
+    assert!(left.contains(&merged) && !left.contains(&short), "{left:?}");
     assert!(
         left.iter()
             .all(|k| parse_key(k).expect("key").is_complete(size_of(&objects, k))),

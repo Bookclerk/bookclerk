@@ -175,10 +175,14 @@ tidies the folder:
    the list, so a backlog clears over several hours even when some groups
    can't be merged. A group over 16 MiB of files, or whose rows decode to
    more than 128 MiB, is never merged: its files stay as written until
-   retention or the size cap deletes them. After writing a merged file the
-   store lists the hour again; if a file landed that the merge didn't
-   read, the merged file is deleted and a later pass merges the hour
-   again. The files a merge replaces stay until a pass at least 10
+   retention or the size cap deletes them. A merged file is first written
+   under a pending name (its level followed by `p`), which no store reads
+   and which replaces nothing. The store then lists the hour again: if a
+   file landed that the merge didn't read, it gives up and a later pass
+   merges the hour again; otherwise it writes the file under its final
+   name and deletes the pending one. A pending file left by a store that
+   failed or stopped in between is deleted like a partial file (below).
+   The files a merge replaces stay until a pass at least 10
    minutes after the one whose listing first showed them replaced, so a
    query running meanwhile still finds them; until then they take space
    beside the merged file, on top of the size cap. Retention and the size cap don't wait a pass, so a query that

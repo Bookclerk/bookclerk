@@ -11,7 +11,7 @@ network grant (`[observability] store = true`).
 - New rows wait in memory (`src/hot.rs`) for `page_out_seconds`, or until
   a table holds `memory_mib`, then `src/files.rs` writes one zstd Parquet
   file per table and hour through the `FILES` bucket, under
-  `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-c|-h].parquet`.
+  `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-c|-h|-cp|-hp].parquet`.
   The key carries the file's time range, so a query lists only the days
   it reads and the store needs no index, and its length: an object of
   another size is a write that stopped short, which every store skips
@@ -37,9 +37,11 @@ network grant (`[observability] store = true`).
   its size cap, and merges an hour's files per writer: `-c` compacted, or
   `-h` for metric points older than 7 days rolled up to one point per
   series and hour. A merged file with sequence S covers its writer's
-  files of that hour with sequence up to S (`files::live_files`). After
-  writing it, the merge lists the hour again and takes the file back if a
-  file it covers appeared meanwhile. Covered files, and files of the
+  files of that hour with sequence up to S (`files::live_files`). A merge
+  is written first under its pending key (`-cp`/`-hp`, never complete, so
+  read by nothing and covering nothing); the hour is listed again, and
+  only if no file it would cover is missing from its inputs is it written
+  under its final key. Covered files, pending ones and files of the
   wrong length, are deleted by the first pass at least 10 minutes after
   a pass first saw them so.
 - `src/cache.rs` keeps an LRU copy of the files on the node's disk

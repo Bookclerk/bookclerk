@@ -2,7 +2,7 @@
 //!
 //! A file holds the rows of one table from one hour, written zstd
 //! compressed, under
-//! `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-<level>].parquet`,
+//! `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-<level>[p]].parquet`,
 //! where `first` and `last` are the oldest and newest row times in
 //! nanoseconds (20 digits, so keys sort by time), `writer` and `seq`
 //! keep two processes' files apart and `bytes` is the file's length. A
@@ -20,7 +20,13 @@
 //! (compacted) keeps every row, `h` (hourly) holds metrics rolled up to one
 //! point per series and hour. A merged file with sequence number `S`
 //! covers every file of its writer and hour numbered `S` or lower, so a
-//! query reads it instead of them ([`live_files`]). A later pass deletes
+//! query reads it instead of them ([`live_files`]). A merge is first
+//! written under its pending key (the level followed by `p`, see
+//! [`pending_key`]), which is never complete, so it is read by nothing
+//! and covers nothing; only once a fresh listing of the hour shows that it
+//! missed no file does the store write it again under its final key. A
+//! store that fails or stops in between leaves only a pending file, which
+//! maintenance deletes like a short one. A later pass deletes
 //! what it covers once a pass's listing has shown it covered for at least
 //! [`crate::maintenance::COVERED_GRACE_NS`], after any query that listed
 //! the old files has finished. Everything here is sans-IO.
@@ -153,6 +159,9 @@ pub struct FileName {
     pub level: Level,
     /// The file's length in bytes, as written.
     pub bytes: u64,
+    /// Whether this is a merge written under its pending key, before the
+    /// store checked that it missed no file: never complete.
+    pub pending: bool,
 }
 
 impl FileName {
@@ -170,10 +179,10 @@ impl FileName {
 
     /// Whether an object the bucket lists at `size` bytes holds the whole
     /// file; a short write leaves one that does not, which is read by
-    /// nothing and covers nothing.
+    /// nothing and covers nothing. A pending merge is never complete.
     #[must_use]
     pub fn is_complete(&self, size: u64) -> bool {
-        size == self.bytes
+        !self.pending && size == self.bytes
     }
 }
 
@@ -225,6 +234,22 @@ pub fn file_key(
     )
 }
 
+/// The pending key of the merged file whose final key is `key`: its level
+/// followed by `p` ([`FileName::pending`]).
+///
+/// # Returns
+///
+/// `None` unless `key` is the final key of a merged file.
+#[must_use]
+pub fn pending_key(key: &str) -> Option<String> {
+    let name = parse_key(key)?;
+    if name.pending || name.level == Level::Raw {
+        return None;
+    }
+    let stem = key.strip_suffix(SUFFIX)?;
+    Some(format!("{stem}p{SUFFIX}"))
+}
+
 /// Reads a file's key; `None` for a key the store did not write.
 #[must_use]
 pub fn parse_key(key: &str) -> Option<FileName> {
@@ -237,9 +262,12 @@ pub fn parse_key(key: &str) -> Option<FileName> {
     let writer = u64::from_str_radix(parts.next()?, 16).ok()?;
     let seq = parts.next()?.parse().ok()?;
     let bytes = parts.next()?.parse().ok()?;
-    let level = match parts.next() {
-        None => Level::Raw,
-        Some(suffix) => Level::from_suffix(suffix)?,
+    let (level, pending) = match parts.next() {
+        None => (Level::Raw, false),
+        Some(suffix) => match suffix.strip_suffix('p') {
+            Some(level) => (Level::from_suffix(level)?, true),
+            None => (Level::from_suffix(suffix)?, false),
+        },
     };
     if parts.next().is_some() {
         return None;
@@ -252,6 +280,7 @@ pub fn parse_key(key: &str) -> Option<FileName> {
         seq,
         level,
         bytes,
+        pending,
     })
 }
 
@@ -286,13 +315,14 @@ fn rank(name: &FileName) -> Rank {
 /// rank (sequence number, then level, then the earliest first time, the
 /// latest last time and the length) covers every other file ranked lower,
 /// so of two merged files with the same sequence number and level only one
-/// is read.
+/// is read. A pending merge covers nothing (callers leave it out anyway,
+/// as incomplete).
 #[must_use]
 pub fn live_files(names: &[FileName]) -> Coverage {
     let mut cover: std::collections::HashMap<(Table, i64, u64), Rank> =
         std::collections::HashMap::new();
     for name in names {
-        if name.level == Level::Raw {
+        if name.level == Level::Raw || name.pending {
             continue;
         }
         let entry = cover
@@ -319,6 +349,7 @@ pub fn live_files(names: &[FileName]) -> Coverage {
 #[must_use]
 pub fn covers(merged: &FileName, other: &FileName) -> bool {
     merged.level != Level::Raw
+        && !merged.pending
         && merged.table == other.table
         && merged.writer == other.writer
         && merged.hour_ns() == other.hour_ns()
@@ -628,6 +659,29 @@ mod tests {
             }
         );
         assert_eq!(Level::Raw.suffix(), None);
+        let merged = "logs/2026/12/09/10/1-2-00000000000000ab-00000001-9-c.parquet";
+        let pending = pending_key(merged).expect("a merged key has a pending key");
+        assert_eq!(
+            pending,
+            "logs/2026/12/09/10/1-2-00000000000000ab-00000001-9-cp.parquet"
+        );
+        let name = parse_key(&pending).expect("parse");
+        assert!(name.pending && name.level == Level::Compacted);
+        assert!(!name.is_complete(9), "a pending merge is never complete");
+        assert_eq!(pending_key(&pending), None);
+        assert_eq!(
+            pending_key("logs/2026/12/09/10/1-2-00000000000000ab-00000001-9.parquet"),
+            None,
+            "a raw file has no pending key"
+        );
+        assert_eq!(parse_key("logs/2026/12/09/10/1-2-ab-1-9-p.parquet"), None);
+        assert_eq!(parse_key("logs/2026/12/09/10/1-2-ab-1-9-cpp.parquet"), None);
+        // A pending merge covers nothing.
+        let mut sibling = name.clone();
+        sibling.pending = false;
+        sibling.level = Level::Raw;
+        assert!(!covers(&name, &sibling));
+        assert_eq!(live_files(&[name, sibling]).covered, Vec::<usize>::new());
         assert_eq!(Level::from_suffix("x"), None);
     }
 

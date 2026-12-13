@@ -14,9 +14,11 @@
 //!   decimal times with the first not after the second, a hexadecimal
 //!   writer, a decimal sequence and a decimal length, each read back to
 //!   the same values), then optionally a sixth, the level: `c` (compacted)
-//!   or `h` (hourly). No sixth field reads as a raw file.
+//!   or `h` (hourly), followed by `p` for a merge not yet checked. No sixth
+//!   field reads as a raw file.
 //! - Only an object of exactly the named length counts as whole, so a
-//!   short write is read by nothing.
+//!   short write is read by nothing; a pending merge is never whole, and
+//!   covers nothing.
 //! - An accepted name overlaps its own range and none entirely past it.
 //! - A name the store would write (non-negative times) round-trips: the
 //!   key [`file_key`] writes for it parses back to the same fields.
@@ -25,7 +27,7 @@
 //!   raw sibling numbered higher stays read.
 
 use bookclerk_plugin_observability_store::files::{
-    file_key, live_files, parse_key, Coverage, HourRows, Level, HOUR_NS,
+    file_key, live_files, parse_key, pending_key, Coverage, HourRows, Level, HOUR_NS,
 };
 use bookclerk_plugin_observability_store::schema::Table;
 use datafusion::arrow::record_batch::RecordBatch;
@@ -55,13 +57,16 @@ pub fn check(data: &[u8]) {
         .expect("an accepted key ends in .parquet");
     let fields: Vec<&str> = file.split('-').collect();
     assert!(matches!(fields.len(), 5 | 6), "{key:?} fields");
-    let level = match fields.get(5) {
-        None => Level::Raw,
-        Some(&"c") => Level::Compacted,
-        Some(&"h") => Level::Hourly,
+    let (level, pending) = match fields.get(5) {
+        None => (Level::Raw, false),
+        Some(&"c") => (Level::Compacted, false),
+        Some(&"h") => (Level::Hourly, false),
+        Some(&"cp") => (Level::Compacted, true),
+        Some(&"hp") => (Level::Hourly, true),
         Some(other) => panic!("{key:?} accepted level {other:?}"),
     };
     assert_eq!(name.level, level, "{key:?} level");
+    assert_eq!(name.pending, pending, "{key:?} pending");
     assert_eq!(
         fields[0].parse::<i64>().ok(),
         Some(name.first_ns),
@@ -71,6 +76,18 @@ pub fn check(data: &[u8]) {
     assert_eq!(u64::from_str_radix(fields[2], 16).ok(), Some(name.writer));
     assert_eq!(fields[3].parse::<u64>().ok(), Some(name.seq), "{key:?}");
     assert_eq!(fields[4].parse::<u64>().ok(), Some(name.bytes), "{key:?}");
+    if name.pending {
+        // A pending merge is read by nothing and covers nothing.
+        assert!(!name.is_complete(name.bytes), "{key:?} pending");
+        let mut raw = name.clone();
+        raw.pending = false;
+        raw.level = Level::Raw;
+        assert_eq!(
+            live_files(&[name.clone(), raw]).covered,
+            Vec::<usize>::new()
+        );
+        return;
+    }
     // Only an object of exactly the named length is whole.
     assert!(name.is_complete(name.bytes), "{key:?}");
     if let Some(less) = name.bytes.checked_sub(1) {
@@ -104,6 +121,16 @@ pub fn check(data: &[u8]) {
             Some(name.clone()),
             "{written:?} round trip"
         );
+        // A merged file's pending key names the same file, pending.
+        match (name.level, pending_key(&written)) {
+            (Level::Raw, None) => {}
+            (Level::Compacted | Level::Hourly, Some(held)) => {
+                let mut expected = name.clone();
+                expected.pending = true;
+                assert_eq!(parse_key(&held), Some(expected), "{held:?}");
+            }
+            (level, held) => panic!("{written:?} at {level:?} pending key {held:?}"),
+        }
     }
     check_coverage(&name);
 }

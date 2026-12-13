@@ -716,10 +716,11 @@ only that. The others check:
 - **`observability_store_key`**: the bytes of a key (UTF-8, lossily
   decoded, at most 1 KiB). An accepted key starts with a kept table's
   folder, ends in `.parquet` and names five fields, or six when the last
-  is a merge level (`c` compacted or `h` hourly rollup), that an
-  independent split reads to the same times, writer, sequence, length and
-  level, with the first time not after the last; only an object of
-  exactly the named length counts as whole; its range overlaps itself and
+  is a merge level (`c` compacted or `h` hourly rollup, either followed
+  by `p` for a merge not yet checked), that an independent split reads to
+  the same times, writer, sequence, length and level, with the first time
+  not after the last; only an object of exactly the named length counts
+  as whole, and a pending merge never does and covers nothing; its range overlaps itself and
   nothing past it, a key the store would write for the same fields parses
   back to them, and a merged file covers exactly its writer's files of the
   same hour with a lower or equal sequence. The shared oracle is `fuzz/oracles/observability_store_key.rs`,

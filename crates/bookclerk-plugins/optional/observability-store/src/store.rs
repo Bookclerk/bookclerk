@@ -31,7 +31,7 @@ use tokio::io::AsyncReadExt;
 use crate::cache::FileCache;
 use crate::decode::decode;
 use crate::files::{
-    covers, day_prefixes, file_key, filter_range, live_files, parse_key, read_parquet,
+    covers, day_prefixes, file_key, filter_range, live_files, parse_key, pending_key, read_parquet,
     read_parquet_in, split_by_hour, write_parquet, FileError, FileName, HourRows, Level, DAY_NS,
 };
 use crate::hot::HotTable;
@@ -552,21 +552,25 @@ impl Store {
             merge.level,
             length(&bytes),
         );
-        self.put_file(bucket, &key, bytes).await?;
         // The listing the merge was planned from may have missed a file of
-        // the hour (one landing while it was paged through). The new file
-        // would cover it without holding its rows, so the hour is listed
-        // again now that the file is in place; if a live file it covers
-        // was not one of its inputs, the merge is taken back and a later
-        // pass tries again.
-        let folder = &key[..key.rfind('/').map_or(0, |slash| slash + 1)];
-        let Some(merged) = parse_key(&key) else {
-            return Ok(true);
+        // the hour (one landing while it was paged through), which the
+        // merge would cover without holding its rows. So it is first
+        // written under its pending key, which covers nothing for any
+        // store, the hour is listed again with it in place, and only when
+        // no file it would cover is missing from its inputs is it written
+        // under its final key. Any failure in between leaves just the
+        // pending file, which maintenance deletes like a short one.
+        let Some(pending) = pending_key(&key) else {
+            return Ok(false);
         };
+        let Some(merged) = parse_key(&key) else {
+            return Ok(false);
+        };
+        self.put_file(bucket, &pending, bytes.clone()).await?;
+        let folder = &key[..key.rfind('/').map_or(0, |slash| slash + 1)];
         let listed: Vec<(String, FileName)> = list_keys(bucket, folder)
             .await?
             .into_iter()
-            .filter(|(other, _)| *other != key)
             .filter_map(|(other, size)| {
                 parse_key(&other)
                     .filter(|name| name.is_complete(size))
@@ -578,11 +582,13 @@ impl Store {
             let (other, name) = &listed[index];
             covers(&merged, name) && !merge.keys.contains(other)
         });
-        if missed {
-            self.delete_file(bucket, &key).await?;
-            return Ok(false);
+        if !missed {
+            self.put_file(bucket, &key, bytes).await?;
         }
-        Ok(true)
+        // Best effort: a pending file left behind is deleted by a later
+        // pass.
+        let _ = self.delete_file(bucket, &pending).await;
+        Ok(!missed)
     }
 
     /// Answers `request` at `now`.
