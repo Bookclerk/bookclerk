@@ -3456,6 +3456,25 @@ The build config lives in `.clusterfuzzlite/` (`Dockerfile`, `build.sh`,
 `project.yaml`). `build.sh` packages every target `cargo fuzz list`
 reports.
 
+### Build disk use
+
+Every fuzz job builds all targets, and each sanitized binary carries debug
+info for every crate it links, so the binaries together take most of a
+GitHub-hosted runner's disk. Two measures keep the build inside it:
+
+1. Before each build, `.github/actions/cflite-free-disk` removes
+   preinstalled SDKs the fuzz jobs never use (.NET, Android, Haskell and the
+   CodeQL bundle). The removal runs in the background while the build
+   compiles, so it adds no time.
+2. Once `cargo fuzz build` finishes, `build.sh` sets the binaries aside,
+   deletes the rest of the build tree, and then moves each binary into `$OUT`
+   instead of copying it, so a binary is never on disk twice for long.
+
+`build.sh` prints the free space before and after this, so a job log shows
+how close the build came to the limit. `scripts/tests/test_fuzz_crash_triage.py`
+fails when a fuzz build in `cflite-pr.yml` or `cflite-batch.yml` does not
+free disk first.
+
 The scheduled **workerd pin bump** job
 (`.github/workflows/workerd-pin-bump.yml`) also compiles
 `bookclerk-workerd` and `bookclerk-plugin-abi`, so it installs `capnproto`

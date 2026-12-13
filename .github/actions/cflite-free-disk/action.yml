@@ -1,0 +1,23 @@
+# Frees runner disk for a ClusterFuzzLite build. The sanitized fuzz binaries
+# carry debug info for every dependency, and with about 130 targets they
+# filled the runner's disk while being copied out of the build
+# (docs/contributing/fuzzing.md#build-disk-use). This removes the
+# preinstalled SDKs the fuzz jobs never use (.NET, Android, Haskell and the
+# CodeQL bundle, about 30 GiB on ubuntu-latest).
+#
+# Deleting their hundreds of thousands of files takes minutes, so it runs in
+# the background: the build's first half hour is compiling, long before the
+# binaries need the space. A step's background process keeps running into
+# the next steps and is stopped only when the job ends.
+name: Free disk for fuzz builds
+description: Removes unused preinstalled SDKs in the background.
+runs:
+  using: composite
+  steps:
+    - name: Remove unused SDKs
+      shell: bash
+      run: |
+        set -euo pipefail
+        df -h /
+        nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+          /usr/local/.ghcup /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
