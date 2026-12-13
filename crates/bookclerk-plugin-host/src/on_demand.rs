@@ -39,6 +39,10 @@ use crate::user_poll::PollGeneration;
 use crate::{PluginFamily, PluginManifest, SocketEvent, SocketSink};
 use bookclerk_plugin_abi::SocketMessageOk;
 
+/// Longest a sleeping store may take to wake and answer `hotRows` (the
+/// call's own deadline once awake).
+const HOT_ROWS_DEADLINE: Duration = Duration::from_secs(30);
+
 /// How long a trigger-driven guest stays up after its last call returns.
 ///
 /// One minute matches the event delivery lease, so a burst of deliveries
@@ -696,8 +700,23 @@ impl Integration for OnDemandIntegration {
             bookclerk_plugin_abi::PluginError,
         >,
     > {
-        let (guest, _busy) = self.awake().await?;
-        guest.observability_hot_rows(request).await
+        // Waking counts against the same deadline as the call: the node
+        // that asked stops waiting after a few seconds, and this answer
+        // holds one of its node-queue delivery workers until it ends.
+        let call = async {
+            let (guest, _busy) = self.awake().await?;
+            guest.observability_hot_rows(request).await
+        };
+        tokio::time::timeout(HOT_ROWS_DEADLINE, call)
+            .await
+            .unwrap_or_else(|_| {
+                Ok(Err(bookclerk_plugin_abi::PluginError::deadline_exceeded(
+                    format!(
+                        "waking the store and asking it took longer than {} s",
+                        HOT_ROWS_DEADLINE.as_secs()
+                    ),
+                )))
+            })
     }
 
     async fn notify_send(

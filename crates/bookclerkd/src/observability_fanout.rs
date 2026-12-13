@@ -44,6 +44,11 @@ pub(crate) const FAN_OUT_DEADLINE: Duration = Duration::from_secs(8);
 /// Most other replicas one query asks (three tables each fill
 /// `maxObservabilityQueryExtraTables`); the rest are named partial.
 pub(crate) const MAX_REPLICAS: usize = 32;
+/// Most bytes all replicas' answers may carry together, Parquet and keys:
+/// the query that carries them to a workerd store must fit its 512 KiB
+/// `/invoke` body once base64-encoded, with room for the rest. Each
+/// replica is asked for its share, so one with more rows pages them out.
+pub(crate) const MAX_FAN_OUT_BYTES: u32 = 256 * 1024;
 
 /// Answers on their way to the queries waiting for them, by request id.
 type Waiters = HashMap<String, mpsc::UnboundedSender<(String, ObservabilityHotReply)>>;
@@ -156,6 +161,13 @@ async fn other_replicas(
     Ok((ask, left_out))
 }
 
+/// The bytes each of `replicas` may answer: an even share of
+/// [`MAX_FAN_OUT_BYTES`], at most `maxObservabilityHotRowsBytes`.
+fn share_of(replicas: usize) -> u32 {
+    let replicas = u32::try_from(replicas.max(1)).unwrap_or(u32::MAX);
+    (MAX_FAN_OUT_BYTES / replicas).min(MAX_OBSERVABILITY_HOT_ROWS_BYTES)
+}
+
 /// Takes a query's entry out of [`WAITERS`] when the query ends, also
 /// when its request is dropped while it waits.
 struct WaiterGuard(String);
@@ -207,7 +219,7 @@ pub(crate) async fn ask_replicas(
     if nodes.is_empty() {
         return out;
     }
-    request.max_bytes = MAX_OBSERVABILITY_HOT_ROWS_BYTES;
+    request.max_bytes = share_of(nodes.len());
     let request_id = uuid::Uuid::new_v4().to_string();
     let (tx, mut rx) = mpsc::unbounded_channel();
     waiters().insert(request_id.clone(), tx);
@@ -236,6 +248,8 @@ pub(crate) async fn ask_replicas(
     }
     let wait = tokio::time::sleep(deadline);
     tokio::pin!(wait);
+    let mut carried: usize = 0;
+    let budget = usize::try_from(MAX_FAN_OUT_BYTES).unwrap_or(usize::MAX);
     while !waiting.is_empty() {
         tokio::select! {
             () = &mut wait => break,
@@ -244,8 +258,24 @@ pub(crate) async fn ask_replicas(
                 if !waiting.remove(&node) {
                     continue;
                 }
-                match checked_hot_rows(reply, MAX_OBSERVABILITY_HOT_ROWS_BYTES) {
+                match checked_hot_rows(reply, request.max_bytes) {
                     Ok(CheckedHotRows::Rows { tables, skip_keys }) => {
+                        let size = tables
+                            .iter()
+                            .map(|t| t.parquet.len())
+                            .chain(skip_keys.iter().map(String::len))
+                            .sum::<usize>();
+                        // Each answer fits its share, so this holds unless
+                        // a node answered past it; such an answer is left
+                        // out whole, keys too.
+                        if carried.saturating_add(size) > budget {
+                            out.partial.push(PartialNode {
+                                node,
+                                reason: "its rows did not fit the query".into(),
+                            });
+                            continue;
+                        }
+                        carried = carried.saturating_add(size);
                         if !tables.is_empty() {
                             out.rows_from.push(node);
                         }
@@ -312,7 +342,8 @@ pub(crate) async fn run_message(
             request,
             deadline_unix_ms,
         } => {
-            if chrono::Utc::now().timestamp_millis() < deadline_unix_ms {
+            let left_ms = deadline_unix_ms.saturating_sub(chrono::Utc::now().timestamp_millis());
+            if left_ms > 0 {
                 answer_ask(
                     state,
                     library,
@@ -320,6 +351,7 @@ pub(crate) async fn run_message(
                     &reply_node,
                     &instance_id,
                     request,
+                    Duration::from_millis(u64::try_from(left_ms).unwrap_or(0)),
                 )
                 .await;
             } else {
@@ -349,7 +381,8 @@ pub(crate) async fn run_message(
 }
 
 /// Asks this node's replica of `instance_id` and publishes its answer on
-/// `reply_node`'s queue.
+/// `reply_node`'s queue. The asker stops waiting after `left`, so the
+/// replica gets no longer: this holds a delivery worker until it ends.
 async fn answer_ask(
     state: &AppState,
     library: &LibraryStore,
@@ -357,11 +390,16 @@ async fn answer_ask(
     reply_node: &str,
     instance_id: &str,
     request: ObservabilityHotRequest,
+    left: Duration,
 ) {
     let Some(me) = crate::node_queue::node_id(&state.config.read().await.paths().files_dir) else {
         return;
     };
-    let reply = local_hot_rows(state, instance_id, request).await;
+    let Ok(reply) = tokio::time::timeout(left, local_hot_rows(state, instance_id, request)).await
+    else {
+        debug!(%request_id, "the observability store answered after the ask's deadline");
+        return;
+    };
     let mut answer = NodeMessage::ObservabilityHotAnswer {
         request_id: request_id.clone(),
         node_id: me.clone(),
@@ -414,6 +452,17 @@ async fn local_hot_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_replica_gets_a_share_that_fits_the_query() {
+        assert_eq!(share_of(0), MAX_OBSERVABILITY_HOT_ROWS_BYTES);
+        assert_eq!(share_of(6), MAX_OBSERVABILITY_HOT_ROWS_BYTES);
+        assert_eq!(share_of(32), 8 * 1024);
+        for replicas in 1..=MAX_REPLICAS {
+            let all = u64::from(share_of(replicas)) * u64::try_from(replicas).unwrap();
+            assert!(all <= u64::from(MAX_FAN_OUT_BYTES));
+        }
+    }
 
     #[test]
     fn tables_are_the_words_a_query_names() {

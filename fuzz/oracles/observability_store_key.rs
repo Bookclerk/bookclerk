@@ -69,8 +69,11 @@ pub fn check(data: &[u8]) {
     assert_eq!(u64::from_str_radix(fields[2], 16).ok(), Some(name.writer));
     assert_eq!(fields[3].parse::<u64>().ok(), Some(name.seq), "{key:?}");
     assert!(name.first_ns <= name.last_ns, "{key:?} range");
-    assert!(name.overlaps(name.first_ns, name.last_ns.saturating_add(1)));
+    // A file's rows end at `last_ns`, so the range up to just past it
+    // overlaps, and one starting just past it doesn't. A file whose last
+    // row is at `i64::MAX` has no exclusive end to ask about.
     if let Some(after) = name.last_ns.checked_add(1) {
+        assert!(name.overlaps(name.first_ns, after), "{key:?}");
         assert!(!name.overlaps(after, after.saturating_add(1)), "{key:?}");
     }
     if name.first_ns >= 0 {

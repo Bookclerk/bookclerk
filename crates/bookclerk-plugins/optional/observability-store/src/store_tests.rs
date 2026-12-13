@@ -37,6 +37,9 @@ struct Objects {
     puts_left: Cell<Option<usize>>,
     /// Whether every delete fails.
     fail_deletes: Cell<bool>,
+    /// Whether every put keeps the object but reports one byte fewer than
+    /// it was sent.
+    short_puts: Cell<bool>,
     /// Whether a listing yields once before answering, so another task can
     /// run in the middle of a query.
     yield_on_list: Cell<bool>,
@@ -117,8 +120,16 @@ impl Destination for MemoryBucket {
         }
         let mut bytes = Vec::new();
         body.read_to_end(&mut bytes).await.expect("read body");
+        let mut written = u64::try_from(bytes.len()).expect("size");
+        if self.0.short_puts.get() {
+            written -= 1;
+        }
         self.0.map.borrow_mut().insert(key.into(), bytes);
-        Ok(PutResult::default())
+        Ok(PutResult {
+            key: key.into(),
+            bytes_written: written,
+            ..PutResult::default()
+        })
     }
 
     async fn copy(&self, _from: &str, _to: &str) -> Result<CopyResult, PluginError> {
@@ -453,8 +464,8 @@ async fn merged_files_answer_the_same_rows_and_replace_theirs_a_pass_later() {
 
 #[tokio::test]
 async fn the_cache_answers_without_the_bucket() {
-    let dir = std::env::temp_dir().join(format!("bookclerk-store-tests-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let tmp = tempfile::tempdir().expect("temporary folder");
+    let dir = tmp.path().join("cache");
     let objects = Rc::new(Objects::default());
     let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
     let store = Store::new(
@@ -475,7 +486,6 @@ async fn the_cache_answers_without_the_bucket() {
     // Spoil the bucket's copy: the query reads the cached one.
     objects.map.borrow_mut().insert(key, b"spoiled".to_vec());
     assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 1);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
@@ -696,10 +706,102 @@ async fn a_merge_after_an_answer_does_not_count_its_rows_twice() {
     request.skip_keys = handed.skip_keys;
     let answer = here.query(&request, NOW_MS).await.expect("query");
     let checked = checked_query_rows(&answer, 100).expect("checked");
-    assert_eq!(checked.rows.len(), 2, "{:?}", checked.rows);
+    let both = [
+        [QueryCell::Text("in memory".into())],
+        [QueryCell::Text("written".into())],
+    ];
+    assert_eq!(checked.rows, both);
     assert_eq!(
-        rows(&here, "SELECT body FROM logs").await.len(),
-        2,
+        rows(&here, "SELECT body FROM logs ORDER BY body").await,
+        both,
         "without the answer the merged file alone answers"
     );
+}
+
+#[tokio::test]
+async fn a_short_write_is_a_failed_write() {
+    let (store, objects) = store();
+    objects.short_puts.set(true);
+    store
+        .receive(Table::Logs, &batch(logs_request(&[(NOW_NS, "x")])), NOW_MS)
+        .await;
+    let err = store
+        .page_out(Table::Logs, NOW_MS)
+        .await
+        .expect_err("short");
+    assert!(err.contains("took"), "{err}");
+    assert!(keys(&objects).is_empty(), "the short file is deleted");
+    assert!(!store.health().ok);
+    objects.short_puts.set(false);
+    store.flush(NOW_MS).await;
+    assert_eq!(keys(&objects).len(), 1);
+    assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 1);
+    assert!(store.health().ok);
+}
+
+#[tokio::test]
+async fn a_cancelled_page_out_hands_its_rows_back() {
+    let (store, objects) = store();
+    objects.yield_on_put.set(true);
+    store
+        .receive(Table::Logs, &batch(logs_request(&[(NOW_NS, "x")])), NOW_MS)
+        .await;
+    // The page-out stops at its first write and is dropped there, as a
+    // cancelled call drops it.
+    tokio::select! {
+        biased;
+        _ = store.page_out(Table::Logs, NOW_MS) => panic!("the put yields first"),
+        () = std::future::ready(()) => {}
+    }
+    assert!(keys(&objects).is_empty());
+    assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 1);
+    // Not left paging: a flush writes the rows.
+    store.flush(NOW_MS).await;
+    assert_eq!(keys(&objects).len(), 1);
+    assert_eq!(rows(&store, "SELECT body FROM logs").await.len(), 1);
+}
+
+#[tokio::test]
+async fn one_tables_failure_leaves_the_others_maintained() {
+    let (store, objects) = store();
+    let hour = 3_600_000_000_000;
+    for at in [NOW_NS - 2 * hour, NOW_NS - 2 * hour + 5] {
+        store
+            .receive(Table::Logs, &batch(logs_request(&[(at, "l")])), NOW_MS)
+            .await;
+        store
+            .receive(Table::Spans, &batch(spans_request(at, 1)), NOW_MS)
+            .await;
+        store.flush(NOW_MS).await;
+    }
+    // Spoil one log file: its merge fails, the spans still merge.
+    let spoiled = keys(&objects)
+        .into_iter()
+        .find(|k| k.starts_with("logs/"))
+        .expect("log file");
+    objects
+        .map
+        .borrow_mut()
+        .insert(spoiled, b"PAR1 not parquet PAR1".to_vec());
+    store.tick(NOW_MS).await;
+    assert!(!store.health().ok, "the failure shows");
+    let left = keys(&objects);
+    assert!(
+        left.iter()
+            .any(|k| k.starts_with("spans/") && k.ends_with("-c.parquet")),
+        "{left:?}"
+    );
+    assert!(!left
+        .iter()
+        .any(|k| k.starts_with("logs/") && k.ends_with("-c.parquet")));
+    // The failure clears once the next pass succeeds.
+    let logs: Vec<String> = left
+        .into_iter()
+        .filter(|k| k.starts_with("logs/"))
+        .collect();
+    for key in logs {
+        objects.map.borrow_mut().remove(&key);
+    }
+    store.tick(NOW_MS + 3_600_000).await;
+    assert!(store.health().ok, "{}", store.health().detail);
 }

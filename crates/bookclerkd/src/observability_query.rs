@@ -7,6 +7,7 @@
 //! paths.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
-use crate::observability_fanout::{tables_named, FanOut, PartialNode};
+use crate::observability_fanout::{tables_named, FanOut, PartialNode, FAN_OUT_DEADLINE};
 
 /// Rows a query answers when the request names no `max_rows`.
 const DEFAULT_MAX_ROWS: u32 = 1_000;
@@ -32,6 +33,24 @@ const DEFAULT_QUERY_HOURS: i64 = 1;
 const DEFAULT_TRACE_HOURS: i64 = 24;
 /// Most spans or log records a trace lookup answers.
 const TRACE_ROWS: u32 = 5_000;
+/// Longest one call to the store may take (the host's own deadline on an
+/// observability call).
+const STORE_CALL: Duration = Duration::from_secs(30);
+/// The API deadline of `POST /api/observability/query`: the fan-out, one
+/// store call and a margin, so a silent replica leaves a partial answer
+/// rather than a timeout.
+pub(crate) const QUERY_ROUTE_BUDGET: Duration = FAN_OUT_DEADLINE
+    .saturating_add(STORE_CALL)
+    .saturating_add(Duration::from_secs(2));
+/// The API deadline of `GET /api/observability/traces/{trace_id}`, which
+/// makes two store calls.
+pub(crate) const TRACE_ROUTE_BUDGET: Duration = QUERY_ROUTE_BUDGET.saturating_add(STORE_CALL);
+
+/// Whether `path` is a trace lookup.
+pub(crate) fn is_trace_path(path: &str) -> bool {
+    path.strip_prefix("/api/observability/traces/")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
 
 /// JSON body for `POST /api/observability/query`.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -279,7 +298,7 @@ async fn fan_out(
             end_time_unix_nano: end,
             max_bytes: 0,
         },
-        crate::observability_fanout::FAN_OUT_DEADLINE,
+        FAN_OUT_DEADLINE,
     )
     .await
 }

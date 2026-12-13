@@ -2788,6 +2788,12 @@ fn api_timeout_for_path(path: &str) -> Duration {
         sign_in if sign_in.starts_with(bookclerk_integrations::SIGN_IN_MOUNT) => {
             SIGN_IN_PAGE_BUDGET
         }
+        // Observability reads first wait for the other nodes' stores
+        // (`observability_fanout::FAN_OUT_DEADLINE`), then for this node's.
+        "/api/observability/query" => crate::observability_query::QUERY_ROUTE_BUDGET,
+        trace if crate::observability_query::is_trace_path(trace) => {
+            crate::observability_query::TRACE_ROUTE_BUDGET
+        }
         _ => Duration::from_secs(8),
     }
 }
@@ -8782,6 +8788,22 @@ mod tests {
         assert!(
             super::api_timeout_for_path("/api/discover/title-sample")
                 > std::time::Duration::from_secs(10)
+        );
+    }
+
+    /// Observability reads outlast the fan-out to the other nodes, so a
+    /// silent one leaves a partial answer rather than a timeout.
+    #[test]
+    fn observability_routes_outlast_the_fan_out() {
+        let fan_out = crate::observability_fanout::FAN_OUT_DEADLINE;
+        let query = super::api_timeout_for_path("/api/observability/query");
+        let trace =
+            super::api_timeout_for_path(&format!("/api/observability/traces/{}", "a".repeat(32)));
+        assert!(query > fan_out + std::time::Duration::from_secs(25));
+        assert!(trace > query);
+        assert_eq!(
+            super::api_timeout_for_path("/api/observability/traces/a/b"),
+            std::time::Duration::from_secs(8)
         );
     }
 

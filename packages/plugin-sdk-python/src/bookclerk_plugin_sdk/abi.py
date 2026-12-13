@@ -8795,8 +8795,8 @@ class ObservabilityHotRequest(TypedDict):
             epoch.
         endTimeUnixNano: Record time wanted up to (exclusive), in nanoseconds since the
             Unix epoch; 0 for no end.
-        maxBytes: Most Parquet bytes the answer may carry, at most
-            `maxObservabilityHotRowsBytes`.
+        maxBytes: Most bytes the answer may carry, Parquet and `skipKeys` together, at
+            most `maxObservabilityHotRowsBytes`.
     """
 
     tables: list[str]
@@ -8824,7 +8824,8 @@ class ObservabilityHotRows(TypedDict):
     Attributes:
         tables: One entry per table that held rows in range.
         skipKeys: Keys of the store's files being written now, whose rows `tables`
-            already holds; at most `maxObservabilityHotSkipKeys`.
+            already holds; at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
+            printable ASCII bytes with no quote or backslash, and counted in `maxBytes`.
     """
 
     tables: list[ObservabilityHotTable]

@@ -5767,8 +5767,8 @@ pub struct ObservabilityHotRequest {
     /// epoch; 0 for no end.
     #[serde(default)]
     pub end_time_unix_nano: u64,
-    /// Most Parquet bytes the answer may carry, at most
-    /// `maxObservabilityHotRowsBytes`.
+    /// Most bytes the answer may carry, Parquet and `skipKeys` together, at
+    /// most `maxObservabilityHotRowsBytes`.
     #[serde(default)]
     pub max_bytes: u32,
 }
@@ -5794,7 +5794,9 @@ pub struct ObservabilityHotRows {
     #[serde(default)]
     pub tables: Vec<ObservabilityHotTable>,
     /// Keys of the store's files being written now, whose rows `tables`
-    /// already holds; at most `maxObservabilityHotSkipKeys`.
+    /// already holds; at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
+    /// printable ASCII bytes with no quote or backslash, and counted in
+    /// `maxBytes`.
     #[serde(default)]
     pub skip_keys: Vec<String>,
 }

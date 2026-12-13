@@ -5824,8 +5824,8 @@ export interface ObservabilityHotRequest {
    */
   endTimeUnixNano: number;
   /**
-   * Most Parquet bytes the answer may carry, at most
-   * `maxObservabilityHotRowsBytes`.
+   * Most bytes the answer may carry, Parquet and `skipKeys` together, at
+   * most `maxObservabilityHotRowsBytes`.
    */
   maxBytes: number;
 }
@@ -5847,7 +5847,9 @@ export interface ObservabilityHotRows {
   tables: ObservabilityHotTable[];
   /**
    * Keys of the store's files being written now, whose rows `tables`
-   * already holds; at most `maxObservabilityHotSkipKeys`.
+   * already holds; at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
+   * printable ASCII bytes with no quote or backslash, and counted in
+   * `maxBytes`.
    */
   skipKeys: string[];
 }

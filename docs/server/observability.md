@@ -164,15 +164,22 @@ written as zstd-compressed Parquet files under
 tidies the folder:
 
 1. Files older than their table's retention are deleted.
-2. When a table holds more than its size cap, its oldest hours are
-   deleted until it fits.
+2. When a table's live files (those no merged file replaces yet) hold
+   more than its size cap, its oldest hours are deleted until they fit.
 3. An hour's small files that are at least 15 minutes old are merged into
    one file per node, and metric data points older than 7 days are rolled
    up to one point per series and hour: a gauge keeps its average, least
    and greatest value and its number of points, a counter its total, and
-   a cumulative series its last value. A pass merges at most 8 groups of
-   at most 16 MiB per table, so a backlog clears over several hours. The files a merge replaces are deleted one pass later, so
-   a query running meanwhile still finds them.
+   a cumulative series its last value. A pass merges at most 8 groups per
+   table, so a backlog clears over several hours. A group over 16 MiB of
+   files, or whose rows decode to more than 128 MiB, is never merged: its
+   files stay as written until retention or the size cap deletes them.
+   The files a merge replaces are deleted one pass later, so a query
+   running meanwhile still finds them; until then they take space beside
+   the merged file, on top of the size cap.
+
+A table that fails its pass (a file it can't read, say) doesn't stop the
+others; the store's health names the failure until a pass succeeds.
 
 The store keeps a copy of the files it writes and reads in a cache on
 this node's disk (`cache_mib`), so repeated queries over recent hours
@@ -191,9 +198,9 @@ lost there.
 | `logs_retention_days` | `7` | Days log records are kept |
 | `traces_retention_days` | `7` | Days spans are kept |
 | `metrics_retention_days` | `90` | Days metric data points are kept |
-| `logs_max_mib` | `1024` | Most MiB of log files kept; `0` for no cap |
-| `traces_max_mib` | `1024` | Most MiB of span files kept; `0` for no cap |
-| `metrics_max_mib` | `1024` | Most MiB of metric files kept; `0` for no cap |
+| `logs_max_mib` | `1024` | Most MiB of live log files kept; `0` for no cap |
+| `traces_max_mib` | `1024` | Most MiB of live span files kept; `0` for no cap |
+| `metrics_max_mib` | `1024` | Most MiB of live metric files kept; `0` for no cap |
 | `cache_mib` | `512` | MiB of files cached on this node's disk; `0` turns the cache off |
 
 The store's health says when its folder can't be written, and counts the
@@ -235,7 +242,9 @@ since stored records can name people, books and paths.
 Queries can only read: a write, `CREATE`, `DROP` or `SET` is refused. A
 query reads at most 64 MiB of files, holding at most 256 MiB of their
 rows in range, and uses at most 128 MiB of memory for sorts and joins; a
-range that holds more is refused, so narrow it. An answer is at most 480 KiB, and `truncated` says when rows were
+range that holds more is refused, so narrow it. The store checks a file's
+page headers before it decodes the file, and refuses one whose pages
+declare more than that. An answer is at most 480 KiB, and `truncated` says when rows were
 left out.
 
 ### More than one node
@@ -250,7 +259,9 @@ A query still sees the last minutes every node holds in memory. Before it
 runs, the node that takes it asks each other live replica for its unwritten
 records over the queue the nodes already share:
 
-- A replica whose records fit in 40 KiB sends them with its answer.
+- A replica whose records fit its share sends them with its answer. The
+  share is 40 KiB, less when more than six replicas answer, since all the
+  answers together go to the store in one query (at most 256 KiB).
 - A replica holding more writes them to the folder first and says so, and
   the asking store reads them from there.
 - A replica that does not answer within 8 seconds, or fails, is listed in

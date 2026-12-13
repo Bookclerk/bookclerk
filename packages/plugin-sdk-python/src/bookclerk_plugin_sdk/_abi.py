@@ -186,10 +186,10 @@ MAX_OBSERVABILITY_QUERY_COLUMNS: int = 256
 """Most columns one `ObservabilityDestination.query` answer carries."""
 
 MAX_OBSERVABILITY_HOT_ROWS_BYTES: int = 40960
-"""Largest `ObservabilityHotRows.tables` in all, in Parquet bytes (40 KiB),
-so one answer fits a 64 KiB node queue message once base64-encoded. A
-store whose recent rows are larger pages them out instead and answers
-`pagedOut`.
+"""Largest `ObservabilityHotRows` answer: its tables' Parquet bytes and its
+`skipKeys` together (40 KiB), so one answer fits a 64 KiB node queue
+message once base64-encoded. A store whose recent rows are larger pages
+them out instead and answers `pagedOut`.
 """
 
 MAX_OBSERVABILITY_HOT_SKIP_KEYS: int = 16

@@ -562,8 +562,9 @@ function observabilitySpec<P extends { batch: unknown }>(
 
 /**
  * Normalizes a store's `hotRows` answer: `{ kind: "rows", value }` with its
- * tables' names and Parquet bytes and the skip keys as strings, or
- * `{ kind: "pagedOut" }`. The host checks the sizes and keys.
+ * tables' names and Parquet bytes and the skip keys as strings,
+ * `{ kind: "pagedOut" }`, or the author's own `{ kind: "err", value }` with
+ * its code and message kept. The host checks the sizes and keys.
  *
  * @param value - What the author's `hotRows` resolved to.
  * @returns The hot rows reply.
@@ -572,6 +573,18 @@ function observabilitySpec<P extends { batch: unknown }>(
 const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
   const v = (value ?? {}) as { kind?: unknown; value?: unknown };
   if (v.kind === "pagedOut") return { kind: "pagedOut" };
+  if (v.kind === "err") {
+    // The author's own failure, with its code, message and details kept.
+    const e = (v.value ?? {}) as { code?: unknown; message?: unknown; details?: unknown };
+    return {
+      kind: "err",
+      value: {
+        code: typeof e.code === "string" ? e.code : "internal",
+        message: typeof e.message === "string" ? e.message : "",
+        details: typeof e.details === "string" ? e.details : wireDetails(e),
+      },
+    } as ObservabilityHotReply;
+  }
   if (v.kind === "rows") {
     const rows = (v.value ?? {}) as { tables?: unknown; skipKeys?: unknown };
     return {
@@ -585,7 +598,10 @@ const okObservabilityHotReply = (value: unknown): ObservabilityHotReply => {
       },
     };
   }
-  throw new PluginError("internal", 'hotRows must answer { kind: "rows" } or { kind: "pagedOut" }');
+  throw new PluginError(
+    "internal",
+    'hotRows must answer { kind: "rows" }, { kind: "pagedOut" } or { kind: "err" }',
+  );
 };
 
 /**

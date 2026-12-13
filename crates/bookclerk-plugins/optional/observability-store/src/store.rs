@@ -47,6 +47,9 @@ pub const TICK: Duration = Duration::from_secs(30);
 const MAINTENANCE_EVERY_MS: u64 = 3_600_000;
 /// Most compressed file bytes one query may read.
 pub const MAX_QUERY_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Most decoded bytes of rows one merge may hold: the merge holds them
+/// twice (as read and merged), so this is half of a query's.
+pub const MAX_MERGE_DECODED_BYTES: usize = MAX_QUERY_DECODED_BYTES / 2;
 /// Most decoded bytes of file rows one query may hold before it runs:
 /// compressed files can expand many times over, and DataFusion's memory
 /// cap does not count its inputs.
@@ -69,6 +72,19 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// A fresh writer id for this process's file keys: 64 random bits, so two
+/// replicas that start in the same instant still write and mark their files
+/// apart. The bits come from the standard library's per-process hash keys,
+/// which it seeds from the operating system's random source.
+#[must_use]
+pub fn new_writer_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u64(now_ms());
+    hasher.write_u32(std::process::id());
+    hasher.finish()
+}
+
 /// Milliseconds as nanoseconds, saturating.
 fn ms_to_ns(ms: u64) -> i64 {
     i64::try_from(ms.saturating_mul(1_000_000)).unwrap_or(i64::MAX)
@@ -82,7 +98,8 @@ pub struct Store {
     settings: Cell<StoreSettings>,
     /// Rows in memory, per table.
     hot: RefCell<BTreeMap<Table, HotTable>>,
-    /// This process's writer id in file keys: its start time.
+    /// This process's writer id in file keys: random, see
+    /// [`new_writer_id`].
     writer: u64,
     /// The next file sequence number.
     seq: Cell<u64>,
@@ -94,7 +111,10 @@ pub struct Store {
     /// Copies of recent files on local disk.
     cache: FileCache,
     /// Why the last page-out failed; cleared by the next that succeeds.
-    last_error: RefCell<Option<String>>,
+    page_out_error: RefCell<Option<String>>,
+    /// Why the last maintenance pass failed; cleared by the next that
+    /// succeeds.
+    maintenance_error: RefCell<Option<String>>,
 }
 
 impl Store {
@@ -121,7 +141,8 @@ impl Store {
             seq: Cell::new(0),
             last_maintenance_ms: Cell::new(0),
             covered: RefCell::new(BTreeMap::new()),
-            last_error: RefCell::new(None),
+            page_out_error: RefCell::new(None),
+            maintenance_error: RefCell::new(None),
         }
     }
 
@@ -188,51 +209,49 @@ impl Store {
         else {
             return Ok(());
         };
-        let (result, unwritten) = match self.write_files(table, &batches).await {
-            Ok(()) => (Ok(()), Vec::new()),
-            Err((err, unwritten)) => (Err(err), unwritten),
+        let mut paging = Paging {
+            store: self,
+            table,
+            now,
+            unwritten: Some(batches),
         };
-        if let Some(entry) = self.hot.borrow_mut().get_mut(&table) {
-            entry.end_paging(unwritten, now);
-        }
-        match &result {
-            Ok(()) => *self.last_error.borrow_mut() = None,
-            Err(err) => *self.last_error.borrow_mut() = Some(err.clone()),
-        }
+        let result = self.write_files(table, &mut paging).await;
+        paging.end();
+        *self.page_out_error.borrow_mut() = result.as_ref().err().cloned();
         result
     }
 
-    /// Writes `batches` of `table` as one file per hour, oldest first.
+    /// Writes the rows `paging` holds as one file of `table` per hour,
+    /// oldest first, leaving in `paging` the rows of the files not written
+    /// yet.
     ///
     /// # Errors
     ///
-    /// Why a file could not be written, with the rows of every file not
-    /// written (all of `batches` when none was).
-    async fn write_files(
-        &self,
-        table: Table,
-        batches: &[RecordBatch],
-    ) -> Result<(), (String, Vec<RecordBatch>)> {
-        let fail = |err: String| (err, batches.to_vec());
-        let bucket = self.bucket().map_err(fail)?;
-        let hours = split_by_hour(table, batches).map_err(|err| fail(err.to_string()))?;
+    /// Why a file could not be written.
+    async fn write_files(&self, table: Table, paging: &mut Paging<'_>) -> Result<(), String> {
+        let batches = paging.unwritten.clone().unwrap_or_default();
+        let bucket = self.bucket()?;
+        let hours = split_by_hour(table, &batches).map_err(|err| err.to_string())?;
         let mut files = Vec::with_capacity(hours.len());
         for rows in hours {
             let seq = self.seq.get();
             self.seq.set(seq.saturating_add(1));
             let key = file_key(table, &rows, self.writer, seq, Level::Raw);
-            let bytes = write_parquet(&rows.batch).map_err(|err| fail(err.to_string()))?;
+            let bytes = write_parquet(&rows.batch).map_err(|err| err.to_string())?;
             files.push((key, bytes, rows.batch));
         }
         if let Some(entry) = self.hot.borrow_mut().get_mut(&table) {
             entry.set_paging_keys(files.iter().map(|(key, _, _)| key.clone()).collect());
         }
-        let mut files = files.into_iter();
-        while let Some((key, bytes, rows)) = files.next() {
-            if let Err(err) = self.put_file(bucket.as_ref(), &key, bytes).await {
-                let mut unwritten = vec![rows];
-                unwritten.extend(files.map(|(_, _, rows)| rows));
-                return Err((err, unwritten));
+        // From here on the rows wait file by file: each leaves as its file
+        // is written.
+        paging.unwritten = Some(files.iter().map(|(_, _, rows)| rows.clone()).collect());
+        for (key, bytes, _) in files {
+            self.put_file(bucket.as_ref(), &key, bytes).await?;
+            if let Some(unwritten) = &mut paging.unwritten {
+                if !unwritten.is_empty() {
+                    unwritten.remove(0);
+                }
             }
         }
         Ok(())
@@ -255,11 +274,25 @@ impl Store {
             content_length: u64::try_from(bytes.len()).ok(),
             ..WriteOptions::default()
         };
+        let expected = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let body = Box::pin(std::io::Cursor::new(bytes));
-        bucket.put(key, body, options).await.map_err(|err| {
+        let written = bucket.put(key, body, options).await.map_err(|err| {
             self.cache.remove(key);
             format!("could not write {key}: {err}")
         })?;
+        if written.bytes_written != expected {
+            // A short file must not stay readable: its key would cover rows
+            // it does not hold.
+            self.cache.remove(key);
+            let deleted = match bucket.delete(key).await {
+                Ok(()) => String::new(),
+                Err(err) => format!(", and could not delete it: {err}"),
+            };
+            return Err(format!(
+                "the bucket took {} of {expected} bytes of {key}{deleted}",
+                written.bytes_written
+            ));
+        }
         Ok(())
     }
 
@@ -296,9 +329,8 @@ impl Store {
         self.page_out_due(now).await;
         if now.saturating_sub(self.last_maintenance_ms.get()) >= MAINTENANCE_EVERY_MS {
             self.last_maintenance_ms.set(now);
-            if let Err(err) = self.maintain(now).await {
-                *self.last_error.borrow_mut() = Some(err);
-            }
+            let result = self.maintain(now).await;
+            *self.maintenance_error.borrow_mut() = result.err();
         }
     }
 
@@ -334,47 +366,88 @@ impl Store {
     /// tries again.
     pub async fn maintain(&self, now: u64) -> Result<MaintenanceReport, String> {
         let bucket = self.bucket()?;
+        let mut report = MaintenanceReport::default();
+        let mut errors = Vec::new();
+        for table in Table::ALL {
+            // One table's failure leaves the others to run.
+            if let Err(err) = self
+                .maintain_table(bucket.as_ref(), table, now, &mut report)
+                .await
+            {
+                errors.push(err);
+            }
+        }
+        if errors.is_empty() {
+            Ok(report)
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+
+    /// The maintenance pass over one table, adding what it did to
+    /// `report`. A merge or delete that fails leaves the rest to run; the
+    /// files a failed merge read stay live.
+    ///
+    /// # Errors
+    ///
+    /// Why listing failed, or the first delete or merge that failed.
+    async fn maintain_table(
+        &self,
+        bucket: &dyn Destination,
+        table: Table,
+        now: u64,
+        report: &mut MaintenanceReport,
+    ) -> Result<(), String> {
         let settings = self.settings.get();
         let now_ns = ms_to_ns(now);
-        let mut report = MaintenanceReport::default();
-        for table in Table::ALL {
-            let listed: Vec<Listed> = list_keys(bucket.as_ref(), &format!("{}/", table.name()))
-                .await?
-                .into_iter()
-                .filter_map(|(key, size)| {
-                    let name = parse_key(&key)?;
-                    (name.table == table).then_some(Listed { key, name, size })
-                })
-                .collect();
-            let before = self
-                .covered
-                .borrow()
-                .get(&table)
-                .cloned()
-                .unwrap_or_default();
-            let plan = maintenance::plan(table, &listed, now_ns, &settings, &before);
-            let mut covered = plan.covered;
-            for key in &plan.delete {
-                self.delete_file(bucket.as_ref(), key).await?;
-                report.deleted += 1;
+        let listed: Vec<Listed> = list_keys(bucket, &format!("{}/", table.name()))
+            .await?
+            .into_iter()
+            .filter_map(|(key, size)| {
+                let name = parse_key(&key)?;
+                (name.table == table).then_some(Listed { key, name, size })
+            })
+            .collect();
+        let before = self
+            .covered
+            .borrow()
+            .get(&table)
+            .cloned()
+            .unwrap_or_default();
+        let plan = maintenance::plan(table, &listed, now_ns, &settings, &before);
+        let mut covered = plan.covered;
+        let mut first_error = None;
+        for key in &plan.delete {
+            match self.delete_file(bucket, key).await {
+                Ok(()) => report.deleted += 1,
+                Err(err) => {
+                    first_error.get_or_insert(err);
+                }
             }
-            for merge in &plan.merges {
-                if self.merge(bucket.as_ref(), table, merge).await? {
+        }
+        for merge in &plan.merges {
+            match self.merge(bucket, table, merge).await {
+                Ok(true) => {
                     covered.extend(merge.keys.iter().cloned());
                     report.merged += 1;
                 }
-                // A pass can take a while; new records keep paging out.
-                self.page_out_due(now).await;
+                Ok(false) => report.skipped += 1,
+                Err(err) => {
+                    first_error.get_or_insert(err);
+                }
             }
-            self.covered.borrow_mut().insert(table, covered);
+            // A pass can take a while; new records keep paging out.
+            self.page_out_due(now).await;
         }
-        Ok(report)
+        self.covered.borrow_mut().insert(table, covered);
+        first_error.map_or(Ok(()), Err)
     }
 
     /// Runs one merge: reads its files, rolls metrics up when it writes an
     /// hourly file, and writes the covering file. The files it read stay
     /// until a later pass deletes them. Returns whether it wrote the file
-    /// (not when the rows fall outside the merge's hour).
+    /// (not when the rows fall outside the merge's hour, or decode to more
+    /// than [`MAX_MERGE_DECODED_BYTES`]: those files stay as they are).
     ///
     /// # Errors
     ///
@@ -386,9 +459,14 @@ impl Store {
         merge: &Merge,
     ) -> Result<bool, String> {
         let mut batches = Vec::new();
+        let mut budget = MAX_MERGE_DECODED_BYTES;
         for key in &merge.keys {
             let bytes = self.read_file(bucket, key).await?;
-            batches.extend(read_parquet(table, key, bytes).map_err(|err| err.to_string())?);
+            match read_parquet(table, key, bytes, &mut budget) {
+                Ok(read) => batches.extend(read),
+                Err(err) if err.is_too_large() => return Ok(false),
+                Err(err) => return Err(err.to_string()),
+            }
         }
         let batch = match merge.level {
             Level::Hourly => maintenance::rollup_metrics(batches)
@@ -453,18 +531,18 @@ impl Store {
         let skip: BTreeSet<&str> = request.skip_keys.iter().map(String::as_str).collect();
         let mut tables = BTreeMap::new();
         let mut budget = ReadBudget::default();
-        for table in query::referenced_tables(&request.sql)? {
-            let mut rows = self
+        let referenced = query::referenced_tables(&request.sql)?;
+        // This store's own rows first, so only the other replicas' rows can
+        // be what passes the budget (and the host can ask without them).
+        for &table in &referenced {
+            let rows = self
                 .table_rows(table, start, end, now, &skip, &mut budget)
                 .await?;
-            rows.extend(extra_rows(
-                table,
-                &request.extra_rows,
-                start,
-                end,
-                &mut budget,
-            )?);
             tables.insert(table, rows);
+        }
+        for table in referenced {
+            let extra = extra_rows(table, &request.extra_rows, start, end, &mut budget)?;
+            tables.entry(table).or_default().extend(extra);
         }
         let max_rows = usize::try_from(request.max_rows).unwrap_or(usize::MAX);
         tokio::time::timeout(QUERY_DEADLINE, query::run(&request.sql, tables, max_rows))
@@ -569,20 +647,18 @@ impl Store {
                 .read_file(bucket.as_ref(), &key)
                 .await
                 .map_err(PluginError::unavailable)?;
-            let batches = read_parquet(table, &key, bytes)
-                .map_err(|err| PluginError::internal(err.to_string()))?;
+            let batches = match read_parquet(table, &key, bytes, &mut budget.decoded_left) {
+                Ok(batches) => batches,
+                Err(err) if err.is_too_large() => {
+                    return Err(PluginError::invalid_params(format!(
+                        "the range's files decode to more than {} MiB; narrow it",
+                        MAX_QUERY_DECODED_BYTES / (1024 * 1024)
+                    )))
+                }
+                Err(err) => return Err(PluginError::internal(err.to_string())),
+            };
             for batch in &batches {
-                let kept = filter(table, batch, start, end)?;
-                budget.decoded_bytes = budget
-                    .decoded_bytes
-                    .saturating_add(kept.get_array_memory_size());
-                rows.push(kept);
-            }
-            if budget.decoded_bytes > MAX_QUERY_DECODED_BYTES {
-                return Err(PluginError::invalid_params(format!(
-                    "the range's files decode to more than {} MiB; narrow it",
-                    MAX_QUERY_DECODED_BYTES / (1024 * 1024)
-                )));
+                rows.push(filter(table, batch, start, end)?);
             }
         }
         Ok(rows)
@@ -654,6 +730,10 @@ impl Store {
             if kept.is_empty() {
                 continue;
             }
+            if skip_keys.len() > key_cap {
+                fits = false;
+                break;
+            }
             let all = datafusion::arrow::compute::concat_batches(&table.schema(), &kept)
                 .map_err(|err| PluginError::internal(err.to_string()))?;
             let parquet =
@@ -668,7 +748,9 @@ impl Store {
                 parquet,
             });
         }
-        if fits && skip_keys.len() <= key_cap {
+        // The keys travel in the same message, so they count too.
+        let key_bytes = skip_keys.iter().map(String::len).sum::<usize>();
+        if fits && skip_keys.len() <= key_cap && total.saturating_add(key_bytes) <= cap {
             return Ok(ObservabilityHotReply::Rows(ObservabilityHotRows {
                 tables,
                 skip_keys,
@@ -726,7 +808,14 @@ impl Store {
                 "; {dropped} records dropped while files could not be written"
             ));
         }
-        let error = self.last_error.borrow().clone();
+        let error = self
+            .page_out_error
+            .borrow()
+            .iter()
+            .chain(self.maintenance_error.borrow().iter())
+            .cloned()
+            .collect::<Vec<_>>();
+        let error = (!error.is_empty()).then(|| error.join("; "));
         let bucket = self.bucket.borrow().is_some();
         if !bucket {
             detail = format!("no FILES bucket is granted; {detail}");
@@ -740,6 +829,41 @@ impl Store {
     }
 }
 
+/// A page-out in flight: the rows of the files not written yet. When the
+/// page-out ends early (its call was cancelled while a file was being
+/// written), dropping it hands those rows back to memory and ends the
+/// page-out, so the table never stays marked as paging. The file being
+/// written then may also be in the bucket, so its rows can appear twice
+/// rather than not at all.
+struct Paging<'a> {
+    /// The store.
+    store: &'a Store,
+    /// The table paged out.
+    table: Table,
+    /// When the page-out started, in milliseconds since the epoch.
+    now: u64,
+    /// The rows not written yet; `None` once ended.
+    unwritten: Option<Vec<RecordBatch>>,
+}
+
+impl Paging<'_> {
+    /// Ends the page-out, handing what was not written back to memory.
+    fn end(&mut self) {
+        let Some(unwritten) = self.unwritten.take() else {
+            return;
+        };
+        if let Some(entry) = self.store.hot.borrow_mut().get_mut(&self.table) {
+            entry.end_paging(unwritten, self.now);
+        }
+    }
+}
+
+impl Drop for Paging<'_> {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
 /// What one maintenance pass did.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct MaintenanceReport {
@@ -747,6 +871,9 @@ pub struct MaintenanceReport {
     pub deleted: usize,
     /// Merged files written.
     pub merged: usize,
+    /// Merges left undone because their rows decode to more than
+    /// [`MAX_MERGE_DECODED_BYTES`] (or fall outside their hour).
+    pub skipped: usize,
 }
 
 /// The rows of `table` other stores handed over (`extraRows`), kept to
@@ -754,8 +881,9 @@ pub struct MaintenanceReport {
 ///
 /// # Errors
 ///
-/// `invalid_params` when an entry names an unknown table or is not a
-/// Parquet file in the table's columns, or the rows pass the decoded cap.
+/// `invalid_params`, starting with [`EXTRA_ROWS_REFUSED`], when an entry
+/// names an unknown table, is not a Parquet file in the table's columns,
+/// or its rows pass the decoded cap.
 fn extra_rows(
     table: Table,
     extra: &[ObservabilityHotTable],
@@ -774,20 +902,17 @@ fn extra_rows(
         if named != table {
             continue;
         }
-        let batches = read_parquet(table, "extraRows", Bytes::from(entry.parquet.clone()))
-            .map_err(|err| PluginError::invalid_params(format!("{EXTRA_ROWS_REFUSED}: {err}")))?;
+        // Past the budget or unreadable, the rows are refused with the
+        // marker, so the host asks again without them.
+        let batches = read_parquet(
+            table,
+            "extraRows",
+            Bytes::from(entry.parquet.clone()),
+            &mut budget.decoded_left,
+        )
+        .map_err(|err| PluginError::invalid_params(format!("{EXTRA_ROWS_REFUSED}: {err}")))?;
         for batch in &batches {
-            let kept = filter(table, batch, start, end)?;
-            budget.decoded_bytes = budget
-                .decoded_bytes
-                .saturating_add(kept.get_array_memory_size());
-            rows.push(kept);
-        }
-        if budget.decoded_bytes > MAX_QUERY_DECODED_BYTES {
-            return Err(PluginError::invalid_params(format!(
-                "the range's rows decode to more than {} MiB; narrow it",
-                MAX_QUERY_DECODED_BYTES / (1024 * 1024)
-            )));
+            rows.push(filter(table, batch, start, end)?);
         }
     }
     Ok(rows)
@@ -823,12 +948,20 @@ fn hour_rows(table: Table, hour_ns: i64, batch: RecordBatch) -> Option<HourRows>
 }
 
 /// What one query has read so far, against its caps.
-#[derive(Default)]
 struct ReadBudget {
     /// Compressed bytes of the files it will read.
     file_bytes: u64,
-    /// Decoded bytes of the file rows it keeps.
-    decoded_bytes: usize,
+    /// Decoded bytes it may still hold, of [`MAX_QUERY_DECODED_BYTES`].
+    decoded_left: usize,
+}
+
+impl Default for ReadBudget {
+    fn default() -> Self {
+        Self {
+            file_bytes: 0,
+            decoded_left: MAX_QUERY_DECODED_BYTES,
+        }
+    }
 }
 
 /// Keeps the rows of a batch in range, as a plugin error on failure.

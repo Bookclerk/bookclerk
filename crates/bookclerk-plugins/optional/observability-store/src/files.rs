@@ -48,6 +48,11 @@ pub enum FileError {
     Parquet(ParquetError),
     /// The file's columns are not the table's.
     Schema(String),
+    /// The file's page headers are malformed or declare more than the read
+    /// may hold.
+    Pages(crate::pages::PageError),
+    /// The rows decode to more bytes than the read may hold.
+    TooLarge,
 }
 
 impl std::fmt::Display for FileError {
@@ -56,6 +61,8 @@ impl std::fmt::Display for FileError {
             Self::Arrow(err) => write!(f, "{err}"),
             Self::Parquet(err) => write!(f, "{err}"),
             Self::Schema(key) => write!(f, "{key} does not hold the table's columns"),
+            Self::Pages(err) => write!(f, "{err}"),
+            Self::TooLarge => write!(f, "the rows decode to more than this read may hold"),
         }
     }
 }
@@ -65,6 +72,18 @@ impl std::error::Error for FileError {}
 impl From<ArrowError> for FileError {
     fn from(err: ArrowError) -> Self {
         Self::Arrow(err)
+    }
+}
+
+impl FileError {
+    /// Whether the read was refused for its size rather than its bytes:
+    /// the file may be fine, only too large for what the caller may hold.
+    #[must_use]
+    pub fn is_too_large(&self) -> bool {
+        matches!(
+            self,
+            Self::TooLarge | Self::Pages(crate::pages::PageError::TooLarge(_))
+        )
     }
 }
 
@@ -333,21 +352,45 @@ pub fn write_parquet(batch: &RecordBatch) -> Result<Vec<u8>, FileError> {
     Ok(out)
 }
 
-/// Decodes a Parquet file of `table`.
+/// Most rows in one decoded batch.
+const BATCH_ROWS: usize = 1024;
+
+/// Decodes a Parquet file of `table`, holding at most `budget` bytes of
+/// decoded rows: the page headers are checked against it before anything
+/// is decoded ([`crate::pages`]), batches are kept small enough that one
+/// cannot pass it by much (a row of a dictionary page may repeat its
+/// largest value), and decoding stops at the first batch that passes it.
+/// `budget` is left with what remains.
 ///
 /// # Errors
 ///
-/// [`FileError::Parquet`] when the bytes are not Parquet, and
-/// [`FileError::Schema`] when its columns are not the table's.
-pub fn read_parquet(table: Table, key: &str, bytes: Bytes) -> Result<Vec<RecordBatch>, FileError> {
-    let builder = ParquetRecordBatchReaderBuilder::try_new(bytes)?;
+/// [`FileError::Parquet`] when the bytes are not Parquet,
+/// [`FileError::Schema`] when its columns are not the table's,
+/// [`FileError::Pages`] when its page headers are malformed or declare too
+/// much, and [`FileError::TooLarge`] when its rows pass `budget`.
+pub fn read_parquet(
+    table: Table,
+    key: &str,
+    bytes: Bytes,
+    budget: &mut usize,
+) -> Result<Vec<RecordBatch>, FileError> {
+    let builder = ParquetRecordBatchReaderBuilder::try_new(bytes.clone())?;
     if builder.schema().fields() != table.schema().fields() {
         return Err(FileError::Schema(key.into()));
     }
-    let reader = builder.build()?;
+    let declared =
+        crate::pages::check_pages(&bytes, builder.metadata(), *budget).map_err(FileError::Pages)?;
+    let batch_rows = match declared.largest_dictionary_bytes {
+        0 => BATCH_ROWS,
+        largest => (*budget / largest).clamp(1, BATCH_ROWS),
+    };
+    let reader = builder.with_batch_size(batch_rows).build()?;
     let mut batches = Vec::new();
     for batch in reader {
         let batch = batch?;
+        *budget = budget
+            .checked_sub(batch.get_array_memory_size())
+            .ok_or(FileError::TooLarge)?;
         // Rebuild on the table's schema so every batch shares one `SchemaRef`.
         batches.push(RecordBatch::try_new(
             table.schema(),
@@ -493,15 +536,84 @@ mod tests {
     fn parquet_round_trips_and_ranges_filter() {
         let batch = logs(&[1, 2, 3]);
         let bytes = write_parquet(&batch).expect("write");
-        let back = read_parquet(Table::Logs, "k", Bytes::from(bytes.clone())).expect("read");
+        let mut budget = usize::MAX;
+        let back =
+            read_parquet(Table::Logs, "k", Bytes::from(bytes.clone()), &mut budget).expect("read");
+        let used = usize::MAX - budget;
+        assert!(used > 0);
         assert_eq!(row_count(&back), 3);
         assert_eq!(back[0], batch);
         let middle = filter_range(Table::Logs, &back[0], 2, 3).expect("filter");
         assert_eq!(middle.num_rows(), 1);
         let all = filter_range(Table::Logs, &back[0], 0, 10).expect("filter");
         assert_eq!(all.num_rows(), 3);
-        let err = read_parquet(Table::Spans, "spans/k", Bytes::from(bytes)).expect_err("schema");
+        let err = read_parquet(
+            Table::Spans,
+            "spans/k",
+            Bytes::from(bytes.clone()),
+            &mut budget,
+        )
+        .expect_err("schema");
         assert!(err.to_string().contains("spans/k"));
-        assert!(read_parquet(Table::Logs, "k", Bytes::from_static(b"nope")).is_err());
+        assert!(read_parquet(Table::Logs, "k", Bytes::from_static(b"nope"), &mut budget).is_err());
+        // Past the budget: refused for its size, by the pages or the rows.
+        for tight in [1, used - 1] {
+            let mut budget = tight;
+            let err = read_parquet(Table::Logs, "k", Bytes::from(bytes.clone()), &mut budget)
+                .expect_err("too large");
+            assert!(err.is_too_large(), "{err}");
+        }
+    }
+
+    /// A written file whose first page header declares `decoded` bytes
+    /// decoded instead of what it holds.
+    pub(crate) fn with_huge_page(decoded: i32) -> Vec<u8> {
+        let bytes = write_parquet(&logs(&[1, 2, 3])).expect("write");
+        let builder =
+            ParquetRecordBatchReaderBuilder::try_new(Bytes::from(bytes.clone())).expect("metadata");
+        let column = &builder.metadata().row_groups()[0].columns()[0];
+        let start = usize::try_from(
+            column
+                .dictionary_page_offset()
+                .unwrap_or_else(|| column.data_page_offset()),
+        )
+        .expect("offset");
+        // The header starts with field 1 (`type`, one byte of value), then
+        // field 2 (`uncompressed_page_size`): swap that field's varint.
+        assert_eq!(bytes[start], 0x15);
+        let field = start + 2;
+        assert_eq!(bytes[field], 0x15);
+        let mut end = field + 1;
+        while bytes[end] & 0x80 != 0 {
+            end += 1;
+        }
+        let mut zigzag = u64::from(u32::from_ne_bytes(
+            ((decoded << 1) ^ (decoded >> 31)).to_ne_bytes(),
+        ));
+        let mut varint = Vec::new();
+        loop {
+            let byte = u8::try_from(zigzag & 0x7f).expect("seven bits");
+            zigzag >>= 7;
+            if zigzag == 0 {
+                varint.push(byte);
+                break;
+            }
+            varint.push(byte | 0x80);
+        }
+        [&bytes[..=field], &varint, &bytes[end + 1..]].concat()
+    }
+
+    #[test]
+    fn a_page_that_declares_gigabytes_is_refused_before_it_is_read() {
+        let file = with_huge_page(i32::MAX);
+        let err = read_parquet(Table::Logs, "k", Bytes::from(file), &mut usize::MAX.clone())
+            .expect_err("huge page");
+        assert!(
+            matches!(
+                err,
+                FileError::Pages(crate::pages::PageError::PageTooLarge(_))
+            ),
+            "{err}"
+        );
     }
 }

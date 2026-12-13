@@ -316,7 +316,7 @@ pub enum HotRowsError {
     /// A table's bytes are not a Parquet file.
     #[error("the rows of `{0}` are not a Parquet file")]
     NotParquet(String),
-    /// More Parquet bytes than were asked for.
+    /// More Parquet and skip-key bytes than were asked for.
     #[error("the answer holds {0} bytes, more than were asked for")]
     TooLarge(usize),
     /// Too many keys to skip.
@@ -324,7 +324,8 @@ pub enum HotRowsError {
         "the answer names {0} keys to skip; at most {MAX_OBSERVABILITY_HOT_SKIP_KEYS} are allowed"
     )]
     SkipKeys(usize),
-    /// A key to skip that is empty, too long or not printable ASCII.
+    /// A key to skip that is empty, too long, not printable ASCII, or
+    /// holds a quote or backslash.
     #[error("key {0} to skip is unusable")]
     SkipKey(usize),
 }
@@ -372,20 +373,26 @@ pub fn checked_hot_rows(
         }
         total = total.saturating_add(table.parquet.len());
     }
-    if total > cap {
-        return Err(HotRowsError::TooLarge(total));
-    }
     let key_cap = usize::try_from(MAX_OBSERVABILITY_HOT_SKIP_KEYS).unwrap_or(0);
     if rows.skip_keys.len() > key_cap {
         return Err(HotRowsError::SkipKeys(rows.skip_keys.len()));
     }
     for (i, key) in rows.skip_keys.iter().enumerate() {
+        // No quote or backslash, so a key takes its own length in the JSON
+        // message that carries it between nodes.
         if key.is_empty()
             || key.len() > MAX_OBSERVABILITY_HOT_SKIP_KEY_BYTES
-            || !key.bytes().all(|b| b.is_ascii_graphic())
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
         {
             return Err(HotRowsError::SkipKey(i));
         }
+        total = total.saturating_add(key.len());
+    }
+    // The keys travel with the rows, so they count against the same cap.
+    if total > cap {
+        return Err(HotRowsError::TooLarge(total));
     }
     Ok(CheckedHotRows::Rows {
         tables: rows.tables,
@@ -728,11 +735,17 @@ mod tests {
             checked_hot_rows(rows(vec![table("logs")], vec![]), 4),
             Err(HotRowsError::TooLarge(12))
         );
+        // The keys count against the cap too.
+        assert!(checked_hot_rows(rows(vec![table("logs")], vec![]), 12).is_ok());
+        assert_eq!(
+            checked_hot_rows(rows(vec![table("logs")], vec!["k".into()]), 12),
+            Err(HotRowsError::TooLarge(13))
+        );
         assert_eq!(
             checked_hot_rows(rows(vec![], vec!["k".into(); 17]), 100),
             Err(HotRowsError::SkipKeys(17))
         );
-        for key in ["", "a b", "\u{7}"] {
+        for key in ["", "a b", "\u{7}", "a\"b", "a\\b"] {
             assert_eq!(
                 checked_hot_rows(rows(vec![], vec![key.into()]), 100),
                 Err(HotRowsError::SkipKey(0))

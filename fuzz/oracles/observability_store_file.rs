@@ -4,8 +4,10 @@
 //!
 //! Byte 0 picks the table (`logs`, `spans`, `metrics`, modulo three); the
 //! rest is a file a local observability store downloads from its `FILES`
-//! bucket and decodes for a query. [`read_parquet`] must refuse the file or
-//! hand back batches that carry exactly the table's columns, whose time
+//! bucket and decodes for a query. [`read_parquet`] must refuse the file
+//! (also one whose page headers declare more than its decoded budget,
+//! before it reserves that much) or hand back batches that hold no more
+//! than the budget, carry exactly the table's columns, whose time
 //! column the range filter reads, and that the store can write back: a
 //! written copy reads back to the same rows and writes the same bytes again.
 
@@ -16,6 +18,11 @@ use bytes::Bytes;
 /// Largest input worth decoding; a query reads at most 64 MiB of files, and
 /// a small file already reaches every decoder path.
 pub const MAX_INPUT_BYTES: usize = 1024 * 1024;
+
+/// Decoded bytes one read may hold here: small enough that a file which
+/// declares huge pages is refused rather than run the fuzzer out of
+/// memory.
+pub const DECODED_BUDGET: usize = 64 * 1024 * 1024;
 
 /// Runs the invariants on one input.
 ///
@@ -30,9 +37,17 @@ pub fn check(data: &[u8]) {
         return;
     }
     let table = Table::ALL[usize::from(pick) % Table::ALL.len()];
-    let Ok(batches) = read_parquet(table, "fuzz.parquet", Bytes::copy_from_slice(file)) else {
+    let mut left = DECODED_BUDGET;
+    let Ok(batches) = read_parquet(
+        table,
+        "fuzz.parquet",
+        Bytes::copy_from_slice(file),
+        &mut left,
+    ) else {
         return;
     };
+    let held: usize = batches.iter().map(|b| b.get_array_memory_size()).sum();
+    assert!(held <= DECODED_BUDGET, "an accepted file fits its budget");
     let schema = table.schema();
     for batch in &batches {
         assert_eq!(
@@ -44,8 +59,13 @@ pub fn check(data: &[u8]) {
             .expect("an accepted batch has a readable time column");
         assert!(kept.num_rows() <= batch.num_rows());
         let written = write_parquet(batch).expect("an accepted batch writes back");
-        let again = read_parquet(table, "again.parquet", Bytes::from(written.clone()))
-            .expect("a written file reads back");
+        let again = read_parquet(
+            table,
+            "again.parquet",
+            Bytes::from(written.clone()),
+            &mut DECODED_BUDGET.clone(),
+        )
+        .expect("a written file reads back");
         let rows: usize = again.iter().map(|b| b.num_rows()).sum();
         assert_eq!(rows, batch.num_rows(), "a round trip keeps every row");
         for back in &again {

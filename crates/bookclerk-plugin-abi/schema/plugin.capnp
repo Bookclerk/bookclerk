@@ -150,10 +150,10 @@ const maxObservabilityQueryRows :UInt32 = 10000;
 const maxObservabilityQueryReplyBytes :UInt32 = 491520;
 # Most columns one `ObservabilityDestination.query` answer carries.
 const maxObservabilityQueryColumns :UInt32 = 256;
-# Largest `ObservabilityHotRows.tables` in all, in Parquet bytes (40 KiB),
-# so one answer fits a 64 KiB node queue message once base64-encoded. A
-# store whose recent rows are larger pages them out instead and answers
-# `pagedOut`.
+# Largest `ObservabilityHotRows` answer: its tables' Parquet bytes and its
+# `skipKeys` together (40 KiB), so one answer fits a 64 KiB node queue
+# message once base64-encoded. A store whose recent rows are larger pages
+# them out instead and answers `pagedOut`.
 const maxObservabilityHotRowsBytes :UInt32 = 40960;
 # Most keys in one `ObservabilityHotRows.skipKeys`; a store with more files
 # in flight pages out instead.
@@ -5567,8 +5567,8 @@ struct ObservabilityHotRequest {
   # Record time wanted up to (exclusive), in nanoseconds since the Unix
   # epoch; 0 for no end.
   endTimeUnixNano @2 :UInt64;
-  # Most Parquet bytes the answer may carry, at most
-  # `maxObservabilityHotRowsBytes`.
+  # Most bytes the answer may carry, Parquet and `skipKeys` together, at
+  # most `maxObservabilityHotRowsBytes`.
   maxBytes @3 :UInt32;
 }
 
@@ -5586,7 +5586,9 @@ struct ObservabilityHotRows {
   # One entry per table that held rows in range.
   tables @0 :List(ObservabilityHotTable);
   # Keys of the store's files being written now, whose rows `tables`
-  # already holds; at most `maxObservabilityHotSkipKeys`.
+  # already holds; at most `maxObservabilityHotSkipKeys`, each 1 to 1,024
+  # printable ASCII bytes with no quote or backslash, and counted in
+  # `maxBytes`.
   skipKeys @1 :List(Text);
 }
 

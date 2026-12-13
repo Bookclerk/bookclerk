@@ -15430,6 +15430,17 @@ var okObservabilityHotReply = (value) => {
   const v = value ?? {};
   if (v.kind === "pagedOut")
     return { kind: "pagedOut" };
+  if (v.kind === "err") {
+    const e = v.value ?? {};
+    return {
+      kind: "err",
+      value: {
+        code: typeof e.code === "string" ? e.code : "internal",
+        message: typeof e.message === "string" ? e.message : "",
+        details: typeof e.details === "string" ? e.details : wireDetails(e)
+      }
+    };
+  }
   if (v.kind === "rows") {
     const rows = v.value ?? {};
     return {
@@ -15443,7 +15454,7 @@ var okObservabilityHotReply = (value) => {
       }
     };
   }
-  throw new PluginError("internal", 'hotRows must answer { kind: "rows" } or { kind: "pagedOut" }');
+  throw new PluginError("internal", 'hotRows must answer { kind: "rows" }, { kind: "pagedOut" } or { kind: "err" }');
 };
 var okObservabilityRows = (value) => {
   const v = value ?? {};

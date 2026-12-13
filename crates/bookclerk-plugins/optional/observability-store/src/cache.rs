@@ -155,6 +155,12 @@ impl FileCache {
         if size > self.cap.get() {
             return;
         }
+        self.forget_copy(&name);
+        // A copy that could not be deleted still takes its room, so nothing
+        // new is kept until the old ones go.
+        if !self.evict_to(self.cap.get().saturating_sub(size)) {
+            return;
+        }
         let partial = dir.join(format!("{name}{PARTIAL}"));
         let written = std::fs::write(&partial, bytes)
             .and_then(|()| std::fs::rename(&partial, dir.join(&name)));
@@ -162,11 +168,9 @@ impl FileCache {
             let _ = std::fs::remove_file(&partial);
             return;
         }
-        self.forget(&name);
         let used = self.tick();
         self.entries.borrow_mut().insert(name, Entry { size, used });
         self.total.set(self.total.get().saturating_add(size));
-        self.evict();
     }
 
     /// Drops the copy of `key`, as its file is deleted from the bucket.
@@ -174,11 +178,23 @@ impl FileCache {
         let Some(name) = file_name(key) else {
             return;
         };
-        if self.forget(&name) {
-            if let Some(dir) = &self.dir {
-                let _ = std::fs::remove_file(dir.join(&name));
+        self.forget_copy(&name);
+    }
+
+    /// Deletes the copy `name` and takes it out of the index; a copy that
+    /// could not be deleted stays counted. Whether it is gone.
+    fn forget_copy(&self, name: &str) -> bool {
+        if !self.entries.borrow().contains_key(name) {
+            return true;
+        }
+        if let Some(dir) = &self.dir {
+            match std::fs::remove_file(dir.join(name)) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return false,
             }
         }
+        self.forget(name)
     }
 
     /// Takes `name` out of the index; whether it was there.
@@ -192,7 +208,14 @@ impl FileCache {
 
     /// Deletes the least recently used copies until the cap holds.
     fn evict(&self) {
-        while self.total.get() > self.cap.get() {
+        self.evict_to(self.cap.get());
+    }
+
+    /// Deletes the least recently used copies until at most `limit` bytes
+    /// remain. Whether that holds: it stops at the first copy it cannot
+    /// delete rather than try the same one again.
+    fn evict_to(&self, limit: u64) -> bool {
+        while self.total.get() > limit {
             let oldest = self
                 .entries
                 .borrow()
@@ -200,13 +223,13 @@ impl FileCache {
                 .min_by_key(|(_, entry)| entry.used)
                 .map(|(name, _)| name.clone());
             let Some(name) = oldest else {
-                return;
+                return true;
             };
-            self.forget(&name);
-            if let Some(dir) = &self.dir {
-                let _ = std::fs::remove_file(dir.join(&name));
+            if !self.forget_copy(&name) {
+                return false;
             }
         }
+        true
     }
 }
 
@@ -219,19 +242,16 @@ mod tests {
         format!("logs/2026/12/09/10/00000000000000000001-00000000000000000002-00000000000000ab-{seq:08}.parquet")
     }
 
-    /// A fresh folder under the system's temporary folder.
-    fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "bookclerk-store-cache-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        dir
+    /// A fresh folder, deleted when the test ends (also when it fails).
+    fn folder() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("temporary folder");
+        let path = dir.path().join("cache");
+        (dir, path)
     }
 
     #[test]
     fn keeps_recent_copies_within_the_cap() {
-        let dir = folder("lru");
+        let (_tmp, dir) = folder();
         let cache = FileCache::open(Some(dir.clone()), 10);
         cache.put(&key(1), b"aaaa");
         cache.put(&key(2), b"bbbb");
@@ -261,17 +281,41 @@ mod tests {
         let off = FileCache::open(None, 10);
         off.put(&key(1), b"x");
         assert_eq!(off.get(&key(1)), None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_copy_deleted_behind_its_back_reads_as_a_miss() {
-        let dir = folder("gone");
+        let (_tmp, dir) = folder();
         let cache = FileCache::open(Some(dir.clone()), 100);
         cache.put(&key(1), b"aaaa");
         std::fs::remove_file(dir.join(file_name(&key(1)).expect("name"))).expect("rm");
         assert_eq!(cache.get(&key(1)), None);
         assert_eq!(cache.bytes(), 0);
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_cannot_be_deleted_keeps_its_room() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, dir) = folder();
+        let cache = FileCache::open(Some(dir.clone()), 8);
+        cache.put(&key(1), b"aaaa");
+        cache.put(&key(2), b"bbbb");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        // An administrator may delete in a read-only folder; nothing to see.
+        let probe = dir.join("probe");
+        let enforced = std::fs::write(&probe, b"x").is_err();
+        let _ = std::fs::remove_file(&probe);
+        if enforced {
+            cache.set_cap(0);
+            assert_eq!(cache.bytes(), 8, "copies still on disk stay counted");
+            cache.set_cap(8);
+            cache.put(&key(3), b"cccc");
+            assert_eq!(cache.get(&key(3)), None, "no room is made, so nothing new");
+            assert_eq!(cache.bytes(), 8);
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        cache.set_cap(4);
+        assert_eq!(cache.bytes(), 4);
     }
 }

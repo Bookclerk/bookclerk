@@ -2640,10 +2640,12 @@ through `query`:
   512): read the extra rows as if they were files in range, and skip
   those files. A skip key `after:<writer>-<sequence>`
   (`OBSERVABILITY_HOT_ROWS_AFTER`) skips that writer's unmerged files with
-  that sequence or a later one. Refuse extra rows you cannot read with
+  that sequence or a later one. Refuse extra rows you cannot read, or
+  that would take the query past what it may hold, with
   `invalid_params` and a message starting `extraRows`
   (`OBSERVABILITY_EXTRA_ROWS_REFUSED`): the host then asks again without
-  them and names the replicas that sent them partial.
+  them and names the replicas that sent them partial. Read your own
+  files first, so only the extra rows can be what passes that limit.
 - The answer is `ObservabilityRows`: `columns` (1 to
   `MAX_OBSERVABILITY_QUERY_COLUMNS`, 256, names of 1 to 256 bytes with no
   control character), `rows` (one UTF-8 JSON array of arrays, one string,
@@ -2665,15 +2667,17 @@ replica of the same store for what it holds in memory, through
 `hotRows`:
 
 - An `ObservabilityHotRequest` carries `tables` (the tables the query
-  names), the same time range and `maxBytes`
-  (`MAX_OBSERVABILITY_HOT_ROWS_BYTES`, 40 KiB, so the answer fits one
-  message between nodes).
+  names), the same time range and `maxBytes` (at most
+  `MAX_OBSERVABILITY_HOT_ROWS_BYTES`, 40 KiB, so the answer fits one
+  message between nodes; less when many replicas are asked, since all
+  their answers go to one query).
 - Answer `rows` with an `ObservabilityHotRows`: one Parquet file per
-  table in `tables` (all of them together within `maxBytes`) and, in
-  `skipKeys`, the keys of files being written that hold the same rows,
-  plus an `after:` key naming the first sequence you will write next, so
-  rows you page out after answering are not read twice (at most
-  `MAX_OBSERVABILITY_HOT_SKIP_KEYS`, 16, in all).
+  table in `tables` and, in `skipKeys`, the keys of files being written
+  that hold the same rows, plus an `after:` key naming the first sequence
+  you will write next, so rows you page out after answering are not read
+  twice (at most `MAX_OBSERVABILITY_HOT_SKIP_KEYS`, 16, in all, each 1 to
+  1,024 printable ASCII bytes with no quote or backslash). The Parquet
+  files and the keys together stay within `maxBytes`.
 - When the rows don't fit, write them to your files first and answer
   `pagedOut`; the asking replica then reads them from the shared folder.
   Answer `err` when neither works.

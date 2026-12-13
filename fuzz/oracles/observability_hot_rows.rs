@@ -16,9 +16,12 @@
 //! - A `rows` reply is accepted exactly when it names each of `logs`,
 //!   `spans` and `metrics` at most once and nothing else, every file is at
 //!   least eight bytes that begin and end with `PAR1`, all files together
-//!   hold at most `maxBytes` (never more than 40 KiB), and it names at
-//!   most 16 keys to skip, each 1 to 1,024 printable ASCII bytes. An
-//!   accepted answer carries the reply's tables and keys unchanged.
+//!   and the keys to skip together hold at most `maxBytes` (never more than
+//!   40 KiB), and it names at most 16 keys to skip, each 1 to 1,024
+//!   printable ASCII bytes with no quote or backslash. An accepted answer
+//!   carries the reply's tables and keys unchanged, and its JSON form fits
+//!   a node queue message with room for the envelope (56 KiB of the
+//!   64 KiB).
 
 use bookclerk_plugin_abi::observability::{
     parse_hot_rows_json, CheckedHotRows, HotRowsError, OBSERVABILITY_STORE_TABLES,
@@ -42,15 +45,23 @@ fn accepts(reply: &bookclerk_plugin_abi::ObservabilityHotRows, max_bytes: u32) -
     let total: u64 = reply
         .tables
         .iter()
-        .map(|t| u64::try_from(t.parquet.len()).unwrap_or(u64::MAX))
+        .map(|t| t.parquet.len())
+        .chain(reply.skip_keys.iter().map(String::len))
+        .map(|n| u64::try_from(n).unwrap_or(u64::MAX))
         .fold(0, u64::saturating_add);
     let cap = u64::from(max_bytes.min(MAX_OBSERVABILITY_HOT_ROWS_BYTES));
     let keys = reply.skip_keys.len() <= 16
         && reply.skip_keys.iter().all(|k| {
-            (1..=1024).contains(&k.len()) && k.bytes().all(|b| (0x21..=0x7e).contains(&b))
+            (1..=1024).contains(&k.len())
+                && k.bytes()
+                    .all(|b| (0x21..=0x7e).contains(&b) && b != b'"' && b != b'\\')
         });
     all_known && distinct && parquet && total <= cap && keys
 }
+
+/// Most bytes an accepted answer may take as JSON: a 64 KiB node queue
+/// message less room for the envelope around it.
+const MAX_ANSWER_JSON_BYTES: usize = 56 * 1024;
 
 /// Runs the invariants on one input.
 ///
@@ -80,6 +91,15 @@ pub fn check(data: &[u8]) {
         }
         ObservabilityHotReply::Rows(rows) => {
             if accepts(&rows, max_bytes) {
+                let Ok(json) = serde_json::to_vec(&ObservabilityHotReply::Rows(rows.clone()))
+                else {
+                    panic!("an accepted answer does not encode");
+                };
+                assert!(
+                    json.len() <= MAX_ANSWER_JSON_BYTES,
+                    "an accepted answer takes {} bytes as JSON",
+                    json.len()
+                );
                 assert_eq!(
                     checked,
                     Ok(CheckedHotRows::Rows {
