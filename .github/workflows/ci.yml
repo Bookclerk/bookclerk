@@ -457,6 +457,7 @@ jobs:
             crates/bookclerk-plugins/optional/destination-b2/package-lock.json
             crates/bookclerk-plugins/optional/destination-r2/package-lock.json
             crates/bookclerk-plugins/optional/destination-s3/package-lock.json
+            crates/bookclerk-plugins/optional/feeds-bestsellers/package-lock.json
             crates/bookclerk-plugins/optional/ingress-cloudflare-dns/package-lock.json
             crates/bookclerk-plugins/optional/ingress-cloudflare-tunnel/package-lock.json
             crates/bookclerk-plugins/optional/ingress-ngrok/package-lock.json

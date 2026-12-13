@@ -6576,6 +6576,24 @@ impl LibraryStore {
         Ok(self.hydrate_requests(vec![model]).await?.pop())
     }
 
+    /// Whether any title request has `status`, read as one `LIMIT 1` row
+    /// rather than the whole list.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn has_title_requests(&self, status: RequestStatus) -> Result<bool> {
+        use crate::column_read::SelectColumnExt as _;
+        let found = title_requests::Entity::find()
+            .filter(title_requests::Column::Status.eq(status.as_str()))
+            .limit(1)
+            .into_column::<i64, _>(title_requests::Column::Id)
+            .all(&self.db)
+            .await
+            .map_err(LibraryError::Orm)?;
+        Ok(!found.is_empty())
+    }
+
     /// Lists wishlist / title-request rows.
     ///
     /// # Arguments
@@ -7920,6 +7938,10 @@ pub use edition_files::{
     ACQUIRE_WRITER,
 };
 pub use event_outbox::{inject_dispatch_page_failures, set_dispatch_chunk_for_test};
+pub use feed_works::{
+    edition_lookup_backoff, EditionLookup, EditionLookupOutcome, FeedWork, PlacedFeedWork,
+    EDITION_LOOKUP_REFRESH, MAX_LOOKUP_AUDIO_ISBNS,
+};
 pub use follow_request::{
     parse_follow_request, parse_series_wish_request, FollowEntityId, FollowRequest,
     SeriesWishRequest, MAX_FOLLOW_ID_BYTES, MAX_TRACK_KEY_BYTES,
@@ -7962,6 +7984,7 @@ pub use acquired_keys::{AcquiredTitleKey, AcquiredTitleKeyPage, ACQUIRED_KEYS_MA
 mod account_mail_tests;
 #[cfg(test)]
 mod entity_identity_tests;
+pub(crate) mod feed_works;
 #[cfg(test)]
 mod notifications_tests;
 #[cfg(test)]

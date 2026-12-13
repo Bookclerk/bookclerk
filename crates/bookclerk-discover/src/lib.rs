@@ -19,6 +19,7 @@ mod availability;
 mod candidates;
 mod catalog_fill;
 mod catalog_search;
+mod edition_lookups;
 mod embed;
 mod entity_pages;
 /// Discover crate error types for shelves, embeddings, and catalog search.
@@ -67,6 +68,7 @@ pub use catalog_search::{
     catalog_search, catalog_search_page, catalog_search_with_field, CatalogSearchFilters,
     CatalogSearchHit, CatalogSearchPage, CatalogSearchPageOpts,
 };
+pub use edition_lookups::{isbn13, look_up_due_editions, LookupBatch};
 pub use embed::{
     bytes_to_vector, embed_dirty_works, embed_dirty_works_from, embed_text, is_stand_in,
     open_embedder, prune_vectors, serving_space, stand_in_space, text_for_wished_work,

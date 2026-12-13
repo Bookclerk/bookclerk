@@ -1,0 +1,4 @@
+{
+  "name": "search_names",
+  "arguments": { "text": "hob", "kind": "person", "match": "sound", "limit": 5 }
+}

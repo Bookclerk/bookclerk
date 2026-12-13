@@ -11,10 +11,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bookclerk_enrich::{
-    ChaptersAnswer, MetadataAnswer, MetadataProviders, ProvidedChapters, ProvidedRecord,
-    ProviderFailure,
+    ChaptersAnswer, EditionsAnswer, MetadataAnswer, MetadataProviders, ProvidedChapters,
+    ProvidedEditionGroup, ProvidedRecord, ProviderFailure,
 };
-use bookclerk_plugin_abi::{MetadataChaptersParams, MetadataLookupParams, MetadataSearchParams};
+use bookclerk_plugin_abi::{
+    MetadataChaptersParams, MetadataEditionsParams, MetadataLookupParams, MetadataSearchParams,
+};
 use tracing::warn;
 
 use crate::error::{IntegrationError, Result};
@@ -127,6 +129,23 @@ impl MetadataProviders for IntegrationRegistry {
         }
         answer
     }
+
+    async fn editions(&self, params: &MetadataEditionsParams) -> EditionsAnswer {
+        let mut answer = EditionsAnswer::default();
+        for integration in self.metadata_providers() {
+            match bounded(integration.metadata_editions(params.clone())).await {
+                Ok(Some(found)) => answer.groups.extend(found.groups.into_iter().map(|group| {
+                    ProvidedEditionGroup {
+                        provider: integration.plugin_key().to_string(),
+                        group,
+                    }
+                })),
+                Ok(None) => {}
+                Err(err) => failed(&mut answer.failures, integration.as_ref(), &err, "editions"),
+            }
+        }
+        answer
+    }
 }
 
 #[cfg(test)]
@@ -137,7 +156,8 @@ mod tests {
     use async_trait::async_trait;
     use bookclerk_enrich::MetadataProviders;
     use bookclerk_plugin_abi::{
-        DomainEvent, EventResult, MetadataChapter, MetadataChapters, MetadataChaptersParams,
+        DomainEvent, EventResult, Identifier, MetadataChapter, MetadataChapters,
+        MetadataChaptersParams, MetadataEditionGroup, MetadataEditions, MetadataEditionsParams,
         MetadataLookupParams, MetadataRecord, MetadataSearchParams,
     };
 
@@ -231,6 +251,29 @@ mod tests {
         ) -> Result<Vec<MetadataRecord>> {
             self.maybe_hang().await;
             self.records()
+        }
+
+        async fn metadata_editions(
+            &self,
+            params: MetadataEditionsParams,
+        ) -> Result<Option<MetadataEditions>> {
+            self.maybe_hang().await;
+            match self.mode {
+                Mode::Answers => Ok(Some(MetadataEditions {
+                    groups: params
+                        .identifiers
+                        .into_iter()
+                        .map(|identifier| MetadataEditionGroup {
+                            identifier,
+                            ..MetadataEditionGroup::default()
+                        })
+                        .collect(),
+                })),
+                Mode::Empty => Ok(None),
+                Mode::NotProvider => Ok(Some(MetadataEditions::default())),
+                Mode::Fails => Err(IntegrationError::message("boom")),
+                Mode::Hangs => unreachable!("hanging fakes never get here"),
+            }
         }
 
         async fn metadata_chapters(
@@ -378,6 +421,38 @@ mod tests {
         assert!(none.failures.is_empty());
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn editions_gather_every_answering_provider() {
+        let fake = |key, mode| Fake {
+            key,
+            mode,
+            calls: Arc::default(),
+        };
+        let providers = registry(vec![
+            fake("first", Mode::Answers),
+            fake("silent", Mode::Empty),
+            fake("broken", Mode::Fails),
+            fake("stuck", Mode::Hangs),
+            fake("second", Mode::Answers),
+        ]);
+        let params = MetadataEditionsParams {
+            identifiers: vec![Identifier {
+                value: "9780593135204".into(),
+                ..Identifier::default()
+            }],
+            media_kinds: Vec::new(),
+        };
+        let answer = providers.editions(&params).await;
+        let from: Vec<&str> = answer.groups.iter().map(|g| g.provider.as_str()).collect();
+        assert_eq!(from, ["first", "second"]);
+        let failed: Vec<&str> = answer
+            .failures
+            .iter()
+            .map(|f| f.provider.as_str())
+            .collect();
+        assert_eq!(failed, ["broken", "stuck"], "unsupported is not a failure");
+    }
+
     #[tokio::test]
     async fn default_methods_refuse() {
         struct Plain;
@@ -414,6 +489,13 @@ mod tests {
         ] {
             assert!(err.to_string().contains("does not provide metadata"));
         }
+        assert_eq!(
+            plain
+                .metadata_editions(MetadataEditionsParams::default())
+                .await
+                .expect("the default answers nothing"),
+            None
+        );
         assert!(!plain.supports_media_download());
         let err = plain
             .download_media(bookclerk_plugin_abi::MediaDownloadParams {

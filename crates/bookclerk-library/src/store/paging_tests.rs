@@ -363,6 +363,20 @@ async fn discover_candidates_are_read_whole_under_every_profile() {
                 profile.name()
             );
         }
+        // A window of the pool reads only the named products' rows.
+        let wanted: Vec<String> = (0..40).step_by(3).map(|i| format!("cand-{i:03}")).collect();
+        let mut asked = wanted.clone();
+        asked.push(String::from("not-in-the-pool"));
+        let window = store
+            .list_discover_candidates_for_products(&subject, &asked)
+            .await
+            .unwrap();
+        let mut keys: Vec<String> = window
+            .iter()
+            .map(|c| c.listing.product_id.clone())
+            .collect();
+        keys.sort();
+        assert_eq!(keys, wanted, "{}", profile.name());
     }
 }
 

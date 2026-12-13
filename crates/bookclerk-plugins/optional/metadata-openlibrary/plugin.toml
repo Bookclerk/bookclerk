@@ -7,7 +7,9 @@ entrypoints = ["metadata"]
 
 [media]
 works = ["book"]
-lists = ["print"]
+# Lookups describe print editions; `editions` also lists a work's audio
+# editions.
+lists = ["print", "audio"]
 
 [workerd]
 compatibility_date = "2026-08-01"
@@ -18,7 +20,7 @@ entrypoint = "default"
 
 [workerd.limits]
 cpu_ms = 10000
-# One `search.json` request per call.
+# One `search.json` request per call; two for `editions`.
 subrequests = 5
 
 # Emitted from `src/` by `npm run build`; CI fails when they drift.

@@ -45,7 +45,10 @@ description = "Sent in the User-Agent, as Open Library asks of API users. It let
 
 [media]
 works = ["book"]
-lists = ["print"]
+lists = [
+    "print",
+    "audio",
+]
 
 [capabilities.network]
 mode = "outbound"

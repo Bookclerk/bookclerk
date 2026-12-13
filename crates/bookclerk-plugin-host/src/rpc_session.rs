@@ -4714,12 +4714,23 @@ fn dispatch_db_call(
             let session = sessions.borrow().session(&target);
             // Holds the call's lane only until the adapter opens its reply;
             // the frames then cross as the caller reads them, beside the
-            // loop, under the stream slot the caller holds.
+            // loop, under the stream slot the caller holds. The adapter
+            // reads a small reply whole before answering, so the open is
+            // bounded by the query's deadline, as each later read is; a
+            // stream only reads, so leaving it changes nothing.
             let call = async move {
                 let _in_flight = in_flight;
-                match session {
-                    Some(s) => s.execute_streamed(request).await.map_err(map_abi),
-                    None => Err(target.not_open()),
+                tokio::select! {
+                    biased;
+                    () = crate::vat_admission::deadline_passes(deadline) => {
+                        Err(crate::vat_admission::deadline_exceeded())
+                    }
+                    out = async {
+                        match session {
+                            Some(s) => s.execute_streamed(request).await.map_err(map_abi),
+                            None => Err(target.not_open()),
+                        }
+                    } => out,
                 }
             };
             spawn_db_call(

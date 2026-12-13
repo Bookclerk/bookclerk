@@ -59,6 +59,13 @@ paths = ["examples/plugins-echo-native-rust/plugin.toml"]
 package = "bookclerk-cli"
 paths = ["docs/server/cli-reference.md"]
 
+# `the_worker_signs_in_with_the_seeded_visitor` checks the demo Worker's
+# visitor login against the seed's, and its password against the one the
+# bake script passes the seed.
+[[test_input]]
+package = "bookclerk-demo-seed"
+paths = ["packaging/demo/bake-seed.sh", "tools/demo/src/lifecycle.ts"]
+
 # The schema revision's installer test checks the operator script in the
 # database page.
 [[test_input]]
@@ -125,6 +132,8 @@ paths = [
     "fuzz/oracles/entity_listing.rs",
     "fuzz/corpus/feed_reply/**",
     "fuzz/oracles/feed_reply.rs",
+    "fuzz/corpus/metadata_editions_reply/**",
+    "fuzz/oracles/metadata_editions_reply.rs",
     "fuzz/corpus/fetch_format/**",
     "fuzz/oracles/fetch_format.rs",
     "fuzz/corpus/fetch_resume/**",

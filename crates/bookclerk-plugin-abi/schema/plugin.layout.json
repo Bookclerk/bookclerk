@@ -11683,6 +11683,154 @@
         }
       ]
     },
+    "MetadataEditionGroup": {
+      "name": "MetadataEditionGroup",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 4,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "identifier",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "Identifier"
+          },
+          "offset": 0
+        },
+        {
+          "name": "workIdentifiers",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "editions",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "MetadataRecord"
+            }
+          },
+          "offset": 2
+        },
+        {
+          "name": "otherIdentifiers",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 3
+        }
+      ]
+    },
+    "MetadataEditions": {
+      "name": "MetadataEditions",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "groups",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "MetadataEditionGroup"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "MetadataEditionsParams": {
+      "name": "MetadataEditionsParams",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "identifiers",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "mediaKinds",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "enum",
+              "name": "MediaKind"
+            }
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "MetadataEditionsReply": {
+      "name": "MetadataEditionsReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "MetadataEditions"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "MetadataFileParseParams": {
       "name": "MetadataFileParseParams",
       "file": "plugin.capnp",
@@ -12273,6 +12421,46 @@
           "type": {
             "kind": "struct",
             "name": "MetadataChaptersReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "MetadataProvider.editions$Params": {
+      "name": "MetadataProvider.editions$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "MetadataEditionsParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "MetadataProvider.editions$Results": {
+      "name": "MetadataProvider.editions$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "MetadataEditionsReply"
           },
           "offset": 0
         }
@@ -22344,6 +22532,12 @@
           "ordinal": 3,
           "params": "MetadataProvider.chapters$Params",
           "results": "MetadataProvider.chapters$Results"
+        },
+        {
+          "name": "editions",
+          "ordinal": 4,
+          "params": "MetadataProvider.editions$Params",
+          "results": "MetadataProvider.editions$Results"
         }
       ]
     },
@@ -23004,6 +23198,11 @@
       "file": "plugin.capnp",
       "value": 4096
     },
+    "maxMetadataEditionIds": {
+      "name": "maxMetadataEditionIds",
+      "file": "plugin.capnp",
+      "value": 50
+    },
     "maxMetadataFileBytes": {
       "name": "maxMetadataFileBytes",
       "file": "plugin.capnp",
@@ -23028,6 +23227,16 @@
       "name": "maxMetadataFileTextBytes",
       "file": "plugin.capnp",
       "value": 1024
+    },
+    "maxMetadataGroupEditions": {
+      "name": "maxMetadataGroupEditions",
+      "file": "plugin.capnp",
+      "value": 64
+    },
+    "maxMetadataGroupIdentifiers": {
+      "name": "maxMetadataGroupIdentifiers",
+      "file": "plugin.capnp",
+      "value": 512
     },
     "maxNetworkGrantEntries": {
       "name": "maxNetworkGrantEntries",

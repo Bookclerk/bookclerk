@@ -496,7 +496,57 @@ async fn staged_first_party_plugins_describe() {
             }
         }
 
-        if session.has_entrypoint(Entrypoint::Storefront) {
+        // A catalog-only storefront (no sign-in) publishes feeds and
+        // refuses everything else, search included: it must name valid
+        // feeds and refuse search as unsupported rather than fail.
+        let catalog_only = session.has_entrypoint(Entrypoint::Storefront)
+            && desc.portal_auth_mode == bookclerk_plugin_abi::PortalAuthMode::None;
+        if catalog_only {
+            let listed = match tokio::time::timeout(
+                STAGED_RPC_TIMEOUT,
+                session.storefront(|stub| async move { stub.list_feeds().await }),
+            )
+            .await
+            {
+                Err(_) => panic!(
+                    "{} list_feeds timed out after {STAGED_RPC_TIMEOUT:?}",
+                    plugin.manifest.id
+                ),
+                Ok(result) => result.unwrap_or_else(|e| {
+                    panic!("{} list_feeds must succeed: {e}", plugin.manifest.id)
+                }),
+            };
+            bookclerk_plugin_abi::validate_feed_list(&listed)
+                .unwrap_or_else(|e| panic!("{} list_feeds is invalid: {e}", plugin.manifest.id));
+            let params = SearchCatalogParams {
+                query: "test".into(),
+                region: "us".into(),
+                limit: 1,
+                page: 1,
+                sort: CatalogSort::Relevance,
+                field: CatalogField::Any,
+                language: None,
+            };
+            let refused = tokio::time::timeout(
+                STAGED_RPC_TIMEOUT,
+                session.storefront(move |stub| async move { stub.search_catalog(params).await }),
+            )
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "{} search_catalog timed out after {STAGED_RPC_TIMEOUT:?}",
+                    plugin.manifest.id
+                )
+            });
+            let Err(err) = refused else {
+                panic!("{} is catalog-only but answered search", plugin.manifest.id);
+            };
+            assert!(
+                err.to_string().to_ascii_lowercase().contains("unsupported"),
+                "{} refused search with {err}, not unsupported",
+                plugin.manifest.id
+            );
+        } else if session.has_entrypoint(Entrypoint::Storefront) {
             let params = SearchCatalogParams {
                 query: "test".into(),
                 region: "us".into(),

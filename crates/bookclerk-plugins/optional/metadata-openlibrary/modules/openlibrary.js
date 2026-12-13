@@ -61,17 +61,47 @@ export const SEARCH_FIELDS = [
 export class ProviderFailure extends Error {
     /** `PluginErrorCode` wire string (`invalid_params`, `unavailable`, ...). */
     code;
+    /** How long Open Library asked to be left alone, for `rate_limited`. */
+    retryAfterMs;
     /**
      * Creates a failure.
      *
      * @param code - `PluginErrorCode` wire string the host receives.
      * @param message - Operator-facing explanation; never holds a secret.
+     * @param retryAfterMs - For `rate_limited`, the wait Open Library asked for.
      */
-    constructor(code, message) {
+    constructor(code, message, retryAfterMs) {
         super(message);
         this.name = "ProviderFailure";
         this.code = code;
+        this.retryAfterMs = retryAfterMs;
     }
+}
+/** Longest `Retry-After` honoured, in milliseconds (the ABI's cap, five minutes). */
+export const MAX_RETRY_AFTER_MS = 300_000;
+/**
+ * Reads a `Retry-After` header: delay seconds or an HTTP date.
+ *
+ * @param value - The header value, when sent.
+ * @param now - Current time in milliseconds since the epoch.
+ * @returns The wait in milliseconds, capped at {@link MAX_RETRY_AFTER_MS},
+ *   or `undefined` when the header is absent or unreadable.
+ */
+export function retryAfterMs(value, now) {
+    if (value === null)
+        return undefined;
+    const trimmed = value.trim();
+    let wait;
+    if (/^\d{1,10}$/.test(trimmed)) {
+        wait = Number(trimmed) * 1000;
+    }
+    else {
+        const at = Date.parse(trimmed);
+        if (!Number.isFinite(at))
+            return undefined;
+        wait = Math.max(0, at - now);
+    }
+    return Math.min(wait, MAX_RETRY_AFTER_MS);
 }
 /**
  * Clamps a caller's `limit` to `1..=MAX_LIMIT`.
@@ -473,4 +503,296 @@ export function recordsFromSearch(body, request) {
             break;
     }
     return out;
+}
+/** Most ISBNs one `editions` call places; the ABI's `maxMetadataEditionIds`. */
+export const MAX_EDITION_IDS = 50;
+/** Most identifiers a group lists as the work's other editions; the ABI's cap. */
+export const MAX_GROUP_IDENTIFIERS = 512;
+/** Most audio editions a group lists; the ABI's `maxMetadataGroupEditions`. */
+export const MAX_GROUP_EDITIONS = 64;
+/**
+ * Fields the ISBN placement search asks for: per work, its key, title,
+ * authors and every edition's ISBN.
+ */
+export const PLACEMENT_FIELDS = ["key", "title", "author_name", "author_key", "isbn"];
+/**
+ * Fields the audio search asks for: per work, the edition Open Library
+ * matched to the format filter.
+ */
+export const AUDIO_FIELDS = [
+    "key",
+    "title",
+    "author_name",
+    "author_key",
+    "editions",
+    "editions.key",
+    "editions.title",
+    "editions.subtitle",
+    "editions.isbn",
+    "editions.format",
+    "editions.language",
+    "editions.publisher",
+    "editions.publish_date",
+    "editions.cover_i",
+];
+/** The `format:` filter that finds a work's audio editions. */
+export const AUDIO_FORMAT_QUERY = 'format:(audio OR "audio cd" OR audiobook OR "mp3 cd")';
+/**
+ * Converts a bare ISBN-10 to its ISBN-13 form (`978` prefix); an ISBN-13
+ * is returned unchanged.
+ *
+ * @param bare - An ISBN `normalizeIsbn` returned.
+ * @returns The ISBN-13.
+ */
+export function isbn13(bare) {
+    if (bare.length === 13)
+        return bare;
+    const body = `978${bare.slice(0, 9)}`;
+    let sum = 0;
+    for (const [i, digit] of [...body].entries())
+        sum += Number(digit) * (i % 2 === 0 ? 1 : 3);
+    return `${body}${(10 - (sum % 10)) % 10}`;
+}
+/**
+ * Plans the placement search an `editions` call makes: one `search.json`
+ * request for every asked ISBN (`q=isbn:(A OR B …)`), which answers each
+ * matching work with every edition's ISBN.
+ *
+ * @param identifiers - The identifiers the host asked about.
+ * @returns The asked ISBNs and the request.
+ * @throws {ProviderFailure} `invalid_params` when no identifier is given or
+ *   more than {@link MAX_EDITION_IDS} are.
+ */
+export function planEditions(identifiers) {
+    if (identifiers.length === 0) {
+        throw new ProviderFailure("invalid_params", "editions needs at least one identifier");
+    }
+    if (identifiers.length > MAX_EDITION_IDS) {
+        throw new ProviderFailure("invalid_params", `editions takes at most ${MAX_EDITION_IDS} identifiers`);
+    }
+    const asked = new Map();
+    for (const id of identifiers) {
+        if (id.scheme !== "isbn")
+            continue;
+        const bare = normalizeIsbn(id.value);
+        if (bare === undefined)
+            continue;
+        const key = isbn13(bare);
+        const same = asked.get(key) ?? [];
+        // A group answers one host identifier, so a repeated one is asked once.
+        if (same.some((o) => o.value === id.value && o.marketplace === id.marketplace))
+            continue;
+        asked.set(key, [...same, id]);
+    }
+    if (asked.size === 0)
+        return { asked };
+    const query = new URLSearchParams([
+        ["q", `isbn:(${[...asked.keys()].join(" OR ")})`],
+        ["fields", PLACEMENT_FIELDS.join(",")],
+        ["limit", String(asked.size)],
+    ]);
+    return { asked, url: `${ORIGIN}/search.json?${query.toString()}` };
+}
+/**
+ * The docs of a `search.json` body.
+ *
+ * @param body - Parsed JSON body.
+ * @returns The docs, empty when the body names none.
+ * @throws {ProviderFailure} `unavailable` when the body is not a search result.
+ */
+function searchDocs(body) {
+    const b = object(body);
+    if (b === undefined) {
+        throw new ProviderFailure("unavailable", "Open Library sent a response that is not a search result");
+    }
+    if (b.docs === undefined)
+        return [];
+    if (!Array.isArray(b.docs)) {
+        throw new ProviderFailure("unavailable", "Open Library sent a search result without a docs list");
+    }
+    return b.docs;
+}
+/**
+ * Maps the placement search's answer to the works holding asked ISBNs.
+ *
+ * A work is kept only when its ISBN list holds an asked ISBN, compared in
+ * ISBN-13 form; an ISBN two works both claim goes to the first. The other
+ * ISBNs are kept up to {@link MAX_GROUP_IDENTIFIERS}, asked ones first.
+ *
+ * @param body - Parsed JSON body.
+ * @param asked - The asked ISBN-13s.
+ * @returns The placed works in Open Library's order.
+ * @throws {ProviderFailure} `unavailable` when the body is not a search result.
+ */
+export function worksFromPlacement(body, asked) {
+    const out = [];
+    const claimed = new Set();
+    for (const doc of searchDocs(body)) {
+        const d = object(doc);
+        if (d === undefined)
+            continue;
+        const work = typeof d.key === "string" ? normalizeOlid(d.key, "W") : undefined;
+        const title = text(d.title);
+        if (work === undefined || title === undefined || out.some((w) => w.work === work))
+            continue;
+        const all = new Set();
+        for (const raw of Array.isArray(d.isbn) ? d.isbn : []) {
+            const s = text(raw);
+            const bare = s === undefined ? undefined : normalizeIsbn(s);
+            if (bare !== undefined)
+                all.add(isbn13(bare));
+        }
+        const askedIsbns = [...all].filter((isbn) => asked.has(isbn) && !claimed.has(isbn));
+        if (askedIsbns.length === 0)
+            continue;
+        for (const isbn of askedIsbns)
+            claimed.add(isbn);
+        const isbns = [...askedIsbns, ...[...all].filter((isbn) => !askedIsbns.includes(isbn))];
+        out.push({
+            work,
+            title,
+            credits: authorCredits(d.author_name, d.author_key),
+            isbns: isbns.slice(0, MAX_GROUP_IDENTIFIERS),
+            askedIsbns,
+        });
+    }
+    return out;
+}
+/**
+ * Plans the audio search: one `search.json` request for every placed work,
+ * filtered to audio formats. Open Library answers each work with the one
+ * audio edition that best matches.
+ *
+ * @param works - Open Library work ids, at most {@link MAX_EDITION_IDS}.
+ * @returns The request URL, or `undefined` when there is no work.
+ */
+export function planAudioEditions(works) {
+    if (works.length === 0)
+        return undefined;
+    const keys = works.slice(0, MAX_EDITION_IDS).map((w) => `/works/${w}`);
+    const query = new URLSearchParams([
+        ["q", `key:(${keys.join(" OR ")}) AND ${AUDIO_FORMAT_QUERY}`],
+        ["fields", AUDIO_FIELDS.join(",")],
+        ["limit", String(keys.length)],
+    ]);
+    return `${ORIGIN}/search.json?${query.toString()}`;
+}
+/**
+ * Whether an Open Library `format` value names an audio carrier.
+ *
+ * @param format - The edition's format text.
+ * @returns `true` for audio CDs, MP3 CDs, cassettes, audiobooks and sound
+ *   recordings.
+ */
+export function isAudioFormat(format) {
+    return /audio|mp3|cassette|sound ?recording/i.test(format);
+}
+/**
+ * Maps the audio search's answer to one audio edition record per work.
+ *
+ * An edition is kept only when its own `format` names an audio carrier, so
+ * a loose match on the filter cannot list a print edition as audio. The
+ * record carries the edition id, its ISBNs and the work id, so the host
+ * places it under the same work.
+ *
+ * @param body - Parsed JSON body.
+ * @returns Audio edition records by Open Library work id.
+ * @throws {ProviderFailure} `unavailable` when the body is not a search result.
+ */
+export function audioEditionsFromSearch(body) {
+    const out = new Map();
+    for (const doc of searchDocs(body)) {
+        const d = object(doc);
+        if (d === undefined)
+            continue;
+        const work = typeof d.key === "string" ? normalizeOlid(d.key, "W") : undefined;
+        const ed = matchedEdition(d);
+        const edition = typeof ed?.key === "string" ? normalizeOlid(ed.key, "M") : undefined;
+        if (work === undefined || ed === undefined || edition === undefined)
+            continue;
+        const format = texts(ed.format, 4).find(isAudioFormat);
+        if (format === undefined)
+            continue;
+        const title = text(ed.title) ?? text(d.title);
+        if (title === undefined)
+            continue;
+        const identifiers = [
+            { scheme: "openLibraryEdition", value: edition },
+            { scheme: "openLibraryWork", value: work },
+        ];
+        const isbns = new Set();
+        for (const raw of Array.isArray(ed.isbn) ? ed.isbn : []) {
+            const s = text(raw);
+            const bare = s === undefined ? undefined : normalizeIsbn(s);
+            if (bare === undefined)
+                continue;
+            isbns.add(isbn13(bare));
+            if (isbns.size >= MAX_IDS_PER_SCHEME)
+                break;
+        }
+        for (const isbn of isbns)
+            identifiers.push({ scheme: "isbn", value: isbn });
+        const record = {
+            title,
+            url: `${ORIGIN}/books/${edition}`,
+            abridgement: "unknown",
+            workKind: "book",
+            expressionKind: "narration",
+            mediaKind: "audio",
+            identifiers,
+            credits: authorCredits(d.author_name, d.author_key),
+            seriesEntries: [],
+            genres: [],
+        };
+        const subtitle = text(ed.subtitle);
+        if (subtitle !== undefined && subtitle !== title)
+            record.subtitle = subtitle;
+        const cover = coverUrl(ed.cover_i);
+        if (cover !== undefined)
+            record.coverUrl = cover;
+        const publisher = texts(ed.publisher, 1)[0];
+        if (publisher !== undefined)
+            record.publisher = publisher;
+        const published = texts(ed.publish_date, 1)[0];
+        if (published !== undefined)
+            record.publishedAt = published;
+        const language = texts(ed.language, 1)[0];
+        if (language !== undefined)
+            record.language = language;
+        const list = out.get(work) ?? [];
+        if (list.length < MAX_GROUP_EDITIONS)
+            list.push(record);
+        out.set(work, list);
+    }
+    return out;
+}
+/**
+ * Builds the `editions` groups from the two searches' answers.
+ *
+ * Every host identifier for an asked ISBN a work holds gets a group naming
+ * the work, its audio editions (when audio was wanted), and the work's
+ * other ISBNs, the asked one left out.
+ *
+ * @param plan - The asked ISBNs.
+ * @param works - The placed works.
+ * @param audio - Audio edition records by work id; empty when audio was not asked for.
+ * @returns The groups, at most one per host identifier.
+ */
+export function editionGroups(plan, works, audio) {
+    const groups = [];
+    for (const work of works) {
+        for (const isbn of work.askedIsbns) {
+            for (const identifier of plan.asked.get(isbn) ?? []) {
+                groups.push({
+                    identifier,
+                    workIdentifiers: [{ scheme: "openLibraryWork", value: work.work }],
+                    editions: audio.get(work.work) ?? [],
+                    otherIdentifiers: work.isbns
+                        .filter((other) => other !== isbn)
+                        .map((value) => ({ scheme: "isbn", value })),
+                });
+            }
+        }
+    }
+    return groups;
 }

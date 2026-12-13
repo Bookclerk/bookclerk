@@ -2792,7 +2792,8 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    Descriptors are read in keyset pages within the database plugin's
    result limits.
 2. It reads each feed through the store-call cache like any other store
-   call (one call key per feed and region), up to 100 entries. A feed's
+   call (one call key per feed and region), up to 100 entries (audio
+   entries and work recommendations together). A feed's
    answer is reused for as long as its `refreshEveryHours` says (never
    under a day, at most 30 days); a feed that declares none is read
    daily. Each page is a call: a feed reads no more pages than the
@@ -2816,8 +2817,46 @@ A storefront that declares `catalog.feeds` publishes ranked lists (see
    page with no audio entries is stored as an empty answer, so its old
    entries leave the shelf at once. A store answer whose cache write fails
    leaves the fetch incomplete too, so the saved candidates stay. Each audio entry becomes a candidate whose origin is
-   `on {feed title}` and whose `rank_hint` is its list rank. Print and
-   ebook entries are skipped until feed entries are matched as works.
+   `on {feed title}` and whose `rank_hint` is its list rank. A print or
+   ebook entry recommends its work instead: a finished read writes each
+   entry that carries a valid ISBN to `store_feed_works` (position, rank,
+   ISBN-13, title and authors), and an entry without one is no
+   recommendation. The ISBN also joins the
+   [edition lookup queue](#edition-lookups).
+3. For a feed work whose lookup has found audio editions, a store that
+   declares ISBN lookup is asked `catalog_detail_by_isbn` for each audio
+   ISBN (at most 200 ISBNs read per fetch, at most 12 new calls per
+   fetch, each reserved against the allowance like any store call, and
+   keyed by store and ISBN so the store-call cache answers repeats). A
+   hit becomes a candidate with origin `on {feed title}` and the work's
+   list rank as its `rank_hint`. An empty complete answer is cached too,
+   so a store that does not sell the edition is not asked again until
+   the cache entry expires.
+
+#### Edition lookups
+
+A print bestseller names a print ISBN; Discover shows audio. The
+`edition_lookup` job (see [Jobs](jobs.md)) turns each queued ISBN into
+a work of the book model and its audio editions:
+
+1. `edition_lookups` holds one row per ISBN, written as `queued` when a
+   feed first names it. A sweep every 10 minutes queues the job when a
+   row is due, so a new feed entry is looked up within about 10 minutes.
+2. Each batch asks the metadata providers' `editions` method (see
+   [Metadata providers](../plugins/abi.md#metadata-providers)) for 50
+   due ISBNs with the audio media kind, at most 20 batches per job with
+   a 2-second pause between them. The job stops early when a whole batch
+   fails, such as when every provider is rate limited.
+3. An answer that places the ISBN in an edition group with work
+   identifiers creates or finds the catalog work the same way a wished
+   listing does (by strong identifiers, never by title), records the
+   provider's work ids in `work_identifiers`, and stores up to 16 audio
+   ISBNs of the group. The row becomes `placed` and is looked up again
+   after 30 days.
+4. A clean answer without a group is a miss, and a failed answer is
+   retried. Both back off from one minute, doubling per attempt, up to
+   one hour. A failed refresh of a placed row keeps its work and audio
+   ISBNs.
 
 The `discover recommend` CLI path, which ranks without the stored pool,
 reads the same feeds straight from each store that answers them and
@@ -2833,7 +2872,9 @@ The rank job then builds one shelf per stored feed,
 `from_<store>`, such as `feed:chirp:top-deals`), titled with the feed's
 title and subtitled with its publisher. A recommendation sits on the
 shelf when its card's edition, or any of the store editions merged into
-the card, is an entry of the feed's last answer, as long as that answer
+the card, is an entry of the feed's last answer, when the card's work is
+a feed work's placed work, or when its edition's ISBN is one of a feed
+work's audio ISBNs, as long as that answer
 is no older than the feed's refresh interval plus two days; its place is the lowest rank among them. The shelf
 keeps the list's order: no series cap and no reordering for the first
 screen (the first six titles may repeat a title an earlier shelf opened

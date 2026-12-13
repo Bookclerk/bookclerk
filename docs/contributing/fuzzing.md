@@ -61,6 +61,7 @@ boundary extends it.
 | `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it streams by role, how many there are, and each file's key and validator | `bookclerk-plugin-abi::validate_plain_fetch` |
 | `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
 | `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
+| `metadata_editions_reply` | A metadata provider's `editions` reply: how many groups it answers against the ISBNs asked, each group's asked identifier answered once, the carriers of its editions against the media kinds asked, and how many identifiers and editions each group carries | `bookclerk-plugin-abi::validate_metadata_editions` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
@@ -589,6 +590,19 @@ only that. The others check:
   not the cursor asked for. An accepted reply round-trips through the
   codec and is accepted again. The shared oracle is
   `fuzz/oracles/feed_reply.rs`, replayed from `bookclerk-plugin-abi`.
+- **`metadata_editions_reply`**: byte 0 picks how many of four fixed
+  ISBNs the host asked about (`byte % 5`), byte 1 whether it asked for
+  audio editions only (odd) or any carrier (even), and the rest is the
+  `MetadataEditions` message. The host accepts it exactly when an
+  independent check agrees: no more groups than ISBNs asked, each group
+  names an asked ISBN that no other group repeats, at most
+  `MAX_METADATA_GROUP_IDENTIFIERS` work and other identifiers and
+  `MAX_METADATA_GROUP_EDITIONS` editions, each edition with a carrier the
+  request allows and at least one identifier, and every identifier a
+  trimmed value of 1 to 64 bytes with no control character. An accepted
+  reply round-trips through the codec and is accepted again. The shared
+  oracle is `fuzz/oracles/metadata_editions_reply.rs`, replayed from
+  `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration
   that fetches audio: the carrier is audio, there are at most 512 files,
@@ -2336,6 +2350,31 @@ The tests and corpora live in `tools/catalog/` (see the
     a 32-bit scale that is neither 0 nor infinite) accepts exactly the
     same lines and yields the same key and values, which quantize within
     the int8 range.
+- **MCP requests** (`parseMcpRequest` in `mcp-request.ts`, tool arguments
+  in `checkToolCall` in `mcp-tools.ts`). It reads the JSON-RPC body of an
+  MCP POST and the `Mcp-Method`, `Mcp-Name` and `MCP-Protocol-Version`
+  headers that must agree with it.
+  - Test and corpus: `mcp-request.fuzz.test.ts`, `corpus/mcp_request/`.
+  - Oracle: an independent reading of the 2026-07-28 transport rules
+    gives the same outcome (call, notification or refusal) and, for a
+    refusal, the same JSON-RPC code and HTTP status; headers are compared
+    after base64 decoding.
+  - Tool arguments: `mcp-tools.fuzz.test.ts`, `corpus/mcp_tool_call/`.
+    An independent reading of each tool's argument names, types and
+    lengths, and of catalog ids by their own alphabet, accepts exactly the
+    same calls with the same values; identifier values and name requests
+    go to `normalize` and `parseNameRequest`, fuzzed above against their
+    own oracles. No argument may make `checkToolCall` throw.
+- **Wikidata dump lines** (`parseEntityLine`, `mayBeBook`,
+  `entityIdHint` and `parseBookLine` in `wikidata-dump.ts`). They read
+  each line of Wikidata's JSON dump, which `scripts/filter-wikidata.ts`
+  and the Wikidata import filter.
+  - Test and corpus: `wikidata-line.fuzz.test.ts`, `corpus/wikidata_line/`.
+  - Oracle: a separate walk of the same JSON re-derives the id, the
+    authors and the normalized identifiers; every string and list stays
+    within its cap and every other value has its one spelling; the text
+    checks never name another id than the parser or keep a line that is
+    not a book.
 - **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
   It reads the `Content-Range` header of each range of the dump the import
   fetches.
@@ -2684,10 +2723,12 @@ inputs live in `tools/demo/src/routes.ts`, `src/inputs.ts`,
   `Secure` and has no control characters. A portal session only when
   exactly one well-formed value is set.
 - **Container JSON answers** (`decodeConnections`, `decodeClaimTicket`,
-  `decodeInstances`, `decodeDiscoverReady`). Corpora `connections/`,
-  `claim_ticket/`, `plugin_instances/`, `discover_status/`. Oracle:
+  `decodeOwnerId`, `decodeInstances`, `decodeDiscoverReady`). Corpora
+  `connections/`, `claim_ticket/`, `owner_id/`, `plugin_instances/`,
+  `discover_status/`. Oracle:
   connections deduplicated, bounded and well-formed; a claim ticket only
-  when well-formed; only wanted default plugin instances with well-formed
+  when well-formed; the visitor's id only from the first user with its
+  login and the Owner role, when that id is a positive safe integer; only wanted default plugin instances with well-formed
   ids, the first per plugin, on a well-formed node id, marked deployed
   only when that instance has a `present` row for that node; a shelves-ready flag
   only when `ready` is a boolean in an object.
@@ -2949,6 +2990,39 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   explicit-stack pre-order walk of the body, down to `MAX_DEPTH` and up to
   `MAX_CHAPTERS`. `found` exactly when that walk finds any. Durations are
   positive safe integers.
+- **Open Library edition placement** (`worksFromPlacement` and
+  `audioEditionsFromSearch`, which answer `editions`). Corpora
+  `fuzz/placement_response/` and `fuzz/audio_response/`, replayed in
+  pairs. Oracle: a body is refused exactly when it is not an object or
+  its `docs` is not a list. Each work appears once and is named in the
+  body, each asked ISBN is placed at most once and only when asked, ISBN
+  lists stay within the group cap without repeats, audio records are
+  narrations whose edition id is named in the body, and the groups built
+  from both answers pass the host's own `editions` checks.
+
+### Bestseller lists guest
+
+The `bestsellers` storefront reads two upstream lists inside the jailed
+isolate: the New York Times Books API's JSON and the American Booksellers
+Association's IndieBound bestseller page (HTML). What reaches the host is
+a feed page the [`feed_reply`](#rust-boundaries) target already covers, so
+these readers guard the entries the guest returns. `test/fuzz.test.ts`
+replays the corpora and runs seeded mutation fuzzing (on the parsed JSON
+tree and on the text) in `npm test` (the `workerd_guests` check).
+`FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
+
+- **NYT lists** (`nytList` in
+  `crates/bookclerk-plugins/optional/feeds-bestsellers/src/nyt.ts`).
+  Corpus `fuzz/nyt_response/`.
+- **IndieBound lists** (`abaLists` in `src/aba.ts`), read only up to
+  `MAX_PAGE_BYTES`. Corpus `fuzz/aba_page/`.
+
+Oracle for both, read from the input and the host's feed rules: at most
+`MAX_ENTRIES` entries, ranks that start at 1 and never go down, each
+ISBN-13 once, with a valid check digit and present in the input, trimmed
+text within `MAX_TEXT` bytes with no control character, a non-empty
+title, positive previous ranks and weeks on the list, `https://` covers,
+and each entry becoming a print feed entry that names only its ISBN.
 
 ### Media download guest
 
@@ -3429,6 +3503,25 @@ instead of fuzzing with the stock lookup. Bump the image as described in
 The build config lives in `.clusterfuzzlite/` (`Dockerfile`, `build.sh`,
 `project.yaml`). `build.sh` packages every target `cargo fuzz list`
 reports.
+
+### Build disk use
+
+Every fuzz job builds all targets, and each sanitized binary carries debug
+info for every crate it links, so the binaries together take most of a
+GitHub-hosted runner's disk. Two measures keep the build inside it:
+
+1. Before each build, `.github/actions/cflite-free-disk` removes
+   preinstalled SDKs the fuzz jobs never use (.NET, Android, Haskell and the
+   CodeQL bundle). The removal runs in the background while the build
+   compiles, so it adds no time.
+2. Once `cargo fuzz build` finishes, `build.sh` sets the binaries aside,
+   deletes the rest of the build tree, and then moves each binary into `$OUT`
+   instead of copying it, so a binary is never on disk twice for long.
+
+`build.sh` prints the free space before and after this, so a job log shows
+how close the build came to the limit. `scripts/tests/test_fuzz_crash_triage.py`
+fails when a fuzz build in `cflite-pr.yml` or `cflite-batch.yml` does not
+free disk first.
 
 The scheduled **workerd pin bump** job
 (`.github/workflows/workerd-pin-bump.yml`) also compiles

@@ -287,6 +287,13 @@ const maxTxnLockNameBytes :UInt32 = 64;
 # Longest wait one `AdapterDatabaseSession.awaitNotifications` may ask for,
 # in milliseconds; a longer `waitMs` is shortened to this.
 const maxNotificationWaitMs :UInt32 = 30000;
+# Most identifiers one `MetadataProvider.editions` call asks about.
+const maxMetadataEditionIds :UInt32 = 50;
+# Most editions one `MetadataEditionGroup` lists.
+const maxMetadataGroupEditions :UInt32 = 64;
+# Most identifiers in one `MetadataEditionGroup.workIdentifiers` or
+# `otherIdentifiers`.
+const maxMetadataGroupIdentifiers :UInt32 = 512;
 # Plugin `databaseMigrations` is a startup-time scalar (not a stream). Count is
 # `maxListPage`. Each SQL text is `maxScalarBytes`. Ops-per-migration, total
 # operations across the registration, and the aggregate UTF-8 bytes of ids +
@@ -2056,6 +2063,13 @@ interface MetadataProvider {
   chapters @3 (
       params :MetadataChaptersParams  # Identifiers of one edition.
   ) -> (result :MetadataChaptersReply);
+  # For each asked identifier, the work it belongs to and that work's other
+  # editions: the host uses it to place a print or ebook ISBN from a
+  # bestseller list under a work and find the work's audio editions. A
+  # provider that does not answer it keeps the default `unsupported`.
+  editions @4 (
+      params :MetadataEditionsParams  # Identifiers to place and carriers wanted.
+  ) -> (result :MetadataEditionsReply);
 }
 
 # `mediaDownload` entrypoint: downloads public media (cover images and
@@ -4312,6 +4326,52 @@ struct MetadataChaptersReply {
   union {
     # Success: chapter layout or not-found marker.
     ok @0 :MetadataChapters;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `MetadataProvider.editions`.
+struct MetadataEditionsParams {
+  # Identifiers to place, at most `maxMetadataEditionIds`; never empty. A
+  # provider answers the schemes it serves (ISBN for Open Library) and
+  # leaves the rest out of its reply.
+  identifiers @0 :List(Identifier);
+  # Carriers the host wants listed in `MetadataEditionGroup.editions`; empty
+  # means every carrier.
+  mediaKinds @1 :List(MediaKind);
+}
+
+# What a provider knows about the work one asked identifier belongs to.
+struct MetadataEditionGroup {
+  # The asked identifier this group answers, as the host sent it.
+  identifier @0 :Identifier;
+  # Identifiers naming the work (an Open Library work id); empty when the
+  # provider knows the identifier but not its work. At most
+  # `maxMetadataGroupIdentifiers`.
+  workIdentifiers @1 :List(Identifier);
+  # Editions of that work in a wanted carrier, each with its `mediaKind`
+  # set and its own identifiers; at most `maxMetadataGroupEditions`. The
+  # asked edition itself may be among them.
+  editions @2 :List(MetadataRecord);
+  # Identifiers of the work's other editions whose carrier the provider does
+  # not know; the host may ask storefronts about them. At most
+  # `maxMetadataGroupIdentifiers`.
+  otherIdentifiers @3 :List(Identifier);
+}
+
+# Success payload of `MetadataProvider.editions`.
+struct MetadataEditions {
+  # One group per asked identifier the provider could place, in any order;
+  # an identifier it knows nothing about has no group.
+  groups @0 :List(MetadataEditionGroup);
+}
+
+# Result union of `MetadataProvider.editions`.
+struct MetadataEditionsReply {
+  union {
+    # Success: the groups the provider could place.
+    ok @0 :MetadataEditions;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

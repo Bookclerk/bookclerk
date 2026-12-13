@@ -1642,8 +1642,18 @@ async fn fetch_one_store(
     };
     calls += usize::from(listed);
     complete &= feeds_known;
+    // The audio editions of other stores' work recommendations (a
+    // bestseller list's print entries), asked of a store that looks any
+    // ISBN up.
+    let isbn_asks = if source.answers_catalog_detail_by_isbn() {
+        feed_isbn_asks(library, region).await
+    } else {
+        Vec::new()
+    };
+    let isbn_key = |isbn: &str| call_key(key, "isbn", &[isbn]);
     let planned: Vec<String> = std::iter::once(deal_key.clone())
         .chain(feeds.iter().map(|feed| feed.call_key.clone()))
+        .chain(isbn_asks.iter().map(|ask| isbn_key(&ask.isbn)))
         .chain(asks.iter().map(|ask| match ask {
             Ask::Seed(seed) => seed_key(&seed.seed),
             Ask::Genre(genre) => starter_key(genre),
@@ -1732,6 +1742,18 @@ async fn fetch_one_store(
                 .await;
                 let read = read?;
                 finished.store(read.finished, std::sync::atomic::Ordering::Relaxed);
+                // The list's print and ebook entries are work
+                // recommendations: recorded with the answer, their ISBNs
+                // queued for the edition lookup. A failed write costs only
+                // those entries until the next read.
+                if read.finished {
+                    if let Err(err) = library
+                        .replace_store_feed_works(&feed.call_key, &read.works, Utc::now())
+                        .await
+                    {
+                        tracing::debug!(store = %id, error = %err, "feed works write failed");
+                    }
+                }
                 emptied.store(read.hits.is_empty(), std::sync::atomic::Ordering::Relaxed);
                 // A read stopped before its end is no answer: storing its
                 // prefix would replace the whole list for the feed's
@@ -1778,6 +1800,62 @@ async fn fetch_one_store(
             None if asked => complete = false,
             None => {}
         }
+    }
+    // The work recommendations' audio editions, best rank first. A cached
+    // answer costs no call; at most FEED_ISBN_CALLS new ones are made.
+    let mut isbn_calls = 0usize;
+    for ask in &isbn_asks {
+        let ask_key = isbn_key(&ask.isbn);
+        let can_ask = calls < budget
+            && isbn_calls < FEED_ISBN_CALLS
+            && started.elapsed() < STORE_FETCH_DEADLINE;
+        if !can_ask && !cache.holds(&ask_key) {
+            continue;
+        }
+        let (answer, asked) = cached_or_call(
+            library,
+            &store,
+            &mut cache,
+            &ask_key,
+            STORE_CALL_TIMEOUT,
+            || async {
+                let found = source.catalog_detail_by_isbn(&ask.isbn).await?;
+                Ok(found
+                    .into_iter()
+                    .filter(|hit| hit.media_kind == bookclerk_source::records::MediaKind::Audio)
+                    .map(|mut hit| {
+                        hit.origin = feed_origin(&ask.title);
+                        hit.rank_hint = Some(ask.rank);
+                        hit
+                    })
+                    .collect())
+            },
+        )
+        .await;
+        calls += usize::from(asked);
+        isbn_calls += usize::from(asked);
+        let Some(answer) = answer else {
+            // A call that failed or timed out keeps the fetch incomplete,
+            // so the subject's saved candidates stay.
+            if asked {
+                complete = false;
+            }
+            continue;
+        };
+        // An answer whose pooling or cache write fell short keeps the
+        // fetch incomplete, so the subject's saved candidates stay.
+        complete &= answer.complete;
+        let hits = answer.candidates;
+        // A store that does not sell the ISBN answers nothing: that answer
+        // is kept like any other, so the store is not asked again until it
+        // ages out.
+        if asked && answer.complete && hits.is_empty() {
+            if let Err(err) = library.put_discover_store_call(&ask_key, &id, &[]).await {
+                tracing::debug!(store = %id, error = %err, "empty ISBN answer write failed");
+            }
+        }
+        answered += usize::from(!hits.is_empty());
+        out.extend(hits.into_iter().filter(|p| keep(p)));
     }
     // What the subject follows, from the pool: no store call, and the
     // catalog fill keeps those listings current.
@@ -1878,6 +1956,74 @@ pub(crate) const FEED_MAX_PAGES: usize = 5;
 /// The origin a feed entry's candidate carries: the list it is on.
 fn feed_origin(title: &str) -> String {
     format!("on {title}")
+}
+
+/// Most new ISBN lookups one store fetch makes for the audio editions of
+/// work recommendations; the rest are asked on later fetches.
+const FEED_ISBN_CALLS: usize = 12;
+
+/// Most audio ISBNs of work recommendations one store fetch considers.
+const FEED_ISBN_MAX: usize = 200;
+
+/// One audio ISBN of a work recommendation, with the best rank of the
+/// entries it is an edition of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FeedIsbn {
+    /// The audio edition's ISBN-13.
+    isbn: String,
+    /// The best rank on a list of an entry it is an edition of.
+    rank: u32,
+    /// That list's title, the candidate's origin.
+    title: String,
+}
+
+/// The audio ISBNs the edition lookup found for the print and ebook
+/// entries of every store's feeds in `region`, best rank first, at most
+/// [`FEED_ISBN_MAX`]. A failed read gives none, which costs only those
+/// candidates.
+async fn feed_isbn_asks(library: &LibraryStore, region: &str) -> Vec<FeedIsbn> {
+    let feeds = match library.store_feeds(region).await {
+        Ok(feeds) => feeds,
+        Err(err) => {
+            tracing::debug!(error = %err, "store feeds read failed");
+            return Vec::new();
+        }
+    };
+    let titles: HashMap<&str, &str> = feeds
+        .iter()
+        .map(|f| (f.call_key.as_str(), f.title.as_str()))
+        .collect();
+    let keys: Vec<String> = feeds.iter().map(|f| f.call_key.clone()).collect();
+    let works = match library.store_feed_works(&keys).await {
+        Ok(works) => works,
+        Err(err) => {
+            tracing::debug!(error = %err, "feed works read failed");
+            return Vec::new();
+        }
+    };
+    let mut best: HashMap<String, FeedIsbn> = HashMap::new();
+    for work in &works {
+        let Some(title) = titles.get(work.call_key.as_str()) else {
+            continue;
+        };
+        for isbn in &work.audio_isbns {
+            let ask = FeedIsbn {
+                isbn: isbn.clone(),
+                rank: work.entry.rank,
+                title: (*title).to_string(),
+            };
+            match best.get(isbn) {
+                Some(have) if have.rank <= ask.rank => {}
+                _ => {
+                    best.insert(isbn.clone(), ask);
+                }
+            }
+        }
+    }
+    let mut out: Vec<FeedIsbn> = best.into_values().collect();
+    out.sort_by(|a, b| (a.rank, &a.isbn).cmp(&(b.rank, &b.isbn)));
+    out.truncate(FEED_ISBN_MAX);
+    out
 }
 
 /// The feeds `source` publishes in `region`: the stored list while it is
@@ -2059,7 +2205,9 @@ fn feed_shelf_age(feed: &bookclerk_library::StoreFeed) -> chrono::Duration {
 }
 
 /// The stores' feeds in `region` as Discover shelves, each with the ranks
-/// of the store editions among `stored` that it lists. A feed whose
+/// of the store editions among `stored` that it lists and of the works its
+/// print and ebook entries were placed under (an audio edition of such an
+/// entry, found by ISBN, takes its rank too). A feed whose
 /// entries are older than [`feed_shelf_age`] has no shelf. A failed read
 /// gives no feed shelves, which costs only those shelves.
 async fn feed_shelves(
@@ -2095,6 +2243,40 @@ async fn feed_shelves(
             }
         }
     }
+    // The work recommendations recorded with the feeds' answers. A failed
+    // read costs only their ranks.
+    let call_keys: Vec<String> = feeds.iter().map(|f| f.call_key.clone()).collect();
+    let feed_works = library
+        .store_feed_works(&call_keys)
+        .await
+        .unwrap_or_else(|err| {
+            tracing::debug!(error = %err, "feed works read failed");
+            Vec::new()
+        });
+    let mut works_of: HashMap<&str, Vec<&bookclerk_library::PlacedFeedWork>> = HashMap::new();
+    for work in &feed_works {
+        works_of
+            .entry(work.call_key.as_str())
+            .or_default()
+            .push(work);
+    }
+    // The store editions each ISBN names among the stored listings, so an
+    // audio edition the lookup found for an entry takes the entry's rank
+    // even where the resolver placed it under another work.
+    let mut by_isbn: HashMap<String, Vec<(&str, &str)>> = HashMap::new();
+    for row in stored {
+        if let Some(isbn) = row
+            .listing
+            .isbn
+            .as_deref()
+            .and_then(crate::edition_lookups::isbn13)
+        {
+            by_isbn
+                .entry(isbn)
+                .or_default()
+                .push((row.source.as_str(), row.listing.product_id.as_str()));
+        }
+    }
     // The store edition each stored listing is.
     let editions: HashMap<&str, (&str, &str)> = stored
         .iter()
@@ -2122,17 +2304,45 @@ async fn feed_shelves(
                 .and_modify(|have: &mut u32| *have = (*have).min(rank))
                 .or_insert(rank);
         }
+        let mut work_ranks: HashMap<String, u32> = HashMap::new();
+        for work in works_of.get(feed.call_key.as_str()).into_iter().flatten() {
+            let rank = work.entry.rank;
+            if let Some(work_id) = &work.work_id {
+                work_ranks
+                    .entry(work_id.clone())
+                    .and_modify(|have| *have = (*have).min(rank))
+                    .or_insert(rank);
+            }
+            for edition in work
+                .audio_isbns
+                .iter()
+                .filter_map(|i| by_isbn.get(i))
+                .flatten()
+            {
+                ranks
+                    .entry((edition.0.to_string(), edition.1.to_string()))
+                    .and_modify(|have: &mut u32| *have = (*have).min(rank))
+                    .or_insert(rank);
+            }
+        }
         Some(crate::shelves::FeedShelf {
             id: crate::shelves::FeedShelf::shelf_id(&feed.source, &feed.feed_id),
             title: feed.title,
             subtitle: Some(feed.attribution_label),
             ranks,
+            work_ranks,
         })
     }) {
         if let Some(have) = shelves.iter_mut().find(|have| have.id == shelf.id) {
             for (edition, rank) in shelf.ranks {
                 have.ranks
                     .entry(edition)
+                    .and_modify(|r| *r = (*r).min(rank))
+                    .or_insert(rank);
+            }
+            for (work, rank) in shelf.work_ranks {
+                have.work_ranks
+                    .entry(work)
                     .and_modify(|r| *r = (*r).min(rank))
                     .or_insert(rank);
             }
@@ -2159,6 +2369,9 @@ fn feed_kind_name(kind: bookclerk_plugin_abi::FeedKind) -> &'static str {
 struct FeedRead {
     /// The audio entries read, as catalog hits in rank order.
     hits: Vec<CatalogHit>,
+    /// The print and ebook entries with an ISBN, as work recommendations
+    /// in rank order ([`feed_work`]).
+    works: Vec<bookclerk_library::FeedWork>,
     /// True when the read reached the feed's last page, the entry cap or
     /// the page cap ([`FEED_MAX_PAGES`], the most of any list Discover
     /// reads); false when the caller's page budget, the allowance or the
@@ -2168,8 +2381,9 @@ struct FeedRead {
 
 /// Reads up to [`FEED_MAX_ENTRIES`] entries of `feed`, page by page, as
 /// catalog hits in rank order: each carries the feed as its origin and its
-/// rank as `rank_hint`. Entries for print or ebook editions are left out:
-/// only audio editions become candidates.
+/// rank as `rank_hint`. Entries for print or ebook editions do not become
+/// candidates: those with an ISBN are returned as work recommendations
+/// instead ([`feed_work`]), up to [`FEED_MAX_ENTRIES`] of them.
 ///
 /// Each page is a store call: at most `max_pages` are read, `pages` counts
 /// them, and every page after the first (which the caller reserved) is
@@ -2195,6 +2409,9 @@ async fn read_feed_hits(
     pages: &std::sync::atomic::AtomicUsize,
 ) -> bookclerk_source::Result<FeedRead> {
     let mut hits = Vec::new();
+    let mut works = Vec::new();
+    // Position of the next entry in the feed's answer, over every page.
+    let mut position = 0u32;
     let mut cursor = String::new();
     for page in 0..max_pages.min(FEED_MAX_PAGES) {
         if page > 0 {
@@ -2203,6 +2420,7 @@ async fn read_feed_hits(
                 if !allowance.reserve(library, &page_key).await {
                     return Ok(FeedRead {
                         hits,
+                        works,
                         finished: false,
                     });
                 }
@@ -2213,6 +2431,7 @@ async fn read_feed_hits(
         if std::time::Instant::now() >= deadline {
             return Ok(FeedRead {
                 hits,
+                works,
                 finished: false,
             });
         }
@@ -2229,6 +2448,7 @@ async fn read_feed_hits(
             Ok(Ok(None)) => {
                 return Ok(FeedRead {
                     hits,
+                    works,
                     finished: true,
                 })
             }
@@ -2238,11 +2458,17 @@ async fn read_feed_hits(
             // A page that takes too long fails the read like any page error.
             Err(_) => return Err(bookclerk_source::SourceError::api("feed page timed out")),
         };
+        // Audio entries and work recommendations share the entry cap, so
+        // a list of print books reaching it is read in full too.
+        let full = |hits: &Vec<_>, works: &Vec<_>| hits.len() + works.len() >= FEED_MAX_ENTRIES;
         for entry in read.entries {
-            if hits.len() >= FEED_MAX_ENTRIES {
+            if full(&hits, &works) {
                 break;
             }
+            let at = position;
+            position = position.saturating_add(1);
             if entry.hit.media_kind != bookclerk_source::records::MediaKind::Audio {
+                works.extend(feed_work(at, entry.rank, &entry.hit));
                 continue;
             }
             let mut hit = entry.hit;
@@ -2251,10 +2477,11 @@ async fn read_feed_hits(
             hits.push(hit);
         }
         match read.next_cursor {
-            Some(next) if hits.len() < FEED_MAX_ENTRIES => cursor = next,
+            Some(next) if !full(&hits, &works) => cursor = next,
             _ => {
                 return Ok(FeedRead {
                     hits,
+                    works,
                     finished: true,
                 })
             }
@@ -2264,7 +2491,43 @@ async fn read_feed_hits(
     // read, unless it was the page cap every read stops at.
     Ok(FeedRead {
         hits,
+        works,
         finished: max_pages >= FEED_MAX_PAGES,
+    })
+}
+
+/// The work recommendation a print or ebook feed entry is: its first
+/// identifier that is an ISBN (as ISBN-13), title and authors. `None` when
+/// it carries no ISBN, since nothing then places it under a work.
+///
+/// # Arguments
+///
+/// * `position` - The entry's position in the feed's answer, from 0.
+/// * `rank` - Its rank on the list.
+/// * `hit` - The entry as the store gave it.
+fn feed_work(position: u32, rank: u32, hit: &CatalogHit) -> Option<bookclerk_library::FeedWork> {
+    let isbn = hit
+        .identifiers
+        .iter()
+        .filter(|id| id.scheme == bookclerk_source::records::IdentifierScheme::Isbn)
+        .find_map(|id| crate::edition_lookups::isbn13(&id.value))?;
+    let title = hit.title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let authors: Vec<&str> = hit
+        .credits
+        .iter()
+        .filter(|c| c.role == bookclerk_source::records::CreditRole::Author)
+        .map(|c| c.name.trim())
+        .filter(|n| !n.is_empty())
+        .collect();
+    Some(bookclerk_library::FeedWork {
+        position,
+        rank,
+        isbn,
+        title: title.to_string(),
+        authors: (!authors.is_empty()).then(|| authors.join(", ")),
     })
 }
 
@@ -4138,7 +4401,7 @@ pub async fn stored_subject_feed(
     let join_first = scope.is_some() || matches!(window, FeedWindow::Shelf { .. });
     let mut pool = None;
     if join_first {
-        pool = join_stored_feed(library, subject, &mut stored.feed).await?;
+        pool = join_stored_feed(library, subject, &mut stored.feed, PoolRead::Whole).await?;
         if let Some(scope) = scope {
             stored.feed.retain_in_scope(scope);
             // A heading named from works the scope now hides goes before
@@ -4167,7 +4430,7 @@ pub async fn stored_subject_feed(
         }
     }
     if !join_first {
-        pool = join_stored_feed(library, subject, &mut stored.feed).await?;
+        pool = join_stored_feed(library, subject, &mut stored.feed, PoolRead::CardsOnly).await?;
     }
     crate::availability::join_branch_availability(library, &mut stored.feed, pool.as_ref()).await?;
     Ok(Some(stored))
@@ -4195,8 +4458,26 @@ fn shelf_order_digest(
         .collect()
 }
 
+/// How much of a subject's candidate pool [`join_stored_feed`] reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolRead {
+    /// Every candidate: the feed is filtered or sorted after the join.
+    Whole,
+    /// Only the rows of the products `feed`'s cards name: the feed is
+    /// already cut to what is returned. A first page carries a fraction of
+    /// the pool, and the pool's rows are the largest part of the read.
+    CardsOnly,
+}
+
 /// Joins the pool metadata onto every card of `feed`, when any card needs
 /// it.
+///
+/// # Arguments
+///
+/// * `library` - Library store.
+/// * `subject` - Whose pool to read.
+/// * `feed` - The feed whose cards get the metadata.
+/// * `read` - Whether to read the whole pool or only `feed`'s cards' rows.
 ///
 /// # Returns
 ///
@@ -4209,11 +4490,26 @@ async fn join_stored_feed(
     library: &LibraryStore,
     subject: &DiscoverSubject,
     feed: &mut DiscoverFeed,
+    read: PoolRead,
 ) -> Result<Option<CandidatePool>> {
     if !feed_needs_pool(feed) {
         return Ok(None);
     }
-    let rows = library.list_discover_candidates(subject).await?;
+    let rows = match read {
+        PoolRead::Whole => library.list_discover_candidates(subject).await?,
+        PoolRead::CardsOnly => {
+            let products: Vec<String> = feed
+                .shelves
+                .iter()
+                .flat_map(|shelf| &shelf.items)
+                .flat_map(CandidatePool::edition_keys)
+                .map(|(_, product)| product.to_owned())
+                .collect();
+            library
+                .list_discover_candidates_for_products(subject, &products)
+                .await?
+        }
+    };
     let pool = CandidatePool::from_rows(&rows);
     join_feed(feed, &pool);
     Ok(Some(pool))
@@ -9415,7 +9711,22 @@ mod tests {
             };
             let audio = bookclerk_source::records::MediaKind::Audio;
             let mut entries: Vec<_> = (1..=9).map(|n| hit(n, audio)).collect();
-            entries.push(hit(10, bookclerk_source::records::MediaKind::Print));
+            // The print entry is a work recommendation: it names its ISBN
+            // and author.
+            let mut print = hit(10, bookclerk_source::records::MediaKind::Print);
+            print.hit.expression_kind = bookclerk_source::records::ExpressionKind::Text;
+            print.hit.identifiers = vec![bookclerk_source::records::Identifier {
+                scheme: bookclerk_source::records::IdentifierScheme::Isbn,
+                value: "978-0-593-13520-4".into(),
+                marketplace: None,
+            }];
+            print.hit.credits = bookclerk_source::records::credit(
+                "Andy Weir",
+                bookclerk_source::records::CreditRole::Author,
+            )
+            .into_iter()
+            .collect();
+            entries.push(print);
             if self.emptied.load(std::sync::atomic::Ordering::SeqCst) {
                 entries.clear();
             }
@@ -9594,6 +9905,142 @@ mod tests {
         assert_eq!(feed_shelf_age(&feed), chrono::Duration::hours(72));
     }
 
+    /// A list of print books only: every page carries a full entry cap of
+    /// entries with ISBNs, and a cursor to more.
+    struct PrintListStore;
+
+    #[async_trait::async_trait]
+    impl ContentSource for PrintListStore {
+        fn id(&self) -> &str {
+            "lists"
+        }
+
+        fn plugin_key(&self) -> &str {
+            "test:lists"
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            bookclerk_source::PortalAuthMode::None
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            bookclerk_source::SourceBrand {
+                id: "lists",
+                name: "Lists",
+                bg: "#000000",
+                fg: "#ffffff",
+                accent: "#000000",
+                icon_url: "",
+            }
+        }
+
+        async fn login(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            Err(bookclerk_source::SourceError::api("no sign-in"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            Ok(bookclerk_source::ScanSummary::default())
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            _opts: &bookclerk_source::FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            Err(bookclerk_source::SourceError::api("unused"))
+        }
+
+        fn answers_feeds(&self) -> bool {
+            true
+        }
+
+        async fn read_feed(
+            &self,
+            _query: &bookclerk_source::FeedQuery,
+        ) -> bookclerk_source::Result<Option<bookclerk_source::FeedHits>> {
+            let entries = (1..=u32::try_from(FEED_MAX_ENTRIES).unwrap())
+                .map(|n| bookclerk_source::FeedHit {
+                    rank: n,
+                    previous_rank: None,
+                    weeks_on_list: None,
+                    hit: CatalogHit {
+                        product_id: format!("p{n}"),
+                        title: format!("Printed {n}"),
+                        work_kind: bookclerk_source::records::WorkKind::Book,
+                        expression_kind: bookclerk_source::records::ExpressionKind::Text,
+                        media_kind: bookclerk_source::records::MediaKind::Print,
+                        identifiers: vec![bookclerk_source::records::Identifier {
+                            scheme: bookclerk_source::records::IdentifierScheme::Isbn,
+                            value: format!("978{n:010}"),
+                            marketplace: None,
+                        }],
+                        ..CatalogHit::default()
+                    },
+                })
+                .collect();
+            Ok(Some(bookclerk_source::FeedHits {
+                list_date: Some("2026-12-06".into()),
+                entries,
+                next_cursor: Some("more".into()),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_print_list_reaching_the_entry_cap_is_read_in_full() {
+        let (library, _) = two_member_library().await;
+        let feed = bookclerk_library::StoreFeed {
+            store_key: "test:lists".into(),
+            source: "lists".into(),
+            plugin_key: "test:lists".into(),
+            marketplace: "us".into(),
+            feed_id: "top".into(),
+            title: "Top reads".into(),
+            subtitle: None,
+            kind: "bestseller".into(),
+            attribution_label: "The Lists".into(),
+            attribution_url: None,
+            refresh_hours: None,
+            call_key: "k".into(),
+            listed_at: Utc::now(),
+        };
+        let pages = std::sync::atomic::AtomicUsize::new(0);
+        let feed_read = read_feed_hits(
+            &library,
+            None,
+            &PrintListStore,
+            &feed,
+            1,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+            &pages,
+        )
+        .await
+        .unwrap();
+        assert!(feed_read.hits.is_empty());
+        assert_eq!(feed_read.works.len(), FEED_MAX_ENTRIES);
+        assert!(
+            feed_read.finished,
+            "the entry cap ends the read, cursor or not"
+        );
+    }
+
     #[tokio::test]
     async fn a_feed_reads_no_more_pages_than_it_has_room_for() {
         let (library, _) = two_member_library().await;
@@ -9747,6 +10194,205 @@ mod tests {
             .unwrap();
         assert_eq!(listed.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// A store that looks any ISBN up and sells one audio edition,
+    /// `9781713630296`.
+    struct IsbnStore {
+        /// `catalogDetailByIsbn` calls made.
+        asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl ContentSource for IsbnStore {
+        fn id(&self) -> &str {
+            "isbns"
+        }
+
+        fn plugin_key(&self) -> &str {
+            "test:isbns"
+        }
+
+        fn portal_auth_mode(&self) -> bookclerk_source::PortalAuthMode {
+            bookclerk_source::PortalAuthMode::None
+        }
+
+        fn portal_brand(&self) -> bookclerk_source::SourceBrand {
+            bookclerk_source::SourceBrand {
+                id: "isbns",
+                name: "ISBNs",
+                bg: "#000000",
+                fg: "#ffffff",
+                accent: "#000000",
+                icon_url: "",
+            }
+        }
+
+        async fn login(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::LoginOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceAccount> {
+            Err(bookclerk_source::SourceError::api("no sign-in"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+        ) -> bookclerk_source::Result<Vec<bookclerk_source::SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _opts: bookclerk_source::ScanOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::ScanSummary> {
+            Ok(bookclerk_source::ScanSummary::default())
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &bookclerk_library::SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            _opts: &bookclerk_source::FetchOptions,
+        ) -> bookclerk_source::Result<bookclerk_source::SourceFetch> {
+            Err(bookclerk_source::SourceError::api("unused"))
+        }
+
+        fn answers_catalog_detail_by_isbn(&self) -> bool {
+            true
+        }
+
+        async fn catalog_detail_by_isbn(
+            &self,
+            isbn: &str,
+        ) -> bookclerk_source::Result<Option<CatalogHit>> {
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok((isbn == "9781713630296").then(|| CatalogHit {
+                product_id: isbn.into(),
+                title: "Project Hail Mary".into(),
+                work_kind: bookclerk_source::records::WorkKind::Book,
+                expression_kind: bookclerk_source::records::ExpressionKind::Narration,
+                media_kind: bookclerk_source::records::MediaKind::Audio,
+                identifiers: vec![bookclerk_source::records::Identifier {
+                    scheme: bookclerk_source::records::IdentifierScheme::Isbn,
+                    value: isbn.into(),
+                    marketplace: None,
+                }],
+                ..CatalogHit::default()
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_print_entry_ranks_its_audio_edition_from_an_isbn_store() {
+        let (library, alice) = two_member_library().await;
+        let subject = DiscoverSubject::User(alice.user_id.unwrap());
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FeedStore {
+            listed: std::sync::Arc::default(),
+            read: std::sync::Arc::default(),
+            endless: false,
+            no_feeds: false,
+            emptied: std::sync::Arc::default(),
+            fail_later_pages: false,
+            refresh_hours: None,
+            second_feed: false,
+        }));
+        registry.register(std::sync::Arc::new(IsbnStore {
+            asked: asked.clone(),
+        }));
+        let opts = RecommendOptions::default();
+        fetch_subject_candidates(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        // The print entry is recorded and its ISBN queued; nothing is asked
+        // of the ISBN store before the lookup placed it.
+        let feeds = library.store_feeds(&opts.region).await.unwrap();
+        let works = library
+            .store_feed_works(&[feeds[0].call_key.clone()])
+            .await
+            .unwrap();
+        assert_eq!(works.len(), 1);
+        assert_eq!(works[0].entry.isbn, "9780593135204");
+        assert_eq!(works[0].entry.rank, 10);
+        assert_eq!(works[0].entry.authors.as_deref(), Some("Andy Weir"));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let now = Utc::now();
+        let due = library.edition_lookups_due(now, 10).await.unwrap();
+        assert_eq!(due.len(), 1);
+        library
+            .finish_edition_lookups(
+                &[(
+                    due[0].clone(),
+                    bookclerk_library::EditionLookupOutcome::Placed {
+                        work_id: "work-elsewhere".into(),
+                        audio_isbns: vec!["9781713630296".into(), "9781111111111".into()],
+                    },
+                )],
+                now,
+            )
+            .await
+            .unwrap();
+        fetch_subject_candidates(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let stored = library.list_discover_candidates(&subject).await.unwrap();
+        let found = stored
+            .iter()
+            .find(|c| c.source == "isbns")
+            .expect("the ISBN store's audio edition is a candidate");
+        assert_eq!(found.origin, "on Top listens");
+
+        rank_subject_feed(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        let shown =
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .unwrap();
+        let shelf = shown
+            .feed
+            .shelves
+            .iter()
+            .find(|s| s.id == "feed:lists:top")
+            .expect("the feed has a shelf");
+        let titles: Vec<&str> = shelf.items.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles.len(), 10, "{titles:?}");
+        assert_eq!(titles[9], "Project Hail Mary");
+
+        // Both answers are kept, the empty one too: a third fetch asks the
+        // ISBN store nothing.
+        fetch_subject_candidates(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_print_entry_without_an_isbn_is_no_work_recommendation() {
+        let hit = CatalogHit {
+            title: "No ISBN".into(),
+            media_kind: bookclerk_source::records::MediaKind::Print,
+            ..CatalogHit::default()
+        };
+        assert_eq!(feed_work(0, 1, &hit), None);
+        let blank = CatalogHit {
+            title: " ".into(),
+            identifiers: vec![bookclerk_source::records::Identifier {
+                scheme: bookclerk_source::records::IdentifierScheme::Isbn,
+                value: "9780593135204".into(),
+                marketplace: None,
+            }],
+            ..CatalogHit::default()
+        };
+        assert_eq!(feed_work(0, 1, &blank), None);
     }
 
     #[tokio::test]

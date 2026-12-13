@@ -1707,8 +1707,14 @@ the feed's own rank is the order. The shelf places an entry by its store
 edition (your storefront and `productId`). An audio entry is recorded as
 a catalog listing like any search hit, so the catalog resolver joins it
 to a work by its identifiers or, with none that match, by a unique title
-and author match. Matching print and ebook entries to audio editions goes
-by identifiers only and is not done yet.
+and author match. A print or ebook entry with an ISBN is a work
+recommendation: the host records it, asks the metadata providers'
+[`editions`](#metadata-providers) which work the ISBN's edition belongs
+to and which audio editions that work has, and asks the storefronts that
+look ISBNs up (`detailByIsbn`) about those audio editions. Entries reach
+audiobooks by identifiers only, never by title. A storefront that sells
+nothing and only publishes lists declares `portalAuthMode` `none` (see
+the `bestsellers` plugin).
 
 The host refuses the whole reply when a list names more than
 `MAX_FEEDS` (32) feeds, repeats a `feedId`, or has a descriptor field
@@ -1902,12 +1908,25 @@ The typed methods on `MetadataProvider` and `MetadataEntrypoint` are:
 | `lookup` | `{ identifiers, marketplace?, limit? }` → `MetadataRecord[]`. Look up the editions the identifiers name. Ignore schemes you don't serve, and return `[]` when nothing matches |
 | `search` | `{ title, author?, language?, marketplace?, limit? }` → `MetadataRecord[]`, most relevant first |
 | `chapters` | `{ identifiers, marketplace? }` → `MetadataChapters`: `found`, chapters in pre-order with `startMs`, `lengthMs?` and `depth` (0 for top level), `brandIntroMs?`, `brandOutroMs?`, `runtimeMs?`, and `accurate` when the offsets are exact |
+| `editions` | `{ identifiers, mediaKinds }` → `MetadataEditions`: for each identifier you place, one group `{ identifier, workIdentifiers, editions, otherIdentifiers }`, naming the work its edition belongs to (an Open Library work id), the work's other editions of the asked media kinds (empty asks for any) and the identifiers of its other editions. Leave out identifiers you do not know |
 
 A `MetadataRecord` carries the same [book record](#book-records) fields as
 a `CatalogHit` (kinds, identifiers, credits, series, language,
 abridgement; not `explicitness`, which comes from stores and files), plus `description`, `coverUrl`, `url`, `publisher`,
 `lengthMinutes`, `publishedAt`, `genres` and an optional rating. It has
 no store product id or price, because nothing is sold.
+
+The host refuses an `editions` reply that has more groups than it asked
+identifiers, a group for an identifier it did not ask or for one asked
+twice, an invalid identifier (1 to 64 bytes once trimmed, no control
+characters), more than `MAX_METADATA_GROUP_EDITIONS` (64) editions or
+`MAX_METADATA_GROUP_IDENTIFIERS` (512) identifiers in a group, or an
+edition with no identifiers or of a media kind it did not ask for. It asks
+at most `MAX_METADATA_EDITION_IDS` (50) identifiers per call. There is no
+manifest flag for the method: the host calls it and reads `unsupported`
+as no answer. The host's `edition_lookup` job calls it for the ISBNs of
+store feed entries (see
+[Store feed shelves](../internals/discovery.md#store-feed-shelves)).
 
 A provider that serves only some methods leaves the others to the base
 class, which answers typed `unsupported`. Declare the catalog hosts you
@@ -2978,7 +2997,11 @@ A read-only `executeStreamed` batch (every statement a row-returning
 transaction; any other batch commits before its first frame. An isolate
 (workerd) adapter's frames past one scalar, or made by a function on the
 host's read, travel as a `ByteSource` (the TypeScript and Python batch
-runners do both). An adapter that
+runners do both). A Rust session server reads a streamed reply ahead and
+answers `inline` when the whole reply fits one scalar (`maxScalarBytes`),
+as those runners do, so a small read costs one call rather than a call
+and a pull per frame; a larger reply stays a `ByteSource` with the bytes
+read ahead in front. An adapter that
 does not stream advertises `0` for both streamed caps and answers
 `unsupported`, and since [contract v2](sql-contract/v2.md#activation) the
 host refuses it at negotiation (see
