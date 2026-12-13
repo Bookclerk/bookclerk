@@ -506,7 +506,7 @@ measure the filter.
 
 The Worker's cron starts a run at 04:00 UTC on the 2nd of January, May
 and September. The `WikidataImport` Durable Object (`wikidata-import.ts`)
-starts the Container from `wikidata.Dockerfile` and posts the dump URL
+starts the Container from `tools/catalog/Dockerfile` and posts the dump URL
 and generation to the job (`scripts/wikidata-job.ts`), which runs both
 scripts on the Container's own disk. The object polls the job every ten
 minutes; once it is done, the object reads the manifest and each facts
