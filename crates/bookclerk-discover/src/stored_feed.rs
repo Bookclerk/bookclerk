@@ -365,7 +365,7 @@ impl CandidatePool {
 
     /// A card's store editions as pool keys, its own edition first, then its
     /// other store editions in card order, without repeats.
-    fn edition_keys(card: &Recommendation) -> Vec<(&str, &str)> {
+    pub(crate) fn edition_keys(card: &Recommendation) -> Vec<(&str, &str)> {
         let mut keys: Vec<(&str, &str)> = Vec::with_capacity(card.store_editions.len() + 1);
         if let (Some(source), Some(product)) = (
             card.candidate_source.as_deref(),
@@ -587,6 +587,14 @@ pub fn feed_shelves_digest(feeds: &[crate::shelves::FeedShelf]) -> String {
             digest.update(source.as_bytes());
             digest.update([0]);
             digest.update(product.as_bytes());
+            digest.update([0]);
+            digest.update(rank.to_le_bytes());
+        }
+        digest.update([2]);
+        let mut work_ranks: Vec<(&String, &u32)> = shelf.work_ranks.iter().collect();
+        work_ranks.sort();
+        for (work, rank) in work_ranks {
+            digest.update(work.as_bytes());
             digest.update([0]);
             digest.update(rank.to_le_bytes());
         }
@@ -984,6 +992,7 @@ mod tests {
                 .iter()
                 .map(|(p, r)| (("chirp".to_string(), (*p).to_string()), *r))
                 .collect(),
+            work_ranks: std::collections::HashMap::new(),
         };
         let a = shelf("feed:chirp:a", &[("p1", 1), ("p2", 2)]);
         let b = shelf("feed:chirp:b", &[("p3", 1)]);

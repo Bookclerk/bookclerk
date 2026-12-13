@@ -421,6 +421,7 @@ async fn read_store_feeds(
             title: feed.title,
             subtitle: Some(feed.attribution.label),
             ranks,
+            work_ranks: HashMap::new(),
         };
         out.push((hits, shelf));
     }
@@ -1391,6 +1392,7 @@ mod tests {
                 .iter()
                 .map(|(p, r)| (("chirp".to_string(), (*p).to_string()), *r))
                 .collect(),
+            work_ranks: std::collections::HashMap::new(),
         };
         let mut feeds = Vec::new();
         merge_feed_shelf(&mut feeds, shelf(&[("a", 1), ("b", 2)]));

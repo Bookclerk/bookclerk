@@ -192,7 +192,7 @@ const INTERFACES: &[InterfaceEntry] = &[
     InterfaceEntry {
         id: <plugin_capnp::metadata_provider::Client as HasTypeId>::TYPE_ID,
         name: "MetadataProvider",
-        methods: &["health", "lookup", "search", "chapters"],
+        methods: &["health", "lookup", "search", "chapters", "editions"],
     },
     InterfaceEntry {
         id: <plugin_capnp::media_downloader::Client as HasTypeId>::TYPE_ID,

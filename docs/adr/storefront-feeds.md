@@ -49,14 +49,18 @@ Constraints:
    as its own shelf, ordered as the list is, not re-ranked for the
    patron's taste. The patron's language rule still applies.
 5. **Entries reach audiobooks through identifiers.** An entry's audio ids
-   resolve directly; a print or ebook ISBN goes to metadata providers for
-   the other editions of the same work, and storefronts price the audio
-   ids they return. Each link is a claim through the claims resolver. An
-   entry nothing resolves stays off the shelf until a later pass finds
-   it. This step is deferred: today only audio entries reach a shelf,
-   matched by store edition, and print and ebook entries are skipped.
-   The later step records entries as works through the book model, with
-   one shelf per format.
+   resolve directly. A print or ebook entry is a recommendation of its
+   work: its ISBN goes to metadata providers through a new
+   `MetadataProvider.editions` method, which places the ISBN in a work
+   and names the work's audio editions. The host finds or creates the
+   catalog work by strong identifiers, as it does for a wished listing,
+   and storefronts that declare ISBN lookup price the audio ISBNs. Whole
+   feeds are looked up through a queue (`edition_lookups` and the
+   `edition_lookup` job), so a provider's rate limits pace the work and
+   a miss is retried with backoff. An entry nothing resolves stays off
+   the shelf until a later pass finds it. Discover shows audio today, so
+   the shelf is the audio shelf; ebook and print shelves follow when
+   Discover shows those formats.
 6. **Store lists move onto feeds.** A storefront publishes its deals and
    charts as feeds; `listDeals` stays in the append-only schema but is
    superseded.
@@ -67,15 +71,17 @@ Constraints:
   needs no change per source.
 - A catalog-only storefront needs only `health`, `listFeeds` and
   `readFeed`; the SDK defaults refuse the rest.
-- Until decision 5 lands, lists of print books reach no shelf. After it,
-  they reach the shelf as far as the identifier lookup reaches. With Open Library as the only free work grouping,
-  coverage starts partial.
+- Lists of print books reach the shelf as far as the identifier lookup
+  reaches. With Open Library as the only free work grouping, coverage
+  starts partial, and the lookup follows Open Library's rate limits; a
+  global catalog fed by its bulk export can take over later.
 - Feed entries travel through Discover's store-call cache (one call per
   feed per refresh interval: no more often than daily, using the declared
   interval up to 30 days; the rank kept as the hit's rank hint); only the feed
   descriptors get a table of their own (`store_feeds`). A shelf matches
-  recommendations to entries by store edition, so cards that merge several
-  editions keep their place.
+  recommendations to entries by store edition, by work and by audio ISBN,
+  so cards that merge several editions keep their place. Feed works and
+  their lookups get two tables (`store_feed_works`, `edition_lookups`).
 - A feed shelf reads as its list: no series cap and no first-screen
   de-duplication against earlier shelves.
 - Sources with terms that forbid automated access stay out; each source

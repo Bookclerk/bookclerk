@@ -1,5 +1,6 @@
 //! Periodic scan / auto-acquire / listening-sync / copy-retry /
-//! destination-sync / quality-upgrade / intake-sweep scheduler (queue producers).
+//! destination-sync / quality-upgrade / intake-sweep / edition-lookup-sweep
+//! scheduler (queue producers).
 
 use bookclerk_config::task::pass_span;
 use std::sync::Arc;
@@ -23,6 +24,7 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
     crate::quality_upgrades::spawn_quality_upgrade_loop(state.clone());
     crate::webhooks::spawn_origin_publisher(state.clone());
     spawn_intake_sweep_loop(state.clone());
+    spawn_edition_lookup_sweep_loop(state.clone());
     crate::catalog_fill::spawn_fill_loop(state.clone());
     spawn_discover_refresh_loop(state);
 }
@@ -58,6 +60,25 @@ fn spawn_intake_sweep_loop(state: Arc<AppState>) {
                 }
             }
             .instrument(pass_span("scheduler.intake_sweep"))
+            .await;
+        }
+    });
+}
+
+/// Every few minutes, admits an edition lookup when ISBNs of store feed
+/// entries are due and a metadata provider is deployed.
+fn spawn_edition_lookup_sweep_loop(state: Arc<AppState>) {
+    bookclerk_config::task::spawn_service("scheduler.edition_lookup_sweep", async move {
+        loop {
+            tokio::time::sleep(jittered_delay(crate::edition_lookup::LOOKUP_SWEEP)).await;
+            async {
+                match crate::edition_lookup::sweep_edition_lookups(&state).await {
+                    Ok(false) => {}
+                    Ok(true) => info!("edition lookup enqueued by the sweep"),
+                    Err(err) => warn!(error = %err, "edition lookup sweep failed"),
+                }
+            }
+            .instrument(pass_span("scheduler.edition_lookup_sweep"))
             .await;
         }
     });

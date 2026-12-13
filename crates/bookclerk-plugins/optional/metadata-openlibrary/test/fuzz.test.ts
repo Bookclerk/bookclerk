@@ -15,21 +15,43 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 
-import type { MetadataRecord } from "@bookclerk/plugin-sdk/workerd";
+import type { Identifier, MetadataRecord } from "@bookclerk/plugin-sdk/workerd";
 
 import {
   MAX_AUTHORS,
+  MAX_GROUP_EDITIONS,
+  MAX_GROUP_IDENTIFIERS,
   MAX_IDS_PER_SCHEME,
   MAX_SUBJECTS,
   MAX_TEXT,
   ProviderFailure,
+  audioEditionsFromSearch,
+  editionGroups,
+  planEditions,
   planSearch,
   recordsFromSearch,
+  worksFromPlacement,
   type SearchRequest,
 } from "../src/openlibrary.ts";
 
 /** Directory of the seed corpus. */
 const CORPUS = new URL("../fuzz/search_response/", import.meta.url);
+
+/**
+ * Every seed of one corpus directory, by file name, as JSON text.
+ *
+ * @param dir - Directory under `fuzz/`.
+ * @returns The seeds.
+ */
+function seedsOf(dir: string): ReadonlyMap<string, string> {
+  const url = new URL(`../fuzz/${dir}/`, import.meta.url);
+  return new Map(
+    readdirSync(url)
+      .filter((name) => name.endsWith(".json"))
+      .sort()
+      .map((name) => [name, readFileSync(new URL(name, url), "utf8")]),
+  );
+}
 
 /** PRNG seed for this run. */
 const SEED = Number(process.env["FUZZ_SEED"] ?? 0x5eed);
@@ -108,6 +130,7 @@ const KEYS: readonly string[] = [
   "publisher",
   "publish_date",
   "language",
+  "format",
 ];
 
 /** Fragments a text mutation splices into the JSON. */
@@ -465,6 +488,150 @@ test("search_response mutations hold the oracle", () => {
         }
         checkLabelled(body, request, label);
       }
+    }
+  }
+});
+
+/** The identifiers the editions fuzzing asks about, ISBN-10 and -13 mixed. */
+const EDITION_IDS: readonly Identifier[] = [
+  { scheme: "isbn", value: "9780593135204" },
+  { scheme: "isbn", value: "0441172717" },
+  { scheme: "isbn", value: "978-0-441-17271-9" },
+  { scheme: "asin", value: "B08FHBV4ZX" },
+];
+
+/** What an `editions` group may hold, restated from the ABI's caps. */
+const ID_BYTES = 64;
+
+/**
+ * Whether a string is an ISBN-13 whose check digit is right.
+ *
+ * @param value - Any string.
+ * @returns `true` for a valid ISBN-13.
+ */
+function validIsbn13(value: string): boolean {
+  if (!/^\d{13}$/.test(value)) return false;
+  let sum = 0;
+  for (const [i, d] of [...value].entries()) sum += Number(d) * (i % 2 === 0 ? 1 : 3);
+  return sum % 10 === 0;
+}
+
+/**
+ * The oracle for the placement mapping and the groups built from it: works
+ * named in the body, asked ISBNs placed once, ISBN-13 lists within the cap,
+ * and groups the host's validation accepts.
+ *
+ * @param body - Parsed placement body.
+ * @param audio - Parsed audio body, or `undefined` for none.
+ */
+function checkEditions(body: unknown, audio: unknown): void {
+  const plan = planEditions(EDITION_IDS);
+  const asked = new Set(plan.asked.keys());
+  const docs = isObject(body) ? body["docs"] : undefined;
+  const refused = !isObject(body) || (docs !== undefined && !Array.isArray(docs));
+  let works;
+  try {
+    works = worksFromPlacement(body, asked);
+  } catch (err) {
+    assert.ok(err instanceof ProviderFailure, `threw ${String(err)}`);
+    assert.ok(refused, "refused a search result");
+    return;
+  }
+  assert.ok(!refused, "accepted a body that is not a search result");
+  const placed = new Set<string>();
+  assert.equal(new Set(works.map((w) => w.work)).size, works.length, "a work twice");
+  for (const work of works) {
+    assert.ok(mentionedIds(body, "W").has(work.work), "work id not in the body");
+    checkText(work.title, "work title");
+    assert.ok(work.askedIsbns.length > 0);
+    for (const isbn of work.askedIsbns) {
+      assert.ok(asked.has(isbn), "placed an ISBN nobody asked for");
+      assert.ok(!placed.has(isbn), "placed an ISBN twice");
+      placed.add(isbn);
+    }
+    assert.ok(work.isbns.length <= MAX_GROUP_IDENTIFIERS);
+    assert.equal(new Set(work.isbns).size, work.isbns.length);
+    assert.deepEqual(work.isbns.slice(0, work.askedIsbns.length), work.askedIsbns);
+    for (const isbn of work.isbns) assert.ok(validIsbn13(isbn) || /^\d{13}$/.test(isbn));
+  }
+
+  let byWork = new Map<string, MetadataRecord[]>();
+  if (audio !== undefined) {
+    try {
+      byWork = audioEditionsFromSearch(audio);
+    } catch (err) {
+      assert.ok(err instanceof ProviderFailure, `threw ${String(err)}`);
+      const adocs = isObject(audio) ? audio["docs"] : undefined;
+      assert.ok(!isObject(audio) || (adocs !== undefined && !Array.isArray(adocs)));
+    }
+  }
+  for (const [work, records] of byWork) {
+    assert.ok(records.length <= MAX_GROUP_EDITIONS);
+    for (const record of records) {
+      assert.equal(record.mediaKind, "audio");
+      assert.equal(record.expressionKind, "narration");
+      checkText(record.title, "audio title");
+      const [edition, workId, ...isbns] = record.identifiers;
+      assert.ok(edition?.scheme === "openLibraryEdition");
+      assert.ok(mentionedIds(audio, "M").has(edition.value), "edition id not in the body");
+      assert.deepEqual(workId, { scheme: "openLibraryWork", value: work });
+      assert.ok(isbns.length <= MAX_IDS_PER_SCHEME);
+      for (const i of isbns) assert.ok(i.scheme === "isbn" && /^\d{13}$/.test(i.value));
+    }
+  }
+
+  // The groups pass the host's own checks (bookclerk_plugin_abi::validate_metadata_editions).
+  const groups = editionGroups(plan, works, byWork);
+  assert.ok(groups.length <= EDITION_IDS.length);
+  const answered: Identifier[] = [];
+  for (const group of groups) {
+    assert.ok(EDITION_IDS.includes(group.identifier), "answered an identifier nobody asked for");
+    assert.ok(!answered.includes(group.identifier), "answered an identifier twice");
+    answered.push(group.identifier);
+    for (const list of [group.workIdentifiers, group.otherIdentifiers]) {
+      assert.ok(list.length <= MAX_GROUP_IDENTIFIERS);
+      for (const id of list) assert.ok(id.value.length >= 1 && id.value.length <= ID_BYTES);
+    }
+    assert.ok(group.editions.length <= MAX_GROUP_EDITIONS);
+    for (const e of group.editions) assert.ok(e.identifiers.length > 0);
+  }
+}
+
+test("placement and audio corpora replay", () => {
+  const placements = seedsOf("placement_response");
+  const audios = seedsOf("audio_response");
+  assert.ok(placements.size >= 3 && audios.size >= 3, "editions corpus is missing");
+  for (const [name, text] of placements) {
+    for (const [audioName, audio] of audios) {
+      try {
+        checkEditions(JSON.parse(text) as unknown, JSON.parse(audio) as unknown);
+      } catch (err) {
+        throw new Error(`${name} + ${audioName}: ${String(err)}`, { cause: err });
+      }
+    }
+  }
+});
+
+test("placement and audio mutations hold the oracle", () => {
+  const placements = [...seedsOf("placement_response").values()].map(
+    (s) => JSON.parse(s) as unknown,
+  );
+  const audios = [...seedsOf("audio_response").values()].map((s) => JSON.parse(s) as unknown);
+  const donors = [...placements, ...audios];
+  const rand = prng(SEED + 101);
+  for (let i = 0; i < ITERATIONS; i++) {
+    const body = mutateTree(structuredClone(pick(placements, rand)), donors, rand);
+    const audio = mutateTree(structuredClone(pick(audios, rand)), donors, rand);
+    try {
+      checkEditions(body, audio);
+    } catch (err) {
+      const shown = JSON.stringify([body, audio])?.slice(0, 800);
+      throw new Error(
+        `FUZZ_SEED=${SEED} editions iteration ${i}: ${String(err)}\ninput: ${shown}`,
+        {
+          cause: err,
+        },
+      );
     }
   }
 });

@@ -378,6 +378,22 @@ const okFeedPage = <R>(value: unknown): R => {
   return okPass<R>(value);
 };
 /**
+ * Passes a metadata provider's `editions` return through as
+ * `MetadataEditions`, refusing one without a `groups` list: a missing list
+ * would read as a provider that knows none of the identifiers.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the groups.
+ * @throws {PluginError} `internal` when `value` has no `groups` list.
+ */
+const okEditions = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { groups?: unknown };
+  if (!Array.isArray(v.groups)) {
+    throw PluginError.fromWire("internal", "editions must return an object with a groups list");
+  }
+  return okPass<R>(value);
+};
+/**
  * Wraps a model plugin's `models` return as `AiModelList`. The Rust client
  * checks every model.
  *
@@ -1483,6 +1499,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.MetadataProviderChaptersParamsCodec,
       W.MetadataProviderChaptersResultsCodec,
       okPass,
+    ),
+    editions: withParams(
+      "metadata",
+      "editions",
+      W.MetadataProviderEditionsParamsCodec,
+      W.MetadataProviderEditionsResultsCodec,
+      okEditions,
     ),
   },
   MediaDownloader: {

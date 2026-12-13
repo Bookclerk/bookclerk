@@ -1,0 +1,85 @@
+{
+  "numFound": 2,
+  "start": 0,
+  "numFoundExact": true,
+  "num_found": 2,
+  "documentation_url": "https://openlibrary.org/dev/docs/api/search",
+  "q": "key:(/works/OL893414W OR /works/OL21745884W) AND format:(audio OR \"audio cd\" OR audiobook OR \"mp3 cd\")",
+  "offset": null,
+  "docs": [
+    {
+      "author_key": [
+        "OL79034A"
+      ],
+      "author_name": [
+        "Frank Herbert"
+      ],
+      "key": "/works/OL893414W",
+      "title": "Dune",
+      "editions": {
+        "numFound": 8,
+        "start": 0,
+        "numFoundExact": true,
+        "docs": [
+          {
+            "key": "/books/OL7893461M",
+            "title": "Dune (Unabridged Audio CD)",
+            "cover_i": 14020316,
+            "language": [
+              "eng"
+            ],
+            "publisher": [
+              "Books on Tape, inc.",
+              "Books onTape, inc."
+            ],
+            "format": [
+              "Audio CD"
+            ],
+            "publish_date": [
+              "2003"
+            ],
+            "isbn": [
+              "9780736692403",
+              "0736692401"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "author_key": [
+        "OL7234434A"
+      ],
+      "author_name": [
+        "Andy Weir"
+      ],
+      "key": "/works/OL21745884W",
+      "title": "Project Hail Mary",
+      "editions": {
+        "numFound": 2,
+        "start": 0,
+        "numFoundExact": true,
+        "docs": [
+          {
+            "key": "/books/OL32436340M",
+            "title": "Project Hail Mary",
+            "cover_i": 11471446,
+            "publisher": [
+              "Audible Studios on Brilliance Audio"
+            ],
+            "format": [
+              "audio cd"
+            ],
+            "publish_date": [
+              "Jul 13, 2021"
+            ],
+            "isbn": [
+              "9781713630296",
+              "171363029X"
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

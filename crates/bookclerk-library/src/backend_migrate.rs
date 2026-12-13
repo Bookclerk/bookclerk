@@ -129,6 +129,14 @@ pub const LEFT_BEHIND_TABLES: &[(&str, &str)] = &[
         "derived: the next Discover store fetch lists the feeds again",
     ),
     (
+        "store_feed_works",
+        "derived: the next Discover store fetch reads the feeds again",
+    ),
+    (
+        "edition_lookups",
+        "derived: metadata providers are asked again",
+    ),
+    (
         "discover_input_revisions",
         "counters of what tastes were built from, seeded by the schema; tastes are rebuilt",
     ),

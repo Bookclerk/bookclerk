@@ -9,8 +9,8 @@
 
 use async_trait::async_trait;
 use bookclerk_plugin_sdk::{
-    Identifier, IdentifierScheme, MetadataChapters, MetadataChaptersParams, MetadataLookupParams,
-    MetadataRecord, MetadataSearchParams,
+    Identifier, IdentifierScheme, MetadataChapters, MetadataChaptersParams, MetadataEditionGroup,
+    MetadataEditionsParams, MetadataLookupParams, MetadataRecord, MetadataSearchParams,
 };
 use serde_json::{Map, Value};
 
@@ -113,6 +113,28 @@ pub struct ChaptersAnswer {
     pub failures: Vec<ProviderFailure>,
 }
 
+/// One work placement and the provider plugin that returned it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProvidedEditionGroup {
+    /// PluginKey of the provider that answered.
+    pub provider: String,
+    /// The group as the provider described it, already checked against the
+    /// request.
+    pub group: MetadataEditionGroup,
+}
+
+/// What every deployed provider answered for one `editions` call.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EditionsAnswer {
+    /// Groups in provider order; one identifier may have a group from
+    /// several providers.
+    pub groups: Vec<ProvidedEditionGroup>,
+    /// Providers whose call failed; their groups are missing, so a caller
+    /// should not remember "not found" for the identifiers while this is
+    /// non-empty. A provider that does not answer the method is not here.
+    pub failures: Vec<ProviderFailure>,
+}
+
 /// Deployed metadata providers the host asks for bibliographic records.
 ///
 /// Implementations ask every provider in a stable order. A provider that
@@ -159,6 +181,21 @@ pub trait MetadataProviders: Send + Sync {
     /// The first layout a provider found, plus the providers that failed
     /// before it.
     async fn chapters(&self, params: &MetadataChaptersParams) -> ChaptersAnswer;
+
+    /// The work each identifier belongs to and that work's other editions.
+    ///
+    /// # Arguments
+    ///
+    /// * `params` - Up to `maxMetadataEditionIds` identifiers and the wanted
+    ///   carriers.
+    ///
+    /// # Returns
+    ///
+    /// Every answering provider's groups plus the providers that failed.
+    /// The default answers nothing, for host views with no providers.
+    async fn editions(&self, _params: &MetadataEditionsParams) -> EditionsAnswer {
+        EditionsAnswer::default()
+    }
 }
 
 /// No providers: every answer is empty. For callers with no plugin host.

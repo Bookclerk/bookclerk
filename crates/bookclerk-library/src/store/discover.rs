@@ -33,7 +33,7 @@ use crate::control_plane::{batch, sea_probe, Bump, LiveTopic};
 use crate::entities::{
     discover_candidates, discover_feed_parts, discover_feeds, discover_fetches,
     discover_store_call_hits, discover_store_calls, discover_taste_generations,
-    discover_taste_parts, discover_tastes, portal_identities, users,
+    discover_taste_parts, discover_tastes, portal_identities, store_listings, users,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{portal_prefs_key, user_prefs_key, OPERATOR_PREFS_KEY};
@@ -803,6 +803,91 @@ impl LibraryStore {
             &mut page,
         )
         .await?;
+        self.stored_candidates(rows).await
+    }
+
+    /// Lists the stored candidates of one subject whose listing sells one of
+    /// `product_ids`, joined with their listings as
+    /// [`LibraryStore::list_discover_candidates`] joins them.
+    ///
+    /// A feed read that returns only some of a feed's cards needs only those
+    /// cards' pool rows, so it reads these instead of the subject's whole
+    /// pool. Candidate rows are chosen in the database, through their
+    /// listing (`listing_id IN (SELECT id FROM store_listings WHERE
+    /// product_id IN (...))`), with the product ids in chunks that fit the
+    /// database plugin's limits. A product id sold by two storefronts
+    /// returns both stores' rows; the caller matches on the store too.
+    ///
+    /// # Arguments
+    ///
+    /// * `subject` - Whose pool to read.
+    /// * `product_ids` - The store product ids of the cards being returned.
+    ///
+    /// # Returns
+    ///
+    /// The matching rows, oldest store fetch first.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn list_discover_candidates_for_products(
+        &self,
+        subject: &DiscoverSubject,
+        product_ids: &[String],
+    ) -> Result<Vec<StoredCandidate>> {
+        let unique: Vec<String> = product_ids
+            .iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .cloned()
+            .collect();
+        if unique.is_empty() {
+            return Ok(Vec::new());
+        }
+        let key = subject.key();
+        let rows = super::library_model::find_chunked_paged::<discover_candidates::Entity, _>(
+            self,
+            &unique,
+            &[discover_candidates::Column::Id],
+            |part| {
+                discover_candidates::Entity::find()
+                    .filter(discover_candidates::Column::SubjectKey.eq(key.as_str()))
+                    .filter(
+                        discover_candidates::Column::ListingId.in_subquery(
+                            sea_orm::sea_query::Query::select()
+                                .column(store_listings::Column::Id)
+                                .from(store_listings::Entity)
+                                .and_where(
+                                    store_listings::Column::ProductId.is_in(part.iter().cloned()),
+                                )
+                                .to_owned(),
+                        ),
+                    )
+            },
+        )
+        .await?;
+        // Chunks come back one after another; id order is the whole list's.
+        let mut rows = rows;
+        rows.sort_by_key(|row| row.id);
+        self.stored_candidates(rows).await
+    }
+
+    /// Joins candidate rows with their listings, as the candidate list
+    /// readers return them.
+    ///
+    /// Listings are read in chunks that stay under the database plugin's
+    /// result limit ([`LibraryStore::catalog_listings`]), then the rows are
+    /// ordered by fetch time (ties keep their order). Rows whose scope text
+    /// is unknown (written by a newer release), or whose listing is gone,
+    /// are skipped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn stored_candidates(
+        &self,
+        rows: Vec<discover_candidates::Model>,
+    ) -> Result<Vec<StoredCandidate>> {
         let ids: Vec<String> = rows.iter().map(|m| m.listing_id.clone()).collect();
         let listings: std::collections::HashMap<String, CatalogListingRecord> = self
             .catalog_listings(&ids)
@@ -2477,6 +2562,23 @@ mod tests {
                 (String::from("libro"), String::from("d")),
             ]
         );
+        // A window reads only the subject's own rows for the named products.
+        let window: Vec<(String, String)> = store
+            .list_discover_candidates_for_products(
+                &alice,
+                &[String::from("c"), String::from("z"), String::from("a")],
+            )
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.source, c.listing.product_id))
+            .collect();
+        assert_eq!(window, vec![(String::from("chirp"), String::from("c"))]);
+        assert!(store
+            .list_discover_candidates_for_products(&alice, &[])
+            .await
+            .unwrap()
+            .is_empty());
         let bob_rows = store.list_discover_candidates(&bob).await.unwrap();
         assert_eq!(bob_rows.len(), 1);
         assert_eq!(bob_rows[0].seed_scope, SeedScope::Household);

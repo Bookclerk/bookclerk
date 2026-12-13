@@ -2550,6 +2550,55 @@ pub(crate) enum PortalLookup {
     Unavailable,
 }
 
+tokio::task_local! {
+    /// What portal session lookups found during the current HTTP request
+    /// ([`with_request_memo`]): the hash of the cookie or library card that
+    /// was looked up, and what it named. A Discover page read asked the
+    /// same question four times (preferences, scope, prices, the route's
+    /// own guard), each a session, identity and user read.
+    static PORTAL_MEMO: std::cell::RefCell<Option<(String, Option<PortalIdentity>)>>;
+}
+
+/// Runs one HTTP request with an empty per-request memo of portal session
+/// lookups, so the request's handlers and guards look its session up once.
+///
+/// Only `GET` and `HEAD` requests get a memo: they change no session, user
+/// or identity, so nothing the memo holds goes stale while they run. Other
+/// methods read the library on every lookup. The memo lives only as long as
+/// the request and only answers for the same cookie or card; a failed or
+/// timed-out lookup is never kept. Work a request spawns onto another task
+/// does not see it and reads the library.
+pub(crate) async fn with_request_memo(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let method = request.method();
+    if method != axum::http::Method::GET && method != axum::http::Method::HEAD {
+        return next.run(request).await;
+    }
+    PORTAL_MEMO
+        .scope(std::cell::RefCell::new(None), next.run(request))
+        .await
+}
+
+/// What this request already found for the credential hashed as `key`.
+fn memoized_portal(key: &str) -> Option<Option<PortalIdentity>> {
+    PORTAL_MEMO
+        .try_with(|memo| {
+            memo.borrow()
+                .as_ref()
+                .filter(|(seen, _)| seen == key)
+                .map(|(_, found)| found.clone())
+        })
+        .ok()
+        .flatten()
+}
+
+/// Keeps what a definite lookup of the credential hashed as `key` found.
+fn memoize_portal(key: String, found: Option<PortalIdentity>) {
+    let _ = PORTAL_MEMO.try_with(|memo| *memo.borrow_mut() = Some((key, found)));
+}
+
 /// Resolves the portal session cookie into a [`PortalLookup`], bounding
 /// each library read by `AUTH_DB_TIMEOUT`.
 ///
@@ -2566,11 +2615,36 @@ pub(crate) async fn portal_lookup_from_headers(
     library: &bookclerk_library::LibraryStore,
     headers: &HeaderMap,
 ) -> PortalLookup {
-    let lookup = if let Some(raw) = cookie_value(headers, PORTAL_SESSION_COOKIE) {
-        timeout(AUTH_DB_TIMEOUT, identity_from_session(library, &raw)).await
-    } else if let Some(token) = crate::clerk_token::clerk_token_from_headers(headers) {
-        // Only an admitted request still carries the token
-        // (`crate::clerk_token`).
+    let cookie = cookie_value(headers, PORTAL_SESSION_COOKIE);
+    // Only an admitted request still carries the token (`crate::clerk_token`).
+    let token = crate::clerk_token::clerk_token_from_headers(headers);
+    let key = match (&cookie, &token) {
+        (Some(raw), _) => format!("session:{}", hash_token(raw)),
+        (None, Some(token)) => format!("card:{}", hash_token(token)),
+        (None, None) => return PortalLookup::SignedOut,
+    };
+    if let Some(found) = memoized_portal(&key) {
+        return found.map_or(PortalLookup::SignedOut, PortalLookup::SignedIn);
+    }
+    let found = portal_lookup_uncached(library, cookie.as_deref(), token).await;
+    match &found {
+        PortalLookup::SignedIn(identity) => memoize_portal(key, Some(identity.clone())),
+        PortalLookup::SignedOut => memoize_portal(key, None),
+        PortalLookup::Unavailable => {}
+    }
+    found
+}
+
+/// [`portal_lookup_from_headers`] without the request memo: reads the
+/// session (or library card), its identity and its user.
+async fn portal_lookup_uncached(
+    library: &bookclerk_library::LibraryStore,
+    cookie: Option<&str>,
+    token: Option<&str>,
+) -> PortalLookup {
+    let lookup = if let Some(raw) = cookie {
+        timeout(AUTH_DB_TIMEOUT, identity_from_session(library, raw)).await
+    } else if let Some(token) = token {
         timeout(AUTH_DB_TIMEOUT, clerk_identity_from_token(library, token)).await
     } else {
         return PortalLookup::SignedOut;
@@ -5246,6 +5320,38 @@ pub(crate) mod tests {
         assert!(auth.login_throttle_check("10.0.0.2").await.is_none());
         auth.clear_login_failures("127.0.0.1").await;
         assert!(auth.login_throttle_check("127.0.0.1").await.is_none());
+    }
+
+    /// Read-only requests remember a lookup for the rest of the request;
+    /// other methods, and code outside a request, never do.
+    #[tokio::test]
+    async fn only_read_only_requests_memoize_portal_lookups() {
+        use tower::ServiceExt as _;
+        async fn remembers() -> &'static str {
+            memoize_portal("session:k".into(), None);
+            match (memoized_portal("session:k"), memoized_portal("card:k")) {
+                (Some(None), None) => "kept",
+                (None, None) => "not kept",
+                _ => "wrong",
+            }
+        }
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(remembers).post(remembers))
+            .layer(axum::middleware::from_fn(with_request_memo));
+        for (method, expected) in [("GET", "kept"), ("POST", "not kept")] {
+            let request = axum::http::Request::builder()
+                .method(method)
+                .uri("/")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), 64)
+                .await
+                .unwrap();
+            assert_eq!(body, expected.as_bytes(), "{method}");
+        }
+        memoize_portal("session:k".into(), None);
+        assert!(memoized_portal("session:k").is_none());
     }
 
     #[test]

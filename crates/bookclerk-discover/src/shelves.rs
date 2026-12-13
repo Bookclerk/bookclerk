@@ -287,6 +287,11 @@ pub struct FeedShelf {
     /// Rank on the list (1-based) by store edition, `(source, product
     /// id)`.
     pub ranks: HashMap<(String, String), u32>,
+    /// Rank on the list (1-based) by library work (`works.id`), for
+    /// entries that are work recommendations: a bestseller list's print
+    /// and ebook editions, placed under their works by the edition lookup.
+    /// Any card of the work takes the rank.
+    pub work_ranks: HashMap<String, u32>,
 }
 
 impl FeedShelf {
@@ -298,9 +303,13 @@ impl FeedShelf {
         format!("feed:{source}:{feed_id}")
     }
 
-    /// The best rank on this list of any store edition of `r`, if any is
-    /// on it.
+    /// The best rank on this list of any store edition of `r`, or of its
+    /// work, if any is on it.
     fn rank_of(&self, r: &Recommendation) -> Option<u32> {
+        let by_work = r
+            .work_id
+            .as_ref()
+            .and_then(|work| self.work_ranks.get(work).copied());
         let own = r
             .candidate_source
             .as_deref()
@@ -316,6 +325,7 @@ impl FeedShelf {
                     .get(&(source.to_string(), product.to_string()))
                     .copied()
             })
+            .chain(by_work)
             .min()
     }
 }
@@ -2445,7 +2455,35 @@ mod tests {
                 .zip(1..)
                 .map(|(p, rank)| (("chirp".to_string(), (*p).to_string()), rank))
                 .collect(),
+            work_ranks: std::collections::HashMap::new(),
         }
+    }
+
+    #[test]
+    fn a_card_of_a_listed_work_takes_the_works_rank() {
+        let feed = FeedShelf {
+            work_ranks: [("work-a".to_string(), 3_u32)].into_iter().collect(),
+            ..chirp_feed("top", &["p1"])
+        };
+        let of_work = Recommendation {
+            work_id: Some("work-a".into()),
+            candidate_source: Some("libro".into()),
+            candidate_product_id: Some("isbn".into()),
+            ..rec("Listed work", 1.0, &[])
+        };
+        assert_eq!(feed.rank_of(&of_work), Some(3));
+        // A store edition on the list ranks ahead of the work's rank.
+        let both = Recommendation {
+            candidate_source: Some("chirp".into()),
+            candidate_product_id: Some("p1".into()),
+            ..of_work.clone()
+        };
+        assert_eq!(feed.rank_of(&both), Some(1));
+        let other = Recommendation {
+            work_id: Some("work-b".into()),
+            ..of_work
+        };
+        assert_eq!(feed.rank_of(&other), None);
     }
 
     #[test]

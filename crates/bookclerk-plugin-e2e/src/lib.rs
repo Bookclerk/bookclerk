@@ -40,6 +40,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "media_download",
     "audnexus",
     "openlibrary",
+    "bestsellers",
     "cloudflare_relay",
     "ngrok",
     "cloudflare_tunnel",

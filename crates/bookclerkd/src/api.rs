@@ -2126,6 +2126,8 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
     // A library card is taken out of every request before routing
     // and put back only for the routes that admit it.
     app = app.layer(middleware::from_fn(crate::clerk_token::hold_clerk_token));
+    // Portal session lookups answer once per read-only request.
+    app = app.layer(middleware::from_fn(crate::auth::with_request_memo));
 
     if let Some(dist) = ui_dist {
         if dist.is_dir() {
@@ -7345,11 +7347,10 @@ async fn read_caller_feed(
 
     // Nothing to recommend from: answer at once, queue nothing.
     let has_books = library.has_held_titles().await.map_err(internal_err)?;
-    let has_open_requests = !library
-        .list_title_requests(Some(RequestStatus::Open))
+    let has_open_requests = library
+        .has_title_requests(RequestStatus::Open)
         .await
-        .map_err(internal_err)?
-        .is_empty();
+        .map_err(internal_err)?;
     if !has_books && !has_open_requests {
         let empty = bookclerk_discover::DiscoverFeed {
             shelves: Vec::new(),

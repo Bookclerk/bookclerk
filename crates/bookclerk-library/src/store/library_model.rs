@@ -1415,9 +1415,9 @@ impl CatalogIds {
     }
 }
 
-/// The statements that write a catalog work's rows: the work, then its
-/// expression and edition when the plan made them, then the edition's
-/// identifiers, each `INSERT OR IGNORE` (canonical SQL-v1) so a repeat or a
+/// The statements that write a catalog work's rows: the work and its
+/// work-level identifiers, then its expression and edition when the plan
+/// made them, then the edition's identifiers, each `INSERT OR IGNORE` (canonical SQL-v1) so a repeat or a
 /// concurrent wish is a no-op. A strong identifier another edition already
 /// carries is skipped by its unique key.
 ///
@@ -1446,6 +1446,22 @@ fn catalog_statements(
             text(now),
         ],
     )];
+    for row in plan
+        .work_identifiers
+        .iter()
+        .filter(|row| row.work_id == ids.work.0)
+    {
+        statements.push(exec(
+            "INSERT OR IGNORE INTO work_identifiers (scheme, value, work_id, created_at) \
+             VALUES (?, ?, ?, ?)",
+            vec![
+                text(row.key.scheme.as_str()),
+                text(&row.key.value),
+                text(&ids.work.1),
+                text(now),
+            ],
+        ));
+    }
     let (Some(x), Some((_, expression_id))) = (&plan.new_expression, &ids.expression) else {
         return statements;
     };
@@ -1687,12 +1703,94 @@ impl LibraryStore {
                 "a wish needs a title within the listing limits",
             )));
         };
-        let (plan, snapshot) = self.dry_run(&listing).await?;
+        self.catalog_work_for_listing(&listing).await
+    }
+
+    /// Writes the work identifiers `plan` attaches to the existing work
+    /// `work_id`; an identifier another work already holds stays with it.
+    ///
+    /// # Arguments
+    ///
+    /// * `plan` - The resolver's plan for a listing that reached `work_id`.
+    /// * `work_id` - The stored work.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError`] when the write fails.
+    async fn attach_planned_work_identifiers(
+        &self,
+        plan: &resolve::Plan,
+        work_id: &str,
+    ) -> Result<()> {
+        use crate::control_plane::batch::{exec, text};
+        let now = now_str();
+        let statements: Vec<_> = plan
+            .work_identifiers
+            .iter()
+            .filter(|row| row.work_id == work_id)
+            .map(|row| {
+                exec(
+                    "INSERT OR IGNORE INTO work_identifiers (scheme, value, work_id, created_at) \
+                     VALUES (?, ?, ?, ?)",
+                    vec![
+                        text(row.key.scheme.as_str()),
+                        text(&row.key.value),
+                        text(work_id),
+                        text(&now),
+                    ],
+                )
+            })
+            .collect();
+        if statements.is_empty() {
+            return Ok(());
+        }
+        let operation_id = format!("work-identifiers-{}", Uuid::new_v4());
+        self.execute_host_batch(crate::control_plane::batch::request(
+            &operation_id,
+            statements,
+        ))
+        .await?;
+        Ok(())
+    }
+
+    /// The work `listing` belongs to, made as a catalog work when the
+    /// library has none: what [`Self::work_for_wish`] does for a wish's
+    /// query, for any listing (a metadata provider's edition placed by the
+    /// edition lookup, for one).
+    ///
+    /// No store listing or holding is written. A new work also carries the
+    /// listing's work-level identifiers (an Open Library work id), so a
+    /// later listing naming the same work id joins it.
+    ///
+    /// # Arguments
+    ///
+    /// * `listing` - The validated listing. Its plugin key and product id
+    ///   only derive the catalog edition's id.
+    ///
+    /// # Returns
+    ///
+    /// The work, and the existing edition the listing's identifiers reached
+    /// (`None` when they reached none).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError`] when a read or write fails, or when the
+    /// resolver reached no work.
+    pub async fn catalog_work_for_listing(
+        &self,
+        listing: &resolve::Listing,
+    ) -> Result<(String, Option<String>)> {
+        let (plan, snapshot) = self.dry_run(listing).await?;
         let edition = plan
             .new_edition
             .is_none()
             .then(|| plan.listing.edition_id.clone());
         if let Some(work_id) = planned_work_id(&plan, &snapshot) {
+            // An existing work the listing reached keeps the work-level
+            // identifiers it lacked (an Open Library work id), so a later
+            // listing naming them joins it by identifier.
+            self.attach_planned_work_identifiers(&plan, &work_id)
+                .await?;
             return Ok((work_id, edition));
         }
         let Some(planned) = &plan.new_work else {
@@ -1730,7 +1828,7 @@ impl LibraryStore {
                 s
             })
             .collect();
-        for batch in credit_batches(&catalog_plan, &listing, &work_id, false) {
+        for batch in credit_batches(&catalog_plan, listing, &work_id, false) {
             self.run_write_credits(batch).await?;
         }
         Ok((work_id, ids.edition.map(|(_, id)| id)))
@@ -3228,6 +3326,31 @@ mod store_tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_reached_work_gains_the_listings_work_id() {
+        let store = self::store().await;
+        let first = resolve::Listing::from_draft(&dune("openlibrary", "9780593288368")).unwrap();
+        let (work, _) = store.catalog_work_for_listing(&first).await.unwrap();
+        let mut draft = dune("openlibrary", "9780593288368");
+        draft.identifiers.push((
+            resolve::IdentifierScheme::OpenLibraryWork,
+            "OL893415W".into(),
+            None,
+        ));
+        let again = resolve::Listing::from_draft(&draft).unwrap();
+        let (reached, _) = store.catalog_work_for_listing(&again).await.unwrap();
+        assert_eq!(reached, work);
+        let rows = work_identifiers::Entity::find()
+            .all(&store.db)
+            .await
+            .unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| r.value == "OL893415W" && r.work_id == work),
+            "{rows:?}"
+        );
+    }
+
     /// A Dune audiobook draft sold by `plugin` as `product`.
     fn dune(plugin: &str, product: &str) -> resolve::ListingDraft {
         resolve::ListingDraft {
@@ -3482,6 +3605,10 @@ mod store_tests {
     #[tokio::test]
     async fn a_wish_reads_its_title_and_identifiers_through_its_work() {
         let store = self::store().await;
+        assert!(!store
+            .has_title_requests(crate::RequestStatus::Open)
+            .await
+            .unwrap());
         let wish = |title: &str, asin: Option<&str>, isbn: Option<&str>| crate::NewTitleRequest {
             uuid: None,
             identity_id: None,
@@ -3518,6 +3645,14 @@ mod store_tests {
         assert_eq!(bare.title, "The Lathe of Heaven");
         let listed = store.list_title_requests(None).await.unwrap();
         assert_eq!(listed.len(), 3, "{listed:?}");
+        assert!(store
+            .has_title_requests(crate::RequestStatus::Open)
+            .await
+            .unwrap());
+        assert!(!store
+            .has_title_requests(crate::RequestStatus::Cancelled)
+            .await
+            .unwrap());
     }
 
     #[tokio::test]

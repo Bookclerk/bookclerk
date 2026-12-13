@@ -59,6 +59,7 @@ pub const METHOD_NAMES: &[&str] = &[
     lookup::NAME,
     search::NAME,
     chapters::NAME,
+    editions::NAME,
     download_media::NAME,
     parse::NAME,
     render::NAME,
@@ -235,6 +236,15 @@ pub mod search {
 pub mod chapters {
     /// Wire method name `"chapters"`.
     pub const NAME: &str = "chapters";
+}
+
+/// The work each identifier belongs to and that work's other editions
+/// (Cap'n Proto `MetadataProvider.editions`).
+///
+/// Params: [`crate::MetadataEditionsParams`]. Result: [`crate::MetadataEditions`].
+pub mod editions {
+    /// Wire method name `"editions"`.
+    pub const NAME: &str = "editions";
 }
 
 /// Cover image bodies streamed into a host sink (Cap'n Proto

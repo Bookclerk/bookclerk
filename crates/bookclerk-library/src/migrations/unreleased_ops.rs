@@ -888,6 +888,44 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (store_key, marketplace)
     )",
     ),
+    // The print and ebook entries of a store feed, which no store edition
+    // matches: each is a work recommendation, placed under its work by
+    // the edition lookup (docs/adr/storefront-feeds.md). `isbn` is the
+    // entry's ISBN-13; its placement is the `edition_lookups` row.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_feed_works (
+        call_key TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        rank INTEGER NOT NULL,
+        isbn TEXT NOT NULL,
+        title TEXT NOT NULL,
+        authors TEXT,
+        PRIMARY KEY (call_key, position)
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_store_feed_works_isbn ON store_feed_works(isbn)",
+    ),
+    // ISBNs waiting for, or answered by, the metadata providers'
+    // `editions` lookup: `state` is `queued`, `placed`, `missed` or
+    // `failed`, and a row is due again from `retry_at` (RFC 3339 in whole
+    // UTC seconds, so it compares as text). `audio_isbns` is
+    // space-separated.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_lookups (
+        isbn TEXT NOT NULL PRIMARY KEY,
+        title TEXT NOT NULL,
+        authors TEXT,
+        state TEXT NOT NULL,
+        attempts INTEGER NOT NULL,
+        retry_at TEXT NOT NULL,
+        work_id TEXT,
+        audio_isbns TEXT
+    )",
+    ),
+    MigrationOp::Schema(
+        r"CREATE INDEX IF NOT EXISTS idx_edition_lookups_retry ON edition_lookups(retry_at)",
+    ),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS discover_feeds (
         id INTEGER PRIMARY KEY AUTOINCREMENT,

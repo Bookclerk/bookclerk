@@ -412,18 +412,27 @@ impl AsyncRead for ChannelFrames {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
+        // Each read hands over every frame already waiting that fits, not
+        // just one: a receiver across the RPC pulls once per read, so one
+        // frame per read cost a round trip per frame.
+        let mut copied = false;
         loop {
             if self.pos < self.buf.len() {
                 let n = (self.buf.len() - self.pos).min(buf.remaining());
                 let start = self.pos;
                 buf.put_slice(&self.buf[start..start + n]);
                 self.pos += n;
-                return Poll::Ready(Ok(()));
+                copied = true;
+                if buf.remaining() == 0 || self.pos < self.buf.len() {
+                    return Poll::Ready(Ok(()));
+                }
+                continue;
             }
             if self.drained {
                 return Poll::Ready(Ok(()));
             }
             match self.rx.poll_recv(cx) {
+                Poll::Pending if copied => return Poll::Ready(Ok(())),
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Some(frame)) => {
                     self.buf = frame;
@@ -953,6 +962,112 @@ mod tests {
             }],
             timing: DbTiming::default(),
         }
+    }
+
+    /// A small reply read ahead from the channel travels inline, so the
+    /// receiver needs no pull round trips; it decodes to the reply sent.
+    #[tokio::test]
+    async fn a_small_streamed_reply_settles_inline() {
+        let (writer, stream) = execute_stream_channel();
+        let expected = reply(3, 40);
+        let sent = expected.clone();
+        let producer = tokio::spawn(async move { writer.reply(&sent).await });
+        let settled = stream.settle_inline(64 * 1024).await;
+        producer.await.unwrap().unwrap();
+        let ExecuteStreamBody::Inline(bytes) = settled.into_body() else {
+            panic!("a reply under the limit is answered inline");
+        };
+        assert_eq!(bytes, encode_execute_stream(&expected).unwrap());
+    }
+
+    /// A reply past the limit stays behind a reader that replays what was
+    /// read ahead: the receiver sees every byte, in order, and the producer
+    /// is not made to finish before the reply is handed on.
+    #[tokio::test]
+    async fn a_large_streamed_reply_stays_a_stream_with_every_byte() {
+        let (writer, stream) = execute_stream_channel();
+        let expected = reply(2_000, 300);
+        let sent = expected.clone();
+        let producer = tokio::spawn(async move { writer.reply(&sent).await });
+        let settled = stream.settle_inline(16 * 1024).await;
+        let ExecuteStreamBody::Reader(reader) = settled.into_body() else {
+            panic!("a reply past the limit stays a stream");
+        };
+        let got = ExecuteStream::reader(reader)
+            .frames(limits())
+            .collect()
+            .await
+            .unwrap();
+        producer.await.unwrap().unwrap();
+        assert_eq!(got, expected);
+    }
+
+    /// A read error met while reading ahead reaches the receiver after the
+    /// bytes read before it, as the original reader would have raised it.
+    #[tokio::test]
+    async fn a_read_error_while_settling_is_replayed() {
+        struct Broken(bool);
+        impl AsyncRead for Broken {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                if self.0 {
+                    return Poll::Ready(Err(std::io::Error::other("wire cut")));
+                }
+                self.0 = true;
+                buf.put_slice(b"abc");
+                Poll::Ready(Ok(()))
+            }
+        }
+        let settled = ExecuteStream::reader(Box::pin(Broken(false)))
+            .settle_inline(1024)
+            .await;
+        let ExecuteStreamBody::Reader(mut reader) = settled.into_body() else {
+            panic!("a failed read is not answered inline");
+        };
+        let mut first = [0u8; 8];
+        let n = reader.read(&mut first).await.unwrap();
+        assert_eq!(&first[..n], b"abc");
+        let err = reader
+            .read(&mut first)
+            .await
+            .expect_err("the error follows");
+        assert_eq!(err.to_string(), "wire cut");
+    }
+
+    /// One read hands over every frame already waiting, not one frame per
+    /// read, so a receiver across the RPC pulls a window at a time.
+    #[tokio::test]
+    async fn one_read_takes_every_waiting_frame() {
+        let (writer, stream) = execute_stream_channel();
+        writer.head("op", 1).await.unwrap();
+        writer.statement(0, &columns(), 0).await.unwrap();
+        writer.rows(&rows(0, 2, 10)).await.unwrap();
+        let ExecuteStreamBody::Reader(mut reader) = stream.into_body() else {
+            panic!("a channel stream is a reader");
+        };
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = reader.read(&mut buf).await.unwrap();
+        let mut expected = encoded_execute_stream_frame_bytes(&ExecuteStreamFrame::Head {
+            operation_id: "op".into(),
+            statement_count: 1,
+        })
+        .unwrap();
+        expected.extend(
+            encoded_execute_stream_frame_bytes(&ExecuteStreamFrame::Statement {
+                index: 0,
+                columns: columns(),
+                rows_affected: 0,
+            })
+            .unwrap(),
+        );
+        for frame in encode_rows_frames(&rows(0, 2, 10)).unwrap() {
+            expected.extend(frame);
+        }
+        assert_eq!(&buf[..n], expected.as_slice());
+        drop(writer);
     }
 
     /// Frames sent through the channel reach the reader in order, and the
