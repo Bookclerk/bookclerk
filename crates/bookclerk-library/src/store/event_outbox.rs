@@ -2998,8 +2998,8 @@ pub const NODE_OBSERVABILITY_MESSAGE_TTL_SECS: i64 = 600;
 /// One delete of [`LibraryStore::prune_event_deliveries`], in run order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventPruneStep {
-    /// Observability asks and answers on node queues older than
-    /// [`NODE_OBSERVABILITY_MESSAGE_TTL_SECS`]: deliveries still pending
+    /// Observability asks and answers on node queues older than ten
+    /// minutes (`NODE_OBSERVABILITY_MESSAGE_TTL_SECS`): deliveries still pending
     /// become `expired` (a node that stopped never consumes them) and the
     /// payloads, records included, are cleared (a node that stopped after
     /// its ack never cleared them). The rows themselves keep the usual
