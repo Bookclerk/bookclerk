@@ -2,8 +2,8 @@
  * What the list sources share: the feed descriptors, the shape of an
  * entry, and the text rules every entry keeps.
  *
- * Every entry is an edition named by its ISBN-13 (print for the New York
- * Times and IndieBound lists, ebook or audiobook for the Apple Books
+ * Every entry is an edition named by its ISBN-13 (print for the
+ * IndieBound lists, ebook or audiobook for the Apple Books
  * charts). This store sells nothing, so the host records each entry as a
  * work recommendation and places it under its work through the metadata
  * providers (see `docs/adr/storefront-feeds.md`); this plugin never
@@ -15,20 +15,12 @@ export const MAX_ENTRIES = 100;
 export const MAX_TEXT = 1024;
 /** Most authors kept for one entry. */
 export const MAX_AUTHORS = 8;
-/** The New York Times and IndieBound lists change weekly. */
+/** The IndieBound lists change weekly. */
 export const WEEKLY_HOURS = 168;
 /** Apple's charts change daily. */
 export const DAILY_HOURS = 24;
 /** Every source, in the order their feeds are listed. */
-export const SOURCE_IDS = ["nyt", "aba", "apple"];
-/** The New York Times lists read, by their API names. */
-export const NYT_LISTS = [
-    { name: "hardcover-fiction", title: "Hardcover Fiction" },
-    { name: "hardcover-nonfiction", title: "Hardcover Nonfiction" },
-    { name: "trade-fiction-paperback", title: "Paperback Trade Fiction" },
-    { name: "paperback-nonfiction", title: "Paperback Nonfiction" },
-    { name: "young-adult-hardcover", title: "Young Adult Hardcover" },
-];
+export const SOURCE_IDS = ["aba", "apple"];
 /**
  * The American Booksellers Association's national Indie Bestseller lists,
  * by the slug of the caption each table carries.
@@ -52,13 +44,6 @@ export const APPLE_LISTS = [
 ];
 /** How each source is credited on its shelves, and how often it changes. */
 const SOURCES = {
-    nyt: {
-        lists: NYT_LISTS,
-        label: "The New York Times",
-        url: "https://www.nytimes.com/books/best-sellers/",
-        prefix: "NYT",
-        refreshEveryHours: WEEKLY_HOURS,
-    },
     aba: {
         lists: ABA_LISTS,
         label: "American Booksellers Association",

@@ -357,17 +357,12 @@ in rank order. Each source is off until you turn it on:
 
 ```sh
 bookclerk plugins config set bestsellers aba_enabled true
-bookclerk plugins config set bestsellers nyt_enabled true
-bookclerk plugins config set bestsellers nyt_api_key --secret   # reads the key from stdin
 bookclerk plugins config set bestsellers apple_enabled true
 bookclerk plugins config set bestsellers apple_country gb       # optional; us by default
 ```
 
 - **Indie Bestsellers** (`aba_enabled`): the American Booksellers
   Association's nine national lists, weekly.
-- **New York Times** (`nyt_enabled`): five lists from the NYT Books API,
-  weekly. It needs a free API key from developer.nytimes.com; check that
-  the API's terms fit how you use the library.
 - **Apple Books charts** (`apple_enabled`): the top 100 audiobooks, paid
   ebooks and free ebooks of one Apple Books country (`apple_country`:
   `us`, `gb`, `ca`, `au`, `nz`, `ie`, `de`, `fr`, `es` or `it`), daily,
@@ -377,6 +372,16 @@ bookclerk plugins config set bestsellers apple_country gb       # optional; us b
   book. An audiobook keeps it as named, and Open Library decides which
   work it belongs to. A book with no ISBN in its cover's name is left
   out.
+
+> [!NOTE]
+> The plugin reads only sources whose terms allow it. The New York Times
+> lists are not offered: the Times closed its public APIs to new keys in
+> December 2026 and retires existing keys from January 4, 2027. The
+> Publishers Weekly, USA Today and Der Spiegel lists are not offered
+> either, because their sites' terms forbid automated reading. Feeds
+> are part of the plugin ABI, so an operator or another developer can
+> still publish any list through a plugin of their own (see
+> [Storefront feeds](../adr/storefront-feeds.md)).
 
 Approve the plugin's network hosts before you enable it. The lists name
 print and ebook editions, and the plugin sells none of the audiobooks a

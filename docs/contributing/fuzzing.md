@@ -3021,8 +3021,8 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
 ### Bestseller lists guest
 
 The `bestsellers` storefront reads upstream lists inside the jailed
-isolate: the New York Times Books API's JSON, the American Booksellers
-Association's IndieBound bestseller page (HTML), and Apple's chart feeds
+isolate: the American Booksellers Association's IndieBound bestseller
+page (HTML) and Apple's chart feeds
 and Search API lookups (JSON). What reaches the host is
 a feed page the [`feed_reply`](#rust-boundaries) target already covers, so
 these readers guard the entries the guest returns. `test/fuzz.test.ts`
@@ -3030,10 +3030,8 @@ replays the corpora and runs seeded mutation fuzzing (on the parsed JSON
 tree and on the text) in `npm test` (the `workerd_guests` check).
 `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
 
-- **NYT lists** (`nytList` in
-  `crates/bookclerk-plugins/optional/feeds-bestsellers/src/nyt.ts`).
-  Corpus `fuzz/nyt_response/`.
-- **IndieBound lists** (`abaLists` in `src/aba.ts`), read only up to
+- **IndieBound lists** (`abaLists` in
+  `crates/bookclerk-plugins/optional/feeds-bestsellers/src/aba.ts`), read only up to
   `MAX_PAGE_BYTES`. Corpus `fuzz/aba_page/`.
 - **Apple Books charts** (`appleChart` and `appleListEntries` in
   `src/apple.ts`). Corpus `fuzz/apple_chart/`. Oracle: a body is refused

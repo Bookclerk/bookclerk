@@ -6,11 +6,6 @@ and publishes bestseller lists and store charts as Discover feeds. It runs in
 
 Each source is a setting, off until the operator turns it on:
 
-- **New York Times** (`nyt_enabled`, with a Books API key in
-  `nyt_api_key` from [developer.nytimes.com](https://developer.nytimes.com)):
-  hardcover and paperback fiction and nonfiction, and young adult
-  hardcover, from `api.nytimes.com`. The API takes the key only as a query
-  parameter. Check that the API's terms fit how you use the library.
 - **Indie Bestsellers** (`aba_enabled`): the American Booksellers
   Association's nine national lists, read from the IndieBound list page
   at `www.indiebound.org`.

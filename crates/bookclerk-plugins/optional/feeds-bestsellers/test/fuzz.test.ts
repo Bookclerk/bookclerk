@@ -3,8 +3,8 @@
  * outside the Rust workspace (docs/adr/untrusted-input-fuzzing.md,
  * decision 6).
  *
- * Each seed in `fuzz/nyt_response/`, `fuzz/aba_page/`, `fuzz/apple_chart/`
- * and `fuzz/apple_lookup/` is replayed, then
+ * Each seed in `fuzz/aba_page/`, `fuzz/apple_chart/` and
+ * `fuzz/apple_lookup/` is replayed, then
  * seeded mutations of the seeds (edits to the parsed JSON tree, and to the
  * text) are checked against an oracle read from the input and the host's
  * feed rules rather than from the readers: ranks that never go down, each
@@ -22,7 +22,6 @@ import { abaLists } from "../src/aba.ts";
 import { appleChart, appleListEntries, lookedUpEbooks } from "../src/apple.ts";
 import { MAX_ENTRIES, MAX_TEXT, feedEntry, type ListEntry } from "../src/lists.ts";
 import type { MediaKind } from "@bookclerk/plugin-sdk/workerd";
-import { nytList } from "../src/nyt.ts";
 
 /** PRNG seed for this run. */
 const SEED = Number(process.env["FUZZ_SEED"] ?? 0x5eed);
@@ -237,20 +236,6 @@ function checkDate(date: string | undefined): void {
 }
 
 /**
- * Whether the reader must refuse `body`: it is no object, or its `results`
- * is no object, or their `books` is no list.
- *
- * @param body - A parsed body.
- * @returns Whether it is no list answer.
- */
-function refusesNyt(body: unknown): boolean {
-  if (typeof body !== "object" || body === null) return true;
-  const results = (body as Record<string, unknown>)["results"];
-  if (typeof results !== "object" || results === null) return true;
-  return !Array.isArray((results as Record<string, unknown>)["books"]);
-}
-
-/**
  * Runs `check` on `input`, naming the reproduction on failure.
  *
  * @param label - Which run.
@@ -269,38 +254,6 @@ function reproducible(label: string, input: string, check: () => void): void {
     );
   }
 }
-
-test("NYT answers keep the oracle under seeded mutations", () => {
-  const seeds = seedsOf("nyt_response");
-  assert.ok(seeds.length > 0);
-  const rand = prng(SEED);
-  for (let i = 0; i < seeds.length + ITERATIONS; i += 1) {
-    const seed = seeds[i % seeds.length] ?? "";
-    let text = seed;
-    if (i >= seeds.length) {
-      if (rand() < 0.5) {
-        text = mutateText(seed, rand);
-      } else {
-        let tree: unknown = JSON.parse(seed);
-        for (let n = 0; n < 1 + Math.floor(rand() * 3); n += 1) tree = mutateTree(tree, rand);
-        text = JSON.stringify(tree) ?? "null";
-      }
-    }
-    let body: unknown;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      continue;
-    }
-    reproducible(`nyt iteration ${i}`, text, () => {
-      const list = nytList(body);
-      assert.equal(list === undefined, refusesNyt(body));
-      if (list === undefined) return;
-      checkEntries(list.entries, text);
-      checkDate(list.listDate);
-    });
-  }
-});
 
 test("IndieBound pages keep the oracle under seeded mutations", () => {
   const seeds = seedsOf("aba_page");
