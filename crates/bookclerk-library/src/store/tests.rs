@@ -4993,6 +4993,14 @@ async fn stale_node_observability_messages_expire_and_lose_their_payload() {
             .await
             .unwrap();
     }
+    let deliveries_revision = |revisions: &crate::control_plane::LiveRevisions| {
+        revisions
+            .iter()
+            .find(|(topic, _)| *topic == crate::control_plane::LiveTopic::Deliveries)
+            .map(|(_, revision)| revision.0)
+            .unwrap()
+    };
+    let before = crate::control_plane::live_revisions(&store).await.unwrap();
     let changed = store
         .prune_event_step(crate::EventPruneStep::StaleNodeObservability, 7, 30)
         .await
@@ -5000,6 +5008,12 @@ async fn stale_node_observability_messages_expire_and_lose_their_payload() {
     assert_eq!(
         changed, 4,
         "two deliveries expired and two payloads cleared"
+    );
+    let swept = crate::control_plane::live_revisions(&store).await.unwrap();
+    assert_eq!(
+        deliveries_revision(&swept),
+        deliveries_revision(&before) + 1,
+        "the expiry moves the deliveries counter in the same batch"
     );
     let payload = |index: usize| {
         let store = &store;
@@ -5035,6 +5049,11 @@ async fn stale_node_observability_messages_expire_and_lose_their_payload() {
             .await
             .unwrap(),
         0
+    );
+    assert_eq!(
+        deliveries_revision(&crate::control_plane::live_revisions(&store).await.unwrap()),
+        deliveries_revision(&swept),
+        "an empty sweep does not move the counter"
     );
 }
 

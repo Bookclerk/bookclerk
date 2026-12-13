@@ -2947,24 +2947,44 @@ impl LibraryStore {
                 let stale = "substr(queue_name, 1, 5) = 'node.' \
                      AND substr(dedup_key, 1, 18) = 'observability.hot_' \
                      AND created_at <= ?";
-                let expired = exec_host_sql(
-                    &self.db,
-                    self.leftover_in_process(),
-                    &format!(
-                        "UPDATE event_deliveries SET state = 'expired', updated_at = ? \
-                         WHERE state = 'pending' AND event_id IN ( \
-                            SELECT id FROM domain_events WHERE {stale} \
-                         )"
-                    ),
-                    [now_str().into(), cutoff.clone().into()],
-                )
-                .await?;
-                // The expiry runs on the store connection like a write too
-                // large for a batch, so the counter follows the same way:
-                // only when a delivery changed, after the write committed.
-                if expired > 0 {
-                    self.bump_after_oversized_write(LiveTopic::Deliveries).await;
-                }
+                let expire_sql = format!(
+                    "UPDATE event_deliveries SET state = 'expired', updated_at = ? \
+                     WHERE state = 'pending' AND event_id IN ( \
+                        SELECT id FROM domain_events WHERE {stale} \
+                     )"
+                );
+                let now = now_str();
+                let expire = crate::control_plane::batch::exec(
+                    &expire_sql,
+                    vec![
+                        crate::control_plane::batch::text(&now),
+                        crate::control_plane::batch::text(&cutoff),
+                    ],
+                );
+                // The expiry and the counter bump commit as one batch; the
+                // bump only moves when a delivery carries this sweep's
+                // stamp, so an empty sweep notifies no one.
+                let expired = if self.admits_statement(&expire) {
+                    let reply = self
+                        .execute_host_batch(crate::control_plane::batch::request(
+                            &format!("event-prune.stale-node:{}", Uuid::new_v4()),
+                            vec![expire, bump_if_stamped(LiveTopic::Deliveries, &now)?],
+                        ))
+                        .await?;
+                    crate::control_plane::batch::rows_affected(&reply, 0)
+                } else {
+                    let expired = exec_host_sql(
+                        &self.db,
+                        self.leftover_in_process(),
+                        &expire_sql,
+                        [now.clone().into(), cutoff.clone().into()],
+                    )
+                    .await?;
+                    if expired > 0 {
+                        self.bump_after_oversized_write(LiveTopic::Deliveries).await;
+                    }
+                    expired
+                };
                 let cleared = self
                     .clear_stale_node_observability_payloads(&cutoff)
                     .await?;
