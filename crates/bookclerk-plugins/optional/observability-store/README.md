@@ -9,8 +9,9 @@ network grant (`[observability] store = true`).
   `persist`, as OTLP protobuf. `src/decode.rs` flattens each batch into
   the Arrow rows of the `logs`, `spans` or `metrics` table.
 - New rows wait in memory (`src/hot.rs`) for `page_out_seconds`, or until
-  a table holds `memory_mib`, then `src/files.rs` writes one zstd Parquet
-  file per table and hour through the `FILES` bucket, under
+  a table holds `memory_mib`, then `src/files.rs` writes zstd Parquet
+  files per table and hour through the `FILES` bucket (an hour too large
+  to decode within one query's budget is split into several files), under
   `<table>/<yyyy>/<mm>/<dd>/<hh>/<first>-<last>-<writer>-<seq>-<bytes>[-c|-h|-cp|-hp].parquet`.
   The key carries the file's time range, so a query lists only the days
   it reads and the store needs no index, and its length: an object of

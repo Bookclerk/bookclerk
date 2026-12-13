@@ -424,6 +424,51 @@ pub fn split_by_hour(table: Table, batches: &[RecordBatch]) -> Result<Vec<HourRo
     Ok(out)
 }
 
+/// Splits `batches` into the files a page-out writes: one per hour, and
+/// an hour holding more than `max_bytes` of rows in memory split further
+/// into runs of rows of about half that each, so every file decodes back
+/// to well under `max_bytes` (as long as no single row is that large).
+///
+/// # Errors
+///
+/// As [`split_by_hour`].
+pub fn split_for_files(
+    table: Table,
+    batches: &[RecordBatch],
+    max_bytes: usize,
+) -> Result<Vec<HourRows>, FileError> {
+    let target = (max_bytes / 2).max(1);
+    let mut out = Vec::new();
+    for hour in split_by_hour(table, batches)? {
+        let size = hour.batch.get_array_memory_size();
+        let rows = hour.batch.num_rows();
+        let parts = size.div_ceil(target).clamp(1, rows.max(1));
+        if parts == 1 {
+            out.push(hour);
+            continue;
+        }
+        let per = rows.div_ceil(parts);
+        let mut start = 0;
+        while start < rows {
+            let len = per.min(rows - start);
+            // A compact copy, so the piece's size is its own rows'.
+            let indexes = (start..start + len)
+                .map(|row| u32::try_from(row).map_err(|_| FileError::Schema(table.name().into())))
+                .collect::<Result<Vec<u32>, FileError>>()?;
+            let batch = take_record_batch(&hour.batch, &UInt32Array::from(indexes))?;
+            let times = times(table, &batch)?;
+            out.push(HourRows {
+                hour_ns: hour.hour_ns,
+                first_ns: times.iter().copied().min().unwrap_or(hour.first_ns),
+                last_ns: times.iter().copied().max().unwrap_or(hour.last_ns),
+                batch,
+            });
+            start += len;
+        }
+    }
+    Ok(out)
+}
+
 /// Encodes one batch as a zstd-compressed Parquet file.
 ///
 /// # Errors
@@ -560,6 +605,28 @@ mod tests {
     #[test]
     fn keys_sort_by_time_and_parse_back() {
         let hour = u64::try_from(HOUR_NS).expect("hour");
+        // An hour too big for one file is split into runs of rows, each
+        // under the limit and with its own range.
+        let many: Vec<u64> = (0..1_000).map(|i| TEN + i).collect();
+        let whole = logs(&many);
+        let limit = whole.get_array_memory_size() / 2;
+        let pieces = split_for_files(Table::Logs, &[whole], limit).expect("split");
+        assert!(pieces.len() > 2, "{}", pieces.len());
+        assert_eq!(
+            pieces.iter().map(|p| p.batch.num_rows()).sum::<usize>(),
+            1_000
+        );
+        for piece in &pieces {
+            assert!(piece.batch.get_array_memory_size() < limit);
+            assert!(piece.first_ns <= piece.last_ns);
+        }
+        assert_eq!(pieces[0].first_ns, i64::try_from(TEN).expect("time"));
+        assert_eq!(
+            split_for_files(Table::Logs, &[logs(&many)], usize::MAX)
+                .expect("split")
+                .len(),
+            1
+        );
         let parts = split_by_hour(Table::Logs, &[logs(&[TEN + hour + 5, TEN + 7, TEN + 3])])
             .expect("split");
         assert_eq!(parts.len(), 2);

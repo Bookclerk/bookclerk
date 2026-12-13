@@ -32,7 +32,8 @@ use crate::cache::FileCache;
 use crate::decode::decode;
 use crate::files::{
     covers, day_prefixes, file_key, filter_range, live_files, parse_key, pending_key, read_parquet,
-    read_parquet_in, split_by_hour, write_parquet, FileError, FileName, HourRows, Level, DAY_NS,
+    read_parquet_in, split_by_hour, split_for_files, write_parquet, FileError, FileName, HourRows,
+    Level, DAY_NS,
 };
 use crate::hot::HotTable;
 use crate::maintenance::{self, Listed, Merge};
@@ -254,7 +255,10 @@ impl Store {
     async fn write_files(&self, table: Table, paging: &mut Paging<'_>) -> Result<(), String> {
         let batches = paging.unwritten.clone().unwrap_or_default();
         let bucket = self.bucket()?;
-        let hours = split_by_hour(table, &batches).map_err(|err| err.to_string())?;
+        // Each file must decode within what a merge, and so a query, may
+        // hold, however much memory the table was given.
+        let hours = split_for_files(table, &batches, MAX_MERGE_DECODED_BYTES)
+            .map_err(|err| err.to_string())?;
         let mut files = Vec::with_capacity(hours.len());
         for rows in hours {
             let seq = self.seq.get();
