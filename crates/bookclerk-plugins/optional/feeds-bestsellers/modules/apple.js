@@ -1,0 +1,223 @@
+/**
+ * Apple Books top charts, read sans-IO from Apple's published RSS feeds
+ * (`itunes.apple.com/<country>/rss/<chart>/limit=100/json`), and the
+ * Search API lookups that confirm an ebook's ISBN.
+ *
+ * A chart entry names a book by its Apple id only: no ISBN, narrator or
+ * length. The cover file name is usually the edition's ISBN-13 (a
+ * publisher convention, not a promise), so:
+ *
+ * - an **ebook** keeps that ISBN only when Apple's own lookup by the ISBN
+ *   answers the same Apple id (a round trip, one request for the whole
+ *   chart);
+ * - an **audiobook** keeps it as the cover names it: the lookup answers
+ *   ebooks only, and the host's edition lookups place the ISBN under its
+ *   work and find the audiobooks other stores sell, or nothing when the
+ *   name was no ISBN of that book.
+ *
+ * Entries left without an ISBN are dropped: nothing places them.
+ */
+import { MAX_ENTRIES, clean, decodeEntities, httpsUrl, isbn13, listDate, ranked, } from "./lists.js";
+/** The charts' host, which also answers the lookups. */
+export const APPLE_HOST = "itunes.apple.com";
+/**
+ * The storefront countries a chart can be read for, with the language most
+ * of their books are in.
+ */
+export const APPLE_COUNTRIES = {
+    us: "en",
+    gb: "en",
+    ca: "en",
+    au: "en",
+    nz: "en",
+    ie: "en",
+    de: "de",
+    fr: "fr",
+    es: "es",
+    it: "it",
+};
+/**
+ * The URL of the current top 100 of `chart` in `country`.
+ *
+ * @param country - A key of {@link APPLE_COUNTRIES}.
+ * @param chart - The chart.
+ * @returns The request URL.
+ */
+export function appleChartUrl(country, chart) {
+    return `https://${APPLE_HOST}/${country}/rss/${chart}/limit=${MAX_ENTRIES}/json`;
+}
+/**
+ * The URL of one lookup of every ISBN in `isbns` in `country`.
+ *
+ * @param country - A key of {@link APPLE_COUNTRIES}.
+ * @param isbns - ISBN-13s, at most {@link MAX_ENTRIES}.
+ * @returns The request URL.
+ */
+export function appleLookupUrl(country, isbns) {
+    const url = new URL(`https://${APPLE_HOST}/lookup`);
+    url.searchParams.set("isbn", isbns.slice(0, MAX_ENTRIES).join(","));
+    url.searchParams.set("country", country);
+    return url.href;
+}
+/**
+ * `value[key]` when `value` is an object.
+ *
+ * @param value - A JSON value.
+ * @param key - The key.
+ * @returns The field, or `undefined`.
+ */
+function field(value, key) {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+        ? value[key]
+        : undefined;
+}
+/**
+ * The cleaned `label` of a feed field (`{ "label": "..." }`), or
+ * `undefined` when absent or blank.
+ *
+ * @param value - The field.
+ * @returns The text.
+ */
+function label(value) {
+    const text = field(value, "label");
+    if (typeof text !== "string")
+        return undefined;
+    const out = clean(decodeEntities(text));
+    return out === "" ? undefined : out;
+}
+/**
+ * The ISBN-13 a cover URL's file name starts with, when it is a valid one:
+ * `.../9780759554375.jpg/170x170bb.png`, or with a suffix after it
+ * (`9780385550550.d.jpg`, `9780226843070-frontcover.jpg`).
+ *
+ * @param url - The cover URL.
+ * @returns The ISBN-13, or `undefined`.
+ */
+export function coverIsbn(url) {
+    const match = /\/(97[89][0-9]{10})(?:[^0-9/][^/]*)?\.(?:jpe?g|png|tiff?)(?:\/|$)/i.exec(url);
+    return match === null ? undefined : isbn13(match[1] ?? "");
+}
+/**
+ * The entry one feed item is, or `undefined` without an Apple id or title.
+ *
+ * @param item - One item of `feed.entry`.
+ * @param rank - Its position on the chart.
+ * @returns The entry.
+ */
+function entryOf(item, rank) {
+    const id = field(field(field(item, "id"), "attributes"), "im:id");
+    if (typeof id !== "string" || !/^[1-9][0-9]{0,14}$/.test(id))
+        return undefined;
+    const title = label(field(item, "im:name"));
+    if (title === undefined)
+        return undefined;
+    const entry = {
+        rank,
+        appleId: id,
+        title,
+        authors: label(field(item, "im:artist")) ?? "",
+    };
+    const publisher = label(field(item, "im:publisher"));
+    if (publisher !== undefined)
+        entry.publisher = publisher;
+    const summary = label(field(item, "summary"));
+    if (summary !== undefined)
+        entry.description = summary;
+    const images = field(item, "im:image");
+    if (Array.isArray(images)) {
+        // The last image is the largest; any of them names the same file.
+        for (const image of [...images].reverse()) {
+            const url = httpsUrl(field(image, "label"));
+            if (url === undefined)
+                continue;
+            entry.coverUrl = url;
+            const isbn = coverIsbn(url);
+            if (isbn !== undefined)
+                entry.coverIsbn = isbn;
+            break;
+        }
+    }
+    return entry;
+}
+/**
+ * The chart a `rss/<chart>/limit=100/json` body holds.
+ *
+ * @param body - The parsed JSON body.
+ * @returns The chart, or `undefined` when the body is not a chart answer.
+ */
+export function appleChart(body) {
+    const feed = field(body, "feed");
+    if (typeof feed !== "object" || feed === null || Array.isArray(feed))
+        return undefined;
+    // One entry comes as an object, none as no field at all.
+    const raw = field(feed, "entry");
+    const items = Array.isArray(raw) ? raw : raw === undefined ? [] : [raw];
+    const entries = [];
+    const seen = new Set();
+    for (const [i, item] of items.slice(0, MAX_ENTRIES).entries()) {
+        const entry = entryOf(item, i + 1);
+        if (entry === undefined || seen.has(entry.appleId))
+            continue;
+        seen.add(entry.appleId);
+        entries.push(entry);
+    }
+    const out = { entries };
+    const date = listDate(field(field(feed, "updated"), "label"));
+    if (date !== undefined)
+        out.listDate = date;
+    return out;
+}
+/**
+ * The Apple ids of the ebooks a lookup body answered.
+ *
+ * @param body - The parsed JSON body of a lookup.
+ * @returns The ids; empty when the body is no lookup answer.
+ */
+export function lookedUpEbooks(body) {
+    const out = new Set();
+    const results = field(body, "results");
+    if (!Array.isArray(results))
+        return out;
+    for (const result of results.slice(0, MAX_ENTRIES * 2)) {
+        if (field(result, "kind") !== "ebook")
+            continue;
+        const id = field(result, "trackId");
+        if (typeof id === "number" && Number.isSafeInteger(id) && id > 0)
+            out.add(String(id));
+    }
+    return out;
+}
+/**
+ * The list entries a chart's entries are: each keeps its rank, its Apple
+ * id as the product id and its cover's ISBN, when `confirmed` has its id
+ * (or `confirmed` is absent, for audiobooks).
+ *
+ * @param entries - The chart's entries.
+ * @param confirmed - Apple ids whose cover ISBN the lookup confirmed;
+ *   absent to keep every cover ISBN.
+ * @returns The entries with an ISBN, as a list keeps them.
+ */
+export function appleListEntries(entries, confirmed) {
+    const out = [];
+    for (const e of entries) {
+        if (e.coverIsbn === undefined)
+            continue;
+        if (confirmed !== undefined && !confirmed.has(e.appleId))
+            continue;
+        const entry = {
+            rank: e.rank,
+            isbn: e.coverIsbn,
+            productId: e.appleId,
+            title: e.title,
+            authors: e.authors,
+        };
+        if (e.publisher !== undefined)
+            entry.publisher = e.publisher;
+        if (e.description !== undefined)
+            entry.description = e.description;
+        if (e.coverUrl !== undefined)
+            entry.coverUrl = e.coverUrl;
+        out.push(entry);
+    }
+    return ranked(out);
+}

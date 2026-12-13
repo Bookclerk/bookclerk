@@ -1,0 +1,20 @@
+{
+  "resultCount": 3,
+  "results": [
+    {
+      "kind": "ebook",
+      "trackId": 1000000001,
+      "trackName": "The Example Club"
+    },
+    {
+      "kind": "ebook",
+      "trackId": 1000000003,
+      "trackName": "Second Book"
+    },
+    {
+      "kind": "ebook",
+      "trackId": 1999999999,
+      "trackName": "Another edition the wrong cover names"
+    }
+  ]
+}

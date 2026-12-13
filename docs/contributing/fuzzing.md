@@ -3001,9 +3001,10 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
 
 ### Bestseller lists guest
 
-The `bestsellers` storefront reads two upstream lists inside the jailed
-isolate: the New York Times Books API's JSON and the American Booksellers
-Association's IndieBound bestseller page (HTML). What reaches the host is
+The `bestsellers` storefront reads upstream lists inside the jailed
+isolate: the New York Times Books API's JSON, the American Booksellers
+Association's IndieBound bestseller page (HTML), and Apple's chart feeds
+and Search API lookups (JSON). What reaches the host is
 a feed page the [`feed_reply`](#rust-boundaries) target already covers, so
 these readers guard the entries the guest returns. `test/fuzz.test.ts`
 replays the corpora and runs seeded mutation fuzzing (on the parsed JSON
@@ -3015,13 +3016,26 @@ tree and on the text) in `npm test` (the `workerd_guests` check).
   Corpus `fuzz/nyt_response/`.
 - **IndieBound lists** (`abaLists` in `src/aba.ts`), read only up to
   `MAX_PAGE_BYTES`. Corpus `fuzz/aba_page/`.
+- **Apple Books charts** (`appleChart` and `appleListEntries` in
+  `src/apple.ts`). Corpus `fuzz/apple_chart/`. Oracle: a body is refused
+  exactly when its `feed` is not an object; at most `MAX_ENTRIES`
+  entries with positions that only go up, each Apple id once, digits
+  only and present in the input, and a cover ISBN only when it is valid
+  and named in the cover URL. The list entries built from a chart, with
+  or without a confirmation set, keep the list oracle below, and an
+  ebook entry is kept only when the set confirms its Apple id.
+- **Apple lookups** (`lookedUpEbooks` in `src/apple.ts`). Corpus
+  `fuzz/apple_lookup/`. Oracle: no ids unless `results` is a list, at
+  most twice `MAX_ENTRIES` ids, each a positive whole number named in the
+  input.
 
-Oracle for both, read from the input and the host's feed rules: at most
+Oracle for the list entries of every source, read from the input and the host's feed rules: at most
 `MAX_ENTRIES` entries, ranks that start at 1 and never go down, each
 ISBN-13 once, with a valid check digit and present in the input, trimmed
 text within `MAX_TEXT` bytes with no control character, a non-empty
 title, positive previous ranks and weeks on the list, `https://` covers,
-and each entry becoming a print feed entry that names only its ISBN.
+and each entry becoming a feed entry of its list's carrier that names
+only its ISBN, with the source's product id when it has one.
 
 ### Media download guest
 

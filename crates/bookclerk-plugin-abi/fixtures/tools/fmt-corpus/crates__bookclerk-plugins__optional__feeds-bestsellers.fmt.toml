@@ -36,6 +36,11 @@ path = "aba.js"
 type = "js"
 
 [[modules]]
+name = "apple.js"
+path = "apple.js"
+type = "js"
+
+[[modules]]
 name = "version.js"
 path = "version.js"
 type = "js"
@@ -62,15 +67,74 @@ type = "bool"
 default = false
 description = "Publish the American Booksellers Association's national Indie Bestseller lists, read weekly from the IndieBound list page."
 
+[[settings]]
+key = "apple_enabled"
+label = "Apple Books charts"
+type = "bool"
+default = false
+description = "Publish the Apple Books top 100 audiobooks, paid ebooks and free ebooks of one country, read daily from Apple's chart feeds. An ebook keeps its ISBN only when Apple's lookup confirms it; an audiobook is matched through Open Library."
+
+[[settings]]
+key = "apple_country"
+label = "Apple Books country"
+type = "enum"
+default = "us"
+description = "The Apple Books store whose charts are read."
+
+[[settings.values]]
+id = "us"
+label = "United States"
+
+[[settings.values]]
+id = "gb"
+label = "United Kingdom"
+
+[[settings.values]]
+id = "ca"
+label = "Canada"
+
+[[settings.values]]
+id = "au"
+label = "Australia"
+
+[[settings.values]]
+id = "nz"
+label = "New Zealand"
+
+[[settings.values]]
+id = "ie"
+label = "Ireland"
+
+[[settings.values]]
+id = "de"
+label = "Germany"
+
+[[settings.values]]
+id = "fr"
+label = "France"
+
+[[settings.values]]
+id = "es"
+label = "Spain"
+
+[[settings.values]]
+id = "it"
+label = "Italy"
+
 [secrets]
 
 [media]
 works = ["book"]
-lists = ["print"]
+lists = [
+    "print",
+    "ebook",
+    "audio",
+]
 
 [capabilities.network]
 mode = "outbound"
 domains = [
     "api.nytimes.com",
     "www.indiebound.org",
+    "itunes.apple.com",
 ]
