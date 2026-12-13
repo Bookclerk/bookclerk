@@ -2410,18 +2410,19 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `content-range.fuzz.test.ts`, `corpus/content_range/`.
   - Oracle: an independent reading of `bytes A-B/N` accepts exactly the
     same headers and yields the same first byte.
-- **B2 replies** (`parseSession`, `parseFileNames`, `parseVersions` and
-  `parseUploadTarget` in `b2-replies.ts`). They decide what of B2's
-  sign-in, listing, version and upload-URL replies the bucket client
-  trusts, including the hosts its tokens are sent to.
+- **B2 replies** (`parseSession`, `parseFileNames`, `parseVersions`,
+  `parseUploadTarget` and `parseErrorReply` in `b2-replies.ts`). They decide
+  what of B2's sign-in, listing, version, upload-URL and error replies the
+  bucket client trusts, including the hosts its tokens are sent to and the
+  error code that decides whether it signs in again.
   - Test and corpus: `b2-replies.fuzz.test.ts`, `corpus/b2_replies/` (each
     seed named for its reply: `session-*`, `names-*`, `versions-*`,
-    `upload-*`).
+    `upload-*`, `error-*`).
   - Oracle: an independent reading (hosts through URL parsing, one label
     under `backblazeb2.com`, or `backblaze.com` for upload pods, written as
-    parsed) accepts exactly the same
-    replies and yields the same session, names, versions and target;
-    pages over 1,000 entries are refused.
+    parsed; error codes of 1 to 64 lowercase letters or underscores)
+    accepts exactly the same replies and yields the same session, names,
+    versions, target and error; pages over 1,000 entries are refused.
 
 ### Member dashboard
 

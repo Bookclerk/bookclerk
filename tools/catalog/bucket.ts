@@ -21,6 +21,7 @@ import {
 } from "@backblaze-labs/b2-sdk";
 
 import {
+  parseErrorReply,
   parseFileNames,
   parseSession,
   parseUploadTarget,
@@ -118,9 +119,6 @@ function isStaleToken(error: unknown): boolean {
   );
 }
 
-/** Longest error message kept from a B2 reply, in characters. */
-const MAX_ERROR_MESSAGE = 200;
-
 /**
  * Wraps a transport so B2's error replies become thrown SDK errors.
  *
@@ -137,21 +135,15 @@ export function checkedTransport(inner: HttpTransport): HttpTransport {
       const response = await inner.send(request);
       if (response.status < 300 || new URL(request.url).pathname.startsWith("/file/"))
         return response;
-      let reply: Record<string, unknown> = {};
+      let reply: unknown;
       try {
-        const parsed: unknown = await response.json();
-        if (typeof parsed === "object" && parsed !== null)
-          reply = parsed as Record<string, unknown>;
+        reply = await response.json();
       } catch {
         // A reply that is not JSON is classified by its status alone.
       }
-      const code = typeof reply["code"] === "string" ? reply["code"] : "unknown";
-      const message = typeof reply["message"] === "string" ? reply["message"] : "";
-      throw classifyError({
-        status: response.status,
-        code,
-        message: message.slice(0, MAX_ERROR_MESSAGE),
-      } as Parameters<typeof classifyError>[0]);
+      throw classifyError(
+        parseErrorReply(reply, response.status) as Parameters<typeof classifyError>[0],
+      );
     },
   };
 }

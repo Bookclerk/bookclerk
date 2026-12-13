@@ -4,12 +4,19 @@
 // the hosts the bucket's token is then sent to (fuzzing ADR decision 6).
 // Each check must accept exactly what an independent reading accepts and
 // return the same values. Seeds are named by the reply they hold:
-// session-*, names-*, versions-* and upload-*.
+// session-*, names-*, versions-*, upload-* and error-*.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { parseFileNames, parseSession, parseUploadTarget, parseVersions } from "./b2-replies.ts";
+import {
+  MAX_ERROR_MESSAGE,
+  parseErrorReply,
+  parseFileNames,
+  parseSession,
+  parseUploadTarget,
+  parseVersions,
+} from "./b2-replies.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /** The bucket the session seeds name. */
@@ -190,12 +197,32 @@ function expectUpload(v: unknown): unknown {
     : undefined;
 }
 
+/**
+ * The oracle for an error reply, read with status 401.
+ *
+ * @param v - The parsed reply.
+ * @returns What the check should return.
+ */
+function expectError(v: unknown): unknown {
+  const r = isObject(v) ? v : {};
+  const code = r["code"];
+  let codeOk = typeof code === "string" && code.length > 0 && code.length <= 64;
+  if (codeOk) for (const c of code as string) if (c !== "_" && (c < "a" || c > "z")) codeOk = false;
+  const message = r["message"];
+  return {
+    status: 401,
+    code: codeOk ? code : "unknown",
+    message: typeof message === "string" ? message.substring(0, MAX_ERROR_MESSAGE) : "",
+  };
+}
+
 /** Each reply's check and oracle, by seed name prefix. */
 const KINDS: Record<string, { check: (v: unknown) => unknown; oracle: (v: unknown) => unknown }> = {
   session: { check: (v) => parseSession(v, BUCKET), oracle: expectSession },
   names: { check: parseFileNames, oracle: expectNames },
   versions: { check: parseVersions, oracle: expectVersions },
   upload: { check: parseUploadTarget, oracle: expectUpload },
+  error: { check: (v) => parseErrorReply(v, 401), oracle: expectError },
 };
 
 /**

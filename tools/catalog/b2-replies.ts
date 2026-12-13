@@ -222,3 +222,37 @@ export function parseUploadTarget(value: unknown): UploadTarget | undefined {
     return undefined;
   return { url, token };
 }
+
+/** Longest error message kept from a B2 reply, in characters. */
+export const MAX_ERROR_MESSAGE = 200;
+
+/** What a B2 error reply says, as the SDK's classifyError takes it. */
+export interface ErrorReply {
+  /** The HTTP status. */
+  readonly status: number;
+  /** B2's error code, or `unknown` when the reply names none. */
+  readonly code: string;
+  /** B2's message, cut to MAX_ERROR_MESSAGE characters; empty when none. */
+  readonly message: string;
+}
+
+/**
+ * Reads a B2 error reply.
+ *
+ * The code decides how the failure is handled (an expired token signs in
+ * again), so only a short lowercase code is taken from the reply.
+ *
+ * @param value - The reply body, untrusted; undefined when it was not JSON.
+ * @param status - The reply's HTTP status.
+ * @returns The error; never fails.
+ */
+export function parseErrorReply(value: unknown, status: number): ErrorReply {
+  const reply = record(value);
+  const code = reply?.["code"];
+  const message = reply?.["message"];
+  return {
+    status,
+    code: typeof code === "string" && /^[a-z_]{1,64}$/.test(code) ? code : "unknown",
+    message: typeof message === "string" ? message.slice(0, MAX_ERROR_MESSAGE) : "",
+  };
+}
