@@ -2863,6 +2863,41 @@ impl LibraryStore {
         Ok(removed)
     }
 
+    /// Clears the payloads of observability asks and answers on node queues
+    /// created at or before `cutoff` (RFC 3339) that no delivery can still
+    /// run: dispatched, and with no delivery left `pending`. One statement
+    /// checks both, so a message dispatched after the expiry step (whose
+    /// new delivery is pending) keeps its payload until a later pass, and
+    /// a message the dispatcher has not reached keeps it too; neither can
+    /// become a delivery of `{}`.
+    ///
+    /// # Returns
+    ///
+    /// How many payloads were cleared.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the update fails.
+    pub(crate) async fn clear_stale_node_observability_payloads(
+        &self,
+        cutoff: &str,
+    ) -> Result<u64> {
+        exec_host_sql(
+            &self.db,
+            self.leftover_in_process(),
+            "UPDATE domain_events SET payload = '{}' \
+             WHERE substr(queue_name, 1, 5) = 'node.' \
+             AND substr(dedup_key, 1, 18) = 'observability.hot_' \
+             AND created_at <= ? AND dispatch_state = 'dispatched' AND payload <> '{}' \
+             AND NOT EXISTS ( \
+                SELECT 1 FROM event_deliveries d \
+                WHERE d.event_id = domain_events.id AND d.state = 'pending' \
+             )",
+            [cutoff.to_owned().into()],
+        )
+        .await
+    }
+
     /// Runs one delete of [`Self::prune_event_deliveries`].
     ///
     /// # Arguments
@@ -2913,20 +2948,9 @@ impl LibraryStore {
                     [now_str().into(), cutoff.clone().into()],
                 )
                 .await?;
-                // Only a dispatched message loses its payload: one the
-                // dispatcher has not reached yet would otherwise become a
-                // delivery of `{}`. The next pass after it is dispatched
-                // expires and clears it, and a handler drops a stale ask.
-                let cleared = exec_host_sql(
-                    &self.db,
-                    self.leftover_in_process(),
-                    &format!(
-                        "UPDATE domain_events SET payload = '{{}}' \
-                         WHERE {stale} AND dispatch_state = 'dispatched' AND payload <> '{{}}'"
-                    ),
-                    [cutoff.into()],
-                )
-                .await?;
+                let cleared = self
+                    .clear_stale_node_observability_payloads(&cutoff)
+                    .await?;
                 Ok(expired + cleared)
             }
             EventPruneStep::ExpireUnleased => {

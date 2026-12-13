@@ -4851,6 +4851,37 @@ async fn a_handled_events_payload_is_cleared_on_its_own_queue_only() {
 }
 
 #[tokio::test]
+async fn a_stale_observability_message_with_a_pending_delivery_keeps_its_payload() {
+    // The interleaving where dispatch lands between the sweep's expiry and
+    // its clear: the event is dispatched and old, but its delivery is
+    // still pending, so its payload must stay for the handler.
+    let store = kit_store().await;
+    let mut spec = outbox_spec(
+        "",
+        "observability.hot_ask:raced",
+        r#"{"type":"observability.hot_ask"}"#,
+    );
+    spec.queue_name = "node.6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b".into();
+    let id = expect_created(persist_outbox_event(&store, spec).await.unwrap());
+    let db = store.db().clone();
+    let store = store.with_atomic_txn(Arc::new(InProcessSqliteAtomic::on(db)));
+    store
+        .dispatch_event_deliveries(&id, &[EventSubscriber::plugin("echo")], "d-raced")
+        .await
+        .unwrap();
+    let cutoff = chrono::Utc::now().to_rfc3339();
+    assert_eq!(
+        store
+            .clear_stale_node_observability_payloads(&cutoff)
+            .await
+            .unwrap(),
+        0
+    );
+    let kept = store.get_domain_event(&id).await.unwrap().unwrap();
+    assert!(kept.payload.contains("hot_ask"));
+}
+
+#[tokio::test]
 async fn stale_node_observability_messages_expire_and_lose_their_payload() {
     let store = kit_store().await;
     let queue = "node.6f1c2d3e-4b5a-6978-8a9b-0c1d2e3f4a5b";
