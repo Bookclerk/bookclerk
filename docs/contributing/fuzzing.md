@@ -699,7 +699,10 @@ only that. The others check:
   The reader must refuse it or return batches that carry exactly the
   table's columns, whose time column the range filter reads, and that write
   back to a file that reads to the same number of rows and writes the same
-  bytes again. The shared oracle is
+  bytes again. A file whose footer places a column chunk at a negative
+  offset or past its end is refused before any page is read (the
+  `parquet` reader would panic on it; regression input
+  `regression_negative_column_offset.bin`). The shared oracle is
   `fuzz/oracles/observability_store_file.rs`, replayed from
   `bookclerk-plugin-observability-store`.
 - **`observability_store_key`**: the bytes of a key (UTF-8, lossily
