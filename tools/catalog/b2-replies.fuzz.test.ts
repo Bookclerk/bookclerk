@@ -74,8 +74,10 @@ function token(v: unknown): v is string {
  * The oracle's host check, through URL parsing.
  *
  * @param v - The value.
- * @param pathAllowed - Whether a path is allowed after the host.
- * @returns True for an https URL on one label under backblazeb2.com.
+ * @param pathAllowed - Whether a path is allowed after the host, and the
+ *   host may also be under backblaze.com (upload pods).
+ * @returns True for an https URL on one label under backblazeb2.com (or
+ *   backblaze.com for an upload URL).
  */
 function b2Host(v: unknown, pathAllowed: boolean): boolean {
   if (typeof v !== "string") return false;
@@ -89,7 +91,8 @@ function b2Host(v: unknown, pathAllowed: boolean): boolean {
     return false;
   if (!pathAllowed && v !== url.origin) return false;
   const labels = url.hostname.split(".");
-  if (labels.length !== 3 || labels[1] !== "backblazeb2" || labels[2] !== "com") return false;
+  const domain = labels[1] === "backblazeb2" || (pathAllowed && labels[1] === "backblaze");
+  if (labels.length !== 3 || !domain || labels[2] !== "com") return false;
   const label = labels[0] ?? "";
   if (label.length === 0 || label.length > 63 || label.startsWith("-") || label.endsWith("-"))
     return false;

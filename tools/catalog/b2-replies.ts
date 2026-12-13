@@ -4,8 +4,12 @@
 // send the bucket's token elsewhere or hand the import an oversized list.
 // Sans-IO and fuzzed by b2-replies.fuzz.test.ts.
 
-/** A B2 host: the API, download and upload hosts all end in backblazeb2.com. */
+/** An API or download host: one label under backblazeb2.com. */
 const B2_URL = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.backblazeb2\.com$/;
+
+/** An upload host: one label under backblazeb2.com or backblaze.com, where upload pods live. */
+const UPLOAD_URL =
+  /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.(?:backblazeb2|backblaze)\.com$/;
 
 /** Longest token accepted, in characters. */
 export const MAX_TOKEN_CHARS = 4096;
@@ -210,7 +214,7 @@ export function parseUploadTarget(value: unknown): UploadTarget | undefined {
   // The URL as written must name the same host the parser read, so an
   // internationalized or escaped host cannot pass as a B2 one.
   if (
-    !isB2Url(parsed.origin) ||
+    !UPLOAD_URL.test(parsed.origin) ||
     parsed.username !== "" ||
     parsed.password !== "" ||
     !(url === parsed.origin || url.startsWith(`${parsed.origin}/`))

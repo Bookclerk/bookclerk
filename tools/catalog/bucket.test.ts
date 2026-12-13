@@ -267,6 +267,46 @@ describe("b2Bucket", () => {
     assert.equal(await bucket.get("a"), undefined);
   });
 
+  it("fails a write or delete that B2 refuses, and drops a failed upload target", async () => {
+    const b2 = new FakeB2();
+    const bucket = b2Bucket(CONFIG, b2);
+    await bucket.put("a", Uint8Array.of(1));
+    b2.override = (call) => (call === "upload" ? b2Error(503, "service_unavailable") : undefined);
+    await assert.rejects(bucket.put("b", Uint8Array.of(2)), /service_unavailable|503/);
+    assert.equal(b2.files.has("b"), false);
+    b2.override = () => undefined;
+    b2.calls.length = 0;
+    await bucket.put("b", Uint8Array.of(2));
+    // The refused target was dropped, so the next write asks for a new one.
+    assert.deepEqual(b2.calls, ["b2_get_upload_url", "upload"]);
+    b2.override = (call) =>
+      call === "b2_delete_file_version" ? b2Error(403, "access_denied") : undefined;
+    await assert.rejects(bucket.delete(["a"]));
+    assert.equal(b2.files.has("a"), true);
+  });
+
+  it("signs in again when a write's token expires", async () => {
+    const b2 = new FakeB2();
+    const bucket = b2Bucket(CONFIG, b2);
+    await bucket.put("a", Uint8Array.of(1));
+    let refused = false;
+    b2.override = (call) => {
+      if (call !== "upload" || refused) return undefined;
+      refused = true;
+      return b2Error(401, "expired_auth_token");
+    };
+    await bucket.put("b", Uint8Array.of(2));
+    assert.equal(b2.signIns, 2);
+    assert.equal(b2.files.has("b"), true);
+  });
+
+  it("classifies error replies that are not JSON by status", async () => {
+    const b2 = new FakeB2();
+    b2.override = (call) =>
+      call === "b2_list_file_names" ? new Response("<html>", { status: 500 }) : undefined;
+    await assert.rejects(b2Bucket(CONFIG, b2).list("p/"));
+  });
+
   it("refuses a range reply that is not the range asked for", async () => {
     const b2 = new FakeB2();
     const bucket = b2Bucket(CONFIG, b2);

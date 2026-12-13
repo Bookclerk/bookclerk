@@ -10,6 +10,7 @@
 
 import {
   B2Error,
+  classifyError,
   bucketId as toBucketId,
   ExpiredAuthTokenError,
   BadAuthTokenError,
@@ -117,6 +118,44 @@ function isStaleToken(error: unknown): boolean {
   );
 }
 
+/** Longest error message kept from a B2 reply, in characters. */
+const MAX_ERROR_MESSAGE = 200;
+
+/**
+ * Wraps a transport so B2's error replies become thrown SDK errors.
+ *
+ * The SDK's raw client reads every reply as a result, so without this an
+ * upload or delete that B2 refused would look like it succeeded. Downloads
+ * (paths under `/file/`) pass through: `get` reads their status itself.
+ *
+ * @param inner - The transport that sends requests.
+ * @returns The checked transport.
+ */
+export function checkedTransport(inner: HttpTransport): HttpTransport {
+  return {
+    async send(request) {
+      const response = await inner.send(request);
+      if (response.status < 300 || new URL(request.url).pathname.startsWith("/file/"))
+        return response;
+      let reply: Record<string, unknown> = {};
+      try {
+        const parsed: unknown = await response.json();
+        if (typeof parsed === "object" && parsed !== null)
+          reply = parsed as Record<string, unknown>;
+      } catch {
+        // A reply that is not JSON is classified by its status alone.
+      }
+      const code = typeof reply["code"] === "string" ? reply["code"] : "unknown";
+      const message = typeof reply["message"] === "string" ? reply["message"] : "";
+      throw classifyError({
+        status: response.status,
+        code,
+        message: message.slice(0, MAX_ERROR_MESSAGE),
+      } as Parameters<typeof classifyError>[0]);
+    },
+  };
+}
+
 /**
  * SHA-1 of bytes in hex, which B2 checks an upload against.
  *
@@ -221,7 +260,7 @@ export function b2Bucket(
   transport: HttpTransport = new FetchTransport(),
   clock: () => number = Date.now,
 ): CatalogBucket {
-  const raw = new RawClient({ transport });
+  const raw = new RawClient({ transport: checkedTransport(transport) });
   /** The current session and when it was made, shared by concurrent calls. */
   let current: { session: Promise<Session>; at: number } | undefined;
   /** Upload targets not in use; B2 lets one writer use a target at a time. */

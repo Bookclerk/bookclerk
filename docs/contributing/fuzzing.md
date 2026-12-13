@@ -2418,7 +2418,8 @@ The tests and corpora live in `tools/catalog/` (see the
     seed named for its reply: `session-*`, `names-*`, `versions-*`,
     `upload-*`).
   - Oracle: an independent reading (hosts through URL parsing, one label
-    under `backblazeb2.com`, written as parsed) accepts exactly the same
+    under `backblazeb2.com`, or `backblaze.com` for upload pods, written as
+    parsed) accepts exactly the same
     replies and yields the same session, names, versions and target;
     pages over 1,000 entries are refused.
 
