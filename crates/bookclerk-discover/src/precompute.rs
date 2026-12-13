@@ -1834,7 +1834,14 @@ async fn fetch_one_store(
         .await;
         calls += usize::from(asked);
         isbn_calls += usize::from(asked);
-        let Some(answer) = answer else { continue };
+        let Some(answer) = answer else {
+            // A call that failed or timed out keeps the fetch incomplete,
+            // so the subject's saved candidates stay.
+            if asked {
+                complete = false;
+            }
+            continue;
+        };
         // An answer whose pooling or cache write fell short keeps the
         // fetch incomplete, so the subject's saved candidates stay.
         complete &= answer.complete;
