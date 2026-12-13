@@ -23,6 +23,15 @@ const TICK_SECONDS = 600;
 /** Storage key of the current run's state. */
 const STATE_KEY = "run";
 
+/** Storage key of the count of ticks in a row that threw. */
+const ERRORS_KEY = "errors";
+
+/** Ticks in a row that may throw (a storage or transport error) before the run fails. */
+const MAX_ERRORS = 6;
+
+/** Seconds before a tick that threw is tried again. */
+const RETRY_SECONDS = 60;
+
 /** The Wikidata import's Container and its run. */
 export class WikidataImport extends Container<Env> {
   /** The job's port. */
@@ -62,12 +71,26 @@ export class WikidataImport extends Container<Env> {
   async tick(): Promise<void> {
     const state = await this.ctx.storage.get<ImportState>(STATE_KEY);
     if (state === undefined) return;
-    const next = await importTick(state, {
-      get: (path) => this.containerFetch(`http://job${path}`, {}, JOB_PORT),
-      put: async (key, bytes) => {
-        await this.env.CATALOG.put(key, bytes);
-      },
-    });
+    let next: ImportState;
+    try {
+      next = await importTick(state, {
+        get: (path) => this.containerFetch(`http://job${path}`, {}, JOB_PORT),
+        put: async (key, bytes) => {
+          await this.env.CATALOG.put(key, bytes);
+        },
+      });
+    } catch (error) {
+      // The state is unchanged, so the retry resumes from the last
+      // checkpoint; a tick that keeps throwing fails the run.
+      const errors = ((await this.ctx.storage.get<number>(ERRORS_KEY)) ?? 0) + 1;
+      if (errors < MAX_ERRORS) {
+        await this.ctx.storage.put(ERRORS_KEY, errors);
+        await this.schedule(RETRY_SECONDS, "tick");
+        return;
+      }
+      next = { phase: "failed", generation: state.generation, error: String(error) };
+    }
+    await this.ctx.storage.delete(ERRORS_KEY);
     await this.ctx.storage.put(STATE_KEY, next);
     if (next.phase === "running" || next.phase === "copying")
       await this.schedule(next.phase === "copying" ? 1 : TICK_SECONDS, "tick");
