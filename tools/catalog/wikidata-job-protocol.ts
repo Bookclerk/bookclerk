@@ -94,8 +94,20 @@ export type ImportState =
       readonly manifest: FactManifest;
       readonly next: number;
     }
-  | { readonly phase: "published"; readonly generation: string; readonly files: number }
-  | { readonly phase: "failed"; readonly generation: string; readonly error: string };
+  | {
+      readonly phase: "published";
+      readonly generation: string;
+      readonly files: number;
+      /** Set once the Container was stopped and the error count cleared. */
+      readonly ended?: true;
+    }
+  | {
+      readonly phase: "failed";
+      readonly generation: string;
+      readonly error: string;
+      /** Set once the Container was stopped and the error count cleared. */
+      readonly ended?: true;
+    };
 
 /** What a tick needs from outside. */
 export interface TickDeps {
@@ -254,21 +266,27 @@ export interface TickHost extends TickDeps {
   end(state: ImportState): Promise<void>;
 }
 
+/** A run that has ended, published or failed. */
+type EndedState = Extract<ImportState, { phase: "published" | "failed" }>;
+
 /**
- * Saves a step's outcome and schedules the next tick, or ends the run.
+ * Clears the error count, stops the Container and marks the run ended.
+ * Runs on the tick that ended the run and, after a failure, on the
+ * retries, which never repeat the run's steps.
  *
  * @param host - The object's storage, scheduler and Container.
- * @param next - Where the run is now.
+ * @param state - The ended run, already saved.
+ * @throws When a step fails, after scheduling a retry.
  */
-async function settle(host: TickHost, next: ImportState): Promise<void> {
-  await host.save(next);
-  if (next.phase === "running" || next.phase === "copying") {
-    await host.schedule(next.phase === "copying" ? 1 : TICK_SECONDS);
+async function finish(host: TickHost, state: EndedState): Promise<void> {
+  try {
     await host.setErrors(0);
-    return;
+    await host.end(state);
+    await host.save({ ...state, ended: true });
+  } catch (error) {
+    await host.schedule(RETRY_SECONDS);
+    throw error;
   }
-  await host.setErrors(0);
-  await host.end(next);
 }
 
 /**
@@ -278,13 +296,17 @@ async function settle(host: TickHost, next: ImportState): Promise<void> {
  * retried from the last saved state, which a batch copied again overwrites
  * with the same bytes. The retry is scheduled before anything else can
  * throw, so a failing count or checkpoint write still leaves the run a
- * next tick; a tick that finds the run ended does nothing. MAX_ERRORS
- * throws in a row fail the run.
+ * next tick. MAX_ERRORS throws in a row fail the run. Once a step's
+ * outcome is saved it stands: a failure after that (stopping the
+ * Container, clearing the count) is retried on its own and never turns a
+ * published run into a failed one. A tick that finds the run ended does
+ * nothing.
  *
  * @param host - The object's storage, scheduler, Container and bucket.
- * @throws When the saved state cannot be read (after scheduling a retry),
- *   when the retry itself cannot be scheduled, or when the count or the
- *   failed state cannot be saved after the retry was scheduled.
+ * @throws When the saved state cannot be read, the run cannot be finished
+ *   or the next tick cannot be scheduled (each after scheduling a retry),
+ *   or when the count or the failed state cannot be saved after the retry
+ *   was scheduled.
  */
 export async function runTick(host: TickHost): Promise<void> {
   let state: ImportState | undefined;
@@ -296,9 +318,15 @@ export async function runTick(host: TickHost): Promise<void> {
     await host.schedule(RETRY_SECONDS);
     throw error;
   }
-  if (state === undefined || state.phase === "published" || state.phase === "failed") return;
+  if (state === undefined) return;
+  if (state.phase === "published" || state.phase === "failed") {
+    if (state.ended !== true) await finish(host, state);
+    return;
+  }
+  let next: ImportState;
   try {
-    await settle(host, await importTick(state, host));
+    next = await importTick(state, host);
+    await host.save(next);
   } catch (error) {
     await host.schedule(RETRY_SECONDS);
     const errors = (await host.errors()) + 1;
@@ -306,6 +334,26 @@ export async function runTick(host: TickHost): Promise<void> {
       await host.setErrors(errors);
       return;
     }
-    await settle(host, { phase: "failed", generation: state.generation, error: String(error) });
+    const failed: EndedState = {
+      phase: "failed",
+      generation: state.generation,
+      error: String(error),
+    };
+    await host.save(failed);
+    await finish(host, failed);
+    return;
   }
+  if (next.phase === "published" || next.phase === "failed") {
+    await finish(host, next);
+    return;
+  }
+  try {
+    await host.schedule(next.phase === "copying" ? 1 : TICK_SECONDS);
+  } catch (error) {
+    await host.schedule(RETRY_SECONDS);
+    throw error;
+  }
+  // The count only decides when a run of failures gives up; a stale one
+  // fails the run a little sooner and is not worth a retry.
+  await host.setErrors(0).catch(() => undefined);
 }

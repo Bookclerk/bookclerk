@@ -243,6 +243,7 @@ interface Faults {
   save?: number;
   errors?: number;
   setErrors?: number;
+  end?: number;
 }
 
 /**
@@ -303,6 +304,7 @@ function objectHost(
       count = n;
     },
     end: async (final) => {
+      fault("end");
       ended.push(final);
     },
   };
@@ -315,8 +317,8 @@ describe("Wikidata import ticks", () => {
   it("does nothing before a run or after one ended", async () => {
     for (const state of [
       undefined,
-      { phase: "failed", generation: "wd-1", error: "x" },
-      { phase: "published", generation: "wd-1", files: 1 },
+      { phase: "failed", generation: "wd-1", error: "x", ended: true },
+      { phase: "published", generation: "wd-1", files: 1, ended: true },
     ] satisfies (ImportState | undefined)[]) {
       const o = objectHost(state);
       await runTick(o.host);
@@ -376,5 +378,23 @@ describe("Wikidata import ticks", () => {
     assert.equal(o.schedules.at(-1), RETRY_SECONDS);
     for (let i = 0; i < 100 && o.ended.length === 0; i++) await runTick(o.host);
     assert.equal(o.saved()?.phase, "published");
+  });
+
+  it("keeps a published run published when finishing it fails, and retries the finish", async () => {
+    {
+      const faults = { end: 1 };
+      const o = objectHost(running, faults);
+      for (let i = 0; i < 100 && o.saved()?.phase !== "published"; i++)
+        await runTick(o.host).catch(() => undefined);
+      // The tick that published threw while finishing, after scheduling a retry.
+      assert.equal(o.saved()?.phase, "published", JSON.stringify(faults));
+      assert.equal(o.schedules.at(-1), RETRY_SECONDS);
+      assert.equal(o.ended.length, 0);
+      await runTick(o.host);
+      assert.equal(o.ended.length, 1);
+      assert.deepEqual(o.saved(), { ...o.ended[0], ended: true });
+      await runTick(o.host);
+      assert.equal(o.ended.length, 1);
+    }
   });
 });
