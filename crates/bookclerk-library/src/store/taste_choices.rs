@@ -721,6 +721,11 @@ impl LibraryStore {
                     .iter()
                     .flat_map(|work| subject_change(subject, PersonKind::Exclusion, work, &now)),
             );
+            // Each chunk moves the subject's counter with it, so a reset
+            // cut short still marks every taste built before it stale.
+            statements.extend(super::taste_inputs::taste_input_bump(
+                super::taste_inputs::TasteInputKey::Subject(&key),
+            ));
             let operation_id = format!("taste-exclusions-reset-{}", uuid::Uuid::new_v4());
             self.execute_host_batch(batch::request(&operation_id, statements))
                 .await?;
