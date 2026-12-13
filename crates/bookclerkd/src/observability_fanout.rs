@@ -447,7 +447,8 @@ pub(crate) async fn run_message(
         | NodeMessage::ConfigurationChanged { .. }
         | NodeMessage::NodeRevoked { .. }
         | NodeMessage::CatalogAsked {}
-        | NodeMessage::RequestsQueued {} => false,
+        | NodeMessage::RequestsQueued {}
+        | NodeMessage::PersonChanged {} => false,
     }
 }
 

@@ -109,7 +109,9 @@ pub fn wake_for(message: &NodeMessage) {
         }
         // Addressed to a branch's queue and forwarded over its socket; a
         // daemon's own queue never carries it.
-        NodeMessage::CatalogAsked {} | NodeMessage::RequestsQueued {} => {}
+        NodeMessage::CatalogAsked {}
+        | NodeMessage::RequestsQueued {}
+        | NodeMessage::PersonChanged {} => {}
         // Answered by the event worker, which can reach this node's store
         // (`crate::observability_fanout`); they wake no reconciler.
         NodeMessage::ObservabilityHotAsk { .. } | NodeMessage::ObservabilityHotAnswer { .. } => {}

@@ -1,0 +1,1 @@
+[{"hlc":{"ms":1700000000000,"counter":2,"origin":"lib-b"},"record":{"kind":"bookmark","edition":{"catalog":"E0123456789ABCDEFGHJKMNPQRS"},"bookmark":"4f6c2d1e-aaaa-bbbb-cccc-123456789abc","state":{"position_ms":5000,"title":"Chapter 3","runtime_ms":36000000}}}]

@@ -23,8 +23,8 @@
 
 use bookclerk_plugin_abi::{
     decode_db_capabilities_reply_bytes, decode_db_value_bytes, decode_empty_reply_bytes,
-    decode_execute_request_bytes, decode_execute_result_reply_bytes, decode_plugin_error_bytes,
-    decode_notifications_reply_bytes, decode_staged_commit_reply_bytes,
+    decode_execute_request_bytes, decode_execute_result_reply_bytes,
+    decode_notifications_reply_bytes, decode_plugin_error_bytes, decode_staged_commit_reply_bytes,
     decode_subscription_reply_bytes, decode_unit_handle_reply_bytes,
     encoded_notifications_reply_bytes, encoded_subscription_reply_bytes, read_any_message,
     LimitExceeded, PluginError, READ_ANY_COUNT,
@@ -103,8 +103,9 @@ fuzz_target!(|data: &[u8]| {
         },
         trailing if trailing == total + 3 => match decode_notifications_reply_bytes(bytes) {
             Ok(heard) => {
-                let bound = usize::try_from(bookclerk_plugin_abi::db_notify::MAX_SUBSCRIPTION_CHANNELS)
-                    .unwrap_or(usize::MAX);
+                let bound =
+                    usize::try_from(bookclerk_plugin_abi::db_notify::MAX_SUBSCRIPTION_CHANNELS)
+                        .unwrap_or(usize::MAX);
                 assert!(heard.channels.len() <= bound, "channel count is bounded");
                 let again =
                     encoded_notifications_reply_bytes(Ok(heard.clone())).expect("re-encode");

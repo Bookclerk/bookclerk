@@ -143,3 +143,4 @@ Build and agent conventions for this repository live in
 - [Series and contributor identity](adr/entity-identity.md): a series or a person joins another record only through a store id or a work they share, never by name alone
 - [Storefront feeds](adr/storefront-feeds.md): storefronts publish ranked lists as feeds, a catalog-only storefront has no sign-in, and each feed with audiobook entries is a Discover shelf in list order (print and ebook lists make no shelf yet)
 - [Global catalog](adr/global-catalog.md): a shared catalog of book facts, Open Library's dumps as Parquet files in a private R2 bucket plus D1 for ratings, reviews and pending contributions, read by identifier in batches through one Worker
+- [State that follows the person](adr/person-state.md): a person's progress, bookmarks, ratings, follows and taste choices travel to every library their account is linked to; events stay in their library

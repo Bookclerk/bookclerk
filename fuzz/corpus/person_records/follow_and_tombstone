@@ -1,0 +1,1 @@
+[{"hlc":{"ms":1700000000000,"counter":0,"origin":"lib-a"},"record":{"kind":"follow","entity":{"kind":"series","ids":[{"scheme":"asin","value":"B0SERIES","marketplace":"us"}]},"state":{"notify":true}}},{"hlc":{"ms":1700000000000,"counter":0,"origin":"lib-a"},"record":{"kind":"exclusion","work":{"catalog":"W0123456789ABCDEFGHJKMNPQRS"}}}]

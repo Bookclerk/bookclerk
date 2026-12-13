@@ -124,6 +124,11 @@ pub enum NodeMessage {
         /// The store's answer.
         reply: bookclerk_plugin_abi::ObservabilityHotReply,
     },
+    /// Records of the branch owner's own state wait for this branch
+    /// (`store::person_records`). The branch pulls them with
+    /// `person.pull`; the message itself carries none.
+    #[serde(rename = "person.changed", rename_all = "camelCase")]
+    PersonChanged {},
 }
 
 impl NodeMessage {
@@ -157,6 +162,9 @@ impl NodeMessage {
                 node_id,
                 ..
             } => format!("observability.hot_answer:{request_id}:{node_id}"),
+            // Each change is its own wakeup; the branch pulls whatever
+            // waits.
+            Self::PersonChanged {} => format!("person.changed:{}", uuid::Uuid::new_v4()),
             Self::PlacementChanged { subject, revision } => format!(
                 "placement.changed:{subject}:{revision}:{}",
                 uuid::Uuid::new_v4()

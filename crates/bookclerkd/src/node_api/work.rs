@@ -638,6 +638,12 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
         Body::WindowBooks { after } => {
             super::host_window::books(library, host, id.clone(), after).await
         }
+        Body::PersonPush { records } => {
+            super::host_person::push(library, host, id.clone(), &records).await
+        }
+        Body::PersonPull { after } => {
+            super::host_person::pull(library, host, id.clone(), after).await
+        }
         Body::CopyGrant {
             store,
             marketplace,

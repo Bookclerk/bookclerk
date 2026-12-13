@@ -47,7 +47,7 @@ mod link_copies;
 mod link_imports;
 mod live;
 mod member_controls;
-mod node_queue;
+pub(crate) mod node_queue;
 mod node_status;
 mod output;
 mod ownership;
@@ -129,9 +129,10 @@ pub use carried_accounts::{
 pub use catalog_lookup::{
     answer_questions, ask_branches, branch_listing_key, branch_listings_for_works,
     branch_offers_for_works, catalog_listing_always, catalog_listing_opted_out, pending_questions,
-    record_answers, set_catalog_listing_opt_out, title_for_request, trusted_branches,
-    works_of_interest, works_of_listings, AnswerReport, AnswersRecorded, AskReport, BranchListing,
-    BranchOffer, BRANCH_LISTING_PREFIX, BRANCH_LISTING_TTL, LOOKUP_ANSWER_TTL, LOOKUP_RESEND,
+    record_answers, set_catalog_listing_opt_out, title_for_request, trusted_branch_owner,
+    trusted_branches, works_of_interest, works_of_listings, AnswerReport, AnswersRecorded,
+    AskReport, BranchListing, BranchOffer, BRANCH_LISTING_PREFIX, BRANCH_LISTING_TTL,
+    LOOKUP_ANSWER_TTL, LOOKUP_RESEND,
 };
 pub use clerk_links::{
     forget_clerk_link, list_clerk_links, load_clerk_card, load_clerk_link, record_clerk_link,
