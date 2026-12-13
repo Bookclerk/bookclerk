@@ -1,0 +1,7 @@
+{
+  "files": [
+    { "fileName": "index/ol-2026-12-01/000.parquet", "fileId": "4_z1", "action": "upload" },
+    { "fileName": "index/ol-2026-12-01/001 &.parquet", "fileId": "4_z2", "action": "upload" }
+  ],
+  "nextFileName": "index/ol-2026-12-01/002.parquet"
+}

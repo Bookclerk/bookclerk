@@ -77,12 +77,17 @@ as immutable generations plus hourly delta files:
 - taste-signal neighbours, recomputed in batch from an inbox prefix in
   the same bucket.
 
-The Worker reads them with signed range requests to B2's S3-compatible
-API through [hyparquet](https://github.com/hyparam/hyparquet), a
+The Worker reads them with range requests over B2's native API, through
+Backblaze's TypeScript SDK (`@backblaze-labs/b2-sdk`, pinned while it is
+pre-1.0) and [hyparquet](https://github.com/hyparam/hyparquet), a
 dependency-free JavaScript reader, and keeps what it reads in
 Cloudflare's cache, so a repeated read does not go back to the bucket.
-The bucket's application key, limited to this bucket, is a Worker
-secret.
+The bucket's application key, restricted to this bucket, is a Worker
+secret; each Worker isolate signs in once and keeps the session for up
+to 23 hours. The native API was chosen over B2's S3-compatible one to
+match the B2 storage plugin, and because the S3 API offers nothing the
+catalog needs that the native one lacks. The bucket keeps only the last
+version of each file, since manifests are rewritten in place.
 
 B2 rather than R2, because the bill does not depend on the cache
 working. B2 storage is $6.95 per TB a month with the first 10 GB free;
@@ -94,7 +99,7 @@ would cost about $100 a month at 300 million uncached block reads, and
 nothing in B2. The cost is latency: a block that misses the cache takes
 50 to 150 ms longer from B2 than from R2.
 
-B2 does not accept conditional writes (`If-None-Match`), so the one
+B2 does not accept conditional writes, so the one
 write that must succeed only once, an import's claim on a generation
 name, goes through a Durable Object (`CatalogClaims`) that serializes
 the check and the write, and the claim is then copied to the bucket.

@@ -522,20 +522,33 @@ export async function readCapped(request: Request, cap: number): Promise<string 
   return new TextDecoder().decode(bytes);
 }
 
+/** The deployed dependencies this isolate built, by bucket settings. */
+let deployed: { settings: string; deps: Deps } | undefined;
+
 /**
  * The deployed Worker's dependencies: the B2 bucket and Cloudflare's cache.
+ * They are built once per isolate, so its B2 session is reused across
+ * requests, and again only when the bucket settings change.
  *
  * @param env - Bindings.
  * @returns The dependencies.
  * @throws Error naming a missing or malformed bucket setting.
  */
 function deployedDeps(env: Env): Deps {
-  const bucket = b2Bucket(bucketConfig(env));
-  return {
-    bucket,
-    readBlock: bucketBlocks(bucket, caches.default),
-    now: () => Math.floor(Date.now() / 1000),
-  };
+  const config = bucketConfig(env);
+  const settings = JSON.stringify([config.bucket, config.keyId, config.key]);
+  if (deployed?.settings !== settings) {
+    const bucket = b2Bucket(config);
+    deployed = {
+      settings,
+      deps: {
+        bucket,
+        readBlock: bucketBlocks(bucket, caches.default),
+        now: () => Math.floor(Date.now() / 1000),
+      },
+    };
+  }
+  return deployed.deps;
 }
 
 /**

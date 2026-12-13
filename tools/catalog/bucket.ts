@@ -1,13 +1,33 @@
-// The catalog's published files, in a Backblaze B2 bucket reached over its
-// S3-compatible API (docs/adr/global-catalog.md#storage-published-files-in-b2-fast-changing-data-in-d1).
+// The catalog's published files, in a Backblaze B2 bucket reached over
+// B2's native API through Backblaze's SDK
+// (docs/adr/global-catalog.md#storage-published-files-in-b2-fast-changing-data-in-d1).
 //
 // B2 charges nothing for API calls but event notifications, and nothing
 // for egress to Cloudflare, so a lookup that misses the cache costs no
-// more than one that hits it. The Worker signs each request with the
-// bucket's application key, kept as a Worker secret.
+// more than one that hits it. The client signs in with an application key
+// restricted to the catalog bucket, kept as Worker secrets, and reuses the
+// session until it expires. b2-replies.ts checks every reply it uses.
 
-import { MAX_LIST_BYTES, parseListObjects, type ListPage } from "./s3-list.ts";
-import { canonicalQuery, s3Path, signS3, type S3Credentials } from "./s3-sign.ts";
+import {
+  B2Error,
+  bucketId as toBucketId,
+  ExpiredAuthTokenError,
+  BadAuthTokenError,
+  FetchTransport,
+  fileId as toFileId,
+  RawClient,
+  type HttpTransport,
+} from "@backblaze-labs/b2-sdk";
+
+import {
+  parseFileNames,
+  parseSession,
+  parseUploadTarget,
+  parseVersions,
+  type ListPage,
+  type Session,
+  type UploadTarget,
+} from "./b2-replies.ts";
 
 /** What the catalog does with its bucket. */
 export interface CatalogBucket {
@@ -21,36 +41,35 @@ export interface CatalogBucket {
   put(key: string, bytes: Uint8Array): Promise<void>;
   /** Lists up to 1,000 keys under a prefix, from a cursor. */
   list(prefix: string, cursor?: string): Promise<ListPage>;
-  /** Deletes objects; deleting one that does not exist is not an error. */
+  /** Deletes every version of objects; a missing one is not an error. */
   delete(keys: string[]): Promise<void>;
 }
 
-/** The bucket's settings: wrangler.toml vars and Worker secrets. */
+/** The bucket's settings: a wrangler.toml var and Worker secrets. */
 export interface BucketEnv {
-  /** The bucket's S3 endpoint, `https://s3.<region>.backblazeb2.com`. */
-  readonly B2_ENDPOINT: string;
   /** The bucket's name. */
   readonly B2_BUCKET: string;
   /** The application key id (a secret). */
   readonly B2_KEY_ID: string;
-  /** The application key (a secret). */
+  /** The application key, restricted to the bucket (a secret). */
   readonly B2_APPLICATION_KEY: string;
 }
 
 /** A checked bucket configuration. */
 export interface BucketConfig {
-  /** The endpoint's host, such as `s3.us-west-004.backblazeb2.com`. */
-  readonly host: string;
-  /** The signing region, such as `us-west-004`. */
-  readonly region: string;
   /** The bucket name. */
   readonly bucket: string;
-  /** The key pair. */
-  readonly credentials: S3Credentials;
+  /** The application key id. */
+  readonly keyId: string;
+  /** The application key. */
+  readonly key: string;
 }
 
 /** Largest whole object read without a range: manifests and claims. */
 export const MAX_OBJECT_BYTES = 64 * 1024 * 1024;
+
+/** A session is signed in again after this long; B2's last 24 hours. */
+export const SESSION_MS = 23 * 60 * 60 * 1000;
 
 /** Deletes sent at once. */
 const DELETE_CONCURRENCY = 32;
@@ -63,35 +82,68 @@ const DELETE_CONCURRENCY = 32;
  * @throws Error naming the setting that is missing or malformed (never its value).
  */
 export function bucketConfig(env: BucketEnv): BucketConfig {
-  const endpoint = /^https:\/\/(s3\.([a-z0-9-]{1,32})\.backblazeb2\.com)\/?$/.exec(
-    env.B2_ENDPOINT ?? "",
-  );
-  if (endpoint === null) throw new Error("B2_ENDPOINT is not https://s3.<region>.backblazeb2.com");
-  if (!/^[a-z0-9][a-z0-9-]{4,48}[a-z0-9]$/.test(env.B2_BUCKET ?? ""))
+  // B2 bucket names: 6 to 63 letters, digits and hyphens.
+  if (!/^[A-Za-z0-9-]{6,63}$/.test(env.B2_BUCKET ?? ""))
     throw new Error("B2_BUCKET is not a bucket name");
   if (!env.B2_KEY_ID || !env.B2_APPLICATION_KEY)
     throw new Error("B2_KEY_ID and B2_APPLICATION_KEY must be set as secrets");
-  return {
-    host: endpoint[1] ?? "",
-    region: endpoint[2] ?? "",
-    bucket: env.B2_BUCKET,
-    credentials: { keyId: env.B2_KEY_ID, secret: env.B2_APPLICATION_KEY },
-  };
+  return { bucket: env.B2_BUCKET, keyId: env.B2_KEY_ID, key: env.B2_APPLICATION_KEY };
+}
+
+/**
+ * Whether an SDK error says the object or version does not exist.
+ *
+ * @param error - What was thrown.
+ * @returns True for a B2 404.
+ */
+function isMissing(error: unknown): boolean {
+  return error instanceof B2Error && error.status === 404;
+}
+
+/** A download refused for its token, which the SDK answers rather than throws. */
+class StaleDownloadToken extends Error {}
+
+/**
+ * Whether an SDK error says the session's token is no longer good.
+ *
+ * @param error - What was thrown.
+ * @returns True for an expired or bad token.
+ */
+function isStaleToken(error: unknown): boolean {
+  return (
+    error instanceof ExpiredAuthTokenError ||
+    error instanceof BadAuthTokenError ||
+    error instanceof StaleDownloadToken
+  );
+}
+
+/**
+ * SHA-1 of bytes in hex, which B2 checks an upload against.
+ *
+ * @param bytes - The bytes.
+ * @returns 40 lowercase hex digits.
+ */
+async function sha1Hex(bytes: Uint8Array): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", bytes));
+  return [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 /**
  * Reads a body up to a limit.
  *
- * @param response - The reply.
+ * @param body - The body; null reads as empty.
  * @param limit - Most bytes accepted.
  * @returns The bytes.
  * @throws Error when the body is longer than limit.
  */
-async function bodyAtMost(response: Response, limit: number): Promise<Uint8Array> {
+async function bodyAtMost(
+  body: ReadableStream<Uint8Array> | null,
+  limit: number,
+): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let length = 0;
-  if (response.body !== null) {
-    const reader = response.body.getReader();
+  if (body !== null) {
+    const reader = body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -160,116 +212,178 @@ export async function readAtMost(
  * The catalog bucket in B2.
  *
  * @param config - The checked settings.
- * @param fetcher - fetch; tests replace it.
- * @param clock - Milliseconds since the epoch, for signing; tests replace it.
+ * @param transport - HTTP for the SDK; tests replace it.
+ * @param clock - Milliseconds since the epoch, for session expiry; tests replace it.
  * @returns The bucket.
  */
 export function b2Bucket(
   config: BucketConfig,
-  fetcher: typeof fetch = fetch,
+  transport: HttpTransport = new FetchTransport(),
   clock: () => number = Date.now,
 ): CatalogBucket {
+  const raw = new RawClient({ transport });
+  /** The current session and when it was made, shared by concurrent calls. */
+  let current: { session: Promise<Session>; at: number } | undefined;
+  /** Upload targets not in use; B2 lets one writer use a target at a time. */
+  const idle: UploadTarget[] = [];
+
   /**
-   * Sends one signed request.
+   * The session, signing in when there is none, it is old, or `fresh`.
    *
-   * @param method - HTTP method.
-   * @param key - Object key; empty for the bucket.
-   * @param extra - Query, headers and body.
-   * @returns The reply.
+   * @param fresh - Sign in again even if a session is held.
+   * @returns The session.
    */
-  const send = async (
-    method: "GET" | "PUT" | "DELETE",
-    key: string,
-    extra: {
-      query?: Record<string, string>;
-      headers?: Record<string, string>;
-      body?: Uint8Array;
-    } = {},
-  ): Promise<Response> => {
-    const path = s3Path(config.bucket, key);
-    const headers = await signS3(
-      { method, host: config.host, path, ...extra },
-      config.credentials,
-      config.region,
-      clock(),
-    );
-    const query = canonicalQuery(extra.query ?? {});
-    const url = `https://${config.host}${path}${query === "" ? "" : `?${query}`}`;
-    return fetcher(url, {
-      method,
-      headers,
-      ...(extra.body === undefined ? {} : { body: extra.body }),
-    });
+  const session = (fresh = false): Promise<Session> => {
+    const now = clock();
+    if (current === undefined || fresh || now - current.at >= SESSION_MS) {
+      const signing = raw.authorizeAccount(config.keyId, config.key).then((reply) => {
+        const parsed = parseSession(reply, config.bucket);
+        if (parsed === undefined)
+          throw new Error(
+            `B2 sign-in reply is malformed or the key is not limited to ${config.bucket}`,
+          );
+        return parsed;
+      });
+      current = { session: signing, at: now };
+      // A failed sign-in is not kept.
+      signing.catch(() => {
+        if (current?.session === signing) current = undefined;
+      });
+    }
+    return current.session;
   };
 
   /**
-   * Fails on an unexpected status, naming the operation but not the key
-   * material or the reply body.
+   * Runs a call with the session, signing in again once if its token went stale.
    *
-   * @param response - The reply.
-   * @param what - The operation, for the message.
-   * @throws Error when the status is not 2xx.
+   * @param call - The call.
+   * @returns What the call returns.
    */
-  const expectOk = async (response: Response, what: string): Promise<void> => {
-    if (response.ok) return;
-    await response.body?.cancel();
-    throw new Error(`B2 ${what} failed: HTTP ${response.status}`);
+  const withSession = async <T>(call: (s: Session) => Promise<T>): Promise<T> => {
+    try {
+      return await call(await session());
+    } catch (error) {
+      if (!isStaleToken(error)) throw error;
+      idle.length = 0;
+      return call(await session(true));
+    }
+  };
+
+  /**
+   * Deletes every version of one name.
+   *
+   * @param s - The session.
+   * @param key - The name.
+   */
+  const deleteVersions = async (s: Session, key: string): Promise<void> => {
+    let start: { name: string; id: string } | undefined = { name: key, id: "" };
+    while (start !== undefined) {
+      const reply = await raw.listFileVersions(s.apiUrl, s.token, {
+        bucketId: toBucketId(s.bucketId),
+        prefix: key,
+        startFileName: start.name,
+        ...(start.id === "" ? {} : { startFileId: toFileId(start.id) }),
+        maxFileCount: 100,
+      });
+      const page = parseVersions(reply);
+      if (page === undefined) throw new Error(`B2 version listing of ${key} was malformed`);
+      for (const version of page.versions) {
+        if (version.name !== key) continue;
+        try {
+          await raw.deleteFileVersion(s.apiUrl, s.token, {
+            fileName: version.name,
+            fileId: toFileId(version.id),
+          });
+        } catch (error) {
+          if (!isMissing(error)) throw error;
+        }
+      }
+      start = page.next?.name === key ? page.next : undefined;
+    }
   };
 
   return {
-    async get(key, range) {
-      const response = await send(
-        "GET",
-        key,
-        range === undefined
-          ? {}
-          : { headers: { range: `bytes=${range.offset}-${range.offset + range.length - 1}` } },
-      );
-      if (response.status === 404) {
-        await response.body?.cancel();
-        return undefined;
-      }
-      await expectOk(response, `read of ${key}`);
-      if (range === undefined) return bodyAtMost(response, MAX_OBJECT_BYTES);
-      // A server that ignores the range answers 200 with the whole object.
-      if (
-        response.status !== 206 ||
-        contentRangeStart(response.headers.get("content-range")) !== range.offset
-      ) {
-        await response.body?.cancel();
-        throw new Error(`B2 read of ${key} did not honour the range`);
-      }
-      return readAtMost(response.body, range.length);
+    get(key, range) {
+      return withSession(async (s) => {
+        let reply: Awaited<ReturnType<RawClient["downloadFileByName"]>>;
+        try {
+          reply = await raw.downloadFileByName(
+            s.downloadUrl,
+            s.token,
+            config.bucket,
+            key,
+            range === undefined
+              ? {}
+              : { range: `bytes=${range.offset}-${range.offset + range.length - 1}` },
+          );
+        } catch (error) {
+          if (isMissing(error)) return undefined;
+          throw error;
+        }
+        // Downloads answer B2's error statuses instead of throwing them.
+        if (reply.status !== 200 && reply.status !== 206) {
+          await reply.body?.cancel();
+          if (reply.status === 404) return undefined;
+          if (reply.status === 401) throw new StaleDownloadToken();
+          throw new Error(`B2 read of ${key} failed: HTTP ${reply.status}`);
+        }
+        if (range === undefined) return bodyAtMost(reply.body, MAX_OBJECT_BYTES);
+        // A server that ignores the range answers 200 with the whole object.
+        if (
+          reply.status !== 206 ||
+          contentRangeStart(reply.headers.get("content-range")) !== range.offset
+        ) {
+          await reply.body?.cancel();
+          throw new Error(`B2 read of ${key} did not honour the range`);
+        }
+        return readAtMost(reply.body, range.length);
+      });
     },
     async put(key, bytes) {
-      await expectOk(await send("PUT", key, { body: bytes }), `write of ${key}`);
-    },
-    async list(prefix, cursor) {
-      const response = await send("GET", "", {
-        query: {
-          "list-type": "2",
-          prefix,
-          "max-keys": "1000",
-          ...(cursor === undefined ? {} : { "continuation-token": cursor }),
-        },
+      const sha1 = await sha1Hex(bytes);
+      await withSession(async (s) => {
+        let target = idle.pop();
+        if (target === undefined) {
+          const reply = await raw.getUploadUrl(s.apiUrl, s.token, {
+            bucketId: toBucketId(s.bucketId),
+          });
+          target = parseUploadTarget(reply);
+          if (target === undefined) throw new Error("B2 upload URL reply was malformed");
+        }
+        // A target that failed is dropped: B2 asks for a new one after an error.
+        await raw.uploadFile(
+          target.url,
+          {
+            authorization: target.token,
+            fileName: key,
+            contentType: "application/octet-stream",
+            contentLength: bytes.length,
+            contentSha1: sha1,
+          },
+          bytes,
+        );
+        idle.push(target);
       });
-      await expectOk(response, `listing of ${prefix}`);
-      const page = parseListObjects(await bodyAtMost(response, MAX_LIST_BYTES));
-      if (page === undefined) throw new Error(`B2 listing of ${prefix} was malformed`);
-      return page;
+    },
+    list(prefix, cursor) {
+      return withSession(async (s) => {
+        const reply = await raw.listFileNames(s.apiUrl, s.token, {
+          bucketId: toBucketId(s.bucketId),
+          prefix,
+          maxFileCount: 1000,
+          ...(cursor === undefined ? {} : { startFileName: cursor }),
+        });
+        const page = parseFileNames(reply);
+        if (page === undefined) throw new Error(`B2 listing of ${prefix} was malformed`);
+        return page;
+      });
     },
     async delete(keys) {
       for (let i = 0; i < keys.length; i += DELETE_CONCURRENCY)
         await Promise.all(
-          keys.slice(i, i + DELETE_CONCURRENCY).map(async (key) => {
-            const response = await send("DELETE", key);
-            // S3 answers 204 whether or not the object existed; B2 may say 404.
-            if (response.status === 404) {
-              await response.body?.cancel();
-              return;
-            }
-            await expectOk(response, `delete of ${key}`);
-          }),
+          keys
+            .slice(i, i + DELETE_CONCURRENCY)
+            .map((key) => withSession((s) => deleteVersions(s, key))),
         );
     },
   };

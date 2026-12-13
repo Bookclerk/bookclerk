@@ -1,24 +1,24 @@
-// The B2 bucket client against a fake S3 endpoint: signed requests, range
-// reads, listing pages, deletes, the settings check, and the cached block
-// reader over a bucket.
+// The B2 bucket client against a fake B2 native API: sign-in and its
+// renewal, range reads, uploads, listing pages, deletes of every version,
+// the settings check, and the cached block reader over a bucket.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
+import type { HttpRequest, HttpResponse, HttpTransport } from "@backblaze-labs/b2-sdk";
 
 import {
   b2Bucket,
   bucketConfig,
   MAX_OBJECT_BYTES,
+  SESSION_MS,
   type BucketConfig,
   type CatalogBucket,
 } from "./bucket.ts";
-import { escapeXmlText } from "./s3-list.ts";
 import { BLOCK, bucketBlocks } from "./storage.ts";
 import { memoryBucket } from "./test-support/memory-bucket.ts";
 
 /** Well-formed settings. */
 const ENV = {
-  B2_ENDPOINT: "https://s3.us-west-004.backblazeb2.com",
   B2_BUCKET: "bookclerk-catalog",
   B2_KEY_ID: "004key",
   B2_APPLICATION_KEY: "secret-key",
@@ -27,92 +27,180 @@ const ENV = {
 /** The checked settings. */
 const CONFIG: BucketConfig = bucketConfig(ENV);
 
-/** One request the fake saw. */
-interface Seen {
-  /** HTTP method. */
-  readonly method: string;
-  /** The URL. */
-  readonly url: URL;
-  /** The request headers. */
-  readonly headers: Headers;
+/** The fake's hosts. */
+const API = "https://api004.backblazeb2.com";
+const DOWNLOAD = "https://f004.backblazeb2.com";
+const UPLOAD = "https://pod-000-1000-00.backblazeb2.com/b2api/v4/b2_upload_file/bkt1/c1";
+
+/** A B2 error reply. */
+function b2Error(status: number, code: string): Response {
+  return Response.json({ status, code, message: code }, { status });
 }
 
-/**
- * A fake S3 endpoint over a map of objects.
- *
- * @param objects - The objects, by key.
- * @param override - Answers a request instead of the fake, when it returns one.
- * @returns The fetch double and the requests it saw.
- */
-function fakeS3(
-  objects: Map<string, Uint8Array>,
-  override: (seen: Seen) => Response | undefined = () => undefined,
-): { fetcher: typeof fetch; seen: Seen[] } {
-  const seen: Seen[] = [];
-  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const request = {
-      method: init?.method ?? "GET",
-      url: new URL(String(input)),
-      headers: new Headers(init?.headers),
-    };
-    seen.push(request);
-    const answer = override(request);
-    if (answer !== undefined) return answer;
-    assert.match(
-      request.headers.get("authorization") ?? "",
-      /^AWS4-HMAC-SHA256 Credential=004key\//,
-    );
-    const prefix = `/${CONFIG.bucket}/`;
-    const key = decodeURIComponent(request.url.pathname.slice(prefix.length));
-    if (request.method === "PUT") {
-      objects.set(key, new Uint8Array(await new Response(init?.body).arrayBuffer()));
-      return new Response(null, { status: 200 });
-    }
-    if (request.method === "DELETE") {
-      const existed = objects.delete(key);
-      return new Response(null, { status: existed ? 204 : 404 });
-    }
-    if (key === "") {
-      const p = request.url.searchParams;
-      const keys = [...objects.keys()].filter((k) => k.startsWith(p.get("prefix") ?? "")).sort();
-      const start = Number(p.get("continuation-token") ?? "0");
-      const page = keys.slice(start, start + 2);
-      const more = start + 2 < keys.length;
-      const xml =
-        `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>` +
-        page.map((k) => `<Contents><Key>${escapeXmlText(k)}</Key></Contents>`).join("") +
-        `<IsTruncated>${more}</IsTruncated>` +
-        (more ? `<NextContinuationToken>${start + 2}</NextContinuationToken>` : "") +
-        `</ListBucketResult>`;
-      return new Response(xml, { status: 200 });
-    }
-    const bytes = objects.get(key);
-    if (bytes === undefined) return new Response("no such key", { status: 404 });
-    const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("range") ?? "");
-    if (range === null) return new Response(bytes, { status: 200 });
-    const start = Number(range[1]);
-    const end = Math.min(Number(range[2]), bytes.length - 1);
-    return new Response(bytes.slice(start, end + 1), {
-      status: 206,
-      headers: { "content-range": `bytes ${start}-${end}/${bytes.length}` },
+/** A fake B2 account holding one bucket's files as versions. */
+class FakeB2 implements HttpTransport {
+  /** Versions by name, oldest first. */
+  readonly files = new Map<string, { id: string; bytes: Uint8Array }[]>();
+  /** Calls by API name. */
+  readonly calls: string[] = [];
+  /** Sign-ins so far; each gets a new token. */
+  signIns = 0;
+  /** Tokens the fake now refuses as expired. */
+  readonly expired = new Set<string>();
+  /** Replaces the fake's reply for a call, when it returns one. */
+  override: (call: string, request: Request) => Response | undefined = () => undefined;
+  /** Version ids handed out. */
+  #ids = 0;
+
+  /** The fake's current token. */
+  get token(): string {
+    return `tok${this.signIns}`;
+  }
+
+  /**
+   * Answers one SDK request.
+   *
+   * @param input - The request.
+   * @returns The reply.
+   */
+  async send(input: HttpRequest): Promise<HttpResponse> {
+    const request = new Request(input.url, {
+      method: input.method,
+      headers: input.headers ?? {},
+      ...(input.body === undefined || input.body === null ? {} : { body: input.body }),
     });
-  }) as typeof fetch;
-  return { fetcher, seen };
+    const url = new URL(request.url);
+    const call = url.pathname.startsWith("/file/")
+      ? "download"
+      : url.href.startsWith(UPLOAD)
+        ? "upload"
+        : (url.pathname.split("/").pop() ?? "");
+    this.calls.push(call);
+    const replaced = this.override(call, request);
+    if (replaced !== undefined) return replaced;
+    if (call === "b2_authorize_account") {
+      this.signIns++;
+      return Response.json({
+        accountId: "acc",
+        authorizationToken: this.token,
+        applicationKeyExpirationTimestamp: null,
+        apiInfo: {
+          storageApi: {
+            infoType: "storageApi",
+            apiUrl: API,
+            downloadUrl: DOWNLOAD,
+            s3ApiUrl: "https://s3.us-west-004.backblazeb2.com",
+            absoluteMinimumPartSize: 5_000_000,
+            recommendedPartSize: 100_000_000,
+            bucketId: null,
+            bucketName: null,
+            namePrefix: null,
+            allowed: {
+              capabilities: ["listFiles", "readFiles", "writeFiles", "deleteFiles"],
+              buckets: [{ id: "bkt1", name: CONFIG.bucket }],
+              bucketId: null,
+              bucketName: null,
+              namePrefix: null,
+            },
+          },
+        },
+      });
+    }
+    const token = request.headers.get("authorization") ?? "";
+    if (call !== "upload" && this.expired.has(token)) return b2Error(401, "expired_auth_token");
+    if (call !== "upload") assert.equal(token, this.token);
+    switch (call) {
+      case "download": {
+        const name = decodeURIComponent(url.pathname.slice(`/file/${CONFIG.bucket}/`.length));
+        const bytes = this.files.get(name)?.at(-1)?.bytes;
+        if (bytes === undefined) return b2Error(404, "not_found");
+        const headers = {
+          "x-bz-file-name": encodeURIComponent(name),
+          "x-bz-file-id": "id",
+          "x-bz-content-sha1": "none",
+          "content-type": "application/octet-stream",
+        };
+        const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("range") ?? "");
+        if (range === null) return new Response(bytes, { status: 200, headers });
+        const start = Number(range[1]);
+        const end = Math.min(Number(range[2]), bytes.length - 1);
+        return new Response(bytes.slice(start, end + 1), {
+          status: 206,
+          headers: { ...headers, "content-range": `bytes ${start}-${end}/${bytes.length}` },
+        });
+      }
+      case "b2_get_upload_url":
+        return Response.json({ bucketId: "bkt1", uploadUrl: UPLOAD, authorizationToken: "up" });
+      case "upload": {
+        assert.equal(token, "up");
+        const name = decodeURIComponent(request.headers.get("x-bz-file-name") ?? "");
+        const bytes = new Uint8Array(await request.arrayBuffer());
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", bytes));
+        const sha1 = [...digest].map((b) => b.toString(16).padStart(2, "0")).join("");
+        assert.equal(request.headers.get("x-bz-content-sha1"), sha1);
+        const id = `v${++this.#ids}`;
+        this.files.set(name, [...(this.files.get(name) ?? []), { id, bytes }]);
+        return Response.json({
+          accountId: "acc",
+          action: "upload",
+          bucketId: "bkt1",
+          contentLength: bytes.length,
+          contentSha1: sha1,
+          contentMd5: null,
+          contentType: "application/octet-stream",
+          fileId: id,
+          fileInfo: {},
+          fileName: name,
+          fileRetention: { isClientAuthorizedToRead: false, value: null },
+          legalHold: { isClientAuthorizedToRead: false, value: null },
+          replicationStatus: null,
+          serverSideEncryption: { mode: null, algorithm: null },
+          uploadTimestamp: 1,
+        });
+      }
+      case "b2_list_file_names": {
+        const body = (await request.json()) as { prefix: string; startFileName?: string };
+        const names = [...this.files.keys()]
+          .filter((k) => k.startsWith(body.prefix) && k >= (body.startFileName ?? ""))
+          .sort();
+        return Response.json({
+          files: names.slice(0, 2).map((fileName) => ({ fileName, fileId: "x", action: "upload" })),
+          nextFileName: names[2] ?? null,
+        });
+      }
+      case "b2_list_file_versions": {
+        const body = (await request.json()) as { prefix: string; startFileName: string };
+        const versions = [...this.files.entries()]
+          .filter(([k]) => k.startsWith(body.prefix) && k >= body.startFileName)
+          .sort(([a], [b]) => (a < b ? -1 : 1))
+          .flatMap(([fileName, list]) =>
+            list.map((v) => ({ fileName, fileId: v.id, action: "upload" })),
+          );
+        return Response.json({ files: versions, nextFileName: null, nextFileId: null });
+      }
+      case "b2_delete_file_version": {
+        const body = (await request.json()) as { fileName: string; fileId: string };
+        const list = this.files.get(body.fileName)?.filter((v) => v.id !== body.fileId);
+        if (list === undefined) return b2Error(404, "file_not_present");
+        if (list.length === 0) this.files.delete(body.fileName);
+        else this.files.set(body.fileName, list);
+        return Response.json({ fileId: body.fileId, fileName: body.fileName });
+      }
+      default:
+        return b2Error(400, "bad_request");
+    }
+  }
 }
 
 describe("bucketConfig", () => {
-  it("reads the host, region and keys", () => {
-    assert.equal(CONFIG.host, "s3.us-west-004.backblazeb2.com");
-    assert.equal(CONFIG.region, "us-west-004");
-    assert.equal(CONFIG.bucket, "bookclerk-catalog");
-    assert.equal(bucketConfig({ ...ENV, B2_ENDPOINT: `${ENV.B2_ENDPOINT}/` }).host, CONFIG.host);
+  it("reads the bucket and keys", () => {
+    assert.deepEqual(CONFIG, { bucket: "bookclerk-catalog", keyId: "004key", key: "secret-key" });
   });
 
   it("names a bad setting without its value", () => {
     for (const [name, value] of [
-      ["B2_ENDPOINT", "http://s3.us-west-004.backblazeb2.com"],
-      ["B2_ENDPOINT", "https://example.com"],
-      ["B2_BUCKET", "Bad_Bucket"],
+      ["B2_BUCKET", "bad_bucket"],
+      ["B2_BUCKET", "short"],
       ["B2_KEY_ID", ""],
       ["B2_APPLICATION_KEY", ""],
     ] as const) {
@@ -127,14 +215,12 @@ describe("bucketConfig", () => {
 
 describe("b2Bucket", () => {
   it("writes, reads whole objects and ranges, and answers undefined for a missing key", async () => {
-    const objects = new Map<string, Uint8Array>();
-    const { fetcher, seen } = fakeS3(objects);
-    const bucket = b2Bucket(CONFIG, fetcher, () => Date.UTC(2026, 11, 13));
+    const b2 = new FakeB2();
+    const bucket = b2Bucket(CONFIG, b2);
     await bucket.put("index/g/0 1.parquet", Uint8Array.of(1, 2, 3, 4, 5));
-    assert.deepEqual(objects.get("index/g/0 1.parquet"), Uint8Array.of(1, 2, 3, 4, 5));
-    // The key is percent-encoded in the path, slashes kept.
-    assert.equal(seen[0]?.url.pathname, "/bookclerk-catalog/index/g/0%201.parquet");
-    assert.equal(seen[0]?.headers.get("x-amz-date"), "20261213T000000Z");
+    await bucket.put("index/g/0 2.parquet", Uint8Array.of(6));
+    // One sign-in and one upload URL serve both writes.
+    assert.deepEqual(b2.calls, ["b2_authorize_account", "b2_get_upload_url", "upload", "upload"]);
     assert.deepEqual(await bucket.get("index/g/0 1.parquet"), Uint8Array.of(1, 2, 3, 4, 5));
     assert.deepEqual(
       await bucket.get("index/g/0 1.parquet", { offset: 1, length: 2 }),
@@ -142,71 +228,104 @@ describe("b2Bucket", () => {
     );
     assert.equal(await bucket.get("missing"), undefined);
     assert.equal(await bucket.get("missing", { offset: 0, length: 1 }), undefined);
+    assert.equal(b2.signIns, 1);
   });
 
-  it("lists in pages and deletes, ignoring missing keys", async () => {
-    const objects = new Map<string, Uint8Array>();
-    for (const key of ["p/a", "p/b", "p/c&d", "q/a"]) objects.set(key, Uint8Array.of(1));
-    const bucket = b2Bucket(CONFIG, fakeS3(objects).fetcher);
+  it("lists in pages and deletes every version, ignoring missing keys", async () => {
+    const b2 = new FakeB2();
+    const bucket = b2Bucket(CONFIG, b2);
+    for (const key of ["p/a", "p/b", "p/c&d", "q/a", "p/a"])
+      await bucket.put(key, Uint8Array.of(1));
     const first = await bucket.list("p/");
-    assert.deepEqual(first, { keys: ["p/a", "p/b"], cursor: "2" });
+    assert.deepEqual(first, { keys: ["p/a", "p/b"], cursor: "p/c&d" });
     assert.deepEqual(await bucket.list("p/", first.cursor), { keys: ["p/c&d"] });
     await bucket.delete(["p/a", "p/c&d", "gone"]);
-    assert.deepEqual([...objects.keys()], ["p/b", "q/a"]);
+    assert.deepEqual([...b2.files.keys()].sort(), ["p/b", "q/a"]);
+  });
+
+  it("signs in again when the token expires or the session is old", async () => {
+    const b2 = new FakeB2();
+    let now = 0;
+    const bucket = b2Bucket(CONFIG, b2, () => now);
+    await bucket.put("a", Uint8Array.of(1));
+    b2.expired.add(b2.token);
+    assert.deepEqual(await bucket.get("a"), Uint8Array.of(1));
+    assert.equal(b2.signIns, 2);
+    now += SESSION_MS;
+    assert.deepEqual(await bucket.list(""), { keys: ["a"] });
+    assert.equal(b2.signIns, 3);
+  });
+
+  it("refuses a sign-in that does not name the bucket or points elsewhere, and retries it later", async () => {
+    const b2 = new FakeB2();
+    let reply: unknown = { authorizationToken: "t", apiInfo: { storageApi: {} } };
+    b2.override = (call) => (call === "b2_authorize_account" ? Response.json(reply) : undefined);
+    const bucket = b2Bucket(CONFIG, b2);
+    await assert.rejects(bucket.get("a"), /not limited to bookclerk-catalog/);
+    reply = undefined;
+    b2.override = () => undefined;
+    assert.equal(await bucket.get("a"), undefined);
   });
 
   it("refuses a range reply that is not the range asked for", async () => {
-    const objects = new Map([["f", Uint8Array.of(1, 2, 3, 4)]]);
-    const whole = fakeS3(objects, (s) =>
-      s.headers.has("range") ? new Response(objects.get("f"), { status: 200 }) : undefined,
-    );
-    await assert.rejects(
-      b2Bucket(CONFIG, whole.fetcher).get("f", { offset: 1, length: 2 }),
-      /did not honour the range/,
-    );
-    const shifted = fakeS3(
-      objects,
-      () =>
-        new Response(Uint8Array.of(3), {
-          status: 206,
-          headers: { "content-range": "bytes 2-2/4" },
-        }),
-    );
-    await assert.rejects(
-      b2Bucket(CONFIG, shifted.fetcher).get("f", { offset: 1, length: 1 }),
-      /did not honour the range/,
-    );
+    const b2 = new FakeB2();
+    const bucket = b2Bucket(CONFIG, b2);
+    await bucket.put("f", Uint8Array.of(1, 2, 3, 4));
+    const headers = { "x-bz-file-name": "f", "x-bz-file-id": "id", "x-bz-content-sha1": "none" };
+    b2.override = (call) =>
+      call === "download" ? new Response(Uint8Array.of(1, 2, 3, 4), { headers }) : undefined;
+    await assert.rejects(bucket.get("f", { offset: 1, length: 2 }), /did not honour the range/);
+    b2.override = (call) =>
+      call === "download"
+        ? new Response(Uint8Array.of(3), {
+            status: 206,
+            headers: { ...headers, "content-range": "bytes 2-2/4" },
+          })
+        : undefined;
+    await assert.rejects(bucket.get("f", { offset: 1, length: 1 }), /did not honour the range/);
     // A server sending more than the range gets cut at the range's length.
-    const longer = fakeS3(
-      objects,
-      () =>
-        new Response(Uint8Array.of(2, 3, 4), {
-          status: 206,
-          headers: { "content-range": "bytes 1-1/4" },
-        }),
-    );
-    assert.deepEqual(
-      await b2Bucket(CONFIG, longer.fetcher).get("f", { offset: 1, length: 1 }),
-      Uint8Array.of(2),
-    );
+    b2.override = (call) =>
+      call === "download"
+        ? new Response(Uint8Array.of(2, 3, 4), {
+            status: 206,
+            headers: { ...headers, "content-range": "bytes 1-1/4" },
+          })
+        : undefined;
+    assert.deepEqual(await bucket.get("f", { offset: 1, length: 1 }), Uint8Array.of(2));
   });
 
-  it("fails on error statuses without the reply body, and on oversized or malformed replies", async () => {
-    const failing = fakeS3(new Map(), () => new Response("secret detail", { status: 403 }));
-    const bucket = b2Bucket(CONFIG, failing.fetcher);
-    await assert.rejects(
-      bucket.get("f"),
-      (e: Error) => /HTTP 403/.test(e.message) && !/secret/.test(e.message),
-    );
-    await assert.rejects(bucket.put("f", Uint8Array.of(1)), /write of f failed: HTTP 403/);
-    await assert.rejects(bucket.list("p/"), /listing of p\/ failed/);
-    await assert.rejects(bucket.delete(["f"]), /delete of f failed/);
-    const huge = fakeS3(new Map(), () => new Response(new Uint8Array(MAX_OBJECT_BYTES + 1)));
-    await assert.rejects(b2Bucket(CONFIG, huge.fetcher).get("f"), /longer than/);
-    const garbled = fakeS3(new Map(), () => new Response("<nope", { status: 200 }));
-    await assert.rejects(b2Bucket(CONFIG, garbled.fetcher).list("p/"), /malformed/);
-    const empty = fakeS3(new Map(), () => new Response(null, { status: 200 }));
-    assert.deepEqual(await b2Bucket(CONFIG, empty.fetcher).get("f"), new Uint8Array(0));
+  it("fails on errors and on oversized or malformed replies", async () => {
+    const b2 = new FakeB2();
+    const bucket = b2Bucket(CONFIG, b2);
+    await bucket.put("f", Uint8Array.of(1));
+    b2.override = (call) =>
+      call === "b2_authorize_account" ? undefined : b2Error(403, "access_denied");
+    await assert.rejects(bucket.get("f"));
+    await assert.rejects(bucket.list("p/"));
+    await assert.rejects(bucket.delete(["f"]));
+    b2.override = (call) =>
+      call === "download"
+        ? new Response(new Uint8Array(MAX_OBJECT_BYTES + 1), {
+            headers: { "x-bz-file-name": "f", "x-bz-file-id": "id", "x-bz-content-sha1": "none" },
+          })
+        : undefined;
+    await assert.rejects(bucket.get("f"), /longer than/);
+    b2.override = (call) =>
+      call === "b2_list_file_names"
+        ? Response.json({ files: [{ fileName: 7 }], nextFileName: null })
+        : call === "b2_list_file_versions"
+          ? Response.json({ files: [{ fileName: "f" }], nextFileName: null, nextFileId: null })
+          : undefined;
+    await assert.rejects(bucket.list("p/"), /listing of p\/ was malformed/);
+    await assert.rejects(bucket.delete(["f"]), /version listing of f was malformed/);
+    const fresh = b2Bucket(CONFIG, new FakeB2());
+    const target = new FakeB2();
+    target.override = (call) =>
+      call === "b2_get_upload_url"
+        ? Response.json({ uploadUrl: "https://evil.example/u", authorizationToken: "up" })
+        : undefined;
+    await assert.rejects(b2Bucket(CONFIG, target).put("g", Uint8Array.of(1)), /upload URL/);
+    assert.equal(await fresh.get("none"), undefined);
   });
 });
 

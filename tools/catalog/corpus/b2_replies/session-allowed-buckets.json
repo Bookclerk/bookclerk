@@ -1,0 +1,28 @@
+{
+  "accountId": "a1",
+  "authorizationToken": "4_002_tok=",
+  "applicationKeyExpirationTimestamp": null,
+  "apiInfo": {
+    "storageApi": {
+      "infoType": "storageApi",
+      "apiUrl": "https://api004.backblazeb2.com",
+      "downloadUrl": "https://f004.backblazeb2.com",
+      "s3ApiUrl": "https://s3.us-west-004.backblazeb2.com",
+      "absoluteMinimumPartSize": 5000000,
+      "recommendedPartSize": 100000000,
+      "bucketId": null,
+      "bucketName": null,
+      "namePrefix": null,
+      "allowed": {
+        "capabilities": ["listFiles", "readFiles"],
+        "buckets": [
+          { "id": "other1", "name": "other-bucket" },
+          { "id": "bkt1", "name": "bookclerk-catalog" }
+        ],
+        "bucketId": null,
+        "bucketName": null,
+        "namePrefix": null
+      }
+    }
+  }
+}

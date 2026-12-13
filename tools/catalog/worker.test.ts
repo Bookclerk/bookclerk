@@ -243,7 +243,6 @@ function env(): Env {
     limit: async ({ key }: { key: string }) => ({ success: key !== "over" }),
   };
   return {
-    B2_ENDPOINT: "https://s3.us-west-004.backblazeb2.com",
     B2_BUCKET: "bookclerk-catalog",
     B2_KEY_ID: "key-id",
     B2_APPLICATION_KEY: "key",
@@ -323,7 +322,7 @@ describe("worker", () => {
     });
     // The token check comes before any bucket read.
     assert.equal((await worker.fetch(post.clone(), env())).status, 401);
-    await assert.rejects(worker.fetch(post, { ...env(), B2_ENDPOINT: "http://x" }), /B2_ENDPOINT/);
+    await assert.rejects(worker.fetch(post, { ...env(), B2_BUCKET: "bad_bucket" }), /B2_BUCKET/);
     const health = new Request("https://api.bookclerk.app/catalog/health");
     assert.equal((await worker.fetch(health, { ...env(), B2_BUCKET: "" })).status, 200);
   });

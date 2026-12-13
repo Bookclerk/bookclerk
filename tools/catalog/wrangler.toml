@@ -13,14 +13,13 @@ workers_dev = false
 [limits]
 subrequests = 200_000
 
-# The private catalog bucket in Backblaze B2, reached over its S3 API
-# (bucket.ts): no public access, read only by this Worker. The endpoint is
-# the bucket's own region's; set it when the bucket is created in the
-# Bookclerk B2 account. B2_KEY_ID and B2_APPLICATION_KEY are secrets
-# (wrangler secret put), never in this file: an application key limited to
-# this bucket.
+# The private catalog bucket in Backblaze B2, reached over B2's native API
+# (bucket.ts): no public access, read only by this Worker. B2_KEY_ID and
+# B2_APPLICATION_KEY are secrets (wrangler secret put), never in this file:
+# an application key restricted to this bucket, which is how the Worker
+# learns the bucket's id. The bucket keeps only the last version of each
+# file (lifecycle rule), since manifests are rewritten in place.
 [vars]
-B2_ENDPOINT = "https://s3.us-west-004.backblazeb2.com"
 B2_BUCKET = "bookclerk-catalog"
 
 # Generation claims (claims.ts): B2 has no conditional writes, so one

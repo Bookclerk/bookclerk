@@ -2399,14 +2399,17 @@ The tests and corpora live in `tools/catalog/` (see the
   - Test and corpus: `content-range.fuzz.test.ts`, `corpus/content_range/`.
   - Oracle: an independent reading of `bytes A-B/N` accepts exactly the
     same headers and yields the same first byte.
-- **B2 listings** (`parseListObjects` in `s3-list.ts`). It reads the
-  `ListObjectsV2` XML the bucket answers when the import lists or cleans
-  up its files.
-  - Test and corpus: `s3-list.fuzz.test.ts`, `corpus/s3_list/`.
-  - Oracle: an independent reading that splits the reply on `<Key>` and
-    decodes the five XML entities yields the same keys, truncation flag
-    and continuation token; replies over 4 MiB, with more than 1,000 keys
-    or a key over 1,024 bytes are refused.
+- **B2 replies** (`parseSession`, `parseFileNames`, `parseVersions` and
+  `parseUploadTarget` in `b2-replies.ts`). They decide what of B2's
+  sign-in, listing, version and upload-URL replies the bucket client
+  trusts, including the hosts its tokens are sent to.
+  - Test and corpus: `b2-replies.fuzz.test.ts`, `corpus/b2_replies/` (each
+    seed named for its reply: `session-*`, `names-*`, `versions-*`,
+    `upload-*`).
+  - Oracle: an independent reading (hosts through URL parsing, one label
+    under `backblazeb2.com`, written as parsed) accepts exactly the same
+    replies and yields the same session, names, versions and target;
+    pages over 1,000 entries are refused.
 
 ### Member dashboard
 
