@@ -263,13 +263,30 @@ pub struct Coverage {
     pub covered: Vec<usize>,
 }
 
+/// How a file ranks among its writer's files of the hour: by sequence
+/// number, then level, then (between two merged files of the same number
+/// and level, which two stores merging at once can write) the one reaching
+/// back furthest, then its last row and length, so exactly one wins.
+type Rank = (u64, Level, std::cmp::Reverse<i64>, i64, u64);
+
+/// The rank of `name`.
+fn rank(name: &FileName) -> Rank {
+    (
+        name.seq,
+        name.level,
+        std::cmp::Reverse(name.first_ns),
+        name.last_ns,
+        name.bytes,
+    )
+}
+
 /// Splits `names` into the files to read and the files merged files
 /// cover: within one writer and hour, the merged file with the highest
-/// sequence number (the later level on a tie) covers every other file
-/// numbered as high or lower.
+/// [`Rank`] covers every other file ranked lower, so of two merged files
+/// with the same sequence number and level only one is read.
 #[must_use]
 pub fn live_files(names: &[FileName]) -> Coverage {
-    let mut cover: std::collections::HashMap<(Table, i64, u64), (u64, Level)> =
+    let mut cover: std::collections::HashMap<(Table, i64, u64), Rank> =
         std::collections::HashMap::new();
     for name in names {
         if name.level == Level::Raw {
@@ -277,14 +294,14 @@ pub fn live_files(names: &[FileName]) -> Coverage {
         }
         let entry = cover
             .entry((name.table, name.hour_ns(), name.writer))
-            .or_insert((name.seq, name.level));
-        *entry = (*entry).max((name.seq, name.level));
+            .or_insert_with(|| rank(name));
+        *entry = (*entry).max(rank(name));
     }
     let mut coverage = Coverage::default();
     for (index, name) in names.iter().enumerate() {
         let covered = cover
             .get(&(name.table, name.hour_ns(), name.writer))
-            .is_some_and(|best| (name.seq, name.level) < *best);
+            .is_some_and(|best| rank(name) < *best);
         if covered {
             coverage.covered.push(index);
         } else {
@@ -547,6 +564,30 @@ mod tests {
         let coverage = live_files(&names);
         assert_eq!(coverage.live, vec![4, 5, 6, 7]);
         assert_eq!(coverage.covered, vec![0, 1, 2, 3, 8]);
+
+        // Two stores merged the same files at once, one after retention
+        // took the oldest: one file of the pair is read, the same one
+        // whatever the order.
+        let tied = |first_ns: i64| FileName {
+            first_ns,
+            ..names[3].clone()
+        };
+        let wide = tied(hour(0) + 1);
+        let narrow = tied(hour(0) + 5);
+        assert_eq!(
+            live_files(&[narrow.clone(), wide.clone()]),
+            Coverage {
+                live: vec![1],
+                covered: vec![0]
+            }
+        );
+        assert_eq!(
+            live_files(&[wide, narrow]),
+            Coverage {
+                live: vec![0],
+                covered: vec![1]
+            }
+        );
         assert_eq!(Level::Raw.suffix(), None);
         assert_eq!(Level::from_suffix("x"), None);
     }
