@@ -3,11 +3,21 @@
 //
 // Started by hand (`wrangler workflows trigger`) with a generation name and
 // the editions dump's URL; there is no route that starts it. The steps
-// themselves live in ol-import.ts; this file binds them to R2 and to HTTP
-// range requests for the dump.
+// themselves live in ol-import.ts; this file binds them to the B2 bucket
+// (bucket.ts), the claims object (claims.ts) and HTTP range requests for
+// the dump.
 
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 
+import {
+  b2Bucket,
+  bucketConfig,
+  contentRangeStart,
+  readAtMost,
+  type BucketEnv,
+  type CatalogBucket,
+} from "./bucket.ts";
+import type { CatalogClaims } from "./claims.ts";
 import {
   DEFAULT_LIMITS,
   parseImportParams,
@@ -18,61 +28,48 @@ import {
 } from "./ol-import.ts";
 
 /** The Workflow's bindings. */
-export interface ImportEnv {
-  /** The private catalog bucket. */
-  readonly CATALOG: R2Bucket;
+export interface ImportEnv extends BucketEnv {
+  /** The object that holds generation claims (B2 has no conditional writes). */
+  readonly CLAIMS: DurableObjectNamespace<CatalogClaims>;
 }
 
 /**
- * The bucket as a Store.
+ * The bucket as a Store, with claims held by the CatalogClaims object.
  *
  * @param bucket - The catalog bucket.
+ * @param claim - Records a claim atomically; true when this call made it or
+ *   the same bytes were already claimed.
  * @returns The store.
  */
-export function r2Store(bucket: R2Bucket): Store {
+export function bucketStore(
+  bucket: CatalogBucket,
+  claim: (key: string, bytes: Uint8Array) => Promise<boolean>,
+): Store {
   return {
-    async get(key, range) {
-      const object = await bucket.get(key, range === undefined ? {} : { range });
-      return object === null ? undefined : new Uint8Array(await object.arrayBuffer());
-    },
-    async put(key, bytes) {
-      await bucket.put(key, bytes);
-    },
+    get: (key, range) => bucket.get(key, range),
+    put: (key, bytes) => bucket.put(key, bytes),
     async putIfAbsent(key, bytes) {
-      // R2 answers null when the condition fails: the object exists.
-      const written = await bucket.put(key, bytes, {
-        onlyIf: new Headers({ "if-none-match": "*" }),
-      });
-      return written !== null;
+      if (!(await claim(key, bytes))) return false;
+      // The bucket copy is what other imports read to name the holder.
+      await bucket.put(key, bytes);
+      return true;
     },
-    async list(prefix, cursor) {
-      const listed = await bucket.list({
-        prefix,
-        limit: 1000,
-        ...(cursor === undefined ? {} : { cursor }),
-      });
-      return {
-        keys: listed.objects.map((o) => o.key),
-        ...(listed.truncated ? { cursor: listed.cursor } : {}),
-      };
-    },
-    async delete(keys) {
-      await bucket.delete(keys);
-    },
+    list: (prefix, cursor) => bucket.list(prefix, cursor),
+    delete: (keys) => bucket.delete(keys),
   };
 }
 
 /**
- * Parses a Content-Range header's first byte.
+ * The deployed import's store: the B2 bucket, with claims in the
+ * CatalogClaims object named `claims`.
  *
- * @param header - The header, untrusted.
- * @returns The first byte, or undefined when the header is not `bytes A-B/N`.
+ * @param env - The bindings.
+ * @returns The store.
+ * @throws Error when a bucket setting is missing or malformed.
  */
-export function contentRangeStart(header: string | null): number | undefined {
-  const m = header === null ? null : /^bytes (\d{1,15})-(\d{1,15})\/(\d{1,15}|\*)$/.exec(header);
-  if (m === null) return undefined;
-  const start = Number(m[1]);
-  return start <= Number(m[2]) ? start : undefined;
+export function importStore(env: ImportEnv): Store {
+  const claims = env.CLAIMS.getByName("claims");
+  return bucketStore(b2Bucket(bucketConfig(env)), (key, bytes) => claims.putIfAbsent(key, bytes));
 }
 
 /**
@@ -105,37 +102,6 @@ export function httpSource(url: string, fetcher: typeof fetch = fetch): Source {
   };
 }
 
-/**
- * Reads at most `limit` bytes of a body and cancels the rest, so a server
- * that sends more than the range asked for cannot make the step buffer it.
- *
- * @param body - The response body; null reads as empty.
- * @param limit - Most bytes to keep.
- * @returns The first `limit` bytes, or the whole body when shorter.
- */
-export async function readAtMost(
-  body: ReadableStream<Uint8Array> | null,
-  limit: number,
-): Promise<Uint8Array> {
-  if (body === null) return new Uint8Array(0);
-  const out = new Uint8Array(limit);
-  let filled = 0;
-  const reader = body.getReader();
-  try {
-    while (filled < limit) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const take = Math.min(value.length, limit - filled);
-      out.set(value.subarray(0, take), filled);
-      filled += take;
-    }
-    if (filled >= limit) await reader.cancel();
-  } finally {
-    reader.releaseLock();
-  }
-  return filled === limit ? out : out.slice(0, filled);
-}
-
 /** Retries and timeout for every step: network reads can fail and are retried. */
 const STEP_CONFIG = {
   retries: { limit: 5, delay: "30 seconds", backoff: "exponential" },
@@ -148,7 +114,7 @@ const STEP_CONFIG = {
  * @param payload - The event's payload, checked here.
  * @param instanceId - The Workflow instance, which claims the generation.
  * @param step - The Workflow's step runner.
- * @param env - The bindings.
+ * @param store - The bucket and claims (importStore).
  * @param fetcher - fetch for the dump; tests replace it.
  * @returns A summary of what was imported.
  * @throws Error when the parameters are malformed.
@@ -157,7 +123,7 @@ export function startImport(
   payload: unknown,
   instanceId: string,
   step: WorkflowStep,
-  env: ImportEnv,
+  store: Store,
   fetcher: typeof fetch = fetch,
 ): Promise<ImportSummary> {
   const params = parseImportParams(payload);
@@ -169,7 +135,7 @@ export function startImport(
   return runImport(
     params,
     runner,
-    r2Store(env.CATALOG),
+    store,
     httpSource(params.url, fetcher),
     DEFAULT_LIMITS,
     instanceId,
@@ -191,6 +157,6 @@ export class OpenLibraryImport extends WorkflowEntrypoint<ImportEnv, unknown> {
     event: Readonly<WorkflowEvent<unknown>>,
     step: WorkflowStep,
   ): Promise<ImportSummary> {
-    return startImport(event.payload, event.instanceId, step, this.env);
+    return startImport(event.payload, event.instanceId, step, importStore(this.env));
   }
 }

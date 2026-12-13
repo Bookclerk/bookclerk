@@ -1,5 +1,5 @@
-// Reading the catalog's files from the private R2 bucket
-// (docs/adr/global-catalog.md#storage-parquet-bases-in-a-private-r2-bucket-a-d1-overlay).
+// Reading the catalog's files from the private B2 bucket
+// (docs/adr/global-catalog.md#storage-published-files-in-b2-fast-changing-data-in-d1).
 //
 // The bucket holds a manifest naming the live generation and every index
 // file's size, and immutable files under a generation's path. The Worker
@@ -9,6 +9,7 @@
 
 import type { AsyncBuffer, FileMetaData } from "hyparquet";
 
+import type { CatalogBucket } from "./bucket.ts";
 import { compareBytes, INDEX_SHARDS } from "./identifiers.ts";
 import {
   MAX_NAME_GROUPS,
@@ -155,24 +156,21 @@ export function blockFile(path: string, size: number, readBlock: BlockReader): A
 }
 
 /**
- * A block reader backed by R2 and Cloudflare's cache. Files under a
- * generation never change, so blocks are cached for a year.
+ * A block reader backed by the catalog bucket and Cloudflare's cache.
+ * Files under a generation never change, so blocks are cached for a year.
  *
  * @param bucket - The catalog bucket.
  * @param cache - The cache to keep blocks in (`caches.default`).
  * @returns The reader.
  */
-export function r2Blocks(bucket: R2Bucket, cache: Cache): BlockReader {
+export function bucketBlocks(bucket: CatalogBucket, cache: Cache): BlockReader {
   return async (path, index, size) => {
     const url = `https://catalog-blocks.invalid/${path}?block=${index}`;
     const hit = await cache.match(url);
     if (hit !== undefined) return new Uint8Array(await hit.arrayBuffer());
     const offset = index * BLOCK;
-    const object = await bucket.get(path, {
-      range: { offset, length: Math.min(BLOCK, size - offset) },
-    });
-    if (object === null) throw new Error(`missing catalog file ${path}`);
-    const bytes = new Uint8Array(await object.arrayBuffer());
+    const bytes = await bucket.get(path, { offset, length: Math.min(BLOCK, size - offset) });
+    if (bytes === undefined) throw new Error(`missing catalog file ${path}`);
     await cache.put(
       url,
       new Response(bytes, { headers: { "cache-control": "public, max-age=31536000, immutable" } }),

@@ -42,13 +42,11 @@ function fakeObject(job: (path: string, init: RequestInit) => Response, state?: 
         delete: async (key: string) => storage.delete(key),
       },
     },
-    env: {
-      CATALOG: {
-        put: async (key: string) => {
-          calls.push(`put ${key}`);
-        },
+    catalogBucket: () => ({
+      put: async (key: string) => {
+        calls.push(`put ${key}`);
       },
-    },
+    }),
     startAndWaitForPorts: async (port: number) => {
       calls.push(`start ${port}`);
     },
@@ -184,6 +182,16 @@ describe("Wikidata scheduled start", () => {
     assert.equal(wikidataGeneration(time), "wd-2027-01-02");
     // Without the binding (local runs) the cron does nothing.
     await worker.scheduled({ scheduledTime: time } as ScheduledController, {} as Env);
+  });
+
+  it("builds the bucket client once, from the bucket settings", () => {
+    const self = {
+      env: { B2_BUCKET: "bookclerk-catalog", B2_KEY_ID: "k", B2_APPLICATION_KEY: "s" },
+    } as unknown as WikidataImport;
+    const first = WikidataImport.prototype.catalogBucket.call(self);
+    assert.equal(WikidataImport.prototype.catalogBucket.call(self), first);
+    const bad = { env: { B2_BUCKET: "" } } as unknown as WikidataImport;
+    assert.throws(() => WikidataImport.prototype.catalogBucket.call(bad), /B2_BUCKET/);
   });
 
   it("knows the job's output keys", () => {

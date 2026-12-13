@@ -2404,12 +2404,25 @@ The tests and corpora live in `tools/catalog/` (see the
     `failed` with a generation of lowercase letters, digits and dashes,
     and a string error for `failed`, cut to 2,000 characters) accepts
     exactly the same replies with the same values.
-- **Dump range responses** (`contentRangeStart` in `import-workflow.ts`).
-  It reads the `Content-Range` header of each range of the dump the import
-  fetches.
+- **Range responses** (`contentRangeStart` in `bucket.ts`). It reads the
+  `Content-Range` header of each range of the dump the import fetches, and
+  of each range read from the B2 bucket.
   - Test and corpus: `content-range.fuzz.test.ts`, `corpus/content_range/`.
   - Oracle: an independent reading of `bytes A-B/N` accepts exactly the
     same headers and yields the same first byte.
+- **B2 replies** (`parseSession`, `parseFileNames`, `parseVersions`,
+  `parseUploadTarget` and `parseErrorReply` in `b2-replies.ts`). They decide
+  what of B2's sign-in, listing, version, upload-URL and error replies the
+  bucket client trusts, including the hosts its tokens are sent to and the
+  error code that decides whether it signs in again.
+  - Test and corpus: `b2-replies.fuzz.test.ts`, `corpus/b2_replies/` (each
+    seed named for its reply: `session-*`, `names-*`, `versions-*`,
+    `upload-*`, `error-*`).
+  - Oracle: an independent reading (hosts through URL parsing, one label
+    under `backblazeb2.com`, or `backblaze.com` for upload pods, written as
+    parsed; error codes of 1 to 64 lowercase letters or underscores)
+    accepts exactly the same replies and yields the same session, names,
+    versions, target and error; pages over 1,000 entries are refused.
 
 ### Member dashboard
 

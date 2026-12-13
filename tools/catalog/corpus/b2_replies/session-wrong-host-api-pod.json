@@ -1,0 +1,10 @@
+{
+  "authorizationToken": "tok",
+  "apiInfo": {
+    "storageApi": {
+      "apiUrl": "https://api004.backblaze.com",
+      "downloadUrl": "https://f004.backblazeb2.com",
+      "allowed": { "buckets": [{ "id": "bkt1", "name": "bookclerk-catalog" }] }
+    }
+  }
+}

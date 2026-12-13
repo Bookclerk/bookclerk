@@ -3,7 +3,8 @@
 - **Status:** Accepted
 - **Date:** 2026-12-09 (revised the same day: access through one
   batching Worker, a private bucket, D1 only for fast-changing data, terms
-  of service instead of CC0, and vector files)
+  of service instead of CC0, and vector files; 2026-12-13: published
+  files in Backblaze B2 instead of R2)
 - **Related:** [Library data model](library-data-model.md),
   [Library catalog network](library-catalog-network.md),
   [Metadata claims and file sync](metadata-claims-and-file-sync.md),
@@ -60,24 +61,48 @@ a bucket of its own rather than its work's, and its work's record lists
 it, so reading a work with its imported editions can touch more than one
 bucket's files.
 
-### Storage: stable data in R2, fast-changing data in D1
+### Storage: published files in B2, fast-changing data in D1
 
-Data goes to R2 when it is read far more than written and can wait an
-hour to change, and to D1 when it must change or disappear at once.
+Data goes to the bucket when it is read far more than written and can
+wait an hour to change, and to D1 when it must change or disappear at
+once.
 
-R2 holds Apache Parquet files in a bucket with no public access, as
-immutable generations plus hourly delta files:
+A Backblaze B2 bucket holds Apache Parquet files with no public access,
+as immutable generations plus hourly delta files:
 
 - the bases imported from Open Library, Wikidata and Podcast Index
   (works, expressions, editions, people, series and their relations);
 - the identifier and name indexes, vectors and descriptions;
 - contributed facts once they vest (vesting takes days of corroboration);
-- taste-signal neighbours, recomputed in batch from an R2 inbox.
+- taste-signal neighbours, recomputed in batch from an inbox prefix in
+  the same bucket.
 
-The Worker reads them with range requests through
-[hyparquet](https://github.com/hyparam/hyparquet), a dependency-free
-JavaScript reader, and keeps what it reads in Cloudflare's cache, so a
-repeated read costs neither a bucket operation nor egress.
+The Worker reads them with range requests over B2's native API, through
+Backblaze's TypeScript SDK (`@backblaze-labs/b2-sdk`, pinned while it is
+pre-1.0) and [hyparquet](https://github.com/hyparam/hyparquet), a
+dependency-free JavaScript reader, and keeps what it reads in
+Cloudflare's cache, so a repeated read does not go back to the bucket.
+The bucket's application key, restricted to this bucket, is a Worker
+secret; each Worker isolate signs in once and keeps the session for up
+to 23 hours. The native API was chosen over B2's S3-compatible one to
+match the B2 storage plugin, and because the S3 API offers nothing the
+catalog needs that the native one lacks. The bucket keeps only the last
+version of each file, since manifests are rewritten in place.
+
+B2 rather than R2, because the bill does not depend on the cache
+working. B2 storage is $6.95 per TB a month with the first 10 GB free;
+every API call but event notifications is free, and egress to
+Cloudflare is free. R2 storage costs about twice as much and charges
+per read ($0.36 per million after 10 million a month), so a cache that
+holds less than hoped (it is per data centre and evicts unused blocks)
+would cost about $100 a month at 300 million uncached block reads, and
+nothing in B2. The cost is latency: a block that misses the cache takes
+50 to 150 ms longer from B2 than from R2.
+
+B2 does not accept conditional writes, so the one
+write that must succeed only once, an import's claim on a generation
+name, goes through a Durable Object (`CatalogClaims`) that serializes
+the check and the write, and the claim is then copied to the bucket.
 
 One D1 database holds what changes often and needs transactions:
 
@@ -86,11 +111,11 @@ One D1 database holds what changes often and needs transactions:
 - reviews, their moderation state, reports and takedowns, which must
   vanish at once;
 - contribution intake: pending claims, corroboration counts, account
-  weights and slashing. A vested claim moves to the R2 deltas and is
+  weights and slashing. A vested claim moves to the bucket's deltas and is
   deleted from D1;
 - the credit ledger: tiers, token issuance and, later, paid accounts.
 
-A lookup answers from R2 and adds ratings totals with one D1 query per
+A lookup answers from the bucket and adds ratings totals with one D1 query per
 batch, cached for a few minutes; reviews have their own paged route. At
 10 million ratings the database is about 1 to 2 GB, far under D1's 10 GB
 limit, and its writes stay inside the included allowance.
@@ -100,7 +125,7 @@ Alternatives considered:
 - **All of it in D1.** A full identifier index is about 80 to 100
   million rows across one or two databases near the 10 GB limit, and a
   full load writes about 100 million rows (about $100).
-- **Nothing in D1.** Ratings, reviews and claims as R2 inbox files folded
+- **Nothing in D1.** Ratings, reviews and claims as bucket inbox files folded
   in every hour. Cheap, but a takedown or a changed rating would wait for
   the next fold, and counters need transactions.
 - **SQLite files read over HTTP** (sqlite-wasm-http). Standard indexes,
@@ -110,7 +135,11 @@ Alternatives considered:
   files). Works, but is code to write and maintain that Parquet already
   provides.
 - **A managed database** (Turso, Neon) or a VPS. About $40 to $60 a month
-  at launch, or an operations burden, against a few dollars for R2.
+  at launch, or an operations burden, against a few dollars for the
+  bucket.
+- **R2 for the files.** Native bindings and conditional writes, and lower
+  latency on a cache miss, but per-read charges that grow if caching
+  holds less than planned (see above).
 
 ### Access: one batching Worker
 
@@ -329,7 +358,7 @@ dimension) and a 32-bit scale that turns the bytes back into floats.
   Each prefix reads at most two row groups of its own; `truncated` lists
   any prefix cut short.
 - A bge-m3 vector is 1,024 bytes, so about 30 million works take about
-  31 GB, around $0.45 a month in R2; the node models (bekko, Harrier)
+  31 GB, around $0.15 a month in B2 beyond its free 10 GB; the node models (bekko, Harrier)
   are smaller.
 
 Records do not hold a row number into a vector file, as first planned:
@@ -426,9 +455,10 @@ editions' runs. It runs in these phases:
 5. **Publish.** The manifest is rewritten to name the new generation and
    list its files, then the scratch objects are deleted.
 
-A first step claims the generation for its Workflow instance with a
-write that succeeds only if no claim exists (`claims/<generation>.json`,
-kept after the import), so two imports started with the same name cannot
+A first step claims the generation for its Workflow instance through
+the `CatalogClaims` Durable Object, which records a claim only if none
+exists (`claims/<generation>.json`, kept after the import, with a copy in
+the bucket), so two imports started with the same name cannot
 both build it. Before claiming, on every attempt, it refuses a generation
 that is live or already has index files, because the Worker caches a
 generation's files as immutable by path. With title keys the whole
@@ -510,8 +540,8 @@ starts the Container from `tools/catalog/Dockerfile` and posts the dump URL
 and generation to the job (`scripts/wikidata-job.ts`), which runs both
 scripts on the Container's own disk. The object polls the job every ten
 minutes; once it is done, the object reads the manifest and each facts
-file from the job and writes them to the bucket through its own R2
-binding, sixteen files per step and the manifest last, so readers never
+file from the job and writes them to the B2 bucket with the Worker's
+bucket key, sixteen files per step and the manifest last, so readers never
 see a manifest whose files are missing. The Container holds no bucket
 credentials, and dumps are only taken from `dumps.wikimedia.org`. The
 object treats the job's replies as untrusted, since the job processes
@@ -522,7 +552,7 @@ that fails, restarts or stops leaves the previous facts generation live.
 To keep it cheap:
 
 - The job streams the dump from Wikimedia's servers, once for each of
-  the two filter passes, and nothing of the dump is stored in R2; only
+  the two filter passes, and nothing of the dump is stored in the bucket; only
   the facts files are.
 - A plain text check for the identifier properties skips every entity
   that cannot be a book before its JSON is parsed; only a few million of

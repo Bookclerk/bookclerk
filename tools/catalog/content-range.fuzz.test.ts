@@ -1,14 +1,14 @@
-// Content-Range headers of the dump's range responses: seed corpus replay
+// Content-Range headers of range responses (the dump and the B2 bucket): seed corpus replay
 // and seeded mutation fuzzing.
 //
-// The header comes from the dump's host, outside the project (fuzzing ADR
+// The header comes from the dump's host or B2, outside the project (fuzzing ADR
 // decision 6). contentRangeStart must accept exactly the headers an
 // independent reading accepts, and return their first byte.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { contentRangeStart } from "./import-workflow.ts";
+import { contentRangeStart } from "./bucket.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /** Fragments the mutator splices in. */

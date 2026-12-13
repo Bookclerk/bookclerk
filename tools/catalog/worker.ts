@@ -3,10 +3,11 @@
 // Served under api.bookclerk.app/catalog/ once deployed. Every read goes
 // through here: a catalog plugin posts up to 50 key prefixes with its access
 // token, the request counts against the token's key under its tier's rate
-// limit, and the answer comes from the Parquet files in the private R2
+// limit, and the answer comes from the Parquet files in the private B2
 // bucket through Cloudflare's cache.
 
 import { importSecret, verifyToken, type Tier } from "./access.ts";
+import { b2Bucket, bucketConfig, type BucketEnv, type CatalogBucket } from "./bucket.ts";
 import { formatPrefix, MAX_BODY, parseLookupRequest } from "./lookup-request.ts";
 import { MAX_NAME_BODY, parseNameRequest } from "./name-request.ts";
 import { keyBytes, type RecordAnswer } from "./records.ts";
@@ -31,7 +32,7 @@ import {
   lookupVectors,
   MANIFEST_KEY,
   parseManifest,
-  r2Blocks,
+  bucketBlocks,
   type BlockReader,
   type Manifest,
 } from "./storage.ts";
@@ -67,9 +68,7 @@ export interface RateLimiter {
 }
 
 /** The Worker's bindings. */
-export interface Env {
-  /** The private catalog bucket. */
-  readonly CATALOG: R2Bucket;
+export interface Env extends BucketEnv {
   /** The token signing secret, at least 32 characters. */
   readonly TOKEN_SECRET: string;
   /** Rate limit for basic tokens. */
@@ -98,6 +97,8 @@ export function wikidataGeneration(time: number): string {
 
 /** What a request handler needs besides the bindings; tests replace it. */
 export interface Deps {
+  /** The catalog bucket, for manifests. */
+  readonly bucket: CatalogBucket;
   /** Reads file blocks. */
   readonly readBlock: BlockReader;
   /** Current time, whole seconds since the Unix epoch. */
@@ -172,16 +173,16 @@ let manifestCache: { manifest: Manifest | undefined; at: number } | undefined;
 /**
  * The live manifest, read again after MANIFEST_TTL seconds.
  *
- * @param env - Bindings.
+ * @param bucket - The catalog bucket.
  * @param now - Current time in seconds.
  * @returns The manifest, or undefined when there is none or it is malformed;
  *   either answer is kept for MANIFEST_TTL seconds, so a missing manifest
  *   does not cost a bucket read per request.
  */
-async function liveManifest(env: Env, now: number): Promise<Manifest | undefined> {
+async function liveManifest(bucket: CatalogBucket, now: number): Promise<Manifest | undefined> {
   if (manifestCache !== undefined && now - manifestCache.at < MANIFEST_TTL)
     return manifestCache.manifest;
-  const manifest = await readManifest(env);
+  const manifest = await readManifest(bucket);
   manifestCache = { manifest, at: now };
   return manifest;
 }
@@ -192,17 +193,20 @@ let vectorCache: { manifest: VectorManifest | undefined; at: number } | undefine
 /**
  * The live vector manifest, read again after MANIFEST_TTL seconds.
  *
- * @param env - Bindings.
+ * @param bucket - The catalog bucket.
  * @param now - Current time in seconds.
  * @returns The manifest, or undefined when there is none or it is malformed.
  */
-async function liveVectorManifest(env: Env, now: number): Promise<VectorManifest | undefined> {
+async function liveVectorManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<VectorManifest | undefined> {
   if (vectorCache !== undefined && now - vectorCache.at < MANIFEST_TTL) return vectorCache.manifest;
   let manifest: VectorManifest | undefined;
-  const object = await env.CATALOG.get(VECTOR_MANIFEST_KEY);
-  if (object !== null) {
+  const bytes = await bucket.get(VECTOR_MANIFEST_KEY);
+  if (bytes !== undefined) {
     try {
-      manifest = parseVectorManifest(await object.json());
+      manifest = parseVectorManifest(JSON.parse(new TextDecoder().decode(bytes)));
     } catch {
       manifest = undefined;
     }
@@ -217,17 +221,20 @@ let factCache: { manifest: FactManifest | undefined; at: number } | undefined;
 /**
  * The live Wikidata facts manifest, read again after MANIFEST_TTL seconds.
  *
- * @param env - Bindings.
+ * @param bucket - The catalog bucket.
  * @param now - Current time in seconds.
  * @returns The manifest, or undefined when there is none or it is malformed.
  */
-async function liveFactManifest(env: Env, now: number): Promise<FactManifest | undefined> {
+async function liveFactManifest(
+  bucket: CatalogBucket,
+  now: number,
+): Promise<FactManifest | undefined> {
   if (factCache !== undefined && now - factCache.at < MANIFEST_TTL) return factCache.manifest;
   let manifest: FactManifest | undefined;
-  const object = await env.CATALOG.get(FACTS_MANIFEST_KEY);
-  if (object !== null) {
+  const bytes = await bucket.get(FACTS_MANIFEST_KEY);
+  if (bytes !== undefined) {
     try {
-      manifest = parseFactManifest(await object.json());
+      manifest = parseFactManifest(JSON.parse(new TextDecoder().decode(bytes)));
     } catch {
       manifest = undefined;
     }
@@ -251,15 +258,15 @@ function base64(bytes: Uint8Array): string {
 /**
  * Reads and validates the manifest.
  *
- * @param env - Bindings.
+ * @param bucket - The catalog bucket.
  * @returns The manifest, or undefined when there is none or it is malformed.
  */
-async function readManifest(env: Env): Promise<Manifest | undefined> {
-  const object = await env.CATALOG.get(MANIFEST_KEY);
-  if (object === null) return undefined;
+async function readManifest(bucket: CatalogBucket): Promise<Manifest | undefined> {
+  const bytes = await bucket.get(MANIFEST_KEY);
+  if (bytes === undefined) return undefined;
   let parsed: unknown;
   try {
-    parsed = await object.json();
+    parsed = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return undefined;
   }
@@ -280,7 +287,7 @@ async function lookup(request: Request, env: Env, deps: Deps): Promise<Response>
   if (body instanceof Response) return body;
   const parsed = parseLookupRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const manifest = await liveManifest(env, now);
+  const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
   const results = await lookupPrefixes(parsed.request.prefixes, manifest, deps.readBlock, footers);
   const rows: Record<string, [string, number, string][]> = {};
@@ -304,7 +311,7 @@ async function records(request: Request, env: Env, deps: Deps): Promise<Response
   if (body instanceof Response) return body;
   const parsed = parseLookupRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const manifest = await liveManifest(env, now);
+  const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
   const results = await lookupRecords(parsed.request.prefixes, manifest, deps.readBlock, footers);
   const out: Record<string, RecordAnswer[]> = {};
@@ -331,7 +338,7 @@ async function facts(request: Request, env: Env, deps: Deps): Promise<Response> 
   if (body instanceof Response) return body;
   const parsed = parseLookupRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const manifest = await liveFactManifest(env, now);
+  const manifest = await liveFactManifest(deps.bucket, now);
   if (manifest === undefined) return reply("facts not loaded\n", 503);
   const results = await lookupFacts(parsed.request.prefixes, manifest, deps.readBlock, footers);
   const out: Record<string, FactAnswer[]> = {};
@@ -359,7 +366,7 @@ async function vectors(request: Request, env: Env, deps: Deps): Promise<Response
   if (body instanceof Response) return body;
   const parsed = parseVectorRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const manifest = await liveVectorManifest(env, now);
+  const manifest = await liveVectorManifest(deps.bucket, now);
   if (manifest === undefined) return reply("vectors not loaded\n", 503);
   // Own properties only: a model named like an Object member is unknown.
   const model = Object.hasOwn(manifest.models, parsed.request.model)
@@ -438,7 +445,7 @@ async function names(request: Request, env: Env, deps: Deps): Promise<Response> 
   if (body instanceof Response) return body;
   const parsed = parseNameRequest(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
-  const manifest = await liveManifest(env, now);
+  const manifest = await liveManifest(deps.bucket, now);
   if (manifest === undefined) return reply("catalog not loaded\n", 503);
   const found = await lookupNames(parsed.request, manifest, deps.readBlock, footers);
   return json(
@@ -476,7 +483,7 @@ async function mcp(request: Request, env: Env, deps: Deps): Promise<Response> {
     case "error":
       return json({ jsonrpc: "2.0", id: parsed.id, error: parsed.error }, parsed.status);
     case "call": {
-      const manifest = await liveManifest(env, now);
+      const manifest = await liveManifest(deps.bucket, now);
       const answer = await answerMcp(parsed.id, parsed.method, parsed.tool, parsed.arguments, {
         manifest,
         readBlock: deps.readBlock,
@@ -532,27 +539,50 @@ export async function readCapped(request: Request, cap: number): Promise<string 
   return new TextDecoder().decode(bytes);
 }
 
+/** The deployed dependencies this isolate built, by bucket settings. */
+let deployed: { settings: string; deps: Deps } | undefined;
+
+/**
+ * The deployed Worker's dependencies: the B2 bucket and Cloudflare's cache.
+ * They are built once per isolate, so its B2 session is reused across
+ * requests, and again only when the bucket settings change.
+ *
+ * @param env - Bindings.
+ * @returns The dependencies.
+ * @throws Error naming a missing or malformed bucket setting.
+ */
+function deployedDeps(env: Env): Deps {
+  const config = bucketConfig(env);
+  const settings = JSON.stringify([config.bucket, config.keyId, config.key]);
+  if (deployed?.settings !== settings) {
+    const bucket = b2Bucket(config);
+    deployed = {
+      settings,
+      deps: {
+        bucket,
+        readBlock: bucketBlocks(bucket, caches.default),
+        now: () => Math.floor(Date.now() / 1000),
+      },
+    };
+  }
+  return deployed.deps;
+}
+
 /**
  * Handles one request.
  *
  * @param request - The request.
  * @param env - Bindings.
- * @param deps - Block reader and clock; the deployed Worker's by default.
+ * @param deps - Bucket, block reader and clock; the deployed Worker's when
+ *   left out, built only for routes that read the catalog.
  * @returns The response.
  */
-export async function handle(
-  request: Request,
-  env: Env,
-  deps: Deps = {
-    readBlock: r2Blocks(env.CATALOG, caches.default),
-    now: () => Math.floor(Date.now() / 1000),
-  },
-): Promise<Response> {
+export async function handle(request: Request, env: Env, deps?: Deps): Promise<Response> {
   const url = new URL(request.url);
   const post = POST_ROUTES.get(url.pathname);
   if (post !== undefined) {
     if (request.method !== "POST") return reply("method not allowed\n", 405, { allow: "POST" });
-    return post(request, env, deps);
+    return post(request, env, deps ?? deployedDeps(env));
   }
   if (request.method !== "GET" && request.method !== "HEAD")
     return reply("method not allowed\n", 405, { allow: "GET, HEAD" });
@@ -583,4 +613,5 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 export { OpenLibraryImport } from "./import-workflow.ts";
+export { CatalogClaims } from "./claims.ts";
 export { WikidataImport } from "./wikidata-import.ts";
