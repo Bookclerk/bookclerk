@@ -239,6 +239,7 @@
       "maxItems": 8,
       "items": { "$ref": "#/$defs/BucketBinding" }
     },
+    "metrics": { "$ref": "#/$defs/Metrics" },
     "queues": { "$ref": "#/$defs/Queues" },
     "work_fs": { "$ref": "#/$defs/NamedBinding" },
     "oauth": { "$ref": "#/$defs/NamedBinding" },
@@ -717,6 +718,72 @@
           "maxLength": 32
         }
       }
+    },
+    "Metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Custom metrics: dataset bindings with Workers Analytics Engine's writeDataPoint({ blobs, doubles, indexes }), aggregated into OTLP metrics named <dataset>.<double name> with the blobs as attributes. The operator approves metrics:<BINDING>.",
+      "properties": {
+        "datasets": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/MetricsDataset" }
+        }
+      }
+    },
+    "MetricsDataset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["binding", "dataset"],
+      "properties": {
+        "binding": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$",
+          "maxLength": 32
+        },
+        "dataset": { "$ref": "#/$defs/DatasetName" },
+        "blobs": {
+          "type": "array",
+          "description": "Attribute names of blob1 onwards.",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/DatasetName" }
+        },
+        "doubles": {
+          "type": "array",
+          "description": "What double1 onwards mean; an undeclared double is summed as double<N>.",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/DatasetDouble" }
+        }
+      }
+    },
+    "DatasetDouble": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "allOf": [
+            { "$ref": "#/$defs/DatasetName" },
+            { "not": { "const": "data_points" } }
+          ]
+        },
+        "aggregation": {
+          "enum": ["sum", "histogram", "last_value", "max"],
+          "default": "sum"
+        },
+        "unit": {
+          "type": "string",
+          "description": "UCUM unit such as By, s or {download}.",
+          "pattern": "^[!-~]*$",
+          "maxLength": 31
+        }
+      }
+    },
+    "DatasetName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$",
+      "maxLength": 63
     },
     "NamedBinding": {
       "type": "object",

@@ -210,6 +210,12 @@ export type Manifest = {
    */
   buckets?: Array<{ binding?: string }>;
   /**
+   * `[metrics]` — custom metrics: `[[metrics.datasets]]` bindings with
+   * Workers Analytics Engine's `writeDataPoint`, aggregated into OTLP
+   * metrics named `<dataset>.<double name>`.
+   */
+  metrics?: { datasets?: MetricsDatasetToml[] };
+  /**
    * `[queues]` — Workers Queues: producers are `env` send bindings,
    * consumers are `queue(batch)` triggers on the host outbox.
    */
@@ -2505,6 +2511,141 @@ function validateSurface(m: Manifest): void {
   }
 }
 
+/** One `[[metrics.datasets]]` row. */
+export interface MetricsDatasetToml {
+  /** Binding name exposed on `env` (`[A-Z][A-Z0-9_]*`). */
+  binding?: string;
+  /** Dataset name, the metric prefix (`[a-z][a-z0-9_]*`). */
+  dataset?: string;
+  /** Attribute names of `blob1` onwards. */
+  blobs?: string[];
+  /** What `double1` onwards mean. */
+  doubles?: Array<{
+    /** Metric name suffix (`[a-z][a-z0-9_]*`). */
+    name?: string;
+    /** `sum` (default), `histogram`, `last_value` or `max`. */
+    aggregation?: string;
+    /** UCUM unit such as `By` or `{download}`; empty for none. */
+    unit?: string;
+  }>;
+}
+
+/** Most `[[metrics.datasets]]` rows one plugin may declare. */
+const MAX_METRICS_DATASETS = 8;
+/** Most blob names or doubles one dataset row declares. */
+const MAX_DATASET_FIELDS = 20;
+/** Longest dataset, blob or double name, in bytes. */
+const MAX_DATASET_NAME_LEN = 63;
+/** Longest double unit, in bytes. */
+const MAX_DATASET_UNIT_LEN = 31;
+/** Aggregations a dataset double may name. */
+const DATASET_AGGREGATIONS = new Set(["sum", "histogram", "last_value", "max"]);
+
+/**
+ * Whether `name` is a dataset, blob or double name.
+ *
+ * @param name - Candidate name.
+ * @returns True for `[a-z][a-z0-9_]*` of at most 63 bytes.
+ */
+function isDatasetName(name: unknown): boolean {
+  return (
+    typeof name === "string" &&
+    name.length <= MAX_DATASET_NAME_LEN &&
+    /^[a-z][a-z0-9_]*$/.test(name)
+  );
+}
+
+/**
+ * Validates the `[[metrics.datasets]]` rows as the host does; their binding
+ * names are checked with the other bindings.
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} For an unknown key, too many rows, blobs or doubles, a bad
+ *   or repeated name, a reserved double name, an unknown aggregation or a bad
+ *   unit.
+ */
+function validateMetricsDatasets(m: Manifest): void {
+  const metrics = m.metrics as Record<string, unknown> | undefined;
+  if (metrics === undefined) return;
+  for (const key of Object.keys(metrics)) {
+    if (key !== "datasets")
+      throw new Error(`plugin.toml: \`[metrics]\` has unknown key \`${key}\``);
+  }
+  const datasets = m.metrics?.datasets ?? [];
+  if (datasets.length > MAX_METRICS_DATASETS) {
+    throw new Error(
+      `plugin.toml: [[metrics.datasets]] lists ${datasets.length} datasets; max is ${MAX_METRICS_DATASETS}`,
+    );
+  }
+  const names = new Set<string>();
+  for (const [index, row] of datasets.entries()) {
+    const at = `plugin.toml: [metrics.datasets][${index}]`;
+    for (const key of Object.keys(row)) {
+      if (!["binding", "dataset", "blobs", "doubles"].includes(key)) {
+        throw new Error(`${at} has unknown key \`${key}\``);
+      }
+    }
+    if (!isDatasetName(row.dataset)) {
+      throw new Error(
+        `${at} dataset must be \`[a-z][a-z0-9_]*\` and at most ${MAX_DATASET_NAME_LEN} chars`,
+      );
+    }
+    if (names.has(String(row.dataset))) throw new Error(`${at} dataset is duplicated`);
+    names.add(String(row.dataset));
+    const blobs = row.blobs ?? [];
+    const doubles = row.doubles ?? [];
+    if (blobs.length > MAX_DATASET_FIELDS) {
+      throw new Error(`${at} names ${blobs.length} blobs; max is ${MAX_DATASET_FIELDS}`);
+    }
+    if (doubles.length > MAX_DATASET_FIELDS) {
+      throw new Error(`${at} declares ${doubles.length} doubles; max is ${MAX_DATASET_FIELDS}`);
+    }
+    const seenBlobs = new Set<string>();
+    for (const blob of blobs) {
+      if (!isDatasetName(blob)) {
+        throw new Error(
+          `${at} blob names must be \`[a-z][a-z0-9_]*\` and at most ${MAX_DATASET_NAME_LEN} chars`,
+        );
+      }
+      if (seenBlobs.has(blob)) throw new Error(`${at} names a blob twice`);
+      seenBlobs.add(blob);
+    }
+    const seenDoubles = new Set<string>();
+    for (const double of doubles) {
+      for (const key of Object.keys(double)) {
+        if (!["name", "aggregation", "unit"].includes(key)) {
+          throw new Error(`${at} double has unknown key \`${key}\``);
+        }
+      }
+      if (!isDatasetName(double.name)) {
+        throw new Error(
+          `${at} double names must be \`[a-z][a-z0-9_]*\` and at most ${MAX_DATASET_NAME_LEN} chars`,
+        );
+      }
+      if (double.name === "data_points") {
+        throw new Error(
+          `${at} double name \`data_points\` is reserved for the host's point counter`,
+        );
+      }
+      if (seenDoubles.has(String(double.name))) throw new Error(`${at} names a double twice`);
+      seenDoubles.add(String(double.name));
+      if (double.aggregation !== undefined && !DATASET_AGGREGATIONS.has(double.aggregation)) {
+        throw new Error(`${at} double aggregation must be one of sum, histogram, last_value, max`);
+      }
+      const unit = double.unit ?? "";
+      if (
+        typeof unit !== "string" ||
+        unit.length > MAX_DATASET_UNIT_LEN ||
+        !/^[!-~]*$/.test(unit)
+      ) {
+        throw new Error(
+          `${at} double units must be printable ASCII of at most ${MAX_DATASET_UNIT_LEN} chars`,
+        );
+      }
+    }
+  }
+}
+
 /** Most `[[databases]]` bindings one plugin may declare. */
 const MAX_DATABASE_BINDINGS = 8;
 /** Most `[[buckets]]` bindings one plugin may declare. */
@@ -2530,6 +2671,7 @@ function validateBindings(m: Manifest): void {
       `plugin.toml: [[buckets]] lists ${buckets.length} bindings; max is ${MAX_BUCKET_BINDINGS}`,
     );
   }
+  validateMetricsDatasets(m);
   const bindings = new Set<string>();
   for (const db of databases) {
     const name = String(db.binding ?? "");
@@ -2572,6 +2714,9 @@ function validateBindings(m: Manifest): void {
   for (const [index, bucket] of buckets.entries()) {
     named.push(["buckets", String(bucket.binding ?? ""), index]);
   }
+  for (const [index, dataset] of (m.metrics?.datasets ?? []).entries()) {
+    named.push(["metrics.datasets", String(dataset.binding ?? ""), index]);
+  }
   for (const [index, producer] of (m.events?.producers ?? []).entries()) {
     named.push(["events.producers", producer.binding || "EVENTS", index]);
   }
@@ -2583,7 +2728,10 @@ function validateBindings(m: Manifest): void {
       throw new Error(`plugin.toml: [${table}][${index}] binding must be \`[A-Z][A-Z0-9_]*\``);
     }
     if (
-      (table === "kv_namespaces" || table === "buckets" || table === "queues.producers") &&
+      (table === "kv_namespaces" ||
+        table === "buckets" ||
+        table === "metrics.datasets" ||
+        table === "queues.producers") &&
       reserved.has(name)
     ) {
       throw new Error(`plugin.toml: [${table}][${index}] binding collides with another binding`);

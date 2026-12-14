@@ -1557,6 +1557,81 @@
       "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
       "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n[[buckets]]\nbinding = \"FILES\"\n",
       "error": null
+    },
+    {
+      "name": "metrics dataset",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\nblobs = [\"store\", \"format\"]\n[[metrics.datasets.doubles]]\nname = \"bytes\"\naggregation = \"histogram\"\nunit = \"By\"\n[[metrics.datasets.doubles]]\nname = \"count\"\n",
+      "error": null
+    },
+    {
+      "name": "metrics dataset binding lower case",
+      "tables": "[[metrics.datasets]]\nbinding = \"downloads\"\ndataset = \"downloads\"\n",
+      "error": "plugin.toml: [metrics.datasets][0] binding must be `[A-Z][A-Z0-9_]*`"
+    },
+    {
+      "name": "metrics dataset binding collides with bucket",
+      "tables": "[[buckets]]\nbinding = \"DOWNLOADS\"\n[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\n",
+      "error": "plugin.toml: [metrics.datasets][0] binding collides with another binding"
+    },
+    {
+      "name": "metrics dataset binding takes a reserved name",
+      "tables": "[[metrics.datasets]]\nbinding = \"SECRETS\"\ndataset = \"downloads\"\n",
+      "error": "plugin.toml: [metrics.datasets][0] binding collides with another binding"
+    },
+    {
+      "name": "metrics dataset name upper case",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"Downloads\"\n",
+      "error": "plugin.toml: [metrics.datasets][0] dataset must be `[a-z][a-z0-9_]*` and at most 63 chars"
+    },
+    {
+      "name": "metrics dataset name with a dot",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"store.downloads\"\n",
+      "error": "plugin.toml: [metrics.datasets][0] dataset must be `[a-z][a-z0-9_]*` and at most 63 chars"
+    },
+    {
+      "name": "two metrics datasets with one name",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\n[[metrics.datasets]]\nbinding = \"OTHER\"\ndataset = \"downloads\"\n",
+      "error": "plugin.toml: [metrics.datasets][1] dataset is duplicated"
+    },
+    {
+      "name": "metrics dataset blob name with a dash",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\nblobs = [\"store-id\"]\n",
+      "error": "plugin.toml: [metrics.datasets][0] blob names must be `[a-z][a-z0-9_]*` and at most 63 chars"
+    },
+    {
+      "name": "metrics dataset names a blob twice",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\nblobs = [\"store\", \"store\"]\n",
+      "error": "plugin.toml: [metrics.datasets][0] names a blob twice"
+    },
+    {
+      "name": "metrics dataset too many blobs",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\nblobs = [\"b0\", \"b1\", \"b2\", \"b3\", \"b4\", \"b5\", \"b6\", \"b7\", \"b8\", \"b9\", \"b10\", \"b11\", \"b12\", \"b13\", \"b14\", \"b15\", \"b16\", \"b17\", \"b18\", \"b19\", \"b20\"]\n",
+      "error": "plugin.toml: [metrics.datasets][0] names 21 blobs; max is 20"
+    },
+    {
+      "name": "metrics dataset too many doubles",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\n[[metrics.datasets.doubles]]\nname = \"d0\"\n[[metrics.datasets.doubles]]\nname = \"d1\"\n[[metrics.datasets.doubles]]\nname = \"d2\"\n[[metrics.datasets.doubles]]\nname = \"d3\"\n[[metrics.datasets.doubles]]\nname = \"d4\"\n[[metrics.datasets.doubles]]\nname = \"d5\"\n[[metrics.datasets.doubles]]\nname = \"d6\"\n[[metrics.datasets.doubles]]\nname = \"d7\"\n[[metrics.datasets.doubles]]\nname = \"d8\"\n[[metrics.datasets.doubles]]\nname = \"d9\"\n[[metrics.datasets.doubles]]\nname = \"d10\"\n[[metrics.datasets.doubles]]\nname = \"d11\"\n[[metrics.datasets.doubles]]\nname = \"d12\"\n[[metrics.datasets.doubles]]\nname = \"d13\"\n[[metrics.datasets.doubles]]\nname = \"d14\"\n[[metrics.datasets.doubles]]\nname = \"d15\"\n[[metrics.datasets.doubles]]\nname = \"d16\"\n[[metrics.datasets.doubles]]\nname = \"d17\"\n[[metrics.datasets.doubles]]\nname = \"d18\"\n[[metrics.datasets.doubles]]\nname = \"d19\"\n[[metrics.datasets.doubles]]\nname = \"d20\"\n",
+      "error": "plugin.toml: [metrics.datasets][0] declares 21 doubles; max is 20"
+    },
+    {
+      "name": "metrics dataset double takes the point counter",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\n[[metrics.datasets.doubles]]\nname = \"data_points\"\n",
+      "error": "plugin.toml: [metrics.datasets][0] double name `data_points` is reserved for the host's point counter"
+    },
+    {
+      "name": "metrics dataset names a double twice",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\n[[metrics.datasets.doubles]]\nname = \"bytes\"\n[[metrics.datasets.doubles]]\nname = \"bytes\"\n",
+      "error": "plugin.toml: [metrics.datasets][0] names a double twice"
+    },
+    {
+      "name": "metrics dataset double unit with a space",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\n[[metrics.datasets.doubles]]\nname = \"bytes\"\nunit = \"kilo bytes\"\n",
+      "error": "plugin.toml: [metrics.datasets][0] double units must be printable ASCII of at most 31 chars"
+    },
+    {
+      "name": "too many metrics datasets",
+      "tables": "[[metrics.datasets]]\nbinding = \"D0\"\ndataset = \"d0\"\n[[metrics.datasets]]\nbinding = \"D1\"\ndataset = \"d1\"\n[[metrics.datasets]]\nbinding = \"D2\"\ndataset = \"d2\"\n[[metrics.datasets]]\nbinding = \"D3\"\ndataset = \"d3\"\n[[metrics.datasets]]\nbinding = \"D4\"\ndataset = \"d4\"\n[[metrics.datasets]]\nbinding = \"D5\"\ndataset = \"d5\"\n[[metrics.datasets]]\nbinding = \"D6\"\ndataset = \"d6\"\n[[metrics.datasets]]\nbinding = \"D7\"\ndataset = \"d7\"\n[[metrics.datasets]]\nbinding = \"D8\"\ndataset = \"d8\"\n",
+      "error": "plugin.toml: [[metrics.datasets]] lists 9 datasets; max is 8"
     }
   ]
 }

@@ -859,6 +859,7 @@ def canonical_manifest(m: Table) -> Table:
                 else {"kind": _str(_table_at(m, "ingress") or {}, "kind")},
             ),
             ("provisioning", _provisioning(_table_at(m, "provisioning"))),
+            ("metrics", _metrics(_table_at(m, "metrics") or {})),
             ("observability", _observability(_table_at(m, "observability"))),
             (
                 "ai",
@@ -875,6 +876,51 @@ def canonical_manifest(m: Table) -> Table:
             ("cli", _cli(_table_at(m, "cli"))),
             ("oidc", _oidc(_table_at(m, "oidc") or {})),
         ]
+    )
+
+
+def _metrics(metrics: Table) -> Any:
+    """Canonical ``[metrics]`` table, skipped when it declares no dataset.
+
+    Args:
+        metrics: Parsed ``[metrics]`` table (empty when absent).
+
+    Returns:
+        The table, or the skip marker.
+    """
+    return _non_empty_table(
+        _table(
+            [
+                (
+                    "datasets",
+                    _non_empty_tables(
+                        metrics,
+                        "datasets",
+                        lambda d: _table(
+                            [
+                                ("binding", _str(d, "binding")),
+                                ("dataset", _str(d, "dataset")),
+                                ("blobs", _non_empty_strings(d, "blobs")),
+                                (
+                                    "doubles",
+                                    _non_empty_tables(
+                                        d,
+                                        "doubles",
+                                        lambda v: _table(
+                                            [
+                                                ("name", _str(v, "name")),
+                                                ("aggregation", _str(v, "aggregation", "sum")),
+                                                ("unit", _non_empty_str(v, "unit")),
+                                            ]
+                                        ),
+                                    ),
+                                ),
+                            ]
+                        ),
+                    ),
+                )
+            ]
+        )
     )
 
 

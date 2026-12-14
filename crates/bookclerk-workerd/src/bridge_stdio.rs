@@ -242,6 +242,11 @@ impl WorkerdRoot {
                 .into_iter()
                 .map(|b| (b.name, Arc::from(b.bucket)))
                 .collect(),
+            metrics_datasets: bindings
+                .metrics_datasets
+                .into_iter()
+                .map(|d| (d.name, Arc::from(d.dataset)))
+                .collect(),
             sockets: bindings
                 .sockets
                 .filter(|_| self.capabilities.sockets)
