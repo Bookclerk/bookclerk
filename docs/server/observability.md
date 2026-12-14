@@ -314,7 +314,7 @@ minutes, an hour (the default), 6 hours, a day or 7 days.
   class, how long jobs took, and records destinations dropped. The
   metrics are cumulative, so each point is how much a series grew in
   that bucket. A series that began before the range counts from its
-  second point.
+  second point; its first bucket is left empty, not drawn as 0.
 - **Trace** shows one trace as a waterfall: each span under the span
   that started it, drawn where it ran, with failed spans marked. Open a
   span to see its status and attributes; the log lines written inside the

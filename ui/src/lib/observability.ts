@@ -466,7 +466,7 @@ export function toChart(
   let last = -1;
   for (const row of answer.rows) {
     const [when, name, value] = row;
-    if (typeof when !== "string" || typeof value !== "number") continue;
+    if (typeof when !== "string" || (typeof value !== "number" && value !== null)) continue;
     const at = index.get(Math.floor(timeMs(when) / bucketMs) * bucketMs);
     if (at === undefined) continue;
     const label = name === null || name === undefined ? "(none)" : String(name);
@@ -475,7 +475,10 @@ export function toChart(
       values = buckets.map(() => (additive ? 0 : null));
       bySeries.set(label, values);
     }
-    values[at] = (additive ? (values[at] ?? 0) : 0) + value;
+    // A row whose value is null is a bucket the query could not tell
+    // (a cumulative stream's first sample, say): a gap, never 0.
+    if (value === null) values[at] = null;
+    else values[at] = (additive ? (values[at] ?? 0) : 0) + value;
     last = Math.max(last, at);
   }
   if (answer.truncated) {
@@ -504,7 +507,7 @@ export function toChart(
       label: `Other (${rest.length})`,
       slot: 0,
       values: buckets.map((_, i) =>
-        answer.truncated && i > last
+        (answer.truncated && i > last) || rest.every(([, values]) => values[i] === null)
           ? null
           : rest.reduce((sum, [, values]) => sum + (values[i] ?? 0), 0),
       ),

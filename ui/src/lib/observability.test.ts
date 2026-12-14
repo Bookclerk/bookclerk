@@ -141,6 +141,24 @@ describe("charts", () => {
     expect(valueAxis([-40, -10])).toEqual({ bottom: -40, top: 0, step: 10 });
   });
 
+  it("keeps a bucket the query could not tell as a gap", () => {
+    const chart = toChart(
+      {
+        columns: ["bucket", "series", "value"],
+        rows: [
+          [at(0), "ok", null],
+          [at(1), "ok", 4],
+        ],
+        truncated: false,
+      },
+      start,
+      end,
+      60_000,
+      true,
+    );
+    expect(chart.series).toEqual([{ label: "ok", slot: 1, values: [null, 4, 0] }]);
+  });
+
   it("leaves gaps in averages", () => {
     const chart = toChart(
       { columns: ["bucket", "series", "value"], rows: [[at(2), "job", 12.5]], truncated: false },
