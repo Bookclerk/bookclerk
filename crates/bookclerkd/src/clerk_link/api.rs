@@ -50,10 +50,9 @@ use bookclerk_library::control_plane::{
 };
 use bookclerk_library::hash_token;
 use bookclerk_node_client::{
-    authorize_clerk, exchange_clerk_code, inspect_library, ClerkRedeem, InspectedLibrary,
-    JoinError, OwnerEndpoint,
+    authorize_clerk, exchange_clerk_code, inspect_library, ClerkRedeem, InspectedLibrary, JoinError,
 };
-use bookclerk_node_proto::{CLERK_AUTH_SCHEME, CLERK_CALLBACK_PATH};
+use bookclerk_node_proto::CLERK_CALLBACK_PATH;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -67,10 +66,6 @@ use crate::node_api::branch::{no_store, require_branch_admin};
 
 /// How long a started sign-in waits for the browser to come back.
 pub const PENDING_CLERK_TTL: Duration = Duration::from_secs(600);
-
-/// The library's sign-out route, which ends the session of the card it is
-/// sent with.
-const SIGN_OUT_PATH: &str = bookclerk_node_proto::CLERK_SIGN_OUT_PATH;
 
 /// Most sign-ins pending at once; starting another drops the oldest.
 pub(crate) const MAX_PENDING_CLERKS: usize = 16;
@@ -739,9 +734,6 @@ pub struct ClerkSignedOut {
     pub library_signed_out: bool,
 }
 
-/// How long sign-out waits for the library to end the card's session.
-const LIBRARY_SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Ends `link`'s card at the library (`POST /api/clerk/v1/sign-out` with the
 /// card). Answers whether the library confirmed it; a failure is logged.
 async fn end_card_at_library(store: &bookclerk_library::LibraryStore, link: &ClerkLink) -> bool {
@@ -773,38 +765,7 @@ pub(crate) async fn end_session_at_library(
     spki_pin: Option<&str>,
     card: &bookclerk_library::control_plane::LibraryCard,
 ) -> bool {
-    bookclerk_config::register_secret(card.expose());
-    let endpoint = match OwnerEndpoint::new(origin, spki_pin) {
-        Ok(endpoint) => endpoint,
-        Err(err) => {
-            tracing::warn!(library_id, error = %err, "could not reach the library to end the session");
-            return false;
-        }
-    };
-    let authorization = Zeroizing::new(format!("{CLERK_AUTH_SCHEME} {}", card.expose()));
-    let ended = tokio::time::timeout(
-        LIBRARY_SIGN_OUT_TIMEOUT,
-        endpoint.post_json_authorized(SIGN_OUT_PATH, &authorization, b"{}"),
-    )
-    .await;
-    match ended {
-        Ok(Ok((status, _))) if (200..300).contains(&status) => true,
-        Ok(Ok((status, _))) => {
-            tracing::warn!(library_id, status, "the library did not end the session");
-            false
-        }
-        Ok(Err(err)) => {
-            tracing::warn!(library_id, error = %err, "could not reach the library to end the session");
-            false
-        }
-        Err(_) => {
-            tracing::warn!(
-                library_id,
-                "the library did not answer in time to end the session"
-            );
-            false
-        }
-    }
+    bookclerk_node_client::end_clerk_session(library_id, origin, spki_pin, card).await
 }
 
 /// Signs `link`'s card out: ends it at the library when it can be reached,

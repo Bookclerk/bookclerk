@@ -37,6 +37,24 @@ use crate::EntityKind;
 /// person link id.
 static RECORDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Held while a person pass checks a patron link and writes what crossed
+/// on it ([`hold_patron_links`]): no patron link is recorded, signed out
+/// or cleaned up on this host meanwhile.
+#[must_use = "the hold ends when dropped"]
+pub struct PatronLinkHold(
+    /// The recording lock's guard.
+    #[allow(dead_code)] // Held for its drop only.
+    tokio::sync::MutexGuard<'static, ()>,
+);
+
+/// Waits until no patron link is being recorded, signed out or cleaned
+/// up, and holds that until the answer is dropped, so a check of a
+/// patron link's generation and the writes that follow it see no relink
+/// or unlink in between. Hold it only across local database work.
+pub async fn hold_patron_links() -> PatronLinkHold {
+    PatronLinkHold(RECORDING.lock().await)
+}
+
 /// `encrypted_secrets.name` of a patron link's token.
 pub const PATRON_CARD_NAME: &str = "patron_link";
 
@@ -250,10 +268,12 @@ pub async fn record_patron_link(
         &account,
         PATRON_CARD_NAME,
     )?;
-    // What an earlier link of this patron to another account brought here
-    // goes first: the link is signed out, so nothing reads it, and the
-    // write below then commits nothing that a later read could undo.
-    if previous.is_some_and(|prev| prev.remote_user_id != link.remote_user_id) {
+    // What this patron's earlier (signed-out) link brought here goes
+    // first, whichever account it was: its sign-out may have stopped half
+    // way, and the batch below deletes the row the sweep would finish it
+    // from. Nothing reads a signed-out link, and the new link pulls the
+    // account's state anew.
+    if previous.is_some() {
         store
             .forget_person_link(&patron_person_link(&link.library_id, link.user_id))
             .await?;

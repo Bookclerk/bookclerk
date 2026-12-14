@@ -3,20 +3,20 @@ import { ApiError } from "./api";
 import { linkRedeemOutcome, parseLinkCallback } from "./linkedLibraries";
 
 describe("linkRedeemOutcome", () => {
-  it("treats no answer as lost and retryable", () => {
+  it("treats no answer as lost, retryable and of unknown outcome", () => {
     expect(linkRedeemOutcome(new TypeError("offline"), false)).toEqual({
       lost: true,
       retry: true,
-      unknown: false,
+      unknown: true,
     });
   });
 
-  it("treats the daemon's 504 deadline as no answer", () => {
+  it("treats the daemon's 504 deadline as no answer on the first try", () => {
     const timedOut = new ApiError(504, "x", { code: "timeout" });
     expect(linkRedeemOutcome(timedOut, false)).toEqual({
       lost: true,
       retry: true,
-      unknown: false,
+      unknown: true,
     });
   });
 

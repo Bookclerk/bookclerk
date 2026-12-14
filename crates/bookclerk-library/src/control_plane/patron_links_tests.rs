@@ -131,6 +131,31 @@ async fn round_trip(store: &LibraryStore) {
         .await
         .unwrap()
         .expect("the link");
+    // A sign-out whose clean-up stopped half way, then a relink to the
+    // same account: what the old link brought goes before its row.
+    let held_again = record_patron_link(store, &link(patron.id, 9), &card('f'))
+        .await
+        .unwrap();
+    sign_out_patron_link(store, "alpha", patron.id, &held_again.created_at)
+        .await
+        .unwrap()
+        .expect("the link");
+    store
+        .bind_person_link(&patron_person_link("alpha", patron.id), patron.id)
+        .await
+        .unwrap();
+    let same = record_patron_link(store, &link(patron.id, 9), &card('g'))
+        .await
+        .unwrap();
+    assert!(store
+        .person_link(&patron_person_link("alpha", patron.id))
+        .await
+        .unwrap()
+        .is_none());
+    sign_out_patron_link(store, "alpha", patron.id, &same.created_at)
+        .await
+        .unwrap()
+        .expect("the link");
     let relinked = record_patron_link(store, &link(patron.id, 10), &card('c'))
         .await
         .unwrap();
@@ -333,4 +358,41 @@ async fn racing_links(store: &LibraryStore) {
         load_patron_card(store, &stored[0]).await.unwrap().expose(),
         token.expose()
     );
+}
+
+#[tokio::test]
+async fn a_held_pass_keeps_links_from_changing_under_it() {
+    under_every_profile!(held_pass);
+}
+
+/// While a person pass holds patron links, a sign-out waits for it.
+async fn held_pass(store: &LibraryStore) {
+    let owner = store
+        .create_user(UserRole::Owner, Some("Owner"), None)
+        .await
+        .unwrap();
+    let patron = store
+        .create_user(UserRole::Member, Some("Pat"), None)
+        .await
+        .unwrap();
+    join(store, owner.id).await;
+    let held = record_patron_link(store, &link(patron.id, 9), &card('a'))
+        .await
+        .unwrap();
+    let hold = hold_patron_links().await;
+    let sign_out = sign_out_patron_link(store, "alpha", patron.id, &held.created_at);
+    tokio::pin!(sign_out);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), &mut sign_out)
+            .await
+            .is_err(),
+        "the sign-out ran while the pass held the links"
+    );
+    assert!(load_patron_link(store, "alpha", patron.id)
+        .await
+        .unwrap()
+        .expect("the link")
+        .is_active());
+    drop(hold);
+    assert!(sign_out.await.unwrap().is_some());
 }

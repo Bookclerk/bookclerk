@@ -51,9 +51,11 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
         if (lost) unanswered.current = true;
         setPhase({
           kind: "failed",
-          message: unknown
-            ? "The library may already be linked: an earlier try got no answer. Check Linked libraries in Settings → Account before starting again."
-            : linkErrorMessage(err, "Could not link the library."),
+          message: lost
+            ? "No answer came, so the library may already be linked. Check Linked libraries in Settings → Account, or try again."
+            : unknown
+              ? "The library may already be linked: an earlier try got no answer. Check Linked libraries in Settings → Account before starting again."
+              : linkErrorMessage(err, "Could not link the library."),
           retry,
           unknown,
         });

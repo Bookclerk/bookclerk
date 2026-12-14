@@ -206,6 +206,17 @@ impl CardHolder {
         })
     }
 
+    /// For a patron's card, holds patron links still
+    /// ([`hold_patron_links`](bookclerk_library::control_plane::hold_patron_links))
+    /// so a generation check and the local writes after it see no relink
+    /// or unlink in between; this install's card needs none.
+    pub(crate) async fn hold(self) -> Option<bookclerk_library::control_plane::PatronLinkHold> {
+        match self {
+            Self::Install => None,
+            Self::Patron(_) => Some(bookclerk_library::control_plane::hold_patron_links().await),
+        }
+    }
+
     /// The key a supervisor keeps the reader under.
     fn reader_key(self, library_id: &str) -> String {
         match self {

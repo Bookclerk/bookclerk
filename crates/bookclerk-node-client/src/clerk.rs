@@ -313,6 +313,64 @@ pub async fn exchange_clerk_code(redeem: &ClerkRedeem<'_>) -> Result<ExchangedCa
     })
 }
 
+/// How long [`end_clerk_session`] waits for the library.
+const CLERK_SIGN_OUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Ends the session of `card` (a library card or a patron link) at the
+/// library at `origin` (`POST /api/clerk/v1/sign-out` with it), waiting at
+/// most ten seconds.
+///
+/// # Returns
+///
+/// Whether the library confirmed the session is gone; a failure is logged.
+pub async fn end_clerk_session(
+    library_id: &str,
+    origin: &str,
+    spki_pin: Option<&str>,
+    card: &LibraryCard,
+) -> bool {
+    bookclerk_config::register_secret(card.expose());
+    let endpoint = match OwnerEndpoint::new(origin, spki_pin) {
+        Ok(endpoint) => endpoint,
+        Err(err) => {
+            tracing::warn!(library_id, error = %err, "could not reach the library to end the session");
+            return false;
+        }
+    };
+    let authorization = Zeroizing::new(format!(
+        "{} {}",
+        bookclerk_node_proto::CLERK_AUTH_SCHEME,
+        card.expose()
+    ));
+    let ended = tokio::time::timeout(
+        CLERK_SIGN_OUT_TIMEOUT,
+        endpoint.post_json_authorized(
+            bookclerk_node_proto::CLERK_SIGN_OUT_PATH,
+            &authorization,
+            b"{}",
+        ),
+    )
+    .await;
+    match ended {
+        Ok(Ok((status, _))) if (200..300).contains(&status) => true,
+        Ok(Ok((status, _))) => {
+            tracing::warn!(library_id, status, "the library did not end the session");
+            false
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(library_id, error = %err, "could not reach the library to end the session");
+            false
+        }
+        Err(_) => {
+            tracing::warn!(
+                library_id,
+                "the library did not answer in time to end the session"
+            );
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

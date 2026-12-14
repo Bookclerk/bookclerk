@@ -106,6 +106,9 @@ impl PersonPass {
         holder: CardHolder,
     ) -> anyhow::Result<Option<(Self, Step)>> {
         let link = holder.person_link(library_id);
+        // The binding read and the write after it see no relink or unlink
+        // in between.
+        let hold = holder.hold().await;
         // A paused card exchanges nothing and keeps what crossed.
         if holder.paused(library).await? {
             return Ok(None);
@@ -121,6 +124,7 @@ impl PersonPass {
             .bind_person_link(&link, bound.person)
             .await
             .context("binding the card's person")?;
+        drop(hold);
         let mut pass = Self {
             library_id: library_id.to_string(),
             holder,
@@ -205,6 +209,7 @@ impl PersonPass {
         more: bool,
     ) -> anyhow::Result<Step> {
         self.pushes += 1;
+        let hold = self.holder.hold().await;
         // Paused or signed out since the page went: nothing more is sent.
         // A paused card keeps its link, so the page the library stored is
         // confirmed and not sent again; a signed-out one was forgotten.
@@ -216,8 +221,10 @@ impl PersonPass {
         }
         if !more || self.pushes >= MAX_PAGES_PER_PASS {
             library.person_outbox_page(&self.link, next).await?;
+            drop(hold);
             return self.pull(library).await;
         }
+        drop(hold);
         self.push_from(library, next).await
     }
 
@@ -243,6 +250,10 @@ impl PersonPass {
         if let Some(problem) = bookclerk_node_proto::person_records_problem(records, now_ms()) {
             anyhow::bail!("the library sent person records this clerk refuses: {problem}");
         }
+        // The generation check and the writes after it are one step: a
+        // relink in between would leave this sign-in's records and cursor
+        // on the replacement, which shares the person link id.
+        let hold = self.holder.hold().await;
         if !self.still_bound(library).await? {
             return Ok(Step::Done);
         }
@@ -261,6 +272,7 @@ impl PersonPass {
         if cursor != after {
             library.set_person_pulled(&self.link, cursor).await?;
         }
+        drop(hold);
         self.pulls += 1;
         if more && self.pulls < MAX_PAGES_PER_PASS {
             return Ok(Step::Send(
@@ -277,8 +289,8 @@ impl PersonPass {
             .apply_pending_person_records(Some(self.person))
             .await
             .context("writing the library's person records")?;
-        // A sign-out that finished during the pass forgot the link before
-        // this pass bound it again or stored what it pulled.
+        // A card that ended during the pass is forgotten (again).
+        let _hold = self.holder.hold().await;
         self.still_bound(library).await?;
         Ok(Step::Done)
     }
