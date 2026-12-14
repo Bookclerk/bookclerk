@@ -115,6 +115,9 @@ pub struct TapDataPoint {
     pub blobs: Vec<Option<String>>,
     /// Double values in position order, all finite.
     pub doubles: Vec<f64>,
+    /// The point's index (its sampling key), secrets redacted; `None` when
+    /// it has none. Only a local store keeps it; metrics never carry it.
+    pub index: Option<String>,
     /// How many written points this one stands for (1 when unsampled; a
     /// power of two otherwise).
     pub sample_interval: u32,

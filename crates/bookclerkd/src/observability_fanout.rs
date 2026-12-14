@@ -100,19 +100,80 @@ pub(crate) struct FanOut {
     pub(crate) rows_from: Vec<String>,
 }
 
-/// The tables a query's SQL may read: each of `logs`, `spans` and
-/// `metrics` it names as a word (case ignored). Naming one too many only
+/// The tables a query's SQL may read: each of `logs`, `spans`, `metrics`
+/// and `data_points` it names as a word (case ignored), and `data_points`
+/// too when a name it reads from is none of them, since the store reads
+/// any other name as a dataset of `data_points`. Naming one too many only
 /// asks for rows the query then ignores.
 pub(crate) fn tables_named(sql: &str) -> Vec<String> {
     let words: BTreeSet<String> = sql
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .map(str::to_ascii_lowercase)
         .collect();
+    let dataset = reads_a_dataset(sql);
     bookclerk_plugin_abi::observability::OBSERVABILITY_STORE_TABLES
         .into_iter()
-        .filter(|table| words.contains(*table))
+        .filter(|table| words.contains(*table) || (dataset && *table == "data_points"))
         .map(str::to_string)
         .collect()
+}
+
+/// Whether `sql` reads from a name that is not one of the store's tables:
+/// the first name after `FROM`, `JOIN` or a comma in a `FROM` list. A
+/// common table expression's name counts too, which only over-asks.
+fn reads_a_dataset(sql: &str) -> bool {
+    /// Words that end a `FROM` list.
+    const ENDS_LIST: [&str; 14] = [
+        "where",
+        "group",
+        "order",
+        "limit",
+        "having",
+        "on",
+        "using",
+        "union",
+        "except",
+        "intersect",
+        "window",
+        "qualify",
+        "offset",
+        "select",
+    ];
+    let mut in_list = false;
+    let mut expect_name = false;
+    let mut word = String::new();
+    // A trailing space flushes the last word.
+    for c in sql.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            word.push(c.to_ascii_lowercase());
+            continue;
+        }
+        if !word.is_empty() {
+            let current = std::mem::take(&mut word);
+            if expect_name {
+                expect_name = false;
+                if !bookclerk_plugin_abi::observability::OBSERVABILITY_STORE_TABLES
+                    .contains(&current.as_str())
+                {
+                    return true;
+                }
+            } else if current == "from" || current == "join" {
+                in_list = true;
+                expect_name = true;
+            } else if ENDS_LIST.contains(&current.as_str()) {
+                in_list = false;
+            }
+        }
+        match c {
+            ',' if in_list => expect_name = true,
+            '(' | ')' => {
+                in_list = false;
+                expect_name = false;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The other live shared nodes running `instance`: those to ask (at most
@@ -597,7 +658,18 @@ mod tests {
             tables_named("SELECT count(*) FROM \"metrics\""),
             ["metrics"]
         );
-        assert!(tables_named("SELECT 1 FROM logsx").is_empty());
+        assert!(tables_named("SELECT 1 WHERE logsx = 1").is_empty());
+        // Any other name read from is a dataset of `data_points`.
+        assert_eq!(tables_named("SELECT 1 FROM logsx"), ["data_points"]);
+        assert_eq!(
+            tables_named("SELECT * FROM logs, downloads WHERE a IN (1, 2)"),
+            ["logs", "data_points"]
+        );
+        assert_eq!(
+            tables_named("SELECT count(*) FROM spans WHERE name IN (SELECT 1)"),
+            ["spans"]
+        );
+        assert_eq!(tables_named("SELECT a, b FROM metrics m"), ["metrics"]);
     }
 
     #[tokio::test]

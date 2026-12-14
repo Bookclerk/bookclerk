@@ -55,7 +55,9 @@ named `<dataset>.<value name>` (for example `downloads.bytes`), plus
 `<dataset>.data_points`, an estimate of the points written. Each series
 carries `bookclerk.plugin` and the attributes the plugin declared; the
 consent form lists them. They go to the same destinations, at the same
-interval, as the built-in metrics.
+interval, as the built-in metrics. A [local store](#the-local-store)
+also keeps each point as the plugin wrote it, so you can query a dataset
+by its name (see [Datasets](#datasets)).
 
 The host keeps custom metrics in bounds:
 
@@ -176,7 +178,8 @@ For a receiver missing from the table, use `custom`.
 
 ## The local store
 
-The optional `store` plugin keeps this node's logs, spans and metrics in
+The optional `store` plugin keeps this node's logs, spans, metrics and
+plugins' custom data points in
 a folder of one of your storage destinations, as Parquet files, and
 answers read-only SQL over them. It needs no platform and sends nothing
 anywhere: it has no network grant, and its files stay wherever that
@@ -269,13 +272,15 @@ lost there.
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `page_out_seconds` | `300` | Longest new records wait in memory before they are written, 10 to 3600 |
-| `memory_mib` | `32` | Memory logs, spans and metrics may each hold, 1 to 1024. Past it, records are written early; if the folder can't be written, the oldest are dropped |
+| `memory_mib` | `32` | Memory logs, spans, metrics and custom data points may each hold, 1 to 1024. Past it, records are written early; if the folder can't be written, the oldest are dropped |
 | `logs_retention_days` | `7` | Days log records are kept |
 | `traces_retention_days` | `7` | Days spans are kept |
 | `metrics_retention_days` | `90` | Days metric data points are kept |
+| `data_points_retention_days` | `90` | Days custom data points are kept as written |
 | `logs_max_mib` | `1024` | Most MiB of live log files kept; `0` for no cap |
 | `traces_max_mib` | `1024` | Most MiB of live span files kept; `0` for no cap |
 | `metrics_max_mib` | `1024` | Most MiB of live metric files kept; `0` for no cap |
+| `data_points_max_mib` | `1024` | Most MiB of live custom data point files kept; `0` for no cap |
 | `cache_mib` | `256` | MiB of files cached on this node's disk, 0 to 3072; keep it below the plugin's disk grant. `0` turns the cache off |
 
 The store's health says when its folder can't be written, and counts the
@@ -283,7 +288,7 @@ records it dropped.
 
 ### Querying the store
 
-A query is one SQL `SELECT` (or `WITH … SELECT`) over three tables, in
+A query is one SQL `SELECT` (or `WITH … SELECT`) over four tables, in
 the [DataFusion SQL dialect](https://datafusion.apache.org/user-guide/sql/index.html).
 Times are UTC timestamps; ids are lower-case hex; `attributes` is the
 record's other attributes as one JSON object.
@@ -293,6 +298,7 @@ record's other attributes as one JSON object.
 | `logs` | `time`, `severity_number`, `level`, `body`, `trace_id`, `span_id` |
 | `spans` | `start_time`, `end_time`, `duration_ns`, `trace_id`, `span_id`, `parent_span_id`, `name`, `kind`, `status_code`, `status_message` |
 | `metrics` | `time`, `start_time`, `name`, `unit`, `kind`, `value`, `count`, `min`, `max`, `monotonic`, `temporality` |
+| `data_points` | `time`, `dataset`, `index1`, `blob1` to `blob20`, `double1` to `double20`, `_sample_interval` |
 
 Every table also has `scope`, `service`, `node` (the node's id),
 `plugin` (the plugin a record came from) and `attributes`. In `metrics`,
@@ -329,6 +335,30 @@ range that holds more is refused, so narrow it. The store checks a file's
 page headers before it decodes the file, and refuses one whose pages
 declare more than that. An answer is at most 480 KiB, and `truncated` says when rows were
 left out.
+
+### Datasets
+
+The `data_points` table holds every plugin's
+[custom metric](#custom-metrics) points as written, before the host
+sums them into metrics, much like Workers Analytics Engine keeps them:
+`dataset` is the dataset's name, `index1` the point's sampling key,
+`blob1` to `blob20` its text values (in the order the plugin's `blobs`
+names them) and `double1` to `double20` its numbers. Each kept point
+stands for `_sample_interval` points, so weigh sums and counts by it.
+
+Any other lower-case name a query reads, such as `downloads`, is that
+dataset alone, with the same columns:
+
+```sql
+SELECT blob1 AS store, sum(_sample_interval) AS downloads,
+       sum(double1 * _sample_interval) / 1e6 AS megabytes
+FROM downloads GROUP BY store ORDER BY downloads DESC
+```
+
+A dataset nothing has written to reads as empty. Blobs and indexes pass
+the same redaction as attributes. Raw points are never merged into
+fewer rows: an hour's small files are merged like the others, and
+`data_points_retention_days` and `data_points_max_mib` bound them.
 
 ### The Observability page
 

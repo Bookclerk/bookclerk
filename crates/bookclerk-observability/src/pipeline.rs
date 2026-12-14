@@ -89,6 +89,8 @@ enum Item {
     Span(Span),
     /// One collection interval of metrics.
     Metrics(ExportMetricsServiceRequest),
+    /// One custom data point as written, for a local store.
+    DataPoint(ScopedLog),
 }
 
 /// An [`Item`] with its size and times.
@@ -351,6 +353,7 @@ fn abi_signal(signal: ObservabilitySignalKind) -> ObservabilitySignal {
         ObservabilitySignalKind::Logs => ObservabilitySignal::Logs,
         ObservabilitySignalKind::Traces => ObservabilitySignal::Traces,
         ObservabilitySignalKind::Metrics => ObservabilitySignal::Metrics,
+        ObservabilitySignalKind::DataPoints => ObservabilitySignal::DataPoints,
     }
 }
 
@@ -449,6 +452,7 @@ impl Pipeline {
                     ObservabilitySignalKind::Metrics,
                     destination.metrics.is_some(),
                 ),
+                (ObservabilitySignalKind::DataPoints, destination.data_points),
             ] {
                 if on {
                     wanted.push((
@@ -726,7 +730,7 @@ impl Pipeline {
                             ..
                         }) => (split_metrics(request), time_unix_nano, at),
                         Some(Queued {
-                            item: Item::Log(_) | Item::Span(_),
+                            item: Item::Log(_) | Item::Span(_) | Item::DataPoint(_),
                             ..
                         })
                         | None => (Vec::new(), 0, Instant::now()),
@@ -878,11 +882,24 @@ impl Pipeline {
                     .iter()
                     .filter_map(|q| match &q.item {
                         Item::Log(log) => Some(log.clone()),
-                        Item::Span(_) | Item::Metrics(_) => None,
+                        Item::Span(_) | Item::Metrics(_) | Item::DataPoint(_) => None,
                     })
                     .collect();
                 encode(
                     &encode::logs_request(config.resource.clone(), logs),
+                    config.encoding,
+                )
+            }
+            ObservabilitySignalKind::DataPoints => {
+                let points = items
+                    .iter()
+                    .filter_map(|q| match &q.item {
+                        Item::DataPoint(point) => Some(point.clone()),
+                        Item::Log(_) | Item::Span(_) | Item::Metrics(_) => None,
+                    })
+                    .collect();
+                encode(
+                    &encode::logs_request(config.resource.clone(), points),
                     config.encoding,
                 )
             }
@@ -891,7 +908,7 @@ impl Pipeline {
                     .iter()
                     .filter_map(|q| match &q.item {
                         Item::Span(span) => Some(span.clone()),
-                        Item::Log(_) | Item::Metrics(_) => None,
+                        Item::Log(_) | Item::Metrics(_) | Item::DataPoint(_) => None,
                     })
                     .collect();
                 encode(
@@ -901,7 +918,9 @@ impl Pipeline {
             }
             ObservabilitySignalKind::Metrics => match items.first().map(|q| &q.item) {
                 Some(Item::Metrics(request)) => encode(request, config.encoding),
-                Some(Item::Log(_) | Item::Span(_)) | None => Err("no metrics in the batch".into()),
+                Some(Item::Log(_) | Item::Span(_) | Item::DataPoint(_)) | None => {
+                    Err("no metrics in the batch".into())
+                }
             },
         }
     }
@@ -1105,6 +1124,15 @@ impl TelemetrySink for Pipeline {
     fn data_points(&self, dataset: &Arc<TapDataset>, points: Vec<TapDataPoint>) {
         if !self.plan().dataset_metrics {
             return;
+        }
+        for lane in self.lanes_for(ObservabilitySignalKind::DataPoints) {
+            let config = lane.config();
+            for point in &points {
+                let record = record::data_point_record(dataset, point, config.redaction);
+                let bytes = record_size(&record.record, config.encoding);
+                let time = record.record.time_unix_nano;
+                lane.push(Item::DataPoint(record), bytes, 1, time);
+            }
         }
         if self.inner.datasets.record(dataset, &points) {
             tracing::warn!(

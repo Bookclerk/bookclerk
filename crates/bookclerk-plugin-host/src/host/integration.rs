@@ -962,6 +962,9 @@ impl Integration for ExternalIntegration {
             ObservabilitySignal::Metrics => {
                 bookclerk_plugin_manifest::ObservabilitySignalKind::Metrics
             }
+            ObservabilitySignal::DataPoints => {
+                bookclerk_plugin_manifest::ObservabilitySignalKind::DataPoints
+            }
         };
         // Only signals the operator granted reach the plugin.
         if !table.sends(signal) {
@@ -981,6 +984,7 @@ impl Integration for ExternalIntegration {
                         ObservabilitySignal::Logs => destination.logs(batch).await,
                         ObservabilitySignal::Traces => destination.traces(batch).await,
                         ObservabilitySignal::Metrics => destination.metrics(batch).await,
+                        ObservabilitySignal::DataPoints => destination.data_points(batch).await,
                     }
                 };
                 Ok(tokio::time::timeout(OBSERVABILITY_CALL_TIMEOUT, call)

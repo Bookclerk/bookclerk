@@ -470,8 +470,10 @@ flush_interval = 10             # seconds, 1 to 60; default 10
 store = false                   # true: a local store (see below)
 ```
 
-- `signals`: `logs`, `traces` and `metrics`, each at most once and at
-  least one. Each is a grant the operator approves (see
+- `signals`: `logs`, `traces`, `metrics` and `data_points`, each at most
+  once and at least one. Only a store (`store = true`) may list
+  `data_points`, the [custom metric](abi.md#metrics-datasets) points as
+  plugins wrote them. Each is a grant the operator approves (see
   [Plugins that receive observability data](capabilities.md#plugins-that-receive-observability-data)).
 - `encoding`: how the host encodes each batch's OTLP export request.
 - `temporality`: what the plugin's platform expects for metrics, when the

@@ -64,7 +64,7 @@ boundary extends it.
 | `metadata_editions_reply` | A metadata provider's `editions` reply: how many groups it answers against the ISBNs asked, each group's asked identifier answered once, the carriers of its editions against the media kinds asked, and how many identifiers and editions each group carries, and that edition ratings are finite | `bookclerk-plugin-abi::validate_metadata_editions` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
-| `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
+| `observability_reply` | An observability destination's `logs`, `traces`, `metrics` or `dataPoints` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
 | `observability_hot_rows` | Another node's local observability store answering `hotRows` during a query fan-out: its rows as one Parquet file per table, or that it paged its window out, and the keys of files the asker must skip | `bookclerk-plugin-abi::observability::checked_hot_rows` |
 | `observability_query_reply` | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps and the truncated flag, before the web API and CLI show it | `bookclerk-plugin-abi::observability::checked_query_rows` |
 | `observability_store_file` | A Parquet file a local observability store reads back from its `FILES` bucket to answer a query: its columns, time column and values | `bookclerk-plugin-observability-store::files::read_parquet` |
@@ -741,7 +741,8 @@ only that. The others check:
   replayed from `bookclerk-plugin-observability-store`.
 - **`observability_store_query`**: the bytes of a query (UTF-8, lossily
   decoded, at most the ABI's SQL limit). The store admits it only when it
-  is one statement naming `logs`, `spans` or `metrics` alone, then runs it
+  is one statement naming `logs`, `spans`, `metrics`, `data_points` or
+  lower-case dataset names (views of `data_points`) alone, then runs it
   over empty tables of the real schemas. A statement that `sqlparser`
   reads as anything but a query, `EXPLAIN` of a read or `DESCRIBE` must be
   refused, and an answer must carry 1 to the column cap of names without

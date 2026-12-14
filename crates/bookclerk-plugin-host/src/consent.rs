@@ -1836,6 +1836,14 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
         .bindings
         .iter()
         .filter_map(|b| b.strip_prefix(OBSERVABILITY_BINDING_PREFIX))
+        .map(|signal| {
+            // `data_points` is a wire name; say what it holds.
+            if signal == bookclerk_plugin_manifest::ObservabilitySignalKind::DataPoints.as_str() {
+                "plugins' custom metric points"
+            } else {
+                signal
+            }
+        })
         .collect();
     if !signals.is_empty() {
         lines.push(format!(
@@ -1881,8 +1889,9 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
             .filter(|blobs| !blobs.is_empty())
             .map_or_else(|| "none named".to_string(), |blobs| blobs.join(", "));
         lines.push(format!(
-            "Writes custom metrics through `{binding}`, sent to every observability \
-             destination that takes metrics, with these attributes: {blobs}"
+            "Writes custom metrics through `{binding}` with these attributes: {blobs}; they \
+             go to every observability destination that takes metrics, and a local store \
+             keeps each point as written, with its index"
         ));
     }
     let databases = granted_database_bindings(grant);
@@ -6560,6 +6569,19 @@ mode = "deny"
         let summary = consent_summary(&approved).join("\n");
         assert!(
             summary.contains("Receives the library's logs, traces after redaction"),
+            "{summary}"
+        );
+
+        // A store's raw custom metric points read as such, not as a wire name.
+        let mut points = approved.clone();
+        points
+            .bindings
+            .insert(observability_grant(ObservabilitySignalKind::DataPoints));
+        let summary = consent_summary(&points).join("\n");
+        assert!(
+            summary.contains(
+                "Receives the library's plugins' custom metric points, logs, traces after redaction"
+            ),
             "{summary}"
         );
 

@@ -754,6 +754,14 @@ pub trait ObservabilityDestination {
     async fn hot_rows(&self, _request: ObservabilityHotRequest) -> Result<ObservabilityHotReply> {
         Err(PluginError::unsupported("hotRows"))
     }
+
+    /// Keeps one batch of plugins' custom data points as written: an OTLP
+    /// logs request in which every log record is one point
+    /// ([`crate::observability::DATA_POINT_EVENT`]). Only a local store
+    /// receives it; a destination that is not a store keeps this default.
+    async fn data_points(&self, _batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+        Err(PluginError::unsupported("dataPoints"))
+    }
 }
 
 /// Host-served inbound webhooks granted on [`Bindings::webhooks`].

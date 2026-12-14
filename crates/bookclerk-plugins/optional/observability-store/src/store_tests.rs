@@ -627,7 +627,7 @@ async fn bad_batches_and_requests_are_refused() {
             .await,
         ObservabilityOutcome::Failed(_)
     ));
-    let mut cases = vec![query(""), query("SELECT * FROM users")];
+    let mut cases = vec![query(""), query(r#"SELECT * FROM "Users""#)];
     let mut zero = query("SELECT 1");
     zero.max_rows = 0;
     cases.push(zero);

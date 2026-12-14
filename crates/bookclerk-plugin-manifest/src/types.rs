@@ -411,7 +411,7 @@ pub const MIN_OBSERVABILITY_RECORD_BYTES: u32 = 1024;
 /// Longest `[observability].flush_interval`, in seconds.
 pub const MAX_OBSERVABILITY_FLUSH_SECONDS: u32 = 60;
 
-/// One of the three observability signals (`[observability].signals`).
+/// One of the observability signals (`[observability].signals`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObservabilitySignalKind {
@@ -421,11 +421,14 @@ pub enum ObservabilitySignalKind {
     Traces,
     /// Metric data points.
     Metrics,
+    /// Plugins' custom data points as written (`[[metrics.datasets]]`),
+    /// unaggregated; only a local store (`store = true`) carries them.
+    DataPoints,
 }
 
 impl ObservabilitySignalKind {
     /// Every signal, in the order the settings document lists them.
-    pub const ALL: [Self; 3] = [Self::Logs, Self::Traces, Self::Metrics];
+    pub const ALL: [Self; 4] = [Self::Logs, Self::Traces, Self::Metrics, Self::DataPoints];
 
     /// The `plugin.toml` and settings spelling.
     #[must_use]
@@ -434,6 +437,7 @@ impl ObservabilitySignalKind {
             Self::Logs => "logs",
             Self::Traces => "traces",
             Self::Metrics => "metrics",
+            Self::DataPoints => "data_points",
         }
     }
 }
@@ -3345,6 +3349,11 @@ impl PluginManifest {
         if table.store && (self.buckets.is_empty() || self.reaches_network()) {
             return Err(Error::message(
                 "plugin.toml: an observability store binds a bucket and reaches no network",
+            ));
+        }
+        if !table.store && table.sends(ObservabilitySignalKind::DataPoints) {
+            return Err(Error::message(
+                "plugin.toml: only an observability store (`store = true`) takes `data_points`",
             ));
         }
         Ok(())

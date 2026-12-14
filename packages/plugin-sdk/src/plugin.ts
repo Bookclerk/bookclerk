@@ -4137,6 +4137,7 @@ export class ObservabilityDestinationEntrypoint<
     "metrics",
     "query",
     "hotRows",
+    "dataPoints",
   ]);
 
   /**
@@ -4198,6 +4199,20 @@ export class ObservabilityDestinationEntrypoint<
    */
   hotRows(_request: ObservabilityHotRequest): Promise<ObservabilityHotReply> {
     return Promise.reject(unsupported("hotRows"));
+  }
+  /**
+   * Keeps one batch of plugins' custom data points as written, for a local
+   * store: the body is an OTLP `ExportLogsServiceRequest` in which every
+   * log record is one point, an event named `OBSERVABILITY_DATA_POINT_EVENT`
+   * with the dataset, `index1`, `blob1` onwards, `double1` onwards and
+   * `_sample_interval` as attributes. Other destinations keep this default,
+   * which answers `unsupported`.
+   *
+   * @param _batch - The points and their attempt.
+   * @returns What became of the batch.
+   */
+  dataPoints(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
+    return Promise.reject(unsupported("dataPoints"));
   }
 }
 

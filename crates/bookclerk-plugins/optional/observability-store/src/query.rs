@@ -1,10 +1,13 @@
 //! Runs one read-only SQL query over the store's tables with DataFusion.
 //!
-//! [`referenced_tables`] reads which of `logs`, `spans` and `metrics` the
-//! query names, so the store loads only those; [`run`] registers the loaded
-//! rows and runs the query with DDL, DML and statements refused, a memory
-//! cap and a row limit, then writes the answer as the JSON array of arrays
-//! the ABI's `ObservabilityRows` carries.
+//! [`referenced_tables`] reads which of `logs`, `spans`, `metrics` and
+//! `data_points` the query names, so the store loads only those; any other
+//! bare name that is a dataset name reads that dataset's rows of
+//! `data_points`, as Workers Analytics Engine's SQL reads a dataset by its
+//! name. [`run`] registers the loaded rows, and a view per dataset named,
+//! and runs the query with DDL, DML and statements refused, a memory cap
+//! and a row limit, then writes the answer as the JSON array of arrays the
+//! ABI's `ObservabilityRows` carries.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -57,13 +60,24 @@ fn read_only() -> SQLOptions {
         .with_allow_statements(false)
 }
 
-/// Which of the store's tables `sql` reads.
+/// Whether `name` can be a dataset's name (`[a-z][a-z0-9_]{0,62}`), so a
+/// query may read the dataset by it.
+fn is_dataset_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && name.len() <= 63
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// What `sql` reads: the store's tables, and the datasets it names by
+/// their own names (each of which reads `data_points`).
 ///
 /// # Errors
 ///
 /// `invalid_params` when the SQL does not parse, is more than one
-/// statement, or names a table the store does not keep.
-pub fn referenced_tables(sql: &str) -> Result<BTreeSet<Table>, PluginError> {
+/// statement, or names a table that is neither one the store keeps nor a
+/// dataset name.
+fn references(sql: &str) -> Result<(BTreeSet<Table>, BTreeSet<String>), PluginError> {
     let ctx = session()?;
     let state = ctx.state();
     let dialect = state.config().options().sql_parser.dialect;
@@ -74,19 +88,37 @@ pub fn referenced_tables(sql: &str) -> Result<BTreeSet<Table>, PluginError> {
         .resolve_table_references(&statement)
         .map_err(|err| PluginError::invalid_params(err.to_string()))?;
     let mut tables = BTreeSet::new();
+    let mut datasets = BTreeSet::new();
     for reference in references {
-        let table = match &reference {
-            TableReference::Bare { table } => Table::from_name(table),
+        let name = match &reference {
+            TableReference::Bare { table } => Some(table.as_ref()),
             TableReference::Partial { .. } | TableReference::Full { .. } => None,
         };
-        let table = table.ok_or_else(|| {
-            PluginError::invalid_params(format!(
-                "no table `{reference}`; the store keeps logs, spans and metrics"
-            ))
-        })?;
-        tables.insert(table);
+        if let Some(table) = name.and_then(Table::from_name) {
+            tables.insert(table);
+        } else if let Some(dataset) = name.filter(|name| is_dataset_name(name)) {
+            tables.insert(Table::DataPoints);
+            datasets.insert(dataset.to_string());
+        } else {
+            return Err(PluginError::invalid_params(format!(
+                "no table `{reference}`; the store keeps logs, spans, metrics and \
+                 data_points, and each dataset by its own name"
+            )));
+        }
     }
-    Ok(tables)
+    Ok((tables, datasets))
+}
+
+/// Which of the store's tables `sql` reads; a dataset named by its own
+/// name reads `data_points`.
+///
+/// # Errors
+///
+/// `invalid_params` when the SQL does not parse, is more than one
+/// statement, or names a table that is neither one the store keeps nor a
+/// dataset name.
+pub fn referenced_tables(sql: &str) -> Result<BTreeSet<Table>, PluginError> {
+    references(sql).map(|(tables, _)| tables)
 }
 
 /// Runs `sql` over `tables` and answers at most `max_rows` rows.
@@ -116,6 +148,20 @@ pub async fn run(
         let provider = MemTable::try_new(table.schema(), vec![batches])
             .map_err(|err| PluginError::internal(err.to_string()))?;
         ctx.register_table(table.name(), Arc::new(provider))
+            .map_err(|err| PluginError::internal(err.to_string()))?;
+    }
+    // Each dataset the query names is a view of its rows; the name was
+    // checked against the dataset pattern, so it is safe to quote here.
+    let (_, datasets) = references(sql)?;
+    for dataset in datasets {
+        let view = ctx
+            .sql(&format!(
+                "SELECT * FROM data_points WHERE dataset = '{dataset}'"
+            ))
+            .await
+            .map_err(|err| PluginError::internal(err.to_string()))?
+            .into_view();
+        ctx.register_table(dataset.as_str(), view)
             .map_err(|err| PluginError::internal(err.to_string()))?;
     }
     let frame = ctx
@@ -299,7 +345,13 @@ mod tests {
         )
         .expect("tables");
         assert_eq!(tables, BTreeSet::from([Table::Logs, Table::Spans]));
-        assert!(referenced_tables("SELECT * FROM users").is_err());
+        // A bare dataset name reads that dataset's rows of `data_points`.
+        assert_eq!(
+            referenced_tables("SELECT * FROM downloads").expect("dataset"),
+            BTreeSet::from([Table::DataPoints])
+        );
+        assert!(referenced_tables(r#"SELECT * FROM "Users""#).is_err());
+        assert!(referenced_tables(r#"SELECT * FROM "1st""#).is_err());
         assert!(referenced_tables("SELECT * FROM other.logs").is_err());
         assert!(referenced_tables("SELECT 1; SELECT 2").is_err());
         assert!(referenced_tables("SELEC").is_err());
@@ -307,6 +359,42 @@ mod tests {
             referenced_tables("SELECT 1").expect("none"),
             BTreeSet::new()
         );
+    }
+
+    #[tokio::test]
+    async fn a_dataset_is_read_by_its_own_name() {
+        let points = decode(
+            Table::DataPoints,
+            &crate::decode::tests::data_points_request(&[
+                (1, "libro", 100.0, 1),
+                (2, "libro", 50.0, 4),
+                (3, "chirp", 10.0, 2),
+            ]),
+        )
+        .expect("decode");
+        let sql = "SELECT blob1, SUM(_sample_interval * double1) AS bytes, \
+                   SUM(_sample_interval) AS downloads FROM downloads \
+                   GROUP BY blob1 ORDER BY blob1";
+        let tables = referenced_tables(sql).expect("tables");
+        let loaded = tables
+            .iter()
+            .map(|table| (*table, vec![points.clone()]))
+            .collect();
+        let rows = run(sql, loaded, 10).await.expect("rows");
+        assert_eq!(rows.columns, ["blob1", "bytes", "downloads"]);
+        assert_eq!(
+            String::from_utf8(rows.rows).expect("utf-8"),
+            r#"[["chirp",20.0,2],["libro",300.0,5]]"#
+        );
+        // Another dataset's name reads none of these rows.
+        let other = run(
+            "SELECT COUNT(*) FROM errors",
+            BTreeMap::from([(Table::DataPoints, vec![points])]),
+            10,
+        )
+        .await
+        .expect("rows");
+        assert_eq!(String::from_utf8(other.rows).expect("utf-8"), "[[0]]");
     }
 
     #[tokio::test]

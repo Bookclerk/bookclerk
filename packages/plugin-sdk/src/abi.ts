@@ -274,6 +274,14 @@ export const OBSERVABILITY_EXTRA_ROWS_REFUSED = "extraRows" as const;
 export const OBSERVABILITY_HOT_ROWS_AFTER = "after:" as const;
 
 /**
+ * The event name of every log record in a `dataPoints` batch: one record
+ * is one custom data point, its time the point's, its attributes
+ * `bookclerk.plugin`, `bookclerk.dataset`, `index1`, `blob1` onwards,
+ * `double1` onwards and `_sample_interval`.
+ */
+export const OBSERVABILITY_DATA_POINT_EVENT = "bookclerk.data_point" as const;
+
+/**
  * Most `GenreLabel` paths one title record carries; the host keeps the first
  * this many.
  */
@@ -952,7 +960,7 @@ export type ProvisionGrantKind = (typeof PROVISION_GRANT_KINDS)[number];
  *
  * Ordinal-ordered `ObservabilitySignal` wire names (index = Cap'n Proto ordinal).
  */
-export const OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics"] as const;
+export const OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints"] as const;
 
 /** Union of `OBSERVABILITY_SIGNALS` wire names. */
 export type ObservabilitySignal = (typeof OBSERVABILITY_SIGNALS)[number];

@@ -4,7 +4,7 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bookclerk_config::telemetry_tap::TapLog;
+use bookclerk_config::telemetry_tap::{TapDataPoint, TapDataset, TapLog};
 use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
 use opentelemetry_proto::tonic::logs::v1::{LogRecord, SeverityNumber};
 use opentelemetry_proto::tonic::trace::v1::Span;
@@ -15,6 +15,12 @@ use crate::settings::Redaction;
 
 /// Attribute naming the plugin a record came from (the plugin key).
 pub const PLUGIN_ATTRIBUTE: &str = "bookclerk.plugin";
+
+/// Attribute naming the dataset a data point belongs to.
+pub const DATASET_ATTRIBUTE: &str = "bookclerk.dataset";
+
+/// Attribute carrying how many written points a kept one stands for.
+pub const SAMPLE_INTERVAL_ATTRIBUTE: &str = "_sample_interval";
 
 /// Scope of invocation logs.
 pub const INVOCATION_SCOPE: &str = "bookclerk::invocation";
@@ -74,6 +80,71 @@ pub fn log_record(log: &TapLog, redaction: Redaction) -> ScopedLog {
             trace_id: log.trace_id.map(|id| id.to_vec()).unwrap_or_default(),
             span_id: log.span_id.map(|id| id.to_vec()).unwrap_or_default(),
             event_name: String::new(),
+        },
+    }
+}
+
+/// One custom data point as a log record for a local store: an event named
+/// [`bookclerk_plugin_abi::observability::DATA_POINT_EVENT`] filed under the
+/// plugin's id, with the dataset, `index1`, `blob1` onwards (as the plugin
+/// wrote them, a null blob left out), `double1` onwards and
+/// `_sample_interval` as attributes.
+///
+/// # Arguments
+///
+/// * `dataset` - The dataset the point belongs to.
+/// * `point` - The point, its text already at the secrets level.
+/// * `redaction` - The store's redaction level.
+#[must_use]
+pub fn data_point_record(
+    dataset: &TapDataset,
+    point: &TapDataPoint,
+    redaction: Redaction,
+) -> ScopedLog {
+    let mut attributes = vec![
+        string_kv(PLUGIN_ATTRIBUTE, &dataset.plugin_key),
+        string_kv(DATASET_ATTRIBUTE, &dataset.dataset),
+    ];
+    if let Some(index) = &point.index {
+        attributes.push(string_kv("index1", &redact(redaction, "index1", index)));
+    }
+    for (position, blob) in point.blobs.iter().enumerate() {
+        if let Some(text) = blob {
+            let key = format!("blob{}", position + 1);
+            let value = redact(redaction, &key, text);
+            attributes.push(string_kv(&key, &value));
+        }
+    }
+    for (position, value) in point.doubles.iter().enumerate() {
+        attributes.push(KeyValue {
+            key_strindex: 0,
+            key: format!("double{}", position + 1),
+            value: Some(AnyValue {
+                value: Some(any_value::Value::DoubleValue(*value)),
+            }),
+        });
+    }
+    attributes.push(KeyValue {
+        key_strindex: 0,
+        key: SAMPLE_INTERVAL_ATTRIBUTE.to_string(),
+        value: Some(AnyValue {
+            value: Some(any_value::Value::IntValue(i64::from(point.sample_interval))),
+        }),
+    });
+    ScopedLog {
+        scope: dataset.plugin_id.clone(),
+        record: LogRecord {
+            time_unix_nano: point.time_unix_nano,
+            observed_time_unix_nano: point.time_unix_nano,
+            severity_number: SeverityNumber::Unspecified as i32,
+            severity_text: String::new(),
+            body: None,
+            attributes,
+            dropped_attributes_count: 0,
+            flags: 0,
+            trace_id: Vec::new(),
+            span_id: Vec::new(),
+            event_name: bookclerk_plugin_abi::observability::DATA_POINT_EVENT.to_string(),
         },
     }
 }

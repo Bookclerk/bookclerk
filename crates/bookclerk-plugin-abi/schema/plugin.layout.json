@@ -14690,6 +14690,46 @@
         }
       ]
     },
+    "ObservabilityDestination.dataPoints$Params": {
+      "name": "ObservabilityDestination.dataPoints$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "batch",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityBatch"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.dataPoints$Results": {
+      "name": "ObservabilityDestination.dataPoints$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ObservabilityDestination.health$Params": {
       "name": "ObservabilityDestination.health$Params",
       "file": "plugin.capnp",
@@ -22149,7 +22189,8 @@
       "enumerants": [
         "logs",
         "traces",
-        "metrics"
+        "metrics",
+        "dataPoints"
       ]
     },
     "OfferedAacProfile": {
@@ -23069,6 +23110,12 @@
           "ordinal": 5,
           "params": "ObservabilityDestination.hotRows$Params",
           "results": "ObservabilityDestination.hotRows$Results"
+        },
+        {
+          "name": "dataPoints",
+          "ordinal": 6,
+          "params": "ObservabilityDestination.dataPoints$Params",
+          "results": "ObservabilityDestination.dataPoints$Results"
         }
       ]
     },
@@ -24060,6 +24107,11 @@
       "name": "observabilityCallDeadlineMs",
       "file": "plugin.capnp",
       "value": 30000
+    },
+    "observabilityDataPointEvent": {
+      "name": "observabilityDataPointEvent",
+      "file": "plugin.capnp",
+      "value": "bookclerk.data_point"
     },
     "observabilityExtraRowsRefused": {
       "name": "observabilityExtraRowsRefused",

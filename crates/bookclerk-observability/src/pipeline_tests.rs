@@ -877,6 +877,7 @@ async fn dataset_points_reach_a_metrics_lane_without_the_built_in_metrics() {
             time_unix_nano: 1,
             blobs: vec![Some("m4b".into())],
             doubles: vec![1024.0],
+            index: None,
             sample_interval: 1,
         }],
     );
@@ -902,5 +903,108 @@ async fn dataset_points_reach_a_metrics_lane_without_the_built_in_metrics() {
         r#"{"enabled":true,"metrics":{"interval":10,"datasets":false,"destinations":["sink"]}}"#;
     pipeline.apply(plan_for(no_datasets, signals, 64 * 1024, 4096));
     assert!(!pipeline.wants_data_points());
+    pipeline.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn dataset_points_reach_a_local_store_as_written() {
+    use bookclerk_config::telemetry_tap::{TapDataPoint, TapDataset, TelemetrySink as _};
+    use opentelemetry_proto::tonic::collector::logs::v1::ExportLogsServiceRequest;
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    let store = |signals: Vec<ObservabilitySignalKind>| {
+        (
+            "store".to_string(),
+            RunningDestination {
+                key: DestinationKey("inst-store".into()),
+                manifest: ObservabilityManifest {
+                    signals,
+                    encoding: ObservabilityEncodingKind::OtlpProtobuf,
+                    temporality: TemporalityKind::Cumulative,
+                    max_batch_bytes: 64 * 1024,
+                    max_batch_records: 100,
+                    max_record_bytes: 4096,
+                    flush_interval: 1,
+                    store: true,
+                },
+            },
+        )
+    };
+    let settings: ObservabilitySettingsV1 =
+        serde_json::from_str(r#"{"enabled":true,"metrics":{"persist":true,"built_in":false}}"#)
+            .unwrap();
+    let all = vec![
+        ObservabilitySignalKind::Metrics,
+        ObservabilitySignalKind::DataPoints,
+    ];
+    let (plan, _) = Plan::resolve(
+        &settings,
+        encode::ResourceBase::default(),
+        |_| None,
+        &[store(all)],
+    );
+    assert!(plan.destinations[0].data_points);
+    pipeline.apply(plan);
+    let dataset = Arc::new(TapDataset {
+        plugin_id: "libro".into(),
+        plugin_key: "pk-libro".into(),
+        dataset: "downloads".into(),
+        blobs: vec!["store".into(), "format".into()],
+        doubles: Vec::new(),
+    });
+    pipeline.data_points(
+        &dataset,
+        vec![TapDataPoint {
+            time_unix_nano: 7,
+            blobs: vec![None, Some("m4b".into())],
+            doubles: vec![1024.0],
+            index: Some("acct".into()),
+            sample_interval: 2,
+        }],
+    );
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    let batches = batches_of(&script, ObservabilitySignal::DataPoints);
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].record_count, 1);
+    let request = ExportLogsServiceRequest::decode(batches[0].body.as_slice()).unwrap();
+    let scope = &request.resource_logs[0].scope_logs[0];
+    assert_eq!(scope.scope.as_ref().unwrap().name, "libro");
+    let record = &scope.log_records[0];
+    assert_eq!(record.event_name, "bookclerk.data_point");
+    assert_eq!(record.time_unix_nano, 7);
+    let keys: Vec<&str> = record.attributes.iter().map(|kv| kv.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "bookclerk.plugin",
+            "bookclerk.dataset",
+            "index1",
+            "blob2",
+            "double1",
+            "_sample_interval"
+        ]
+    );
+    // A store that does not take data points gets none, and neither does
+    // one while datasets are off.
+    let (plan, _) = Plan::resolve(
+        &settings,
+        encode::ResourceBase::default(),
+        |_| None,
+        &[store(vec![ObservabilitySignalKind::Metrics])],
+    );
+    assert!(!plan.destinations[0].data_points);
+    let off: ObservabilitySettingsV1 =
+        serde_json::from_str(r#"{"enabled":true,"metrics":{"persist":true,"datasets":false}}"#)
+            .unwrap();
+    let (plan, _) = Plan::resolve(
+        &off,
+        encode::ResourceBase::default(),
+        |_| None,
+        &[store(vec![ObservabilitySignalKind::DataPoints])],
+    );
+    assert!(plan.destinations.is_empty());
     pipeline.shutdown().await;
 }

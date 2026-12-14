@@ -45,6 +45,10 @@ pub struct DestinationPlan {
     pub traces: bool,
     /// The temporality it receives metrics in, when it receives metrics.
     pub metrics: Option<TemporalityKind>,
+    /// Whether it receives plugins' custom data points as written: only a
+    /// local store does, while `metrics.persist` and `metrics.datasets` are
+    /// on.
+    pub data_points: bool,
 }
 
 /// What the tap records and where it goes, for one node.
@@ -159,6 +163,7 @@ impl Plan {
                 logs,
                 traces,
                 metrics,
+                data_points: false,
             });
         }
         for (name, store) in stores {
@@ -169,13 +174,18 @@ impl Plan {
             let metrics =
                 (metrics_on && settings.metrics.persist && wants(ObservabilitySignalKind::Metrics))
                     .then_some(store.manifest.temporality);
+            let data_points = settings.metrics.enabled
+                && settings.metrics.datasets
+                && settings.metrics.persist
+                && wants(ObservabilitySignalKind::DataPoints);
             if let Some(named) = destinations.iter_mut().find(|d| d.key == store.key) {
                 named.logs |= logs;
                 named.traces |= traces;
                 named.metrics = named.metrics.or(metrics);
+                named.data_points |= data_points;
                 continue;
             }
-            if !logs && !traces && metrics.is_none() {
+            if !logs && !traces && metrics.is_none() && !data_points {
                 continue;
             }
             destinations.push(DestinationPlan {
@@ -186,6 +196,7 @@ impl Plan {
                 logs,
                 traces,
                 metrics,
+                data_points,
             });
         }
         if stores.len() > 1 {

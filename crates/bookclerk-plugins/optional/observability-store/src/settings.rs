@@ -25,12 +25,16 @@ pub struct StoreSettings {
     pub spans_days: u64,
     /// Days metric data points are kept.
     pub metrics_days: u64,
+    /// Days plugins' custom data points are kept as written.
+    pub data_points_days: u64,
     /// Most MiB of log files kept; the oldest hours go first. 0 for no cap.
     pub logs_max_mib: u64,
     /// Most MiB of span files kept; 0 for no cap.
     pub spans_max_mib: u64,
     /// Most MiB of metric files kept; 0 for no cap.
     pub metrics_max_mib: u64,
+    /// Most MiB of custom data point files kept; 0 for no cap.
+    pub data_points_max_mib: u64,
     /// Local disk the store may fill with copies of files it read or
     /// wrote, in MiB; 0 turns the cache off. It counts toward the plugin's
     /// disk grant, so the default leaves room under the host's default
@@ -46,9 +50,11 @@ impl Default for StoreSettings {
             logs_days: 7,
             spans_days: 7,
             metrics_days: 90,
+            data_points_days: 90,
             logs_max_mib: 1_024,
             spans_max_mib: 1_024,
             metrics_max_mib: 1_024,
+            data_points_max_mib: 1_024,
             cache_mib: 256,
         }
     }
@@ -75,9 +81,21 @@ impl StoreSettings {
             logs_days: read("logs_retention_days", defaults.logs_days, 1, 3_650),
             spans_days: read("traces_retention_days", defaults.spans_days, 1, 3_650),
             metrics_days: read("metrics_retention_days", defaults.metrics_days, 1, 3_650),
+            data_points_days: read(
+                "data_points_retention_days",
+                defaults.data_points_days,
+                1,
+                3_650,
+            ),
             logs_max_mib: read("logs_max_mib", defaults.logs_max_mib, 0, MAX_CAP_MIB),
             spans_max_mib: read("traces_max_mib", defaults.spans_max_mib, 0, MAX_CAP_MIB),
             metrics_max_mib: read("metrics_max_mib", defaults.metrics_max_mib, 0, MAX_CAP_MIB),
+            data_points_max_mib: read(
+                "data_points_max_mib",
+                defaults.data_points_max_mib,
+                0,
+                MAX_CAP_MIB,
+            ),
             cache_mib: read("cache_mib", defaults.cache_mib, 0, MAX_CACHE_MIB),
         }
     }
@@ -89,6 +107,7 @@ impl StoreSettings {
             Table::Logs => self.logs_days,
             Table::Spans => self.spans_days,
             Table::Metrics => self.metrics_days,
+            Table::DataPoints => self.data_points_days,
         }
     }
 
@@ -99,6 +118,7 @@ impl StoreSettings {
             Table::Logs => self.logs_max_mib,
             Table::Spans => self.spans_max_mib,
             Table::Metrics => self.metrics_max_mib,
+            Table::DataPoints => self.data_points_max_mib,
         };
         (mib > 0).then(|| mib.saturating_mul(1024 * 1024))
     }
