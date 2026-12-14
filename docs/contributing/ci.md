@@ -493,7 +493,9 @@ The key is `cargo-v1-<cache>-<OS>-<arch>-<environment>-<contents>`:
 - The contents digest covers every tracked `Cargo.toml` (its `[profile]`
   tables included), `Cargo.lock`, `rust-toolchain.toml` and
   `.cargo/config.toml`, and the variables the step lists in `env-vars`
-  (the build plan digests below). A change there leaves most units valid.
+  (the build plan digests below), plus a recording revision in
+  `scripts/cargo_cache.py` that is bumped when the set of commands that
+  report their units changes. A change there leaves most units valid.
 
 When the exact key isn't saved, the newest key with the same environment
 digest is restored instead, and Cargo rebuilds only what the change made

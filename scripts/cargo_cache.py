@@ -73,6 +73,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Bumped when the cached layout or what a key covers changes meaning.
 KEY_VERSION = "v1"
+# Bumped when what a recording run reports changes (which commands report
+# their units), so caches saved under the old reporting miss exactly and
+# the next build-only run restores one, records what it lacked and saves.
+# Hashed into the contents digest, so the restore prefix still matches.
+RECORDING_REVISION = "2"
 # Environment variables whose values are hashed into every key: Cargo's and
 # rustc's own, and the C toolchain's that build scripts read. The cache
 # step's `env-vars` input names more (CI build plan digests).
@@ -153,6 +158,9 @@ def env_digest(environ: Mapping[str, str], toolchain: str) -> str:
 def contents_digest(files: Mapping[str, bytes], values: Mapping[str, str]) -> str:
     """16-hex digest of what the cache should hold: the key files and listed values.
 
+    ``RECORDING_REVISION`` is hashed in too, so a change to which commands
+    report their units retires caches saved without them.
+
     A change here leaves most cached units valid, so it is only in the full
     key: a run restores the newest cache with the same prefix and Cargo
     rebuilds what changed.
@@ -165,7 +173,7 @@ def contents_digest(files: Mapping[str, bytes], values: Mapping[str, str]) -> st
     Returns:
         The digest.
     """
-    hasher = hashlib.sha256()
+    hasher = hashlib.sha256(f"recording-{RECORDING_REVISION}".encode())
     for name in sorted(files):
         hasher.update(json.dumps(name).encode())
         hasher.update(hashlib.sha256(files[name]).digest())

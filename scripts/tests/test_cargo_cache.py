@@ -150,6 +150,8 @@ class KeyTests(unittest.TestCase):
         self.assertNotEqual(digest, cc.contents_digest({"Cargo.lock": b"a", "fuzz/Cargo.tom": b"b"}, plan))
         self.assertNotEqual(digest, cc.contents_digest(files, {"CI_BUILD_PLAN_DEBUG": "abd"}))
         self.assertNotEqual(digest, cc.contents_digest(files, {}))
+        with mock.patch.object(cc, "RECORDING_REVISION", "next"):
+            self.assertNotEqual(digest, cc.contents_digest(files, plan))
 
     def test_key_shape(self) -> None:
         key = cc.cache_key("debug-tests", "Windows", "X64", "e" * 16, "f" * 16)
