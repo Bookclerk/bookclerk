@@ -20,9 +20,13 @@
 //!   link, redeems the code with the verifier only it holds, seals the
 //!   token, and starts the patron's reader
 //!   ([`super::CardHolder::Patron`]).
-//! - `POST /api/me/linked-libraries/unlink` `{library_id}`: ends the link
-//!   at the library when it can be reached, then deletes the token and
-//!   what crossed on the link, whatever the library answered.
+//! - `POST /api/me/linked-libraries/unlink` `{library_id}`: deletes the
+//!   token and what crossed on the link here first, then ends the link's
+//!   session at the library when it can be reached.
+//!
+//! The bodies are read by `bookclerk-node-proto`'s checked parsers
+//! ([`parse_patron_link_library`], [`parse_patron_link_callback`]), which
+//! the `patron_link_request` fuzz target drives too.
 //!
 //! Every route is for a signed-in patron, about their own links only; the
 //! operator session has no person and gets 403 `user_required`. When the
@@ -33,21 +37,25 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
+use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use bookclerk_library::control_plane::{
     forget_patron_link, list_library_links, list_patron_links, load_library_link, load_patron_card,
-    load_patron_link, patron_link_refusal, patron_links_of, sign_out_patron_link, PatronLink,
-    PatronLinkState,
+    load_patron_link, patron_link_refusal, patron_links_of, sign_out_patron_link, LibraryCard,
+    PatronLink, PatronLinkState,
 };
 use bookclerk_library::{hash_token, LibraryStore};
 use bookclerk_node_client::{
     authorize_patron_link, exchange_clerk_code, inspect_library, ClerkRedeem,
 };
-use bookclerk_node_proto::{is_clerk_name, PATRON_CALLBACK_PATH};
-use serde::{Deserialize, Serialize};
+use bookclerk_node_proto::{
+    is_clerk_name, parse_patron_link_callback, parse_patron_link_library,
+    MAX_PATRON_LINK_BODY_BYTES, PATRON_CALLBACK_PATH,
+};
+use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::api::{end_session_at_library, redeem_failed};
@@ -253,12 +261,54 @@ pub async fn get_linked_libraries(
 }
 
 /// `POST /api/me/linked-libraries/start` body.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
+// The OpenAPI schema only: the route reads the body with
+// `bookclerk-node-proto`'s checked parser.
+#[derive(Debug, utoipa::ToSchema)]
+#[allow(dead_code)] // Read by `utoipa` for the schema, never built.
 pub struct LinkStartBody {
     /// A library this branch joined.
     #[schema(example = "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f")]
     library_id: String,
+}
+
+/// Reads a patron link body: JSON, at most
+/// [`MAX_PATRON_LINK_BODY_BYTES`], and accepted by `parse`.
+///
+/// # Arguments
+///
+/// * `headers` - The request headers, for its content type.
+/// * `body` - The request body bytes.
+/// * `parse` - The body's checked reader in `bookclerk-node-proto`.
+///
+/// # Returns
+///
+/// What `parse` read, or 415, 413 or 400 `invalid_request`.
+fn read_body<T>(
+    headers: &HeaderMap,
+    body: &[u8],
+    parse: fn(&[u8]) -> Option<T>,
+) -> Result<T, Response> {
+    if !crate::node_api::branch::is_json(headers) {
+        return Err(join_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "invalid_request",
+            "send the body with Content-Type: application/json",
+        ));
+    }
+    if body.len() > MAX_PATRON_LINK_BODY_BYTES {
+        return Err(join_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "invalid_request",
+            "the body is at most 4096 bytes",
+        ));
+    }
+    parse(body).ok_or_else(|| {
+        join_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "the body is not a linked library request",
+        )
+    })
 }
 
 /// JSON body for `POST /api/me/linked-libraries/start`.
@@ -299,10 +349,15 @@ async fn branch_name(state: &AppState) -> String {
     request_body = LinkStartBody,
     responses(
         (status = 200, description = "The library's sign-in URL to open.", body = LinkStarted),
-        (status = 400, description = "This branch's address cannot take the library's answer (`invalid_address`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_address", "detail": "this install's address must be loopback or https to sign in"})),
+        (status = 400, description = "The body does not name a library (`invalid_request`), or this branch's address cannot take the library's answer (`invalid_address`).", body = crate::http_error::ErrorDetail, examples(
+            ("invalid_request" = (summary = "The body does not name a library.", value = json!({"error": "invalid_request", "detail": "the body is not a linked library request"}))),
+            ("invalid_address" = (summary = "This branch's address cannot take the answer.", value = json!({"error": "invalid_address", "detail": "this install's address must be loopback or https to sign in"}))),
+        )),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The session has no patron (`user_required`).", body = crate::http_error::ErrorDetail, example = json!({"error": "user_required", "detail": "linked libraries belong to a patron: sign in with your account"})),
         (status = 409, description = "This branch is not joined to that library, its own link already keeps the patron's state in step, or the patron is not active (`not_linkable`); the patron's link to it is still active (`already_linked`); or the library's address now answers for another library or with another certificate (`origin_mismatch`, `fingerprint_unconfirmed`).", body = crate::http_error::ErrorDetail, example = json!({"error": "not_linkable", "detail": "this branch is not joined to that library"})),
+        (status = 413, description = "The body is over 4 KiB (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "the body is at most 4096 bytes"})),
+        (status = 415, description = "The body is not sent as JSON (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "send the body with Content-Type: application/json"})),
         (status = 502, description = "The library could not be reached (`unreachable`), or answered with an error (`library_error`).", body = crate::http_error::ErrorDetail, example = json!({"error": "unreachable", "detail": "owner unreachable: Connection refused (os error 111)"})),
         (status = 500, description = "The library database could not be read.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
@@ -311,14 +366,18 @@ pub async fn post_linked_library_start(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
     headers: HeaderMap,
-    Json(body): Json<LinkStartBody>,
+    body: Bytes,
 ) -> Response {
     let user_id = match patron(caller) {
         Ok(user_id) => user_id,
         Err(refused) => return refused,
     };
+    let library_id = match read_body(&headers, &body, parse_patron_link_library) {
+        Ok(library_id) => library_id,
+        Err(refused) => return refused,
+    };
+    let library_id = library_id.as_str();
     let store = state.library_snapshot().await;
-    let library_id = body.library_id.trim();
     match patron_link_refusal(&store, library_id, user_id).await {
         Ok(None) => {}
         Ok(Some(refusal)) => return join_error(StatusCode::CONFLICT, "not_linkable", refusal),
@@ -399,19 +458,21 @@ pub async fn post_linked_library_start(
 }
 
 /// `POST /api/me/linked-libraries/callback` body.
-#[derive(Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
+// The OpenAPI schema only: the route reads the body with
+// `bookclerk-node-proto`'s checked parser.
+#[derive(utoipa::ToSchema)]
+#[allow(dead_code)] // Read by `utoipa` for the schema, never built.
 pub struct LinkCallbackBody {
     /// The code from the library.
-    #[serde(default)]
-    #[schema(example = "BhD5jGe21A8WEIm7SrdBZ-KXhs5B9HkeUSEc58grX94")]
+    #[schema(
+        example = "BhD5jGe21A8WEIm7SrdBZ-KXhs5B9HkeUSEc58grX94",
+        required = false
+    )]
     code: String,
     /// The `state` it came back with.
-    #[serde(default)]
-    #[schema(example = "c3RhdGUtOGY2ZTJkMWE")]
+    #[schema(example = "c3RhdGUtOGY2ZTJkMWE", required = false)]
     state: String,
     /// The library's `error` (`access_denied`), when it sent one.
-    #[serde(default)]
     #[schema(example = "access_denied")]
     error: Option<String>,
 }
@@ -425,13 +486,15 @@ pub struct LinkCallbackBody {
     request_body = LinkCallbackBody,
     responses(
         (status = 200, description = "The patron's state follows them to the library now.", body = LinkedLibraryView),
-        (status = 400, description = "The callback carries no code (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "no code"})),
+        (status = 400, description = "The body is not a callback, or it carries no code (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "no code"})),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The library's user did not approve (`denied`), the library refused the code (`refused`), or the session has no patron (`user_required`).", body = crate::http_error::ErrorDetail, examples(
             ("denied" = (summary = "The library's user did not approve.", value = json!({"error": "denied", "detail": "the library's user did not link their account"}))),
             ("refused" = (summary = "The library refused the code.", value = json!({"error": "refused", "detail": "the library refused the sign-in: it was already used or took too long; start again"}))),
         )),
         (status = 410, description = "The link is unknown, already used, another patron's, or older than ten minutes; start again (`join_expired`).", body = crate::http_error::ErrorDetail, example = json!({"error": "join_expired", "detail": "this link is unknown, already used, or took longer than 10 minutes; start again"})),
+        (status = 413, description = "The body is over 4 KiB (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "the body is at most 4096 bytes"})),
+        (status = 415, description = "The body is not sent as JSON (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "send the body with Content-Type: application/json"})),
         (status = 500, description = "The link stopped before it finished (`sign_in_failed`).", body = crate::http_error::ErrorDetail, example = json!({"error": "sign_in_failed", "detail": "the link stopped before it finished; check your linked libraries"})),
         (status = 502, description = "The library could not be reached (`unreachable`), answered with an error (`library_error`), its answer did not parse (`join_failed`), or the link could not be saved here (`join_unsaved`).", body = crate::http_error::ErrorDetail, example = json!({"error": "unreachable", "detail": "owner unreachable: Connection refused (os error 111)"})),
     ),
@@ -439,10 +502,15 @@ pub struct LinkCallbackBody {
 pub async fn post_linked_library_callback(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
-    Json(body): Json<LinkCallbackBody>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     let user_id = match patron(caller) {
         Ok(user_id) => user_id,
+        Err(refused) => return refused,
+    };
+    let body = match read_body(&headers, &body, parse_patron_link_callback) {
+        Ok(body) => body,
         Err(refused) => return refused,
     };
     let code = Zeroizing::new(body.code);
@@ -557,8 +625,10 @@ struct PendingEnd {
 }
 
 /// `POST /api/me/linked-libraries/unlink` body.
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-#[serde(deny_unknown_fields)]
+// The OpenAPI schema only: the route reads the body with
+// `bookclerk-node-proto`'s checked parser.
+#[derive(Debug, utoipa::ToSchema)]
+#[allow(dead_code)] // Read by `utoipa` for the schema, never built.
 pub struct UnlinkBody {
     /// The library to unlink.
     #[schema(example = "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f")]
@@ -571,21 +641,67 @@ pub struct Unlinked {
     /// The library unlinked.
     #[schema(example = "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f")]
     pub library_id: String,
-    /// Whether the library ended the link's session too. False when it
-    /// could not be reached: the session then stays in the patron's
-    /// session list there until it idles out or they sign it out.
+    /// True when the library confirmed the link's session is gone there.
+    /// False when it gave no such confirmation (it could not be reached,
+    /// or the link had already ended): a session it still holds stays in
+    /// the patron's session list there until it idles out or they sign it
+    /// out.
     #[schema(example = true)]
     pub library_signed_out: bool,
 }
 
-/// Ends `link` at the library when it can be reached (at the address of
-/// this branch's link to it, joined or left), then deletes its token, what
-/// crossed on it, and its row here whatever the library answered, and
-/// tells the readers and the web app.
+/// A patron link's session at the library, to end once the link is
+/// retired here: the token is read before the link's row and token go.
+pub(crate) struct PendingSignOut {
+    /// The library.
+    library_id: String,
+    /// The library's address, from this branch's link to it.
+    origin: String,
+    /// The pinned certificate key of that address, if any.
+    spki_pin: Option<String>,
+    /// The link's token.
+    card: LibraryCard,
+}
+
+impl PendingSignOut {
+    /// Asks the library to end the session (bounded by the clerk call's
+    /// own timeout).
+    ///
+    /// # Returns
+    ///
+    /// True when the library confirmed the session is gone.
+    pub(crate) async fn send(self) -> bool {
+        end_session_at_library(
+            &self.library_id,
+            &self.origin,
+            self.spki_pin.as_deref(),
+            &self.card,
+        )
+        .await
+    }
+
+    /// Sends it in the background, so no caller waits on a library that
+    /// may not answer.
+    pub(crate) fn spawn(self) {
+        bookclerk_config::task::spawn(async move {
+            let library_id = self.library_id.clone();
+            if !self.send().await {
+                tracing::info!(%library_id, "the library did not confirm a retired patron link's session ended");
+            }
+        });
+    }
+}
+
+/// Retires `link` here: deletes its token, what crossed on it, and its
+/// row, and tells the readers and the web app. Only the link generation
+/// read (`link.created_at`) is touched, so a stale call leaves a newer
+/// link alone.
 ///
 /// # Returns
 ///
-/// Whether the library ended the link's session too.
+/// The session to end at the library, for an active link whose token and
+/// branch link (joined or left) could be read; the caller sends it, so a
+/// library that does not answer never holds up the retirement here.
 ///
 /// # Errors
 ///
@@ -593,19 +709,18 @@ pub struct Unlinked {
 pub(crate) async fn retire_patron_link(
     store: &LibraryStore,
     link: &PatronLink,
-) -> bookclerk_library::Result<bool> {
-    let mut library_signed_out = false;
+) -> bookclerk_library::Result<Option<PendingSignOut>> {
+    let mut pending = None;
     if link.is_active() {
         let branch = load_library_link(store, &link.library_id).await?;
         match (branch, load_patron_card(store, link).await) {
             (Some(branch), Ok(card)) => {
-                library_signed_out = end_session_at_library(
-                    &link.library_id,
-                    &branch.owner_origin,
-                    branch.spki_pin.as_deref(),
-                    &card,
-                )
-                .await;
+                pending = Some(PendingSignOut {
+                    library_id: link.library_id.clone(),
+                    origin: branch.owner_origin,
+                    spki_pin: branch.spki_pin,
+                    card,
+                });
             }
             (None, _) => {}
             (_, Err(err)) => {
@@ -613,16 +728,18 @@ pub(crate) async fn retire_patron_link(
             }
         }
     }
-    sign_out_patron_link(store, &link.library_id, link.user_id).await?;
-    forget_patron_link(store, &link.library_id, link.user_id).await?;
+    sign_out_patron_link(store, &link.library_id, link.user_id, &link.created_at).await?;
+    forget_patron_link(store, &link.library_id, link.user_id, &link.created_at).await?;
     super::notify_clerk_links_changed();
     crate::live::poke(bookclerk_library::control_plane::LiveTopic::Libraries);
-    Ok(library_signed_out)
+    Ok(pending)
 }
 
 /// Ends every patron link to `library_id`, for a branch that left it or
-/// that the library revoked. A failure is logged; the reader of a link
-/// whose branch link is gone ends it on its next dial.
+/// that the library revoked. Each is retired here at once; the library is
+/// asked to end their sessions in the background, so a library that does
+/// not answer holds up nothing (startup included). A failure is logged;
+/// the reader of a link whose branch link is gone ends it on its next dial.
 pub(crate) async fn retire_patron_links_of(store: &LibraryStore, library_id: &str) {
     let links = match list_patron_links(store).await {
         Ok(links) => links,
@@ -632,8 +749,12 @@ pub(crate) async fn retire_patron_links_of(store: &LibraryStore, library_id: &st
         }
     };
     for link in links.iter().filter(|link| link.library_id == library_id) {
-        if let Err(err) = retire_patron_link(store, link).await {
-            tracing::warn!(%library_id, user_id = link.user_id, error = %err, "could not end a patron link to a departed library");
+        match retire_patron_link(store, link).await {
+            Ok(Some(pending)) => pending.spawn(),
+            Ok(None) => {}
+            Err(err) => {
+                tracing::warn!(%library_id, user_id = link.user_id, error = %err, "could not end a patron link to a departed library");
+            }
         }
     }
 }
@@ -646,24 +767,32 @@ pub(crate) async fn retire_patron_links_of(store: &LibraryStore, library_id: &st
     path = "/api/me/linked-libraries/unlink",
     request_body = UnlinkBody,
     responses(
-        (status = 200, description = "The link and what crossed on it are gone here; `library_signed_out` says whether the library ended its session too.", body = Unlinked),
+        (status = 200, description = "The link and what crossed on it are gone here; `library_signed_out` says whether the library confirmed its session is gone there too.", body = Unlinked),
+        (status = 400, description = "The body does not name a library (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "the body is not a linked library request"})),
         (status = 401, description = "The caller is not signed in."),
         (status = 403, description = "The session has no patron (`user_required`).", body = crate::http_error::ErrorDetail, example = json!({"error": "user_required", "detail": "linked libraries belong to a patron: sign in with your account"})),
         (status = 404, description = "The patron has no link to that library (`not_found`).", body = crate::http_error::ErrorDetail, example = json!({"error": "not_found", "detail": "no such linked library"})),
+        (status = 413, description = "The body is over 4 KiB (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "the body is at most 4096 bytes"})),
+        (status = 415, description = "The body is not sent as JSON (`invalid_request`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid_request", "detail": "send the body with Content-Type: application/json"})),
         (status = 500, description = "The library database could not be written.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
 )]
 pub async fn post_linked_library_unlink(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
-    Json(body): Json<UnlinkBody>,
+    headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     let user_id = match patron(caller) {
         Ok(user_id) => user_id,
         Err(refused) => return refused,
     };
+    let library_id = match read_body(&headers, &body, parse_patron_link_library) {
+        Ok(library_id) => library_id,
+        Err(refused) => return refused,
+    };
+    let library_id = library_id.as_str();
     let store = state.library_snapshot().await;
-    let library_id = body.library_id.trim();
     let link = match load_patron_link(&store, library_id, user_id).await {
         Ok(Some(link)) => link,
         Ok(None) => {
@@ -672,7 +801,13 @@ pub async fn post_linked_library_unlink(
         Err(err) => return crate::config_authority::events_error(err),
     };
     match retire_patron_link(&store, &link).await {
-        Ok(library_signed_out) => {
+        Ok(pending) => {
+            // Retired here already: a library that does not answer only
+            // leaves `library_signed_out` false.
+            let library_signed_out = match pending {
+                Some(pending) => pending.send().await,
+                None => false,
+            };
             tracing::info!(%library_id, user_id, library_signed_out, "a patron unlinked a library");
             Json(Unlinked {
                 library_id: library_id.to_string(),

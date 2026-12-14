@@ -847,6 +847,9 @@ const MANUAL_JSON_BODIES: &[&str] = &[
     "/api/auth/password-reset/recovery",
     "/api/auth/recovery/cancel",
     "/api/auth/recovery-policy",
+    "/api/me/linked-libraries/start",
+    "/api/me/linked-libraries/callback",
+    "/api/me/linked-libraries/unlink",
 ];
 
 /// The three refusals axum's `Json` extractor writes before a handler

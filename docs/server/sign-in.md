@@ -495,9 +495,14 @@ A patron disabled on the branch exchanges nothing, but keeps what
 crossed until they are active again. A link whose patron the branch's own
 link comes to bind is retired, since that link now carries their state.
 
-**Unlink** ends the link's session at the library when it can be reached,
-deletes the token, and deletes on the branch what crossed from the
-library. The library keeps the patron's own state there. The link also
+**Unlink** first deletes the token and, on the branch, what crossed from
+the library, then ends the link's session at the library when it can be
+reached (`library_signed_out` is true only when the library confirms
+it). A session the library still holds stays in the patron's session
+list there until it idles out or they sign it out. The library keeps
+the patron's own state there. A sign-out ends only the link it was
+meant for: a newer link made meanwhile stays, and the branch finishes
+any sign-out a restart cut short. The link also
 ends when the library revokes its session (the list then offers **Link
 again**), when the branch leaves the library, and when the patron is
 deleted.

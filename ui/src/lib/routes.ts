@@ -79,6 +79,18 @@ export function isConsentPage(page: JoinPage | null): boolean {
 }
 
 /**
+ * True for a page whose address an SSO sign-in (which leaves the SPA and
+ * comes back to `/`) must bring back: a consent page, or a patron link's
+ * callback, whose code is still waiting to be redeemed.
+ *
+ * @param page - The page, from {@link joinPage}.
+ * @returns Whether its address is kept across a sign-in.
+ */
+export function keepsAddressAcrossSignIn(page: JoinPage | null): boolean {
+  return isConsentPage(page) || page === "link-callback";
+}
+
+/**
  * Which Join a library page this document is, if any.
  *
  * @param pathname - Document pathname.

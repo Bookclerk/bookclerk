@@ -25599,7 +25599,7 @@
           {
             "name": "scope",
             "in": "query",
-            "description": "[`CLERK_SCOPE`] or [`PERSON_SYNC_SCOPE`].",
+            "description": "`library:member` ([`CLERK_SCOPE`], a library card) or `person:sync`\n([`PERSON_SYNC_SCOPE`], a patron link).",
             "required": false,
             "schema": {
               "type": "string"
@@ -28782,22 +28782,28 @@
             }
           },
           "400": {
-            "description": "This branch's address cannot take the library's answer (`invalid_address`). As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The body does not name a library (`invalid_request`), or this branch's address cannot take the library's answer (`invalid_address`).",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorDetail"
                 },
-                "example": {
-                  "detail": "this install's address must be loopback or https to sign in",
-                  "error": "invalid_address"
+                "examples": {
+                  "invalid_address": {
+                    "summary": "This branch's address cannot take the answer.",
+                    "value": {
+                      "detail": "this install's address must be loopback or https to sign in",
+                      "error": "invalid_address"
+                    }
+                  },
+                  "invalid_request": {
+                    "summary": "The body does not name a library.",
+                    "value": {
+                      "detail": "the body is not a linked library request",
+                      "error": "invalid_request"
+                    }
+                  }
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
               }
             }
           },
@@ -28864,25 +28870,31 @@
               }
             }
           },
-          "415": {
-            "description": "The request did not declare a JSON body.",
+          "413": {
+            "description": "The body is over 4 KiB (`invalid_request`).",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorDetail"
                 },
-                "example": "Expected request with `Content-Type: application/json`"
+                "example": {
+                  "detail": "the body is at most 4096 bytes",
+                  "error": "invalid_request"
+                }
               }
             }
           },
-          "422": {
-            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+          "415": {
+            "description": "The body is not sent as JSON (`invalid_request`).",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorDetail"
                 },
-                "example": "Failed to deserialize the JSON body into the target type: missing field `library_id` at line 1 column 2"
+                "example": {
+                  "detail": "send the body with Content-Type: application/json",
+                  "error": "invalid_request"
+                }
               }
             }
           },
@@ -28998,7 +29010,7 @@
             }
           },
           "400": {
-            "description": "The callback carries no code (`invalid_request`). As `text/plain`, when the body is not syntactically valid JSON.",
+            "description": "The body is not a callback, or it carries no code (`invalid_request`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -29008,12 +29020,6 @@
                   "detail": "no code",
                   "error": "invalid_request"
                 }
-              },
-              "text/plain": {
-                "schema": {
-                  "type": "string"
-                },
-                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
               }
             }
           },
@@ -29087,25 +29093,31 @@
               }
             }
           },
-          "415": {
-            "description": "The request did not declare a JSON body.",
+          "413": {
+            "description": "The body is over 4 KiB (`invalid_request`).",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorDetail"
                 },
-                "example": "Expected request with `Content-Type: application/json`"
+                "example": {
+                  "detail": "the body is at most 4096 bytes",
+                  "error": "invalid_request"
+                }
               }
             }
           },
-          "422": {
-            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+          "415": {
+            "description": "The body is not sent as JSON (`invalid_request`).",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorDetail"
                 },
-                "example": "Failed to deserialize the JSON body into the target type: code: invalid type: integer `1`, expected a string at line 1 column 9"
+                "example": {
+                  "detail": "send the body with Content-Type: application/json",
+                  "error": "invalid_request"
+                }
               }
             }
           },
@@ -29212,7 +29224,7 @@
         },
         "responses": {
           "200": {
-            "description": "The link and what crossed on it are gone here; `library_signed_out` says whether the library ended its session too.",
+            "description": "The link and what crossed on it are gone here; `library_signed_out` says whether the library confirmed its session is gone there too.",
             "content": {
               "application/json": {
                 "schema": {
@@ -29222,13 +29234,16 @@
             }
           },
           "400": {
-            "description": "The body is not syntactically valid JSON.",
+            "description": "The body does not name a library (`invalid_request`).",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorDetail"
                 },
-                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+                "example": {
+                  "detail": "the body is not a linked library request",
+                  "error": "invalid_request"
+                }
               }
             }
           },
@@ -29295,25 +29310,31 @@
               }
             }
           },
-          "415": {
-            "description": "The request did not declare a JSON body.",
+          "413": {
+            "description": "The body is over 4 KiB (`invalid_request`).",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorDetail"
                 },
-                "example": "Expected request with `Content-Type: application/json`"
+                "example": {
+                  "detail": "the body is at most 4096 bytes",
+                  "error": "invalid_request"
+                }
               }
             }
           },
-          "422": {
-            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+          "415": {
+            "description": "The body is not sent as JSON (`invalid_request`).",
             "content": {
-              "text/plain": {
+              "application/json": {
                 "schema": {
-                  "type": "string"
+                  "$ref": "#/components/schemas/ErrorDetail"
                 },
-                "example": "Failed to deserialize the JSON body into the target type: missing field `library_id` at line 1 column 2"
+                "example": {
+                  "detail": "send the body with Content-Type: application/json",
+                  "error": "invalid_request"
+                }
               }
             }
           },
@@ -65212,7 +65233,7 @@
           },
           "scope": {
             "type": "string",
-            "description": "[`CLERK_SCOPE`] or [`PERSON_SYNC_SCOPE`].",
+            "description": "`library:member` ([`CLERK_SCOPE`], a library card) or `person:sync`\n([`PERSON_SYNC_SCOPE`], a patron link).",
             "example": "library:member",
             "nullable": true
           },
@@ -71841,8 +71862,7 @@
             "example": "access_denied",
             "nullable": true
           }
-        },
-        "additionalProperties": false
+        }
       },
       "LinkStartBody": {
         "type": "object",
@@ -71856,8 +71876,7 @@
             "description": "A library this branch joined.",
             "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
           }
-        },
-        "additionalProperties": false
+        }
       },
       "LinkStarted": {
         "type": "object",
@@ -88801,8 +88820,7 @@
             "description": "The library to unlink.",
             "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
           }
-        },
-        "additionalProperties": false
+        }
       },
       "Unlinked": {
         "type": "object",
@@ -88819,7 +88837,7 @@
           },
           "library_signed_out": {
             "type": "boolean",
-            "description": "Whether the library ended the link's session too. False when it\ncould not be reached: the session then stays in the patron's\nsession list there until it idles out or they sign it out.",
+            "description": "True when the library confirmed the link's session is gone there.\nFalse when it gave no such confirmation (it could not be reached,\nor the link had already ended): a session it still holds stays in\nthe patron's session list there until it idles out or they sign it\nout.",
             "example": true
           }
         }

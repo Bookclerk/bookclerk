@@ -104,7 +104,7 @@ export function LinkedLibrariesSection() {
       setNotice(
         done.library_signed_out
           ? `Unlinked ${library.name}. What crossed from it is gone from here.`
-          : `Unlinked ${library.name} here, but the library couldn't be reached: end the "Linked account" session in your settings there.`,
+          : `Unlinked ${library.name} here. The library didn't confirm it ended the link: if a "Linked account" session still shows in your settings there, end it.`,
       );
       await refresh();
     } catch (err) {

@@ -199,6 +199,15 @@ impl PersonPass {
         more: bool,
     ) -> anyhow::Result<Step> {
         self.pushes += 1;
+        // Paused or signed out since the page went: nothing more is sent.
+        // A paused card keeps its link, so the page the library stored is
+        // confirmed and not sent again; a signed-out one was forgotten.
+        if !self.still_bound(library).await? {
+            if self.holder.paused(library).await? {
+                library.person_outbox_page(&self.link, next).await?;
+            }
+            return Ok(Step::Done);
+        }
         if !more || self.pushes >= MAX_PAGES_PER_PASS {
             library.person_outbox_page(&self.link, next).await?;
             return self.pull(library).await;

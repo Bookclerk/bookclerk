@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { JoinShell } from "@/components/JoinShell";
 import { Button } from "@/components/ui/button";
+import { ApiError } from "@/lib/api";
 import { clerkCallbackRetryable } from "@/lib/clerk";
 import {
   finishLibraryLink,
@@ -12,8 +13,11 @@ import {
 type Phase =
   | { kind: "working" }
   | { kind: "linked"; library: string }
-  /** `retry`: the request got no answer, so the same code may be sent again. */
-  | { kind: "failed"; message: string; retry: boolean };
+  /**
+   * `retry`: the request got no answer, so the same code may be sent again.
+   * `unknown`: an earlier try got no answer, so the link may exist.
+   */
+  | { kind: "failed"; message: string; retry: boolean; unknown?: boolean };
 
 /** Props for {@link LinkCallbackPage}. */
 export interface LinkCallbackPageProps {
@@ -36,18 +40,28 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
   const sent = useRef(false);
   // The callback, kept for Try again.
   const pending = useRef<LinkCallback | null>(null);
+  // Set once a try got no answer: the daemon may have linked it then.
+  const unanswered = useRef(false);
 
   const redeem = useCallback((callback: LinkCallback) => {
     setPhase({ kind: "working" });
     void finishLibraryLink(callback)
       .then((library) => setPhase({ kind: "linked", library: library.name }))
-      .catch((err: unknown) =>
+      .catch((err: unknown) => {
+        const retry = clerkCallbackRetryable(err);
+        // A try whose answer was lost may have linked the library and
+        // used the code, so a later "already used" is no sign it failed.
+        const unknown = unanswered.current && !retry;
+        if (!(err instanceof ApiError)) unanswered.current = true;
         setPhase({
           kind: "failed",
-          message: linkErrorMessage(err, "Could not link the library."),
-          retry: clerkCallbackRetryable(err),
-        }),
-      );
+          message: unknown
+            ? "The library may already be linked: an earlier try got no answer. Check Linked libraries in Settings → Account before starting again."
+            : linkErrorMessage(err, "Could not link the library."),
+          retry,
+          unknown,
+        });
+      });
   }, []);
 
   useEffect(() => {
@@ -78,7 +92,10 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
 
   if (phase.kind === "failed") {
     return (
-      <JoinShell title="Could not link the library" lead={phase.message}>
+      <JoinShell
+        title={phase.unknown ? "The link may already be made" : "Could not link the library"}
+        lead={phase.message}
+      >
         <div className="flex gap-2">
           {phase.retry && pending.current ? (
             <Button

@@ -157,6 +157,14 @@ describe("card requests", () => {
     expect(clerkErrorMessage(err, "x")).toMatch(/already a branch of that library/);
     expect(clerkCallbackRetryable(err)).toBe(false);
   });
+
+  it("let a callback be sent again only when it was never handled", () => {
+    expect(clerkCallbackRetryable(new TypeError("network"))).toBe(true);
+    expect(
+      clerkCallbackRetryable(new ApiError(503, "x", { code: "session_check_unavailable" })),
+    ).toBe(true);
+    expect(clerkCallbackRetryable(new ApiError(410, "x", { code: "join_expired" }))).toBe(false);
+  });
 });
 
 describe("clerkRequestFailure", () => {

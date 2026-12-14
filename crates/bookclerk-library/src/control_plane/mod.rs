@@ -314,9 +314,9 @@ pub use output::{
 };
 pub use ownership::{nodes_owned_by, set_node_owner, verify_node_owner};
 pub use patron_links::{
-    forget_patron_link, list_patron_links, load_patron_card, load_patron_link, patron_link_refusal,
-    patron_links_of, patron_person_link, record_patron_link, sign_out_patron_link, NewPatronLink,
-    PatronLink, PatronLinkState, PATRON_CARD_NAME,
+    finish_signed_out_patron_links, forget_patron_link, list_patron_links, load_patron_card,
+    load_patron_link, patron_link_refusal, patron_links_of, patron_person_link, record_patron_link,
+    sign_out_patron_link, NewPatronLink, PatronLink, PatronLinkState, PATRON_CARD_NAME,
 };
 pub use patron_scope::{
     assigned_patron_scope, default_patron_scope, default_work_scope, load_default_patron_scope,

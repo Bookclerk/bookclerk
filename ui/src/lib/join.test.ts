@@ -94,6 +94,10 @@ describe("approve return", () => {
     expect(takeApproveReturn()).toBe("/join/approve?client_id=bookclerk-branch");
     rememberApproveReturn("/clerk/approve/?client_id=bookclerk-clerk");
     expect(takeApproveReturn()).toBe("/clerk/approve/?client_id=bookclerk-clerk");
+    rememberApproveReturn("/linked-libraries/callback?code=c&state=s");
+    expect(takeApproveReturn()).toBe("/linked-libraries/callback?code=c&state=s");
+    rememberApproveReturn("/linked-libraries/callbacks?code=c");
+    expect(takeApproveReturn()).toBeNull();
     rememberApproveReturn("/clerk/approver?client_id=bookclerk-clerk");
     expect(takeApproveReturn()).toBeNull();
     rememberApproveReturn("/settings?x=1");

@@ -52,9 +52,10 @@ export interface Unlinked {
   /** The library id. */
   library_id: string;
   /**
-   * Whether the library ended the link's session too. False when it could
-   * not be reached: the session then stays in the patron's session list
-   * there until it idles out or they end it.
+   * True when the library confirmed the link's session is gone there.
+   * False when it gave no such confirmation (unreachable, or the link had
+   * already ended): a session it still holds stays in the patron's session
+   * list there until it idles out or they end it.
    */
   library_signed_out: boolean;
 }

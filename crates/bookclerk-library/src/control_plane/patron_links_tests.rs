@@ -127,7 +127,7 @@ async fn round_trip(store: &LibraryStore) {
         Err(LibraryError::Conflict(_))
     ));
     // Once signed out, the patron links another account.
-    sign_out_patron_link(store, "alpha", patron.id)
+    sign_out_patron_link(store, "alpha", patron.id, &held.created_at)
         .await
         .unwrap()
         .expect("the link");
@@ -136,8 +136,20 @@ async fn round_trip(store: &LibraryStore) {
         .unwrap();
     assert_eq!(relinked.remote_user_id, 10);
     assert!(relinked.is_active());
+    // A stale sign-out (an older generation) leaves the new link alone.
+    assert!(
+        sign_out_patron_link(store, "alpha", patron.id, &held.created_at)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(load_patron_link(store, "alpha", patron.id)
+        .await
+        .unwrap()
+        .expect("the link")
+        .is_active());
     // A signed-out link gives way to another patron of the same account.
-    sign_out_patron_link(store, "alpha", patron.id)
+    sign_out_patron_link(store, "alpha", patron.id, &relinked.created_at)
         .await
         .unwrap()
         .expect("the link");
@@ -149,14 +161,16 @@ async fn round_trip(store: &LibraryStore) {
         .await
         .unwrap()
         .is_none());
-    let out = sign_out_patron_link(store, "alpha", other.id)
+    let out = sign_out_patron_link(store, "alpha", other.id, &taken.created_at)
         .await
         .unwrap()
         .expect("the link");
-    assert!(forget_patron_link(store, "alpha", out.user_id)
-        .await
-        .unwrap());
-    record_patron_link(store, &link(patron.id, 10), &card('c'))
+    assert!(
+        forget_patron_link(store, "alpha", out.user_id, &out.created_at)
+            .await
+            .unwrap()
+    );
+    let again = record_patron_link(store, &link(patron.id, 10), &card('c'))
         .await
         .unwrap();
 
@@ -167,10 +181,10 @@ async fn round_trip(store: &LibraryStore) {
         .await
         .unwrap();
     assert!(matches!(
-        forget_patron_link(store, "alpha", patron.id).await,
+        forget_patron_link(store, "alpha", patron.id, &again.created_at).await,
         Err(LibraryError::Conflict(_))
     ));
-    let out = sign_out_patron_link(store, "alpha", patron.id)
+    let out = sign_out_patron_link(store, "alpha", patron.id, &again.created_at)
         .await
         .unwrap()
         .expect("the link");
@@ -181,12 +195,61 @@ async fn round_trip(store: &LibraryStore) {
         .await
         .unwrap()
         .is_none());
-    assert!(forget_patron_link(store, "alpha", patron.id).await.unwrap());
-    assert!(list_patron_links(store).await.unwrap().is_empty());
-    assert!(sign_out_patron_link(store, "alpha", patron.id)
+    // Signing out again stores nothing new.
+    let twice = sign_out_patron_link(store, "alpha", patron.id, &again.created_at)
+        .await
+        .unwrap()
+        .expect("the link");
+    assert_eq!(twice.updated_at, out.updated_at);
+    assert_eq!(finish_signed_out_patron_links(store).await.unwrap(), 0);
+    // A clean-up that stopped half way (a token and what crossed left
+    // behind) is finished later.
+    let leftover = build_sealed_record(
+        card('g').expose().as_bytes(),
+        secret_kind::PATRON_CARD,
+        "alpha",
+        secret_account_type::USER,
+        &patron.id.to_string(),
+        PATRON_CARD_NAME,
+    )
+    .unwrap();
+    crate::secrets::upsert_secret(store.db(), &leftover)
+        .await
+        .unwrap();
+    store
+        .bind_person_link(&patron_person_link("alpha", patron.id), patron.id)
+        .await
+        .unwrap();
+    assert_eq!(finish_signed_out_patron_links(store).await.unwrap(), 1);
+    assert!(get_secret(
+        store.db(),
+        secret_kind::PATRON_CARD,
+        Some("alpha"),
+        secret_account_type::USER,
+        Some(&patron.id.to_string()),
+        PATRON_CARD_NAME,
+    )
+    .await
+    .unwrap()
+    .is_none());
+    assert!(store
+        .person_link(&patron_person_link("alpha", patron.id))
         .await
         .unwrap()
         .is_none());
+    assert_eq!(finish_signed_out_patron_links(store).await.unwrap(), 0);
+    assert!(
+        forget_patron_link(store, "alpha", patron.id, &again.created_at)
+            .await
+            .unwrap()
+    );
+    assert!(list_patron_links(store).await.unwrap().is_empty());
+    assert!(
+        sign_out_patron_link(store, "alpha", patron.id, &again.created_at)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -214,4 +277,42 @@ async fn deleted_patron(store: &LibraryStore) {
         .is_none());
     // The token went with the patron, even read for the old row.
     assert!(load_patron_card(store, &held).await.is_err());
+}
+
+#[tokio::test]
+async fn racing_links_for_one_patron_keep_one_token_and_its_row() {
+    under_every_profile!(racing_links);
+}
+
+/// Two callbacks for one patron, each for another library account: one
+/// lands, the other is refused, and the token read back is the one that
+/// landed with the row.
+async fn racing_links(store: &LibraryStore) {
+    let owner = store
+        .create_user(UserRole::Owner, Some("Owner"), None)
+        .await
+        .unwrap();
+    let patron = store
+        .create_user(UserRole::Member, Some("Pat"), None)
+        .await
+        .unwrap();
+    join(store, owner.id).await;
+    let (one, two) = (link(patron.id, 11), link(patron.id, 12));
+    let (card_one, card_two) = (card('e'), card('f'));
+    let (first, second) = tokio::join!(
+        record_patron_link(store, &one, &card_one),
+        record_patron_link(store, &two, &card_two),
+    );
+    let (held, token) = match (first, second) {
+        (Ok(held), Err(LibraryError::Conflict(_))) => (held, card('e')),
+        (Err(LibraryError::Conflict(_)), Ok(held)) => (held, card('f')),
+        other => panic!("expected one link to land: {other:?}"),
+    };
+    let stored = patron_links_of(store, patron.id).await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].remote_user_id, held.remote_user_id);
+    assert_eq!(
+        load_patron_card(store, &stored[0]).await.unwrap().expose(),
+        token.expose()
+    );
 }

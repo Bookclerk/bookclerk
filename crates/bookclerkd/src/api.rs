@@ -2790,6 +2790,10 @@ fn api_timeout_for_path(path: &str) -> Duration {
         "/api/me/linked-libraries/start" | "/api/me/linked-libraries/callback" => {
             Duration::from_secs(45)
         }
+        // Unlinking retires the link here first, then asks the library to
+        // end its session (bounded by the clerk call's 10 s), so the answer
+        // can say whether it did.
+        "/api/me/linked-libraries/unlink" => Duration::from_secs(20),
         // Reading a library dials it (connect and request timeouts in
         // `bookclerk_node_client::endpoint`), so an unreachable one is
         // answered as `unreachable` rather than cut off.

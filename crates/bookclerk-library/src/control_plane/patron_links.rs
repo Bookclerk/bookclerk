@@ -19,23 +19,29 @@
 //! [`LibraryCard`], a zeroizing buffer whose `Debug` output is redacted.
 
 use chrono::{SecondsFormat, Utc};
-use sea_orm::sea_query::{Expr, OnConflict};
-use sea_orm::{ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use serde::Serialize;
 
-use crate::control_plane::{load_library_link, sea_probe, Bump, LibraryCard, LiveTopic};
+use crate::control_plane::{batch, bump, load_library_link, Bump, LibraryCard, LiveTopic};
 use crate::entities::patron_links;
 use crate::error::{LibraryError, Result};
 use crate::models::UserStatus;
 use crate::secrets::{
-    build_sealed_record, delete_secret, get_secret, secret_account_type, secret_kind,
-    unseal_secret, upsert_secret,
+    build_sealed_record, get_secret, secret_account_type, secret_kind, unseal_secret,
 };
 use crate::store::LibraryStore;
 use crate::EntityKind;
 
 /// `encrypted_secrets.name` of a patron link's token.
 pub const PATRON_CARD_NAME: &str = "patron_link";
+
+/// Why a link to an account another patron here already linked is refused.
+const TAKEN: &str = "another patron here already linked that account on the library";
+
+/// Why a link is refused when another link of the patron, or another
+/// patron's link to the account, landed while this one was recorded.
+const LINKED_MEANWHILE: &str =
+    "that library account was linked here a moment ago: unlink it first to link again";
 
 /// Whether this install still holds a patron link's token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -169,9 +175,10 @@ pub async fn patron_link_refusal(
 /// Seals `card` and records the patron's link as active, replacing an
 /// earlier link of the same patron to the same library.
 ///
-/// The token row is written first, so a link row never names a token
-/// that is not stored. A link to another account on the library than
-/// before forgets what the earlier one brought here.
+/// The token and the row land in one guarded batch, so a link row never
+/// names a token that is not stored, and of two records racing for one
+/// patron or one account only the first lands. A link to another account
+/// on the library than before forgets what the earlier one brought here.
 ///
 /// # Errors
 ///
@@ -211,27 +218,17 @@ pub async fn record_patron_link(
             "your account is already linked to that library: unlink it first".into(),
         ));
     }
-    // Another patron's signed-out link to the same account holds no token
-    // and no queue: it gives way.
-    patron_links::Entity::delete_many()
-        .filter(patron_links::Column::LibraryId.eq(link.library_id.as_str()))
-        .filter(patron_links::Column::RemoteUserId.eq(link.remote_user_id))
-        .filter(patron_links::Column::UserId.ne(link.user_id))
-        .filter(patron_links::Column::State.eq(PatronLinkState::SignedOut.as_str()))
-        .exec(store.db())
-        .await?;
     // The library keeps one queue per account and branch; a second patron
     // here reading it would take records meant for the first.
     let taken = patron_links::Entity::find()
         .filter(patron_links::Column::LibraryId.eq(link.library_id.as_str()))
         .filter(patron_links::Column::RemoteUserId.eq(link.remote_user_id))
         .filter(patron_links::Column::UserId.ne(link.user_id))
+        .filter(patron_links::Column::State.eq(PatronLinkState::Active.as_str()))
         .one(store.db())
         .await?;
     if taken.is_some() {
-        return Err(LibraryError::Conflict(
-            "another patron here already linked that account on the library".into(),
-        ));
+        return Err(LibraryError::Conflict(TAKEN.into()));
     }
     let account = link.user_id.to_string();
     let record = build_sealed_record(
@@ -242,56 +239,115 @@ pub async fn record_patron_link(
         &account,
         PATRON_CARD_NAME,
     )?;
-    upsert_secret(store.db(), &record).await?;
-    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
-    let row = patron_links::ActiveModel {
-        library_id: Set(link.library_id.clone()),
-        user_id: Set(link.user_id),
-        remote_user_id: Set(link.remote_user_id),
-        display_name: Set(link.display_name.clone()),
-        state: Set(PatronLinkState::Active.as_str().into()),
-        created_at: Set(now.clone()),
-        updated_at: Set(now),
-    };
-    let insert = patron_links::Entity::insert(row).on_conflict(
-        OnConflict::columns([
-            patron_links::Column::LibraryId,
-            patron_links::Column::UserId,
-        ])
-        .update_columns([
-            patron_links::Column::RemoteUserId,
-            patron_links::Column::DisplayName,
-            patron_links::Column::State,
-            patron_links::Column::CreatedAt,
-            patron_links::Column::UpdatedAt,
-        ])
-        .to_owned(),
-    );
-    if let Err(err) = store
-        .exec_bumped(insert, LiveTopic::Libraries, Bump::Always)
-        .await
-    {
-        // No row names the token (an earlier row of this patron is signed
-        // out and holds none): drop it rather than keep it unnamed.
-        let _ = delete_secret(
-            store.db(),
-            secret_kind::PATRON_CARD,
-            Some(&link.library_id),
-            secret_account_type::USER,
-            Some(&account),
-            PATRON_CARD_NAME,
-        )
-        .await;
-        return Err(err);
-    }
+    // What an earlier link of this patron to another account brought here
+    // goes first: the link is signed out, so nothing reads it, and the
+    // write below then commits nothing that a later read could undo.
     if previous.is_some_and(|prev| prev.remote_user_id != link.remote_user_id) {
         store
             .forget_person_link(&patron_person_link(&link.library_id, link.user_id))
             .await?;
     }
-    load_patron_link(store, &link.library_id, link.user_id)
-        .await?
-        .ok_or_else(|| LibraryError::not_found(EntityKind::PatronLink, &link.library_id))
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
+    // One batch, every write guarded by the same check, so two callbacks
+    // racing for one patron cannot pair one's token with the other's row:
+    // the first to land makes the link active and the second changes
+    // nothing. A signed-out row (this patron's earlier one, or another
+    // patron's for the same account) holds no token and no queue: it
+    // gives way.
+    let guard = "NOT EXISTS (SELECT 1 FROM patron_links \
+                 WHERE library_id = ? AND user_id = ? AND state = 'active') \
+                 AND NOT EXISTS (SELECT 1 FROM patron_links \
+                 WHERE library_id = ? AND remote_user_id = ? AND user_id <> ? \
+                 AND state = 'active')";
+    let guard_params = [
+        batch::text(&link.library_id),
+        batch::int(link.user_id),
+        batch::text(&link.library_id),
+        batch::int(link.remote_user_id),
+        batch::int(link.user_id),
+    ];
+    let guard_it = |statement| batch::guarded(statement, guard, &guard_params);
+    let statements = vec![
+        guard_it(batch::exec(
+            "DELETE FROM patron_links WHERE library_id = ? \
+             AND (user_id = ? OR remote_user_id = ?) AND state = 'signed_out'",
+            vec![
+                batch::text(&link.library_id),
+                batch::int(link.user_id),
+                batch::int(link.remote_user_id),
+            ],
+        ))?,
+        guard_it(batch::exec(
+            "DELETE FROM encrypted_secrets \
+             WHERE kind = ? AND provider = ? AND account_type = ? \
+               AND account_id = ? AND name = ?",
+            vec![
+                batch::text(&record.kind),
+                batch::text_opt(record.provider.as_deref()),
+                batch::text(&record.account_type),
+                batch::text_opt(record.account_id.as_deref()),
+                batch::text(&record.name),
+            ],
+        ))?,
+        guard_it(batch::exec(
+            "INSERT INTO encrypted_secrets (\
+                kind, provider, account_type, account_id, name, format, ciphertext, \
+                kdf_algorithm, kdf_salt, kdf_m_cost, kdf_t_cost, kdf_p_cost, \
+                cipher_algorithm, cipher_nonce, created_at, updated_at\
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                batch::text(&record.kind),
+                batch::text_opt(record.provider.as_deref()),
+                batch::text(&record.account_type),
+                batch::text_opt(record.account_id.as_deref()),
+                batch::text(&record.name),
+                batch::text(&record.format),
+                batch::blob(&record.ciphertext),
+                batch::text_opt(record.kdf_algorithm.as_deref()),
+                batch::blob_opt(record.kdf_salt.as_deref()),
+                batch::int_opt(record.kdf_m_cost.map(i64::from)),
+                batch::int_opt(record.kdf_t_cost.map(i64::from)),
+                batch::int_opt(record.kdf_p_cost.map(i64::from)),
+                batch::text_opt(record.cipher_algorithm.as_deref()),
+                batch::blob_opt(record.cipher_nonce.as_deref()),
+                batch::text(&now),
+                batch::text(&now),
+            ],
+        ))?,
+        // Last: the row it adds is what the guard reads.
+        guard_it(batch::exec(
+            "INSERT INTO patron_links (\
+                library_id, user_id, remote_user_id, display_name, state, created_at, updated_at\
+             ) VALUES (?, ?, ?, ?, 'active', ?, ?)",
+            vec![
+                batch::text(&link.library_id),
+                batch::int(link.user_id),
+                batch::int(link.remote_user_id),
+                batch::text_opt(link.display_name.as_deref()),
+                batch::text(&now),
+                batch::text(&now),
+            ],
+        ))?,
+        bump(LiveTopic::Libraries),
+    ];
+    let operation_id = format!("patron-link-record-{}", uuid::Uuid::new_v4());
+    let reply = store
+        .execute_host_batch(batch::request(&operation_id, statements))
+        .await?;
+    if batch::rows_affected(&reply, 3) == 0 {
+        // Another callback for this patron, or another patron for this
+        // account, linked first.
+        return Err(LibraryError::Conflict(LINKED_MEANWHILE.into()));
+    }
+    Ok(PatronLink {
+        library_id: link.library_id.clone(),
+        user_id: link.user_id,
+        remote_user_id: link.remote_user_id,
+        display_name: link.display_name.clone(),
+        state: PatronLinkState::Active,
+        created_at: now.clone(),
+        updated_at: now,
+    })
 }
 
 /// Every patron link, oldest first.
@@ -386,9 +442,15 @@ pub async fn load_patron_card(store: &LibraryStore, link: &PatronLink) -> Result
     LibraryCard::new(token)
 }
 
-/// Marks a patron link signed out, deletes its token, and forgets what
-/// the patron's state brought here over it. Answers the link as it now
-/// stands, or `None` when there is no such link.
+/// Marks the patron link created at `created_at` signed out, deletes its
+/// token, and forgets what the patron's state brought here over it.
+/// Answers the link as it now stands, or `None` when there is no such
+/// link or a newer one replaced it.
+///
+/// The state and the token change in one batch, and only for the link
+/// generation the caller read (`created_at`), so a stale call never
+/// signs out a link made since. Forgetting what crossed runs after; if
+/// it fails, [`finish_signed_out_patron_links`] does it again.
 ///
 /// Used when the library ends the link (close 4401 or a 401 answer), when
 /// the branch leaves the library, and when the patron unlinks.
@@ -400,52 +462,125 @@ pub async fn sign_out_patron_link(
     store: &LibraryStore,
     library_id: &str,
     user_id: i64,
+    created_at: &str,
 ) -> Result<Option<PatronLink>> {
-    let Some(mut link) = load_patron_link(store, library_id, user_id).await? else {
+    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
+    let account = user_id.to_string();
+    let statements = vec![
+        batch::exec(
+            "UPDATE patron_links SET state = 'signed_out', updated_at = ? \
+             WHERE library_id = ? AND user_id = ? AND created_at = ? AND state = 'active'",
+            vec![
+                batch::text(&now),
+                batch::text(library_id),
+                batch::int(user_id),
+                batch::text(created_at),
+            ],
+        ),
+        batch::guarded(
+            batch::exec(
+                "DELETE FROM encrypted_secrets \
+                 WHERE kind = ? AND provider = ? AND account_type = ? \
+                   AND account_id = ? AND name = ?",
+                vec![
+                    batch::text(secret_kind::PATRON_CARD),
+                    batch::text(library_id),
+                    batch::text(secret_account_type::USER),
+                    batch::text(&account),
+                    batch::text(PATRON_CARD_NAME),
+                ],
+            ),
+            "EXISTS (SELECT 1 FROM patron_links WHERE library_id = ? AND user_id = ? \
+             AND created_at = ? AND state = 'signed_out')",
+            &[
+                batch::text(library_id),
+                batch::int(user_id),
+                batch::text(created_at),
+            ],
+        )?,
+        bump(LiveTopic::Libraries),
+    ];
+    let operation_id = format!("patron-link-sign-out-{}", uuid::Uuid::new_v4());
+    store
+        .execute_host_batch(batch::request(&operation_id, statements))
+        .await?;
+    let Some(link) = load_patron_link(store, library_id, user_id)
+        .await?
+        .filter(|link| link.created_at == created_at)
+    else {
         return Ok(None);
     };
-    let signed_out = PatronLinkState::SignedOut.as_str();
-    let now = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
-    let update = patron_links::Entity::update_many()
-        .col_expr(patron_links::Column::State, Expr::value(signed_out))
-        .col_expr(patron_links::Column::UpdatedAt, Expr::value(now.clone()))
-        .filter(patron_links::Column::LibraryId.eq(library_id))
-        .filter(patron_links::Column::UserId.eq(user_id));
-    let probe = patron_links::Entity::find()
-        .filter(patron_links::Column::LibraryId.eq(library_id))
-        .filter(patron_links::Column::UserId.eq(user_id))
-        .filter(patron_links::Column::State.ne(signed_out));
-    // State first: a signed-out link is never dialed, even if a delete
-    // below fails.
-    store
-        .exec_bumped(
-            update,
-            LiveTopic::Libraries,
-            Bump::IfAny(sea_probe(&probe)?),
-        )
-        .await?;
-    let account = user_id.to_string();
-    delete_secret(
-        store.db(),
-        secret_kind::PATRON_CARD,
-        Some(library_id),
-        secret_account_type::USER,
-        Some(&account),
-        PATRON_CARD_NAME,
-    )
-    .await?;
-    store
-        .forget_person_link(&patron_person_link(library_id, user_id))
-        .await?;
-    if link.is_active() {
-        link.state = PatronLinkState::SignedOut;
-        link.updated_at = now;
+    if !link.is_active() {
+        store
+            .forget_person_link(&patron_person_link(library_id, user_id))
+            .await?;
     }
     Ok(Some(link))
 }
 
-/// Deletes a signed-out patron link's row, so it leaves the patron's list.
-/// Answers false when there was no such link.
+/// Finishes the clean-up of every signed-out patron link: deletes a
+/// token still stored for it and forgets what crossed on it, so a
+/// sign-out whose clean-up failed half way is completed later. Each link
+/// is tried on its own; the first error is returned after the rest ran.
+///
+/// # Returns
+///
+/// How many signed-out links had something left to clean up.
+///
+/// # Errors
+///
+/// Returns the first read or write error.
+pub async fn finish_signed_out_patron_links(store: &LibraryStore) -> Result<usize> {
+    let mut finished = 0;
+    let mut first_error = None;
+    for link in list_patron_links(store).await? {
+        if link.is_active() {
+            continue;
+        }
+        let account = link.user_id.to_string();
+        let person_link = patron_person_link(&link.library_id, link.user_id);
+        let step = async {
+            let token = get_secret(
+                store.db(),
+                secret_kind::PATRON_CARD,
+                Some(&link.library_id),
+                secret_account_type::USER,
+                Some(&account),
+                PATRON_CARD_NAME,
+            )
+            .await?;
+            let crossed = store.person_link(&person_link).await?;
+            if token.is_none() && crossed.is_none() {
+                return Ok::<bool, LibraryError>(false);
+            }
+            if token.is_some() {
+                // Only while the row read is still the signed-out one.
+                sign_out_patron_link(store, &link.library_id, link.user_id, &link.created_at)
+                    .await?;
+            } else {
+                store.forget_person_link(&person_link).await?;
+            }
+            Ok(true)
+        };
+        match step.await {
+            Ok(true) => finished += 1,
+            Ok(false) => {}
+            Err(err) => {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(finished),
+    }
+}
+
+/// Deletes the signed-out patron link created at `created_at`, so it
+/// leaves the patron's list. Answers false when there was no such link
+/// (or a newer one replaced it).
 ///
 /// # Errors
 ///
@@ -455,8 +590,12 @@ pub async fn forget_patron_link(
     store: &LibraryStore,
     library_id: &str,
     user_id: i64,
+    created_at: &str,
 ) -> Result<bool> {
-    let Some(link) = load_patron_link(store, library_id, user_id).await? else {
+    let Some(link) = load_patron_link(store, library_id, user_id)
+        .await?
+        .filter(|link| link.created_at == created_at)
+    else {
         return Ok(false);
     };
     if link.is_active() {
@@ -467,6 +606,7 @@ pub async fn forget_patron_link(
     let delete = patron_links::Entity::delete_many()
         .filter(patron_links::Column::LibraryId.eq(library_id))
         .filter(patron_links::Column::UserId.eq(user_id))
+        .filter(patron_links::Column::CreatedAt.eq(created_at))
         .filter(patron_links::Column::State.eq(PatronLinkState::SignedOut.as_str()));
     let removed = store
         .exec_bumped(delete, LiveTopic::Libraries, Bump::Always)

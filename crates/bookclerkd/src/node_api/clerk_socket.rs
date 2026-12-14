@@ -279,7 +279,7 @@ async fn answer(
         }
         CardLookup::Person(..) | CardLookup::SignedOut | CardLookup::Refused(_) => return None,
     }
-    if !frame_in_scope(scope, &asked) {
+    if !scope.allows(&asked) {
         return Some(
             LibraryFrame::Error {
                 code: ClerkSocketError::OutOfScope,
@@ -365,7 +365,7 @@ async fn run(
     // waiting (`person`).
     let mut person_commits = commit_signal::subscribe(CommitTopic::Person);
     let mut seen = read_revisions(&state).await;
-    let heard = heard_topics(scope);
+    let heard = scope.heard_topics();
     let hello = LibraryFrame::Hello {
         topics: heard.clone(),
     };
@@ -472,47 +472,6 @@ async fn run(
         if !send(&mut tx, text(&LibraryFrame::Changed { topics })).await {
             return;
         }
-    }
-}
-
-/// Whether a socket approved for `scope` may ask `asked`: a library card
-/// anything, a patron link only its person's own records and Discover
-/// picks. Every frame is named, so a new one is placed deliberately.
-///
-/// # Arguments
-///
-/// * `scope` - What the socket's token was approved for.
-/// * `asked` - The clerk's frame.
-///
-/// # Returns
-///
-/// True when the library answers it for that scope.
-fn frame_in_scope(scope: ClerkScope, asked: &ClerkFrame) -> bool {
-    match scope {
-        ClerkScope::Member => true,
-        ClerkScope::PersonSync => match asked {
-            ClerkFrame::PersonPush { .. }
-            | ClerkFrame::PersonPull { .. }
-            | ClerkFrame::DiscoverFeed { .. } => true,
-            ClerkFrame::Books { .. } | ClerkFrame::CopyGrant { .. } => false,
-        },
-    }
-}
-
-/// The topics a socket approved for `scope` hears about: a library card
-/// every topic, a patron link only its person's state.
-///
-/// # Arguments
-///
-/// * `scope` - What the socket's token was approved for.
-///
-/// # Returns
-///
-/// The topics its `hello` names and its `changed` frames may carry.
-fn heard_topics(scope: ClerkScope) -> BTreeSet<ClerkTopic> {
-    match scope {
-        ClerkScope::Member => ClerkTopic::ALL.into_iter().collect(),
-        ClerkScope::PersonSync => BTreeSet::from([ClerkTopic::Person]),
     }
 }
 

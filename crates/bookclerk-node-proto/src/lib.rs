@@ -108,6 +108,7 @@ mod keys;
 mod linked_feed;
 mod lookup;
 mod origin;
+mod patron_link;
 mod person;
 mod requests;
 mod sealed;
@@ -189,6 +190,10 @@ pub use lookup::{
     MAX_LOOKUP_IDENTIFIERS, MAX_LOOKUP_WORKS, MAX_WORK_REF_BYTES,
 };
 pub use origin::{BranchOrigin, MAX_BRANCH_ORIGIN_BYTES};
+pub use patron_link::{
+    parse_patron_link_callback, parse_patron_link_library, PatronLinkCallback,
+    MAX_PATRON_LINK_BODY_BYTES,
+};
 pub use person::{
     is_catalog_id, is_hlc_origin, parse_person_records, person_records_problem, BookmarkState,
     EntityIdentifier, EntityKind, EntityRef, FollowState, Hlc, ItemRef, PersonBatchError,

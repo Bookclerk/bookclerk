@@ -188,7 +188,8 @@ pub struct ClerkAuthorizeParams {
     /// Must be `code`.
     #[schema(example = "code")]
     pub response_type: String,
-    /// [`CLERK_SCOPE`] or [`PERSON_SYNC_SCOPE`].
+    /// `library:member` ([`CLERK_SCOPE`], a library card) or `person:sync`
+    /// ([`PERSON_SYNC_SCOPE`], a patron link).
     #[serde(default)]
     #[schema(example = "library:member")]
     pub scope: Option<String>,
