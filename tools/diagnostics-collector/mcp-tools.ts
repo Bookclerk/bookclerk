@@ -245,7 +245,8 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: "get_report",
     title: "Read one diagnostics report",
     description:
-      "Reads one report: its index facts, linked issues and a page of its events." + FORMAT_NOTE,
+      "Reads one report: its index facts, linked issues, a summary of its units of work (telemetry: the busiest series, newest failed and slowest units) and a page of its events." +
+      FORMAT_NOTE,
     inputSchema: {
       type: "object",
       properties: {

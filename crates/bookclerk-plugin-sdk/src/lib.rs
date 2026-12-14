@@ -112,6 +112,7 @@ pub use sockets::{
 };
 
 pub use bookclerk_plugin_abi::ai;
+pub use bookclerk_plugin_abi::metrics_datasets;
 pub use bookclerk_plugin_abi::observability::{
     EXTRA_ROWS_REFUSED, HOT_ROWS_AFTER_PREFIX, MAX_OBSERVABILITY_QUERY_COLUMN_BYTES,
 };
@@ -180,6 +181,10 @@ pub use bookclerk_plugin_abi::{
     AiRunParams, AiRunner, AiRunnerClient, AiTask, AiTextEmbeddingsInput, AiTextEmbeddingsOutput,
     AiTextRole, MAX_AI_EMBED_DIMENSIONS, MAX_AI_EMBED_TEXTS, MAX_AI_EMBED_TEXT_BYTES,
     MAX_AI_LANGUAGES, MAX_AI_MODELS, MAX_AI_MODEL_NAME_BYTES,
+};
+pub use bookclerk_plugin_abi::{
+    DataPoint, DataPointValue, DataPointsWritten, MetricsDataset, MetricsDatasetClient,
+    NamedMetricsDatasetBinding,
 };
 pub use bookclerk_plugin_abi::{
     DeprovisionRequest, InvocationPurpose, ProvisionGrant, ProvisionGrantKind, ProvisionRequest,

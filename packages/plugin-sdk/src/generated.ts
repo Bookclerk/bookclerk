@@ -677,6 +677,13 @@ export interface Bindings {
    * declares none or the operator has not mapped a binding.
    */
   buckets: NamedBucket[];
+  /**
+   * Named `[[metrics.datasets]]` bindings: each writes custom metrics data
+   * points into one dataset (Workers Analytics Engine's `writeDataPoint`).
+   * Empty when the manifest declares none or the operator did not grant
+   * the binding.
+   */
+  metricsDatasets: NamedMetricsDataset[];
 }
 
 /**
@@ -1652,6 +1659,37 @@ export interface NamedBucket {
    * Null when the guest does not export this capability.
    */
   bucket?: Destination | null;
+}
+
+/**
+ * `[[metrics.datasets]]` binding: writes custom metrics data points.
+ * The host checks each point against the `maxDataPoint*` limits, keeps an
+ * equitable sample past `dataPointsPerMinute`, and aggregates the kept
+ * points into OTLP metrics named `<dataset>.<double name>` with the blobs
+ * as attributes. Points are written only while observability collects
+ * metrics; otherwise the call succeeds and keeps nothing.
+ */
+export interface MetricsDataset {
+  /**
+   * Write data points, in order. A point past a per-point limit refuses
+   * the whole call (`invalid_params`) and writes none; points past
+   * `maxDataPointsPerInvocation` refuse it with `limit_exceeded`.
+   *
+   * @param points - Points to write, at most `maxDataPointsPerInvocation`.
+   * @returns {@link WriteDataPointsReply}
+   */
+  writeDataPoints(points: DataPoint[]): Promise<WriteDataPointsReply>;
+}
+
+/** One metrics dataset binding delivered on `Bindings.metricsDatasets`. */
+export interface NamedMetricsDataset {
+  /** Binding name from `plugin.toml` `[[metrics.datasets]]`. */
+  name: string;
+  /**
+   * The dataset's writer.
+   * Null when the guest does not export this capability.
+   */
+  dataset?: MetricsDataset | null;
 }
 
 /** One named durable namespace delivered on `Bindings.kv`. */
@@ -4530,7 +4568,8 @@ export interface MetadataRecord {
   /** Series the work belongs to. */
   seriesEntries: SeriesEntry[];
   /**
-   * Aggregate rating when the provider publishes one.
+   * Aggregate rating when the provider publishes one; a finite number
+   * (the host refuses an `editions` reply carrying NaN or an infinity).
    * Omitted when absent (wire zero value).
    */
   ratingOverall?: number;
@@ -5186,6 +5225,45 @@ export interface NotifyRaised {
 /** Result union of `NotificationRaiser.raise`. */
 export type NotifyRaiseReply =
   | { kind: "ok"; value: NotifyRaised } // Accepted by the router.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/**
+ * One data point, shaped like Workers Analytics Engine's
+ * `writeDataPoint({ blobs, doubles, indexes })`.
+ */
+export interface DataPoint {
+  /**
+   * Dimensions, `blob1` onwards; at most `maxDataPointBlobs`, together at
+   * most `maxDataPointBlobBytes`.
+   */
+  blobs: DataPointValue[];
+  /**
+   * Numeric values, `double1` onwards; at most `maxDataPointDoubles`, each
+   * finite.
+   */
+  doubles: number[];
+  /**
+   * The sampling key; at most `maxDataPointIndexes`, at most
+   * `maxDataPointIndexBytes`.
+   */
+  indexes: DataPointValue[];
+}
+
+/** One blob or index of a `DataPoint`. */
+export type DataPointValue =
+  | { kind: "null" } // No value (JavaScript `null`).
+  | { kind: "text"; value: string } // A UTF-8 string.
+  | { kind: "bytes"; value: Uint8Array }; // Bytes (JavaScript `ArrayBuffer`).
+
+/** Success payload of `MetricsDataset.writeDataPoints`. */
+export interface DataPointsWritten {
+  /** Points accepted: kept, sampled out, or dropped because metrics are off. */
+  accepted: number;
+}
+
+/** Result union of `MetricsDataset.writeDataPoints`. */
+export type WriteDataPointsReply =
+  | { kind: "ok"; value: DataPointsWritten } // The points were accepted.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /** One model an `ai` plugin serves. */

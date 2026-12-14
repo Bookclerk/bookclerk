@@ -233,6 +233,26 @@ export class CapnpMessage {
     this.writeListPointer(ptrWord, target, sizeCode, count);
   }
 
+  /**
+   * Writes a `List(Float64)` (element size 8 bytes) at `ptrWord`.
+   *
+   * @param ptrWord - Word of the list pointer.
+   * @param values - The values, little-endian IEEE 754.
+   */
+  setFloat64List(ptrWord: number, values: readonly number[]): void {
+    const count = values.length;
+    if (count === 0) {
+      this.writeListPointer(ptrWord, ptrWord + 1, 5, 0);
+      return;
+    }
+    const target = this.alloc(count);
+    const view = new DataView(this.buf.buffer, this.buf.byteOffset + target * WORD);
+    for (let i = 0; i < count; i++) {
+      view.setFloat64(i * 8, values[i]!, true);
+    }
+    this.writeListPointer(ptrWord, target, 5, count);
+  }
+
   setBoolList(ptrWord: number, values: readonly boolean[]): void {
     const count = values.length;
     if (count === 0) {
@@ -383,6 +403,10 @@ export class CapnpStruct {
 
   setUint32List(pointerIndex: number, values: readonly number[]): void {
     this.msg.setUintList(this.pointerWord(pointerIndex), values, 4);
+  }
+
+  setFloat64List(pointerIndex: number, values: readonly number[]): void {
+    this.msg.setFloat64List(this.pointerWord(pointerIndex), values);
   }
 
   initStructList(
@@ -648,6 +672,26 @@ export class CapnpReader {
     return out;
   }
 
+  /**
+   * Reads a `List(Float64)` at `ptrWord`.
+   *
+   * @param ptrWord - Word of the list pointer.
+   * @returns The values; `[]` for a null or empty list.
+   */
+  readFloat64List(ptrWord: number): number[] {
+    const lp = this.listPointer(ptrWord, 5);
+    if (lp === null || lp.length === 0) {
+      return [];
+    }
+    this.visit(lp.target, lp.length);
+    const base = this.segOff + lp.target * WORD;
+    const out: number[] = [];
+    for (let i = 0; i < lp.length; i++) {
+      out.push(this.view.getFloat64(base + i * 8, true));
+    }
+    return out;
+  }
+
   readBoolList(ptrWord: number): boolean[] {
     const lp = this.listPointer(ptrWord, 1);
     if (lp === null || lp.length === 0) {
@@ -839,6 +883,11 @@ export class StructReader {
   getUint32List(pointerIndex: number): number[] {
     const ptr = this.pointerWord(pointerIndex);
     return ptr === null ? [] : this.reader.readUintList(ptr, 4);
+  }
+
+  getFloat64List(pointerIndex: number): number[] {
+    const ptr = this.pointerWord(pointerIndex);
+    return ptr === null ? [] : this.reader.readFloat64List(ptr);
   }
 
   getStructList(pointerIndex: number, dataWords: number, pointerWords: number): StructReader[] {

@@ -81,6 +81,7 @@ mod instance_bindings;
 mod jail;
 mod kv_binding;
 mod manifest;
+pub mod metrics_dataset;
 mod model_delivery;
 mod notify_raiser;
 mod on_demand;

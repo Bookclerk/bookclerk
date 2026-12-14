@@ -727,6 +727,9 @@ def _write_bindings(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     items = s.init_struct_list(17, len(v["buckets"]), 0, 2)
     for item, elem in zip(items, v["buckets"], strict=True):
         _named_bucket_codec.write(item, elem, caps)
+    items = s.init_struct_list(18, len(v["metricsDatasets"]), 0, 2)
+    for item, elem in zip(items, v["metricsDatasets"], strict=True):
+        _named_metrics_dataset_codec.write(item, elem, caps)
 
 
 def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
@@ -741,6 +744,7 @@ def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
         "hostEnv": [_host_value_codec.read(item, caps) for item in s.get_struct_list(15, 0, 2)],
         "hostFiles": [_host_value_codec.read(item, caps) for item in s.get_struct_list(16, 0, 2)],
         "buckets": [_named_bucket_codec.read(item, caps) for item in s.get_struct_list(17, 0, 2)],
+        "metricsDatasets": [_named_metrics_dataset_codec.read(item, caps) for item in s.get_struct_list(18, 0, 2)],
     }
     events = caps.import_cap(s.get_cap_index(3))
     if not (events is None):
@@ -769,8 +773,8 @@ def _read_bindings(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_bindings_codec = _Codec(0, 18, _write_bindings, _read_bindings)
-"""Wire codec for ``Bindings`` (0 data words, 18 pointers)."""
+_bindings_codec = _Codec(0, 19, _write_bindings, _read_bindings)
+"""Wire codec for ``Bindings`` (0 data words, 19 pointers)."""
 
 
 def _write_host_value(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -2150,6 +2154,27 @@ def _read_named_bucket(s: _StructReader, caps: _CapTable) -> Any:
 
 _named_bucket_codec = _Codec(0, 2, _write_named_bucket, _read_named_bucket)
 """Wire codec for ``NamedBucket`` (0 data words, 2 pointers)."""
+
+
+def _write_named_metrics_dataset(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["name"])
+    if v.get("dataset") is not None:
+        if v["dataset"] is not None:
+            s.set_cap(1, caps.export_cap(v["dataset"]))
+
+
+def _read_named_metrics_dataset(s: _StructReader, caps: _CapTable) -> Any:
+    out: dict[str, Any] = {
+        "name": s.get_text(0),
+    }
+    dataset = caps.import_cap(s.get_cap_index(1))
+    if not (dataset is None):
+        out["dataset"] = dataset
+    return out
+
+
+_named_metrics_dataset_codec = _Codec(0, 2, _write_named_metrics_dataset, _read_named_metrics_dataset)
+"""Wire codec for ``NamedMetricsDataset`` (0 data words, 2 pointers)."""
 
 
 def _write_named_kv(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -6278,6 +6303,96 @@ _notify_raise_reply_codec = _Codec(1, 1, _write_notify_raise_reply, _read_notify
 """Wire codec for ``NotifyRaiseReply`` (1 data words, 1 pointers)."""
 
 
+def _write_data_point(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["blobs"]), 1, 1)
+    for item, elem in zip(items, v["blobs"], strict=True):
+        _data_point_value_codec.write(item, elem, caps)
+    s.set_f64_list(1, v["doubles"])
+    items = s.init_struct_list(2, len(v["indexes"]), 1, 1)
+    for item, elem in zip(items, v["indexes"], strict=True):
+        _data_point_value_codec.write(item, elem, caps)
+
+
+def _read_data_point(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "blobs": [_data_point_value_codec.read(item, caps) for item in s.get_struct_list(0, 1, 1)],
+        "doubles": s.get_f64_list(1),
+        "indexes": [_data_point_value_codec.read(item, caps) for item in s.get_struct_list(2, 1, 1)],
+    }
+
+
+_data_point_codec = _Codec(0, 3, _write_data_point, _read_data_point)
+"""Wire codec for ``DataPoint`` (0 data words, 3 pointers)."""
+
+
+def _write_data_point_value(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "null":
+        s.set_u16(0, 0)
+    elif kind == "text":
+        s.set_u16(0, 1)
+        s.set_text(0, v["value"])
+    elif kind == "bytes":
+        s.set_u16(0, 2)
+        s.set_data(0, v["value"])
+    else:
+        raise ValueError(f"unknown DataPointValue union member: {kind}")
+
+
+def _read_data_point_value(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "null"}
+    elif disc == 1:
+        return {"kind": "text", "value": s.get_text(0)}
+    elif disc == 2:
+        return {"kind": "bytes", "value": s.get_data(0)}
+    raise ValueError(f"unknown DataPointValue union member: {disc}")
+
+
+_data_point_value_codec = _Codec(1, 1, _write_data_point_value, _read_data_point_value)
+"""Wire codec for ``DataPointValue`` (1 data words, 1 pointers)."""
+
+
+def _write_data_points_written(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u32(0, v["accepted"])
+
+
+def _read_data_points_written(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "accepted": s.get_u32(0),
+    }
+
+
+_data_points_written_codec = _Codec(1, 0, _write_data_points_written, _read_data_points_written)
+"""Wire codec for ``DataPointsWritten`` (1 data words, 0 pointers)."""
+
+
+def _write_write_data_points_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _data_points_written_codec.write(s.init_struct(0, 1, 0), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown WriteDataPointsReply union member: {kind}")
+
+
+def _read_write_data_points_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _data_points_written_codec.read(s.get_struct(0, 1, 0), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown WriteDataPointsReply union member: {disc}")
+
+
+_write_data_points_reply_codec = _Codec(1, 1, _write_write_data_points_reply, _read_write_data_points_reply)
+"""Wire codec for ``WriteDataPointsReply`` (1 data words, 1 pointers)."""
+
+
 def _write_ai_model(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["modelId"])
     s.set_u16(0, _ord(A.AI_TASKS, v["task"], "AiTask"))
@@ -9910,6 +10025,37 @@ _kv_namespace_list_results_codec = _Codec(0, 1, _write_kv_namespace_list_results
 """Wire codec for ``KvNamespaceListResults`` (0 data words, 1 pointers)."""
 
 
+def _write_metrics_dataset_write_data_points_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["points"]), 0, 3)
+    for item, elem in zip(items, v["points"], strict=True):
+        _data_point_codec.write(item, elem, caps)
+
+
+def _read_metrics_dataset_write_data_points_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "points": [_data_point_codec.read(item, caps) for item in s.get_struct_list(0, 0, 3)],
+    }
+
+
+_metrics_dataset_write_data_points_params_codec = _Codec(0, 1, _write_metrics_dataset_write_data_points_params, _read_metrics_dataset_write_data_points_params)
+"""Wire codec for ``MetricsDatasetWriteDataPointsParams`` (0 data words, 1 pointers)."""
+
+
+def _write_metrics_dataset_write_data_points_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _write_data_points_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_metrics_dataset_write_data_points_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _write_data_points_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_metrics_dataset_write_data_points_results_codec = _Codec(0, 1, _write_metrics_dataset_write_data_points_results, _read_metrics_dataset_write_data_points_results)
+"""Wire codec for ``MetricsDatasetWriteDataPointsResults`` (0 data words, 1 pointers)."""
+
+
 def _write_sockets_connect_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("request") is not None:
         _socket_connect_request_codec.write(s.init_struct(0, 0, 7), v["request"], caps)
@@ -13127,13 +13273,13 @@ def _write_plugin_worker_open_params(s: _CapnpStruct, v: Any, caps: _CapTable) -
     if v.get("invocation") is not None:
         _invocation_codec.write(s.init_struct(0, 2, 4), v["invocation"], caps)
     if v.get("bindings") is not None:
-        _bindings_codec.write(s.init_struct(1, 0, 18), v["bindings"], caps)
+        _bindings_codec.write(s.init_struct(1, 0, 19), v["bindings"], caps)
 
 
 def _read_plugin_worker_open_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "invocation": _invocation_codec.read(s.get_struct(0, 2, 4), caps),
-        "bindings": _bindings_codec.read(s.get_struct(1, 0, 18), caps),
+        "bindings": _bindings_codec.read(s.get_struct(1, 0, 19), caps),
     }
 
 

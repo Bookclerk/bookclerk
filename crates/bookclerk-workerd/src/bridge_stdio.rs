@@ -191,6 +191,7 @@ impl WorkerdRoot {
             queues: BTreeMap::new(),
             kv: BTreeMap::new(),
             buckets: BTreeMap::new(),
+            metrics_datasets: BTreeMap::new(),
             sockets: BTreeMap::new(),
             webhooks_token: None,
             network: bindings.network.clone(),
@@ -241,6 +242,11 @@ impl WorkerdRoot {
                 .buckets
                 .into_iter()
                 .map(|b| (b.name, Arc::from(b.bucket)))
+                .collect(),
+            metrics_datasets: bindings
+                .metrics_datasets
+                .into_iter()
+                .map(|d| (d.name, Arc::from(d.dataset)))
                 .collect(),
             sockets: bindings
                 .sockets
@@ -374,6 +380,27 @@ impl WorkerdRoot {
             });
             buckets.insert(named.name, token);
         }
+        // One dataset-only grant token per `[[metrics.datasets]]` binding:
+        // the adapter isolate writes data points over `/metrics/write` with
+        // that token and installs a `writeDataPoint` binding on the author's
+        // `env`.
+        let mut metrics_datasets = BTreeMap::new();
+        let mut dataset_grants = Vec::with_capacity(bindings.metrics_datasets.len());
+        for named in bindings.metrics_datasets {
+            let token = format!("{:032x}", rand::random::<u128>());
+            self.table.borrow_mut().insert(
+                token.clone(),
+                GrantedSlot::metrics_only(
+                    Rc::from(named.dataset),
+                    grant_expiry(invocation.deadline_unix_ms),
+                ),
+            );
+            dataset_grants.push(RevokeGrant {
+                table: Rc::clone(&self.table),
+                grant: token.clone(),
+            });
+            metrics_datasets.insert(named.name, token);
+        }
         // One sockets-only grant token for the instance's broker: the adapter
         // isolate reaches it over `/sockets/*` and installs the `[sockets]`
         // binding on the author's `env`.
@@ -506,6 +533,7 @@ impl WorkerdRoot {
             queues,
             kv,
             buckets,
+            metrics_datasets,
             sockets,
             webhooks_token,
             network: bindings.network,
@@ -522,6 +550,7 @@ impl WorkerdRoot {
             _queues: queue_grants,
             _kv: kv_grants,
             _buckets: bucket_grants,
+            _metrics_datasets: dataset_grants,
             _sockets: sockets_grant,
             _webhooks: webhooks_grant,
             _notify: notify_grant,
@@ -752,6 +781,10 @@ struct BridgeContext {
     /// `[[buckets]]` binding → bucket-only bearer for `/bucket/*`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     buckets: BTreeMap<String, String>,
+    /// `[[metrics.datasets]]` binding → dataset-only bearer for
+    /// `/metrics/write`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    metrics_datasets: BTreeMap<String, String>,
     /// `[sockets]` binding name → sockets-only bearer for `/sockets/*`; at
     /// most one entry.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -803,6 +836,7 @@ struct OpenGrants {
     _queues: Vec<RevokeGrant>,
     _kv: Vec<RevokeGrant>,
     _buckets: Vec<RevokeGrant>,
+    _metrics_datasets: Vec<RevokeGrant>,
     _sockets: Option<RevokeGrant>,
     _webhooks: Option<RevokeGrant>,
     _notify: Option<RevokeGrant>,
@@ -1053,6 +1087,7 @@ impl JobRunner for InvokeJobRunner {
                 queue: None,
                 kv: None,
                 bucket: None,
+                metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -1149,6 +1184,7 @@ impl InvokeScheduledHandler {
             &mut ctx.queues,
             &mut ctx.kv,
             &mut ctx.buckets,
+            &mut ctx.metrics_datasets,
             &mut ctx.sockets,
         ] {
             map.values_mut().for_each(&mut copy);
@@ -1403,6 +1439,7 @@ mod tests {
                 queues: BTreeMap::new(),
                 kv: BTreeMap::new(),
                 buckets: BTreeMap::new(),
+                metrics_datasets: BTreeMap::new(),
                 sockets: BTreeMap::new(),
                 webhooks_token: Some("wtok".into()),
                 network: bookclerk_plugin_abi::NetworkGrant::default(),
@@ -1418,6 +1455,7 @@ mod tests {
                 _queues: Vec::new(),
                 _kv: Vec::new(),
                 _buckets: Vec::new(),
+                _metrics_datasets: Vec::new(),
                 _sockets: None,
                 _webhooks: None,
                 _notify: None,
@@ -1535,6 +1573,7 @@ mod tests {
             queues: BTreeMap::from([("NOTIFY".to_string(), "qtok".to_string())]),
             kv: BTreeMap::from([("KV".to_string(), "ktok".to_string())]),
             buckets: BTreeMap::from([("FILES".to_string(), "btok".to_string())]),
+            metrics_datasets: BTreeMap::from([("DOWNLOADS".to_string(), "mtok".to_string())]),
             sockets: BTreeMap::from([("SOCKETS".to_string(), "stok".to_string())]),
             webhooks_token: Some("wtok".into()),
             network: bookclerk_plugin_abi::NetworkGrant::default(),
@@ -1557,6 +1596,7 @@ mod tests {
         assert_eq!(v["queues"]["NOTIFY"], "qtok");
         assert_eq!(v["kv"]["KV"], "ktok");
         assert_eq!(v["buckets"]["FILES"], "btok");
+        assert_eq!(v["metricsDatasets"]["DOWNLOADS"], "mtok");
         assert_eq!(v["sockets"]["SOCKETS"], "stok");
         assert_eq!(v["originToken"], "otok");
         assert_eq!(v["webhooksToken"], "wtok");

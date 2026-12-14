@@ -535,6 +535,12 @@ var MAX_FETCH_KEY_BYTES = 64;
 var MAX_FETCH_VALIDATOR_BYTES = 256;
 var MAX_OBSERVABILITY_MESSAGE_BYTES = 1024;
 var MAX_OBSERVABILITY_RETRY_AFTER_MS = 3e5;
+var MAX_DATA_POINT_BLOBS = 20;
+var MAX_DATA_POINT_DOUBLES = 20;
+var MAX_DATA_POINT_INDEXES = 1;
+var MAX_DATA_POINT_BLOB_BYTES = 16384;
+var MAX_DATA_POINT_INDEX_BYTES = 96;
+var MAX_DATA_POINTS_PER_INVOCATION = 250;
 var MAX_KV_KEY_BYTES = 512;
 var MAX_SOCKET_FRAME_BYTES = 262144;
 var MAX_SOCKET_ATTACHMENT_BYTES = 2048;
@@ -1392,6 +1398,25 @@ var CapnpMessage = class {
     }
     this.writeListPointer(ptrWord, target, sizeCode, count);
   }
+  /**
+   * Writes a `List(Float64)` (element size 8 bytes) at `ptrWord`.
+   *
+   * @param ptrWord - Word of the list pointer.
+   * @param values - The values, little-endian IEEE 754.
+   */
+  setFloat64List(ptrWord, values) {
+    const count = values.length;
+    if (count === 0) {
+      this.writeListPointer(ptrWord, ptrWord + 1, 5, 0);
+      return;
+    }
+    const target = this.alloc(count);
+    const view = new DataView(this.buf.buffer, this.buf.byteOffset + target * WORD);
+    for (let i = 0; i < count; i++) {
+      view.setFloat64(i * 8, values[i], true);
+    }
+    this.writeListPointer(ptrWord, target, 5, count);
+  }
   setBoolList(ptrWord, values) {
     const count = values.length;
     if (count === 0) {
@@ -1518,6 +1543,9 @@ var CapnpStruct = class _CapnpStruct {
   }
   setUint32List(pointerIndex, values) {
     this.msg.setUintList(this.pointerWord(pointerIndex), values, 4);
+  }
+  setFloat64List(pointerIndex, values) {
+    this.msg.setFloat64List(this.pointerWord(pointerIndex), values);
   }
   initStructList(pointerIndex, count, dataWords, pointerWords) {
     return this.msg.initStructList(this.pointerWord(pointerIndex), count, dataWords, pointerWords);
@@ -1741,6 +1769,25 @@ var CapnpReader = class {
     }
     return out;
   }
+  /**
+   * Reads a `List(Float64)` at `ptrWord`.
+   *
+   * @param ptrWord - Word of the list pointer.
+   * @returns The values; `[]` for a null or empty list.
+   */
+  readFloat64List(ptrWord) {
+    const lp = this.listPointer(ptrWord, 5);
+    if (lp === null || lp.length === 0) {
+      return [];
+    }
+    this.visit(lp.target, lp.length);
+    const base = this.segOff + lp.target * WORD;
+    const out = [];
+    for (let i = 0; i < lp.length; i++) {
+      out.push(this.view.getFloat64(base + i * 8, true));
+    }
+    return out;
+  }
   readBoolList(ptrWord) {
     const lp = this.listPointer(ptrWord, 1);
     if (lp === null || lp.length === 0) {
@@ -1899,6 +1946,10 @@ var StructReader = class _StructReader {
   getUint32List(pointerIndex) {
     const ptr = this.pointerWord(pointerIndex);
     return ptr === null ? [] : this.reader.readUintList(ptr, 4);
+  }
+  getFloat64List(pointerIndex) {
+    const ptr = this.pointerWord(pointerIndex);
+    return ptr === null ? [] : this.reader.readFloat64List(ptr);
   }
   getStructList(pointerIndex, dataWords, pointerWords) {
     const ptr = this.pointerWord(pointerIndex);
@@ -15366,6 +15417,129 @@ function bodyOf(source) {
 // dist/plugin.js
 import { WorkerEntrypoint, RpcTarget } from "cloudflare:workers";
 
+// dist/metrics-datasets.js
+var METRICS_WRITE_CHUNK_BYTES = 1024 * 1024;
+var METRICS_DATASET_METHODS = ["writeDataPoints"];
+var UTF82 = new TextEncoder();
+function bytesOf(value) {
+  return value instanceof ArrayBuffer ? new Uint8Array(value) : new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+}
+function base64(bytes) {
+  let text2 = "";
+  for (let i = 0; i < bytes.length; i += 32768) {
+    text2 += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  }
+  return btoa(text2);
+}
+function wireValue(value, what, at) {
+  if (value === null || value === void 0)
+    return [null, 0];
+  if (typeof value === "string")
+    return [value, UTF82.encode(value).length];
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    const bytes = bytesOf(value);
+    return [{ b64: base64(bytes) }, bytes.length];
+  }
+  throw PluginError.fromWire("invalid_params", `${what}${at} must be a string, an ArrayBuffer or null`);
+}
+function wireDataPoint(point) {
+  const input = point ?? {};
+  const blobs = input.blobs ?? [];
+  const doubles = input.doubles ?? [];
+  const indexes = input.indexes ?? [];
+  if (!Array.isArray(blobs) || !Array.isArray(doubles) || !Array.isArray(indexes)) {
+    throw PluginError.fromWire("invalid_params", "blobs, doubles and indexes must be arrays");
+  }
+  if (blobs.length > MAX_DATA_POINT_BLOBS) {
+    throw PluginError.fromWire("invalid_params", `a data point has ${blobs.length} blobs; max is ${MAX_DATA_POINT_BLOBS}`);
+  }
+  if (doubles.length > MAX_DATA_POINT_DOUBLES) {
+    throw PluginError.fromWire("invalid_params", `a data point has ${doubles.length} doubles; max is ${MAX_DATA_POINT_DOUBLES}`);
+  }
+  if (indexes.length > MAX_DATA_POINT_INDEXES) {
+    throw PluginError.fromWire("invalid_params", `a data point has ${indexes.length} indexes; max is ${MAX_DATA_POINT_INDEXES}`);
+  }
+  doubles.forEach((value, at) => {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      throw PluginError.fromWire("invalid_params", `double${at + 1} must be a finite number`);
+    }
+  });
+  let blobBytes = 0;
+  const wireBlobs = blobs.map((value, at) => {
+    const [wire, size] = wireValue(value, "blob", at + 1);
+    blobBytes += size;
+    return wire;
+  });
+  if (blobBytes > MAX_DATA_POINT_BLOB_BYTES) {
+    throw PluginError.fromWire("invalid_params", `a data point's blobs are ${blobBytes} bytes; max is ${MAX_DATA_POINT_BLOB_BYTES}`);
+  }
+  const wireIndexes = indexes.map((value, at) => {
+    const [wire, size] = wireValue(value, "index", at + 1);
+    if (size > MAX_DATA_POINT_INDEX_BYTES) {
+      throw PluginError.fromWire("invalid_params", `a data point's index is ${size} bytes; max is ${MAX_DATA_POINT_INDEX_BYTES}`);
+    }
+    return wire;
+  });
+  return { blobs: wireBlobs, doubles: [...doubles], indexes: wireIndexes };
+}
+function metricsWriteBodies(points) {
+  const bodies = [];
+  let chunk = [];
+  let size = 0;
+  for (const point of points) {
+    const text2 = JSON.stringify(point);
+    if (chunk.length > 0 && size + text2.length > METRICS_WRITE_CHUNK_BYTES) {
+      bodies.push(`{"points":[${chunk.join(",")}]}`);
+      chunk = [];
+      size = 0;
+    }
+    chunk.push(text2);
+    size += text2.length + 1;
+  }
+  if (chunk.length > 0)
+    bodies.push(`{"points":[${chunk.join(",")}]}`);
+  return bodies;
+}
+var pendingSends = /* @__PURE__ */ new Set();
+async function drainDataPointSends() {
+  while (pendingSends.size > 0) {
+    await Promise.allSettled([...pendingSends]);
+  }
+}
+function metricsDatasetBinding(send, budget, waitUntil) {
+  let buffer = [];
+  let scheduled = false;
+  const flush = async () => {
+    scheduled = false;
+    const points = buffer;
+    buffer = [];
+    if (points.length === 0)
+      return;
+    try {
+      await send(points);
+    } catch (err) {
+      console.warn(`metrics dataset write failed: ${String(err)}`);
+    }
+  };
+  return Object.freeze({
+    writeDataPoint(point) {
+      const wire = wireDataPoint(point);
+      if (budget.written >= MAX_DATA_POINTS_PER_INVOCATION) {
+        throw PluginError.fromWire("limit_exceeded", `maxDataPointsPerInvocation: ${MAX_DATA_POINTS_PER_INVOCATION} data points per invocation`);
+      }
+      budget.written += 1;
+      buffer.push(wire);
+      if (!scheduled) {
+        scheduled = true;
+        const sent = Promise.resolve().then(flush);
+        pendingSends.add(sent);
+        void sent.finally(() => pendingSends.delete(sent));
+        waitUntil?.(sent);
+      }
+    }
+  });
+}
+
 // dist/invoke.js
 var InvokeError = class extends PluginError {
   /** HTTP status the bridge answers with. */
@@ -16671,7 +16845,7 @@ function requestHeaders(headers) {
   });
   return out;
 }
-function bytesOf(text2) {
+function bytesOf2(text2) {
   if (typeof text2 !== "string" || !text2)
     return new Uint8Array();
   const binary = atob(text2);
@@ -16703,7 +16877,7 @@ function connectResultOf(answer, sockets) {
     }
     const nullBody = [204, 205, 304].includes(refused.status);
     return {
-      response: new Response(nullBody ? null : bytesOf(refused.body), {
+      response: new Response(nullBody ? null : bytesOf2(refused.body), {
         status: refused.status,
         headers
       })
@@ -17021,6 +17195,8 @@ async function settleAuthorCall(target, allowed, method, args) {
     };
   } catch (err) {
     return { err: settledFailure(err) };
+  } finally {
+    await drainDataPointSends();
   }
 }
 function utf8Bytes2(value) {
@@ -17560,7 +17736,7 @@ function cliArgs(params) {
   }
   return out;
 }
-function invocationEnv(rawEnv, context) {
+function invocationEnv(rawEnv, context, waitUntil) {
   const merged = { ...rawEnv ?? {} };
   if (context && typeof context === "object") {
     if (context.config !== void 0)
@@ -17607,6 +17783,15 @@ function invocationEnv(rawEnv, context) {
         if (!entry || typeof entry.name !== "string" || !entry.name || !entry.bucket)
           continue;
         merged[entry.name] = settledBinding(entry.bucket, BUCKET_METHODS);
+      }
+    }
+    if (Array.isArray(context.metricsDatasets)) {
+      const budget = { written: 0 };
+      for (const entry of context.metricsDatasets) {
+        if (!entry || typeof entry.name !== "string" || !entry.name || !entry.dataset)
+          continue;
+        const transport = entry.dataset;
+        merged[entry.name] = metricsDatasetBinding(async (points) => unwrapGrantedReply(await transport.settle("writeDataPoints", [points])), budget, waitUntil);
       }
     }
     const sockets = socketsTransportOf(context);
@@ -17665,7 +17850,9 @@ function socketsTransportOf(context) {
 }
 function applyInvocationEnv(instance, context) {
   const target = instance;
-  const merged = invocationEnv(target.env, context);
+  const ctx = target.ctx;
+  const waitUntil = ctx && typeof ctx.waitUntil === "function" ? (promise) => ctx.waitUntil?.(promise) : void 0;
+  const merged = invocationEnv(target.env, context, waitUntil);
   try {
     target.env = merged;
   } catch {
@@ -19841,6 +20028,40 @@ function notifyFields(fields) {
   }
   return Object.entries(fields).map(([name, value]) => ({ name, value: String(value) }));
 }
+var GrantedMetricsDataset = class {
+  #granted;
+  #auth;
+  /**
+   * @param granted - Granted reverse channel.
+   * @param auth - Bearer header for the dataset grant.
+   */
+  constructor(granted, auth) {
+    this.#granted = granted;
+    this.#auth = auth;
+  }
+  /**
+   * Sends points the author already checked; the host checks them again.
+   *
+   * @param points - Wire points.
+   * @returns How many points the host accepted.
+   */
+  async writeDataPoints(points) {
+    let accepted = 0;
+    for (const body of metricsWriteBodies(Array.isArray(points) ? points : [])) {
+      const resp = await this.#granted.fetch("http://granted/metrics/write", {
+        method: "POST",
+        headers: { ...this.#auth, "content-type": "application/json" },
+        body
+      });
+      const value = await resp.json().catch(() => ({}));
+      if (!resp.ok || value.error) {
+        throw value.error ? grantedError(value.error) : PluginError.fromWire("internal", `metrics write HTTP ${resp.status}`);
+      }
+      accepted += Number(value.accepted ?? 0) || 0;
+    }
+    return { accepted };
+  }
+};
 var GrantedNotify = class {
   #granted;
   #auth;
@@ -20770,7 +20991,7 @@ var InvocationAdapter = class extends WorkerEntrypoint {
    */
   #bindContext(ctx) {
     const source = ctx && typeof ctx === "object" ? ctx : {};
-    const { eventsToken, notifyToken, aiToken, databases, queues, kv, buckets, sockets, originToken, webhooksToken, ...rest } = source;
+    const { eventsToken, notifyToken, aiToken, databases, queues, kv, buckets, metricsDatasets, sockets, originToken, webhooksToken, ...rest } = source;
     const bound = rest;
     const granted = this.env.GRANTED;
     if (typeof eventsToken === "string" && eventsToken && granted) {
@@ -20833,6 +21054,19 @@ var InvocationAdapter = class extends WorkerEntrypoint {
       }
       if (named2.length > 0)
         bound.buckets = named2;
+    }
+    if (metricsDatasets && typeof metricsDatasets === "object" && !Array.isArray(metricsDatasets) && granted) {
+      const named2 = [];
+      for (const [name, token] of Object.entries(metricsDatasets)) {
+        if (!name || typeof token !== "string" || !token)
+          continue;
+        named2.push({
+          name,
+          dataset: new SettledTarget(new GrantedMetricsDataset(granted, { Authorization: `Bearer ${token}` }), METRICS_DATASET_METHODS)
+        });
+      }
+      if (named2.length > 0)
+        bound.metricsDatasets = named2;
     }
     if (sockets && typeof sockets === "object" && !Array.isArray(sockets) && granted) {
       const named2 = [];
@@ -21077,10 +21311,10 @@ function createInvocationAdapter() {
 
 // dist/scan-page.js
 var CURSOR_PREFIX = "sp1.";
-var UTF82 = new TextEncoder();
+var UTF83 = new TextEncoder();
 function writeCursor(position) {
   const cursor = `${CURSOR_PREFIX}${position.offset}.${position.storeCursor}`;
-  if (UTF82.encode(cursor).length > MAX_SCAN_CURSOR_BYTES) {
+  if (UTF83.encode(cursor).length > MAX_SCAN_CURSOR_BYTES) {
     throw new PluginError("internal", `store cursor too long: a scan cursor is at most ${MAX_SCAN_CURSOR_BYTES} bytes`);
   }
   return cursor;
@@ -21129,7 +21363,7 @@ async function scanPage(params, fetchStorePage) {
 }
 
 // dist/otlp.js
-var UTF83 = new TextDecoder("utf-8", { ignoreBOM: true });
+var UTF84 = new TextDecoder("utf-8", { ignoreBOM: true });
 var RETRYABLE_STATUSES = /* @__PURE__ */ new Set([408, 429, 502, 503, 504]);
 var MAX_REJECTED_RECORDS = Number.MAX_SAFE_INTEGER;
 var OTLP_PROTOBUF_CONTENT_TYPE = "application/x-protobuf";
@@ -21200,7 +21434,7 @@ function isJson(contentType) {
 function jsonPartialSuccess(body) {
   let parsed;
   try {
-    parsed = JSON.parse(UTF83.decode(body));
+    parsed = JSON.parse(UTF84.decode(body));
   } catch {
     return null;
   }
@@ -21243,7 +21477,7 @@ function protobufPartialSuccess(body) {
     if (field.number === 1 && field.varint !== void 0) {
       rejected = field.varint > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(field.varint);
     } else if (field.number === 2 && field.bytes !== void 0) {
-      message = UTF83.decode(field.bytes);
+      message = UTF84.decode(field.bytes);
     }
   }
   return { rejected, message };
@@ -21300,7 +21534,7 @@ function statusMessage(contentType, body) {
     return "";
   if (isJson(contentType)) {
     try {
-      const parsed = JSON.parse(UTF83.decode(body));
+      const parsed = JSON.parse(UTF84.decode(body));
       if (typeof parsed === "object" && parsed !== null) {
         const message = parsed["message"];
         if (typeof message === "string" && message !== "")
@@ -21312,11 +21546,11 @@ function statusMessage(contentType, body) {
   }
   if ((contentType ?? "").toLowerCase().startsWith(OTLP_PROTOBUF_CONTENT_TYPE)) {
     const message = protobufFields(body)?.find((f) => f.number === 2 && f.bytes !== void 0)?.bytes;
-    const text2 = message === void 0 ? "" : UTF83.decode(message);
+    const text2 = message === void 0 ? "" : UTF84.decode(message);
     return text2 === "" ? "" : `: ${text2}`;
   }
   if ((contentType ?? "").toLowerCase().startsWith("text/")) {
-    const text2 = UTF83.decode(body.subarray(0, MAX_OBSERVABILITY_MESSAGE_BYTES)).trim();
+    const text2 = UTF84.decode(body.subarray(0, MAX_OBSERVABILITY_MESSAGE_BYTES)).trim();
     return text2 === "" ? "" : `: ${text2}`;
   }
   return "";
@@ -21328,7 +21562,7 @@ function clip(message) {
   let end = MAX_OBSERVABILITY_MESSAGE_BYTES;
   while (end > 0 && ((bytes[end] ?? 0) & 192) === 128)
     end--;
-  return UTF83.decode(bytes.subarray(0, end));
+  return UTF84.decode(bytes.subarray(0, end));
 }
 
 // dist/scan-delta.js
@@ -21338,7 +21572,7 @@ var LAYOUT = "hd1";
 var FINGERPRINT_DOMAIN = "bookclerk-scan-delta-fingerprint-v1\0";
 var GENERATION_DOMAIN = "bookclerk-scan-delta-generation-v1\0";
 var KEY_DOMAIN = "bookclerk-scan-delta-key-v1\0";
-var UTF84 = new TextEncoder();
+var UTF85 = new TextEncoder();
 function scanDeltaMigrations() {
   return [
     {
@@ -21385,7 +21619,7 @@ var ScanDelta = class _ScanDelta {
    */
   static async open(db, params) {
     const base = params.syncToken === "" ? void 0 : parseScanDeltaToken(params.syncToken);
-    const delta = new _ScanDelta(db, await scanDeltaKey(UTF84.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
+    const delta = new _ScanDelta(db, await scanDeltaKey(UTF85.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
     if (db === void 0) {
       if (base !== void 0)
         throw staleToken();
@@ -21414,7 +21648,7 @@ var ScanDelta = class _ScanDelta {
     const db = this.db;
     if (db === void 0)
       return { books, removed: [], syncToken: "", complete: last };
-    const pageKey = await scanDeltaKey(UTF84.encode(storeCursor));
+    const pageKey = await scanDeltaKey(UTF85.encode(storeCursor));
     const inserts = [];
     for (const book of books) {
       inserts.push(db.prepare("INSERT OR IGNORE INTO scan_delta_titles (account, generation, page, product_id, fingerprint) VALUES (?, ?, ?, ?, ?)").bind(text(this.account), text(this.generation), text(pageKey), text(book.productId), int(await scanBookFingerprint(book))).asRun());
@@ -21521,15 +21755,15 @@ function parseScanDeltaToken(token) {
   return match[1];
 }
 async function scanDeltaGeneration(accountId, syncToken) {
-  const digest = await sha256(concat(UTF84.encode(GENERATION_DOMAIN), UTF84.encode(accountId), new Uint8Array([0]), UTF84.encode(syncToken)));
+  const digest = await sha256(concat(UTF85.encode(GENERATION_DOMAIN), UTF85.encode(accountId), new Uint8Array([0]), UTF85.encode(syncToken)));
   return hex(digest.subarray(0, 16));
 }
 async function scanDeltaKey(raw) {
-  const digest = await sha256(concat(UTF84.encode(KEY_DOMAIN), raw));
+  const digest = await sha256(concat(UTF85.encode(KEY_DOMAIN), raw));
   return hex(digest.subarray(0, 8));
 }
 async function scanBookFingerprint(book) {
-  const digest = await sha256(concat(UTF84.encode(FINGERPRINT_DOMAIN), UTF84.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
+  const digest = await sha256(concat(UTF85.encode(FINGERPRINT_DOMAIN), UTF85.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
   return new DataView(digest.buffer, digest.byteOffset, 8).getBigInt64(0, false);
 }
 async function sha256(bytes) {
@@ -21605,7 +21839,7 @@ var WS = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u2
 var WS_RUN = new RegExp(`[${WS}]+`, "u");
 var WS_EDGES = new RegExp(`^[${WS}]+|[${WS}]+$`, "gu");
 var WS_OR_CONTROL = new RegExp(`[${WS}\\p{Cc}]`, "u");
-var UTF85 = new TextEncoder();
+var UTF86 = new TextEncoder();
 function decodeHtmlEntities(raw) {
   if (!raw.includes("&"))
     return raw;
@@ -21791,7 +22025,7 @@ function normalizeLanguage(raw) {
   const named2 = LANGUAGE_NAMES.get(primary);
   if (named2 !== void 0)
     return named2;
-  const bytes = UTF85.encode(primary).length;
+  const bytes = UTF86.encode(primary).length;
   return bytes === 2 || bytes === 3 ? primary : void 0;
 }
 var DEFAULT_PREFERRED_LANGUAGE = "en";
@@ -23624,6 +23858,7 @@ export {
   MAX_TCP_FRAME_PAYLOAD,
   MAX_TLS_FAILURE_REASON_BYTES,
   MAX_WRITE_KEY_BYTES,
+  METRICS_WRITE_CHUNK_BYTES,
   MediaDownloadEntrypoint,
   MetadataEntrypoint,
   MetadataFilesEntrypoint,
@@ -23706,6 +23941,8 @@ export {
   jobOutcomeFor,
   jsonPayload,
   languageRank,
+  metricsDatasetBinding,
+  metricsWriteBodies,
   normalizeIdentifier,
   normalizeLanguage,
   observabilityOutcome,
@@ -23750,6 +23987,7 @@ export {
   translateForObjectStore,
   unpackEmbeddingVectors,
   webhookQueue,
+  wireDataPoint,
   wrapPluginFromBinding,
   wrapPluginFromNative,
   writeChunksOperationId,

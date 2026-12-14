@@ -79,8 +79,8 @@ updates:
       - "/packaging/docker"
       - "/.devcontainer"
       - "/.clusterfuzzlite"
-      - "/.github/actions/cflite-run-fuzzers"
-      - "/.github/actions/cflite-private-run"
+      - "/.clusterfuzzlite/actions/run-fuzzers"
+      - "/.clusterfuzzlite/actions/private-run"
       - "/tests/abs-integration"
       - "/tools/catalog"
     schedule:

@@ -14,11 +14,13 @@
 //! | [`record`] | OTLP log records, spans and invocation logs |
 //! | [`encode`] | OTLP export requests in JSON or protobuf |
 //! | [`metrics`] | Built-in metrics |
+//! | [`datasets`] | Custom metrics from plugins' `[[metrics.datasets]]` |
 //! | [`pipeline`] | Lanes per destination and signal, batching and sending |
 //!
 //! See `docs/adr/observability-destinations.md` and
 //! `docs/server/observability.md`.
 
+pub mod datasets;
 pub mod encode;
 pub mod metrics;
 pub mod pipeline;

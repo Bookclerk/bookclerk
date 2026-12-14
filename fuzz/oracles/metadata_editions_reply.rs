@@ -87,6 +87,9 @@ fn group_kept(group: &MetadataEditionGroup, params: &MetadataEditionsParams) -> 
             carrier_ok(edition.media_kind)
                 && !edition.identifiers.is_empty()
                 && identifiers_kept(&edition.identifiers)
+                && edition
+                    .rating_overall
+                    .is_none_or(|rating| !rating.is_nan() && !rating.is_infinite())
         })
         && identifiers_kept(&group.other_identifiers)
 }

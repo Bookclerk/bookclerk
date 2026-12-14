@@ -29,8 +29,9 @@ import inspect
 import json
 import re
 import struct
+import sys
 import time
-from collections.abc import AsyncIterable, AsyncIterator, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Protocol
@@ -99,6 +100,12 @@ from ._abi import (  # noqa: E402  (re-export)
     MAX_CHANGES_CURSOR_BYTES,
     MAX_CHANGES_PAGE,
     MAX_CHECKPOINT_BYTES,
+    MAX_DATA_POINT_BLOB_BYTES,
+    MAX_DATA_POINT_BLOBS,
+    MAX_DATA_POINT_DOUBLES,
+    MAX_DATA_POINT_INDEX_BYTES,
+    MAX_DATA_POINT_INDEXES,
+    MAX_DATA_POINTS_PER_INVOCATION,
     MAX_LIST_PAGE,
     MAX_OBSERVABILITY_MESSAGE_BYTES,
     MAX_OBSERVABILITY_RETRY_AFTER_MS,
@@ -158,6 +165,8 @@ __all__ = [
     "HostWebSocket",
     "JobController",
     "Bucket",
+    "DataPointValue",
+    "MetricsDataset",
     "KvNamespace",
     "MediaDownloadEntrypoint",
     "MetadataFilesEntrypoint",
@@ -211,6 +220,8 @@ __all__ = [
     "transport_database",
     "transport_events",
     "transport_bucket",
+    "transport_metrics_dataset",
+    "wire_data_point",
     "transport_kv",
     "transport_queue",
     "transport_sockets",
@@ -680,6 +691,16 @@ def _invocation_env(raw_env: Any, context: Any) -> _EnvView:
             if not isinstance(name, str) or not name or bucket is None:
                 continue
             granted[name] = transport_bucket(bucket)
+    datasets = _get(ctx, "metricsDatasets")
+    if datasets is not None:
+        # One count per invocation, shared by every dataset binding.
+        budget = _DataPointBudget()
+        for entry in datasets:
+            name = _get(entry, "name")
+            dataset = _get(entry, "dataset")
+            if not isinstance(name, str) or not name or dataset is None:
+                continue
+            granted[name] = transport_metrics_dataset(dataset, budget)
     sockets = _sockets_stub(ctx)
     if sockets is not None:
         granted[sockets[0]] = transport_sockets(sockets[1])
@@ -1137,6 +1158,9 @@ async def _settle_author_call(target: Any, allowed: tuple[str, ...], method: Any
         return js(_err_arm(err))
     except Exception as err:  # noqa: BLE001 - every failure settles as a value
         return js(_err_arm(PluginError.from_wire("internal", str(err))))
+    finally:
+        # Data points the handler wrote reach the host before it answers.
+        await _drain_data_point_sends()
     # `value` is already a JS value; `to_js` keeps it as it is inside the arm.
     return js({"ok": value})
 
@@ -1742,6 +1766,195 @@ def transport_bucket(stub: Any) -> Bucket:
         The author-facing binding.
     """
     return Bucket(stub)
+
+
+# ---------------------------------------------------------------------------
+# ``[[metrics.datasets]]``: Workers Analytics Engine's ``writeDataPoint``
+# ---------------------------------------------------------------------------
+
+DataPointValue = str | bytes | bytearray | memoryview | None
+"""A blob or index value: text, bytes, or ``None``."""
+
+_PENDING_DATA_POINT_SENDS: set[asyncio.Future[None]] = set()
+"""Buffered writes on their way to the host; the dispatch awaits them before it settles."""
+
+
+@dataclass
+class _DataPointBudget:
+    """What one invocation's dataset bindings share: the point count.
+
+    Attributes:
+        written: Points written so far in the invocation.
+    """
+
+    written: int = 0
+
+
+def _wire_data_value(value: Any, what: str, at: int) -> tuple[Any, int]:
+    """One blob or index in wire form, with its size in bytes.
+
+    Args:
+        value: The value the plugin wrote.
+        what: ``blob`` or ``index``, for the error.
+        at: Position from 1, for the error.
+
+    Returns:
+        The wire value (``str``, ``None`` or ``{"b64": str}``) and its size.
+
+    Raises:
+        PluginError: ``invalid_params`` for a value of another type.
+    """
+    if value is None:
+        return None, 0
+    if isinstance(value, str):
+        return value, len(value.encode())
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        raw = bytes(value)
+        return {"b64": _b64(raw)}, len(raw)
+    raise PluginError.from_wire("invalid_params", f"{what}{at} must be a str, bytes or None")
+
+
+def wire_data_point(point: Mapping[str, Any] | None) -> dict[str, list[Any]]:
+    """Check one data point against the per-point limits and put it in wire form.
+
+    Args:
+        point: ``{"blobs", "doubles", "indexes"}``, each optional.
+
+    Returns:
+        ``{"blobs", "doubles", "indexes"}`` as the host's ``/metrics/write``
+        route reads them (bytes as ``{"b64": ...}``).
+
+    Raises:
+        PluginError: ``invalid_params`` naming the first limit broken.
+    """
+    data = point or {}
+    blobs = data.get("blobs") or []
+    doubles = data.get("doubles") or []
+    indexes = data.get("indexes") or []
+    if not all(isinstance(v, (list, tuple)) for v in (blobs, doubles, indexes)):
+        raise PluginError.from_wire("invalid_params", "blobs, doubles and indexes must be lists")
+    if len(blobs) > MAX_DATA_POINT_BLOBS:
+        raise PluginError.from_wire(
+            "invalid_params",
+            f"a data point has {len(blobs)} blobs; max is {MAX_DATA_POINT_BLOBS}",
+        )
+    if len(doubles) > MAX_DATA_POINT_DOUBLES:
+        raise PluginError.from_wire(
+            "invalid_params",
+            f"a data point has {len(doubles)} doubles; max is {MAX_DATA_POINT_DOUBLES}",
+        )
+    if len(indexes) > MAX_DATA_POINT_INDEXES:
+        raise PluginError.from_wire(
+            "invalid_params",
+            f"a data point has {len(indexes)} indexes; max is {MAX_DATA_POINT_INDEXES}",
+        )
+    wire_doubles: list[float] = []
+    for at, value in enumerate(doubles, start=1):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise PluginError.from_wire("invalid_params", f"double{at} must be a finite number")
+        number = float(value)
+        if number != number or number in (float("inf"), float("-inf")):
+            raise PluginError.from_wire("invalid_params", f"double{at} must be a finite number")
+        wire_doubles.append(number)
+    blob_bytes = 0
+    wire_blobs: list[Any] = []
+    for at, value in enumerate(blobs, start=1):
+        wire, size = _wire_data_value(value, "blob", at)
+        blob_bytes += size
+        wire_blobs.append(wire)
+    if blob_bytes > MAX_DATA_POINT_BLOB_BYTES:
+        raise PluginError.from_wire(
+            "invalid_params",
+            f"a data point's blobs are {blob_bytes} bytes; max is {MAX_DATA_POINT_BLOB_BYTES}",
+        )
+    wire_indexes: list[Any] = []
+    for at, value in enumerate(indexes, start=1):
+        wire, size = _wire_data_value(value, "index", at)
+        if size > MAX_DATA_POINT_INDEX_BYTES:
+            raise PluginError.from_wire(
+                "invalid_params",
+                f"a data point's index is {size} bytes; max is {MAX_DATA_POINT_INDEX_BYTES}",
+            )
+        wire_indexes.append(wire)
+    return {"blobs": wire_blobs, "doubles": wire_doubles, "indexes": wire_indexes}
+
+
+class MetricsDataset:
+    """``[[metrics.datasets]]`` binding (``env.<BINDING>``), shaped like Workers Analytics Engine.
+
+    The host aggregates each point into OTLP metrics named
+    ``<dataset>.<double name>``, with the blobs as attributes, and sends them
+    to every observability destination that takes metrics.
+    :meth:`write_data_point` checks a point at once and raises for a bad one,
+    then buffers it; the buffer is sent once the handler yields, and the
+    dispatch waits for it before it answers, so a handler never awaits a
+    write. One invocation writes at most ``MAX_DATA_POINTS_PER_INVOCATION``
+    points across its dataset bindings.
+    """
+
+    def __init__(self, stub: Any, budget: _DataPointBudget) -> None:
+        self._stub = stub
+        self._budget = budget
+        self._buffer: list[dict[str, list[Any]]] = []
+        self._scheduled = False
+
+    def write_data_point(self, point: Mapping[str, Any] | None = None) -> None:
+        """Write one data point; returns at once.
+
+        Args:
+            point: ``blobs`` (attributes, at most 20 and 16 KiB together),
+                ``doubles`` (values, at most 20, each finite) and ``indexes``
+                (the sampling key, at most one of at most 96 bytes).
+
+        Raises:
+            PluginError: ``invalid_params`` for a point past a limit,
+                ``limit_exceeded`` past ``MAX_DATA_POINTS_PER_INVOCATION``
+                points in one invocation.
+        """
+        wire = wire_data_point(point)
+        if self._budget.written >= MAX_DATA_POINTS_PER_INVOCATION:
+            raise PluginError.from_wire(
+                "limit_exceeded",
+                f"maxDataPointsPerInvocation: {MAX_DATA_POINTS_PER_INVOCATION} "
+                "data points per invocation",
+            )
+        self._budget.written += 1
+        self._buffer.append(wire)
+        if not self._scheduled:
+            self._scheduled = True
+            sent = asyncio.ensure_future(self._flush())
+            _PENDING_DATA_POINT_SENDS.add(sent)
+            sent.add_done_callback(_PENDING_DATA_POINT_SENDS.discard)
+
+    async def _flush(self) -> None:
+        """Send the buffered points; a failure is reported, never raised."""
+        self._scheduled = False
+        points, self._buffer = self._buffer, []
+        if not points:
+            return
+        try:
+            await _settle(self._stub, "writeDataPoints", points)
+        except Exception as err:  # noqa: BLE001 - a write never fails the handler
+            print(f"metrics dataset write failed: {err}", file=sys.stderr)
+
+
+async def _drain_data_point_sends() -> None:
+    """Wait for every buffered data point write still on its way to the host."""
+    while _PENDING_DATA_POINT_SENDS:
+        await asyncio.gather(*list(_PENDING_DATA_POINT_SENDS), return_exceptions=True)
+
+
+def transport_metrics_dataset(stub: Any, budget: _DataPointBudget | None = None) -> MetricsDataset:
+    """Wrap the adapter's granted dataset stub as a :class:`MetricsDataset`.
+
+    Args:
+        stub: ``SettledTransport`` JS stub from the granted context.
+        budget: The invocation's shared point count; a fresh one when omitted.
+
+    Returns:
+        The author-facing binding.
+    """
+    return MetricsDataset(stub, budget if budget is not None else _DataPointBudget())
 
 
 # ---------------------------------------------------------------------------

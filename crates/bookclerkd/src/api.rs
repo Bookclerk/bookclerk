@@ -891,6 +891,11 @@ struct PluginGrantView {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "Shared AWS credentials and profiles.")]
     host_files_reason: Option<String>,
+    /// The blob names each `metrics:<BINDING>` dataset declares, from
+    /// `plugin.toml`: their values leave the machine as metric attributes.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[schema(example = json!({"DOWNLOADS": ["store", "format"]}))]
+    metrics_blobs: BTreeMap<String, Vec<String>>,
     /// Where the operator points approved `host_file:<path>` paths instead:
     /// manifest path to an absolute path on the computer that runs the
     /// plugin. The plugin never sees these.
@@ -1002,6 +1007,7 @@ impl PluginGrantView {
             own_user_agent_reason: grant.own_user_agent_reason.clone(),
             host_env_reason: grant.host_env_reason.clone(),
             host_files_reason: grant.host_files_reason.clone(),
+            metrics_blobs: grant.metrics_blobs.clone(),
             host_file_targets: grant.host_file_targets.clone(),
             bucket_targets: grant
                 .bucket_targets

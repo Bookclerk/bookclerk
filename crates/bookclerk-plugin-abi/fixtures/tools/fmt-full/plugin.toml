@@ -94,6 +94,19 @@ dead_letter_queue = "jobs-dlq"
 retry_delay = 30
 max_concurrency = 2
 
+[[metrics.datasets]]
+dataset = "downloads"
+binding = "DOWNLOADS"
+blobs = ["store", "format"]
+
+[[metrics.datasets.doubles]]
+unit = "By"
+name = "bytes"
+aggregation = "histogram"
+
+[[metrics.datasets.doubles]]
+name = "count"
+
 [work_fs]
 binding = "WORK"
 

@@ -1013,6 +1013,9 @@ pub struct BindingCapabilities {
     /// declaration order: each is a prefix of a storage destination the
     /// operator chooses on the consent form.
     pub buckets: Vec<String>,
+    /// Named metrics dataset bindings (`[[metrics.datasets]] binding =
+    /// "DOWNLOADS"`), in declaration order.
+    pub metrics_datasets: Vec<String>,
     /// Host environment variables requested by `[capabilities.host_env]`,
     /// in declaration order.
     pub host_env: Vec<String>,
@@ -1049,6 +1052,111 @@ pub struct DatabaseBindingManifest {
 pub struct BucketManifest {
     /// Binding name exposed on `env` (Workers-style, e.g. `"FILES"`).
     pub binding: String,
+}
+
+/// Most `[[metrics.datasets]]` rows a plugin may declare.
+pub const MAX_METRICS_DATASETS: usize = 8;
+
+/// Most blob names or doubles one `[[metrics.datasets]]` row declares:
+/// a data point carries at most 20 of each (Workers Analytics Engine's
+/// limit).
+pub const MAX_DATASET_FIELDS: usize = 20;
+
+/// Longest dataset, blob or double name, in bytes.
+pub const MAX_DATASET_NAME_LEN: usize = 63;
+
+/// Longest double unit, in bytes.
+pub const MAX_DATASET_UNIT_LEN: usize = 31;
+
+/// Metric name suffix the host gives every dataset's point counter
+/// (`<dataset>.data_points`), so no double may take it.
+pub const DATASET_POINTS_METRIC: &str = "data_points";
+
+/// Custom metrics (`[metrics]`): dataset bindings a plugin writes data
+/// points through.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsManifest {
+    /// `[[metrics.datasets]]` rows, in declaration order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<MetricsDatasetManifest>,
+}
+
+impl MetricsManifest {
+    /// Whether nothing is declared.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self.datasets.is_empty()
+    }
+}
+
+/// One `[[metrics.datasets]]` row: a binding with Workers Analytics
+/// Engine's `writeDataPoint({ blobs, doubles, indexes })`, aggregated into
+/// OTLP metrics.
+///
+/// Each double becomes a metric named `<dataset>.<name>`, with the blobs
+/// as attributes named by `blobs`; a blob or double past the declared
+/// names is called `blob<N>` or `double<N>` (counted from 1) and a double
+/// past the declared ones is summed. The operator approves
+/// `metrics:<binding>`, and the consent screen lists the blob names,
+/// since their values leave the machine as attributes.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsDatasetManifest {
+    /// Binding name exposed on `env` (Workers-style, e.g. `"DOWNLOADS"`).
+    pub binding: String,
+    /// Dataset name, the metric prefix: `[a-z][a-z0-9_]*`, at most
+    /// [`MAX_DATASET_NAME_LEN`] bytes, unique in the plugin.
+    pub dataset: String,
+    /// Attribute names of `blob1` onwards, at most [`MAX_DATASET_FIELDS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blobs: Vec<String>,
+    /// What `double1` onwards mean, at most [`MAX_DATASET_FIELDS`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub doubles: Vec<DatasetDoubleManifest>,
+}
+
+/// One `[[metrics.datasets.doubles]]` row: the meaning of one double.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DatasetDoubleManifest {
+    /// Metric name suffix (`bytes` makes `<dataset>.bytes`):
+    /// `[a-z][a-z0-9_]*`, at most [`MAX_DATASET_NAME_LEN`] bytes.
+    pub name: String,
+    /// How the values of one interval combine.
+    #[serde(default)]
+    pub aggregation: DatasetAggregation,
+    /// UCUM unit (`By`, `s`, `{download}`), at most
+    /// [`MAX_DATASET_UNIT_LEN`] printable ASCII bytes; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unit: String,
+}
+
+/// How a dataset double's values combine into one metric.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum DatasetAggregation {
+    /// A running sum (an OTLP sum, not monotonic: values may be negative).
+    #[default]
+    Sum,
+    /// A distribution (an OTLP histogram).
+    Histogram,
+    /// The latest value (an OTLP gauge).
+    LastValue,
+    /// The largest value of the interval (an OTLP gauge).
+    Max,
+}
+
+/// Whether `name` is a dataset, blob or double name: `[a-z][a-z0-9_]*`,
+/// at most [`MAX_DATASET_NAME_LEN`] bytes.
+#[must_use]
+pub fn is_valid_dataset_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_DATASET_NAME_LEN
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c == '_' || c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
 /// A named host binding (`[secrets]`, `[work_fs]`, `[oauth]`, `[[kv_namespaces]]`).
@@ -1965,6 +2073,10 @@ pub struct PluginManifest {
     /// every other plugin; see [`ProvisioningManifest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provisioning: Option<ProvisioningManifest>,
+    /// Custom metrics dataset bindings (`[[metrics.datasets]]`):
+    /// `env.<BINDING>.writeDataPoint(...)`, as Workers Analytics Engine.
+    #[serde(default, skip_serializing_if = "MetricsManifest::is_default")]
+    pub metrics: MetricsManifest,
     /// What an observability destination carries (`[observability]`):
     /// required for plugins that export the `observabilityDestination`
     /// entrypoint and forbidden for every other plugin; see
@@ -2244,6 +2356,12 @@ impl PluginManifest {
             webhooks: !self.webhooks.is_empty(),
             databases: self.databases.iter().map(|d| d.binding.clone()).collect(),
             buckets: self.buckets.iter().map(|b| b.binding.clone()).collect(),
+            metrics_datasets: self
+                .metrics
+                .datasets
+                .iter()
+                .map(|d| d.binding.clone())
+                .collect(),
             host_env: self
                 .capabilities
                 .host_env
@@ -2461,7 +2579,7 @@ impl PluginManifest {
     /// `CONFIG` (when `[vars]` is present), the resolved `[secrets]`,
     /// `[work_fs]`, `[oauth]`, `[sockets]` names, `WEBHOOKS` (with `[[webhooks]]`),
     /// every `[[kv_namespaces]]` binding, every `[[buckets]]` binding,
-    /// every distinct `[[events.producers]]` binding, and every
+    /// every `[[metrics.datasets]]` binding, every distinct `[[events.producers]]` binding, and every
     /// `[[queues.producers]]` binding, in that order.
     #[must_use]
     pub fn binding_names(&self) -> Vec<String> {
@@ -2489,6 +2607,9 @@ impl PluginManifest {
         }
         for bucket in &self.buckets {
             names.push(bucket.binding.clone());
+        }
+        for dataset in &self.metrics.datasets {
+            names.push(dataset.binding.clone());
         }
         for producer in &self.events.producers {
             let name = producer.binding_name().to_string();
@@ -3012,6 +3133,107 @@ impl PluginManifest {
                 .settings
                 .iter()
                 .any(|setting| setting.network.is_some())
+    }
+
+    /// Checks the `[[metrics.datasets]]` rows: at most
+    /// [`MAX_METRICS_DATASETS`], each dataset, blob and double name
+    /// `[a-z][a-z0-9_]*` of at most [`MAX_DATASET_NAME_LEN`] bytes, unique
+    /// dataset names, at most [`MAX_DATASET_FIELDS`] blobs and doubles,
+    /// no name given twice in a row, no double named `data_points` (the
+    /// host's own counter) or `double<N>` (an undeclared double's name),
+    /// and units of printable ASCII of at most
+    /// [`MAX_DATASET_UNIT_LEN`] bytes. Binding names are checked with the
+    /// other bindings.
+    ///
+    /// The same rules, with the same messages, run in the TypeScript and
+    /// Python author tools (`manifest-cases.json`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Message`] for the first rule broken.
+    fn validate_metrics_datasets(&self) -> Result<()> {
+        let datasets = &self.metrics.datasets;
+        if datasets.len() > MAX_METRICS_DATASETS {
+            return Err(Error::message(format!(
+                "plugin.toml: [[metrics.datasets]] lists {} datasets; max is \
+                 {MAX_METRICS_DATASETS}",
+                datasets.len()
+            )));
+        }
+        let mut names = std::collections::HashSet::new();
+        for (index, row) in datasets.iter().enumerate() {
+            let at = format!("plugin.toml: [metrics.datasets][{index}]");
+            if !is_valid_dataset_name(&row.dataset) {
+                return Err(Error::message(format!(
+                    "{at} dataset must be `[a-z][a-z0-9_]*` and at most \
+                     {MAX_DATASET_NAME_LEN} chars"
+                )));
+            }
+            if !names.insert(row.dataset.as_str()) {
+                return Err(Error::message(format!("{at} dataset is duplicated")));
+            }
+            if row.blobs.len() > MAX_DATASET_FIELDS {
+                return Err(Error::message(format!(
+                    "{at} names {} blobs; max is {MAX_DATASET_FIELDS}",
+                    row.blobs.len()
+                )));
+            }
+            if row.doubles.len() > MAX_DATASET_FIELDS {
+                return Err(Error::message(format!(
+                    "{at} declares {} doubles; max is {MAX_DATASET_FIELDS}",
+                    row.doubles.len()
+                )));
+            }
+            let mut blobs = std::collections::HashSet::new();
+            for blob in &row.blobs {
+                if !is_valid_dataset_name(blob) {
+                    return Err(Error::message(format!(
+                        "{at} blob names must be `[a-z][a-z0-9_]*` and at most \
+                         {MAX_DATASET_NAME_LEN} chars"
+                    )));
+                }
+                if !blobs.insert(blob.as_str()) {
+                    return Err(Error::message(format!("{at} names a blob twice")));
+                }
+            }
+            let mut doubles = std::collections::HashSet::new();
+            for double in &row.doubles {
+                if !is_valid_dataset_name(&double.name) {
+                    return Err(Error::message(format!(
+                        "{at} double names must be `[a-z][a-z0-9_]*` and at most \
+                         {MAX_DATASET_NAME_LEN} chars"
+                    )));
+                }
+                if double.name == DATASET_POINTS_METRIC {
+                    return Err(Error::message(format!(
+                        "{at} double name `{DATASET_POINTS_METRIC}` is reserved for the \
+                         host's point counter"
+                    )));
+                }
+                if double
+                    .name
+                    .strip_prefix("double")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    return Err(Error::message(format!(
+                        "{at} double name `{}` is reserved for undeclared doubles",
+                        double.name
+                    )));
+                }
+                if !doubles.insert(double.name.as_str()) {
+                    return Err(Error::message(format!("{at} names a double twice")));
+                }
+                if double.unit.len() > MAX_DATASET_UNIT_LEN
+                    || !double.unit.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    return Err(Error::message(format!(
+                        "{at} double units must be printable ASCII of at most \
+                         {MAX_DATASET_UNIT_LEN} chars"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Checks the `[observability]` table against the plugin's entrypoints
@@ -3572,6 +3794,7 @@ impl PluginManifest {
                     self.buckets.len()
                 )));
             }
+            self.validate_metrics_datasets()?;
             let mut seen = std::collections::HashSet::new();
             for db in &self.databases {
                 let name = db.binding.as_str();
@@ -3629,6 +3852,9 @@ impl PluginManifest {
             for (index, b) in self.buckets.iter().enumerate() {
                 named.push(("buckets", b.binding.as_str(), index));
             }
+            for (index, d) in self.metrics.datasets.iter().enumerate() {
+                named.push(("metrics.datasets", d.binding.as_str(), index));
+            }
             for (index, p) in self.events.producers.iter().enumerate() {
                 named.push(("events.producers", p.binding_name(), index));
             }
@@ -3641,16 +3867,17 @@ impl PluginManifest {
                         "plugin.toml: [{table}][{index}] binding must be `[A-Z][A-Z0-9_]*`"
                     )));
                 }
-                if matches!(table, "kv_namespaces" | "buckets" | "queues.producers")
-                    && matches!(
-                        name,
-                        CONFIG_BINDING
-                            | DEFAULT_SECRETS_BINDING
-                            | DEFAULT_EVENTS_BINDING
-                            | DEFAULT_WORK_FS_BINDING
-                            | DEFAULT_OAUTH_BINDING
-                    )
-                {
+                if matches!(
+                    table,
+                    "kv_namespaces" | "buckets" | "metrics.datasets" | "queues.producers"
+                ) && matches!(
+                    name,
+                    CONFIG_BINDING
+                        | DEFAULT_SECRETS_BINDING
+                        | DEFAULT_EVENTS_BINDING
+                        | DEFAULT_WORK_FS_BINDING
+                        | DEFAULT_OAUTH_BINDING
+                ) {
                     return Err(Error::message(format!(
                         "plugin.toml: [{table}][{index}] binding collides with another binding"
                     )));

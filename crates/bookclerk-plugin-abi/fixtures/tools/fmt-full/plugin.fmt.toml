@@ -117,6 +117,23 @@ binding = "WORK"
 [oauth]
 binding = "AUTH"
 
+[[metrics.datasets]]
+binding = "DOWNLOADS"
+dataset = "downloads"
+blobs = [
+    "store",
+    "format",
+]
+
+[[metrics.datasets.doubles]]
+name = "bytes"
+aggregation = "histogram"
+unit = "By"
+
+[[metrics.datasets.doubles]]
+name = "count"
+aggregation = "sum"
+
 [capabilities.network]
 mode = "outbound"
 domains = [

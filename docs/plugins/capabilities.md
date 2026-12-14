@@ -441,6 +441,25 @@ part of the grant (`bucketTargets` in a `POST /api/plugins/{id}/consent`
 grant, `{ "<BINDING>": { "destination", "prefix" } }`), so changing it
 takes effect at once like any other grant change.
 
+### Custom metrics
+
+A [`[[metrics.datasets]]`](abi.md#metrics-datasets) row asks for the
+grant `metrics:<BINDING>`, shown as "Send custom metrics to your
+observability destinations", with the attributes the plugin labels them
+with, for example "labelled by store, format". With it, the plugin's data
+points become metrics in every observability destination that takes
+metrics, the same ones that receive the host's own. The plugin can't
+choose a destination or read anything back.
+
+What it sends is what its blobs say, after the host's redaction. Read the
+attribute names before approving: a plugin that labels its metrics with
+titles or account ids sends those to the destinations too. Values in
+blobs the manifest does not name are dropped, and an update that changes
+the names asks for the grant again. An operator
+who wants none of it can decline the grant, or turn custom metrics off for
+the whole library with `metrics.datasets = false` (see
+[Custom metrics](../server/observability.md#custom-metrics)).
+
 ### What a manifest can't ask for
 
 > [!IMPORTANT]
@@ -457,7 +476,7 @@ host-managed `plugin-state/<PluginKey fs-id>/data` and
 
 Consent is keyed by `entrypoints`, the granted bindings (`[vars]`,
 `[secrets]`, `[work_fs]`, `[oauth]`, `[sockets]`, `[[kv_namespaces]]`,
-`[[databases]]`), every `[[events.producers]]` type, every
+`[[databases]]`, `[[buckets]]`, `[[metrics.datasets]]`), every `[[events.producers]]` type, every
 `[triggers] crons` schedule (`cron:<schedule>`), every model task under
 `[ai].calls` (`ai:<task>`), and every host value (`host_env:<NAME>`,
 `host_file:<path>`). There is no separate method list.

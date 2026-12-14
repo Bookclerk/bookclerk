@@ -653,7 +653,8 @@ function ConsentRow({
                   />
                   <span className="text-ink/70">Deny</span>
                   <span className="font-mono text-[12px]">
-                    {bindingLabel(binding, requested.pluginId).detail ?? binding}
+                    {bindingLabel(binding, requested.pluginId, requested.metricsBlobs).detail ??
+                      binding}
                   </span>
                 </label>
               ))

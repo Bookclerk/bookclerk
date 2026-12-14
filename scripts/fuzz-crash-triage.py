@@ -9,7 +9,7 @@ inputs) to the job log and uploads the reproducer as an artifact. This script
 replaces those public paths with three private steps:
 
 - ``run`` runs inside the pinned ClusterFuzzLite run-fuzzers image as a
-  container action (`.github/actions/cflite-private-run`). It runs the
+  container action (`.clusterfuzzlite/actions/private-run`). It runs the
   image's own batch, prune or coverage mode with stdout and stderr
   redirected to a private log and with the crash upload disabled, so the
   corpus and coverage artifacts work as before (each looked up with one

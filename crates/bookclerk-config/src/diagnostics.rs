@@ -136,6 +136,11 @@ pub struct UploadPayload {
     pub archived_at_unix_ms: u64,
     /// Redacted ring-buffer snapshot (oldest first).
     pub events: Vec<BufferedEvent>,
+    /// Per-minute totals of the units of work of the last 15 minutes and
+    /// the failed and slowest ones, when any ended (see
+    /// [`crate::report_telemetry`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<crate::report_telemetry::ReportTelemetry>,
 }
 
 /// In-memory ring of redacted events plus burst clocks for automatic upload.
@@ -311,6 +316,9 @@ impl DiagnosticsHandle {
         // them on does; the hook reports through the global handle only.
         if self.is_global() && self.upload_enabled() && self.inner.config.upload_on_crash {
             install_panic_hook();
+        }
+        if self.is_global() {
+            crate::report_telemetry::set_recording(self.upload_enabled());
         }
     }
 
@@ -584,6 +592,9 @@ impl DiagnosticsHandle {
             return;
         }
 
+        // Read before the copies: if sharing is turned off (or off and on
+        // again) while the payload is built, the send below sees it.
+        let generation = crate::report_telemetry::generation();
         let events = {
             let guard = self.inner.ring.lock().unwrap_or_else(|e| e.into_inner());
             guard.snapshot()
@@ -614,10 +625,15 @@ impl DiagnosticsHandle {
                 .to_string(),
             archived_at_unix_ms: unix_now_ms(),
             events: events.clone(),
+            telemetry: crate::report_telemetry::snapshot(),
         };
 
         self.inner.uploads_attempted.fetch_add(1, Ordering::Relaxed);
-        let result = post_http_payload(&self.inner.config, &payload);
+        let still_sharing = || {
+            self.upload_enabled()
+                && (!self.is_global() || crate::report_telemetry::generation() == generation)
+        };
+        let result = post_http_payload(&self.inner.config, &payload, &still_sharing);
 
         // Only successful uploads start the burst cooldown.
         if result.is_ok() {
@@ -755,6 +771,14 @@ fn within_upload_bytes(events: Vec<BufferedEvent>, budget: usize) -> Vec<Buffere
 
 /// POSTs the JSON payload; fail-closed if a registered secret is still visible after redaction.
 ///
+/// # Arguments
+///
+/// * `config` - Where the report goes.
+/// * `payload` - The report.
+/// * `still_sharing` - Asked just before the request is sent: `false`
+///   (report sharing was turned off while the payload was built) sends
+///   nothing.
+///
 /// # Returns
 ///
 /// The collector's reply body, read up to [`crate::MAX_SUBMIT_REPLY_BYTES`]
@@ -762,10 +786,12 @@ fn within_upload_bytes(events: Vec<BufferedEvent>, budget: usize) -> Vec<Buffere
 ///
 /// # Errors
 ///
-/// Returns an error when serialization, redaction checks, or the HTTP request fails.
+/// Returns an error when serialization, redaction checks, or the HTTP
+/// request fails, or when sharing was turned off before the send.
 fn post_http_payload(
     config: &DiagnosticsConfig,
     payload: &UploadPayload,
+    still_sharing: &dyn Fn() -> bool,
 ) -> Result<Vec<u8>, String> {
     use crate::redact::contains_registered_secret;
 
@@ -780,6 +806,11 @@ fn post_http_payload(
     let url = config.effective_submit_url();
     if url.is_empty() {
         return Err("diagnostics collector_url is empty".into());
+    }
+    // No lock covers the send itself, but the payload built while sharing
+    // was turned off is not sent.
+    if !still_sharing() {
+        return Err("report sharing was turned off; nothing was sent".into());
     }
     let mut response = ureq::post(&url)
         .header("Content-Type", "application/json")
@@ -958,7 +989,10 @@ static GLOBAL_DIAGNOSTICS: OnceLock<DiagnosticsHandle> = OnceLock::new();
 /// Install (or replace is not allowed — first wins) the process-global diagnostics handle
 /// and a panic hook that uploads when configured.
 pub fn install_global(handle: DiagnosticsHandle) {
-    let _ = GLOBAL_DIAGNOSTICS.set(handle.clone());
+    if GLOBAL_DIAGNOSTICS.set(handle.clone()).is_ok() {
+        // Units of work are counted only while a report can be sent.
+        crate::report_telemetry::set_recording(handle.upload_enabled());
+    }
     if handle.upload_enabled() && handle.inner.config.upload_on_crash {
         install_panic_hook();
     }
@@ -1084,6 +1118,36 @@ mod tests {
         push_test_event(&handle, "ERROR", "boom Atna|should-not-upload");
         handle.upload_blocking("test");
         assert_eq!(handle.uploads_attempted(), 0);
+    }
+
+    /// A payload built while sharing was on is not sent once sharing is
+    /// turned off; the check runs before any connection is made.
+    #[test]
+    fn a_payload_is_not_sent_after_sharing_is_turned_off() {
+        let config = DiagnosticsConfig {
+            share_reports: true,
+            // Nothing listens here: a send would fail differently.
+            collector_url: "http://127.0.0.1:9".into(),
+            ..DiagnosticsConfig::default()
+        };
+        let payload = UploadPayload {
+            trigger: "test".into(),
+            deployment: "daemon".into(),
+            install_id: None,
+            version: "0.0.0-test".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            distro: None,
+            build_commit: "unknown".into(),
+            limits: None,
+            rustc_release: "unknown".into(),
+            rustc_channel: "unknown".into(),
+            archived_at_unix_ms: 0,
+            events: Vec::new(),
+            telemetry: None,
+        };
+        let err = post_http_payload(&config, &payload, &|| false).unwrap_err();
+        assert!(err.contains("turned off"), "{err}");
     }
 
     #[test]

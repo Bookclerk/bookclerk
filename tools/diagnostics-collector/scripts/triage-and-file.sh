@@ -76,6 +76,29 @@ jq -c '
       rustc_channel: (.report.payload.rustc_channel // null),
       received_at_unix_ms: (.report.received_at_unix_ms // null),
       event_count: ((.report.payload.events // .report.events // []) | length),
+      # Units of work of the last 15 minutes: the busiest series by summed
+      # time, then the failed and slowest units. triageTelemetry in
+      # report-telemetry.ts builds the same entry for Triage now.
+      telemetry: (try (
+        (.report.payload.telemetry // null)
+        | if type == "object" then {
+            busiest: ([((.minutes | arrays) // [])[] | ((.series | arrays) // [])[]]
+              | group_by([.kind, .outcome, .plugin, .op, .status])
+              | map({kind: .[0].kind, outcome: .[0].outcome, plugin: .[0].plugin,
+                  op: ((.[0].op | strings) // null | if . then .[0:200] else . end),
+                  status: .[0].status, count: (map(.count) | add),
+                  total_ms: (map(.total_ms) | add), max_ms: (map(.max_ms) | max),
+                  worst_p95_ms: (map(.p95_ms) | max)})
+              | sort_by(-.total_ms, -.count) | .[0:10]
+              | map(with_entries(select(.value != null)))),
+            failed: (((.failed | arrays) // []) | .[0:10]
+              | map({kind, outcome, plugin, op: ((.op | strings) // null | if . then .[0:200] else . end), status, duration_ms}
+                | with_entries(select(.value != null)))),
+            slowest: (((.slowest | arrays) // []) | .[0:5]
+              | map({kind, outcome, plugin, op: ((.op | strings) // null | if . then .[0:200] else . end), status, duration_ms}
+                | with_entries(select(.value != null))))
+          } else null end
+      ) catch null),
       events: ((.report.payload.events // .report.events // [])
         | map(select(.target != "sql_trace"
             or ((.fields | arrays) // []
