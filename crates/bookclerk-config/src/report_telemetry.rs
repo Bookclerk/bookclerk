@@ -634,8 +634,10 @@ fn unit_of(span: &SpanData) -> Option<Unit> {
 
 /// A plugin key as the section names it: a key that holds a folder
 /// (`path:file:///home/…/example`, a plugin installed from a local folder)
-/// becomes `path:` and the folder's last part, so no path leaves the
-/// machine; any other key is kept.
+/// becomes `path:` and the folder's last part, and a key whose index is a
+/// local file (`registry:file:///…/index.json#author/name`) becomes
+/// `registry:local#author/name`, so no path leaves the machine; any other
+/// key is kept.
 ///
 /// # Arguments
 ///
@@ -661,6 +663,16 @@ fn plugin_label(key: &str) -> Cow<'_, str> {
                 .next()
                 .unwrap_or_default();
             Cow::Owned(format!("path:{last}"))
+        }
+        // A registry or package index read from a local folder
+        // (`registry:file:///…/index.json#author/name`): the folder goes,
+        // the scheme and package stay.
+        None if key.contains("file:") => {
+            let scheme = key.split_once(':').map_or("", |(scheme, _)| scheme);
+            match key.rsplit_once('#') {
+                Some((_, package)) => Cow::Owned(format!("{scheme}:local#{package}")),
+                None => Cow::Owned(format!("{scheme}:local")),
+            }
         }
         None => Cow::Borrowed(key),
     }
@@ -1241,6 +1253,14 @@ mod tests {
         assert_eq!(plugin_label("C:\\Users\\a\\p"), "path:p");
         assert_eq!(plugin_label("C:/Users/a/p"), "path:p");
         assert_eq!(plugin_label("\\\\server\\share\\p"), "path:p");
+        assert_eq!(
+            plugin_label("registry:file:///home/alice/private/index.json#community/echo"),
+            "registry:local#community/echo"
+        );
+        assert_eq!(
+            plugin_label("registry:https://plugins.example/index.json#author/foo"),
+            "registry:https://plugins.example/index.json#author/foo"
+        );
         assert_eq!(plugin_label("libro"), "libro");
         assert_eq!(
             plugin_label("platform:bookclerk/sqlite"),

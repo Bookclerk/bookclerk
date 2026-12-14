@@ -355,7 +355,8 @@ lines from the same trace can be found.
 
 The section never holds a concrete path, a title, a user or an account,
 only the dimensions listed above. A plugin installed from a local folder
-is named by the folder's last part, not its path. Its strings are
+is named by the folder's last part, not its path, and one from a local
+registry index by its package name. Its strings are
 redacted again when the report is built.
 
 The section is at most 64 KiB; past that the oldest minutes are left out
