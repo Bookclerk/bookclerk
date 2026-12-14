@@ -62,6 +62,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import tomllib
 from collections.abc import Callable, Mapping, Sequence
@@ -85,7 +86,9 @@ MESSAGE_FORMAT_ENV = "CI_CARGO_MESSAGE_FORMAT"
 MESSAGE_FORMAT = "json-render-diagnostics"
 # How long to keep reading a command's output after it exits.
 PIPE_DRAIN_SECONDS = 30
-# File in the units directory that marks a unit report as incomplete.
+# Prefix of the files in the units directory that mark a unit report as
+# incomplete: each recording run creates one first and deletes it only once
+# its report is fully written.
 INCOMPLETE_MARKER = "incomplete"
 # The files every key hashes (git pathspecs).
 KEY_FILE_PATHSPECS = (
@@ -458,7 +461,9 @@ def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], 
     builds get ``$CI_CARGO_MESSAGE_FORMAT``, and the command's stdout is
     read line by line: unit messages are appended to ``units.jsonl`` in
     that directory, other JSON messages are dropped, and everything else
-    is echoed to stdout.
+    is echoed to stdout. An ``incomplete-*`` marker in that directory stays
+    unless the whole report was written, so ``prune`` saves nothing after a
+    failed write, a failed close or output that stayed open.
 
     Returns:
         The command's exit code.
@@ -469,6 +474,11 @@ def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], 
     run_argv = reporting_argv(argv, _aliases(workspace)) or list(argv)
     child_env = {**env, MESSAGE_FORMAT_ENV: MESSAGE_FORMAT}
     Path(units_dir).mkdir(parents=True, exist_ok=True)
+    # Created before anything is recorded and deleted only after the log is
+    # closed cleanly, so any failure on the way (a write, the close, this
+    # process dying) leaves it behind and `prune` saves nothing.
+    marker_fd, marker = tempfile.mkstemp(prefix=f"{INCOMPLETE_MARKER}-", dir=units_dir)
+    os.close(marker_fd)
     out = sys.stdout.buffer
     with open(Path(units_dir) / "units.jsonl", "ab") as log:
         proc = subprocess.Popen(run_argv, cwd=cwd, env=child_env, stdout=subprocess.PIPE)
@@ -513,23 +523,18 @@ def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], 
                 " stopped reading it",
                 flush=True,
             )
-    if recording:
-        _mark_incomplete(Path(units_dir), f"recording `{' '.join(run_argv[:3])}` failed: {recording[0]}")
+    if recording or reader.is_alive():
+        # A partial report would make the prune delete units this command
+        # built, so the marker stays and the job saves no cache.
+        reason = f"failed: {recording[0]}" if recording else "may be incomplete"
+        print(
+            f"::warning::cargo_cache: the unit report of `{' '.join(run_argv[:3])}` {reason};"
+            " this job will not save its cache",
+            flush=True,
+        )
+    else:
+        os.unlink(marker)
     return returncode
-
-
-def _mark_incomplete(units_dir: Path, reason: str) -> None:
-    """Records that a unit report is missing, so ``prune`` saves nothing.
-
-    A partial report would make the prune delete units the job built, so
-    the job saves no cache instead. The marker is an empty file, which a
-    full disk still takes when it has inodes left.
-    """
-    print(f"::warning::cargo_cache: {reason}; this job will not save its cache", flush=True)
-    try:
-        (units_dir / INCOMPLETE_MARKER).touch()
-    except OSError as err:
-        print(f"::warning::cargo_cache: could not mark the report incomplete: {err}", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -807,7 +812,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise CacheError("run needs a command after --")
             return run_reporting(command, os.getcwd(), os.environ)
         if args.cmd == "prune":
-            if (args.units / INCOMPLETE_MARKER).exists():
+            if args.units.is_dir() and any(args.units.glob(f"{INCOMPLETE_MARKER}-*")):
                 # A command's units went unrecorded: pruning would delete them.
                 print("::warning::cargo_cache: a build's unit report is incomplete; not saving")
                 _write_output({"save": "false"})

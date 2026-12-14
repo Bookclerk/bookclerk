@@ -289,6 +289,7 @@ class RunReportingTests(unittest.TestCase):
             log = (units / "units.jsonl").read_bytes()
             self.assertEqual(log.count(b"\n"), 1)
             self.assertEqual(kept_from(log), {os.path.normcase(os.path.normpath("/t/debug/build/a/0123456789abcdef"))})
+            self.assertEqual(list(units.glob(f"{cc.INCOMPLETE_MARKER}-*")), [])
 
     @unittest.skipIf(os.name == "nt", "the fake cargo is a POSIX script")
     def test_a_process_left_running_does_not_hold_the_run(self) -> None:
@@ -306,6 +307,7 @@ class RunReportingTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("started", out)
             self.assertLess(time.monotonic() - started, 20)
+            self.assertEqual(len(list((root / "units").glob(f"{cc.INCOMPLETE_MARKER}-*"))), 1)
 
     @unittest.skipIf(os.name == "nt", "the fake cargo is a POSIX script")
     def test_a_failed_recording_keeps_reading_and_marks_the_report(self) -> None:
@@ -334,7 +336,27 @@ class RunReportingTests(unittest.TestCase):
             self.assertEqual(code, 0)
             self.assertIn("done\n", out)
             self.assertIn("will not save its cache", out)
-            self.assertTrue((units / cc.INCOMPLETE_MARKER).exists())
+            self.assertEqual(len(list(units.glob(f"{cc.INCOMPLETE_MARKER}-*"))), 1)
+
+    @unittest.skipIf(os.name == "nt", "the fake cargo is a POSIX script")
+    def test_a_failed_log_close_leaves_the_report_marked(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cargo = self._fake_cargo(root)
+            units = root / "units"
+            env = {**os.environ, cc.UNITS_DIR_ENV: str(units)}
+
+            class FailingClose(io.BytesIO):
+                """A log whose final flush fails as on a full disk."""
+
+                def __exit__(self, *exc: object) -> None:
+                    """Fails the close with ``ENOSPC``."""
+                    raise OSError(28, "No space left on device")
+
+            with mock.patch.object(cc, "open", create=True, return_value=FailingClose()):
+                with self.assertRaises(OSError):
+                    self._run([str(cargo), "build"], env)
+            self.assertEqual(len(list(units.glob(f"{cc.INCOMPLETE_MARKER}-*"))), 1)
 
     def test_an_incomplete_report_saves_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -344,7 +366,7 @@ class RunReportingTests(unittest.TestCase):
                 b'{"reason":"compiler-artifact","package_id":"registry+x#a@1",'
                 b'"filenames":["/t/debug/build/a/0123456789abcdef/out/liba.rlib"]}\n'
             )
-            (units / cc.INCOMPLETE_MARKER).touch()
+            (units / f"{cc.INCOMPLETE_MARKER}-abc").touch()
             output = Path(tmp) / "output"
             buffer = io.StringIO()
             with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), mock.patch.object(sys, "stdout", buffer):

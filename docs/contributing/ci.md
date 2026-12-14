@@ -506,9 +506,11 @@ Before saving, the job prunes the cache to what is still in use:
   `Cargo.lock` lists.
 
 When no build in the job reported a dependency (its builds were all gated
-off, or it failed first), nothing is saved. When a build's report could not
-be written (a full disk), the build still runs to the end, but the job saves
-nothing, since the prune would delete the units it built. When the reported files are in
+off, or it failed first), nothing is saved. Each recording command leaves an
+`incomplete-*` marker beside its report until the report is fully written;
+when one stays (a full disk, a failed close), the build still runs to the
+end, but the job saves nothing, since the prune would delete the units it
+built. When the reported files are in
 no unit directory (a Cargo layout the script doesn't know), the prune fails
 the job instead of saving an empty cache.
 
