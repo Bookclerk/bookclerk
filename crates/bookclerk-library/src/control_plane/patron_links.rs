@@ -32,8 +32,9 @@ use crate::secrets::{
 use crate::store::LibraryStore;
 use crate::EntityKind;
 
-/// Held while a patron link is recorded, so recordings run one at a time
-/// on this host.
+/// Held while a patron link is recorded or a signed-out one is cleaned
+/// up, so these run one at a time on this host: they share the patron's
+/// person link id.
 static RECORDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// `encrypted_secrets.name` of a patron link's token.
@@ -474,6 +475,19 @@ pub async fn sign_out_patron_link(
     user_id: i64,
     created_at: &str,
 ) -> Result<Option<PatronLink>> {
+    // Held through the clean-up: a replacement link recorded meanwhile
+    // shares the person link id, so its state must not be forgotten here.
+    let _recording = RECORDING.lock().await;
+    sign_out_held(store, library_id, user_id, created_at).await
+}
+
+/// [`sign_out_patron_link`] for a caller that holds [`RECORDING`].
+async fn sign_out_held(
+    store: &LibraryStore,
+    library_id: &str,
+    user_id: i64,
+    created_at: &str,
+) -> Result<Option<PatronLink>> {
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
     let account = user_id.to_string();
     let statements = vec![
@@ -550,6 +564,14 @@ pub async fn finish_signed_out_patron_links(store: &LibraryStore) -> Result<usiz
         let account = link.user_id.to_string();
         let person_link = patron_person_link(&link.library_id, link.user_id);
         let step = async {
+            // Under the recording lock, and only while the row is still
+            // this signed-out generation: a link recorded since shares the
+            // person link id.
+            let _recording = RECORDING.lock().await;
+            let current = load_patron_link(store, &link.library_id, link.user_id).await?;
+            if !current.is_some_and(|now| now.created_at == link.created_at && !now.is_active()) {
+                return Ok::<bool, LibraryError>(false);
+            }
             let token = get_secret(
                 store.db(),
                 secret_kind::PATRON_CARD,
@@ -561,12 +583,11 @@ pub async fn finish_signed_out_patron_links(store: &LibraryStore) -> Result<usiz
             .await?;
             let crossed = store.person_link(&person_link).await?;
             if token.is_none() && crossed.is_none() {
-                return Ok::<bool, LibraryError>(false);
+                return Ok(false);
             }
             if token.is_some() {
                 // Only while the row read is still the signed-out one.
-                sign_out_patron_link(store, &link.library_id, link.user_id, &link.created_at)
-                    .await?;
+                sign_out_held(store, &link.library_id, link.user_id, &link.created_at).await?;
             } else {
                 store.forget_person_link(&person_link).await?;
             }
