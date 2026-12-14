@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import {
   formatValue,
+  axisFraction,
+  axisGrid,
   valueAxis,
   type Chart,
   type ChartSeries,
@@ -151,16 +153,14 @@ export function TimeSeriesChart({
       </div>
     );
   }
-  const { bottom, top, step } = valueAxis(values);
+  const axis = valueAxis(values);
   const plotW = width - LEFT - RIGHT;
   const plotH = HEIGHT - TOP - BOTTOM;
   const count = chart.buckets.length;
   const x = (i: number) => LEFT + (count === 1 ? plotW / 2 : (i / (count - 1)) * plotW);
-  const y = (v: number) => TOP + plotH - ((v - bottom) / (top - bottom)) * plotH;
-  const grid: number[] = [];
+  const y = (v: number) => TOP + plotH - axisFraction(axis, v) * plotH;
   // Counted in steps, so the lines land on round values (and 0).
-  const lines = Math.min(Math.round((top - bottom) / step), MAX_GRID_LINES);
-  for (let i = 0; i <= lines; i += 1) grid.push(bottom + i * step);
+  const grid = axisGrid(axis, MAX_GRID_LINES);
   const ticks = Array.from(
     new Set([0, Math.round((count - 1) / 3), Math.round((2 * (count - 1)) / 3), count - 1]),
   );

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   attributeField,
+  axisFraction,
+  axisGrid,
   chartSql,
   DASHBOARD_PANELS,
   filterSql,
@@ -176,6 +178,26 @@ describe("charts", () => {
     expect(valueAxis([-40, -10])).toEqual({ bottom: -40, top: 0, step: 10 });
     const huge = valueAxis([0, Number.MAX_VALUE]);
     expect(Number.isFinite(huge.top - huge.bottom) && huge.step > 0).toBe(true);
+  });
+
+  it("draws an axis wider than the largest double", () => {
+    const axis = valueAxis([-Number.MAX_VALUE, Number.MAX_VALUE]);
+    expect(Number.isFinite(axis.bottom) && Number.isFinite(axis.top) && axis.step > 0).toBe(true);
+    expect(axisFraction(axis, axis.bottom)).toBe(0);
+    expect(axisFraction(axis, 0)).toBeCloseTo(0.5);
+    expect(axisFraction(axis, axis.top)).toBe(1);
+    const grid = axisGrid(axis, 20);
+    expect(grid.length).toBeGreaterThan(1);
+    expect(grid.every(Number.isFinite)).toBe(true);
+    expect(grid[0]).toBe(axis.bottom);
+    expect(grid.at(-1)).toBe(axis.top);
+  });
+
+  it("puts grid lines on round values", () => {
+    const axis = valueAxis([-3, 7]);
+    expect(axisGrid(axis, 20)).toEqual([-5, -2.5, 0, 2.5, 5, 7.5]);
+    expect(axisGrid(axis, 2)).toEqual([-5, -2.5, 0]);
+    expect(axisFraction(axis, 0)).toBeCloseTo(5 / 12.5);
   });
 
   it("keeps a bucket the query could not tell as a gap", () => {

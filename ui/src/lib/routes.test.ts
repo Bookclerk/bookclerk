@@ -13,7 +13,14 @@ import {
 describe("syncUrlToView", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  /** Runs a sync from `pathname` + `search` and answers the pushed URL. */
+  /**
+   * Runs a sync from a stubbed location and answers the pushed URL.
+   *
+   * @param pathname - The location's path before the sync.
+   * @param search - The location's query string before the sync.
+   * @param view - The view to sync the URL to.
+   * @returns The URL the sync pushed.
+   */
   function syncFrom(
     pathname: string,
     search: string,

@@ -60,7 +60,11 @@ const APP_PATHS = new Set([
  * (`clerk-callback`), or a player app's consent (`player-approve`).
  */
 export type JoinPage =
-  "approve" | "clerk-approve" | "callback" | "clerk-callback" | "player-approve";
+  | "approve"
+  | "clerk-approve"
+  | "callback"
+  | "clerk-callback"
+  | "player-approve";
 
 /**
  * True for a consent page, which keeps its address across a sign-in.
@@ -369,7 +373,14 @@ export type DiscoverSearchHandoff = {
   filterValue?: string;
   /** @deprecated */
   sortKey?:
-    "title" | "author" | "series" | "relevance" | "popularity" | "rating" | "price" | "length";
+    | "title"
+    | "author"
+    | "series"
+    | "relevance"
+    | "popularity"
+    | "rating"
+    | "price"
+    | "length";
 };
 
 /**

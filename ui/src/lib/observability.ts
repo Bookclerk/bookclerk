@@ -552,14 +552,43 @@ export function valueAxis(values: number[]): ValueAxis {
   const low = Math.min(0, ...values);
   const high = Math.max(0, ...values);
   if (!(high > low)) return { bottom: 0, top: 1, step: 0.25 };
-  const rough = (high - low) / 4;
+  // Halved before subtracting, so a span past the largest double stays
+  // finite (halving a double is exact).
+  const rough = (high / 2 - low / 2) / 2;
   const power = 10 ** Math.floor(Math.log10(rough));
   const step = ([1, 2, 2.5, 5, 10].find((m) => m * power >= rough) ?? 10) * power;
   const axis = { bottom: Math.floor(low / step) * step, top: Math.ceil(high / step) * step, step };
-  if (Number.isFinite(axis.top - axis.bottom) && axis.step > 0) return axis;
+  if (Number.isFinite(axis.bottom) && Number.isFinite(axis.top) && axis.step > 0) return axis;
   // Values near the largest double do not round: span them as they are,
   // in four plain steps (quartered first, so the step stays finite).
   return { bottom: low, top: high, step: high / 4 - low / 4 };
+}
+
+/**
+ * Where a value sits on an axis, from 0 at its bottom to 1 at its top.
+ * Works in halves, so an axis wider than the largest double still answers.
+ *
+ * @param axis - The axis from {@link valueAxis}.
+ * @param value - Any value on it.
+ * @returns The value's share of the axis's height.
+ */
+export function axisFraction(axis: ValueAxis, value: number): number {
+  return (value / 2 - axis.bottom / 2) / (axis.top / 2 - axis.bottom / 2);
+}
+
+/**
+ * The values an axis draws grid lines at: from its bottom, one step
+ * apart, up to its top or `most` + 1 lines, whichever is fewer. Works in
+ * halves, so an axis wider than the largest double stays finite.
+ *
+ * @param axis - The axis from {@link valueAxis}.
+ * @param most - The most steps to draw.
+ * @returns The grid values, bottom first.
+ */
+export function axisGrid(axis: ValueAxis, most: number): number[] {
+  const half = axis.step / 2;
+  const lines = Math.min(Math.round((axis.top / 2 - axis.bottom / 2) / half), most);
+  return Array.from({ length: lines + 1 }, (_, i) => 2 * (axis.bottom / 2 + i * half));
 }
 
 /**
