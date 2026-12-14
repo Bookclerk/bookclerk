@@ -305,12 +305,22 @@ and then lets it sleep:
    schedules and placement budget.
 2. The next delivery, cron fire or lookup starts the guest again before
    the call goes through. On a 1-CPU machine a native or JavaScript
-   plugin starts in about 60 to 80 ms.
+   plugin starts in about 60 to 80 ms; on a quarter of a CPU, about a
+   second. A start that has begun runs to the end even when the call that
+   asked for it gives up, so the next call finds the guest running
+   instead of starting it again.
 3. If the guest cannot start, the call fails and the event or job is
    retried the usual way.
 
 While a plugin sleeps, its health reads "asleep; starts on its next call"
 without waking it.
+
+Sleeping plugins start one at a time for each CPU the daemon may use,
+counting a container's CPU limit, and never more than four at once. Calls
+that wake several plugins together, such as the first Discover page after
+a quiet spell, get them in the order they asked, so the first plugin is
+ready after one start instead of after all of them. A start that has
+waited 10 seconds for its turn goes ahead anyway.
 
 A remote library such as Audiobookshelf sleeps the same way once every
 plugin database it declares is granted, since that is where it remembers

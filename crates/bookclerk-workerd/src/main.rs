@@ -991,8 +991,10 @@ async fn start_isolate(
     rpc_listener: Option<RpcListener>,
     bridge_token: &str,
 ) -> Result<(Child, BridgeAddr)> {
+    let started = std::time::Instant::now();
     let (mut child, rpc_addr) =
         spawn_and_find_bridge(cmd, spawn_bin, listen, known, rpc_listener).await?;
+    let spawned = started.elapsed();
     if let Err(err) = wait_for_bridge(&rpc_addr, bridge_token)
         .await
         .context("workerd bridge /health did not become ready")
@@ -1001,12 +1003,23 @@ async fn start_isolate(
         let _ = child.wait().await;
         return Err(err);
     }
+    // Where a start's time goes: spawning workerd (and, for TCP bridges,
+    // reading its port) versus workerd loading its config and isolate
+    // until the bridge answers.
+    info!(
+        spawn_ms = spawned.as_millis(),
+        bridge_ready_ms = started.elapsed().saturating_sub(spawned).as_millis(),
+        "workerd start phases"
+    );
     Ok((child, rpc_addr))
 }
 
 /// Polls bridge `/health` for up to [`BRIDGE_READY_TIMEOUT`] before mediating RPC.
 async fn wait_for_bridge(addr: &BridgeAddr, token: &str) -> Result<()> {
     let deadline = tokio::time::Instant::now() + BRIDGE_READY_TIMEOUT;
+    // Short waits first, so a quick isolate is seen quickly, growing to the
+    // old 50 ms so a slow one is not polled hard.
+    let mut wait = Duration::from_millis(5);
     loop {
         match bookclerk_workerd::bridge_http::check_health(addr, token).await {
             Ok(_) => return Ok(()),
@@ -1014,7 +1027,8 @@ async fn wait_for_bridge(addr: &BridgeAddr, token: &str) -> Result<()> {
                 if tokio::time::Instant::now() > deadline {
                     bail!("timeout waiting for bridge /health on {addr}");
                 }
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_millis(50));
             }
         }
     }

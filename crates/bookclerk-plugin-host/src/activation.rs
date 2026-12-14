@@ -130,20 +130,23 @@ fn lock_activity(activity: &std::sync::Mutex<Activity>) -> std::sync::MutexGuard
 pub(crate) struct Activation<G: ?Sized> {
     /// Deployment instance id, for logs.
     instance: String,
-    /// Starts a fresh guest on wake.
-    starter: Box<dyn GuestStarter<G>>,
+    /// Starts a fresh guest on wake. Shared with the start task, which runs
+    /// on after the call that woke the guest gives up.
+    starter: Arc<dyn GuestStarter<G>>,
     /// Idle time after which the guest is stopped.
     idle_timeout: Duration,
     /// The running guest, or `None` while asleep. Held across a wake so
-    /// concurrent callers share one spawn.
-    guest: tokio::sync::Mutex<Option<Arc<G>>>,
+    /// concurrent callers share one spawn; the start task owns the lock
+    /// until the guest is ready.
+    guest: Arc<tokio::sync::Mutex<Option<Arc<G>>>>,
     /// In-flight calls and last use; the sweep reads it.
     activity: Arc<std::sync::Mutex<Activity>>,
     /// Set by [`Activation::retire`]; a retired activation does not wake
-    /// until [`Activation::revive`] clears it.
-    retired: AtomicBool,
-    /// Guests started on demand, for logs and tests.
-    wakes: AtomicU64,
+    /// until [`Activation::revive`] clears it. Shared with the start task.
+    retired: Arc<AtomicBool>,
+    /// Guests started on demand, for logs and tests. Shared with the start
+    /// task.
+    wakes: Arc<AtomicU64>,
     /// The guest [`Self::hold_awake`] keeps up and the guard that does it.
     hold: std::sync::Mutex<Option<Hold<G>>>,
 }
@@ -183,15 +186,15 @@ impl<G: ?Sized + Guest + 'static> Activation<G> {
     ) -> Arc<Self> {
         let activation = Arc::new(Self {
             instance: instance.to_string(),
-            starter,
+            starter: Arc::from(starter),
             idle_timeout,
-            guest: tokio::sync::Mutex::new(Some(guest)),
+            guest: Arc::new(tokio::sync::Mutex::new(Some(guest))),
             activity: Arc::new(std::sync::Mutex::new(Activity {
                 in_flight: 0,
                 last_used: Instant::now(),
             })),
-            retired: AtomicBool::new(false),
-            wakes: AtomicU64::new(0),
+            retired: Arc::new(AtomicBool::new(false)),
+            wakes: Arc::new(AtomicU64::new(0)),
             hold: std::sync::Mutex::new(None),
         });
         spawn_idle_sweep(Arc::downgrade(&activation), idle_timeout);
@@ -241,10 +244,19 @@ impl<G: ?Sized + Guest + 'static> Activation<G> {
     /// Marks a call in flight, then returns the running guest, starting one
     /// when asleep or when the last guest exited.
     ///
+    /// The start runs on a task of its own that holds the guest slot until
+    /// the guest is ready. A call that gives up while it waits (its request
+    /// timed out) only stops waiting: the start carries on, and the next
+    /// call finds the guest running instead of starting it again. Dropping
+    /// the start with its caller used to tear a guest down just as it became
+    /// ready, so a slow start under load was repeated by every later call.
+    /// The start also waits its turn among the node's other cold starts
+    /// ([`cold_start_permit`]).
+    ///
     /// # Errors
     ///
     /// [`WakeError::Retired`] after [`Self::retire`]; [`WakeError::Start`]
-    /// when the starter fails.
+    /// when the starter fails or its task ends without an answer.
     pub(crate) async fn awake(&self) -> std::result::Result<(Arc<G>, Busy), WakeError> {
         // Counted before taking the slot so a sweep that wins the slot
         // first sees the call and leaves the guest running.
@@ -252,7 +264,7 @@ impl<G: ?Sized + Guest + 'static> Activation<G> {
         if self.is_retired() {
             return Err(WakeError::Retired);
         }
-        let mut slot = self.guest.lock().await;
+        let mut slot = Arc::clone(&self.guest).lock_owned().await;
         // `retire` may have run while this call waited for the slot; a
         // retired activation must not start a guest.
         if self.is_retired() {
@@ -263,24 +275,44 @@ impl<G: ?Sized + Guest + 'static> Activation<G> {
                 return Ok((Arc::clone(guest), busy));
             }
         }
-        if let Some(exited) = slot.take() {
-            let _ = exited.stop_guest().await;
-        }
-        let started = Instant::now();
-        let guest = self.starter.start_guest().await.map_err(WakeError::Start)?;
-        // A retirement that landed while the guest started wins: stop the
-        // new guest rather than hand it work.
-        if self.is_retired() {
-            let _ = guest.stop_guest().await;
-            return Err(WakeError::Retired);
-        }
-        self.wakes.fetch_add(1, Ordering::SeqCst);
-        tracing::debug!(
-            plugin_instance_id = %self.instance,
-            elapsed_ms = started.elapsed().as_millis(),
-            "plugin started on demand"
-        );
-        *slot = Some(Arc::clone(&guest));
+        let starter = Arc::clone(&self.starter);
+        let retired = Arc::clone(&self.retired);
+        let wakes = Arc::clone(&self.wakes);
+        let instance = self.instance.clone();
+        // Keeps the new guest from looking idle while it starts, whether or
+        // not this call is still waiting.
+        let starting = self.busy();
+        let start = bookclerk_config::task::spawn(async move {
+            let _starting = starting;
+            if let Some(exited) = slot.take() {
+                let _ = exited.stop_guest().await;
+            }
+            let _turn = cold_start_permit().await;
+            // A retirement that landed while this start waited its turn
+            // wins: start nothing.
+            if retired.load(Ordering::SeqCst) {
+                return Err(WakeError::Retired);
+            }
+            let started = Instant::now();
+            let guest = starter.start_guest().await.map_err(WakeError::Start)?;
+            // A retirement that landed while the guest started wins: stop the
+            // new guest rather than hand it work.
+            if retired.load(Ordering::SeqCst) {
+                let _ = guest.stop_guest().await;
+                return Err(WakeError::Retired);
+            }
+            wakes.fetch_add(1, Ordering::SeqCst);
+            tracing::debug!(
+                plugin_instance_id = %instance,
+                elapsed_ms = started.elapsed().as_millis(),
+                "plugin started on demand"
+            );
+            *slot = Some(Arc::clone(&guest));
+            Ok(guest)
+        });
+        let guest = start
+            .await
+            .map_err(|err| WakeError::Start(format!("plugin start task ended: {err}")))??;
         Ok((guest, busy))
     }
 
@@ -414,13 +446,46 @@ impl<G: ?Sized> Activation<G> {
     /// The guest slot, so a test can hold it the way a wake or `retire`
     /// does.
     pub(crate) fn slot(&self) -> &tokio::sync::Mutex<Option<Arc<G>>> {
-        &self.guest
+        self.guest.as_ref()
     }
 
     /// Marks the activation retired without taking the slot, as `retire`
     /// does before it waits for the slot.
     pub(crate) fn mark_retired(&self) {
         self.retired.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The longest a start waits for its turn among other cold starts before it
+/// goes ahead anyway. A start can, in principle, need another sleeping
+/// plugin while it holds its turn; this bounds that wait instead of letting
+/// the two block each other.
+const COLD_START_TURN_WAIT: Duration = Duration::from_secs(10);
+
+/// Cold starts the node runs at once: one per CPU the process may use (its
+/// cgroup quota included, so a quarter-CPU container runs one), at most 4.
+///
+/// Starting five plugins together on a quarter of a CPU made each take about
+/// six seconds, where one alone takes about one; one at a time, the first
+/// caller's plugin is ready in about a second and the rest follow.
+fn cold_start_slots() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .clamp(1, 4)
+}
+
+/// Waits for a turn to cold-start a guest, first come first served.
+///
+/// # Returns
+///
+/// The turn, held until the guest has started; `None` when no turn came
+/// within [`COLD_START_TURN_WAIT`] and the start goes ahead without one.
+async fn cold_start_permit() -> Option<tokio::sync::SemaphorePermit<'static>> {
+    static SLOTS: std::sync::LazyLock<tokio::sync::Semaphore> =
+        std::sync::LazyLock::new(|| tokio::sync::Semaphore::new(cold_start_slots()));
+    match tokio::time::timeout(COLD_START_TURN_WAIT, SLOTS.acquire()).await {
+        Ok(Ok(permit)) => Some(permit),
+        Ok(Err(_)) | Err(_) => None,
     }
 }
 

@@ -2539,7 +2539,7 @@ pub(crate) async fn optional_portal_identity(
 /// Splits "nobody is signed in" from "the library did not answer", so a
 /// caller can tell the browser to sign in only in the first case and to try
 /// again in the second. Both still refuse the request.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum PortalLookup {
     /// The cookie names a live session of a user who is not disabled.
     SignedIn(PortalIdentity),
@@ -2558,6 +2558,16 @@ tokio::task_local! {
     /// own guard), each a session, identity and user read.
     static PORTAL_MEMO: std::cell::RefCell<Option<(String, Option<PortalIdentity>)>>;
 }
+
+/// Portal lookups that read-only requests have in flight, by store and the
+/// hash of the cookie or library card. A page's burst of cover requests all
+/// carry one cookie; they now share one session, identity and user read
+/// instead of queueing one each. Only lookups running at the same moment are
+/// shared: nothing is kept once a lookup answers (see
+/// [`crate::single_flight`]).
+static PORTAL_IN_FLIGHT: std::sync::LazyLock<
+    crate::single_flight::SingleFlight<(Uuid, String), PortalLookup>,
+> = std::sync::LazyLock::new(crate::single_flight::SingleFlight::new);
 
 /// Runs one HTTP request with an empty per-request memo of portal session
 /// lookups, so the request's handlers and guards look its session up once.
@@ -2626,7 +2636,17 @@ pub(crate) async fn portal_lookup_from_headers(
     if let Some(found) = memoized_portal(&key) {
         return found.map_or(PortalLookup::SignedOut, PortalLookup::SignedIn);
     }
-    let found = portal_lookup_uncached(library, cookie.as_deref(), token).await;
+    let found = if PORTAL_MEMO.try_with(|_| ()).is_ok() {
+        // A read-only request: wait for the same lookup another request
+        // already has in flight instead of reading the library again.
+        PORTAL_IN_FLIGHT
+            .run((library.browse_epoch(), key.clone()), || {
+                portal_lookup_uncached(library, cookie.as_deref(), token)
+            })
+            .await
+    } else {
+        portal_lookup_uncached(library, cookie.as_deref(), token).await
+    };
     match &found {
         PortalLookup::SignedIn(identity) => memoize_portal(key, Some(identity.clone())),
         PortalLookup::SignedOut => memoize_portal(key, None),

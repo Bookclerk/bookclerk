@@ -580,42 +580,53 @@ impl LibraryStore {
     }
 }
 
-/// Reads every topic's revision: one batch of one-row reads of
-/// `live_topic_revisions`, one per topic, so it fits an adapter that
-/// returns a single row per statement.
+/// The most counter rows [`live_revisions`] reads; far above the topic
+/// count, so a table that gained a row for a newer topic still reads whole.
+const MAX_TOPIC_ROWS: u32 = 64;
+
+/// Reads every topic's revision in one statement over
+/// `live_topic_revisions`.
+///
+/// The live socket reads this every two seconds while anyone has the app
+/// open; one statement instead of one per topic keeps that poll from
+/// taking eleven trips through the database plugin each time.
 ///
 /// A topic without a counter row (a database the seed has not reached yet)
-/// reads as revision 0.
+/// reads as revision 0, and a row naming a topic this build does not know
+/// is ignored.
 ///
 /// # Errors
 ///
-/// Returns the read error.
+/// Returns the read error, or [`LibraryError::Other`] when a known topic's
+/// revision is not an integer.
 pub async fn live_revisions(store: &LibraryStore) -> Result<LiveRevisions> {
-    let reads = LiveTopic::ALL
-        .iter()
-        .map(|topic| {
-            query(
-                "SELECT revision FROM live_topic_revisions WHERE topic = ?",
-                vec![text(topic.as_str())],
-                1,
-            )
-        })
-        .collect();
     let reply = store
-        .execute_host_batch(request(
-            &format!("live.read:{}", uuid::Uuid::new_v4()),
-            reads,
-        ))
+        .execute_host_batch_limited(
+            request(
+                &format!("live.read:{}", uuid::Uuid::new_v4()),
+                vec![query(
+                    "SELECT topic, revision FROM live_topic_revisions",
+                    vec![],
+                    MAX_TOPIC_ROWS,
+                )],
+            ),
+            MAX_TOPIC_ROWS,
+        )
         .await?;
+    let rows = reply
+        .statements
+        .first()
+        .map(|stmt| stmt.rows.as_slice())
+        .unwrap_or_default();
     LiveTopic::ALL
         .into_iter()
-        .enumerate()
-        .map(|(index, topic)| {
-            let revision = reply
-                .statements
-                .get(index)
-                .and_then(|stmt| stmt.rows.first())
-                .and_then(|row| row.values.first());
+        .map(|topic| {
+            let revision = rows
+                .iter()
+                .find(|row| {
+                    matches!(row.values.first(), Some(DbValue::Text(name)) if name == topic.as_str())
+                })
+                .and_then(|row| row.values.get(1));
             match revision {
                 Some(DbValue::Int64(revision)) => Ok((topic, LiveRevision(*revision))),
                 // No counter row yet (a database the seed has not reached).
