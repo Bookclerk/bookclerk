@@ -146,6 +146,7 @@ pub fn check_data_points(points: &[DataPoint], written: u64) -> Result<(), Plugi
 }
 
 #[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
     use crate::PluginErrorCode;
