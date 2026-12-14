@@ -367,7 +367,8 @@ says failed or slowest units were dropped. It is left out when no unit finished 
 It is recorded only while report sharing is on, whether or not
 [observability](observability.md) is, at the cost of one short lock per
 finished unit of work. Turning sharing off empties it, and units handed
-over while it was off are never added. A clock that steps back leaves
+over while it was off are never added. A report still being built when
+sharing is turned off is not sent. A clock that steps back leaves
 out units dated past it.
 
 The collector keeps a report whose section is malformed, out of order,
