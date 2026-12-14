@@ -63,18 +63,18 @@ jobs:
           default-branch: ${{ github.event.repository.default_branch }}
           token: ${{ github.token }}
 
-      # Pinned with RUST_NIGHTLY in scripts/docs-markdown.py: the nightly
-      # whose rustdoc JSON format scripts/rustdoc_markdown.py reads.
-      - name: Install Rust nightly
+      # The workspace's own Rust (.tool-versions); scripts/docs-markdown.py
+      # unlocks rustdoc's JSON output on it for the documented crates only.
+      - name: Read tool pins
+        id: pins
+        shell: bash
+        run: python3 scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: nightly-2025-11-15
-
-      - name: Check the toolchain pin
-        run: |
-          set -euo pipefail
-          grep -q '^RUST_NIGHTLY = "nightly-2025-11-15"$' scripts/docs-markdown.py \
-            || { echo "::error::nightly pin differs from scripts/docs-markdown.py"; exit 1; }
+          toolchain: ${{ steps.pins.outputs.rust }}
+          components: rustfmt, clippy
 
       - name: Install capnproto
         uses: ./.github/actions/install-capnproto

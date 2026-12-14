@@ -17,6 +17,7 @@ import {
   formActionSources,
   parseConsentForm,
   parseRevokeForm,
+  REFRESH_TOKEN_SECONDS,
 } from "./mcp-oauth.ts";
 import { TRUST_META_KEY } from "./mcp-reply.ts";
 import { SCREEN_INPUT_CHARS, parseScreenAnswer, screenText } from "./mcp-screen.ts";
@@ -871,6 +872,45 @@ describe("MCP server", () => {
     });
     assert.equal(revoked.status, 303);
     assert.equal((await mcp(env, access, "tools/list")).status, 401);
+  });
+
+  it("extends the connection on each refresh and refuses a refresh once it has ended", async () => {
+    const env = makeEnv();
+    const first_ = await connect(env);
+    const refresh = async (token: string): Promise<Response> =>
+      call(env, "/oauth/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: token,
+          client_id: CLIENT_ID,
+          resource: `${ORIGIN}/mcp`,
+        }).toString(),
+      });
+    // The connection's first use binds the approval to the grant.
+    await tool(env, String(first_.access_token), "list_reports", {});
+    // Pretend the approval was made long ago and is about to end.
+    const soon = Date.now() + 60_000;
+    await run(env.DASHBOARD_DB, "UPDATE mcp_approvals SET expires_at = ?", soon);
+    const res = await refresh(String(first_.refresh_token));
+    assert.equal(res.status, 200, await res.clone().text());
+    const second = (await res.json()) as Record<string, unknown>;
+    assert.notEqual(second.refresh_token, first_.refresh_token, "a new refresh token is issued");
+    const row = await first(env.DASHBOARD_DB, "SELECT expires_at FROM mcp_approvals");
+    const ends = Number(row?.expires_at);
+    assert.ok(
+      ends >= Date.now() + REFRESH_TOKEN_SECONDS * 1000 - 60_000,
+      `the end moves to ${String(REFRESH_TOKEN_SECONDS)} s after the refresh`,
+    );
+    assert.equal((await tool(env, String(second.access_token), "list_reports", {})).isError, false);
+
+    // Once the approval has ended, a refresh is refused and the grant revoked.
+    await run(env.DASHBOARD_DB, "UPDATE mcp_approvals SET expires_at = ?", Date.now() - 1);
+    const late = await refresh(String(second.refresh_token));
+    assert.equal(late.status, 400);
+    assert.equal(((await late.json()) as { error?: string }).error, "invalid_grant");
+    assert.equal((await mcp(env, String(second.access_token), "tools/list")).status, 401);
   });
 
   it("refuses the same unexpired token on the next sealed request after a revoke, before KV catches up", async () => {

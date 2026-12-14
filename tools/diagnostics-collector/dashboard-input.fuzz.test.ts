@@ -57,6 +57,7 @@ import { describe, it } from "vitest";
 import { URL } from "node:url";
 import {
   DEFAULT_NEXT,
+  MAX_BUSY_RETRIES,
   MAX_CODE_CHARS,
   MAX_NEXT_CHARS,
   OAUTH_COOKIE,
@@ -753,7 +754,12 @@ function checkCallback(input: CallbackInput, label: string) {
   assert.equal(got !== null, accept, label);
   if (got && cm) {
     assert.equal(got.code, code, label);
+    assert.equal(got.state, state, label);
     assert.equal(got.verifier, cm[2], label);
+    // The busy-page retry count: a plain 1 to MAX_BUSY_RETRIES, else 0.
+    const r = q.get("retry") ?? "";
+    const n = /^\d+$/.test(r) && !r.startsWith("0") ? Number.parseInt(r, 10) : 0;
+    assert.equal(got.retry, n >= 1 && n <= MAX_BUSY_RETRIES ? n : 0, label);
     assert.ok(
       got.next === DEFAULT_NEXT || isDashboardPage(got.next),
       `${label}: next ${JSON.stringify(got.next)}`,
@@ -799,6 +805,11 @@ const CALLBACK_FRAGMENTS = [
   "Ly9ldmlsLmV4YW1wbGU",
   "L2Rhc2g",
   "L2lzc3Vlcw",
+  "&retry=",
+  "retry=1",
+  "5",
+  "0",
+  "9",
 ];
 
 describe("parseCallback", () => {

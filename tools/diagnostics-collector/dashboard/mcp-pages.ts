@@ -61,7 +61,7 @@ export function consentPage(d: ConsentData): SafeHtml {
               : ""
           }
         </ul>
-        <p class="notice">Access is read only. Each token lasts an hour and the connection ends after 7 days
+        <p class="notice">Access is read only. Each token lasts an hour and the connection ends after 90 days unused
           or when you revoke it on <a href="/agents">Connected agents</a>. Report text comes from anonymous
           submissions: the agent receives it marked as untrusted data, but only allow agents you trust not to
           act on it.</p>

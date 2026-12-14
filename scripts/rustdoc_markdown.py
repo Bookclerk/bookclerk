@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1568,28 +1569,38 @@ def _doc_headings(docs: str | None) -> list[str]:
     return out
 
 
-def load_crates(json_dir: Path, names: Iterable[str], expected_format: int) -> dict[str, Crate]:
+def load_crates(json_dir: Path, names: Iterable[str], min_format: int) -> dict[str, Crate]:
     """Read the rustdoc JSON of the named crates.
+
+    A format newer than ``min_format`` is read as well: rustdoc mostly
+    appends fields, which the renderer ignores. A notice on stderr names it,
+    and a change that does break rendering fails the build there.
 
     Args:
         json_dir: Directory of ``<crate>.json`` files.
         names: Crate names to read; missing files are skipped.
-        expected_format: The rustdoc JSON ``format_version`` this module reads.
+        min_format: The oldest rustdoc JSON ``format_version`` this module reads.
 
     Returns:
         Crate name -> crate.
 
     Raises:
-        ValueError: A file has another format version.
+        ValueError: A file has no format version or an older one.
     """
     crates = {}
+    newer: set[int] = set()
     for name in sorted(names):
         path = json_dir / f"{name}.json"
         if not path.is_file():
             continue
         with path.open(encoding="utf-8") as fh:
             data = json.load(fh)
-        if data.get("format_version") != expected_format:
-            raise ValueError(f"{path.name}: rustdoc JSON format {data.get('format_version')}, expected {expected_format}")
+        version = data.get("format_version")
+        if not isinstance(version, int) or isinstance(version, bool) or version < min_format:
+            raise ValueError(f"{path.name}: rustdoc JSON format {version}, expected {min_format} or newer")
+        if version > min_format:
+            newer.add(version)
         crates[name] = Crate(name, data)
+    for version in sorted(newer):
+        print(f"note: rustdoc JSON format {version} is newer than {min_format}, the format last checked", file=sys.stderr)
     return crates

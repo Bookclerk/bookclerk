@@ -43,6 +43,18 @@ export const OAUTH_COOKIE = "__Host-bc_oauth";
 /** Lifetime of the sign-in cookie, in seconds. */
 const OAUTH_COOKIE_SECONDS = 600;
 
+/**
+ * Most times the "GitHub is busy" page starts the same sign-in's code
+ * exchange again by itself before it asks the member to start over.
+ */
+export const MAX_BUSY_RETRIES = 5;
+
+/** Wait before the busy page's first retry, in seconds; later ones add it again. */
+const BUSY_RETRY_STEP_S = 15;
+
+/** Longest wait before one busy-page retry, in seconds. */
+const MAX_BUSY_RETRY_WAIT_S = 60;
+
 /** A base64url token of 32 random bytes. */
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 
@@ -152,18 +164,20 @@ function fromBase64url(text: string): string | null {
  * `code` is 1–`MAX_CODE_CHARS` base64url characters. The cookie's optional
  * third part is the return page; one that does not decode to a page
  * `safeNext` accepts falls back to `DEFAULT_NEXT` rather than refusing the
- * sign-in.
+ * sign-in. A `retry` parameter (added by the "GitHub is busy" page) of 1 to
+ * `MAX_BUSY_RETRIES` is how many times that page already restarted the
+ * exchange; any other value counts as 0 rather than refusing the sign-in.
  *
  * @param search - Query string of the callback URL (untrusted).
  * @param cookieHeader - `Cookie` header (untrusted).
  * @returns What to
- *   trade with GitHub and the page to land on, or null when the callback
- *   must be refused.
+ *   trade with GitHub, the matching state, the page to land on and the
+ *   busy-page retry count, or null when the callback must be refused.
  */
 export function parseCallback(
   search: string,
   cookieHeader: string,
-): { code: string; verifier: string; next: string } | null {
+): { code: string; state: string; verifier: string; next: string; retry: number } | null {
   const q = new URLSearchParams(String(search));
   const code = q.get("code") || "";
   const state = q.get("state") || "";
@@ -181,7 +195,9 @@ export function parseCallback(
     return null;
   }
   const next = (nextPart === undefined ? null : safeNext(fromBase64url(nextPart))) ?? DEFAULT_NEXT;
-  return { code, verifier, next };
+  const r = q.get("retry") || "";
+  const retry = /^[1-9][0-9]?$/.test(r) && Number(r) <= MAX_BUSY_RETRIES ? Number(r) : 0;
+  return { code, state, verifier, next, retry };
 }
 
 /**
@@ -245,17 +261,50 @@ function signInFailed(step: string, reason: string, clear: string): Response {
 
 /**
  * The page for a sign-in GitHub turned away for load (HTTP 429 or 503 after
- * the retries in `exchangeCode`). The member did nothing wrong, so it asks
- * them to wait and start again rather than calling the sign-in refused.
+ * the retries in `exchangeCode`). The member did nothing wrong. While the
+ * busy-page retries last, the page keeps the sign-in cookie and (through a
+ * `Refresh` header) opens the same callback again by itself after a
+ * growing wait, so the same code is traded again without the member
+ * starting over; GitHub's code lasts ten minutes and a throttled request
+ * does not spend it. After
+ * `MAX_BUSY_RETRIES` it clears the cookie and asks the member to sign in
+ * again later.
  *
  * @param busy - GitHub's last status and `Retry-After` in seconds.
+ * @param p - The callback's code and state, and how many times this page
+ *   already retried.
  * @param clear - Set-Cookie value that clears the sign-in cookie.
  * @returns A 503 page with a `Retry-After` header.
  */
-function signInBusy(busy: { status: number; retryAfter: number | null }, clear: string): Response {
+function signInBusy(
+  busy: { status: number; retryAfter: number | null },
+  p: { code: string; state: string; retry: number },
+  clear: string,
+): Response {
   console.error(
-    `sign-in code exchange throttled: HTTP ${busy.status}, Retry-After ${busy.retryAfter ?? "none"}`,
+    `sign-in code exchange throttled: HTTP ${String(busy.status)}, Retry-After ${busy.retryAfter ?? "none"}, page retry ${String(p.retry)}`,
   );
+  const answer = html`<p class="notice">GitHub's answer: <code>HTTP ${String(busy.status)}</code></p>`;
+  if (p.retry < MAX_BUSY_RETRIES) {
+    const seconds = Math.min(BUSY_RETRY_STEP_S * (p.retry + 1), MAX_BUSY_RETRY_WAIT_S);
+    const again = `/auth/callback?${new URLSearchParams({
+      code: p.code,
+      state: p.state,
+      retry: String(p.retry + 1),
+    })}`;
+    return htmlResponse(
+      messagePage(
+        "GitHub is busy",
+        html`<p>GitHub asked Bookclerk to slow down while finishing your sign-in. Nothing is wrong
+            with your account. This page tries again by itself in ${String(seconds)} seconds.</p>
+          ${answer}
+          <p><a class="button" href="${again}">Try again now</a></p>`,
+      ),
+      503,
+      // The HTML standard reads a Refresh header like <meta http-equiv="refresh">.
+      { "Retry-After": String(seconds), Refresh: `${String(seconds)};url=${again}` },
+    );
+  }
   const seconds = Math.max(busy.retryAfter ?? 60, 1);
   const when =
     seconds <= 90 ? "in a minute" : `in about ${String(Math.ceil(seconds / 60))} minutes`;
@@ -264,7 +313,7 @@ function signInBusy(busy: { status: number; retryAfter: number | null }, clear: 
       "GitHub is busy",
       html`<p>GitHub asked Bookclerk to slow down while finishing your sign-in, so it could not
           finish. Nothing is wrong with your account. Try again ${when}.</p>
-        <p class="notice">GitHub's answer: <code>HTTP ${String(busy.status)}</code></p>
+        ${answer}
         ${SIGN_IN_AGAIN}`,
     ),
     503,
@@ -320,13 +369,13 @@ export async function finishSignIn(
   let user;
   let role;
   try {
-    const { code, verifier } = parsed;
+    const { code, state, verifier, retry } = parsed;
     const exchanged = await exchangeCode(cfg, {
       code,
       redirectUri: callbackUrl(request),
       verifier,
     });
-    if ("busy" in exchanged) return signInBusy(exchanged.busy, clear);
+    if ("busy" in exchanged) return signInBusy(exchanged.busy, { code, state, retry }, clear);
     if ("error" in exchanged) return signInFailed("code exchange", exchanged.error, clear);
     let got;
     try {

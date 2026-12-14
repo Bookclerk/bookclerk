@@ -12,6 +12,18 @@ compatibility_flags = ["global_fetch_strictly_public"]
 # fork without a domain) it turns workers_dev on instead.
 workers_dev = false
 
+# Workers Logs keep the Worker's own console lines (status codes, retry
+# counts, error names), so sign-in and ingest problems can be traced.
+# Invocation logs stay off: they record each request's URL and headers,
+# including the client IP, which the collector never keeps. Traces stay off
+# for the same reason.
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false
+
 [vars]
 # Used by GET /report to resolve the latest stable release baseline.
 GITHUB_REPOSITORY = "Bookclerk/bookclerk"

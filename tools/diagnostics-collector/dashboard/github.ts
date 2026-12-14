@@ -70,12 +70,12 @@ const TIMEOUT_MS = 10_000;
  * code is good for ten minutes and a throttled request does not spend it,
  * so a short retry finishes most sign-ins GitHub only briefly turned away.
  */
-const EXCHANGE_RETRIES = 2;
+const EXCHANGE_RETRIES = 4;
 
 /**
- * Longest wait before one code-exchange retry, in seconds. A longer
- * `Retry-After` ends the sign-in with a "try again" page instead, so the
- * member is never left on a blank page.
+ * Longest `Retry-After` an exchange waits out, in seconds. A longer one is
+ * either GitHub blocking the address the request left from (a 429, see
+ * `BLOCKED_RETRY_MS`) or a real outage (a 503), which ends the attempt.
  */
 const MAX_EXCHANGE_WAIT_S = 4;
 
@@ -84,6 +84,22 @@ const MAX_EXCHANGE_WAIT_S = 4;
  * `Retry-After`, in seconds, multiplied by the attempt number.
  */
 const DEFAULT_EXCHANGE_WAIT_S = 1;
+
+/**
+ * Wait before retrying a 429 whose `Retry-After` is longer than
+ * `MAX_EXCHANGE_WAIT_S`, in milliseconds, multiplied by the attempt
+ * number. GitHub answers some exchanges from Cloudflare Workers with 429
+ * "Access to this site has been restricted" and `Retry-After: 300` while
+ * other exchanges from the same Worker go through, so a quick retry is
+ * worth more than waiting out the five minutes.
+ */
+const BLOCKED_RETRY_MS = 300;
+
+/**
+ * Most time one exchange spends waiting between attempts, in
+ * milliseconds, so the callback page answers within a few seconds.
+ */
+const EXCHANGE_WAIT_BUDGET_MS = 6_000;
 
 /** Installation tokens are refreshed when fewer than this many ms remain. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
@@ -913,13 +929,32 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
+ * How long to wait before retrying a throttled code exchange.
+ *
+ * @param status - GitHub's answer, 429 or 503.
+ * @param retryAfter - Its `Retry-After` in seconds, or null when it sent
+ *   none.
+ * @param attempt - Which attempt was just answered, from 1.
+ * @returns Milliseconds to wait, or null when the exchange should stop
+ *   (a 503 asking for a longer wait than `MAX_EXCHANGE_WAIT_S`).
+ */
+export function exchangeRetryDelayMs(
+  status: number,
+  retryAfter: number | null,
+  attempt: number,
+): number | null {
+  if (retryAfter === null) return DEFAULT_EXCHANGE_WAIT_S * 1000 * attempt;
+  if (retryAfter <= MAX_EXCHANGE_WAIT_S) return retryAfter * 1000;
+  return status === 429 ? BLOCKED_RETRY_MS * attempt : null;
+}
+
+/**
  * Trades a sign-in code for a user token.
  *
  * The code is sent once per attempt. When GitHub answers 429 or 503 the
- * request is retried at most `EXCHANGE_RETRIES` times, after its
- * `Retry-After` (or `DEFAULT_EXCHANGE_WAIT_S` times the attempt number when
- * it sends none), and only while that wait is at most
- * `MAX_EXCHANGE_WAIT_S` seconds.
+ * request is retried at most `EXCHANGE_RETRIES` times, after the wait
+ * `exchangeRetryDelayMs` picks, while the waits add up to at most
+ * `EXCHANGE_WAIT_BUDGET_MS`.
  *
  * @param cfg - Settings.
  * @param p - Code, callback URL and PKCE verifier.
@@ -933,6 +968,7 @@ export async function exchangeCode(
   p: { code: string; redirectUri: string; verifier: string },
   wait: (ms: number) => Promise<void> = sleep,
 ): Promise<CodeExchange> {
+  let waited = 0;
   for (let attempt = 1; ; attempt++) {
     const res = await gh(`${WEB}/login/oauth/access_token`, {
       method: "POST",
@@ -952,14 +988,22 @@ export async function exchangeCode(
     if (res.status === 429 || res.status === 503) {
       const retryAfter = retryAfterSeconds(res.headers.get("retry-after"));
       await res.body?.cancel();
-      const delay = retryAfter ?? DEFAULT_EXCHANGE_WAIT_S * attempt;
-      if (attempt > EXCHANGE_RETRIES || delay > MAX_EXCHANGE_WAIT_S) {
+      const delay = exchangeRetryDelayMs(res.status, retryAfter, attempt);
+      console.warn(
+        `sign-in code exchange attempt ${String(attempt)} got HTTP ${String(res.status)}, Retry-After ${retryAfter ?? "none"}`,
+      );
+      if (
+        attempt > EXCHANGE_RETRIES ||
+        delay === null ||
+        waited + delay > EXCHANGE_WAIT_BUDGET_MS
+      ) {
         return { busy: { status: res.status, retryAfter } };
       }
-      console.warn(`sign-in code exchange got HTTP ${res.status}; retrying in ${delay} s`);
-      await wait(delay * 1000);
+      waited += delay;
+      await wait(delay);
       continue;
     }
+    if (attempt > 1) console.warn(`sign-in code exchange answered on attempt ${String(attempt)}`);
     const data = await res.json().catch(() => null);
     const token = res.ok ? decodeAccessToken(data) : null;
     if (token) return { token };

@@ -2521,12 +2521,14 @@ In `dashboard/report-ids.ts`, `dashboard/signature.ts`,
 In `dashboard/auth.ts`:
 
 - **Sign-in callback check** (`parseCallback`) decides, from the callback
-  query and cookies, whether a code is traded with GitHub and which page
-  the member lands on. Corpus `corpus/oauth_callback/`. Oracle: accepted
+  query and cookies, whether a code is traded with GitHub, which page
+  the member lands on, and how many times the busy page has retried.
+  Corpus `corpus/oauth_callback/`. Oracle: accepted
   exactly when a separate cookie walk finds a state that matches the query
-  and a well-formed code and verifier. It returns those values, and a
+  and a well-formed code and verifier. It returns those values, a
   return page that the URL parser resolves on the same origin to a
-  dashboard page.
+  dashboard page, and a `retry` count that is the query's plain integer
+  when it is 1 to 5 and 0 otherwise.
 - **Return-page check** (`safeNext`) turns a `next` query parameter or
   cookie part into a redirect target. Corpus `corpus/next_path/`. Oracle: a
   return page kept only when it is such a page, and never refused when it
