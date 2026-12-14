@@ -154,7 +154,9 @@ pub fn check(data: &[u8]) {
             PersonState::Follow { entity, .. } => {
                 assert_reference(entity.catalog.as_ref(), entity.ids.len());
             }
-            PersonState::Exclusion { work, .. } | PersonState::Held { work, .. } => {
+            PersonState::Exclusion { work, .. }
+            | PersonState::Held { work, .. }
+            | PersonState::Notified { work, .. } => {
                 assert_reference(work.catalog.as_ref(), work.ids.len());
             }
             PersonState::Wish { work, state } => {

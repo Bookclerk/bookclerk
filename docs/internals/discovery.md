@@ -2483,6 +2483,16 @@ per person and series or person, keyed by the Discover subject key
   notification that can never be accepted (its patron is gone) is
   logged and dropped. Two rows a merge made one are checked once. The operator and a portal identity without a user
   get no notification, as they have no patron inbox.
+- **One notice across libraries.** For a follower whose
+  [state follows them](../adr/person-state.md) to other libraries, a
+  title counts as new only once it has been known for 10 minutes: the
+  follow's time moves to 10 minutes before the check's start, and a check
+  that left such titles waiting queues another for 10 minutes later.
+  Before it reads that person's follows, the check applies the records
+  waiting for them. A title a notice already named for the person, here
+  or on another of their libraries (`person_notified_works`), is left
+  out, and each title a notice names is recorded there and crosses to
+  their other libraries as a notified record.
 - **Discover.** A follow is a seed: each fetch adds the pool listings of
   the followed works the library doesn't hold (at most 80, from the
   stored pool, with no store call) as candidates of the stores that list

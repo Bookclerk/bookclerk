@@ -516,6 +516,15 @@ pub enum PersonState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<Present>,
     },
+    /// A new-title notice from a follow named this work: the person's other
+    /// libraries skip the same notice (`person_notified_works`).
+    Notified {
+        /// The work.
+        work: ItemRef,
+        /// Present, or `None` once taken back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<Present>,
+    },
     /// An open wish for a work (`title_requests`). A wish fulfilled stays
     /// open as a record; only a cancel is a tombstone.
     Wish {
@@ -544,11 +553,13 @@ pub enum PersonKind {
     Wish,
     /// [`PersonState::Held`].
     Held,
+    /// [`PersonState::Notified`].
+    Notified,
 }
 
 impl PersonKind {
     /// Every kind.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Progress,
         Self::Bookmark,
         Self::TitleState,
@@ -556,6 +567,7 @@ impl PersonKind {
         Self::Exclusion,
         Self::Wish,
         Self::Held,
+        Self::Notified,
     ];
 
     /// The stored spelling.
@@ -569,6 +581,7 @@ impl PersonKind {
             Self::Exclusion => "exclusion",
             Self::Wish => "wish",
             Self::Held => "held",
+            Self::Notified => "notified",
         }
     }
 
@@ -591,6 +604,7 @@ impl PersonState {
             Self::Exclusion { .. } => PersonKind::Exclusion,
             Self::Wish { .. } => PersonKind::Wish,
             Self::Held { .. } => PersonKind::Held,
+            Self::Notified { .. } => PersonKind::Notified,
         }
     }
 
@@ -605,6 +619,7 @@ impl PersonState {
             Self::Exclusion { state, .. } => state.is_none(),
             Self::Wish { state, .. } => state.is_none(),
             Self::Held { state, .. } => state.is_none(),
+            Self::Notified { state, .. } => state.is_none(),
         }
     }
 
@@ -620,7 +635,8 @@ impl PersonState {
             Self::TitleState { work, .. }
             | Self::Exclusion { work, .. }
             | Self::Wish { work, .. }
-            | Self::Held { work, .. } => work.key(),
+            | Self::Held { work, .. }
+            | Self::Notified { work, .. } => work.key(),
             Self::Follow { entity, .. } => entity.key(),
         }
     }
@@ -694,7 +710,9 @@ impl PersonState {
                 })
             }),
             Self::Follow { entity, .. } => entity.problem(),
-            Self::Exclusion { work, .. } | Self::Held { work, .. } => work.problem(b'W'),
+            Self::Exclusion { work, .. }
+            | Self::Held { work, .. }
+            | Self::Notified { work, .. } => work.problem(b'W'),
             Self::Wish { work, state } => work.problem(b'W').or_else(|| {
                 state.as_ref().and_then(|state| {
                     if !is_text(&state.title, MAX_WISH_TITLE_BYTES, false) {
