@@ -5,7 +5,8 @@
  * on `@cloudflare/workers-oauth-provider`: clients identify themselves with
  * a Client ID Metadata Document (no dynamic registration), a member approves
  * them on a consent page after the dashboard's usual GitHub sign-in, and
- * the library issues one-hour access tokens and 90-day refresh tokens,
+ * the library issues one-hour access tokens and refresh tokens that expire
+ * after 90 days without a refresh,
  * stored hashed in `OAUTH_KV`. GitHub tokens never leave the sign-in: the
  * agent only ever holds this Worker's tokens.
  *
@@ -24,7 +25,9 @@
 
 import {
   AuthorizationError,
+  GrantType,
   OAuthAuthorizationServer,
+  OAuthError,
   OAuthResourceServer,
   type OAuthResourceContext,
 } from "@cloudflare/workers-oauth-provider";
@@ -53,10 +56,11 @@ import type { SealedStore } from "./sealed-reports.ts";
 export const ACCESS_TOKEN_SECONDS = 3600;
 
 /**
- * Refresh token lifetime, in seconds, counted from the approval: rotating a
- * refresh token does not extend it, so a connection always ends 90 days
- * after the member approved it. The library's `refreshTokenIdleTTL` is left
- * unset because it slides the expiry on every refresh, with no cap.
+ * Refresh token lifetime, in seconds. Each refresh token expires this long
+ * after it was issued; a successful refresh issues a new one and moves the
+ * connection's end (the grant in KV and the approval in D1) to this long
+ * after the refresh, so a connection lasts while its agent keeps
+ * refreshing and ends after this long unused.
  */
 export const REFRESH_TOKEN_SECONDS = 90 * 24 * 3600;
 
@@ -133,6 +137,16 @@ export function authorizationServer(origin: string): OAuthAuthorizationServer<En
     scopesSupported: [...SCOPES],
     accessTokenTTL: ACCESS_TOKEN_SECONDS,
     refreshTokenTTL: REFRESH_TOKEN_SECONDS,
+    refreshTokenIdleTTL: REFRESH_TOKEN_SECONDS,
+    tokenExchangeCallback: async ({ grantType, props, grantId, env }) => {
+      if (grantType !== GrantType.REFRESH_TOKEN) return;
+      const p = grantProps(props);
+      const db = env.DASHBOARD_DB;
+      if (!p || !db || !(await extendApproval(db, p, grantId, Date.now()))) {
+        // invalid_grant also makes the library revoke the grant and its tokens.
+        throw new OAuthError("invalid_grant", { description: "The connection has ended." });
+      }
+    },
     clientIdMetadataDocumentEnabled: true,
     clientIdMetadataDocumentFallback: false,
     // Status and code only: descriptions can quote client input.
@@ -243,6 +257,34 @@ export async function approvalLive(
     return true;
   }
   return row.grant_id === grantId;
+}
+
+/**
+ * On a refresh: checks the grant's approval as `approvalLive` does and, when
+ * it is live, moves its end to `REFRESH_TOKEN_SECONDS` after `now`, matching
+ * the grant the library extends in KV.
+ *
+ * @param db - Database.
+ * @param props - The grant's props.
+ * @param grantId - The grant being refreshed.
+ * @param now - Unix ms.
+ * @returns True when the refresh may go on.
+ */
+export async function extendApproval(
+  db: D1Database,
+  props: GrantProps,
+  grantId: string,
+  now: number,
+): Promise<boolean> {
+  if (!(await approvalLive(db, props, grantId, now))) return false;
+  await run(
+    db,
+    "UPDATE mcp_approvals SET expires_at = ? WHERE approval_id = ? AND revoked_at IS NULL AND expires_at < ?",
+    now + REFRESH_TOKEN_SECONDS * 1000,
+    props.approval,
+    now + REFRESH_TOKEN_SECONDS * 1000,
+  );
+  return true;
 }
 
 /**

@@ -1331,8 +1331,9 @@ To connect an agent:
    ticked in advance; tick it only to share them, because the agent and
    its model provider receive what it reads. Press **Allow**.
 
-Access tokens last an hour and the agent refreshes them; the connection
-ends 90 days after you approve it, when you revoke it on **Connected agents** (`/agents`),
+Access tokens last an hour and the agent refreshes them. Each refresh
+keeps the connection for another 90 days, so it ends after 90 days
+without use, when you revoke it on **Connected agents** (`/agents`),
 when an owner signs everyone out, or within 5 minutes of leaving the
 organization. A revoke or a sign-out stops the agent on its next request,
 even with a token that hasn't expired. A connection still being approved
