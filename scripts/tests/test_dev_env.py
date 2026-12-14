@@ -422,40 +422,25 @@ class ProvisionScriptTests(unittest.TestCase):
                     continue
                 checked += 1
                 with self.subTest(directory=directory):
-                    if "multi-ecosystem-group" in update:
-                        grouped = update.get("patterns") == ["*"]
-                    else:
-                        grouped = any(
-                            "update-types" not in group
-                            and ({"vitest", "@vitest/*"} <= set(group.get("patterns", [])) or "*" in group.get("patterns", []))
-                            for group in update.get("groups", {}).values()
-                        )
+                    grouped = any(
+                        "update-types" not in group
+                        and ({"vitest", "@vitest/*"} <= set(group.get("patterns", [])) or "*" in group.get("patterns", []))
+                        for group in update.get("groups", {}).values()
+                    )
                     self.assertTrue(grouped, f"{directory}: vitest and @vitest/* are not in one group for every update type")
         self.assertGreater(checked, 0, "no npm directory uses vitest with a @vitest/ plugin")
 
     def test_dependabot_groups_every_update(self) -> None:
         """No Dependabot update gets a pull request of its own.
 
-        Each pull request costs a full merge-queue run, so every entry either
-        joins a multi-ecosystem group with ``patterns: ["*"]`` or has groups
-        that together take every update type, digest-only updates included.
+        Each pull request costs a full merge-queue run, so every entry has
+        groups that together take every update type, digest-only updates
+        included.
         """
         config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
-        multi = config.get("multi-ecosystem-groups", {})
         for update in config["updates"]:
             name = f"{update['package-ecosystem']} {update.get('directories') or update.get('directory')}"
             with self.subTest(update=name):
-                if "multi-ecosystem-group" in update:
-                    self.assertIn(update["multi-ecosystem-group"], multi)
-                    self.assertEqual(["*"], update.get("patterns"))
-                    self.assertNotIn("schedule", update, "the multi-ecosystem group sets the schedule")
-                    self.assertNotIn("groups", update)
-                    self.assertNotIn(
-                        "open-pull-requests-limit",
-                        update,
-                        "Dependabot rejects a pull request limit on a multi-ecosystem group member",
-                    )
-                    continue
                 self.assertIn("schedule", update)
                 groups = update.get("groups", {}).values()
                 catch_all = any("*" in g.get("patterns", ["*"]) and "update-types" not in g for g in groups)
@@ -464,6 +449,20 @@ class ProvisionScriptTests(unittest.TestCase):
                     catch_all or {"major", "minor", "patch"} <= types,
                     f"{name}: some updates would get a pull request each",
                 )
+
+    def test_dependabot_uses_no_multi_ecosystem_group(self) -> None:
+        """Every Dependabot pull request answers ``@dependabot rebase``.
+
+        Dependabot ignored ``@dependabot rebase`` on the multi-ecosystem
+        ``tooling`` pull request (#1844), so after a merge-queue drop for a
+        conflict it was never rebased or re-queued. Each ecosystem gets a
+        group of its own instead.
+        """
+        config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+        self.assertNotIn("multi-ecosystem-groups", config)
+        for update in config["updates"]:
+            with self.subTest(update=update["package-ecosystem"]):
+                self.assertNotIn("multi-ecosystem-group", update)
 
     def test_dependabot_github_actions_group_takes_digest_updates(self) -> None:
         """Action pins are grouped without ``update-types``.
@@ -474,10 +473,7 @@ class ProvisionScriptTests(unittest.TestCase):
         """
         config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
         actions = next(u for u in config["updates"] if u["package-ecosystem"] == "github-actions")
-        if "multi-ecosystem-group" in actions:
-            self.assertEqual(["*"], actions.get("patterns"))
-        else:
-            self.assertTrue(any("update-types" not in g for g in actions.get("groups", {}).values()))
+        self.assertTrue(any("update-types" not in g for g in actions.get("groups", {}).values()))
 
     def test_dependabot_covers_every_lockfile(self) -> None:
         """Every tracked lockfile outside ``examples/`` is in a Dependabot entry.
