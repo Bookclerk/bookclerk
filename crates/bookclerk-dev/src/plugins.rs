@@ -1052,12 +1052,8 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 ///
 /// Returns an error when `cargo` cannot be spawned or exits non-zero.
 pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result<()> {
-    let mut cmd = build_command(
-        root,
-        release,
-        packages,
-        std::env::var_os(MESSAGE_FORMAT_ENV),
-    );
+    let format = std::env::var_os(MESSAGE_FORMAT_ENV);
+    let mut cmd = build_command(root, release, packages, format);
     cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -1547,6 +1543,21 @@ mode = "deny"
                 "json-render-diagnostics"
             ]
         );
+        let worker = ["bookclerk-media-worker".to_string()];
+        let debug: Vec<String> = build_command(Path::new("/work"), false, &worker, None)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(debug, ["build", "-p", "bookclerk-media-worker"]);
+        let release: Vec<String> = build_command(Path::new("/work"), true, &worker, None)
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let mut want = vec!["build", "--release", "-p", "bookclerk-media-worker"];
+        if let Some(features) = release_features(true, &worker) {
+            want.extend(["--features", features]);
+        }
+        assert_eq!(release, want);
     }
 
     #[test]
