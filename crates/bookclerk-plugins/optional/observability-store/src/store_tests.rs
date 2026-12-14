@@ -1143,6 +1143,46 @@ async fn a_narrow_query_reads_a_file_larger_than_the_query_memory_setting() {
 }
 
 #[tokio::test]
+async fn a_few_large_rows_among_many_small_ones_get_row_groups_of_their_own() {
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let settings = StoreSettings {
+        memory_mib: 64,
+        query_memory_mib: 8,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(Some(bucket), settings, 1, None);
+    // Many small rows first, so the average row is small, then twelve
+    // rows of about 1 MiB each: grouped by the average they would share
+    // one row group far past 8 MiB.
+    let small: Vec<(u64, String)> = (0..4_000)
+        .map(|i| (NOW_NS - 10_000 + i, format!("small {i}")))
+        .collect();
+    let small: Vec<(u64, &str)> = small.iter().map(|(t, b)| (*t, b.as_str())).collect();
+    store
+        .receive(Table::Logs, &batch(logs_request(&small)), NOW_MS)
+        .await;
+    for i in 0..12 {
+        let body = format!("{i:04}").repeat(256 * 1024);
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS - 100 + i, &body)])),
+                NOW_MS,
+            )
+            .await;
+    }
+    store.page_out(Table::Logs, NOW_MS).await.expect("page out");
+    assert_eq!(keys(&objects).len(), 1, "one file for the hour");
+    let mut request = query("SELECT length(body) FROM logs");
+    request.start_time_unix_nano = NOW_NS - 95;
+    request.end_time_unix_nano = NOW_NS - 94;
+    let answer = store.query(&request, NOW_MS).await.expect("one row fits");
+    let checked = checked_query_rows(&answer, 100).expect("accepted");
+    assert_eq!(checked.rows, [[QueryCell::Number((1024 * 1024).into())]]);
+}
+
+#[tokio::test]
 async fn a_memory_only_store_refuses_to_page_out_rows_that_do_not_fit() {
     let objects = Rc::new(Objects::default());
     let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));

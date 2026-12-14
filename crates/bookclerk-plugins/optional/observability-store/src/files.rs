@@ -538,9 +538,8 @@ pub fn declared_pages(
 pub const ROW_GROUP_BYTES: usize = 2 * 1024 * 1024;
 
 /// Encodes one batch as a zstd-compressed Parquet file, in row groups of
-/// about [`ROW_GROUP_BYTES`] decoded each (rows are split evenly by the
-/// batch's average row size, so one group of unusually large rows can be
-/// bigger).
+/// at most [`ROW_GROUP_BYTES`] of values each by [`row_sizes`] (a row
+/// larger than that gets a group of its own).
 ///
 /// # Errors
 ///
@@ -551,18 +550,19 @@ pub fn write_parquet(batch: &RecordBatch) -> Result<Vec<u8>, FileError> {
         .build();
     let mut out = Vec::new();
     let mut writer = ArrowWriter::try_new(&mut out, batch.schema(), Some(properties))?;
-    let rows = batch.num_rows();
-    let group_rows = match batch.get_array_memory_size() {
-        0 => rows,
-        bytes => rows.saturating_mul(ROW_GROUP_BYTES) / bytes,
+    let mut start = 0;
+    let mut group_bytes = 0usize;
+    for (row, size) in row_sizes(batch).into_iter().enumerate() {
+        if row > start && group_bytes.saturating_add(size) > ROW_GROUP_BYTES {
+            writer.write(&batch.slice(start, row - start))?;
+            writer.flush()?;
+            start = row;
+            group_bytes = 0;
+        }
+        group_bytes = group_bytes.saturating_add(size);
     }
-    .clamp(1, rows.max(1));
-    let mut offset = 0;
-    while offset < rows {
-        let len = group_rows.min(rows - offset);
-        writer.write(&batch.slice(offset, len))?;
-        writer.flush()?;
-        offset += len;
+    if batch.num_rows() > start {
+        writer.write(&batch.slice(start, batch.num_rows() - start))?;
     }
     writer.close()?;
     Ok(out)
@@ -674,6 +674,32 @@ pub fn read_parquet_in(
         )?);
     }
     Ok(batches)
+}
+
+/// Bytes of values each row of `batch` holds: a text or binary value's
+/// length, and a fixed-width value's width (8 bytes for any other type,
+/// which the store's tables do not have).
+fn row_sizes(batch: &RecordBatch) -> Vec<usize> {
+    let mut sizes = vec![0usize; batch.num_rows()];
+    for column in batch.columns() {
+        let width = column.data_type().primitive_width().unwrap_or(8);
+        if let Some(text) = column.as_string_opt::<i32>() {
+            for (size, value) in sizes.iter_mut().zip(text.offsets().windows(2)) {
+                let len = usize::try_from(value[1] - value[0]).unwrap_or(0);
+                *size = size.saturating_add(len);
+            }
+        } else if let Some(bytes) = column.as_binary_opt::<i32>() {
+            for (size, value) in sizes.iter_mut().zip(bytes.offsets().windows(2)) {
+                let len = usize::try_from(value[1] - value[0]).unwrap_or(0);
+                *size = size.saturating_add(len);
+            }
+        } else {
+            for size in &mut sizes {
+                *size = size.saturating_add(width);
+            }
+        }
+    }
+    sizes
 }
 
 /// Whether row group `group` of a `table` file may hold rows whose time
