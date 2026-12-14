@@ -66,10 +66,15 @@ paths = ["docs/server/cli-reference.md"]
 
 # `the_worker_signs_in_with_the_seeded_visitor` checks the demo Worker's
 # visitor login against the seed's, and its password against the one the
-# bake script passes the seed.
+# bake script passes the seed. The store settings test reads the
+# observability store's manifest to check each setting the seed writes.
 [[test_input]]
 package = "bookclerk-demo-seed"
-paths = ["packaging/demo/bake-seed.sh", "tools/demo/src/lifecycle.ts"]
+paths = [
+  "crates/bookclerk-plugins/optional/observability-store/plugin.toml",
+  "packaging/demo/bake-seed.sh",
+  "tools/demo/src/lifecycle.ts",
+]
 
 # The schema revision's installer test checks the operator script in the
 # database page.
