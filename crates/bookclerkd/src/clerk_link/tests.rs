@@ -2490,3 +2490,91 @@ async fn a_branch_patron_links_their_own_account_and_unlinks_it() {
         Some(240_000)
     );
 }
+
+#[tokio::test]
+async fn an_unlink_ends_the_link_here_when_the_library_never_answers() {
+    use bookclerk_library::control_plane::{
+        load_patron_link, patron_person_link, record_patron_link, LibraryCard, NewPatronLink,
+    };
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    // A library address that takes the connection and never answers.
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = stalled.local_addr().unwrap().port();
+    let held = bookclerk_config::task::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = stalled.accept().await {
+            open.push(socket);
+        }
+    });
+    let branch_files = tempfile::tempdir().unwrap();
+    let (branch_state, branch_store) = crate::node_api::tests::test_state(&branch_files).await;
+    let owner = branch_store
+        .create_user(UserRole::Owner, Some("Owner"), None)
+        .await
+        .unwrap()
+        .id;
+    let pat = branch_store
+        .create_user(UserRole::Member, Some("Pat"), None)
+        .await
+        .unwrap()
+        .id;
+    record_library_link(
+        &branch_store,
+        &NewLibraryLink {
+            parent_library_id: "stalled".into(),
+            owner_origin: format!("http://127.0.0.1:{port}"),
+            remote_node_id: "node-branch".into(),
+            spki_pin: None,
+        },
+        &LibraryLinkKeys::generate(),
+    )
+    .await
+    .unwrap();
+    assert!(bookclerk_library::control_plane::set_library_link_person(
+        &branch_store,
+        "stalled",
+        "node-branch",
+        Some(owner),
+    )
+    .await
+    .unwrap());
+    let card = LibraryCard::new("p".repeat(43)).unwrap();
+    record_patron_link(
+        &branch_store,
+        &NewPatronLink {
+            library_id: "stalled".into(),
+            user_id: pat,
+            remote_user_id: 7,
+            display_name: Some("Pat".into()),
+        },
+        &card,
+    )
+    .await
+    .unwrap();
+
+    // Through the daemon's own deadline layer: the library's silence ends
+    // the sign-out attempt, never the unlink.
+    let pats = patron_routes(&branch_state, UserCaller::User { user_id: pat }).layer(
+        axum::middleware::from_fn(crate::api::api_timeout_middleware),
+    );
+    let (status, _, out) = call(
+        &pats,
+        "POST",
+        "/api/me/linked-libraries/unlink",
+        Some(json!({ "library_id": "stalled" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["library_signed_out"], false);
+    assert!(load_patron_link(&branch_store, "stalled", pat)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(branch_store
+        .person_link(&patron_person_link("stalled", pat))
+        .await
+        .unwrap()
+        .is_none());
+    held.abort();
+}
