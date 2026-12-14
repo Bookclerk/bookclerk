@@ -31,6 +31,13 @@ shows, which `packaging/demo/bake-seed.sh` passes to the seed in
 `BOOKCLERK_DEMO_VISITOR_PASSWORD`), so the bake prepares the visitor's shelves as well as Sam's. Without it every container made the Owner at boot
 and then fetched, embedded and ranked the visitor's whole Discover pool,
 over a minute of a quarter of a CPU, while the visitor waited.
+The seed also deploys the observability store (`store`) and turns
+observability and traces on, so each container keeps its own logs, traces
+and metrics, which the Observability page reads. It sets the store to
+`memory_only`, with 8 MiB of rows per signal, no read cache and 32 MiB per
+query (see [observability](../../docs/server/observability.md)): the store
+keeps the newest rows in memory, writes no files and needs no files
+destination, so the image still ships none and acquire fails closed.
 The accounts hold no tokens. It writes through the library code of the same
 commit, never raw SQL, and its test runs against a fresh database in CI, so
 a schema change that breaks it fails there.

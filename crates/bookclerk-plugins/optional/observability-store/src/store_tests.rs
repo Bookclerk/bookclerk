@@ -667,6 +667,80 @@ async fn without_a_bucket_rows_stay_in_memory_and_health_says_so() {
     assert_eq!(keys(&objects).len(), 1);
 }
 
+#[tokio::test]
+async fn memory_only_keeps_the_newest_rows_writes_nothing_and_is_healthy() {
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let settings = StoreSettings {
+        memory_mib: 1,
+        page_out_seconds: 10,
+        memory_only: true,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(Some(bucket), settings, 1, None);
+    let big = "x".repeat(64 * 1024);
+    for i in 0..40 {
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS + i, &big)])),
+                NOW_MS,
+            )
+            .await;
+    }
+    store.tick(NOW_MS + 3_600_000).await;
+    store.flush(NOW_MS + 3_600_000).await;
+    assert!(keys(&objects).is_empty(), "memory only writes nothing");
+    let held = rows(&store, "SELECT count(*) FROM logs").await;
+    let QueryCell::Number(held) = &held[0][0] else {
+        panic!("count");
+    };
+    let held = held.as_u64().expect("whole");
+    assert!(held > 0 && held < 40, "{held}");
+    let health = store.health();
+    assert!(health.ok, "{}", health.detail);
+    assert!(
+        health.detail.starts_with("memory only"),
+        "{}",
+        health.detail
+    );
+    assert!(
+        health.detail.contains("oldest records dropped"),
+        "{}",
+        health.detail
+    );
+    // Without a bucket too.
+    let bare = Store::new(None, settings, 1, None);
+    assert!(bare.health().ok);
+}
+
+#[tokio::test]
+async fn a_query_past_its_memory_setting_is_refused() {
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let settings = StoreSettings {
+        query_memory_mib: 8,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(Some(bucket), settings, 1, None);
+    let big = "x".repeat(512 * 1024);
+    for i in 0..24 {
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS + i, &big)])),
+                NOW_MS,
+            )
+            .await;
+        store.page_out(Table::Logs, NOW_MS).await.expect("written");
+    }
+    let err = store
+        .query(&query("SELECT count(*) FROM logs"), NOW_MS)
+        .await
+        .expect_err("past 8 MiB of rows");
+    assert!(err.message.contains("more than 8 MiB"), "{}", err.message);
+}
+
 /// A `hotRows` request for every table, of `max_bytes`.
 fn hot(max_bytes: u32) -> ObservabilityHotRequest {
     ObservabilityHotRequest {
@@ -995,4 +1069,141 @@ async fn one_tables_failure_leaves_the_others_maintained() {
     }
     store.tick(NOW_MS + 3_600_000).await;
     assert!(store.health().ok, "{}", store.health().detail);
+}
+
+#[test]
+fn a_query_past_its_deadline_says_to_narrow_it() {
+    let err = crate::store::past_deadline();
+    assert_eq!(err.code, PluginErrorCode::DeadlineExceeded);
+    assert!(err.message.contains("narrow it"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn rows_in_memory_count_against_the_query_memory_setting() {
+    let settings = StoreSettings {
+        memory_mib: 32,
+        query_memory_mib: 8,
+        memory_only: true,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(None, settings, 1, None);
+    let big = "x".repeat(512 * 1024);
+    for i in 0..24 {
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS + i, &big)])),
+                NOW_MS,
+            )
+            .await;
+    }
+    let err = store
+        .query(&query("SELECT count(*) FROM logs"), NOW_MS)
+        .await
+        .expect_err("past 8 MiB of rows held in memory");
+    assert!(err.message.contains("more than 8 MiB"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn a_narrow_query_reads_a_file_larger_than_the_query_memory_setting() {
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let settings = StoreSettings {
+        memory_mib: 64,
+        query_memory_mib: 8,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(Some(bucket), settings, 1, None);
+    // About 16 MiB of log bodies in one hour, each body its own text so
+    // the file cannot shrink them to one dictionary entry.
+    for i in 0..32 {
+        let body = format!("{i:04}").repeat(128 * 1024);
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS - 100 + i, &body)])),
+                NOW_MS,
+            )
+            .await;
+    }
+    store.page_out(Table::Logs, NOW_MS).await.expect("page out");
+    assert_eq!(keys(&objects).len(), 1, "one file for the hour");
+    let mut request = query("SELECT count(*) FROM logs");
+    request.start_time_unix_nano = NOW_NS - 100;
+    request.end_time_unix_nano = NOW_NS - 99;
+    let answer = store.query(&request, NOW_MS).await.expect("one row fits");
+    let checked = checked_query_rows(&answer, 100).expect("accepted");
+    assert_eq!(checked.rows, [[QueryCell::Number(1.into())]]);
+    // The whole hour still does not fit.
+    let err = store
+        .query(&query("SELECT count(*) FROM logs"), NOW_MS)
+        .await
+        .expect_err("past 8 MiB of rows");
+    assert!(err.message.contains("more than 8 MiB"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn a_few_large_rows_among_many_small_ones_get_row_groups_of_their_own() {
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let settings = StoreSettings {
+        memory_mib: 64,
+        query_memory_mib: 8,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(Some(bucket), settings, 1, None);
+    // Many small rows first, so the average row is small, then twelve
+    // rows of about 1 MiB each: grouped by the average they would share
+    // one row group far past 8 MiB.
+    let small: Vec<(u64, String)> = (0..4_000)
+        .map(|i| (NOW_NS - 10_000 + i, format!("small {i}")))
+        .collect();
+    let small: Vec<(u64, &str)> = small.iter().map(|(t, b)| (*t, b.as_str())).collect();
+    store
+        .receive(Table::Logs, &batch(logs_request(&small)), NOW_MS)
+        .await;
+    for i in 0..12 {
+        let body = format!("{i:04}").repeat(256 * 1024);
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS - 100 + i, &body)])),
+                NOW_MS,
+            )
+            .await;
+    }
+    store.page_out(Table::Logs, NOW_MS).await.expect("page out");
+    assert_eq!(keys(&objects).len(), 1, "one file for the hour");
+    let mut request = query("SELECT length(body) FROM logs");
+    request.start_time_unix_nano = NOW_NS - 95;
+    request.end_time_unix_nano = NOW_NS - 94;
+    let answer = store.query(&request, NOW_MS).await.expect("one row fits");
+    let checked = checked_query_rows(&answer, 100).expect("accepted");
+    assert_eq!(checked.rows, [[QueryCell::Number((1024 * 1024).into())]]);
+}
+
+#[tokio::test]
+async fn a_memory_only_store_refuses_to_page_out_rows_that_do_not_fit() {
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let settings = StoreSettings {
+        memory_only: true,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(Some(bucket), settings, 1, None);
+    store
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS, "kept in memory")])),
+            NOW_MS,
+        )
+        .await;
+    let err = store
+        .hot_rows(&hot(10), NOW_MS)
+        .await
+        .expect_err("too big to answer");
+    assert_eq!(err.code, PluginErrorCode::Unavailable);
+    assert!(keys(&objects).is_empty(), "memory only writes nothing");
+    let held = rows(&store, "SELECT count(*) FROM logs").await;
+    assert_eq!(held[0][0], QueryCell::Number(1.into()));
 }

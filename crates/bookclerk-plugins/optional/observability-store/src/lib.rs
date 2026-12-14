@@ -8,7 +8,7 @@
 //! one query's budget takes several files; [`pages`] checks a file's page
 //! headers before it is decoded), and [`query`] runs DataFusion over
 //! memory and the files a query's range reaches, with the SQL functions in
-//! [`functions`]. [`store`] ties them
+//! [`functions`]; [`memory`] hands what a query freed back to the system. [`store`] ties them
 //! together and [`worker`] serves it as the `observabilityDestination`
 //! entrypoint.
 
@@ -18,6 +18,7 @@ pub mod files;
 pub mod functions;
 pub mod hot;
 pub mod maintenance;
+pub mod memory;
 pub mod pages;
 pub mod query;
 pub mod schema;
