@@ -6683,8 +6683,9 @@ class MetadataRecord(TypedDict):
         identifiers: External identifiers (ISBN, ASIN, OpenLibrary ids).
         credits: Credited contributors in billing order.
         seriesEntries: Series the work belongs to.
-        ratingOverall: Aggregate rating when the provider publishes one. Omitted when
-            absent (wire zero value).
+        ratingOverall: Aggregate rating when the provider publishes one; a finite number
+            (the host refuses an `editions` reply carrying NaN or an infinity). Omitted
+            when absent (wire zero value).
         ratingCount: Number of ratings behind `ratingOverall` when known. Omitted when
             absent (wire zero value).
     """

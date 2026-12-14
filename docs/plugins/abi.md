@@ -1923,8 +1923,10 @@ The host refuses an `editions` reply that has more groups than it asked
 identifiers, a group for an identifier it did not ask or for one asked
 twice, an invalid identifier (1 to 64 bytes once trimmed, no control
 characters), more than `MAX_METADATA_GROUP_EDITIONS` (64) editions or
-`MAX_METADATA_GROUP_IDENTIFIERS` (512) identifiers in a group, or an
-edition with no identifiers or of a media kind it did not ask for. It asks
+`MAX_METADATA_GROUP_IDENTIFIERS` (512) identifiers in a group, an
+edition with no identifiers or of a media kind it did not ask for, or an
+edition whose `ratingOverall` is not a finite number (NaN or an
+infinity). It asks
 at most `MAX_METADATA_EDITION_IDS` (50) identifiers per call. There is no
 manifest flag for the method: the host calls it and reads `unsupported`
 as no answer. The host's `edition_lookup` job calls it for the ISBNs of

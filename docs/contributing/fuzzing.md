@@ -61,7 +61,7 @@ boundary extends it.
 | `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it streams by role, how many there are, and each file's key and validator | `bookclerk-plugin-abi::validate_plain_fetch` |
 | `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
 | `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
-| `metadata_editions_reply` | A metadata provider's `editions` reply: how many groups it answers against the ISBNs asked, each group's asked identifier answered once, the carriers of its editions against the media kinds asked, and how many identifiers and editions each group carries | `bookclerk-plugin-abi::validate_metadata_editions` |
+| `metadata_editions_reply` | A metadata provider's `editions` reply: how many groups it answers against the ISBNs asked, each group's asked identifier answered once, the carriers of its editions against the media kinds asked, and how many identifiers and editions each group carries, and that edition ratings are finite | `bookclerk-plugin-abi::validate_metadata_editions` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
@@ -601,10 +601,11 @@ only that. The others check:
   names an asked ISBN that no other group repeats, at most
   `MAX_METADATA_GROUP_IDENTIFIERS` work and other identifiers and
   `MAX_METADATA_GROUP_EDITIONS` editions, each edition with a carrier the
-  request allows and at least one identifier, and every identifier a
-  trimmed value of 1 to 64 bytes with no control character. An accepted
-  reply round-trips through the codec and is accepted again. The shared
-  oracle is `fuzz/oracles/metadata_editions_reply.rs`, replayed from
+  request allows, at least one identifier and no NaN or infinite
+  rating, and every identifier a trimmed value of 1 to 64 bytes with no
+  control character. An accepted reply round-trips through the codec and
+  is accepted again. The shared oracle is
+  `fuzz/oracles/metadata_editions_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration

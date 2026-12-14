@@ -4434,7 +4434,8 @@ pub struct MetadataRecord {
     /// Series the work belongs to.
     #[serde(default)]
     pub series_entries: Vec<SeriesEntry>,
-    /// Aggregate rating when the provider publishes one.
+    /// Aggregate rating when the provider publishes one; a finite number
+    /// (the host refuses an `editions` reply carrying NaN or an infinity).
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating_overall: Option<f64>,
