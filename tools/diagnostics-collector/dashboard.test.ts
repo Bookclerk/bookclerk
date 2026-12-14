@@ -388,7 +388,9 @@ describe("units of work panel", () => {
     assert.match(out, /title="0123456789abcdef0123456789abcdef">01234567</);
     const hostile = structuredClone(telemetry) as { failed: { op: string }[] };
     if (hostile.failed[0]) hostile.failed[0].op = "<script>x</script>";
-    assert.doesNotMatch(String(unitsPanel(hostile as Record<string, unknown>)), /<script>/);
+    const escaped = String(unitsPanel({ telemetry: hostile }));
+    assert.ok(!escaped.includes("<script>x</script>"));
+    assert.ok(escaped.includes("&lt;script&gt;x&lt;/script&gt;"));
   });
 
   it("is empty without a well-formed section", () => {
