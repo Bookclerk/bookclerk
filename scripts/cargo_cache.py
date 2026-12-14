@@ -517,13 +517,15 @@ def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], 
         reader.start()
         returncode = proc.wait()
         reader.join(timeout=PIPE_DRAIN_SECONDS)
-        if reader.is_alive():
+        # Read once: the reader can still finish after the log closes below.
+        timed_out = reader.is_alive()
+        if timed_out:
             print(
                 f"::warning::cargo_cache: `{' '.join(run_argv[:3])}` exited but its output stayed open;"
                 " stopped reading it",
                 flush=True,
             )
-    if recording or reader.is_alive():
+    if recording or timed_out:
         # A partial report would make the prune delete units this command
         # built, so the marker stays and the job saves no cache.
         reason = f"failed: {recording[0]}" if recording else "may be incomplete"
