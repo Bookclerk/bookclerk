@@ -396,3 +396,25 @@ async fn held_pass(store: &LibraryStore) {
     drop(hold);
     assert!(sign_out.await.unwrap().is_some());
 }
+
+/// A recording step whose caller stops waiting still runs to its end
+/// before the next one can start.
+#[tokio::test]
+async fn a_recording_step_outlives_its_caller() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let done = Arc::new(AtomicBool::new(false));
+    let finished = Arc::clone(&done);
+    let caller = bookclerk_config::task::spawn(while_recording(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        finished.store(true, Ordering::SeqCst);
+        Ok(())
+    }));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    caller.abort();
+    let _hold = hold_patron_links().await;
+    assert!(
+        done.load(Ordering::SeqCst),
+        "the lock ended before the step"
+    );
+}

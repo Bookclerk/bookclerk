@@ -55,6 +55,28 @@ pub async fn hold_patron_links() -> PatronLinkHold {
     PatronLinkHold(RECORDING.lock().await)
 }
 
+/// Runs `work` holding [`RECORDING`], in a task of its own that owns the
+/// lock: a caller that stops waiting (a request deadline, an aborted
+/// reader) drops only its wait, and the work, including a database call
+/// already sent, runs to its end before the next record, sign-out or
+/// clean-up starts. They all share the patron's person link id.
+///
+/// # Errors
+///
+/// Returns `work`'s error, or [`LibraryError::Other`] if its task panicked.
+async fn while_recording<T, F>(work: F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    bookclerk_config::task::spawn(async move {
+        let _recording = RECORDING.lock().await;
+        work.await
+    })
+    .await
+    .map_err(|err| LibraryError::Other(anyhow::anyhow!("a patron link step stopped: {err}")))?
+}
+
 /// `encrypted_secrets.name` of a patron link's token.
 pub const PATRON_CARD_NAME: &str = "patron_link";
 
@@ -235,7 +257,16 @@ pub async fn record_patron_link(
     // cleanup of the patron's earlier link would delete what the winner
     // has started to bring over (the person link id is the patron's, not
     // the account's).
-    let _recording = RECORDING.lock().await;
+    let (store, link, card) = (store.clone(), link.clone(), card.clone());
+    while_recording(async move { record_held(&store, &link, &card).await }).await
+}
+
+/// [`record_patron_link`] for a caller that holds [`RECORDING`].
+async fn record_held(
+    store: &LibraryStore,
+    link: &NewPatronLink,
+    card: &LibraryCard,
+) -> Result<PatronLink> {
     if let Some(refusal) = patron_link_refusal(store, &link.library_id, link.user_id).await? {
         return Err(LibraryError::Conflict(refusal.into()));
     }
@@ -527,8 +558,10 @@ pub async fn sign_out_patron_link(
 ) -> Result<Option<PatronLink>> {
     // Held through the clean-up: a replacement link recorded meanwhile
     // shares the person link id, so its state must not be forgotten here.
-    let _recording = RECORDING.lock().await;
-    sign_out_held(store, library_id, user_id, created_at).await
+    let store = store.clone();
+    let (library_id, created_at) = (library_id.to_owned(), created_at.to_owned());
+    while_recording(async move { sign_out_held(&store, &library_id, user_id, &created_at).await })
+        .await
 }
 
 /// [`sign_out_patron_link`] for a caller that holds [`RECORDING`].
@@ -613,11 +646,12 @@ pub async fn finish_signed_out_patron_links(store: &LibraryStore) -> Result<usiz
         }
         let account = link.user_id.to_string();
         let person_link = patron_person_link(&link.library_id, link.user_id);
-        let step = async {
-            // Under the recording lock, and only while the row is still
-            // this signed-out generation: a link recorded since shares the
-            // person link id.
-            let _recording = RECORDING.lock().await;
+        let store = store.clone();
+        // Under the recording lock, and only while the row is still this
+        // signed-out generation: a link recorded since shares the person
+        // link id.
+        let step = while_recording(async move {
+            let store = &store;
             let current = load_patron_link(store, &link.library_id, link.user_id).await?;
             if !current.is_some_and(|now| now.created_at == link.created_at && !now.is_active()) {
                 return Ok::<bool, LibraryError>(false);
@@ -642,7 +676,7 @@ pub async fn finish_signed_out_patron_links(store: &LibraryStore) -> Result<usiz
                 store.forget_person_link(&person_link).await?;
             }
             Ok(true)
-        };
+        });
         match step.await {
             Ok(true) => finished += 1,
             Ok(false) => {}
