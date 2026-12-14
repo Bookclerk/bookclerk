@@ -1706,6 +1706,41 @@ class DiagnosticsDashboardSecretTests(unittest.TestCase):
                 self.assertNotIn(name, text, path.name)
 
 
+class ScriptTestAnnotationTests(unittest.TestCase):
+    """CI script tests run with workflow commands stopped.
+
+    The scripts under ``scripts/tests`` print ``::error::`` and ``::notice::``
+    lines while they exercise failure paths. Without ``::stop-commands::`` the
+    runner turns that test output into annotations on the run, which then
+    lists failures that never happened.
+    """
+
+    STOP = re.compile(r'echo "::stop-commands::\$(\w+)"')
+
+    def test_every_step_running_script_tests_stops_workflow_commands(self) -> None:
+        found = 0
+        for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+            wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_name, job in (wf.get("jobs") or {}).items():
+                for step in job.get("steps", []):
+                    run = step.get("run", "")
+                    lines = run.splitlines()
+                    tests = [i for i, line in enumerate(lines) if re.search(r"scripts/tests/test_\w+\.py", line)]
+                    if not tests:
+                        continue
+                    found += 1
+                    with self.subTest(workflow=path.name, job=job_name, step=step.get("name")):
+                        stops = [(i, m.group(1)) for i, line in enumerate(lines) if (m := self.STOP.search(line))]
+                        self.assertEqual(len(stops), 1, "one ::stop-commands:: before the tests")
+                        stop_at, var = stops[0]
+                        self.assertLess(stop_at, tests[0], "commands stop before the first test")
+                        self.assertIn(f"{var}=", "\n".join(lines[:stop_at]), "a fresh token, set before use")
+                        resume = [i for i, line in enumerate(lines) if line.strip() == f'echo "::${var}::"']
+                        self.assertEqual(len(resume), 1, "commands resume once")
+                        self.assertGreater(resume[0], tests[-1], "commands resume after the last test")
+        self.assertGreater(found, 0)
+
+
 class PostgresTestSelectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:

@@ -656,6 +656,20 @@ python3 scripts/tests/test_ci_relations.py   # relations.toml guardrails
 python3 scripts/tests/test_ci_contract.py    # workflow contract (needs PyYAML)
 ```
 
+### Annotations
+
+A run's annotations list only what needs a reader's attention:
+
+- The CI scripts' own tests print `::error::` and `::notice::` lines while
+  they exercise failure paths. Every workflow step that runs
+  `scripts/tests/test_*.py` wraps them in `::stop-commands::`, so that output
+  stays in the log and never becomes an annotation. A failing test still fails
+  its step. `test_ci_contract.py` enforces the wrapping.
+- `ci-exec.py` annotates a failed command, not routine progress: a
+  prerequisite another check already ran in the same job is a plain log line.
+- GitHub adds its own notices, such as the macOS arm64 capacity notice, which
+  no workflow can turn off.
+
 ### Stage 1: affected checks
 
 Each changed path is classified (a rename contributes its old and new

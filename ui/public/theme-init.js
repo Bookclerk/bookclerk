@@ -5,7 +5,9 @@
   var pref = "system";
   try {
     pref = localStorage.getItem("bookclerk-theme") || "system";
-  } catch (e) {}
+  } catch {
+    // Storage can be blocked (private mode, policy); keep the system theme.
+  }
   var dark =
     pref === "dark" ||
     (pref !== "light" &&
