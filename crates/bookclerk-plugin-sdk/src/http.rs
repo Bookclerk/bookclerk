@@ -1808,3 +1808,31 @@ mod query_encoding_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
+mod tls_config_tests {
+    use super::*;
+
+    #[test]
+    fn a_client_config_is_built_once_with_the_given_alpn() {
+        let cell = OnceLock::new();
+        let first = cached_client_config(&cell, vec![b"http/1.1".to_vec()]).unwrap();
+        assert_eq!(first.alpn_protocols, vec![b"http/1.1".to_vec()]);
+        // A later call returns the cached config, whatever it asks for.
+        let again = cached_client_config(&cell, Vec::new()).unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+
+        let plain = cached_client_config(&OnceLock::new(), Vec::new()).unwrap();
+        assert!(plain.alpn_protocols.is_empty());
+    }
+
+    #[tokio::test]
+    async fn start_tls_refuses_a_hostname_that_is_not_a_server_name() {
+        let (client, _server) = tokio::io::duplex(64);
+        let Err(err) = start_tls("not a host name", client).await else {
+            panic!("an invalid server name must be refused before the handshake");
+        };
+        assert!(err.to_string().contains("tls server name"), "{err}");
+    }
+}
