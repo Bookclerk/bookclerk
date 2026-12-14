@@ -3596,7 +3596,7 @@ pull-request workflow's path filter.
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `cflite-pr.yml` | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | 10 minutes, AddressSanitizer, code-change mode through `.github/actions/cflite-run-fuzzers`; fails on a new crash |
+| `cflite-pr.yml` | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash |
 | `cflite-batch.yml` | Daily, and `workflow_dispatch` | 45 minutes of batch fuzzing split across targets, then [crash triage](#fuzz-crash-triage), corpus pruning and a coverage report |
 
 The batch run's triage is private, and its corpus and coverage report are
@@ -3670,14 +3670,18 @@ builder newer than the runner gives binaries that fail to load with
 - Both are pinned by tag and digest, and both track the `v1` tag, which
   upstream rebuilds daily and moves to a new Ubuntu release for both images
   at once.
-- The run image is pinned in `.github/actions/cflite-run-fuzzers/Dockerfile`
-  and `.github/actions/cflite-private-run/Dockerfile`, which the two
+- The run image is pinned in `.clusterfuzzlite/actions/run-fuzzers/Dockerfile`
+  and `.clusterfuzzlite/actions/private-run/Dockerfile`, which the two
   actions build from. The triage step in `cflite-batch.yml` reads the same
   reference from the second one.
 - Dependabot's `base-images` group covers `.clusterfuzzlite/` and both
   action directories, so one pull request bumps the builder and the runner
-  together. That pull request touches `.clusterfuzzlite/` and
-  `.github/actions/cflite-*`, so `cflite-pr.yml` fuzzes it with the new pair.
+  together. That pull request touches only `.clusterfuzzlite/`, so
+  `cflite-pr.yml` fuzzes it with the new pair.
+- The two actions live under `.clusterfuzzlite/actions/`, not
+  `.github/actions/`: Dependabot refuses a Docker update that changes a file
+  under `.github/` ("The request contains invalid or unauthorized changes"),
+  which failed every `base-images` run while they were there.
 - `scripts/tests/test_fuzz_crash_triage.py` fails when the actions pin
   different references, when the runner tracks a different tag from the
   builder, or when a directory drops out of the Dependabot group.
@@ -3711,7 +3715,7 @@ the reproducer as an artifact. So the scheduled workflow never uses it.
 Instead:
 
 1. **Fuzz privately.** `batch`, `prune` and `coverage` run the same pinned
-   run-fuzzers image through `.github/actions/cflite-private-run`, which
+   run-fuzzers image through `.clusterfuzzlite/actions/private-run`, which
    runs `scripts/fuzz-crash-triage.py run`. That is the image's own mode,
    with its output in a private log and its crash upload disabled.
    - Corpus and coverage artifacts are unchanged (looked up as in
