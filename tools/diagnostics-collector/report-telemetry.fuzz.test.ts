@@ -123,6 +123,21 @@ describe("telemetryRefusal", () => {
     assert.equal(rows[0]?.op, "GET /api/covers/{id}");
     assert.equal(rows[0]?.worst_p95_ms, 4500);
     assert.equal(rows.length, 3);
+    // The same series in two minutes is summed into one row.
+    const twice = structuredClone(t);
+    const first = twice.minutes[0];
+    assert.ok(first !== undefined);
+    twice.minutes.push({
+      ...first,
+      start_unix_ms: first.start_unix_ms + twice.interval_ms,
+      series: first.series.map((x) => ({ ...x, p95_ms: x.p95_ms + 1 })),
+    });
+    const summed = windowSeries(twice, 10);
+    const top = summed[0];
+    const once = rows.find((r) => r.op === top?.op && r.kind === top?.kind);
+    assert.ok(top !== undefined && once !== undefined);
+    assert.equal(top.count, once.count + (first.series.find((x) => x.op === top.op)?.count ?? 0));
+    assert.equal(top.minutes, once.minutes + 1);
   });
 
   it("holds the oracle under seeded mutation", () => {

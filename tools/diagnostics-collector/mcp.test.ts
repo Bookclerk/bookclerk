@@ -24,6 +24,7 @@ import { MAX_REPLY_BYTES, fileKind, windowText } from "./mcp-server.ts";
 import { buildIndex } from "./sealed-index.ts";
 import { parseSealKey, sealBytes } from "./sealed-reports.ts";
 import { createD1 } from "./test-support/d1.ts";
+import { seed as corpusSeed } from "./test-support/fuzz.ts";
 import { gzip, tar } from "./test-support/tar.ts";
 import worker, { rangeBody } from "./worker.ts";
 
@@ -527,6 +528,7 @@ async function seedReport(
   env: DashboardEnv,
   message: string,
   extraEvents: Record<string, unknown>[] = [],
+  extraPayload: Record<string, unknown> = {},
 ): Promise<void> {
   const key = `diagnostics/1.2.0/${REPORT}.json`;
   await run(
@@ -550,6 +552,7 @@ async function seedReport(
         { ts_unix_ms: 2, level: "INFO", target: "x", message: "second", fields: [] },
         ...extraEvents,
       ],
+      ...extraPayload,
     },
   };
   world.b2.set(key, new TextEncoder().encode(JSON.stringify(stored)));
@@ -652,6 +655,25 @@ describe("MCP server", () => {
     );
     const bad = await tool(env, access, "get_report", { report_id: "nope" });
     assert.equal(bad.isError, true);
+  });
+
+  it("returns a report's telemetry as the triage summary", async () => {
+    const env = makeEnv();
+    const access = String((await connect(env)).access_token);
+    const telemetry = JSON.parse(corpusSeed("report_telemetry", "section.json")) as Record<
+      string,
+      unknown
+    >;
+    await seedReport(env, "plain", [], { telemetry });
+    const got = await tool(env, access, "get_report", { report_id: REPORT });
+    const report = (got.structuredContent.submitted as Record<string, unknown>).report as Record<
+      string,
+      unknown
+    >;
+    const t = report.telemetry as Record<string, unknown[]>;
+    assert.ok(Array.isArray(t.busiest) && t.busiest.length > 0);
+    assert.ok(Array.isArray(t.failed) && Array.isArray(t.slowest));
+    assert.equal(Object.hasOwn(t, "minutes"), false);
   });
 
   it("reads sealed archives for maintainers only, file by file", async () => {
