@@ -28,14 +28,23 @@
 //! - a lost connection is dialed again with a growing delay
 //!   ([`RECONNECT_MIN`] to [`RECONNECT_MAX`]).
 //!
+//! On a branch, a patron's own link to their account on a library the
+//! branch joined ([`patrons`], `bookclerk_library::control_plane`'s patron
+//! links) runs the same reader with [`CardHolder::Patron`]: it dials the
+//! library's clerk socket with the patron's token at the branch link's
+//! address and only keeps that patron's own state and Discover picks in
+//! step. It reads no books and asks for no copies, and a link whose
+//! branch link is gone is ended at the library and signed out here.
+//!
 //! [`spawn_clerk_links`] starts one reader per active link of the live
-//! library, starts readers for links signed in later
-//! ([`notify_clerk_links_changed`]), stops those signed out, and restarts
-//! the set on the new store after a database swap.
+//! library (cards and patron links alike), starts readers for links
+//! signed in later ([`notify_clerk_links_changed`]), stops those signed
+//! out, and restarts the set on the new store after a database swap.
 
 pub mod api;
 pub(crate) mod copies;
 pub mod linked_feed;
+pub mod patrons;
 pub mod person;
 pub mod requests;
 
@@ -44,8 +53,10 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use bookclerk_library::control_plane::{
-    discard_window_read, finish_window_read, list_clerk_links, load_clerk_card, load_clerk_link,
-    record_window_page, sign_out_clerk_link, window_read_stamp, LiveTopic,
+    clerk_card_person_link, discard_window_read, finish_window_read, list_clerk_links,
+    list_patron_links, load_clerk_card, load_clerk_link, load_library_link, load_patron_card,
+    load_patron_link, patron_person_link, record_window_page, sign_out_clerk_link,
+    sign_out_patron_link, window_read_stamp, LibraryCard, LiveTopic,
 };
 use bookclerk_library::LibraryStore;
 use bookclerk_node_client::{DialError, OwnerEndpoint, OwnerSocket, SocketMessage as Message};
@@ -100,6 +111,110 @@ pub fn spawn_clerk_links(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("clerk_link", supervise_clerk_links(state));
 }
 
+/// Whose card a reader dials with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardHolder {
+    /// This install's library card (a clerk link), bound to the Owner who
+    /// signed in.
+    Install,
+    /// A patron's link to their own account on a library this branch
+    /// joined; the local user id.
+    Patron(i64),
+}
+
+/// The local person a card keeps in step, and the sign-in it was bound
+/// at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Binding {
+    /// RFC 3339 time of the sign-in: a later sign-in replaces the card.
+    pub(crate) signed_in_at: String,
+    /// The local user.
+    pub(crate) person: i64,
+}
+
+impl CardHolder {
+    /// The person link the card's state goes over here.
+    #[must_use]
+    pub fn person_link(self, library_id: &str) -> String {
+        match self {
+            Self::Install => clerk_card_person_link(library_id),
+            Self::Patron(user_id) => patron_person_link(library_id, user_id),
+        }
+    }
+
+    /// The person the card of `library_id` keeps in step right now, or
+    /// `None` when it is signed out or bound to nobody.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub(crate) async fn binding(
+        self,
+        library: &LibraryStore,
+        library_id: &str,
+    ) -> bookclerk_library::Result<Option<Binding>> {
+        Ok(match self {
+            Self::Install => load_clerk_link(library, library_id)
+                .await?
+                .filter(|link| link.is_active())
+                .and_then(|link| {
+                    link.person_user_id.map(|person| Binding {
+                        signed_in_at: link.created_at,
+                        person,
+                    })
+                }),
+            Self::Patron(user_id) => {
+                let Some(link) = load_patron_link(library, library_id, user_id)
+                    .await?
+                    .filter(|link| link.is_active())
+                else {
+                    return Ok(None);
+                };
+                // Once the branch's own link binds the patron, it carries
+                // their state; this link stops (and is retired on the next
+                // dial).
+                if load_library_link(library, library_id)
+                    .await?
+                    .is_some_and(|branch| branch.person_user_id == Some(user_id))
+                {
+                    return Ok(None);
+                }
+                Some(Binding {
+                    signed_in_at: link.created_at,
+                    person: user_id,
+                })
+            }
+        })
+    }
+
+    /// True while the card's exchange waits without ending: a patron who
+    /// is not active here (disabled, or not yet set up) exchanges nothing,
+    /// but keeps what crossed until they are active again or unlink. A
+    /// deleted patron's link is gone with them, so it is not paused but
+    /// unbound.
+    ///
+    /// # Errors
+    ///
+    /// Returns the read error.
+    pub(crate) async fn paused(self, library: &LibraryStore) -> bookclerk_library::Result<bool> {
+        Ok(match self {
+            Self::Install => false,
+            Self::Patron(user_id) => library
+                .get_user(user_id)
+                .await?
+                .is_some_and(|user| user.status != bookclerk_library::UserStatus::Active),
+        })
+    }
+
+    /// The key a supervisor keeps the reader under.
+    fn reader_key(self, library_id: &str) -> String {
+        match self {
+            Self::Install => library_id.to_string(),
+            Self::Patron(user_id) => patron_person_link(library_id, user_id),
+        }
+    }
+}
+
 /// One running reader.
 struct Running {
     /// Tells the reader to stop.
@@ -131,36 +246,32 @@ async fn supervise_clerk_links(state: Arc<AppState>) {
         let mut running: BTreeMap<String, Running> = BTreeMap::new();
         let swapped = loop {
             changes.borrow_and_update();
-            match list_clerk_links(&library).await {
-                Ok(links) => {
-                    let active: Vec<String> = links
-                        .into_iter()
-                        .filter(|link| link.is_active())
-                        .map(|link| link.library_id)
-                        .collect();
+            match active_cards(&library).await {
+                Ok(active) => {
                     let gone: Vec<String> = running
                         .keys()
-                        .filter(|id| !active.contains(id))
+                        .filter(|key| !active.contains_key(*key))
                         .cloned()
                         .collect();
-                    for id in gone {
-                        if let Some(run) = running.remove(&id) {
+                    for key in gone {
+                        if let Some(run) = running.remove(&key) {
                             stop_reader(run).await;
                         }
                     }
-                    for id in active {
-                        let finished = running.get(&id).is_some_and(|run| run.task.is_finished());
-                        if running.contains_key(&id) && !finished {
+                    for (key, (library_id, holder)) in active {
+                        let finished = running.get(&key).is_some_and(|run| run.task.is_finished());
+                        if running.contains_key(&key) && !finished {
                             continue;
                         }
                         let (stop, shutdown) = watch::channel(false);
                         let reader = ClerkReader {
                             library: library.clone(),
-                            library_id: id.clone(),
+                            library_id,
+                            holder,
                             daemon: Some(Arc::clone(&state)),
                         };
                         let task = bookclerk_config::task::spawn(reader.run(shutdown));
-                        running.insert(id, Running { stop, task });
+                        running.insert(key, Running { stop, task });
                     }
                 }
                 Err(err) => {
@@ -180,6 +291,36 @@ async fn supervise_clerk_links(state: Arc<AppState>) {
             return;
         }
     }
+}
+
+/// Every active card and patron link, by the key its reader runs under.
+///
+/// # Errors
+///
+/// Returns the read error.
+async fn active_cards(
+    library: &LibraryStore,
+) -> bookclerk_library::Result<BTreeMap<String, (String, CardHolder)>> {
+    let mut active = BTreeMap::new();
+    for link in list_clerk_links(library).await? {
+        if link.is_active() {
+            let holder = CardHolder::Install;
+            active.insert(
+                holder.reader_key(&link.library_id),
+                (link.library_id, holder),
+            );
+        }
+    }
+    for link in list_patron_links(library).await? {
+        if link.is_active() {
+            let holder = CardHolder::Patron(link.user_id);
+            active.insert(
+                holder.reader_key(&link.library_id),
+                (link.library_id, holder),
+            );
+        }
+    }
+    Ok(active)
 }
 
 /// How one connection to the library ended.
@@ -202,6 +343,9 @@ pub struct ClerkReader {
     pub library: LibraryStore,
     /// The library the card is for.
     pub library_id: String,
+    /// Whose card: this install's, or a patron's (which reads no books and
+    /// asks for no copies).
+    pub holder: CardHolder,
     /// The daemon, to queue the person's ranking after a feed exchange;
     /// `None` queues none.
     pub daemon: Option<Arc<AppState>>,
@@ -272,9 +416,73 @@ impl ClerkReader {
 
     /// Signs the link out here and tells the web app.
     async fn sign_out(&self) -> anyhow::Result<SessionEnd> {
-        sign_out_clerk_link(&self.library, &self.library_id).await?;
+        match self.holder {
+            CardHolder::Install => {
+                sign_out_clerk_link(&self.library, &self.library_id).await?;
+            }
+            CardHolder::Patron(user_id) => {
+                sign_out_patron_link(&self.library, &self.library_id, user_id).await?;
+            }
+        }
         crate::live::poke(LiveTopic::Libraries);
         Ok(SessionEnd::SignedOut)
+    }
+
+    /// Where to dial and with which card: the clerk link's address, or
+    /// for a patron link the address of this branch's link to the same
+    /// library. A patron link whose branch link is gone is ended at the
+    /// library and signed out here.
+    ///
+    /// # Returns
+    ///
+    /// The endpoint, the card, and the sign-in it belongs to; `None` when
+    /// there is nothing to dial.
+    ///
+    /// # Errors
+    ///
+    /// Returns a local read or write error, or an address that does not
+    /// parse.
+    async fn dial_target(&self) -> anyhow::Result<Option<(OwnerEndpoint, LibraryCard, String)>> {
+        match self.holder {
+            CardHolder::Install => {
+                let Some(link) = load_clerk_link(&self.library, &self.library_id).await? else {
+                    return Ok(None);
+                };
+                if !link.is_active() {
+                    return Ok(None);
+                }
+                let card = load_clerk_card(&self.library, &link).await?;
+                let endpoint = OwnerEndpoint::new(&link.origin, link.spki_pin.as_deref())?;
+                Ok(Some((endpoint, card, link.created_at)))
+            }
+            CardHolder::Patron(user_id) => {
+                let Some(link) = load_patron_link(&self.library, &self.library_id, user_id).await?
+                else {
+                    return Ok(None);
+                };
+                if !link.is_active() {
+                    return Ok(None);
+                }
+                let Some(branch) = load_library_link(&self.library, &self.library_id)
+                    .await?
+                    .filter(|branch| branch.is_active())
+                else {
+                    // The branch left: the patron's link goes with it.
+                    patrons::retire_patron_link(&self.library, &link).await?;
+                    return Ok(None);
+                };
+                if branch.person_user_id == Some(user_id) {
+                    // The branch's own link binds the patron now and keeps
+                    // their state in step; two links would carry it twice.
+                    patrons::retire_patron_link(&self.library, &link).await?;
+                    return Ok(None);
+                }
+                let card = load_patron_card(&self.library, &link).await?;
+                let endpoint =
+                    OwnerEndpoint::new(&branch.owner_origin, branch.spki_pin.as_deref())?;
+                Ok(Some((endpoint, card, link.created_at)))
+            }
+        }
     }
 
     /// Dials the clerk socket once and serves it until it ends.
@@ -288,15 +496,10 @@ impl ClerkReader {
         &self,
         shutdown: &mut watch::Receiver<bool>,
     ) -> anyhow::Result<SessionEnd> {
-        let Some(link) = load_clerk_link(&self.library, &self.library_id).await? else {
+        let Some((endpoint, card, signed_in_at)) = self.dial_target().await? else {
             return Ok(SessionEnd::Inactive);
         };
-        if !link.is_active() {
-            return Ok(SessionEnd::Inactive);
-        }
-        let card = load_clerk_card(&self.library, &link).await?;
         bookclerk_config::register_secret(card.expose());
-        let endpoint = OwnerEndpoint::new(&link.origin, link.spki_pin.as_deref())?;
         let socket = tokio::select! {
             socket = endpoint.connect_clerk_socket(card.expose()) => socket,
             _ = shutdown.changed() => return Ok(SessionEnd::Shutdown),
@@ -307,7 +510,7 @@ impl ClerkReader {
             Err(DialError::Refused(401)) => return self.sign_out().await,
             Err(err) => return Err(err.into()),
         };
-        self.serve(socket, &link.created_at, shutdown).await
+        self.serve(socket, &signed_in_at, shutdown).await
     }
 
     /// Serves a welcomed socket: reads on connect, on `changed` naming the
@@ -324,13 +527,15 @@ impl ClerkReader {
         signed_in_at: &str,
         shutdown: &mut watch::Receiver<bool>,
     ) -> anyhow::Result<SessionEnd> {
+        // Only this install's own card reads books and takes copies.
+        let books = self.holder == CardHolder::Install;
         let (asks_tx, mut asks) = mpsc::channel(copies::ASK_QUEUE);
-        let _registered = copies::register(&self.library_id, asks_tx);
+        let _registered = books.then(|| copies::register(&self.library_id, asks_tx));
         // Frames sent and not yet answered, oldest first.
         let mut waiting: VecDeque<Asked> = VecDeque::new();
         let mut read: Option<Read> = None;
         // Read at once on connecting.
-        let mut want_read = true;
+        let mut want_read = books;
         let mut next_read = tokio::time::Instant::now() + READ_POLL;
         // The person's own state: a pass at once on connecting, then on
         // the library's `person` topic, local commits and the poll.
@@ -351,7 +556,7 @@ impl ClerkReader {
                 person_not_before = now + PERSON_GAP;
                 commits.mark_seen();
                 if let Some((pass, step)) =
-                    PersonPass::start(&self.library, &self.library_id).await?
+                    PersonPass::start(&self.library, &self.library_id, self.holder).await?
                 {
                     person = self
                         .person_step(&mut socket, &mut waiting, pass, step)
@@ -400,7 +605,7 @@ impl ClerkReader {
                         if read.take().is_some() {
                             anyhow::bail!("the library did not answer a page of books in time");
                         }
-                        want_read = true;
+                        want_read = books;
                     }
                     continue;
                 }
@@ -458,7 +663,7 @@ impl ClerkReader {
             match frame {
                 LibraryFrame::Hello { .. } => {}
                 LibraryFrame::Changed { topics } => {
-                    if topics.contains(&ClerkTopic::Library) {
+                    if books && topics.contains(&ClerkTopic::Library) {
                         want_read = true;
                     }
                     if topics.contains(&ClerkTopic::Person) {
@@ -501,7 +706,15 @@ impl ClerkReader {
                     else {
                         anyhow::bail!("the library sent picks nobody asked for");
                     };
-                    match linked_feed::finish(&self.library, &self.library_id, &ask, &cards).await {
+                    match linked_feed::finish(
+                        &self.library,
+                        &self.library_id,
+                        self.holder,
+                        &ask,
+                        &cards,
+                    )
+                    .await
+                    {
                         Ok(Some(stored)) => {
                             tracing::debug!(
                                 library_id = %self.library_id,
@@ -634,18 +847,19 @@ impl ClerkReader {
         socket: &mut OwnerSocket,
         waiting: &mut VecDeque<Asked>,
     ) -> anyhow::Result<Option<(linked_feed::FeedAsk, tokio::time::Instant)>> {
-        let (ask, frame, stale) = match linked_feed::start(&self.library, &self.library_id).await {
-            Ok(Some(start)) => start,
-            Ok(None) => return Ok(None),
-            Err(err) => {
-                tracing::warn!(
-                    library_id = %self.library_id,
-                    error = %err,
-                    "could not read the person's Discover picks; trying again later"
-                );
-                return Ok(None);
-            }
-        };
+        let (ask, frame, stale) =
+            match linked_feed::start(&self.library, &self.library_id, self.holder).await {
+                Ok(Some(start)) => start,
+                Ok(None) => return Ok(None),
+                Err(err) => {
+                    tracing::warn!(
+                        library_id = %self.library_id,
+                        error = %err,
+                        "could not read the person's Discover picks; trying again later"
+                    );
+                    return Ok(None);
+                }
+            };
         if stale {
             self.rank(ask.person).await;
         }

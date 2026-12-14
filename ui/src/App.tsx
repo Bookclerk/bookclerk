@@ -101,6 +101,9 @@ const ClerkApprovePage = lazy(() =>
 const JoinCallbackPage = lazy(() =>
   import("@/components/JoinCallbackPage").then((m) => ({ default: m.JoinCallbackPage })),
 );
+const LinkCallbackPage = lazy(() =>
+  import("@/components/LinkCallbackPage").then((m) => ({ default: m.LinkCallbackPage })),
+);
 const ClerkCallbackPage = lazy(() =>
   import("@/components/ClerkCallbackPage").then((m) => ({ default: m.ClerkCallbackPage })),
 );
@@ -504,6 +507,14 @@ export default function App() {
     return (
       <PageSuspense>
         <ClerkCallbackPage onOpenLibrary={() => openSettings("libraries")} />
+      </PageSuspense>
+    );
+  }
+
+  if (join === "link-callback") {
+    return (
+      <PageSuspense>
+        <LinkCallbackPage onOpenAccount={() => openSettings("account")} />
       </PageSuspense>
     );
   }

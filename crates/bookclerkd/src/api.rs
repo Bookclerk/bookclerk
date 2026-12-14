@@ -1761,6 +1761,19 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::clerk_link::api::post_clerk_callback))
         .routes(routes!(crate::clerk_link::api::post_clerk_sign_out))
         .routes(routes!(crate::clerk_link::requests::post_clerk_request))
+        // Linked libraries: a patron's own links to their accounts on the
+        // libraries this branch joined (the signed-in patron; the
+        // handlers check).
+        .routes(routes!(crate::clerk_link::patrons::get_linked_libraries))
+        .routes(routes!(
+            crate::clerk_link::patrons::post_linked_library_start
+        ))
+        .routes(routes!(
+            crate::clerk_link::patrons::post_linked_library_callback
+        ))
+        .routes(routes!(
+            crate::clerk_link::patrons::post_linked_library_unlink
+        ))
         // Store connections across linked libraries: the branch's person
         // only (the handler checks).
         .routes(routes!(
@@ -2163,6 +2176,9 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 // this install's callback.
                 "/clerk/approve",
                 "/clerk/callback",
+                // A patron linking their account on a library: this
+                // branch's callback.
+                "/linked-libraries/callback",
                 // A player app's browser sign-in: the consent page.
                 "/apps/approve",
                 // Mailed links: one that verifies an email address, one
@@ -2767,6 +2783,11 @@ fn api_timeout_for_path(path: &str) -> Duration {
         // code with it (connect and request timeouts in
         // `bookclerk_node_client::endpoint`).
         "/api/config/clerk/inspect" | "/api/config/clerk/start" | "/api/config/clerk/callback" => {
+            Duration::from_secs(45)
+        }
+        // Linking a patron's account reads the library, or redeems the code
+        // with it, as a library card sign-in does.
+        "/api/me/linked-libraries/start" | "/api/me/linked-libraries/callback" => {
             Duration::from_secs(45)
         }
         // Reading a library dials it (connect and request timeouts in

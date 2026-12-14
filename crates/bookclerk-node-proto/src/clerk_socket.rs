@@ -160,6 +160,10 @@ pub enum ClerkSocketError {
     /// `person.push` only: a record breaks a rule of
     /// [`crate::person_records_problem`].
     Refused,
+    /// `books` or `copy.grant` over a patron link
+    /// ([`crate::PERSON_SYNC_SCOPE`]), which may exchange only the
+    /// person's own records and Discover picks.
+    OutOfScope,
 }
 
 /// A copy token as a clerk socket frame carries it: the bearer of the

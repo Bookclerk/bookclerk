@@ -1517,7 +1517,7 @@ async fn a_replacement_is_refused_at_another_library_or_certificate() {
         origin: "https://library.example".into(),
         spki_pin: Some("pin-now".into()),
     };
-    for replacing in [Replacing::Card, Replacing::Branch] {
+    for replacing in [Replacing::Card, Replacing::Branch, Replacing::PatronLink] {
         assert!(refuse_other_library(&library, "lib-1", Some("pin-now"), replacing).is_none());
 
         let (status, body) = error_of(
@@ -1547,7 +1547,7 @@ async fn a_replacement_is_refused_at_another_library_or_certificate() {
 
         let held = match replacing {
             Replacing::Card => "card",
-            Replacing::Branch => "branch",
+            Replacing::Branch | Replacing::PatronLink => "branch",
         };
         assert!(other.contains(held), "{other}");
         assert!(changed.contains("certificate"), "{changed}");

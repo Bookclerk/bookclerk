@@ -1,10 +1,10 @@
 //! On a clerk: keeping the card's person's own state in step with the
 //! library (`docs/adr/person-state.md`).
 //!
-//! A card bound to a local user ([`ClerkLink::person_user_id`], the Owner
+//! A card bound to a local user ([`bookclerk_library::control_plane::ClerkLink::person_user_id`], the Owner
 //! who signed in) exchanges that user's person records with the library
 //! over the clerk socket, on the person link `card:<library id>`
-//! ([`clerk_card_person_link`]). A pass runs on each connection, on every
+//! ([`bookclerk_library::control_plane::clerk_card_person_link`]). A pass runs on each connection, on every
 //! `changed` frame naming the `person` topic, on each local commit to the
 //! person tables, and every [`PERSON_POLL`], at most once every
 //! [`PERSON_GAP`]. It:
@@ -21,14 +21,17 @@
 //! one person has its own queue on the library. Signing the card out, or
 //! in as another person, forgets the person link here (and takes back
 //! what it wrote), as leaving a library does on a branch.
+//!
+//! A patron link ([`CardHolder::Patron`]) runs the same pass for that
+//! patron over the person link `patron:<library id>:<user id>`.
 
 use std::time::Duration;
 
 use anyhow::Context as _;
-use bookclerk_library::control_plane::{clerk_card_person_link, load_clerk_link, ClerkLink};
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{ClerkFrame, PersonRecord, MAX_CLERK_PERSON_BYTES};
 
+use super::CardHolder;
 use crate::node_api::host_person::{now_ms, origin};
 
 /// Between passes while connected, besides the library's `changed`
@@ -71,11 +74,14 @@ pub(super) enum Step {
 pub(super) struct PersonPass {
     /// The card's library.
     library_id: String,
+    /// Whose card: this install's or a patron's.
+    holder: CardHolder,
     /// The sign-in the pass runs for.
     signed_in_at: String,
     /// The local user.
     person: i64,
-    /// The person link (`card:<library id>`).
+    /// The person link (`card:<library id>` or
+    /// `patron:<library id>:<user id>`).
     link: String,
     /// This install's library id: the versions' origin and the clerk id.
     origin: String,
@@ -86,9 +92,10 @@ pub(super) struct PersonPass {
 }
 
 impl PersonPass {
-    /// Starts a pass for the card of `library_id`, or answers `None` when
-    /// the card is bound to no local user (a binding an earlier pass left
-    /// is forgotten then).
+    /// Starts a pass for `holder`'s card of `library_id`, or answers
+    /// `None` when the card is bound to no local user (a binding an earlier
+    /// pass left is forgotten then) or is paused ([`CardHolder::paused`],
+    /// which keeps it).
     ///
     /// # Errors
     ///
@@ -96,13 +103,14 @@ impl PersonPass {
     pub(super) async fn start(
         library: &LibraryStore,
         library_id: &str,
+        holder: CardHolder,
     ) -> anyhow::Result<Option<(Self, Step)>> {
-        let link = clerk_card_person_link(library_id);
-        let card = load_clerk_link(library, library_id).await?;
-        let Some((card, person)) = card
-            .filter(ClerkLink::is_active)
-            .and_then(|card| card.person_user_id.map(|person| (card, person)))
-        else {
+        let link = holder.person_link(library_id);
+        // A paused card exchanges nothing and keeps what crossed.
+        if holder.paused(library).await? {
+            return Ok(None);
+        }
+        let Some(bound) = holder.binding(library, library_id).await? else {
             library
                 .forget_person_link(&link)
                 .await
@@ -110,13 +118,14 @@ impl PersonPass {
             return Ok(None);
         };
         library
-            .bind_person_link(&link, person)
+            .bind_person_link(&link, bound.person)
             .await
             .context("binding the card's person")?;
         let mut pass = Self {
             library_id: library_id.to_string(),
-            signed_in_at: card.created_at,
-            person,
+            holder,
+            signed_in_at: bound.signed_in_at,
+            person: bound.person,
             link,
             origin: origin(library).await?,
             pushes: 0,
@@ -260,14 +269,19 @@ impl PersonPass {
     }
 
     /// True while the card is still the sign-in and person the pass runs
-    /// for; otherwise forgets the person link (again) and answers false.
+    /// for; otherwise forgets the person link (again) and answers false. A
+    /// card paused meanwhile answers false and keeps its link.
     async fn still_bound(&self, library: &LibraryStore) -> anyhow::Result<bool> {
-        let bound = load_clerk_link(library, &self.library_id)
+        // Paused during the pass: stop, but keep what crossed.
+        if self.holder.paused(library).await? {
+            return Ok(false);
+        }
+        let bound = self
+            .holder
+            .binding(library, &self.library_id)
             .await?
-            .is_some_and(|card| {
-                card.is_active()
-                    && card.created_at == self.signed_in_at
-                    && card.person_user_id == Some(self.person)
+            .is_some_and(|bound| {
+                bound.signed_in_at == self.signed_in_at && bound.person == self.person
             });
         if !bound {
             library

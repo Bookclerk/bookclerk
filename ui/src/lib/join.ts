@@ -1001,6 +1001,11 @@ export interface ClerkConsentView {
   redirect_origin: string;
   /** The signed-in user the clerk would sign in as. */
   user: { id: number; display_name?: string | null };
+  /**
+   * What is asked for: `member` for a library card, `person_sync` for a
+   * branch linking the user's account (their own state only).
+   */
+  scope: "member" | "person_sync";
 }
 
 /**

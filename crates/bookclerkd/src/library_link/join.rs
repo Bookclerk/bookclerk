@@ -458,6 +458,9 @@ pub(crate) enum Replacing {
     Card,
     /// A branch becoming a library card for the branch's library.
     Branch,
+    /// A patron of the branch linking their own account on the branch's
+    /// library.
+    PatronLink,
 }
 
 /// Why a sign-in may not replace a card or branch held for `library_id`
@@ -484,6 +487,10 @@ pub(crate) fn refuse_other_library(
         Replacing::Branch => (
             "the library at this branch's address is not the library it joined",
             "the library's certificate changed since this install joined it; sign in with a library card from its address and confirm the new fingerprint",
+        ),
+        Replacing::PatronLink => (
+            "the library at this branch's address is not the library it joined",
+            "the library's certificate changed since this branch joined it; ask whoever runs this branch to join it again",
         ),
     };
     if library.info.library_id != library_id {

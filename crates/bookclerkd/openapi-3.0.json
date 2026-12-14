@@ -25599,7 +25599,7 @@
           {
             "name": "scope",
             "in": "query",
-            "description": "Must be [`CLERK_SCOPE`].",
+            "description": "[`CLERK_SCOPE`] or [`PERSON_SYNC_SCOPE`].",
             "required": false,
             "schema": {
               "type": "string"
@@ -28579,6 +28579,775 @@
                       "error": "library_busy"
                     }
                   },
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/me/linked-libraries": {
+      "get": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "`GET /api/me/linked-libraries`.",
+        "operationId": "get_linked_libraries",
+        "responses": {
+          "200": {
+            "description": "The libraries this branch joined, and whether the patron's own state follows them to each.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkedLibraries"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session has no patron (`user_required`). A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "user_required": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "detail": "linked libraries belong to a patron: sign in with your account",
+                      "error": "user_required"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The library database could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/me/linked-libraries/start": {
+      "post": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "`POST /api/me/linked-libraries/start`.",
+        "operationId": "post_linked_library_start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkStartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The library's sign-in URL to open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "This branch's address cannot take the library's answer (`invalid_address`). As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "this install's address must be loopback or https to sign in",
+                  "error": "invalid_address"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session has no patron (`user_required`). A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "user_required": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "detail": "linked libraries belong to a patron: sign in with your account",
+                      "error": "user_required"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This branch is not joined to that library, its own link already keeps the patron's state in step, or the patron is not active (`not_linkable`); the patron's link to it is still active (`already_linked`); or the library's address now answers for another library or with another certificate (`origin_mismatch`, `fingerprint_unconfirmed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "this branch is not joined to that library",
+                  "error": "not_linkable"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `library_id` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library database could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The library could not be reached (`unreachable`), or answered with an error (`library_error`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "owner unreachable: Connection refused (os error 111)",
+                  "error": "unreachable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/me/linked-libraries/callback": {
+      "post": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "`POST /api/me/linked-libraries/callback`: redeems the library's code\nwith the link's verifier, seals the token and starts keeping the\npatron's state in step. The pending link is ended whatever the outcome.",
+        "operationId": "post_linked_library_callback",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkCallbackBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The patron's state follows them to the library now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkedLibraryView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The callback carries no code (`invalid_request`). As `text/plain`, when the body is not syntactically valid JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "no code",
+                  "error": "invalid_request"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The library's user did not approve (`denied`), the library refused the code (`refused`), or the session has no patron (`user_required`). A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "denied": {
+                    "summary": "The library's user did not approve.",
+                    "value": {
+                      "detail": "the library's user did not link their account",
+                      "error": "denied"
+                    }
+                  },
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "refused": {
+                    "summary": "The library refused the code.",
+                    "value": {
+                      "detail": "the library refused the sign-in: it was already used or took too long; start again",
+                      "error": "refused"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The link is unknown, already used, another patron's, or older than ten minutes; start again (`join_expired`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "this link is unknown, already used, or took longer than 10 minutes; start again",
+                  "error": "join_expired"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: code: invalid type: integer `1`, expected a string at line 1 column 9"
+              }
+            }
+          },
+          "500": {
+            "description": "The link stopped before it finished (`sign_in_failed`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "the link stopped before it finished; check your linked libraries",
+                  "error": "sign_in_failed"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The library could not be reached (`unreachable`), answered with an error (`library_error`), its answer did not parse (`join_failed`), or the link could not be saved here (`join_unsaved`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "owner unreachable: Connection refused (os error 111)",
+                  "error": "unreachable"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
+                  "session_check_unavailable": {
+                    "summary": "The sign-in could not be checked in time",
+                    "value": {
+                      "error": "session_check_unavailable",
+                      "message": "Your sign-in could not be checked yet. Try again in a moment.",
+                      "status": 503
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "operatorToken": []
+          },
+          {
+            "operatorSession": []
+          },
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "The operator, or any signed-in user."
+      }
+    },
+    "/api/me/linked-libraries/unlink": {
+      "post": {
+        "tags": [
+          "Library"
+        ],
+        "summary": "`POST /api/me/linked-libraries/unlink`: ends the patron's link at the\nlibrary when it can be reached, then deletes the token and what crossed\non it here whatever the library answered.",
+        "operationId": "post_linked_library_unlink",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnlinkBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The link and what crossed on it are gone here; `library_signed_out` says whether the library ended its session too.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Unlinked"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not syntactically valid JSON.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to parse the request body as JSON: expected value at line 1 column 1"
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "unauthorized",
+                  "message": "Operator authentication is required. Sign in with your operator token.",
+                  "status": 401
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session has no patron (`user_required`). A signed-in user who must enroll a second factor first gets `mfa_enrollment_required`. A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ErrorDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorJson"
+                    }
+                  ]
+                },
+                "examples": {
+                  "mfa_enrollment_required": {
+                    "summary": "The user must enroll a second factor first",
+                    "value": {
+                      "error": "mfa_enrollment_required",
+                      "message": "This server requires a passkey or authenticator app. Set one up to continue, or log out and finish later.",
+                      "status": 403
+                    }
+                  },
+                  "user_required": {
+                    "summary": "The route's own refusal",
+                    "value": {
+                      "detail": "linked libraries belong to a patron: sign in with your account",
+                      "error": "user_required"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The patron has no link to that library (`not_found`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetail"
+                },
+                "example": {
+                  "detail": "no such linked library",
+                  "error": "not_found"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare a JSON body.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Expected request with `Content-Type: application/json`"
+              }
+            }
+          },
+          "422": {
+            "description": "The JSON does not fit the body: a missing field, a wrong type or an unknown shape.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "Failed to deserialize the JSON body into the target type: missing field `library_id` at line 1 column 2"
+              }
+            }
+          },
+          "500": {
+            "description": "The library database could not be written.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`). The response carries `Retry-After`; ask again rather than treating the caller as signed out.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before asking again."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorJson"
+                },
+                "examples": {
                   "session_check_unavailable": {
                     "summary": "The sign-in could not be checked in time",
                     "value": {
@@ -58003,6 +58772,97 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
+    "/api/clerk/v1/sign-out": {
+      "post": {
+        "tags": [
+          "Clerk sign-in"
+        ],
+        "summary": "`POST /api/clerk/v1/sign-out`: ends the session of the\n`Authorization: Bookclerk-Clerk` token sent, a library card's or a\npatron link's. An unknown or already ended token is answered the same,\nso the caller learns nothing about other tokens.",
+        "operationId": "post_clerk_session_sign_out",
+        "responses": {
+          "200": {
+            "description": "The token's session is gone (or never was).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No well-formed `Authorization: Bookclerk-Clerk` token was sent (`card_required`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "card_required"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The connection failed the transport policy (`transport_insecure`, with the check in `reason`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeRefusal"
+                },
+                "example": {
+                  "error": "transport_insecure",
+                  "reason": "plain_http"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The node API is not mounted on this listener (`node_api_unmounted`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "node_api_unmounted"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The session could not be ended; try again (`unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "unavailable"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "clerkToken": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
     "/api/clerk/v1/connect": {
       "get": {
         "tags": [
@@ -64304,7 +65164,7 @@
           },
           "scope": {
             "type": "string",
-            "description": "Must be [`CLERK_SCOPE`].",
+            "description": "[`CLERK_SCOPE`] or [`PERSON_SYNC_SCOPE`].",
             "example": "library:member",
             "nullable": true
           },
@@ -64411,7 +65271,8 @@
           "library_name",
           "clerk_name",
           "redirect_origin",
-          "user"
+          "user",
+          "scope"
         ],
         "properties": {
           "library_name": {
@@ -64436,6 +65297,14 @@
               }
             ],
             "description": "The signed-in user the clerk would sign in as."
+          },
+          "scope": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ClerkScope"
+              }
+            ],
+            "description": "What the clerk asks for: a library card (`member`), or a patron\nlink that only keeps the user's own state in step (`person_sync`)."
           }
         }
       },
@@ -64567,6 +65436,14 @@
             "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
           }
         }
+      },
+      "ClerkScope": {
+        "type": "string",
+        "description": "What a [`CLERK_CLIENT_ID`] sign-in asks for.",
+        "enum": [
+          "member",
+          "person_sync"
+        ]
       },
       "ClerkSignOutBody": {
         "type": "object",
@@ -70896,6 +71773,66 @@
           }
         }
       },
+      "LinkCallbackBody": {
+        "type": "object",
+        "description": "`POST /api/me/linked-libraries/callback` body.",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The code from the library.",
+            "example": "BhD5jGe21A8WEIm7SrdBZ-KXhs5B9HkeUSEc58grX94"
+          },
+          "state": {
+            "type": "string",
+            "description": "The `state` it came back with.",
+            "example": "c3RhdGUtOGY2ZTJkMWE"
+          },
+          "error": {
+            "type": "string",
+            "description": "The library's `error` (`access_denied`), when it sent one.",
+            "example": "access_denied",
+            "nullable": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "LinkStartBody": {
+        "type": "object",
+        "description": "`POST /api/me/linked-libraries/start` body.",
+        "required": [
+          "library_id"
+        ],
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "description": "A library this branch joined.",
+            "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+          }
+        },
+        "additionalProperties": false
+      },
+      "LinkStarted": {
+        "type": "object",
+        "description": "JSON body for `POST /api/me/linked-libraries/start`.",
+        "required": [
+          "authorize_url",
+          "expires_in_secs"
+        ],
+        "properties": {
+          "authorize_url": {
+            "type": "string",
+            "description": "The library's sign-in URL to open in the browser.",
+            "example": "https://books.example.com/oidc/authorize?client_id=bookclerk-clerk&scope=person%3Async&…"
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Seconds the pending link stays valid.",
+            "example": 600,
+            "minimum": 0
+          }
+        }
+      },
       "LinkedIdentitiesResponse": {
         "type": "object",
         "description": "JSON body for `GET /api/auth/oidc/identities`.",
@@ -70934,6 +71871,73 @@
             "type": "string",
             "description": "Operator-facing label, when the provider supplied one.",
             "example": "sam@example.com",
+            "nullable": true
+          }
+        }
+      },
+      "LinkedLibraries": {
+        "type": "object",
+        "description": "JSON body for `GET /api/me/linked-libraries`.",
+        "required": [
+          "libraries"
+        ],
+        "properties": {
+          "libraries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedLibraryView"
+            },
+            "description": "The libraries this branch joined, by id."
+          }
+        }
+      },
+      "LinkedLibraryState": {
+        "type": "string",
+        "description": "Whether a patron's state follows them to one library.",
+        "enum": [
+          "linked",
+          "signed_out",
+          "not_linked",
+          "this_branch"
+        ]
+      },
+      "LinkedLibraryView": {
+        "type": "object",
+        "description": "One library this branch joined, as the patron's list shows it.",
+        "required": [
+          "library_id",
+          "name",
+          "state"
+        ],
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "description": "The library id.",
+            "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+          },
+          "name": {
+            "type": "string",
+            "description": "What this branch calls the library (the host of its address).",
+            "example": "books.example.com"
+          },
+          "state": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/LinkedLibraryState"
+              }
+            ],
+            "description": "Whether the patron's state follows them there."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "The patron's display name on the library, once linked.",
+            "example": "Riley",
+            "nullable": true
+          },
+          "linked_at": {
+            "type": "string",
+            "description": "RFC 3339 time of the link, once linked.",
+            "example": "2026-12-14T09:02:41Z",
             "nullable": true
           }
         }
@@ -80394,7 +81398,8 @@
         "enum": [
           "browser",
           "clerk",
-          "player"
+          "player",
+          "person_sync"
         ]
       },
       "PortalSessionView": {
@@ -80459,7 +81464,7 @@
                 "$ref": "#/components/schemas/PortalSessionKind"
               }
             ],
-            "description": "How the session is used: `browser` for a browser session, `clerk`\nfor a library card, whose `client_label` is the name the clerk gave\nitself, `player` for a player app's card (`/player`), whose\n`client_label` is the player password's label or the app's name."
+            "description": "How the session is used: `browser` for a browser session, `clerk`\nfor a library card, whose `client_label` is the name the clerk gave\nitself, `player` for a player app's card (`/player`), whose\n`client_label` is the player password's label or the app's name,\n`person_sync` for a branch's link to the user's account here, which\nonly keeps the user's own state in step and whose `client_label`\nis the branch's name."
           }
         }
       },
@@ -87736,6 +88741,41 @@
           }
         }
       },
+      "UnlinkBody": {
+        "type": "object",
+        "description": "`POST /api/me/linked-libraries/unlink` body.",
+        "required": [
+          "library_id"
+        ],
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "description": "The library to unlink.",
+            "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Unlinked": {
+        "type": "object",
+        "description": "JSON body for `POST /api/me/linked-libraries/unlink`.",
+        "required": [
+          "library_id",
+          "library_signed_out"
+        ],
+        "properties": {
+          "library_id": {
+            "type": "string",
+            "description": "The library unlinked.",
+            "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+          },
+          "library_signed_out": {
+            "type": "boolean",
+            "description": "Whether the library ended the link's session too. False when it\ncould not be reached: the session then stays in the patron's\nsession list there until it idles out or they sign it out.",
+            "example": true
+          }
+        }
+      },
       "UploadAnswer": {
         "type": "object",
         "description": "Answer of the upload endpoint (every status carries one).",
@@ -89658,7 +90698,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "Authorization",
-        "description": "A library card (`POST /api/clerk/v1/token`), as `Authorization: Bookclerk-Clerk <token>`. Accepted only on routes any library session may use, over TLS except on loopback."
+        "description": "A library card (`POST /api/clerk/v1/token`), as `Authorization: Bookclerk-Clerk <token>`. Accepted only on routes any library session may use, over TLS except on loopback. A patron link's token (scope `person:sync`) is accepted only on the clerk socket and `POST /api/clerk/v1/sign-out`."
       },
       "copyToken": {
         "type": "apiKey",

@@ -15,14 +15,22 @@
 //!    (`bookclerk_library::control_plane::record_clerk_link`). A sign-in
 //!    that replaces a branch leaves the branch between the two steps.
 //!
+//! A branch patron links their own account the same way
+//! ([`authorize_patron_link`], [`ExchangedCard::record_patron`]), with the
+//! scope [`bookclerk_node_proto::PERSON_SYNC_SCOPE`]: the library then
+//! takes the token only to keep that patron's own state in step.
+//!
 //! The daemon then dials the library's clerk socket with the card
 //! ([`crate::OwnerEndpoint::connect_clerk_socket`]).
 
-use bookclerk_library::control_plane::{record_clerk_link, ClerkLink, LibraryCard, NewClerkLink};
+use bookclerk_library::control_plane::{
+    record_clerk_link, record_patron_link, ClerkLink, LibraryCard, NewClerkLink, NewPatronLink,
+    PatronLink,
+};
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{
-    is_branch_redirect_uri, is_clerk_name, parse_clerk_token_answer, pkce_challenge,
-    ClerkTokenRequest, AUTHORIZE_PATH, CLERK_CLIENT_ID, CLERK_SCOPE, CLERK_TOKEN_PATH,
+    is_branch_redirect_uri, is_clerk_name, parse_clerk_token_answer, pkce_challenge, ClerkScope,
+    ClerkTokenRequest, AUTHORIZE_PATH, CLERK_CLIENT_ID, CLERK_TOKEN_PATH,
 };
 use zeroize::Zeroizing;
 
@@ -65,6 +73,32 @@ pub fn authorize_clerk(
     redirect_uri: &str,
     clerk_name: &str,
 ) -> Result<ClerkAuthorization, JoinError> {
+    authorize(library, redirect_uri, clerk_name, ClerkScope::Member)
+}
+
+/// Starts a patron's link to their own account at `library`, for this
+/// branch named `branch_name`, coming back to `redirect_uri` (a loopback or
+/// https URL): the scope is [`bookclerk_node_proto::PERSON_SYNC_SCOPE`].
+///
+/// # Errors
+///
+/// Returns [`JoinError::Link`] for a redirect URI the library would refuse
+/// or a malformed name.
+pub fn authorize_patron_link(
+    library: &InspectedLibrary,
+    redirect_uri: &str,
+    branch_name: &str,
+) -> Result<ClerkAuthorization, JoinError> {
+    authorize(library, redirect_uri, branch_name, ClerkScope::PersonSync)
+}
+
+/// [`authorize_clerk`] for either scope.
+fn authorize(
+    library: &InspectedLibrary,
+    redirect_uri: &str,
+    clerk_name: &str,
+    scope: ClerkScope,
+) -> Result<ClerkAuthorization, JoinError> {
     if !is_branch_redirect_uri(redirect_uri) {
         return Err(JoinError::Link(
             "this install's address must be loopback or https to sign in".into(),
@@ -84,7 +118,7 @@ pub fn authorize_clerk(
         .append_pair("client_id", CLERK_CLIENT_ID)
         .append_pair("response_type", "code")
         .append_pair("redirect_uri", redirect_uri)
-        .append_pair("scope", CLERK_SCOPE)
+        .append_pair("scope", scope.as_str())
         .append_pair("code_challenge", &pkce_challenge(&verifier))
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", &state)
@@ -138,6 +172,13 @@ impl std::fmt::Debug for ExchangedCard {
 }
 
 impl ExchangedCard {
+    /// The token itself, for ending its session at the library when it
+    /// cannot be recorded here.
+    #[must_use]
+    pub fn card(&self) -> &LibraryCard {
+        &self.card
+    }
+
     /// The library the card is for.
     #[must_use]
     pub fn library_id(&self) -> &str {
@@ -165,6 +206,42 @@ impl ExchangedCard {
             origin = %link.origin,
             pinned = link.spki_pin.is_some(),
             "signed in to the library with a library card"
+        );
+        Ok(link)
+    }
+
+    /// Seals the token into `user_id`'s patron link
+    /// (`bookclerk_library::control_plane::record_patron_link`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`JoinError::Unsaved`] when the link could not be recorded
+    /// here, among others when this branch no longer has an active link to
+    /// the library or that link binds `user_id` already.
+    pub async fn record_patron(
+        &self,
+        store: &LibraryStore,
+        user_id: i64,
+    ) -> Result<PatronLink, JoinError> {
+        let link = record_patron_link(
+            store,
+            &NewPatronLink {
+                library_id: self.link.library_id.clone(),
+                user_id,
+                remote_user_id: self.link.remote_user_id,
+                display_name: self.link.display_name.clone(),
+            },
+            &self.card,
+        )
+        .await
+        .map_err(|err| JoinError::Unsaved {
+            node_id: None,
+            reason: err.to_string(),
+        })?;
+        tracing::info!(
+            library_id = %link.library_id,
+            user_id,
+            "a patron linked their account on the library"
         );
         Ok(link)
     }
@@ -298,6 +375,20 @@ mod tests {
         let debug = format!("{auth:?}");
         assert!(!debug.contains(auth.verifier.as_str()));
         assert!(!debug.contains(auth.state.as_str()));
+    }
+
+    #[test]
+    fn a_patron_link_asks_for_person_sync_only() {
+        let auth = authorize_patron_link(
+            &library(),
+            "https://branch.example/linked-libraries/callback",
+            "Riley's branch",
+        )
+        .unwrap();
+        let url = url::Url::parse(&auth.authorize_url).unwrap();
+        let params = parse_clerk_query(url.query().unwrap()).expect("parses");
+        assert_eq!(bookclerk_node_proto::clerk_request_problem(&params), None);
+        assert_eq!(params.requested_scope(), Some(ClerkScope::PersonSync));
     }
 
     #[test]

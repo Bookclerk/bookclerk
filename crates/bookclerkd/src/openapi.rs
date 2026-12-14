@@ -235,7 +235,7 @@ fn security_schemes() -> [(&'static str, SecurityScheme); 9] {
             CLERK_TOKEN,
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::with_description(
                 "Authorization",
-                "A library card (`POST /api/clerk/v1/token`), as `Authorization: Bookclerk-Clerk <token>`. Accepted only on routes any library session may use, over TLS except on loopback.",
+                "A library card (`POST /api/clerk/v1/token`), as `Authorization: Bookclerk-Clerk <token>`. Accepted only on routes any library session may use, over TLS except on loopback. A patron link's token (scope `person:sync`) is accepted only on the clerk socket and `POST /api/clerk/v1/sign-out`.",
             ))),
         ),
         (
@@ -332,6 +332,7 @@ const TAGS: &[(&str, &str, &str)] = &[
     ("Library", "/api/config/join", "Nodes, branches, joining a library and host enrollment."),
     ("Library", "/api/config/library-consents", "Nodes, branches, joining a library and host enrollment."),
     ("Library", "/api/config/libraries", "Nodes, branches, joining a library and host enrollment."),
+    ("Library", "/api/me/linked-libraries", "Nodes, branches, joining a library and host enrollment."),
     ("Accounts", "/api/portal", "Store accounts a library user connects (the Accounts page)."),
     ("Clerk sign-in", "/api/clerk/v1", "A clerk's sign-in as a person: redeem an approved code for a session token."),
     ("Node protocol", "/api/node/v1", "Node-to-node enrollment, socket, artifacts and uploads; each route checks its own credential."),

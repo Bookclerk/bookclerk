@@ -69,6 +69,12 @@ describe("join pages", () => {
     expect(joinPage("/clerk/callback/")).toBe("clerk-callback");
     expect(isConsentPage("clerk-callback")).toBe(false);
   });
+
+  it("include a patron's linked-library callback", () => {
+    expect(isAppPath("/linked-libraries/callback")).toBe(true);
+    expect(joinPage("/linked-libraries/callback/")).toBe("link-callback");
+    expect(isConsentPage("link-callback")).toBe(false);
+  });
 });
 
 describe("approve return", () => {

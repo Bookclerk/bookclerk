@@ -1186,7 +1186,8 @@ only that. The others check:
   each field is the decoded value sent. It is accepted exactly when the
   client is `bookclerk-clerk`, the response type is `code`, the
   challenge is S256 with 43 base64url characters, the scope is
-  `library:member`, the redirect URI is `https` with a host or `http` on
+  `library:member` or `person:sync` (exactly one, surrounding whitespace
+  trimmed), the redirect URI is `https` with a host or `http` on
   a loopback address or `localhost` (no user info, no fragment), the
   clerk name is 1 to 64 bytes, not blank and without control
   characters, and any state is at most 512 bytes without control

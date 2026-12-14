@@ -1,0 +1,217 @@
+//! Patron links: a patron's token is sealed and read back only while the
+//! link is active and the branch is joined to that library, the person
+//! the branch's own link binds is refused, a live link is unlinked before
+//! it is linked again, one library account has one live patron link, and
+//! signing out or deleting the patron drops the token.
+
+use super::*;
+use crate::control_plane::{
+    record_library_link, set_library_link_person, LibraryLinkKeys, NewLibraryLink,
+};
+use crate::master_key::master_key_test_lock_async;
+use crate::models::UserRole;
+
+/// A token that passes [`bookclerk_node_proto::is_clerk_token`].
+fn card(fill: char) -> LibraryCard {
+    LibraryCard::new(std::iter::repeat_n(fill, 43).collect()).expect("a card")
+}
+
+/// `user`'s link to library `alpha` as remote user `remote`.
+fn link(user: i64, remote: i64) -> NewPatronLink {
+    NewPatronLink {
+        library_id: "alpha".into(),
+        user_id: user,
+        remote_user_id: remote,
+        display_name: Some("Pat".into()),
+    }
+}
+
+/// Joins library `alpha` as node `node-a`, bound to `owner`.
+async fn join(store: &LibraryStore, owner: i64) {
+    record_library_link(
+        store,
+        &NewLibraryLink {
+            parent_library_id: "alpha".into(),
+            owner_origin: "https://alpha.example".into(),
+            remote_node_id: "node-a".into(),
+            spki_pin: None,
+        },
+        &LibraryLinkKeys::generate(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        set_library_link_person(store, "alpha", "node-a", Some(owner))
+            .await
+            .unwrap()
+    );
+}
+
+/// Runs `body` on a fresh store under every database test profile,
+/// refusing interactive transactions.
+macro_rules! under_every_profile {
+    ($body:ident) => {{
+        let _lock = master_key_test_lock_async().await;
+        for profile in crate::test_support::Profile::ALL {
+            let kit = crate::test_support::sqlite::memory(profile).await;
+            let dir = tempfile::tempdir().unwrap();
+            crate::configure_master_key(dir.path()).expect("master key");
+            $body(kit.store()).await;
+            assert_eq!(
+                kit.refused_begins(),
+                0,
+                "{profile:?} took an interactive transaction"
+            );
+        }
+    }};
+}
+
+#[test]
+fn a_patron_link_names_its_library_and_patron() {
+    assert_eq!(patron_person_link("alpha", 7), "patron:alpha:7");
+    assert_eq!(
+        PatronLinkState::from_column("weird"),
+        PatronLinkState::SignedOut
+    );
+}
+
+#[tokio::test]
+async fn a_patron_link_round_trips_until_it_is_signed_out() {
+    under_every_profile!(round_trip);
+}
+
+async fn round_trip(store: &LibraryStore) {
+    let owner = store
+        .create_user(UserRole::Owner, Some("Owner"), None)
+        .await
+        .unwrap();
+    let patron = store
+        .create_user(UserRole::Member, Some("Pat"), None)
+        .await
+        .unwrap();
+    // Not joined yet: nothing to link to.
+    assert!(matches!(
+        record_patron_link(store, &link(patron.id, 9), &card('a')).await,
+        Err(LibraryError::Conflict(_))
+    ));
+    join(store, owner.id).await;
+    // The person the branch's link binds already follows it.
+    assert!(matches!(
+        record_patron_link(store, &link(owner.id, 3), &card('a')).await,
+        Err(LibraryError::Conflict(_))
+    ));
+
+    let held = record_patron_link(store, &link(patron.id, 9), &card('a'))
+        .await
+        .unwrap();
+    assert!(held.is_active());
+    assert_eq!(
+        load_patron_card(store, &held).await.unwrap().expose(),
+        card('a').expose()
+    );
+    assert_eq!(patron_links_of(store, patron.id).await.unwrap().len(), 1);
+    assert!(patron_links_of(store, owner.id).await.unwrap().is_empty());
+
+    // A live link is unlinked before it is linked again.
+    assert!(matches!(
+        record_patron_link(store, &link(patron.id, 9), &card('b')).await,
+        Err(LibraryError::Conflict(_))
+    ));
+    // Another patron can't take the same account while it is linked.
+    let other = store
+        .create_user(UserRole::Member, Some("Sam"), None)
+        .await
+        .unwrap();
+    assert!(matches!(
+        record_patron_link(store, &link(other.id, 9), &card('d')).await,
+        Err(LibraryError::Conflict(_))
+    ));
+    // Once signed out, the patron links another account.
+    sign_out_patron_link(store, "alpha", patron.id)
+        .await
+        .unwrap()
+        .expect("the link");
+    let relinked = record_patron_link(store, &link(patron.id, 10), &card('c'))
+        .await
+        .unwrap();
+    assert_eq!(relinked.remote_user_id, 10);
+    assert!(relinked.is_active());
+    // A signed-out link gives way to another patron of the same account.
+    sign_out_patron_link(store, "alpha", patron.id)
+        .await
+        .unwrap()
+        .expect("the link");
+    let taken = record_patron_link(store, &link(other.id, 10), &card('e'))
+        .await
+        .unwrap();
+    assert!(taken.is_active());
+    assert!(load_patron_link(store, "alpha", patron.id)
+        .await
+        .unwrap()
+        .is_none());
+    let out = sign_out_patron_link(store, "alpha", other.id)
+        .await
+        .unwrap()
+        .expect("the link");
+    assert!(forget_patron_link(store, "alpha", out.user_id)
+        .await
+        .unwrap());
+    record_patron_link(store, &link(patron.id, 10), &card('c'))
+        .await
+        .unwrap();
+
+    // An active link is not forgotten; signing out drops its token and
+    // what crossed.
+    store
+        .bind_person_link(&patron_person_link("alpha", patron.id), patron.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        forget_patron_link(store, "alpha", patron.id).await,
+        Err(LibraryError::Conflict(_))
+    ));
+    let out = sign_out_patron_link(store, "alpha", patron.id)
+        .await
+        .unwrap()
+        .expect("the link");
+    assert!(!out.is_active());
+    assert!(load_patron_card(store, &out).await.is_err());
+    assert!(store
+        .person_link(&patron_person_link("alpha", patron.id))
+        .await
+        .unwrap()
+        .is_none());
+    assert!(forget_patron_link(store, "alpha", patron.id).await.unwrap());
+    assert!(list_patron_links(store).await.unwrap().is_empty());
+    assert!(sign_out_patron_link(store, "alpha", patron.id)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn deleting_a_patron_drops_their_links() {
+    under_every_profile!(deleted_patron);
+}
+
+async fn deleted_patron(store: &LibraryStore) {
+    let owner = store
+        .create_user(UserRole::Owner, Some("Owner"), None)
+        .await
+        .unwrap();
+    let patron = store
+        .create_user(UserRole::Member, Some("Pat"), None)
+        .await
+        .unwrap();
+    join(store, owner.id).await;
+    let held = record_patron_link(store, &link(patron.id, 9), &card('a'))
+        .await
+        .unwrap();
+    store.delete_user(patron.id).await.unwrap();
+    assert!(load_patron_link(store, "alpha", patron.id)
+        .await
+        .unwrap()
+        .is_none());
+    // The token went with the patron, even read for the old row.
+    assert!(load_patron_card(store, &held).await.is_err());
+}

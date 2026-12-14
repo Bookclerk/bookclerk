@@ -42,7 +42,8 @@
 //!   of at most 16 strings, each 1 to 32 bytes of lowercase ASCII letters,
 //!   digits, `_` and `.`, and then carry the names `library`, `discover`
 //!   and `person` among them and nothing else. `error` parses exactly when
-//!   `code` is `invalid`, `unavailable`, `not_found` or `refused`.
+//!   `code` is `invalid`, `unavailable`, `not_found`, `refused` or
+//!   `out_of_scope`.
 //!   `person.applied` parses exactly when `applied` and `stale` are
 //!   integers from 0 to 2^32 - 1. `person.records` parses exactly when
 //!   `records` is a list of at most 500 records, `cursor` a non-negative
@@ -543,6 +544,9 @@ fn check_library(frame: &[u8]) -> bool {
                 }),
                 Some("refused") => Some(LibraryFrame::Error {
                     code: ClerkSocketError::Refused,
+                }),
+                Some("out_of_scope") => Some(LibraryFrame::Error {
+                    code: ClerkSocketError::OutOfScope,
                 }),
                 _ => None,
             };

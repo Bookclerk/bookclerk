@@ -137,7 +137,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         device_type TEXT,
         client_label TEXT,
         last_used_at TEXT,
-        kind TEXT NOT NULL DEFAULT 'browser' CHECK (kind IN ('browser', 'clerk', 'player')),
+        kind TEXT NOT NULL DEFAULT 'browser' CHECK (kind IN ('browser', 'clerk', 'player', 'person_sync')),
         FOREIGN KEY(identity_id) REFERENCES portal_identities(id) ON DELETE CASCADE
     )",
     ),
@@ -2521,6 +2521,28 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         person_user_id INTEGER
+    )",
+    ),
+    // On a branch: patron links (`control_plane::patron_links`). A patron
+    // other than the person the branch's link binds links their own
+    // account on a library this branch joined, so their own state follows
+    // them there (docs/adr/person-state.md). The link's token is sealed in
+    // `encrypted_secrets` (`kind = patron_card`); `state` turns
+    // `signed_out` once the library ends it or the branch leaves. One
+    // account on a library is linked by one patron at most: the library
+    // keeps one queue per account and branch, which two readers would
+    // split between them.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS patron_links (
+        library_id TEXT NOT NULL,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        remote_user_id INTEGER NOT NULL,
+        display_name TEXT,
+        state TEXT NOT NULL CHECK (state IN ('active', 'signed_out')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (library_id, user_id),
+        UNIQUE (library_id, remote_user_id)
     )",
     ),
     // On a branch (each active link) or a clerk (each library card): the

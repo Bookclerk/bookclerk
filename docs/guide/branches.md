@@ -147,6 +147,33 @@ way.
 > two is the better recording. If the library keeps the book as several
 > audio files, your server downloads the book from your store.
 
+## Link your own account on the library
+
+The person who joined the branch has their listening, finished books,
+ratings, follows and Discover picks kept in step with their account on
+the library. Anyone else who signs in on the branch can link their own
+account the same way:
+
+1. On the branch, open **Settings → Account → Linked libraries**.
+2. Beside the library, choose **Link my account**. Your browser goes to
+   the library.
+3. Sign in there with your account on the library, read what the link
+   keeps in step, and choose **Allow**.
+4. You are back on the branch, which says the library is linked.
+
+The link only keeps your own state in step, including which books your
+store accounts hold. It can't show the library's
+books, take copies of them, or change anything else there. Whoever runs
+each server can read what is stored on it.
+
+To stop, choose **Unlink** in the same place. What came from the library
+is then deleted from the branch; the library keeps your state there. You
+can also end the link from the library: it shows as **Linked account** in
+your sessions there.
+
+> [!NOTE]
+> Each account on the library can be linked by one person on the branch.
+
 ## Sign in with a library card
 
 To see a library's books without joining it as a branch, sign in to it

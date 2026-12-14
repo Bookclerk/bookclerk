@@ -48,6 +48,8 @@ pub enum EntityKind {
     ClerkLink,
     /// The sealed library card of a clerk link.
     ClerkCard,
+    /// A patron's link to their account on a library this branch joined.
+    PatronLink,
     /// A configuration document, by namespace.
     Configuration,
     /// A plugin instance.
@@ -86,7 +88,7 @@ pub enum EntityKind {
 
 impl EntityKind {
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 38] = [
         Self::Account,
         Self::Book,
         Self::Work,
@@ -107,6 +109,7 @@ impl EntityKind {
         Self::LibraryNodeKeys,
         Self::ClerkLink,
         Self::ClerkCard,
+        Self::PatronLink,
         Self::Configuration,
         Self::PluginInstance,
         Self::PluginDeployment,
@@ -150,6 +153,7 @@ impl EntityKind {
             Self::LibraryNodeKeys => "node keys of library",
             Self::ClerkLink => "library card",
             Self::ClerkCard => "sealed library card",
+            Self::PatronLink => "patron link",
             Self::Configuration => "configuration",
             Self::PluginInstance => "plugin instance",
             Self::PluginDeployment => "plugin deployment",

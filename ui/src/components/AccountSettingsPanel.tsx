@@ -19,6 +19,7 @@ import {
 import { SsoSignInButton } from "@/components/SsoProviderMark";
 import { AvatarPickerDialog } from "@/components/AvatarPickerDialog";
 import { CatalogListingSetting } from "@/components/CatalogListingSetting";
+import { LinkedLibrariesSection } from "@/components/LinkedLibrariesSection";
 import { PlayerPasswordsSection } from "@/components/PlayerPasswordsSection";
 import { RecoveryCodesList } from "@/components/RecoveryCodesList";
 import { SessionsPanel } from "@/components/SessionsPanel";
@@ -61,7 +62,8 @@ import { isOptionalEmailValid } from "@/lib/email";
 import { cn } from "@/lib/utils";
 
 /**
- * Account tab: Profile, Security, Sessions (and Owner elevation).
+ * Account tab: Profile, Security, player apps, linked libraries, Sessions
+ * (and Owner elevation).
  *
  * Security (password, passkeys, authenticator app, linked IdPs, delete) is omitted while an
  * operator is impersonating, because those controls belong to the target user.
@@ -1106,6 +1108,8 @@ export function AccountSettingsPanel({
       {canEditProfile ? <CatalogListingSetting /> : null}
 
       {canEditProfile ? <PlayerPasswordsSection /> : null}
+
+      {canEditProfile ? <LinkedLibrariesSection /> : null}
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">

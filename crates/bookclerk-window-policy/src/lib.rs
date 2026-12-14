@@ -19,8 +19,9 @@
 //!   token before the library has an Owner.
 //! - [`classify_navigation`]: the window stays on the app's pages, except
 //!   for a library's sign-in while one started from the window is open: a
-//!   join (this install becomes a branch) or a library card (this install
-//!   signs in as a clerk).
+//!   join (this install becomes a branch), a library card (this install
+//!   signs in as a clerk) or a patron link (the window's patron links their
+//!   own account on a library the branch joined).
 //! - [`sign_in_ttl`]: how long that sign-in stays open, from the start
 //!   route's answer.
 
@@ -46,15 +47,22 @@ pub const JOIN_START_PATH: &str = "/api/config/join/start";
 /// sign-in window.
 pub const CLERK_START_PATH: &str = "/api/config/clerk/start";
 
+/// The route that starts a patron's link to their own account on a
+/// library the branch joined; its answer opens the sign-in window.
+pub const PATRON_LINK_START_PATH: &str = "/api/me/linked-libraries/start";
+
 /// The routes whose successful `POST` opens a library's sign-in in the
 /// window.
-pub const SIGN_IN_START_PATHS: [&str; 2] = [JOIN_START_PATH, CLERK_START_PATH];
+pub const SIGN_IN_START_PATHS: [&str; 3] =
+    [JOIN_START_PATH, CLERK_START_PATH, PATRON_LINK_START_PATH];
 
 /// The paths a library sends the window back to after its sign-in, on a
-/// loopback `http` address: the join's and the library card's callback.
-pub const SIGN_IN_CALLBACK_PATHS: [&str; 2] = [
+/// loopback `http` address: the join's, the library card's and the patron
+/// link's callback.
+pub const SIGN_IN_CALLBACK_PATHS: [&str; 3] = [
     bookclerk_node_proto::JOIN_CALLBACK_PATH,
     bookclerk_node_proto::CLERK_CALLBACK_PATH,
+    bookclerk_node_proto::PATRON_CALLBACK_PATH,
 ];
 
 /// The node API's path prefix: other nodes reach it over TLS, never the

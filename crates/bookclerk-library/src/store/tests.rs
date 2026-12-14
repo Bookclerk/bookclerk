@@ -10108,7 +10108,13 @@ async fn library_cards_slide_expire_and_stay_apart_from_browser_sessions() {
             .await
             .unwrap();
         let client_id = store
-            .insert_clerk_session(&client, identity.id, Utc::now() + idle, "Pat's laptop")
+            .insert_clerk_session(
+                &client,
+                identity.id,
+                Utc::now() + idle,
+                "Pat's laptop",
+                bookclerk_node_proto::ClerkScope::Member,
+            )
             .await
             .unwrap();
 
