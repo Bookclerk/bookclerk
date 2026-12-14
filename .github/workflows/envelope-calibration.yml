@@ -46,14 +46,12 @@ jobs:
         id: pins
         run: |
           python3 scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
-          sed -nE 's/^  (CI_CARGO_PROFILES|CI_BUILD_PLAN_RELEASE): "([a-f0-9]+)"$/\1=\2/p' .github/workflows/ci.yml >> "$GITHUB_ENV"
+          sed -nE 's/^  (CI_BUILD_PLAN_RELEASE): "([a-f0-9]+)"$/\1=\2/p' .github/workflows/ci.yml >> "$GITHUB_ENV"
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
-
-      - run: python3 scripts/tool_versions.py prune-rust
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -62,12 +60,12 @@ jobs:
 
       - uses: ./.github/actions/install-capnproto
 
+      # CI's `release` dependency cache, restored only (docs/contributing/ci.md#caches).
       - name: Restore release dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: release
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_RELEASE
-          save-if: false
+          name: release
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_RELEASE
 
       - name: Build the platform and seed once and measure three pairs
         env:

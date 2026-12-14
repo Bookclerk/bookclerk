@@ -25,6 +25,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from cargo_cache import run_reporting
+
 from .github_paths import open_github_actions_append
 from .plan import (
     CHECK_JOB,
@@ -2027,11 +2029,13 @@ def _run_one(cmd: Command, ctx: Context) -> None:
         return
     env = {**os.environ, **cmd.env}
     try:
-        proc = subprocess.run(cmd.argv, cwd=cmd.cwd or str(ctx.workspace), env=env)
+        # Records the units Cargo builds when the job saves a dependency
+        # cache (scripts/cargo_cache.py); otherwise runs the command as is.
+        returncode = run_reporting(cmd.argv, cmd.cwd or str(ctx.workspace), env, ctx.workspace)
     except FileNotFoundError as err:
         raise ExecError(f"{cmd.label}: `{head}` is not installed or not on PATH") from err
-    if proc.returncode != 0:
-        raise ExecError(f"{cmd.label}: `{' '.join(cmd.argv)}` exited {proc.returncode}")
+    if returncode != 0:
+        raise ExecError(f"{cmd.label}: `{' '.join(cmd.argv)}` exited {returncode}")
 
 
 def run_check(

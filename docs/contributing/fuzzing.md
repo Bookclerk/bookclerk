@@ -1987,6 +1987,29 @@ for a copy restored from the workflow's cache as for a download.
     name ends in ` · lane ` and a lane number below 54 with no leading
     zero, split off with `rpartition` and checked digit by digit.
 
+- **Dependency cache pruning** (`parse_units`, `unit_dir` and
+  `lock_crates` in `scripts/cargo_cache.py`). A job that saves a Cargo
+  cache reads the messages its builds printed and the repository's
+  lockfiles, and deletes every cached unit and crate file they don't name
+  (see [Caches](ci.md#caches)). Both come from `main`'s own build, so they
+  aren't an untrusted boundary, but the stream also carries test output,
+  and what the readers return decides what is deleted, so they are fuzzed
+  the same way.
+  - Test and corpus: `scripts/tests/test_cargo_cache.py`,
+    `scripts/tests/cargo_cache_corpus/` (files named `messages__<case>`,
+    recorded from Cargo and rewritten for Windows paths, or
+    `lock__<case>`), replayed and mutated as bytes and, for messages, as
+    JSON values.
+  - Oracle: an independent walk with exact type checks. A line counts only
+    when it is a JSON object whose `reason` is `compiler-artifact` (its
+    `filenames`) or `build-script-executed` (its `out_dir`) and whose
+    `package_id` is a non-empty string not starting with `path+`; of each
+    string path, split on both separators, the unit is the prefix up to the
+    last `build/<package>/<16 lowercase hex>`. A lockfile is refused unless
+    it is UTF-8 TOML with a `package` array of tables whose registry or
+    sparse entries each have a non-empty name and version without a path
+    separator.
+
 - **Mutation testing start commit** (`choose` in
   `scripts/mutation_base.py`). The nightly mutation workflows read the
   commit of their last successful run from the GitHub API and diff `main`

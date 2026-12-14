@@ -1062,6 +1062,11 @@ pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result
     if let Some(features) = release_features(release, packages) {
         cmd.args(["--features", features]);
     }
+    // CI's dependency cache records the units each build reports; see
+    // `scripts/cargo_cache.py` (docs/contributing/ci.md#caches).
+    if let Some(format) = std::env::var_os(MESSAGE_FORMAT_ENV).filter(|f| !f.is_empty()) {
+        cmd.arg("--message-format").arg(format);
+    }
     cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -1086,6 +1091,12 @@ fn release_features(release: bool, packages: &[String]) -> Option<&'static str> 
         && packages.iter().any(|p| p == "bookclerk-media-worker"))
     .then_some("bookclerk-media-worker/libav")
 }
+
+/// Environment variable naming the `--message-format` for the builds this
+/// tool runs: set by CI's dependency cache step so the units those builds
+/// report are kept (`scripts/cargo_cache.py`). Unset, Cargo's default
+/// human-readable output is used.
+const MESSAGE_FORMAT_ENV: &str = "CI_CARGO_MESSAGE_FORMAT";
 
 /// `cargo` command (`$CARGO` or `cargo`) with cwd set to the workspace root.
 fn cargo(root: &Path) -> Command {

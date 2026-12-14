@@ -44,21 +44,14 @@ env:
   # Line tables keep file:line in panics and backtraces at a fraction of the
   # link time and cache size of full debuginfo (dev and test profiles only).
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  # A digest of the `[profile]` tables in the workspace Cargo.toml. rust-cache
-  # keys hash the manifests' dependencies but not their profiles, so without
-  # it a profile change keeps the old key and every job rebuilds all
-  # dependencies without ever saving them. Each cache step lists it in
-  # env-vars; test_ci_contract.py fails until it matches Cargo.toml
-  # (docs/contributing/ci.md#caches).
-  CI_CARGO_PROFILES: "8feea116acfe4449"
   # Digests of what a build-only push compiles into each dependency cache
-  # (its commands, feature sets and profile overrides). rust-cache keys don't
-  # cover those, so a change to them would keep the old key: the build-only
-  # push would skip the build and every later run would compile the new
-  # dependencies cold until the next lockfile change. Each cache step lists
-  # its own; test_ci_contract.py fails until they match the planner
-  # (docs/contributing/ci.md#caches).
-  CI_BUILD_PLAN_LINT: "f0db76a66f23e946"
+  # (its commands, feature sets and profile overrides). Cache keys cover the
+  # manifests, not those commands, so a change to them would keep the old
+  # key: the build-only push would skip the build and its cache would never
+  # hold the new dependencies until the next manifest change. Each cache
+  # step lists its own; test_ci_contract.py fails until they match the
+  # planner (docs/contributing/ci.md#caches).
+  CI_BUILD_PLAN_LINT: "3f22f48e8799e68c"
   CI_BUILD_PLAN_DEBUG: "26d41841a10828f4"
   CI_BUILD_PLAN_RELEASE: "065d3a2b38c07a3a"
   # A failing test's panic prints its backtrace. Library backtraces stay off:
@@ -244,6 +237,7 @@ jobs:
           "$PY" scripts/tests/test_ci_plan.py
           "$PY" scripts/tests/test_ci_relations.py
           "$PY" scripts/tests/test_ci_contract.py
+          "$PY" scripts/tests/test_cargo_cache.py
           "$PY" scripts/tests/test_ci_lanes.py
           "$PY" scripts/tests/test_plugin_publisher.py
           "$PY" scripts/tests/test_envelope.py
@@ -435,14 +429,6 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        if: needs.plan.outputs.check_needs_cargo == 'true'
-        shell: bash
-        run: python3 scripts/tool_versions.py prune-rust
-
       - name: Install Node.js
         if: needs.plan.outputs.check_needs_node == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -486,34 +472,19 @@ jobs:
         if: needs.plan.outputs.check_needs_cargo == 'true'
         uses: ./.github/actions/install-capnproto
 
-      # Build-only main push: the dependency cache key covers Cargo.lock, the
-      # manifests, the toolchain and the CI env, not this repository's
-      # sources, so on most merges this job's key is already saved and the
-      # build would save nothing. Skip it then (docs/contributing/ci.md#build-only-main-pushes).
-      - name: Look up the saved cache
-        id: saved
-        if: env.CI_BUILD_ONLY == 'true' && needs.plan.outputs.check_needs_cargo == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: lint
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_LINT
-          cache-on-failure: true
-          lookup-only: true
-          save-if: false
-
-      - name: Skip the build when the saved cache is current
-        if: steps.saved.outputs.cache-hit == 'true'
-        shell: bash
-        run: echo "CI_SAVED_CACHE_CURRENT=true" >> "$GITHUB_ENV"
-
+      # The dependency cache (docs/contributing/ci.md#caches). A build-only
+      # main push saves it, but its key covers Cargo.lock, the manifests, the
+      # toolchain and the CI env, not this repository's sources: when that
+      # key is already saved, the build would save nothing and is skipped
+      # (docs/contributing/ci.md#build-only-main-pushes).
       - name: Cache cargo
-        if: needs.plan.outputs.check_needs_cargo == 'true' && env.CI_SAVED_CACHE_CURRENT != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cargo-cache
+        if: needs.plan.outputs.check_needs_cargo == 'true'
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: lint
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_LINT
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.private-head }}
+          name: lint
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_LINT
+          save: ${{ env.CI_BUILD_ONLY == 'true' && !inputs.private-head }}
 
       - name: Prettier and markdownlint
         if: needs.plan.outputs.check_lint == 'true'
@@ -598,6 +569,15 @@ jobs:
         if: needs.plan.outputs.check_store_free == 'true'
         run: python3 scripts/ci-exec.py run store_free
 
+      # Last: prune the dependency cache to what this job's builds reported,
+      # then save it (docs/contributing/ci.md#caches).
+      - name: Save the cargo cache
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.save == 'true' }}
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          key: ${{ steps.cargo-cache.outputs.key }}
+          paths: ${{ steps.cargo-cache.outputs.paths }}
+
   test:
     name: unit + integration tests${{ strategy.job-total > 1 && format(' ({0}/{1})', matrix.part, strategy.job-total) || '' }}${{ fromJSON(needs.plan.outputs.lanes || '{}')[format('test-{0}', strategy.job-index)].label }}
     # Pull request runs wait in the lane the plan picked, so they leave
@@ -652,13 +632,6 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy, llvm-tools-preview
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python3 scripts/tool_versions.py prune-rust
-
       - name: Install cargo-nextest
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
@@ -691,35 +664,19 @@ jobs:
           fi
           df -h / "$RUNNER_TEMP" "$GITHUB_WORKSPACE"
 
-      # Build-only main push: the dependency cache key covers Cargo.lock, the
-      # manifests, the toolchain and the CI env, not this repository's
-      # sources, so on most merges this job's key is already saved and the
-      # build would save nothing. Skip it then (docs/contributing/ci.md#build-only-main-pushes).
-      - name: Look up the saved cache
-        id: saved
-        if: env.CI_BUILD_ONLY == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          lookup-only: true
-          save-if: false
-
-      - name: Skip the build when the saved cache is current
-        if: steps.saved.outputs.cache-hit == 'true'
-        shell: bash
-        run: echo "CI_SAVED_CACHE_CURRENT=true" >> "$GITHUB_ENV"
-
+      # The dependency cache (docs/contributing/ci.md#caches). A build-only
+      # main push saves it, but its key covers Cargo.lock, the manifests, the
+      # toolchain and the CI env, not this repository's sources: when that
+      # key is already saved, the build would save nothing and is skipped
+      # (docs/contributing/ci.md#build-only-main-pushes).
       # Only the first part saves the key (a build-only main push has one part).
       - name: Cache cargo
-        if: env.CI_SAVED_CACHE_CURRENT != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 1 && !inputs.private-head }}
+          name: debug
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
+          save: ${{ env.CI_BUILD_ONLY == 'true' && matrix.part == 1 && !inputs.private-head }}
 
       # Coverage: `cargo llvm-cov show-env` sets a rustc wrapper that
       # instruments only the workspace crates, so dependencies still come
@@ -785,6 +742,15 @@ jobs:
           if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
           retention-days: 7
 
+      # Last: prune the dependency cache to what this job's builds reported,
+      # then save it (docs/contributing/ci.md#caches).
+      - name: Save the cargo cache
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.save == 'true' }}
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          key: ${{ steps.cargo-cache.outputs.key }}
+          paths: ${{ steps.cargo-cache.outputs.paths }}
+
   test-os:
     name: unit + integration tests (${{ matrix.os }}${{ matrix.parts > 1 && format(', {0}/{1}', matrix.part, matrix.parts) || '' }})
     needs: plan
@@ -843,13 +809,6 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python scripts/tool_versions.py prune-rust
-
       - name: Install cargo-nextest
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
@@ -865,32 +824,15 @@ jobs:
       # Its own cache (`debug-tests`), not the `debug` one the other
       # Windows and macOS jobs share: every test binary of the workspace is
       # far more than they compile, and saving it into their key would make
-      # every one of them restore it. Saved by the build-only main push
-      # (docs/contributing/ci.md#caches).
-      - name: Look up the saved cache
-        id: saved
-        if: env.CI_BUILD_ONLY == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: debug-tests
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          lookup-only: true
-          save-if: false
-
-      - name: Skip the build when the saved cache is current
-        if: steps.saved.outputs.cache-hit == 'true'
-        shell: bash
-        run: echo "CI_SAVED_CACHE_CURRENT=true" >> "$GITHUB_ENV"
-
+      # every one of them restore it. Saved by the build-only main push, which
+      # skips the build when its key is already saved (docs/contributing/ci.md#caches).
       - name: Cache cargo
-        if: env.CI_SAVED_CACHE_CURRENT != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug-tests
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.part == 1 && !inputs.private-head }}
+          name: debug-tests
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
+          save: ${{ env.CI_BUILD_ONLY == 'true' && matrix.part == 1 && !inputs.private-head }}
 
       - name: Install capnproto (macOS)
         if: runner.os == 'macOS' && env.CI_SAVED_CACHE_CURRENT != 'true'
@@ -930,6 +872,15 @@ jobs:
         env:
           CI_TEST_PART: ${{ format('{0}/{1}', matrix.part, matrix.parts) }}
         run: python scripts/ci-exec.py run rust_test
+
+      # Last: prune the dependency cache to what this job's builds reported,
+      # then save it (docs/contributing/ci.md#caches).
+      - name: Save the cargo cache
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.save == 'true' }}
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          key: ${{ steps.cargo-cache.outputs.key }}
+          paths: ${{ steps.cargo-cache.outputs.paths }}
 
   test-os-build:
     name: unit + integration tests (${{ matrix.os }}, shared build)
@@ -994,13 +945,6 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python scripts/tool_versions.py prune-rust
-
       - name: Install cargo-nextest
         uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
@@ -1014,30 +958,13 @@ jobs:
 
       # The `debug-tests` cache, as in `test-os`; this job saves it for its
       # runner OS (docs/contributing/ci.md#caches).
-      - name: Look up the saved cache
-        id: saved
-        if: env.CI_BUILD_ONLY == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: debug-tests
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          lookup-only: true
-          save-if: false
-
-      - name: Skip the build when the saved cache is current
-        if: steps.saved.outputs.cache-hit == 'true'
-        shell: bash
-        run: echo "CI_SAVED_CACHE_CURRENT=true" >> "$GITHUB_ENV"
-
       - name: Cache cargo
-        if: env.CI_SAVED_CACHE_CURRENT != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug-tests
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.private-head }}
+          name: debug-tests
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
+          save: ${{ env.CI_BUILD_ONLY == 'true' && !inputs.private-head }}
 
       - name: Install capnproto (macOS)
         if: runner.os == 'macOS' && env.CI_SAVED_CACHE_CURRENT != 'true'
@@ -1072,6 +999,15 @@ jobs:
         env:
           CI_TEST_ARCHIVE: extras
         run: python scripts/ci-exec.py run rust_test
+
+      # Last: prune the dependency cache to what this job's builds reported,
+      # then save it (docs/contributing/ci.md#caches).
+      - name: Save the cargo cache
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.save == 'true' }}
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          key: ${{ steps.cargo-cache.outputs.key }}
+          paths: ${{ steps.cargo-cache.outputs.paths }}
 
   test-os-shared:
     name: unit + integration tests (${{ matrix.os }}, ${{ matrix.part }}/${{ matrix.parts }})
@@ -1199,23 +1135,14 @@ jobs:
           # installs them on the first cargo call, racing parallel calls.
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python3 scripts/tool_versions.py prune-rust
-
       - name: Install capnproto
         uses: ./.github/actions/install-capnproto
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: false
+          name: debug
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
 
       - name: Staged plugin installation (e2e)
         run: python3 scripts/ci-exec.py run e2e
@@ -1283,13 +1210,6 @@ jobs:
           # installs them on the first cargo call, racing parallel calls.
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python3 scripts/tool_versions.py prune-rust
-
       - name: Install Node.js
         if: needs.plan.outputs.release_mode == 'full'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -1302,34 +1222,18 @@ jobs:
       - name: Install capnproto
         uses: ./.github/actions/install-capnproto
 
-      # Build-only main push: the dependency cache key covers Cargo.lock, the
-      # manifests, the toolchain and the CI env, not this repository's
-      # sources, so on most merges this job's key is already saved and the
-      # build would save nothing. Skip it then (docs/contributing/ci.md#build-only-main-pushes).
-      - name: Look up the saved cache
-        id: saved
-        if: env.CI_BUILD_ONLY == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: release
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_RELEASE
-          cache-on-failure: true
-          lookup-only: true
-          save-if: false
-
-      - name: Skip the build when the saved cache is current
-        if: steps.saved.outputs.cache-hit == 'true'
-        shell: bash
-        run: echo "CI_SAVED_CACHE_CURRENT=true" >> "$GITHUB_ENV"
-
+      # The dependency cache (docs/contributing/ci.md#caches). A build-only
+      # main push saves it, but its key covers Cargo.lock, the manifests, the
+      # toolchain and the CI env, not this repository's sources: when that
+      # key is already saved, the build would save nothing and is skipped
+      # (docs/contributing/ci.md#build-only-main-pushes).
       - name: Cache cargo
-        if: env.CI_SAVED_CACHE_CURRENT != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: release
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_RELEASE
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.private-head }}
+          name: release
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_RELEASE
+          save: ${{ env.CI_BUILD_ONLY == 'true' && !inputs.private-head }}
 
       - name: Build release binaries
         if: needs.plan.outputs.check_release == 'true'
@@ -1388,6 +1292,15 @@ jobs:
           path: ${{ runner.temp }}/BookclerkFiles/envelope/bookclerkd-envelope.log
           if-no-files-found: warn
 
+      # Last: prune the dependency cache to what this job's builds reported,
+      # then save it (docs/contributing/ci.md#caches).
+      - name: Save the cargo cache
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.save == 'true' }}
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          key: ${{ steps.cargo-cache.outputs.key }}
+          paths: ${{ steps.cargo-cache.outputs.paths }}
+
   confinement:
     name: sandbox + jailed tiers (${{ matrix.os }})${{ fromJSON(needs.plan.outputs.lanes || '{}')[format('confinement-{0}', strategy.job-index)].label }}
     # Pull request runs wait in the lane the plan picked, so they leave
@@ -1440,20 +1353,11 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python scripts/tool_versions.py prune-rust
-
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: false
+          name: debug
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
 
       - name: Install MSYS2 make (Windows)
         if: runner.os == 'Windows'
@@ -1520,43 +1424,26 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python scripts/tool_versions.py prune-rust
-
-      # Build-only main push: the dependency cache key covers Cargo.lock, the
-      # manifests, the toolchain and the CI env, not this repository's
-      # sources, so on most merges this job's key is already saved and the
-      # build would save nothing. Skip it then (docs/contributing/ci.md#build-only-main-pushes).
       # Linux never saves here (the test job saves its debug cache), so a
-      # build-only Linux child always skips.
-      - name: Look up the saved cache
-        id: saved
-        if: env.CI_BUILD_ONLY == 'true' && runner.os != 'Linux'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          lookup-only: true
-          save-if: false
-
-      - name: Skip the build when the saved cache is current
-        if: steps.saved.outputs.cache-hit == 'true' || (env.CI_BUILD_ONLY == 'true' && runner.os == 'Linux')
+      # build-only Linux leg skips its build.
+      - name: Skip the build on a build-only Linux leg
+        if: env.CI_BUILD_ONLY == 'true' && runner.os == 'Linux'
         shell: bash
         run: echo "CI_SAVED_CACHE_CURRENT=true" >> "$GITHUB_ENV"
 
+      # The dependency cache (docs/contributing/ci.md#caches). A build-only
+      # main push saves it, but its key covers Cargo.lock, the manifests, the
+      # toolchain and the CI env, not this repository's sources: when that
+      # key is already saved, the build would save nothing and is skipped
+      # (docs/contributing/ci.md#build-only-main-pushes).
       - name: Cache cargo
+        id: cargo-cache
         if: env.CI_SAVED_CACHE_CURRENT != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.os != 'ubuntu-latest' && !inputs.private-head }}
+          name: debug
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
+          save: ${{ env.CI_BUILD_ONLY == 'true' && matrix.os != 'ubuntu-latest' && !inputs.private-head }}
 
       - name: Install capnproto (Linux)
         if: runner.os == 'Linux' && env.CI_SAVED_CACHE_CURRENT != 'true'
@@ -1602,6 +1489,15 @@ jobs:
       - name: Compile the Windows cluster tests
         if: env.CI_BUILD_ONLY == 'true' && runner.os == 'Windows' && needs.plan.outputs.check_windows_cluster == 'true'
         run: python scripts/ci-exec.py run windows_cluster
+
+      # Last: prune the dependency cache to what this job's builds reported,
+      # then save it (docs/contributing/ci.md#caches).
+      - name: Save the cargo cache
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.save == 'true' }}
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          key: ${{ steps.cargo-cache.outputs.key }}
+          paths: ${{ steps.cargo-cache.outputs.paths }}
 
   tray:
     name: tray (${{ matrix.os }})${{ fromJSON(needs.plan.outputs.lanes || '{}')[format('tray-{0}', strategy.job-index)].label }}
@@ -1655,20 +1551,11 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python scripts/tool_versions.py prune-rust
-
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: false
+          name: debug
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
 
       - name: Tray clippy + tests
         run: python scripts/ci-exec.py run tray
@@ -1724,20 +1611,11 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python scripts/tool_versions.py prune-rust
-
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: false
+          name: debug
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
 
       # capnproto for the plugin ABI the host links; the rest is the
       # webview stack docs/contributing/ui/README.md#the-desktop-window lists.
@@ -1810,39 +1688,16 @@ jobs:
           toolchain: ${{ steps.pins.outputs.rust }}
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python scripts/tool_versions.py prune-rust
-
-      # Build-only main push: as in `native-gateway`, skip the build when
-      # this key is already saved (docs/contributing/ci.md#build-only-main-pushes).
-      - name: Look up the saved cache
-        id: saved
-        if: env.CI_BUILD_ONLY == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          lookup-only: true
-          save-if: false
-
-      - name: Skip the build when the saved cache is current
-        if: steps.saved.outputs.cache-hit == 'true'
-        shell: bash
-        run: echo "CI_SAVED_CACHE_CURRENT=true" >> "$GITHUB_ENV"
-
+      # The dependency cache: as in `native-gateway`, a build-only main push
+      # skips the build when its key is already saved
+      # (docs/contributing/ci.md#build-only-main-pushes).
       - name: Cache cargo
-        if: env.CI_SAVED_CACHE_CURRENT != 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        id: cargo-cache
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.private-head }}
+          name: debug
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
+          save: ${{ env.CI_BUILD_ONLY == 'true' && !inputs.private-head }}
 
       - name: Install capnproto
         if: needs.plan.outputs.job_native_gateway == 'true' && env.CI_SAVED_CACHE_CURRENT != 'true'
@@ -1865,6 +1720,15 @@ jobs:
       - name: Tray clippy + tests
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && needs.plan.outputs.job_tray == 'true' }}
         run: python scripts/ci-exec.py run tray
+
+      # Last: prune the dependency cache to what this job's builds reported,
+      # then save it (docs/contributing/ci.md#caches).
+      - name: Save the cargo cache
+        if: ${{ !cancelled() && steps.cargo-cache.outputs.save == 'true' }}
+        uses: ./.github/actions/cargo-cache-save
+        with:
+          key: ${{ steps.cargo-cache.outputs.key }}
+          paths: ${{ steps.cargo-cache.outputs.paths }}
 
   postgres:
     name: postgres ${{ matrix.postgres }}${{ fromJSON(needs.plan.outputs.lanes || '{}')[format('postgres-{0}', strategy.job-index)].label }}
@@ -1932,23 +1796,14 @@ jobs:
           # installs them on the first cargo call, racing parallel calls.
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python3 scripts/tool_versions.py prune-rust
-
       - name: Install capnproto
         uses: ./.github/actions/install-capnproto
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: false
+          name: debug
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
 
       - name: Postgres contract tests
         run: python3 scripts/ci-exec.py run postgres
@@ -1998,20 +1853,11 @@ jobs:
           # installs them on the first cargo call, racing parallel calls.
           components: rustfmt, clippy
 
-      # Runner images preinstall other Rust toolchains, and rust-cache hashes
-      # every installed one into its key, so two image versions would save
-      # and look up different keys (docs/contributing/ci.md#caches).
-      - name: Remove other Rust toolchains
-        shell: bash
-        run: python scripts/tool_versions.py prune-rust
-
       - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/cargo-cache
         with:
-          shared-key: debug
-          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_CARGO_PROFILES CI_BUILD_PLAN_DEBUG
-          cache-on-failure: true
-          save-if: false
+          name: debug
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
 
       # FFmpeg's `configure` for the media worker's decoders runs under the
       # runner's MSYS2, which has no `make` until it is added
