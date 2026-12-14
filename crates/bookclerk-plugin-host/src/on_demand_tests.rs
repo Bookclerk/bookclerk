@@ -469,12 +469,50 @@ async fn concurrent_calls_on_a_sleeping_proxy_start_one_guest() {
         })
         .collect();
     // Hold the first wake until every call is waiting on it.
-    wait_for("all eight calls", || proxy.activation.in_flight() == 8).await;
+    // Eight calls plus the start itself, which counts as busy until the
+    // guest is up.
+    wait_for("all eight calls", || proxy.activation.in_flight() == 9).await;
     gate.notify_one();
     for call in calls {
         call.await.expect("join").expect("delivered");
     }
     assert_eq!(started.lock().expect("started").len(), 1);
+}
+
+/// A caller that gives up mid-wake (its own deadline passed) does not cancel
+/// the start: the guest finishes starting and the next call reuses it.
+#[tokio::test]
+async fn a_wake_outlives_a_caller_that_gives_up() {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    // Long enough that the late guest is still awake for the second call.
+    let (proxy, first, started) = gated_proxy(
+        Duration::from_millis(400),
+        Duration::ZERO,
+        None,
+        Some(Arc::clone(&gate)),
+    );
+    wait_asleep(&proxy, &first).await;
+    let impatient = tokio::time::timeout(
+        Duration::from_millis(30),
+        proxy.deliver_domain_event(event()),
+    )
+    .await;
+    assert!(
+        impatient.is_err(),
+        "the caller gave up while the start waited"
+    );
+    gate.notify_one();
+    wait_for("the abandoned start to finish", || {
+        started.lock().expect("started").len() == 1
+    })
+    .await;
+    proxy
+        .deliver_domain_event(event())
+        .await
+        .expect("delivered");
+    let guests = started.lock().expect("started").clone();
+    assert_eq!(guests.len(), 1, "the next call reused the started guest");
+    assert_eq!(guests[0].delivered.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]

@@ -97,6 +97,7 @@ mod samples;
 mod scheduler;
 mod search_index;
 mod search_rerank;
+mod single_flight;
 #[cfg(test)]
 mod startup_tests;
 mod taste_radar;
