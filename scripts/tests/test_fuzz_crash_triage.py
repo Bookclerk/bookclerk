@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import http.server
 import importlib.util
 import json
@@ -309,6 +310,13 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("base-images:\n        patterns:\n          - \"*\"", docker)
         pr = (ROOT / ".github" / "workflows" / "cflite-pr.yml").read_text(encoding="utf-8")
         self.assertIn('      - ".clusterfuzzlite/**"\n', pr)
+        # Every local action the PR run uses starts the run when it changes.
+        filters = re.findall(r'^      - "([^"]+)"$', pr.split("workflow_dispatch:", 1)[0], re.MULTILINE)
+        for action in set(re.findall(r"uses: \./([^\s]+)", pr)):
+            self.assertTrue(
+                any(fnmatch.fnmatch(f"{action}/action.yml", pattern) for pattern in filters),
+                action,
+            )
         # Dependabot refuses a Docker update that changes a file under
         # .github/, so nothing a base-images bump touches may live there.
         for directory in re.findall(r'^      - "(/[^"]*)"$', docker, re.MULTILINE):

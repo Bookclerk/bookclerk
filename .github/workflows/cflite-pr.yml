@@ -48,6 +48,7 @@ on:
       # Includes the run-fuzzers actions, whose Dockerfiles pin the image.
       - ".clusterfuzzlite/**"
       - ".github/workflows/cflite-*.yml"
+      - ".github/actions/cflite-free-disk/**"
   workflow_dispatch:
 
 permissions:
