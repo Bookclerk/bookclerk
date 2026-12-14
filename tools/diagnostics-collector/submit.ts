@@ -78,13 +78,12 @@ export function validateClientPayload(p: unknown): ClientPayload | string {
     if (typeof ev.level === "string" && ev.level.length > 32) return "event level too long";
     if (typeof ev.target === "string" && ev.target.length > 256) return "event target too long";
   }
-  // The units-of-work section is optional; when sent it must be well formed,
-  // since the dashboard and triage read it (see report-telemetry.ts).
-  if (p.telemetry !== undefined) {
-    const why = telemetryRefusal(p.telemetry);
-    if (why !== null) return `invalid telemetry (${why})`;
-  }
-  return { ...p, trigger: p.trigger, version: p.version, os: p.os, events: p.events };
+  // The units-of-work section is optional and read back by the dashboard
+  // and triage (see report-telemetry.ts): a malformed one is left out
+  // rather than costing the report.
+  const { telemetry, ...rest } = p;
+  const kept = telemetry === undefined || telemetryRefusal(telemetry) !== null ? {} : { telemetry };
+  return { ...rest, ...kept, trigger: p.trigger, version: p.version, os: p.os, events: p.events };
 }
 
 /**

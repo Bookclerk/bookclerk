@@ -10,6 +10,7 @@
 //   it the warning says was screened.
 
 import assert from "node:assert/strict";
+import { admitsTelemetry } from "./test-support/telemetry-oracle.ts";
 import { describe, it } from "vitest";
 import { SCREEN_INPUT_CHARS, parseScreenAnswer, screenText } from "./mcp-screen.ts";
 import { choose, mutate, rng, seed, seeds } from "./test-support/fuzz.ts";
@@ -92,6 +93,26 @@ function allText(payload: unknown): string {
     if (typeof v === "string" && v !== "") parts.push(v);
   };
   const p = typeof payload === "object" && payload !== null ? payload : {};
+  // A well-formed telemetry section's distinct plugin and op labels first.
+  const t = (p as Record<string, unknown>).telemetry;
+  if (admitsTelemetry(t)) {
+    const seen: string[] = [];
+    const rows = (v: unknown): Record<string, unknown>[] =>
+      Array.isArray(v) ? (v as Record<string, unknown>[]) : [];
+    const tel = t as Record<string, unknown>;
+    const all = [
+      ...rows(tel.minutes).flatMap((m) => rows(m.series)),
+      ...rows(tel.failed),
+      ...rows(tel.slowest),
+    ];
+    for (const row of all) {
+      for (const key of ["plugin", "op"]) {
+        const v = row[key];
+        if (typeof v === "string" && !seen.includes(v)) seen.push(v);
+      }
+    }
+    for (const v of seen) keep(v);
+  }
   const events = (p as Record<string, unknown>).events;
   if (Array.isArray(events)) {
     for (const ev of events) {
@@ -203,6 +224,8 @@ describe("injection screen", () => {
     const fragments = [
       '"message":"',
       '"fields":[["k","',
+      '"op":"',
+      '"plugin":"',
       '"]]',
       "},{",
       "null",

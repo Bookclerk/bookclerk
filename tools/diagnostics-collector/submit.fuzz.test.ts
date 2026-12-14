@@ -54,7 +54,6 @@ function refusal(data: unknown): string | null {
       if (typeof v === "string" && v.length > max) return key;
     }
   }
-  if (obj["telemetry"] !== undefined && !admitsTelemetry(obj["telemetry"])) return "telemetry";
   return null;
 }
 
@@ -79,8 +78,13 @@ function check(text: string, label: string): void {
     return;
   }
   assert.notEqual(typeof got, "string", `${label}: oracle admits, parser said ${String(got)}`);
-  // An admitted report is the body as sent, field for field.
-  assert.deepEqual(got, data, label);
+  // An admitted report is the body as sent, field for field, except that a
+  // telemetry section the oracle refuses is left out.
+  const want = { ...(data as Record<string, unknown>) };
+  if (want["telemetry"] !== undefined && !admitsTelemetry(want["telemetry"])) {
+    delete want["telemetry"];
+  }
+  assert.deepEqual(got, want, label);
 }
 
 const FRAGMENTS = [
@@ -134,7 +138,6 @@ describe("parseSubmit", () => {
     }
     for (const off of [
       "archived_as_string.json",
-      "bad_telemetry.json",
       "blank_version.json",
       "empty_trigger.json",
       "events_object.json",
@@ -148,6 +151,11 @@ describe("parseSubmit", () => {
       assert.equal(typeof parseSubmit(seed("submit", off)), "string", off);
     }
     check("", "empty body");
+    const dropped = parseSubmit(seed("submit", "bad_telemetry.json"));
+    assert.ok(
+      typeof dropped !== "string" && !("telemetry" in dropped),
+      "malformed telemetry is left out",
+    );
   });
 
   it("holds the oracle under seeded mutation", () => {

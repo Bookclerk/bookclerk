@@ -12,6 +12,7 @@
  * not flag gets no verdict at all, because that is not a promise.
  */
 
+import { telemetryOf } from "./report-telemetry.ts";
 import type { Env } from "./env.ts";
 import {
   BudgetLedger,
@@ -86,8 +87,9 @@ export function parseScreenAnswer(result: unknown): InjectionCheck {
 }
 
 /**
- * The text the screen reads from a stored report: messages and field
- * values, in order, cut to {@link SCREEN_INPUT_CHARS}.
+ * The text the screen reads from a stored report: the distinct plugin and
+ * operation labels of its units-of-work section, then event messages and
+ * field values, in order, cut to {@link SCREEN_INPUT_CHARS}.
  *
  * @param payload - The report's `payload` object (untrusted shape).
  * @returns The text (possibly empty) and how many characters of such text
@@ -106,6 +108,19 @@ export function screenText(payload: unknown): { text: string; total: number } {
   };
   const p =
     typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : {};
+  // The units-of-work section's labels come first, each distinct one once:
+  // they are short, and agents and triage read them beside the events.
+  const t = telemetryOf(p);
+  if (t !== null) {
+    const labels = new Set<string>();
+    const note = (row: { plugin?: string; op?: string }): void => {
+      if (row.plugin !== undefined) labels.add(row.plugin);
+      if (row.op !== undefined) labels.add(row.op);
+    };
+    for (const m of t.minutes) for (const s of m.series) note(s);
+    for (const u of [...t.failed, ...t.slowest]) note(u);
+    for (const label of labels) add(label);
+  }
   const events = Array.isArray(p.events) ? p.events : [];
   for (const ev of events) {
     if (typeof ev !== "object" || ev === null) continue;

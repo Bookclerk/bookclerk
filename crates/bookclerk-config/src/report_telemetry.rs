@@ -13,9 +13,11 @@
 //! account. Every string is redacted again when a report takes a snapshot.
 //!
 //! [`crate::telemetry_tap::TapSpanProcessor`] feeds it whether or not
-//! observability is on, so a report has it even with no destination.
+//! observability is on, so a report has it even with no destination, but
+//! only while reports can be sent ([`set_recording`]).
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -185,6 +187,16 @@ impl Totals {
         }
     }
 
+    /// Adds another series' totals to these.
+    fn merge(&mut self, other: &Self) {
+        self.count = self.count.saturating_add(other.count);
+        self.total_ms = self.total_ms.saturating_add(other.total_ms);
+        self.max_ms = self.max_ms.max(other.max_ms);
+        for (mine, theirs) in self.buckets.iter_mut().zip(other.buckets.iter()) {
+            *mine = mine.saturating_add(*theirs);
+        }
+    }
+
     /// The duration below which `percent` of the units fall, as the upper
     /// bound of its bucket, capped at the longest unit.
     fn quantile(&self, percent: u64) -> u64 {
@@ -241,12 +253,16 @@ struct Window {
 }
 
 impl Window {
-    /// Adds one finished unit.
-    fn add(&mut self, unit: Unit) {
+    /// Adds one finished unit, as of minute `now` (minutes since the
+    /// epoch). A unit that ended before the window, or more than a minute
+    /// after `now` (the clock stepped back since), is left out, so a date
+    /// the clock no longer agrees with cannot hold the window.
+    fn add(&mut self, unit: Unit, now: u64) {
         let index = unit.end_ms / MINUTE_MS;
-        let newest = self.minutes.back().map_or(index, |m| m.index.max(index));
-        if index.saturating_add(WINDOW_MINUTES) <= newest {
-            // Ended before the window: a unit that took longer than it.
+        let first = now.saturating_add(1).saturating_sub(WINDOW_MINUTES);
+        let last = now.saturating_add(1);
+        self.forget_outside(first, last);
+        if index < first || index > last {
             return;
         }
         let pos = match self.minutes.iter().rposition(|m| m.index <= index) {
@@ -281,7 +297,6 @@ impl Window {
                 None => minute.overflow = minute.overflow.saturating_add(1),
             }
         }
-        self.forget_before(newest.saturating_add(1).saturating_sub(WINDOW_MINUTES));
 
         if unit.key.outcome != Outcome::Ok {
             if self.failed.len() >= MAX_FAILED_UNITS {
@@ -297,10 +312,7 @@ impl Window {
             .enumerate()
             .min_by_key(|(_, u)| (u.duration_ms, u.end_ms))
         {
-            // An expired unit gives way too, whatever its duration.
-            let expired =
-                fastest.end_ms / MINUTE_MS < index.saturating_add(1).saturating_sub(WINDOW_MINUTES);
-            if unit.duration_ms > fastest.duration_ms || expired {
+            if unit.duration_ms > fastest.duration_ms {
                 if let Some(slot) = self.slowest.get_mut(i) {
                     *slot = unit;
                 }
@@ -308,89 +320,175 @@ impl Window {
         }
     }
 
-    /// Drops every minute and unit before minute `first`.
-    fn forget_before(&mut self, first: u64) {
+    /// Drops every minute and unit outside minutes `first..=last`.
+    fn forget_outside(&mut self, first: u64, last: u64) {
         while self.minutes.front().is_some_and(|m| m.index < first) {
             self.minutes.pop_front();
         }
-        self.failed.retain(|u| u.end_ms / MINUTE_MS >= first);
-        self.slowest.retain(|u| u.end_ms / MINUTE_MS >= first);
+        while self.minutes.back().is_some_and(|m| m.index > last) {
+            self.minutes.pop_back();
+        }
+        let inside = |u: &Unit| (first..=last).contains(&(u.end_ms / MINUTE_MS));
+        self.failed.retain(inside);
+        self.slowest.retain(inside);
     }
 
-    /// The section as of `now_ms`, within [`MAX_TELEMETRY_BYTES`], or `None`
-    /// when no unit ended in the window.
-    fn snapshot(&mut self, now_ms: u64) -> Option<ReportTelemetry> {
-        let current = now_ms / MINUTE_MS;
-        self.forget_before(current.saturating_add(1).saturating_sub(WINDOW_MINUTES));
-        let minutes: Vec<MinuteRow> = self.minutes.iter().map(minute_row).collect();
-        let mut failed: Vec<UnitRow> = self.failed.iter().rev().map(unit_row).collect();
-        let mut slowest_units = self.slowest.clone();
-        slowest_units.sort_by(|a, b| {
+    /// A copy of what the window holds as of minute `now`, taken quickly so
+    /// the lock is not held while the section is built.
+    fn copy(&mut self, now: u64) -> Copied {
+        self.forget_outside(
+            now.saturating_add(1).saturating_sub(WINDOW_MINUTES),
+            now.saturating_add(1),
+        );
+        Copied {
+            minutes: self
+                .minutes
+                .iter()
+                .map(|m| {
+                    (
+                        m.index,
+                        m.series
+                            .iter()
+                            .map(|(k, t)| (k.clone(), t.clone()))
+                            .collect(),
+                        m.overflow,
+                    )
+                })
+                .collect(),
+            failed: self.failed.iter().rev().cloned().collect(),
+            slowest: self.slowest.clone(),
+        }
+    }
+}
+
+/// One minute as [`Window::copy`] takes it: its index, its series and its
+/// overflow.
+type CopiedMinute = (u64, Vec<(SeriesKey, Totals)>, u64);
+
+/// What [`Window::copy`] takes out of the window.
+#[derive(Debug, Default)]
+struct Copied {
+    /// Per minute: its index, its series and its overflow, oldest first.
+    minutes: Vec<CopiedMinute>,
+    /// Failed units, newest first.
+    failed: Vec<Unit>,
+    /// The slowest units, in no order.
+    slowest: Vec<Unit>,
+}
+
+impl Copied {
+    /// The section, within [`MAX_TELEMETRY_BYTES`], or `None` when the
+    /// window held no unit.
+    fn build(mut self) -> Option<ReportTelemetry> {
+        if self.minutes.is_empty() && self.failed.is_empty() && self.slowest.is_empty() {
+            return None;
+        }
+        self.slowest.sort_by(|a, b| {
             b.duration_ms
                 .cmp(&a.duration_ms)
                 .then(b.end_ms.cmp(&a.end_ms))
         });
-        let mut slowest: Vec<UnitRow> = slowest_units.iter().map(unit_row).collect();
-        if minutes.is_empty() && failed.is_empty() && slowest.is_empty() {
-            return None;
-        }
         let mut section = ReportTelemetry {
             interval_ms: MINUTE_MS,
-            minutes,
-            failed: Vec::new(),
-            slowest: Vec::new(),
+            minutes: self
+                .minutes
+                .into_iter()
+                .map(|(index, series, overflow)| minute_row(index, series, overflow))
+                .collect(),
+            failed: self.failed.iter().map(unit_row).collect(),
+            slowest: self.slowest.iter().map(unit_row).collect(),
         };
-        section.failed.append(&mut failed);
-        section.slowest.append(&mut slowest);
         fit(&mut section, MAX_TELEMETRY_BYTES);
         Some(section)
     }
 }
 
+/// Bytes of `value`'s JSON (`usize::MAX` if it cannot be written).
+fn json_len<T: Serialize>(value: &T) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |v| v.len())
+}
+
+/// Bytes of a JSON array whose items take `sizes` bytes each.
+fn array_len(sizes: &[usize]) -> usize {
+    sizes
+        .iter()
+        .fold(0_usize, |n, s| n.saturating_add(*s))
+        .saturating_add(sizes.len().saturating_sub(1))
+}
+
 /// Trims `section` until its JSON fits in `budget` bytes: the oldest
 /// minutes go first (the newest is kept), then the oldest failed units and
-/// the fastest of the slowest.
+/// the fastest of the slowest, then the last minute. Each row is written
+/// once to measure it.
 fn fit(section: &mut ReportTelemetry, budget: usize) {
-    let size = |s: &ReportTelemetry| serde_json::to_vec(s).map_or(usize::MAX, |v| v.len());
-    while size(section) > budget && section.minutes.len() > 1 {
-        section.minutes.remove(0);
+    let base = json_len(&ReportTelemetry {
+        interval_ms: section.interval_ms,
+        minutes: Vec::new(),
+        failed: Vec::new(),
+        slowest: Vec::new(),
+    });
+    let mut minutes: Vec<usize> = section.minutes.iter().map(json_len).collect();
+    let mut failed: Vec<usize> = section.failed.iter().map(json_len).collect();
+    let mut slowest: Vec<usize> = section.slowest.iter().map(json_len).collect();
+    let size = |m: &[usize], f: &[usize], s: &[usize]| {
+        base.saturating_add(array_len(m))
+            .saturating_add(array_len(f))
+            .saturating_add(array_len(s))
+    };
+    let mut dropped_minutes = 0;
+    while size(&minutes, &failed, &slowest) > budget && minutes.len() > 1 {
+        minutes.remove(0);
+        dropped_minutes += 1;
     }
-    while size(section) > budget && (!section.failed.is_empty() || !section.slowest.is_empty()) {
-        if section.failed.len() >= section.slowest.len() {
-            section.failed.pop();
+    while size(&minutes, &failed, &slowest) > budget && (!failed.is_empty() || !slowest.is_empty())
+    {
+        if failed.len() >= slowest.len() {
+            failed.pop();
         } else {
-            section.slowest.pop();
+            slowest.pop();
         }
     }
-    if size(section) > budget {
-        section.minutes.clear();
+    if size(&minutes, &failed, &slowest) > budget {
+        minutes.clear();
+        dropped_minutes = section.minutes.len();
     }
+    section
+        .minutes
+        .drain(..dropped_minutes.min(section.minutes.len()));
+    section.failed.truncate(failed.len());
+    section.slowest.truncate(slowest.len());
 }
 
-/// A label cut to [`MAX_LABEL_CHARS`] and redacted.
-fn label(text: &str) -> String {
-    redact_str(&text.chars().take(MAX_LABEL_CHARS).collect::<String>())
+/// A label cut to [`MAX_LABEL_CHARS`].
+fn cut(text: &str) -> String {
+    text.chars().take(MAX_LABEL_CHARS).collect()
 }
 
-/// The report row of one minute, its series most units first.
-fn minute_row(minute: &Minute) -> MinuteRow {
-    let mut series: Vec<SeriesRow> = minute
-        .series
-        .iter()
+/// The report row of one minute, its series most units first. Labels are
+/// redacted here, and series whose redacted labels match are merged.
+fn minute_row(index: u64, series: Vec<(SeriesKey, Totals)>, overflow: u64) -> MinuteRow {
+    let mut merged: HashMap<SeriesKey, Totals> = HashMap::with_capacity(series.len());
+    for (mut key, totals) in series {
+        key.plugin = key.plugin.as_deref().map(redact_str);
+        key.op = key.op.as_deref().map(redact_str);
+        merged.entry(key).or_default().merge(&totals);
+    }
+    let mut rows: Vec<SeriesRow> = merged
+        .into_iter()
         .map(|(key, totals)| SeriesRow {
             kind: key.kind.as_str(),
             outcome: key.outcome.as_str(),
-            plugin: key.plugin.as_deref().map(label),
-            op: key.op.as_deref().map(label),
+            p50_ms: totals.quantile(50),
+            p95_ms: totals.quantile(95),
+            plugin: key.plugin,
+            op: key.op,
             status: key.status,
             count: totals.count,
             total_ms: totals.total_ms,
             max_ms: totals.max_ms,
-            p50_ms: totals.quantile(50),
-            p95_ms: totals.quantile(95),
         })
         .collect();
-    series.sort_by(|a, b| {
+    rows.sort_by(|a, b| {
         b.count
             .cmp(&a.count)
             .then(b.max_ms.cmp(&a.max_ms))
@@ -401,20 +499,20 @@ fn minute_row(minute: &Minute) -> MinuteRow {
             .then(a.status.cmp(&b.status))
     });
     MinuteRow {
-        start_unix_ms: minute.index.saturating_mul(MINUTE_MS),
-        series,
-        overflow: minute.overflow,
+        start_unix_ms: index.saturating_mul(MINUTE_MS),
+        series: rows,
+        overflow,
     }
 }
 
-/// The report row of one unit.
+/// The report row of one unit, its labels redacted.
 fn unit_row(unit: &Unit) -> UnitRow {
     UnitRow {
         end_unix_ms: unit.end_ms,
         kind: unit.key.kind.as_str(),
         outcome: unit.key.outcome.as_str(),
-        plugin: unit.key.plugin.as_deref().map(label),
-        op: unit.key.op.as_deref().map(label),
+        plugin: unit.key.plugin.as_deref().map(redact_str),
+        op: unit.key.op.as_deref().map(redact_str),
         status: unit.key.status,
         duration_ms: unit.duration_ms,
         trace_id: hex(&unit.trace_id),
@@ -471,9 +569,10 @@ fn unit_of(span: &SpanData) -> Option<Unit> {
     let kind = InvocationKind::of_span(&span.name)?;
     let plugin = attribute(span, "plugin")
         .or_else(|| attribute(span, "plugin_id"))
-        .map(|p| p.into_owned());
+        .map(|p| cut(&p));
     let status = match kind {
-        InvocationKind::Request => status_code(span),
+        // Only real HTTP statuses: the collector refuses others.
+        InvocationKind::Request => status_code(span).filter(|code| (100..=599).contains(code)),
         InvocationKind::Job
         | InvocationKind::Event
         | InvocationKind::Scheduled
@@ -488,7 +587,7 @@ fn unit_of(span: &SpanData) -> Option<Unit> {
             kind,
             outcome: Outcome::of_span(span),
             plugin,
-            op: operation(kind, span),
+            op: operation(kind, span).map(|op| cut(&op)),
             status,
         },
         end_ms: unix_ms(span.end_time),
@@ -505,29 +604,58 @@ static WINDOW: Mutex<Window> = Mutex::new(Window {
     slowest: Vec::new(),
 });
 
-/// Counts a finished span when it ends a unit of work; any other span is
-/// ignored.
+/// Whether units are recorded: only while reports can be sent, so an
+/// install that shares none pays one atomic load per span.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+
+/// Starts or stops recording (the diagnostics handle follows
+/// `diagnostics.share_reports` with it). Stopping empties the window.
+///
+/// # Arguments
+///
+/// * `on` - Whether reports can be sent from now on.
+pub fn set_recording(on: bool) {
+    if !RECORDING.swap(on, Ordering::AcqRel) || on {
+        return;
+    }
+    *WINDOW.lock().unwrap_or_else(PoisonError::into_inner) = Window::default();
+}
+
+/// The current minute since the Unix epoch.
+fn current_minute() -> u64 {
+    unix_ms(SystemTime::now()) / MINUTE_MS
+}
+
+/// Counts a finished span when it ends a unit of work and reports can be
+/// sent; any other span is ignored.
 ///
 /// # Arguments
 ///
 /// * `span` - The finished span, as the OpenTelemetry SDK hands it over.
 pub fn record(span: &SpanData) {
+    if !RECORDING.load(Ordering::Acquire) {
+        return;
+    }
     if let Some(unit) = unit_of(span) {
+        let now = current_minute();
         WINDOW
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .add(unit);
+            .add(unit, now);
     }
 }
 
 /// The section for a report sent now, or `None` when no unit of work ended
-/// in the last [`WINDOW_MINUTES`] minutes.
+/// in the last [`WINDOW_MINUTES`] minutes. The window is copied under its
+/// lock; the section is built after the lock is released.
 #[must_use]
 pub fn snapshot() -> Option<ReportTelemetry> {
-    WINDOW
+    let now = current_minute();
+    let copied = WINDOW
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .snapshot(unix_ms(SystemTime::now()))
+        .copy(now);
+    copied.build()
 }
 
 #[cfg(test)]
@@ -551,6 +679,57 @@ mod tests {
         }
     }
 
+    impl Window {
+        /// Adds `u` with a clock that never runs back: now is the newest
+        /// minute seen.
+        fn push(&mut self, u: Unit) {
+            let now = (u.end_ms / MINUTE_MS).max(self.minutes.back().map_or(0, |m| m.index));
+            self.add(u, now);
+        }
+
+        /// The section as of `now_ms`.
+        fn snapshot(&mut self, now_ms: u64) -> Option<ReportTelemetry> {
+            self.copy(now_ms / MINUTE_MS).build()
+        }
+    }
+
+    #[test]
+    fn a_unit_dated_past_the_clock_cannot_hold_the_window() {
+        let mut w = Window::default();
+        let now = at(0) / MINUTE_MS;
+        // A unit stamped an hour ahead (the clock stepped back since).
+        w.add(
+            unit(InvocationKind::Job, Outcome::Ok, "j", at(60), 5),
+            now + 60,
+        );
+        w.add(unit(InvocationKind::Job, Outcome::Ok, "j", at(0), 5), now);
+        w.add(unit(InvocationKind::Job, Outcome::Ok, "j", at(90), 5), now);
+        let s = w.snapshot(at(0)).expect("units");
+        assert_eq!(s.minutes.len(), 1);
+        assert_eq!(s.minutes[0].start_unix_ms, at(0) - 1_000);
+        assert_eq!(s.slowest.len(), 1);
+    }
+
+    #[test]
+    fn series_whose_redacted_labels_match_are_merged() {
+        let mut a = Totals::default();
+        a.add(10);
+        let mut b = Totals::default();
+        b.add(30);
+        let key = |op: &str| SeriesKey {
+            kind: InvocationKind::Job,
+            outcome: Outcome::Ok,
+            plugin: None,
+            op: Some(op.to_string()),
+            status: None,
+        };
+        let row = minute_row(1, vec![(key("same"), a.clone()), (key("same"), b)], 0);
+        assert_eq!(row.series.len(), 1);
+        assert_eq!((row.series[0].count, row.series[0].total_ms), (2, 40));
+        let row = minute_row(1, vec![(key("one"), a.clone()), (key("two"), a)], 0);
+        assert_eq!(row.series.len(), 2);
+    }
+
     /// Minute `n` after an arbitrary start, in Unix milliseconds.
     fn at(n: u64) -> u64 {
         (29_000_000 + n) * MINUTE_MS + 1_000
@@ -560,7 +739,7 @@ mod tests {
     fn units_add_up_per_minute_and_series() {
         let mut w = Window::default();
         for ms in [10, 20, 30, 4_000] {
-            w.add(unit(
+            w.push(unit(
                 InvocationKind::Request,
                 Outcome::Ok,
                 "GET /a",
@@ -568,7 +747,7 @@ mod tests {
                 ms,
             ));
         }
-        w.add(unit(
+        w.push(unit(
             InvocationKind::Request,
             Outcome::Ok,
             "GET /b",
@@ -587,14 +766,14 @@ mod tests {
     #[test]
     fn the_window_forgets_old_minutes_and_units() {
         let mut w = Window::default();
-        w.add(unit(
+        w.push(unit(
             InvocationKind::Job,
             Outcome::Exception,
             "scan",
             at(0),
             5,
         ));
-        w.add(unit(
+        w.push(unit(
             InvocationKind::Job,
             Outcome::Ok,
             "scan",
@@ -610,9 +789,9 @@ mod tests {
     #[test]
     fn a_late_unit_lands_in_its_own_minute() {
         let mut w = Window::default();
-        w.add(unit(InvocationKind::Event, Outcome::Ok, "e", at(5), 5));
-        w.add(unit(InvocationKind::Event, Outcome::Ok, "e", at(3), 5));
-        w.add(unit(InvocationKind::Event, Outcome::Ok, "e", at(4), 5));
+        w.push(unit(InvocationKind::Event, Outcome::Ok, "e", at(5), 5));
+        w.push(unit(InvocationKind::Event, Outcome::Ok, "e", at(3), 5));
+        w.push(unit(InvocationKind::Event, Outcome::Ok, "e", at(4), 5));
         let s = w.snapshot(at(5)).expect("units");
         let starts: Vec<u64> = s.minutes.iter().map(|m| m.start_unix_ms).collect();
         assert_eq!(starts, vec![at(3) - 1_000, at(4) - 1_000, at(5) - 1_000]);
@@ -622,7 +801,7 @@ mod tests {
     fn series_past_the_cap_count_as_overflow() {
         let mut w = Window::default();
         for i in 0..MAX_SERIES_PER_MINUTE + 5 {
-            w.add(unit(
+            w.push(unit(
                 InvocationKind::PluginCall,
                 Outcome::Ok,
                 &format!("m{i}"),
@@ -639,7 +818,7 @@ mod tests {
     fn failed_and_slowest_units_are_kept_newest_and_slowest_first() {
         let mut w = Window::default();
         for i in 0..MAX_FAILED_UNITS as u64 + 3 {
-            w.add(unit(
+            w.push(unit(
                 InvocationKind::Job,
                 Outcome::Canceled,
                 "j",
@@ -648,7 +827,7 @@ mod tests {
             ));
         }
         for i in 0..MAX_SLOWEST_UNITS as u64 + 3 {
-            w.add(unit(
+            w.push(unit(
                 InvocationKind::Job,
                 Outcome::Ok,
                 "j",
@@ -673,7 +852,7 @@ mod tests {
         let long = "x".repeat(MAX_LABEL_CHARS);
         for m in 0..WINDOW_MINUTES {
             for i in 0..MAX_SERIES_PER_MINUTE {
-                w.add(unit(
+                w.push(unit(
                     InvocationKind::Request,
                     Outcome::Exception,
                     &format!("{long}{i}"),
@@ -773,6 +952,34 @@ mod tests {
         let row = unit_row(&request);
         assert_eq!(row.trace_id, "ab".repeat(16));
         assert_eq!(row.span_id, "cd".repeat(8));
+    }
+
+    #[test]
+    fn units_are_recorded_only_while_reports_can_be_sent() {
+        use opentelemetry::KeyValue;
+        let marked = || {
+            span(
+                "plugin.call",
+                vec![
+                    KeyValue::new("plugin", "recording-test"),
+                    KeyValue::new("method", "recordingTest"),
+                ],
+            )
+        };
+        let has_it = || {
+            snapshot().is_some_and(|s| {
+                s.slowest
+                    .iter()
+                    .any(|u| u.op.as_deref() == Some("recordingTest"))
+            })
+        };
+        set_recording(true);
+        record(&marked());
+        assert!(has_it());
+        set_recording(false);
+        assert!(snapshot().is_none());
+        record(&marked());
+        assert!(snapshot().is_none());
     }
 
     #[test]

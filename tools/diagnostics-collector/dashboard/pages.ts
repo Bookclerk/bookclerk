@@ -1214,7 +1214,7 @@ const UNIT_KINDS: Record<string, string> = {
  * @returns The name, or the kind as sent.
  */
 function unitKind(kind: string): string {
-  return UNIT_KINDS[kind] ?? kind;
+  return Object.hasOwn(UNIT_KINDS, kind) ? (UNIT_KINDS[kind] ?? kind) : kind;
 }
 
 /**

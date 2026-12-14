@@ -28,6 +28,12 @@ export const MAX_TELEMETRY_NAME = 32;
 /** Longest `plugin` or `op`, in UTF-16 units (the client cuts at 160 characters). */
 export const MAX_TELEMETRY_LABEL = 400;
 
+/**
+ * Longest section, in UTF-16 units of its JSON (the client sends at most
+ * 64 KiB), so it cannot crowd a report's events out of the MCP reply.
+ */
+export const MAX_TELEMETRY_CHARS = 128 * 1024;
+
 /** Longest `interval_ms`: one hour. */
 const MAX_INTERVAL_MS = 3_600_000;
 
@@ -206,6 +212,8 @@ export function telemetryRefusal(t: unknown): string | null {
       if (why !== null) return why;
     }
   }
+  // Checked last: the shape bounds above keep the serialization small.
+  if (JSON.stringify(t).length > MAX_TELEMETRY_CHARS) return "too large";
   return null;
 }
 
@@ -289,7 +297,7 @@ export type TriageUnit = {
   /** The plugin key, when it has one. */
   plugin?: string;
   /** What ran, cut to 200 characters. */
-  op: string | null;
+  op?: string;
   /** HTTP status of a web request. */
   status?: number;
   /** How long it took, ms. */
@@ -299,7 +307,7 @@ export type TriageUnit = {
 /** The section as the triage model sees it (what `triage-and-file.sh` builds too). */
 export type TriageTelemetry = {
   /** The ten series with the most summed time. */
-  busiest: (Omit<WindowSeries, "op" | "minutes"> & { op: string | null })[];
+  busiest: Omit<WindowSeries, "minutes">[];
   /** The ten newest failed units. */
   failed: TriageUnit[];
   /** The five slowest units. */
@@ -313,24 +321,19 @@ export type TriageTelemetry = {
  * @returns The busiest series, the newest failed units and the slowest.
  */
 export function triageTelemetry(t: Telemetry): TriageTelemetry {
-  const op = (v: string | undefined): string | null =>
-    v === undefined ? null : v.slice(0, TRIAGE_OP_CHARS);
+  // Cut by code point, as jq's string slices do.
+  const cut = (v: string): string => Array.from(v).slice(0, TRIAGE_OP_CHARS).join("");
   const unit = (u: TelemetryUnit): TriageUnit => {
-    const out: TriageUnit = {
-      kind: u.kind,
-      outcome: u.outcome,
-      op: op(u.op),
-      duration_ms: u.duration_ms,
-    };
+    const out: TriageUnit = { kind: u.kind, outcome: u.outcome, duration_ms: u.duration_ms };
     if (u.plugin !== undefined) out.plugin = u.plugin;
+    if (u.op !== undefined) out.op = cut(u.op);
     if (u.status !== undefined) out.status = u.status;
     return out;
   };
   return {
-    busiest: windowSeries(t, 10).map(({ minutes: _minutes, op: o, ...rest }) => ({
-      ...rest,
-      op: op(o),
-    })),
+    busiest: windowSeries(t, 10).map(({ minutes: _minutes, ...rest }) =>
+      rest.op === undefined ? rest : { ...rest, op: cut(rest.op) },
+    ),
     failed: t.failed.slice(0, 10).map(unit),
     slowest: t.slowest.slice(0, 5).map(unit),
   };

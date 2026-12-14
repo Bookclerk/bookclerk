@@ -356,12 +356,15 @@ concrete path, a title, a user or an account, only the dimensions listed
 above, and its strings are redacted again when the report is built. It
 is at most 64 KiB; past that the oldest minutes are left out first.
 
-It is recorded whether or not [observability](observability.md) is on,
-at the cost of one short lock per finished unit of work, and is left out
-when no unit finished in the window. The collector refuses a report whose
-section is malformed. The dashboard shows it on the report page, and
-triage reads the ten busiest series and the newest failed and slowest
-units.
+It is recorded only while report sharing is on, whether or not
+[observability](observability.md) is, at the cost of one short lock per
+finished unit of work; turning sharing off empties it. A clock that steps
+back leaves out units dated past it. The section is left out when no unit
+finished in the window. The collector keeps a report whose section is
+malformed or over 128 Ki characters, without the section. The dashboard
+shows it on the report page, triage reads the ten busiest series and the
+newest failed and slowest units, and the MCP server's injection screen
+reads its plugin and operation names before the events.
 
 ## Redaction & privacy
 

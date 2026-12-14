@@ -3,6 +3,7 @@
 // the /submit fuzz test.
 
 import {
+  MAX_TELEMETRY_CHARS,
   MAX_TELEMETRY_LABEL,
   MAX_TELEMETRY_MINUTES,
   MAX_TELEMETRY_NAME,
@@ -107,5 +108,5 @@ export function admitsTelemetry(t: unknown): boolean {
       if (!hexOf(u["trace_id"], 32) || !hexOf(u["span_id"], 16)) return false;
     }
   }
-  return true;
+  return JSON.stringify(t).length <= MAX_TELEMETRY_CHARS;
 }

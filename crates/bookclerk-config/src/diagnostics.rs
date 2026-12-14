@@ -317,6 +317,9 @@ impl DiagnosticsHandle {
         if self.is_global() && self.upload_enabled() && self.inner.config.upload_on_crash {
             install_panic_hook();
         }
+        if self.is_global() {
+            crate::report_telemetry::set_recording(self.upload_enabled());
+        }
     }
 
     /// Whether this handle is the process-global one ([`install_global`]).
@@ -964,7 +967,10 @@ static GLOBAL_DIAGNOSTICS: OnceLock<DiagnosticsHandle> = OnceLock::new();
 /// Install (or replace is not allowed — first wins) the process-global diagnostics handle
 /// and a panic hook that uploads when configured.
 pub fn install_global(handle: DiagnosticsHandle) {
-    let _ = GLOBAL_DIAGNOSTICS.set(handle.clone());
+    if GLOBAL_DIAGNOSTICS.set(handle.clone()).is_ok() {
+        // Units of work are counted only while a report can be sent.
+        crate::report_telemetry::set_recording(handle.upload_enabled());
+    }
     if handle.upload_enabled() && handle.inner.config.upload_on_crash {
         install_panic_hook();
     }
