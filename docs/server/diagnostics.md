@@ -833,12 +833,20 @@ Coming back to a sign-in later doesn't strand the member:
 - A callback whose 10-minute cookie has gone says the link was used or
   took too long, with a **Sign in with GitHub again** button.
 - A code exchange GitHub turns away for load (HTTP 429 or 503) is tried
-  again up to twice, after GitHub's `Retry-After` (1 then 2 seconds when it
-  sends none), as long as that wait is at most 4 seconds. A throttled
-  request does not spend the code. If GitHub is still busy, the page says
-  **GitHub is busy** with a **Sign in with GitHub again** button and
-  answers 503 with GitHub's wait in `Retry-After`. Any other refusal names
-  the step and GitHub's OAuth error code or HTTP status.
+  again up to four times within about 6 seconds. A `Retry-After` of up to
+  4 seconds is waited out, and with none the waits are 1, 2, then 3
+  seconds. A 429 with a longer `Retry-After` is retried after 0.3, 0.6,
+  0.9 and 1.2 seconds instead, because GitHub blocks some requests from
+  Cloudflare's shared addresses that way while others from the same Worker
+  go through. A 503 with a longer `Retry-After` stops at once. A throttled
+  request does not spend the code.
+- If GitHub is still busy, the page says **GitHub is busy** and answers
+  503. It keeps the sign-in cookie and, through a `Refresh` header, opens
+  the same callback again after 15, 30, 45, 60 and 60 seconds (a
+  `retry=<n>` query parameter counts these), with a **Try again now**
+  button. After the fifth, it clears the cookie and offers **Sign in with
+  GitHub again** instead. Any other refusal names the step and GitHub's
+  OAuth error code or HTTP status.
 - An open dashboard page that finds its session ended, when its live
   socket closes or a refresh is sent to sign-in, moves to the sign-in
   page with itself as `next`. A page that was hidden for more than 15
