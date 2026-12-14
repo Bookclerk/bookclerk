@@ -661,7 +661,11 @@ class ImagePublishWorkflowTests(unittest.TestCase):
         """A failed lookup selects every installer and the image build still has outputs."""
         step = next(step for step in self.jobs["plan"]["steps"] if step.get("id") == "plan")
         # A successful login and missing image tags exercise the normal scheduled plan.
-        stub = 'docker() { [[ "$1" == login ]]; }\n'
+        # The login stub reads the token it is piped, as `docker login
+        # --password-stdin` does: one that returned unread could close the
+        # pipe before `printf` wrote, and `pipefail` would fail the step with
+        # SIGPIPE (141) on an unlucky schedule.
+        stub = 'docker() { [[ "$1" == login ]] || return 1; cat >/dev/null; }\n'
         subset = ["macos-latest"]
         for status, expected in [(0, subset), (1, list(desktop_packages.RUNNERS.values()))]:
             with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
