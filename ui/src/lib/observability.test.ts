@@ -365,6 +365,24 @@ describe("traces", () => {
     expect(layout.loops).toBe(1);
   });
 
+  it("breaks a loop inside it, keeping spans that hang below the loop", () => {
+    const layout = layoutTrace({
+      columns,
+      rows: [
+        span("000", 1, "c", "a", "below"),
+        span("010", 5, "a", "b", "loop a"),
+        span("020", 5, "b", "a", "loop b"),
+      ],
+      truncated: false,
+    });
+    expect(layout.spans.map((s) => [s.name, s.depth, s.parent])).toEqual([
+      ["loop a", 0, null],
+      ["below", 1, "a"],
+      ["loop b", 1, "a"],
+    ]);
+    expect(layout.loops).toBe(1);
+  });
+
   it("lays out nothing for an empty trace", () => {
     expect(layoutTrace({ columns, rows: [], truncated: false }).spans).toEqual([]);
   });
@@ -392,6 +410,10 @@ describe("formatting", () => {
     expect(formatMs(3200)).toBe("3.20 s");
     expect(formatValue(1204, "count")).toBe("1,204");
     expect(formatValue(2.5, "value")).toBe("2.5");
+    expect(formatValue(0, "value")).toBe("0");
+    expect(formatValue(0.004, "value")).toBe("0.004");
+    expect(formatValue(-0.0042, "value")).toBe("-0.0042");
+    expect(formatValue(3e-7, "value")).toBe("3.0e-7");
     expect(formatValue(12.4, "ms")).toBe("12 ms");
   });
 });

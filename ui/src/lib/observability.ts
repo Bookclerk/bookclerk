@@ -827,10 +827,26 @@ export function layoutTrace(answer: ObservabilityAnswer): TraceLayout {
   visit(null, 0);
   // Spans that name each other as parents are no one's children: start
   // each loop at its earliest span, so every stored span is shown.
+  // Every span left is in, or hangs below, a loop: follow its parents to
+  // the loop and break it at the loop's earliest span, so spans hanging
+  // below the loop stay under their parents.
+  const byId = new Map(rows.map((span) => [String(span.row.span_id), span]));
+  const parentOf = (id: string) => {
+    const parent = byId.get(id)?.row.parent_span_id;
+    return typeof parent === "string" && byId.has(parent) ? parent : null;
+  };
   for (const span of [...rows].sort((a, b) => a.start - b.start)) {
-    const id = String(span.row.span_id);
-    if (seen.has(id)) continue;
-    children.set(`root:${id}`, [span]);
+    if (seen.has(String(span.row.span_id))) continue;
+    const path: string[] = [];
+    let at: string | null = String(span.row.span_id);
+    while (at !== null && !path.includes(at)) {
+      path.push(at);
+      at = parentOf(at);
+    }
+    const loop = at === null ? path : path.slice(path.indexOf(at));
+    const first = loop.map((id) => byId.get(id)!).reduce((a, b) => (b.start < a.start ? b : a));
+    const id = String(first.row.span_id);
+    children.set(`root:${id}`, [first]);
     visit(`root:${id}`, 0);
   }
   const loops = spans.filter((span) => span.loopStart).length;
@@ -860,5 +876,12 @@ export function formatMs(ms: number): string {
 export function formatValue(value: number, unit: PanelUnit | "value"): string {
   if (unit === "ms") return formatMs(value);
   const digits = Number.isInteger(value) ? 0 : Math.abs(value) < 10 ? 2 : 1;
+  // A value that would round to 0 keeps two significant digits instead,
+  // in exponent form once it is too small to read as a decimal.
+  if (value !== 0 && Math.abs(value) < 0.005) {
+    return Math.abs(value) < 1e-4
+      ? value.toExponential(1)
+      : value.toLocaleString("en-US", { maximumSignificantDigits: 2 });
+  }
   return value.toLocaleString("en-US", { maximumFractionDigits: digits });
 }
