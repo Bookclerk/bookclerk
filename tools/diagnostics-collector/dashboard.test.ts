@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, verify as rsaVerify } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "vitest";
 import { ASSET_URLS } from "./dashboard/asset-urls.ts";
-import { OAUTH_COOKIE, pkceChallenge } from "./dashboard/auth.ts";
+import { MAX_BUSY_RETRIES, OAUTH_COOKIE, pkceChallenge } from "./dashboard/auth.ts";
 import {
   type IssueSummary,
   all,
@@ -768,13 +768,13 @@ describe("sign-in", () => {
    * @param next - Return page carried in the cookie.
    * @returns The callback's answer.
    */
-  async function callback(env: Env, ctx: Ctx, next?: string): Promise<Response> {
+  async function callback(env: Env, ctx: Ctx, next?: string, extra = ""): Promise<Response> {
     const state = "s".repeat(43);
     const verifier = "v".repeat(43);
     const tail = next === undefined ? "" : `.${Buffer.from(next).toString("base64url")}`;
     return call(
       env,
-      new Request(`${ORIGIN}/auth/callback?code=abc123&state=${state}`, {
+      new Request(`${ORIGIN}/auth/callback?code=abc123&state=${state}${extra}`, {
         headers: { cookie: `${OAUTH_COOKIE}=${state}.${verifier}${tail}` },
       }),
       makeB2(),
@@ -845,7 +845,7 @@ describe("sign-in", () => {
     assert.ok(res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`)));
   });
 
-  it("stops after two retries and asks the member to try again", async () => {
+  it("keeps retrying from the busy page without starting the sign-in over", async () => {
     let tries = 0;
     gh = scriptGitHub([
       [
@@ -857,40 +857,76 @@ describe("sign-in", () => {
       ],
     ]);
     const res = await callback(makeEnv(), makeCtx());
-    assert.equal(tries, 3);
+    assert.equal(tries, 5, "the first try and four retries");
     assert.equal(res.status, 503);
-    assert.equal(res.headers.get("retry-after"), "1");
+    assert.equal(res.headers.get("retry-after"), "15");
+    const again = `/auth/callback?code=abc123&state=${"s".repeat(43)}&retry=1`;
+    assert.equal(res.headers.get("refresh"), `15;url=${again}`);
     const text = await res.text();
     assert.match(text, /GitHub is busy/);
+    assert.match(text, /tries again by itself in 15 seconds/);
     assert.match(text, /<code>HTTP 429<\/code>/);
+    assert.ok(text.includes(`href="${again.replace(/&/g, "&amp;")}"`), "a Try again now link");
+    assert.ok(
+      !res.headers.getSetCookie().some((c) => c.startsWith(`${OAUTH_COOKIE}=`)),
+      "the sign-in cookie is kept for the retry",
+    );
+  });
+
+  it("waits longer on each busy-page retry, up to a minute", async () => {
+    gh = scriptGitHub([
+      [
+        "POST https://github.com/login/oauth/access_token",
+        () => new Response("", { status: 429, headers: { "Retry-After": "0" } }),
+      ],
+    ]);
+    const res = await callback(makeEnv(), makeCtx(), undefined, "&retry=4");
+    assert.equal(res.headers.get("retry-after"), "60");
+    assert.match(res.headers.get("refresh") ?? "", /&retry=5$/);
+  });
+
+  it("asks the member to sign in again after the last busy-page retry", async () => {
+    gh = scriptGitHub([
+      [
+        "POST https://github.com/login/oauth/access_token",
+        () => new Response("", { status: 429, headers: { "Retry-After": "0" } }),
+      ],
+    ]);
+    const res = await callback(
+      makeEnv(),
+      makeCtx(),
+      undefined,
+      `&retry=${String(MAX_BUSY_RETRIES)}`,
+    );
+    assert.equal(res.status, 503);
+    assert.equal(res.headers.get("refresh"), null);
+    assert.equal(res.headers.get("retry-after"), "1");
+    const text = await res.text();
     assert.match(text, /Sign in with GitHub again/);
     assert.ok(res.headers.getSetCookie().some((c) => c.startsWith(`${OAUTH_COOKIE}=;`)));
   });
 
-  it("does not wait out a long Retry-After before answering", async () => {
+  it("signs in when a busy-page retry gets through", async () => {
+    gh = scriptGitHub([
+      ...userRoutes,
+      ...appRoutes({ state: "active", role: "admin", user: { id: 7 } }),
+    ]);
+    const ctx = makeCtx();
+    const res = await callback(makeEnv(), ctx, undefined, "&retry=2");
+    await Promise.all(ctx.pending);
+    assert.equal(res.status, 200);
+    assert.ok(res.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`)));
+  });
+
+  it("retries a blocked address quickly instead of waiting out a long Retry-After", async () => {
     let tries = 0;
     gh = scriptGitHub([
       [
         "POST https://github.com/login/oauth/access_token",
-        () => {
-          tries++;
-          return new Response("", { status: 429, headers: { "Retry-After": "600" } });
-        },
-      ],
-    ]);
-    const res = await callback(makeEnv(), makeCtx());
-    assert.equal(tries, 1);
-    assert.equal(res.status, 503);
-    assert.equal(res.headers.get("retry-after"), "600");
-    assert.match(await res.text(), /Try again in about 10 minutes/);
-  });
-
-  it("backs off 1 then 2 seconds when GitHub sends no Retry-After", async () => {
-    const statuses = [503, 429, 429];
-    gh = scriptGitHub([
-      [
-        "POST https://github.com/login/oauth/access_token",
-        () => new Response("busy", { status: statuses.shift() ?? 500 }),
+        () =>
+          ++tries < 4
+            ? new Response("", { status: 429, headers: { "Retry-After": "300" } })
+            : Response.json({ access_token: "ghu_user" }),
       ],
     ]);
     const waits: number[] = [];
@@ -899,8 +935,45 @@ describe("sign-in", () => {
       { code: "abc123", redirectUri: `${ORIGIN}/auth/callback`, verifier: "v".repeat(43) },
       async (ms) => void waits.push(ms),
     );
-    assert.deepEqual(waits, [1000, 2000]);
-    assert.deepEqual(got, { busy: { status: 429, retryAfter: null } });
+    assert.deepEqual(waits, [300, 600, 900]);
+    assert.deepEqual(got, { token: "ghu_user" });
+  });
+
+  it("stops at once on a 503 that asks for a long wait", async () => {
+    let tries = 0;
+    gh = scriptGitHub([
+      [
+        "POST https://github.com/login/oauth/access_token",
+        () => {
+          tries++;
+          return new Response("", { status: 503, headers: { "Retry-After": "600" } });
+        },
+      ],
+    ]);
+    const got = await exchangeCode(
+      cfgOf(makeEnv()),
+      { code: "abc123", redirectUri: `${ORIGIN}/auth/callback`, verifier: "v".repeat(43) },
+      async () => {},
+    );
+    assert.equal(tries, 1);
+    assert.deepEqual(got, { busy: { status: 503, retryAfter: 600 } });
+  });
+
+  it("stops retrying when the waits would pass the time budget", async () => {
+    gh = scriptGitHub([
+      [
+        "POST https://github.com/login/oauth/access_token",
+        () => new Response("busy", { status: 503 }),
+      ],
+    ]);
+    const waits: number[] = [];
+    const got = await exchangeCode(
+      cfgOf(makeEnv()),
+      { code: "abc123", redirectUri: `${ORIGIN}/auth/callback`, verifier: "v".repeat(43) },
+      async (ms) => void waits.push(ms),
+    );
+    assert.deepEqual(waits, [1000, 2000, 3000], "the next 4 s wait would pass 6 s");
+    assert.deepEqual(got, { busy: { status: 503, retryAfter: null } });
   });
 
   it("names the HTTP status when GitHub refuses the account lookup", async () => {

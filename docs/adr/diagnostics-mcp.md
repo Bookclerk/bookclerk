@@ -1,6 +1,8 @@
 # ADR: Agents read diagnostics through a read-only MCP server
 
-- **Status:** Accepted (decided with the maintainer on 2026-12-07)
+- **Status:** Accepted (decided with the maintainer on 2026-12-07);
+  on 2026-12-14 refresh tokens moved from a fixed 7 days to 90 days that a
+  refresh renews
 - **Date:** 2026-12-07
 - **Related:** [Sealed CI reports](sealed-ci-reports.md),
   [Untrusted-input fuzzing](untrusted-input-fuzzing.md),
@@ -52,8 +54,15 @@ can only make the boundary clear and leave the agent less to act on.
    when the client asks for it, and the page says that the agent and its
    model provider will receive fuzz crashes, triage output and unpublished
    OSV findings. Approving with the box unticked grants `reports:read` only.
-5. **Lifetimes and revocation.** Access tokens last 1 hour and refresh
-   tokens 7 days. Each approval is a row in D1 (`mcp_approvals`) whose ID
+5. **Lifetimes and revocation.** Access tokens last 1 hour. Each refresh
+   token expires 90 days after it is issued, and a refresh issues a new
+   one and moves the connection's end, both the grant in KV and the
+   approval row in D1, to 90 days later. A connection lasts while its
+   agent keeps refreshing and ends after 90 days unused. A refresh checks
+   the approval row first, so a revoked or ended connection cannot be
+   renewed. (Until 2026-12-14 a connection ended 7 days after approval
+   however often it refreshed, which made members sign in again every
+   week.) Each approval is a row in D1 (`mcp_approvals`) whose ID
    rides in the grant's encrypted props, and every MCP request checks that
    row: unrevoked, unexpired, the same grant, and the current epoch. D1
    answers at once, while the library's KV records can take a minute or
