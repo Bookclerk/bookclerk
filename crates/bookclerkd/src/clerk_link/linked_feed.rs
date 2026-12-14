@@ -122,6 +122,9 @@ pub(super) async fn finish(
     ask: &FeedAsk,
     cards: &[LinkedCard],
 ) -> anyhow::Result<Option<usize>> {
+    // From the generation check through both writes, so an unlink or
+    // relink can't clean up between them and have the cards come back.
+    let _hold = holder.hold().await;
     if holder.paused(library).await? {
         return Ok(None);
     }
