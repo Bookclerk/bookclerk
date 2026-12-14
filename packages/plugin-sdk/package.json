@@ -48,8 +48,9 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-ambient.mjs && node scripts/build-embed.mjs",
-    "docs": "typedoc --options typedoc.json",
-    "docs:check": "typedoc --options typedoc.json",
+    "docs:install": "npm ci --prefix typedoc --no-audit --no-fund",
+    "docs": "node typedoc/node_modules/typedoc/bin/typedoc --options typedoc.json",
+    "docs:check": "node typedoc/node_modules/typedoc/bin/typedoc --options typedoc.json",
     "lint": "oxlint",
     "prepare": "npm run build",
     "test:tools": "node scripts/test-tools.mjs",
@@ -87,9 +88,7 @@
     "@types/node": "^26.6.11",
     "esbuild": "0.28.2",
     "oxlint": "^1.96.0",
-    "typedoc": "^0.28.20",
-    "typedoc-plugin-markdown": "^4.14.1",
-    "typescript": "^6.0.3"
+    "typescript": "7.0.2"
   },
   "keywords": [
     "bookclerk",

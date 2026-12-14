@@ -24,18 +24,19 @@ Usage:
 ``tool_versions.py image-ref <tool> <version>``
     Prints ``<image>:<tag>`` for that version of the tool's image, or nothing
     when the tool has none.
-``tool_versions.py npm-dir <tool>``
-    Prints the directory whose ``package.json`` pins the tool's npm packages,
-    or nothing when it has none. The bump workflow regenerates that
-    directory's lockfile after ``apply``.
+``tool_versions.py npm-dirs <tool>``
+    Prints, one per line, each directory whose ``package.json`` pins the
+    tool's npm packages, or nothing when it has none. The bump workflow
+    regenerates those directories' lockfiles after ``apply``.
 ``tool_versions.py select <tool> --releases FILE [--cooldown-days N]``
     Prints the newest release older than the cooldown that is newer than the
-    pin. Exits 2 when there is none.
+    pin (within the pinned major for a tool whose majors move by hand).
+    Exits 2 when there is none.
 ``tool_versions.py apply <tool> <version> [--digest sha256:<hex>]``
     Writes the new pin; the tool's image reference in every Dockerfile that
     builds from it and every workflow ``image:`` that runs in it
-    (``--digest`` is then required); its exact npm pins in its
-    ``package.json``; and, for ``rust``, the ``channel`` in
+    (``--digest`` is then required); its exact npm pins in each of its
+    ``package.json`` files; and, for ``rust``, the ``channel`` in
     ``rust-toolchain.toml``.
 
 Exit codes: 0 success, 1 error, 2 nothing to bump.
@@ -78,6 +79,55 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}", re.ASCII)
 PUBLISHED_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", re.ASCII)
 
 
+#: Every directory whose ``package.json`` declares ``typescript``: the
+#: first-party workerd guests, the Workers and their tools, the plugin SDK,
+#: the web UI and the examples. ``scripts/tests/test_dev_env.py`` checks that
+#: no tracked ``package.json`` outside these and ``TYPEDOC_DIRS`` declares it.
+TYPESCRIPT_DIRS = (
+    "crates/bookclerk-plugins/optional/destination-b2",
+    "crates/bookclerk-plugins/optional/destination-r2",
+    "crates/bookclerk-plugins/optional/destination-s3",
+    "crates/bookclerk-plugins/optional/feeds-bestsellers",
+    "crates/bookclerk-plugins/optional/ingress-cloudflare",
+    "crates/bookclerk-plugins/optional/ingress-cloudflare-dns",
+    "crates/bookclerk-plugins/optional/ingress-cloudflare-tunnel",
+    "crates/bookclerk-plugins/optional/ingress-ngrok",
+    "crates/bookclerk-plugins/optional/integration-audiobookshelf",
+    "crates/bookclerk-plugins/optional/media-download",
+    "crates/bookclerk-plugins/optional/metadata-audnexus",
+    "crates/bookclerk-plugins/optional/metadata-files",
+    "crates/bookclerk-plugins/optional/metadata-openlibrary",
+    "crates/bookclerk-plugins/optional/notifier-email",
+    "crates/bookclerk-plugins/optional/notifier-webhook",
+    "crates/bookclerk-plugins/optional/observability-otlp",
+    "crates/bookclerk-plugins/optional/source-chirp",
+    "crates/bookclerk-plugins/optional/source-graphicaudio",
+    "crates/bookclerk-plugins/optional/source-libro",
+    "examples/plugins-echo-workerd-fetch",
+    "examples/plugins-echo-workerd-ts",
+    "packages/plugin-sdk",
+    "tools/catalog",
+    "tools/demo",
+    "tools/diagnostics-collector",
+    "tools/site",
+    "tools/site/audit",
+    "ui",
+)
+
+#: The packages that build the plugin SDK's and the web UI's API references
+#: with TypeDoc. TypeDoc drives the TypeScript compiler API and peers on
+#: TypeScript 6.0 at most, so these stay on TypeScript 6 (and Dependabot
+#: ignores TypeScript 7 in them) while every other directory follows the
+#: ``typescript`` pin; TypeDoc loads the TypeScript beside it, so the
+#: references build on 6 from sources the projects type-check on 7. Once a
+#: TypeDoc release peers on the pinned major (``npm view typedoc
+#: peerDependencies``), fold these back into their projects.
+TYPEDOC_DIRS = (
+    "packages/plugin-sdk/typedoc",
+    "ui/typedoc",
+)
+
+
 @dataclass(frozen=True)
 class Tool:
     """One pinned tool and how it is bumped.
@@ -91,10 +141,14 @@ class Tool:
         image: Registry image tagged with the pinned version, or ``None``.
         image_tag: The image's tag for a version, with ``{version}`` standing
             for the pin.
-        npm_dir: Directory, relative to the repository root, whose
-            ``package.json`` pins ``npm_packages``, or ``None``.
+        npm_dirs: Directories, relative to the repository root, whose
+            ``package.json`` pins ``npm_packages``; empty when it has none.
         npm_packages: npm packages pinned to exactly the tool's version in
-            ``npm_dir``'s ``package.json`` (as dependencies or overrides).
+            each ``npm_dirs`` entry's ``package.json`` (as dependencies or
+            overrides).
+        bump_majors: Whether the bump workflow may take a new major release;
+            when ``False`` it stays within the pinned major and majors move
+            by hand.
     """
 
     name: str
@@ -103,8 +157,9 @@ class Tool:
     tag_prefix: str
     image: str | None
     image_tag: str = "{version}"
-    npm_dir: str | None = None
+    npm_dirs: tuple[str, ...] = ()
     npm_packages: tuple[str, ...] = ()
+    bump_majors: bool = True
 
     def image_ref(self, version: str) -> str | None:
         """Names the tool's image at ``version``.
@@ -126,6 +181,12 @@ class Tool:
 #: Playwright's image only ships its own release's browsers, so the image the
 #: UI visual jobs run in, ``@playwright/test`` and the ``playwright-core``
 #: override in ``ui/`` move together.
+#: TypeScript is one version across every npm directory that type-checks
+#: (``TYPESCRIPT_DIRS``); only TypeDoc's own directories differ
+#: (``TYPEDOC_DIRS``). Its majors move by hand: a new major has broken peer
+#: ranges and compiler options (TypeScript 7 dropped ``baseUrl``), and a bump
+#: that fails ``npm install`` in one directory would hold back every tool's
+#: bump that day.
 TOOLS = (
     Tool("nodejs", MAJOR_VERSION, None, "", None),
     Tool("uv", EXACT_VERSION, "astral-sh/uv", "", "ghcr.io/astral-sh/uv"),
@@ -138,8 +199,18 @@ TOOLS = (
         "v",
         "mcr.microsoft.com/playwright",
         image_tag="v{version}-noble",
-        npm_dir="ui",
+        npm_dirs=("ui",),
         npm_packages=("@playwright/test", "playwright-core"),
+    ),
+    Tool(
+        "typescript",
+        EXACT_VERSION,
+        "microsoft/TypeScript",
+        "v",
+        None,
+        npm_dirs=TYPESCRIPT_DIRS,
+        npm_packages=("typescript",),
+        bump_majors=False,
     ),
 )
 
@@ -204,7 +275,8 @@ def select_release(tool: Tool, raw: bytes, current: str, now: datetime, cooldown
 
     Only published, non-prerelease releases whose tag is the tool's prefix and
     an exact version, published at least ``cooldown_days`` before ``now``,
-    count. Anything else in the listing is skipped; a listing that is not the
+    and, for a tool whose majors move by hand, in the pinned major, count.
+    Anything else in the listing is skipped; a listing that is not the
     expected shape is refused.
 
     Args:
@@ -250,6 +322,8 @@ def select_release(tool: Tool, raw: bytes, current: str, now: datetime, cooldown
         except ValueError as err:
             raise ToolVersionsError(f"release {tag!r} has no valid published_at") from err
         if published_at > cutoff:
+            continue
+        if not tool.bump_majors and _version_key(version)[0] != _version_key(current)[0]:
             continue
         if best is None or _version_key(version) > _version_key(best):
             best = version
@@ -433,7 +507,7 @@ def main(argv: list[str]) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("github-output", help="print <tool>=<version> lines")
     commands.add_parser("bumpable", help="list the tools the bump workflow moves")
-    for name in ("repo", "npm-dir"):
+    for name in ("repo", "npm-dirs"):
         command = commands.add_parser(name, help=f"print a tool's {name}")
         command.add_argument("tool", type=_tool)
     image_ref = commands.add_parser("image-ref", help="print <image>:<tag> for a version of a tool's image")
@@ -471,8 +545,9 @@ def main(argv: list[str]) -> int:
         if args.command == "repo":
             print(tool.repo)
             return 0
-        if args.command == "npm-dir":
-            print(tool.npm_dir or "")
+        if args.command == "npm-dirs":
+            for directory in tool.npm_dirs:
+                print(directory)
             return 0
         if args.command == "image-ref":
             if tool.version.fullmatch(args.version) is None:
@@ -507,8 +582,8 @@ def main(argv: list[str]) -> int:
                     updated = rewrite(text, tool.image, tag, digest)
                     if updated != text:
                         writes[path] = updated
-        if tool.npm_dir is not None:
-            manifest = ROOT / tool.npm_dir / "package.json"
+        for directory in tool.npm_dirs:
+            manifest = ROOT / directory / "package.json"
             writes[manifest] = rewrite_npm_pins(manifest.read_text(encoding="utf-8"), tool.npm_packages, args.version)
         if tool.name == "rust":
             text = RUST_TOOLCHAIN.read_text(encoding="utf-8")

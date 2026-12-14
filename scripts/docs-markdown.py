@@ -1025,15 +1025,18 @@ def rust_index(crates: list[RustCrate], reference: Reference, sdk: Reference) ->
 def build_typedoc(project: Path, out: Path) -> None:
     """Run TypeDoc's Markdown theme over one TypeScript project.
 
-    The project's own TypeDoc, TypeScript and ``typedoc.json`` are used, so
+    The project's own TypeDoc package (its ``typedoc/`` folder, on the
+    TypeScript release TypeDoc supports) and ``typedoc.json`` are used, so
     the reference matches what ``generate-api-docs.sh`` checks.
 
     Args:
-        project: The TypeScript project directory, dependencies installed.
+        project: The TypeScript project directory, its and its ``typedoc/``
+            folder's dependencies installed.
         out: A scratch folder for its pages.
     """
     cmd = [
-        str(project / "node_modules" / ".bin" / "typedoc"),
+        "node",
+        str(project / "typedoc" / "node_modules" / "typedoc" / "bin" / "typedoc"),
         "--options",
         "typedoc.json",
         "--plugin",
@@ -1500,8 +1503,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.skip_typescript:
             for reference in (r for r in REFERENCES if r.kind == "typescript"):
                 project = ROOT / reference.project
-                if not (project / "node_modules").is_dir():
-                    run(["npm", "ci", "--no-audit", "--no-fund"], cwd=project)
+                for folder in (project, project / "typedoc"):
+                    if not (folder / "node_modules").is_dir():
+                        run(["npm", "ci", "--no-audit", "--no-fund"], cwd=folder)
                 with tempfile.TemporaryDirectory(prefix="typedoc-", dir=scratch) as tmp:
                     build_typedoc(project, Path(tmp))
                     modules = place_typedoc(Path(tmp), tree, reference)

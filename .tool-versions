@@ -3,3 +3,4 @@ uv 0.13.13
 cargo-nextest 0.9.152
 rust 1.100.1
 playwright 1.65.2
+typescript 7.0.2

@@ -90,11 +90,15 @@ type for two reasons:
   minor or patch update, so a minor and patch group left each such action
   in a pull request of its own.
 
-One update is ignored there: TypeScript 7 in `packages/plugin-sdk`. The
-SDK's API reference is built with TypeDoc, which drives the TypeScript
-compiler API and accepts TypeScript 6.0 at most, so TypeScript 7 broke
-`npm ci` in that directory. The other directories already use TypeScript 7.
-Lift the ignore in `.github/dependabot.yml` once TypeDoc accepts it.
+Dependabot leaves `typescript` alone in every directory that follows the
+`typescript` pin in `.tool-versions`, which `tool-versions-bump.yml` moves
+in all of them at once (see [Tool versions](ci.md#tool-versions)). The one
+exception is TypeDoc's own packages, `packages/plugin-sdk/typedoc` and
+`ui/typedoc`, where Dependabot updates TypeScript but ignores TypeScript 7.
+TypeDoc drives the TypeScript compiler API and accepts TypeScript 6.0 at
+most, so a TypeScript 7 bump there fails `npm ci` and held back the whole
+group it came in (#1772, #1808). Lift that ignore once TypeDoc accepts
+TypeScript 7.
 
 The email notifier has its own pull request because its `modules/index.js`
 bundles React and React Email with esbuild. An update there usually needs
@@ -718,7 +722,9 @@ the landing page is missing, or when a generated page would land on a
 hand-written one.
 
 - **TypeScript**: TypeDoc's Markdown theme for `@bookclerk/plugin-sdk` and
-  `ui/src/lib` (`typedoc-plugin-markdown`, a dev dependency of both). One
+  `ui/src/lib` (`typedoc-plugin-markdown`, beside TypeDoc in each
+  project's `typedoc/` package, on the TypeScript release TypeDoc
+  supports; see [Tool versions](ci.md#tool-versions)). One
   page per module, without source links or breadcrumbs. The SDK's root
   module is named `plugin-sdk` (`@module` in `src/index.ts`) rather than
   TypeDoc's default `index`; the build folds it into the landing page and

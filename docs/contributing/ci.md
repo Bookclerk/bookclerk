@@ -829,11 +829,14 @@ scripts:
 | `cargo-nextest` | The `unit + integration tests` job (through `scripts/tool_versions.py github-output`); `scripts/dev-env/provision.sh` | `tool-versions-bump.yml` |
 | `rust` | `rust-toolchain.toml` (`channel`, which repeats the pin because rustup can't read `.tool-versions`); every `dtolnay/rust-toolchain` step (through a `Read tool pins` step before it, installing the toolchain file's rustfmt and clippy so rustup doesn't add them mid-job); `scripts/dev-env/provision.sh` | `tool-versions-bump.yml` |
 | `playwright` | `@playwright/test` and the `playwright-core` override in `ui/package.json` (and `ui/package-lock.json`); the `mcr.microsoft.com/playwright:v<version>-noble` image of the UI visual jobs in `ci.yml` and `visual-recheck.yml` | `tool-versions-bump.yml` |
+| `typescript` | The exact `typescript` pin in every `package.json` that type-checks (`TYPESCRIPT_DIRS` in `scripts/tool_versions.py`: the workerd guests, the Workers and their tools, the plugin SDK, the web UI and the examples) and their lockfiles | `tool-versions-bump.yml` |
 
 `scripts/tests/test_dev_env.py` (in the `plan` job) fails when a workflow
 sets one of these versions itself, when a Dockerfile's `node` or uv image
 or a workflow's Playwright image disagrees with the file, when
-`ui/package.json` or its lockfile pins another Playwright, or when
+`ui/package.json` or its lockfile pins another Playwright, when a
+`package.json` or lockfile pins another TypeScript or a `package.json`
+outside `TYPESCRIPT_DIRS` declares one, or when
 `rust-toolchain.toml` names another Rust release. A change to `.tool-versions` runs the full suite and
 rebuilds the Dev Container image.
 
@@ -843,8 +846,8 @@ in that order, one `<tool> <version>` per line, no comments.
 `nodejs` stays first.
 
 The daily `tool-versions-bump.yml` workflow takes the newest release of uv,
-cargo-nextest, Rust (the `rust-lang/rust` GitHub releases) and Playwright
-that is at least 7 days old (the same cooldown as Dependabot and the workerd
+cargo-nextest, Rust (the `rust-lang/rust` GitHub releases), Playwright and
+TypeScript that is at least 7 days old (the same cooldown as Dependabot and the workerd
 pin). For uv and Playwright it also resolves the image digest and rewrites
 every Dockerfile that builds from the image and every workflow job that runs
 in it. For Playwright it also rewrites the two pins in `ui/package.json` and
@@ -852,12 +855,30 @@ regenerates `ui/package-lock.json` (`npm install --package-lock-only
 --ignore-scripts`): the image only ships its own release's browsers, so all
 three move in one pull request. A new Chromium can render some screenshots
 differently; approve them in the visual comment, and the pull request lands.
+For TypeScript it rewrites the pin in every `TYPESCRIPT_DIRS` `package.json`
+and regenerates each lockfile the same way, so the whole repository moves to
+a new TypeScript in one pull request. It takes only releases in the pinned
+major: a TypeScript major, like a Node.js major, moves by hand, because it
+can break peer ranges and compiler options, and one directory's failed
+`npm install` would hold back every tool's bump that day.
 For Rust it also rewrites `rust-toolchain.toml`. It
 opens one pull request for every tool due that day, on the
 `deps/tool-versions` branch, with the
 [automation App](automation.md#automation-app), and turns on auto-merge. Dependabot ignores the uv image, Node.js majors, and
-`@playwright/test` and `playwright-core` in `ui/`, so the two never race. Its ignore names the uv image `astral-sh/uv`, without the
+`@playwright/test` and `playwright-core` in `ui/`, and `typescript` in every
+`TYPESCRIPT_DIRS` directory, so the two never race. Its ignore names the uv image `astral-sh/uv`, without the
 `ghcr.io` host, because that is the name Dependabot matches ignores against.
+
+> [!NOTE]
+> TypeDoc, which builds the plugin SDK's and the web UI's API references,
+> drives the TypeScript compiler API and accepts TypeScript 6.0 at most. It
+> lives in packages of its own, `packages/plugin-sdk/typedoc/` and
+> `ui/typedoc/` (`TYPEDOC_DIRS`), on TypeScript 6, and loads the TypeScript
+> beside it, so the references build on TypeScript 6 from sources the
+> projects type-check on the pinned TypeScript. `npm run docs:install`
+> installs that package and `npm run docs` runs TypeDoc from it. Dependabot keeps those two packages below
+> TypeScript 7. Once a TypeDoc release accepts the pinned major, fold them
+> back into their projects and drop the ignore.
 
 A new Rust release can bring new Clippy lints and Cargo behavior, so it
 arrives as that pull request, and CI shows anything it breaks there, instead
