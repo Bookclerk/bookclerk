@@ -2277,6 +2277,15 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
             });
         }
     }
+    let mut metrics_datasets: Vec<crate::NamedMetricsDatasetBinding> = Vec::new();
+    if b.has_metrics_datasets() {
+        for entry in b.get_metrics_datasets()?.iter() {
+            metrics_datasets.push(crate::NamedMetricsDatasetBinding {
+                name: entry.get_name()?.to_str()?.to_string(),
+                dataset: Box::new(MetricsDatasetClient::new(entry.get_dataset()?)),
+            });
+        }
+    }
     let sockets: Option<Box<dyn crate::Sockets>> = if b.has_sockets() {
         Some(Box::new(SocketsClient::new(b.get_sockets()?)))
     } else {
@@ -2334,6 +2343,7 @@ fn read_bindings(b: bindings::Reader<'_>, window: u32) -> capnp::Result<Bindings
         queues,
         kv,
         buckets,
+        metrics_datasets,
         sockets,
         webhooks,
         notify,
@@ -4735,6 +4745,8 @@ pub struct HostBindings {
     /// Named `[[buckets]]` bindings as `(binding, bucket)`; the host wraps
     /// each destination so the guest sees only the operator's prefix.
     pub buckets: Vec<(String, Arc<dyn Destination>)>,
+    /// Named `[[metrics.datasets]]` writers as `(binding, dataset)`.
+    pub metrics_datasets: Vec<(String, Arc<dyn crate::MetricsDataset>)>,
     /// `SOCKETS` broker link; `None` unless `[sockets]` is granted.
     pub sockets: Option<Arc<dyn crate::Sockets>>,
     /// `WEBHOOKS` store; `None` unless the manifest declares `[[webhooks]]`.
@@ -4763,6 +4775,7 @@ impl HostBindings {
             queues: Vec::new(),
             kv: Vec::new(),
             buckets: Vec::new(),
+            metrics_datasets: Vec::new(),
             sockets: None,
             webhooks: None,
             notify: None,
@@ -4977,6 +4990,19 @@ impl PluginClient {
                         bucket,
                         self.window,
                     )));
+                }
+            }
+            if !bindings.metrics_datasets.is_empty() {
+                let count = u32::try_from(bindings.metrics_datasets.len()).map_err(|_| {
+                    PluginError::invalid_params("too many metrics dataset bindings")
+                })?;
+                let mut list = b.reborrow().init_metrics_datasets(count);
+                for (i, (name, dataset)) in bindings.metrics_datasets.into_iter().enumerate() {
+                    let mut entry = list.reborrow().get(u32::try_from(i).unwrap_or(u32::MAX));
+                    entry.set_name(&name);
+                    entry.set_dataset(capnp_rpc::new_client(
+                        metrics_datasets_glue::MetricsDatasetServer { inner: dataset },
+                    ));
                 }
             }
             if let Some(sockets) = bindings.sockets {
@@ -7575,6 +7601,10 @@ pub use origin_glue::{IngressClient, NoOrigin, OriginClient};
 #[path = "rpc_provisioning.rs"]
 mod provisioning_glue;
 pub use provisioning_glue::ProvisioningClient;
+
+#[path = "rpc_metrics_datasets.rs"]
+mod metrics_datasets_glue;
+pub use metrics_datasets_glue::MetricsDatasetClient;
 
 #[path = "rpc_observability.rs"]
 mod observability_glue;
@@ -12260,6 +12290,144 @@ mod tests {
         }
     }
 
+    /// Host dataset that records the points written to it.
+    #[derive(Default)]
+    struct RecordingDataset {
+        /// Every point written, in order.
+        points: Mutex<Vec<crate::DataPoint>>,
+    }
+
+    #[async_trait::async_trait(?Send)]
+    impl crate::MetricsDataset for RecordingDataset {
+        async fn write_data_points(
+            &self,
+            points: Vec<crate::DataPoint>,
+        ) -> Result<crate::DataPointsWritten> {
+            let accepted = u32::try_from(points.len()).unwrap_or(u32::MAX);
+            self.points.lock().expect("lock").extend(points);
+            Ok(crate::DataPointsWritten { accepted })
+        }
+    }
+
+    /// Guest that writes through its `DOWNLOADS` dataset when opened: one
+    /// good point, then one past the blob limit (which must not arrive).
+    struct DatasetWriterPlugin;
+
+    #[async_trait::async_trait(?Send)]
+    impl PluginWorker for DatasetWriterPlugin {
+        async fn describe(&self) -> Result<PluginDescribe> {
+            StorageEchoPlugin.describe().await
+        }
+
+        async fn open(
+            &self,
+            _invocation: Invocation,
+            mut bindings: Bindings,
+        ) -> Result<Entrypoints> {
+            let dataset = bindings
+                .take_named_metrics_dataset("DOWNLOADS")
+                .ok_or_else(|| PluginError::invalid_params("DOWNLOADS binding missing"))?;
+            let written = dataset
+                .dataset
+                .write_data_points(vec![crate::DataPoint {
+                    blobs: vec![
+                        crate::DataPointValue::Text("audible".into()),
+                        crate::DataPointValue::Null,
+                        crate::DataPointValue::Bytes(vec![1, 2]),
+                    ],
+                    doubles: vec![1024.5, -3.0],
+                    indexes: vec![crate::DataPointValue::Text("acct".into())],
+                }])
+                .await?;
+            assert_eq!(written.accepted, 1);
+            let refused = dataset
+                .dataset
+                .write_data_points(vec![crate::DataPoint {
+                    blobs: vec![crate::DataPointValue::Null; 21],
+                    ..crate::DataPoint::default()
+                }])
+                .await
+                .expect_err("21 blobs are refused");
+            assert_eq!(refused.code, PluginErrorCode::InvalidParams);
+            Ok(Entrypoints::default())
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn open_forwards_metrics_dataset_bindings() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let (client_end, server_end) = duplex(64 * 1024);
+                let (server_r, server_w) = tokio::io::split(server_end);
+                let (client_r, client_w) = tokio::io::split(client_end);
+                tokio::task::spawn_local(async move {
+                    let _ =
+                        serve_plugin(Arc::new(DatasetWriterPlugin), server_r, server_w, 64 * 1024)
+                            .await;
+                });
+                let (client, rpc) = connect_plugin(client_r, client_w, 64 * 1024);
+                tokio::task::spawn_local(rpc);
+                let dataset = Arc::new(RecordingDataset::default());
+                client
+                    .open(
+                        &Invocation::default(),
+                        HostBindings {
+                            metrics_datasets: vec![(
+                                "DOWNLOADS".to_string(),
+                                Arc::clone(&dataset) as Arc<dyn crate::MetricsDataset>,
+                            )],
+                            ..HostBindings::default()
+                        },
+                    )
+                    .await
+                    .expect("open with DOWNLOADS");
+                let points = dataset.points.lock().expect("lock").clone();
+                assert_eq!(points.len(), 1);
+                assert_eq!(points[0].doubles, vec![1024.5, -3.0]);
+                assert_eq!(points[0].blobs[2], crate::DataPointValue::Bytes(vec![1, 2]));
+            })
+            .await;
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_dataset_server_refuses_what_the_client_would_not_send() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let dataset = Arc::new(RecordingDataset::default());
+                let client: crate::plugin_capnp::metrics_dataset::Client =
+                    capnp_rpc::new_client(metrics_datasets_glue::MetricsDatasetServer {
+                        inner: Arc::clone(&dataset) as Arc<dyn crate::MetricsDataset>,
+                    });
+                // A raw request past the per-call cap, refused by count.
+                let mut req = client.write_data_points_request();
+                req.get().init_points(251);
+                let reply = req.send().promise.await.expect("reply");
+                let result = crate::generated::read_write_data_points_reply(
+                    reply.get().expect("reply").get_result().expect("result"),
+                )
+                .expect("decode");
+                let err = result.expect_err("251 points are refused");
+                assert_eq!(err.code, PluginErrorCode::LimitExceeded);
+                // A raw point past the blob limit, refused after decoding.
+                let mut req = client.write_data_points_request();
+                {
+                    let list = req.get().init_points(1);
+                    list.get(0).init_blobs(21);
+                }
+                let reply = req.send().promise.await.expect("reply");
+                let result = crate::generated::read_write_data_points_reply(
+                    reply.get().expect("reply").get_result().expect("result"),
+                )
+                .expect("decode");
+                let err = result.expect_err("21 blobs are refused");
+                assert_eq!(err.code, PluginErrorCode::InvalidParams);
+                assert!(dataset.points.lock().expect("lock").is_empty());
+            })
+            .await;
+    }
+
     /// Guest that re-exports its `FILES` bucket binding as its own `storage`
     /// entrypoint, so host calls round-trip through `Bindings.buckets`.
     struct BucketEchoPlugin;
@@ -12439,6 +12607,7 @@ mod tests {
                             queues: Vec::new(),
                             kv: Vec::new(),
                             buckets: Vec::new(),
+                            metrics_datasets: Vec::new(),
                             sockets: None,
                             webhooks: None,
                             notify: None,

@@ -107,6 +107,7 @@ pub mod media;
 pub mod metadata_editions;
 pub mod metadata_files;
 pub mod methods;
+pub mod metrics_datasets;
 pub mod network_grant;
 pub mod notifications;
 pub mod observability;
@@ -388,12 +389,12 @@ pub use roles::{
     hint_result, purchase_hint_results_one_by_one, AdapterDatabaseSession, AiModels, AiRunner,
     BindingValues, Bindings, ByteRange, Cancellation, ContentSource, Database, Destination,
     Entrypoints, EventConsumer, EventPublisher, GuestDatabase, Ingress, JobController, JobRunner,
-    KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, NamedBucketBinding,
-    NamedKvBinding, NamedQueueBinding, NeverCancel, NotificationRaiser, Notifier,
-    ObservabilityDestination, Oidc, Origin, OriginReply, PluginCli, PluginWorker, ProgressSink,
-    Provisioning, QueueConsumer, QueueProducer, ReadResult, RemoteLibrary, ScheduledHandler,
-    SocketHandler, Sockets, Source, WebhookHandler, Webhooks, PURCHASE_HINTS_BUDGET,
-    PURCHASE_HINTS_CONCURRENCY,
+    KvNamespace, MediaDownloader, MetadataFiles, MetadataProvider, MetricsDataset,
+    NamedBucketBinding, NamedKvBinding, NamedMetricsDatasetBinding, NamedQueueBinding, NeverCancel,
+    NotificationRaiser, Notifier, ObservabilityDestination, Oidc, Origin, OriginReply, PluginCli,
+    PluginWorker, ProgressSink, Provisioning, QueueConsumer, QueueProducer, ReadResult,
+    RemoteLibrary, ScheduledHandler, SocketHandler, Sockets, Source, WebhookHandler, Webhooks,
+    PURCHASE_HINTS_BUDGET, PURCHASE_HINTS_CONCURRENCY,
 };
 #[cfg(feature = "host")]
 pub use rpc::AdapterSessionHandle;
@@ -405,12 +406,13 @@ pub use rpc::{
     AiModelsClient, AiRunnerClient, ContentSourceClient, DatabaseClient, DestinationClient,
     DestinationServer, EventConsumerClient, EventPublisherClient, EventReadCodec, EventReadMessage,
     HostBindings, IngressClient, JobRunnerClient, KvNamespaceClient, MediaDownloaderClient,
-    MetadataFilesClient, MetadataProviderClient, NoOrigin, NotificationRaiserClient,
-    NotifierClient, ObservabilityDestinationClient, OidcClient, OpenedEntrypoints, OriginClient,
-    PluginCliClient, PluginClient, PluginServer, ProvisioningClient, QueueConsumerClient,
-    QueueProducerClient, RemoteLibraryClient, ScheduledHandlerClient, SocketCodec,
-    SocketHandlerClient, SocketWireMessage, SocketsClient, SourceClient, SourceServer,
-    WebhookCodec, WebhookHandlerClient, WebhookWireMessage, WebhooksClient,
+    MetadataFilesClient, MetadataProviderClient, MetricsDatasetClient, NoOrigin,
+    NotificationRaiserClient, NotifierClient, ObservabilityDestinationClient, OidcClient,
+    OpenedEntrypoints, OriginClient, PluginCliClient, PluginClient, PluginServer,
+    ProvisioningClient, QueueConsumerClient, QueueProducerClient, RemoteLibraryClient,
+    ScheduledHandlerClient, SocketCodec, SocketHandlerClient, SocketWireMessage, SocketsClient,
+    SourceClient, SourceServer, WebhookCodec, WebhookHandlerClient, WebhookWireMessage,
+    WebhooksClient,
 };
 pub use rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, HealthOk, JobCheckpoint, JobInvocation,

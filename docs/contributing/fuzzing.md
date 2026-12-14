@@ -77,6 +77,7 @@ boundary extends it.
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
 | `ai_run` | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task | `bookclerk-plugin-abi::ai::check_binding_run_params` |
 | `bucket_request` | A plugin's `[[buckets]]` calls: the `/bucket/*` JSON bodies and `get` / `put` queries, their keys and list prefixes, and the operator folder the host joins them to | `bookclerk-workerd::granted_bucket`, `bookclerk-plugin-abi::bucket` |
+| `metrics_data_point` | A plugin's `[[metrics.datasets]]` writes: the `/metrics/write` JSON body, its blobs, doubles, index and base64 bytes, and the points a native guest's `writeDataPoints` call carries, against the per-point and per-invocation limits | `bookclerk-workerd::granted_metrics`, `bookclerk-plugin-abi::metrics_datasets` |
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
@@ -832,6 +833,17 @@ only that. The others check:
   key exactly when it lies under the folder with a valid rest, and joins
   back to what was listed. The shared oracle is
   `fuzz/oracles/bucket_request.rs`, replayed from `bookclerk-workerd`.
+- **`metrics_data_point`**: byte 0 modulo 2 picks a `/metrics/write`
+  JSON body (0) or points built from bytes, as a native guest's
+  `writeDataPoints` call carries them (1). A body is accepted exactly when
+  an independent reading agrees: a `serde_json::Value` walk, a strict
+  base64 decoder of the oracle's own and a restatement of the limits (at
+  most 250 points; per point at most 20 blobs of 16 KiB together, 20
+  finite doubles and one index of at most 96 bytes). A body that names a
+  key twice, which the walk cannot see, is accepted once rewritten as the
+  walk read it. Accepted points equal the reading's, and built points pass
+  the check exactly when the restated limits hold. The shared oracle is
+  `fuzz/oracles/metrics_data_point.rs`, replayed from `bookclerk-workerd`.
 - **`notify_address_body`**: the input is the `address` object. It is
   accepted exactly when an independent reading that keeps every entry,
   repeats included, finds one JSON object whose values are all strings and

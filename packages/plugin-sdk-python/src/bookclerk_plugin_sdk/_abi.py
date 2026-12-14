@@ -205,6 +205,38 @@ each).
 MAX_OBSERVABILITY_QUERY_SKIP_KEYS: int = 512
 """Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`)."""
 
+MAX_DATA_POINT_BLOBS: int = 20
+"""Most blobs one `DataPoint` carries (Workers Analytics Engine's limit)."""
+
+MAX_DATA_POINT_DOUBLES: int = 20
+"""Most doubles one `DataPoint` carries (Workers Analytics Engine's limit)."""
+
+MAX_DATA_POINT_INDEXES: int = 1
+"""Most indexes one `DataPoint` carries (Workers Analytics Engine's limit)."""
+
+MAX_DATA_POINT_BLOB_BYTES: int = 16384
+"""Largest total size of one `DataPoint`'s blobs, in bytes (16 KiB)."""
+
+MAX_DATA_POINT_INDEX_BYTES: int = 96
+"""Largest `DataPoint` index, in bytes."""
+
+MAX_DATA_POINTS_PER_INVOCATION: int = 250
+"""Most data points one invocation may write across all its
+`MetricsDataset` bindings; later writes answer `limit_exceeded`.
+"""
+
+DATA_POINTS_PER_MINUTE: int = 1000
+"""Most data points a plugin instance keeps in a minute before the host
+samples them (equitably per index, each kept point weighted by its
+sample interval, as Workers Analytics Engine does).
+"""
+
+MAX_DATASET_SERIES: int = 1000
+"""Most distinct blob combinations one dataset keeps per metrics interval;
+further combinations fold into one series marked
+`otel.metric.overflow = true`.
+"""
+
 OBSERVABILITY_EXTRA_ROWS_REFUSED: str = "extraRows"
 """How a store's `invalid_params` message starts when it cannot read the
 `ObservabilityQuery.extraRows` another replica handed over; the host
@@ -836,6 +868,14 @@ __all__ = [
     "MAX_OBSERVABILITY_HOT_SKIP_KEYS",
     "MAX_OBSERVABILITY_QUERY_EXTRA_TABLES",
     "MAX_OBSERVABILITY_QUERY_SKIP_KEYS",
+    "MAX_DATA_POINT_BLOBS",
+    "MAX_DATA_POINT_DOUBLES",
+    "MAX_DATA_POINT_INDEXES",
+    "MAX_DATA_POINT_BLOB_BYTES",
+    "MAX_DATA_POINT_INDEX_BYTES",
+    "MAX_DATA_POINTS_PER_INVOCATION",
+    "DATA_POINTS_PER_MINUTE",
+    "MAX_DATASET_SERIES",
     "OBSERVABILITY_EXTRA_ROWS_REFUSED",
     "OBSERVABILITY_HOT_ROWS_AFTER",
     "MAX_GENRE_LABELS",

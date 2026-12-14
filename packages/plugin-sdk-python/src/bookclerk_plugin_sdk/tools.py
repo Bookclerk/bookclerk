@@ -2037,6 +2037,141 @@ _MAX_DATABASE_BINDINGS = 8
 _MAX_BUCKET_BINDINGS = 8
 """Most ``[[buckets]]`` bindings one plugin may declare."""
 
+_MAX_METRICS_DATASETS = 8
+"""Most ``[[metrics.datasets]]`` rows one plugin may declare."""
+
+_MAX_DATASET_FIELDS = 20
+"""Most blob names or doubles one dataset row declares."""
+
+_MAX_DATASET_NAME_LEN = 63
+"""Longest dataset, blob or double name, in bytes."""
+
+_MAX_DATASET_UNIT_LEN = 31
+"""Longest double unit, in bytes."""
+
+_DATASET_NAME_RE = re.compile(r"[a-z][a-z0-9_]*")
+"""Grammar of a dataset, blob or double name."""
+
+_DATASET_UNIT_RE = re.compile(r"[!-~]*")
+"""Grammar of a double unit: printable ASCII without spaces."""
+
+_DATASET_AGGREGATIONS = ("sum", "histogram", "last_value", "max")
+"""Aggregations a dataset double may name."""
+
+
+def _is_dataset_name(name: Any) -> bool:
+    """Whether ``name`` is a dataset, blob or double name.
+
+    Args:
+        name: Candidate value.
+
+    Returns:
+        True for ``[a-z][a-z0-9_]*`` of at most 63 bytes.
+    """
+    return (
+        isinstance(name, str)
+        and len(name) <= _MAX_DATASET_NAME_LEN
+        and _DATASET_NAME_RE.fullmatch(name) is not None
+    )
+
+
+def _validate_metrics_datasets(m: dict[str, Any]) -> None:
+    """Validate the ``[[metrics.datasets]]`` rows as the host does.
+
+    Binding names are checked with the other bindings.
+
+    Args:
+        m: Manifest under validation.
+
+    Raises:
+        ValueError: For an unknown key, too many rows, blobs or doubles, a bad
+            or repeated name, a reserved double name, an unknown aggregation
+            or a bad unit.
+    """
+    metrics = m.get("metrics")
+    if metrics is None:
+        return
+    if not isinstance(metrics, dict):
+        raise ValueError("plugin.toml: `[metrics]` must be a table")
+    for key in metrics:
+        if key != "datasets":
+            raise ValueError(f"plugin.toml: `[metrics]` has unknown key `{key}`")
+    datasets = list(metrics.get("datasets") or [])
+    if len(datasets) > _MAX_METRICS_DATASETS:
+        raise ValueError(
+            f"plugin.toml: [[metrics.datasets]] lists {len(datasets)} datasets; "
+            f"max is {_MAX_METRICS_DATASETS}"
+        )
+    names: set[str] = set()
+    for index, row in enumerate(datasets):
+        at = f"plugin.toml: [metrics.datasets][{index}]"
+        if not isinstance(row, dict):
+            raise ValueError(f"{at} must be a table")
+        for key in row:
+            if key not in ("binding", "dataset", "blobs", "doubles"):
+                raise ValueError(f"{at} has unknown key `{key}`")
+        dataset = row.get("dataset")
+        if not _is_dataset_name(dataset):
+            raise ValueError(
+                f"{at} dataset must be `[a-z][a-z0-9_]*` and at most {_MAX_DATASET_NAME_LEN} chars"
+            )
+        if dataset in names:
+            raise ValueError(f"{at} dataset is duplicated")
+        names.add(str(dataset))
+        blobs = list(row.get("blobs") or [])
+        doubles = list(row.get("doubles") or [])
+        if len(blobs) > _MAX_DATASET_FIELDS:
+            raise ValueError(f"{at} names {len(blobs)} blobs; max is {_MAX_DATASET_FIELDS}")
+        if len(doubles) > _MAX_DATASET_FIELDS:
+            raise ValueError(f"{at} declares {len(doubles)} doubles; max is {_MAX_DATASET_FIELDS}")
+        seen_blobs: set[str] = set()
+        for blob in blobs:
+            if not _is_dataset_name(blob):
+                raise ValueError(
+                    f"{at} blob names must be `[a-z][a-z0-9_]*` and at most "
+                    f"{_MAX_DATASET_NAME_LEN} chars"
+                )
+            if blob in seen_blobs:
+                raise ValueError(f"{at} names a blob twice")
+            seen_blobs.add(blob)
+        seen_doubles: set[str] = set()
+        for double in doubles:
+            if not isinstance(double, dict):
+                raise ValueError(f"{at} doubles must be tables")
+            for key in double:
+                if key not in ("name", "aggregation", "unit"):
+                    raise ValueError(f"{at} double has unknown key `{key}`")
+            name = double.get("name")
+            if not _is_dataset_name(name):
+                raise ValueError(
+                    f"{at} double names must be `[a-z][a-z0-9_]*` and at most "
+                    f"{_MAX_DATASET_NAME_LEN} chars"
+                )
+            if name == "data_points":
+                raise ValueError(
+                    f"{at} double name `data_points` is reserved for the host's point counter"
+                )
+            if re.fullmatch(r"double[0-9]+", name):
+                raise ValueError(f"{at} double name `{name}` is reserved for undeclared doubles")
+            if name in seen_doubles:
+                raise ValueError(f"{at} names a double twice")
+            seen_doubles.add(str(name))
+            aggregation = double.get("aggregation", "sum")
+            if aggregation not in _DATASET_AGGREGATIONS:
+                raise ValueError(
+                    f"{at} double aggregation must be one of sum, histogram, last_value, max"
+                )
+            unit = double.get("unit", "")
+            if (
+                not isinstance(unit, str)
+                or len(unit) > _MAX_DATASET_UNIT_LEN
+                or _DATASET_UNIT_RE.fullmatch(unit) is None
+            ):
+                raise ValueError(
+                    f"{at} double units must be printable ASCII of at most "
+                    f"{_MAX_DATASET_UNIT_LEN} chars"
+                )
+
 
 def _validate_bindings(m: dict[str, Any]) -> None:
     """Validate ``[[databases]]`` and every named ``env`` binding as the host does.
@@ -2067,6 +2202,7 @@ def _validate_bindings(m: dict[str, Any]) -> None:
             or not isinstance(bucket["binding"], str)
         ):
             raise ValueError(f"plugin.toml: [buckets][{index}] takes only a `binding` string")
+    _validate_metrics_datasets(m)
     bindings: set[str] = set()
     for db in databases:
         name = str(db.get("binding") or "")
@@ -2114,6 +2250,8 @@ def _validate_bindings(m: dict[str, Any]) -> None:
         named.append(("kv_namespaces", str(kv.get("binding") or "KV"), index))
     for index, bucket in enumerate(buckets):
         named.append(("buckets", str(bucket.get("binding") or ""), index))
+    for index, dataset in enumerate((m.get("metrics") or {}).get("datasets") or []):
+        named.append(("metrics.datasets", str(dataset.get("binding") or ""), index))
     for index, producer in enumerate((m.get("events") or {}).get("producers") or []):
         named.append(("events.producers", str(producer.get("binding") or "EVENTS"), index))
     for index, producer in enumerate((m.get("queues") or {}).get("producers") or []):
@@ -2126,7 +2264,10 @@ def _validate_bindings(m: dict[str, Any]) -> None:
             raise ValueError(
                 f"plugin.toml: [{table}][{index}] binding collides with another binding"
             )
-        if table in ("kv_namespaces", "buckets", "queues.producers") and name in reserved:
+        if (
+            table in ("kv_namespaces", "buckets", "metrics.datasets", "queues.producers")
+            and name in reserved
+        ):
             raise ValueError(
                 f"plugin.toml: [{table}][{index}] binding collides with another binding"
             )
@@ -3489,6 +3630,15 @@ def env_properties_for(m: dict[str, Any]) -> list[tuple[str, str, str]]:
                 "(R2-bucket-shaped).",
             )
         )
+    for dataset in (m.get("metrics") or {}).get("datasets") or []:
+        props.append(
+            (
+                str(dataset.get("binding")),
+                "MetricsDataset",
+                f"`[[metrics.datasets]]` dataset `{dataset.get('dataset')}` "
+                "(Workers Analytics Engine `writeDataPoint`-shaped).",
+            )
+        )
     for producer in (m.get("queues") or {}).get("producers") or []:
         props.append(
             (
@@ -3565,7 +3715,11 @@ def render_env_types(m: dict[str, Any]) -> str:
         lines.append("")
         lines.append("from bookclerk_plugin_sdk.db_value import DatabaseBinding")
     workerd_types = sorted(
-        {t for _, t, _ in props if t in ("Bucket", "KvNamespace", "QueueBinding", "SocketsBinding")}
+        {
+            t
+            for _, t, _ in props
+            if t in ("Bucket", "KvNamespace", "MetricsDataset", "QueueBinding", "SocketsBinding")
+        }
     )
     if workerd_types:
         lines.append(f"from bookclerk_plugin_sdk.workerd import {', '.join(workerd_types)}")

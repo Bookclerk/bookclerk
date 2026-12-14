@@ -19,6 +19,9 @@ export const HOST_FILE_TOKEN_PREFIX = "host_file:";
 /** Grant token prefix for one `[[buckets]]` binding. */
 export const BUCKET_TOKEN_PREFIX = "bucket:";
 
+/** Grant token prefix for one `[[metrics.datasets]]` binding. */
+export const METRICS_TOKEN_PREFIX = "metrics:";
+
 /** How the consent form shows one binding token. */
 export interface BindingLabel {
   /** Text for the checkbox; the token itself for any other binding. */
@@ -43,9 +46,14 @@ export function hostEnvVariable(pluginId: string, name: string): string {
  *
  * @param token - A grant `bindings` entry.
  * @param pluginId - The manifest `id`, used to name the host variable.
- * @returns The label, plus the variable or path for host-value tokens.
+ * @param metricsBlobs - Blob names per metrics dataset binding, from the grant.
+ * @returns The label, plus the variable, path or binding for host tokens.
  */
-export function bindingLabel(token: string, pluginId: string | undefined): BindingLabel {
+export function bindingLabel(
+  token: string,
+  pluginId: string | undefined,
+  metricsBlobs?: Record<string, string[]> | null,
+): BindingLabel {
   if (token.startsWith(HOST_ENV_TOKEN_PREFIX)) {
     const name = token.slice(HOST_ENV_TOKEN_PREFIX.length);
     return {
@@ -57,6 +65,17 @@ export function bindingLabel(token: string, pluginId: string | undefined): Bindi
     return {
       label: "Read this file or folder (read-only)",
       detail: token.slice(HOST_FILE_TOKEN_PREFIX.length),
+    };
+  }
+  if (token.startsWith(METRICS_TOKEN_PREFIX)) {
+    const binding = token.slice(METRICS_TOKEN_PREFIX.length);
+    const blobs = metricsBlobs?.[binding] ?? [];
+    return {
+      label:
+        blobs.length > 0
+          ? `Send custom metrics to your observability destinations, labelled by ${blobs.join(", ")}`
+          : "Send custom metrics to your observability destinations",
+      detail: binding,
     };
   }
   if (token.startsWith(BUCKET_TOKEN_PREFIX)) {

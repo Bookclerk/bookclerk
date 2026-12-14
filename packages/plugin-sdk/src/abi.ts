@@ -224,6 +224,41 @@ export const MAX_OBSERVABILITY_QUERY_EXTRA_TABLES = 96 as const;
 /** Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`). */
 export const MAX_OBSERVABILITY_QUERY_SKIP_KEYS = 512 as const;
 
+/** Most blobs one `DataPoint` carries (Workers Analytics Engine's limit). */
+export const MAX_DATA_POINT_BLOBS = 20 as const;
+
+/** Most doubles one `DataPoint` carries (Workers Analytics Engine's limit). */
+export const MAX_DATA_POINT_DOUBLES = 20 as const;
+
+/** Most indexes one `DataPoint` carries (Workers Analytics Engine's limit). */
+export const MAX_DATA_POINT_INDEXES = 1 as const;
+
+/** Largest total size of one `DataPoint`'s blobs, in bytes (16 KiB). */
+export const MAX_DATA_POINT_BLOB_BYTES = 16384 as const;
+
+/** Largest `DataPoint` index, in bytes. */
+export const MAX_DATA_POINT_INDEX_BYTES = 96 as const;
+
+/**
+ * Most data points one invocation may write across all its
+ * `MetricsDataset` bindings; later writes answer `limit_exceeded`.
+ */
+export const MAX_DATA_POINTS_PER_INVOCATION = 250 as const;
+
+/**
+ * Most data points a plugin instance keeps in a minute before the host
+ * samples them (equitably per index, each kept point weighted by its
+ * sample interval, as Workers Analytics Engine does).
+ */
+export const DATA_POINTS_PER_MINUTE = 1000 as const;
+
+/**
+ * Most distinct blob combinations one dataset keeps per metrics interval;
+ * further combinations fold into one series marked
+ * `otel.metric.overflow = true`.
+ */
+export const MAX_DATASET_SERIES = 1000 as const;
+
 /**
  * How a store's `invalid_params` message starts when it cannot read the
  * `ObservabilityQuery.extraRows` another replica handed over; the host

@@ -124,3 +124,74 @@ fn hex_ids_parse_only_at_their_length() {
     assert_eq!(hex_bytes::<2>("zzzz"), None);
     assert_ne!(random_bytes::<8>(), [0u8; 8]);
 }
+
+/// A sink that takes only data points, and counts the points it is handed.
+#[derive(Default)]
+struct KeepPoints {
+    /// Points handed over, by dataset name.
+    points: Mutex<Vec<(String, usize)>>,
+}
+
+impl TelemetrySink for KeepPoints {
+    fn wants_log(&self, _level: &Level, _target: &str) -> bool {
+        false
+    }
+
+    fn log(&self, _record: TapLog) {}
+
+    fn wants_spans(&self) -> bool {
+        false
+    }
+
+    fn span(&self, _span: SpanData) {}
+
+    fn wants_data_points(&self) -> bool {
+        true
+    }
+
+    fn data_points(&self, dataset: &Arc<TapDataset>, points: Vec<TapDataPoint>) {
+        self.points
+            .lock()
+            .expect("points")
+            .push((dataset.dataset.clone(), points.len()));
+    }
+}
+
+#[test]
+fn data_points_reach_only_a_sink_that_wants_them() {
+    let _turn = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    let dataset = Arc::new(TapDataset {
+        plugin_id: "demo".into(),
+        plugin_key: "demo".into(),
+        dataset: "downloads".into(),
+        blobs: Vec::new(),
+        doubles: Vec::new(),
+    });
+    let point = TapDataPoint {
+        time_unix_nano: 1,
+        blobs: Vec::new(),
+        doubles: vec![1.0],
+        sample_interval: 1,
+    };
+    install_sink(None);
+    assert!(!wants_data_points());
+    send_data_points(&dataset, vec![point.clone()]);
+
+    // The default methods: a sink that never asked takes nothing.
+    let keep = Arc::new(Keep::default());
+    install_sink(Some(keep.clone()));
+    assert!(!wants_data_points());
+    send_data_points(&dataset, vec![point.clone()]);
+    keep.data_points(&dataset, vec![point.clone()]);
+
+    let points = Arc::new(KeepPoints::default());
+    install_sink(Some(points.clone()));
+    assert!(wants_data_points());
+    send_data_points(&dataset, Vec::new());
+    send_data_points(&dataset, vec![point.clone(), point]);
+    install_sink(None);
+    assert_eq!(
+        *points.points.lock().expect("points"),
+        vec![("downloads".to_string(), 2)]
+    );
+}

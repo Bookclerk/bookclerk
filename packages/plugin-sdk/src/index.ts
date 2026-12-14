@@ -396,3 +396,18 @@ export type {
   OriginTransportReply,
   OriginTransportResponse,
 } from "./origin.js";
+
+export {
+  metricsDatasetBinding,
+  metricsWriteBodies,
+  wireDataPoint,
+  METRICS_WRITE_CHUNK_BYTES,
+} from "./metrics-datasets.js";
+export type {
+  DataPointBudget,
+  DataPointInput,
+  DataPointValue as DataPointInputValue,
+  MetricsDatasetBinding,
+  WireDataPoint,
+  WireDataPointValue,
+} from "./metrics-datasets.js";

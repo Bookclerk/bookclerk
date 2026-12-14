@@ -527,6 +527,32 @@ pub struct NamedBucketBinding {
     pub bucket: Box<dyn Destination>,
 }
 
+/// `[[metrics.datasets]]` binding: writes custom metrics data points
+/// ([`Bindings::metrics_datasets`]).
+///
+/// The call, its limits and its sampling are Workers Analytics Engine's
+/// `writeDataPoint`; see [`crate::metrics_datasets`]. The host aggregates
+/// kept points into OTLP metrics named `<dataset>.<double name>`.
+#[async_trait::async_trait(?Send)]
+pub trait MetricsDataset {
+    /// Writes `points`, in order. A point past a per-point limit refuses
+    /// the call (`invalid_params`) and writes none; points past the
+    /// invocation's limit refuse it with `limit_exceeded`. Sampling never
+    /// refuses a point.
+    async fn write_data_points(
+        &self,
+        points: Vec<crate::DataPoint>,
+    ) -> Result<crate::DataPointsWritten>;
+}
+
+/// One granted `[[metrics.datasets]]` binding on [`Bindings::metrics_datasets`].
+pub struct NamedMetricsDatasetBinding {
+    /// Binding name on `env` (`[[metrics.datasets]] binding`).
+    pub name: String,
+    /// Host-served dataset writer.
+    pub dataset: Box<dyn MetricsDataset>,
+}
+
 /// Host-brokered outbound WebSockets granted on [`Bindings::sockets`].
 ///
 /// A broker the host runs for the plugin instance holds each socket, so a
@@ -1754,6 +1780,8 @@ pub struct Bindings {
     pub kv: Vec<NamedKvBinding>,
     /// Named `[[buckets]]` bindings; empty when none is granted or mapped.
     pub buckets: Vec<NamedBucketBinding>,
+    /// Named `[[metrics.datasets]]` bindings; empty when none is granted.
+    pub metrics_datasets: Vec<NamedMetricsDatasetBinding>,
     /// `SOCKETS`: host-brokered WebSockets; `None` unless `[sockets]` is
     /// granted.
     pub sockets: Option<Box<dyn Sockets>>,
@@ -1797,6 +1825,7 @@ impl Bindings {
             queues: Vec::new(),
             kv: Vec::new(),
             buckets: Vec::new(),
+            metrics_datasets: Vec::new(),
             sockets: None,
             webhooks: None,
             notify: None,
@@ -1824,6 +1853,13 @@ impl Bindings {
     pub fn take_named_bucket(&mut self, name: &str) -> Option<NamedBucketBinding> {
         let idx = self.buckets.iter().position(|b| b.name == name)?;
         Some(self.buckets.swap_remove(idx))
+    }
+
+    /// Takes the metrics dataset binding `name`, if granted.
+    #[must_use]
+    pub fn take_named_metrics_dataset(&mut self, name: &str) -> Option<NamedMetricsDatasetBinding> {
+        let idx = self.metrics_datasets.iter().position(|d| d.name == name)?;
+        Some(self.metrics_datasets.swap_remove(idx))
     }
 
     /// Plain-data view (`config` / `secrets` / `adapter`).

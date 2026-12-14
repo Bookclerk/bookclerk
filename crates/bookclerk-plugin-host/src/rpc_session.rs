@@ -1169,6 +1169,9 @@ impl PluginSession {
             &grant,
             services.webhooks.as_ref().map(|id| id.as_str()),
         );
+        // `[[metrics.datasets]]` need the declared row and the
+        // `metrics:<BINDING>` token.
+        let datasets = crate::metrics_dataset::HostDatasets::new(&id, &manifest, &grant);
         let host = crate::HostGrants::granted(&manifest, &grant, &spawned.files_dir)
             .map(|host| host.with_state_files(crate::host_paths::state_files(config.paths())));
         let spawn_config = spawned.spawn_config.clone();
@@ -1285,6 +1288,7 @@ impl PluginSession {
                         queues,
                         kv,
                         buckets,
+                        datasets,
                         sockets,
                         notify,
                         origin,
@@ -3604,6 +3608,8 @@ struct PrimaryState {
     kv: Option<KvNamespaces>,
     /// `[[buckets]]` hook; `None` when no binding is granted and mapped.
     buckets: Option<crate::HostBuckets>,
+    /// `[[metrics.datasets]]` hook; `None` when no dataset is granted.
+    datasets: Option<crate::metrics_dataset::HostDatasets>,
     /// `SOCKETS` broker; `None` unless `[sockets]` is declared and granted.
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
@@ -3632,6 +3638,8 @@ struct BindingHooks {
     kv: Option<KvNamespaces>,
     /// `[[buckets]]` hook.
     buckets: Option<crate::HostBuckets>,
+    /// `[[metrics.datasets]]` hook.
+    datasets: Option<crate::metrics_dataset::HostDatasets>,
     /// `SOCKETS` broker.
     sockets: Option<crate::SocketBroker>,
     /// `NOTIFY` hook; `None` when no type is declared.
@@ -3657,6 +3665,7 @@ impl PrimaryState {
             queues: hooks.queues,
             kv: hooks.kv,
             buckets: hooks.buckets,
+            datasets: hooks.datasets,
             sockets: hooks.sockets,
             notify: hooks.notify,
             origin: hooks.origin,
@@ -3714,6 +3723,14 @@ impl PrimaryState {
         self.buckets
             .as_ref()
             .map(crate::HostBuckets::bindings)
+            .unwrap_or_default()
+    }
+
+    /// `[[metrics.datasets]]` bindings, when any are granted.
+    fn dataset_bindings(&self) -> Vec<(String, Arc<dyn bookclerk_plugin_abi::MetricsDataset>)> {
+        self.datasets
+            .as_ref()
+            .map(crate::metrics_dataset::HostDatasets::bindings)
             .unwrap_or_default()
     }
 
@@ -3828,6 +3845,7 @@ async fn primary_entrypoints<'a>(
                     queues: primary.queues_for(&invocation),
                     kv: primary.kv_bindings(),
                     buckets: primary.bucket_bindings(),
+                    metrics_datasets: primary.dataset_bindings(),
                     sockets: primary.sockets_binding(),
                     ai: primary.ai_binding(),
                     notify: primary.notify_for(&invocation),
@@ -6065,8 +6083,10 @@ async fn run_stream_copy(
                 queues,
                 kv,
                 // A stream copy moves objects between destinations the
-                // host names; it gets no bucket of its own.
+                // host names; it gets no bucket of its own, nor writes
+                // metrics.
                 buckets: Vec::new(),
+                metrics_datasets: Vec::new(),
                 // The stream-copy job never needs a pushed socket; the
                 // broker hands sockets only to a deployment's own open.
                 sockets: None,

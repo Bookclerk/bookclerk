@@ -1789,7 +1789,7 @@
       "name": "Bindings",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 18,
+      "pointerCount": 19,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -1990,6 +1990,19 @@
             }
           },
           "offset": 17
+        },
+        {
+          "name": "metricsDatasets",
+          "codeOrder": 18,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "NamedMetricsDataset"
+            }
+          },
+          "offset": 18
         }
       ]
     },
@@ -4338,6 +4351,110 @@
             "kind": "text"
           },
           "offset": 1
+        }
+      ]
+    },
+    "DataPoint": {
+      "name": "DataPoint",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "blobs",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "DataPointValue"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "doubles",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "float64"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "indexes",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "DataPointValue"
+            }
+          },
+          "offset": 2
+        }
+      ]
+    },
+    "DataPointValue": {
+      "name": "DataPointValue",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 3,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "null",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "void"
+          },
+          "offset": 0
+        },
+        {
+          "name": "text",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "bytes",
+          "codeOrder": 2,
+          "discriminantValue": 2,
+          "type": {
+            "kind": "data"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "DataPointsWritten": {
+      "name": "DataPointsWritten",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 0,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "accepted",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 0
         }
       ]
     },
@@ -12884,6 +13001,49 @@
         }
       ]
     },
+    "MetricsDataset.writeDataPoints$Params": {
+      "name": "MetricsDataset.writeDataPoints$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "points",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "DataPoint"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "MetricsDataset.writeDataPoints$Results": {
+      "name": "MetricsDataset.writeDataPoints$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "WriteDataPointsReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "MoveManyPage": {
       "name": "MoveManyPage",
       "file": "plugin.capnp",
@@ -13224,6 +13384,35 @@
             "name": "KvNamespace"
           },
           "offset": 2
+        }
+      ]
+    },
+    "NamedMetricsDataset": {
+      "name": "NamedMetricsDataset",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "name",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "dataset",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "interface",
+            "name": "MetricsDataset"
+          },
+          "offset": 1
         }
       ]
     },
@@ -21525,6 +21714,36 @@
         }
       ]
     },
+    "WriteDataPointsReply": {
+      "name": "WriteDataPointsReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "DataPointsWritten"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "WriteOptions": {
       "name": "WriteOptions",
       "file": "plugin.capnp",
@@ -22757,6 +22976,18 @@
         }
       ]
     },
+    "MetricsDataset": {
+      "name": "MetricsDataset",
+      "file": "plugin.capnp",
+      "methods": [
+        {
+          "name": "writeDataPoints",
+          "ordinal": 0,
+          "params": "MetricsDataset.writeDataPoints$Params",
+          "results": "MetricsDataset.writeDataPoints$Results"
+        }
+      ]
+    },
     "NotificationRaiser": {
       "name": "NotificationRaiser",
       "file": "plugin.capnp",
@@ -23160,6 +23391,11 @@
       "file": "plugin.capnp",
       "value": 3
     },
+    "dataPointsPerMinute": {
+      "name": "dataPointsPerMinute",
+      "file": "plugin.capnp",
+      "value": 1000
+    },
     "deliverabilityCheckDeadlineMs": {
       "name": "deliverabilityCheckDeadlineMs",
       "file": "plugin.capnp",
@@ -23299,6 +23535,41 @@
       "name": "maxCronBytes",
       "file": "plugin.capnp",
       "value": 128
+    },
+    "maxDataPointBlobBytes": {
+      "name": "maxDataPointBlobBytes",
+      "file": "plugin.capnp",
+      "value": 16384
+    },
+    "maxDataPointBlobs": {
+      "name": "maxDataPointBlobs",
+      "file": "plugin.capnp",
+      "value": 20
+    },
+    "maxDataPointDoubles": {
+      "name": "maxDataPointDoubles",
+      "file": "plugin.capnp",
+      "value": 20
+    },
+    "maxDataPointIndexBytes": {
+      "name": "maxDataPointIndexBytes",
+      "file": "plugin.capnp",
+      "value": 96
+    },
+    "maxDataPointIndexes": {
+      "name": "maxDataPointIndexes",
+      "file": "plugin.capnp",
+      "value": 1
+    },
+    "maxDataPointsPerInvocation": {
+      "name": "maxDataPointsPerInvocation",
+      "file": "plugin.capnp",
+      "value": 250
+    },
+    "maxDatasetSeries": {
+      "name": "maxDatasetSeries",
+      "file": "plugin.capnp",
+      "value": 1000
     },
     "maxDeliverabilityAdvice": {
       "name": "maxDeliverabilityAdvice",

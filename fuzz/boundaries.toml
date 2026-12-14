@@ -63,6 +63,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.metrics_data_point]
+crate = "bookclerk-workerd"
+boundary = "A plugin's [[metrics.datasets]] writes: the /metrics/write JSON body, its blobs, doubles, index and base64 bytes, and the points a native guest's writeDataPoints call carries, against the per-point and per-invocation limits"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.bucket_request]
 crate = "bookclerk-workerd"
 boundary = "A plugin's [[buckets]] calls: the /bucket/* JSON bodies and get/put queries, their keys and list prefixes, and the operator prefix the host joins them to"
