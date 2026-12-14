@@ -3251,6 +3251,10 @@ async fn write_status<S: AsyncWrite + Unpin>(
 mod bucket_tests;
 
 #[cfg(test)]
+#[path = "granted_metrics_route_tests.rs"]
+mod metrics_route_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};

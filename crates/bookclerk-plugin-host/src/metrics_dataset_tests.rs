@@ -217,3 +217,46 @@ fn a_changed_blob_list_asks_for_the_grant_again() {
     let pending = crate::consent::pending_structural(&approved, &same);
     assert!(!pending.bindings.contains("metrics:DOWNLOADS"));
 }
+
+#[test]
+fn every_aggregation_and_index_kind_maps_to_the_tap() {
+    assert_eq!(
+        tap_aggregation(DatasetAggregation::LastValue),
+        TapAggregation::LastValue
+    );
+    assert_eq!(
+        tap_aggregation(DatasetAggregation::Max),
+        TapAggregation::Max
+    );
+    let point = |index: DataPointValue| DataPoint {
+        indexes: vec![index],
+        ..DataPoint::default()
+    };
+    assert_eq!(
+        index_key(&point(DataPointValue::Text("acct".into()))),
+        b"acct"
+    );
+    assert_eq!(
+        index_key(&point(DataPointValue::Bytes(vec![7, 8]))),
+        vec![7, 8]
+    );
+    assert!(index_key(&point(DataPointValue::Null)).is_empty());
+}
+
+#[test]
+fn the_consent_summary_names_each_dataset_and_its_attributes() {
+    let grant = crate::consent::consent_request_alias(&manifest());
+    let lines = crate::consent::consent_summary(&grant);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("`DOWNLOADS`") && line.ends_with("attributes: store")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("`ERRORS`") && line.ends_with("attributes: none named")),
+        "{lines:?}"
+    );
+}

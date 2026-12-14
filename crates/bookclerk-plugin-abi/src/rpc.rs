@@ -12390,6 +12390,44 @@ mod tests {
             .await;
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_dataset_server_refuses_what_the_client_would_not_send() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let dataset = Arc::new(RecordingDataset::default());
+                let client: crate::plugin_capnp::metrics_dataset::Client =
+                    capnp_rpc::new_client(metrics_datasets_glue::MetricsDatasetServer {
+                        inner: Arc::clone(&dataset) as Arc<dyn crate::MetricsDataset>,
+                    });
+                // A raw request past the per-call cap, refused by count.
+                let mut req = client.write_data_points_request();
+                req.get().init_points(251);
+                let reply = req.send().promise.await.expect("reply");
+                let result = crate::generated::read_write_data_points_reply(
+                    reply.get().expect("reply").get_result().expect("result"),
+                )
+                .expect("decode");
+                let err = result.expect_err("251 points are refused");
+                assert_eq!(err.code, PluginErrorCode::LimitExceeded);
+                // A raw point past the blob limit, refused after decoding.
+                let mut req = client.write_data_points_request();
+                {
+                    let list = req.get().init_points(1);
+                    list.get(0).init_blobs(21);
+                }
+                let reply = req.send().promise.await.expect("reply");
+                let result = crate::generated::read_write_data_points_reply(
+                    reply.get().expect("reply").get_result().expect("result"),
+                )
+                .expect("decode");
+                let err = result.expect_err("21 blobs are refused");
+                assert_eq!(err.code, PluginErrorCode::InvalidParams);
+                assert!(dataset.points.lock().expect("lock").is_empty());
+            })
+            .await;
+    }
+
     /// Guest that re-exports its `FILES` bucket binding as its own `storage`
     /// entrypoint, so host calls round-trip through `Bindings.buckets`.
     struct BucketEchoPlugin;
