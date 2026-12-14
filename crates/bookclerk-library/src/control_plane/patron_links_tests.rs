@@ -284,9 +284,10 @@ async fn racing_links_for_one_patron_keep_one_token_and_its_row() {
     under_every_profile!(racing_links);
 }
 
-/// Two callbacks for one patron, each for another library account: one
-/// lands, the other is refused, and the token read back is the one that
-/// landed with the row.
+/// Two callbacks for one patron, each for another library account than
+/// the patron's signed-out link: one lands, the other is refused before
+/// it clears anything, and the token read back is the one that landed
+/// with the row.
 async fn racing_links(store: &LibraryStore) {
     let owner = store
         .create_user(UserRole::Owner, Some("Owner"), None)
@@ -297,6 +298,12 @@ async fn racing_links(store: &LibraryStore) {
         .await
         .unwrap();
     join(store, owner.id).await;
+    let earlier = record_patron_link(store, &link(patron.id, 10), &card('d'))
+        .await
+        .unwrap();
+    sign_out_patron_link(store, "alpha", patron.id, &earlier.created_at)
+        .await
+        .unwrap();
     let (one, two) = (link(patron.id, 11), link(patron.id, 12));
     let (card_one, card_two) = (card('e'), card('f'));
     let (first, second) = tokio::join!(

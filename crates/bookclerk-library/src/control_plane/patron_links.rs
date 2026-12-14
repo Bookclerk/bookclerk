@@ -32,6 +32,10 @@ use crate::secrets::{
 use crate::store::LibraryStore;
 use crate::EntityKind;
 
+/// Held while a patron link is recorded, so recordings run one at a time
+/// on this host.
+static RECORDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// `encrypted_secrets.name` of a patron link's token.
 pub const PATRON_CARD_NAME: &str = "patron_link";
 
@@ -207,6 +211,12 @@ pub async fn record_patron_link(
             "display name is not displayable".into(),
         ));
     }
+    // One link is recorded at a time: a callback that loses a race must
+    // see the winner's active row before it clears anything, or its
+    // cleanup of the patron's earlier link would delete what the winner
+    // has started to bring over (the person link id is the patron's, not
+    // the account's).
+    let _recording = RECORDING.lock().await;
     if let Some(refusal) = patron_link_refusal(store, &link.library_id, link.user_id).await? {
         return Err(LibraryError::Conflict(refusal.into()));
     }
