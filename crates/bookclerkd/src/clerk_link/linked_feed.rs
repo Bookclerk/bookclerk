@@ -123,23 +123,35 @@ pub(super) async fn finish(
     cards: &[LinkedCard],
 ) -> anyhow::Result<Option<usize>> {
     // From the generation check through both writes, so an unlink or
-    // relink can't clean up between them and have the cards come back.
-    let _hold = holder.hold().await;
-    if holder.paused(library).await? {
-        return Ok(None);
-    }
-    let still = holder
-        .binding(library, library_id)
-        .await?
-        .is_some_and(|bound| bound.signed_in_at == ask.signed_in_at && bound.person == ask.person);
-    if !still {
-        return Ok(None);
-    }
-    let link = holder.person_link(library_id);
-    let stored = library
-        .store_linked_cards(&link, ask.person, &ask.own, &ask.sender, cards, ask.sent_at)
+    // relink can't clean up between them and have the cards come back;
+    // the held step runs to its end even if this reader is aborted.
+    let library = library.clone();
+    let library_id = library_id.to_string();
+    let signed_in_at = ask.signed_in_at.clone();
+    let person = ask.person;
+    let own = ask.own.clone();
+    let sender = ask.sender.clone();
+    let sent_at = ask.sent_at;
+    let cards = cards.to_vec();
+    holder
+        .run_held(async move {
+            if holder.paused(&library).await? {
+                return Ok(None);
+            }
+            let still = holder
+                .binding(&library, &library_id)
+                .await?
+                .is_some_and(|bound| bound.signed_in_at == signed_in_at && bound.person == person);
+            if !still {
+                return Ok(None);
+            }
+            let link = holder.person_link(&library_id);
+            let stored = library
+                .store_linked_cards(&link, person, &own, &sender, &cards, sent_at)
+                .await
+                .context("storing the library's picks")?;
+            library.mark_linked_feed(&link, sent_at).await?;
+            Ok(Some(stored))
+        })
         .await
-        .context("storing the library's picks")?;
-    library.mark_linked_feed(&link, ask.sent_at).await?;
-    Ok(Some(stored))
 }

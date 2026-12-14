@@ -2599,3 +2599,25 @@ async fn an_unlink_ends_the_link_here_when_the_library_never_answers() {
         .is_none());
     held.abort();
 }
+
+/// A held step of a patron's pass runs to its end, holding patron links
+/// still, even when its reader is aborted part way.
+#[tokio::test]
+async fn a_held_step_outlives_an_aborted_reader() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let done = Arc::new(AtomicBool::new(false));
+    let finished = Arc::clone(&done);
+    let reader = bookclerk_config::task::spawn(super::CardHolder::Patron(1).run_held(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        finished.store(true, Ordering::SeqCst);
+        Ok(())
+    }));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    reader.abort();
+    // A relink or unlink waits for the hold, which the step still owns.
+    let _hold = bookclerk_library::control_plane::hold_patron_links().await;
+    assert!(
+        done.load(Ordering::SeqCst),
+        "the hold ended before the step"
+    );
+}

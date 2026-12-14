@@ -107,24 +107,35 @@ impl PersonPass {
     ) -> anyhow::Result<Option<(Self, Step)>> {
         let link = holder.person_link(library_id);
         // The binding read and the write after it see no relink or unlink
-        // in between.
-        let hold = holder.hold().await;
-        // A paused card exchanges nothing and keeps what crossed.
-        if holder.paused(library).await? {
-            return Ok(None);
-        }
-        let Some(bound) = holder.binding(library, library_id).await? else {
-            library
-                .forget_person_link(&link)
-                .await
-                .context("forgetting a card's person link")?;
+        // in between, and run to their end even if this reader is aborted.
+        let bound = {
+            let library = library.clone();
+            let library_id = library_id.to_string();
+            let link = link.clone();
+            holder
+                .run_held(async move {
+                    // A paused card exchanges nothing and keeps what crossed.
+                    if holder.paused(&library).await? {
+                        return Ok(None);
+                    }
+                    let Some(bound) = holder.binding(&library, &library_id).await? else {
+                        library
+                            .forget_person_link(&link)
+                            .await
+                            .context("forgetting a card's person link")?;
+                        return Ok(None);
+                    };
+                    library
+                        .bind_person_link(&link, bound.person)
+                        .await
+                        .context("binding the card's person")?;
+                    Ok(Some(bound))
+                })
+                .await?
+        };
+        let Some(bound) = bound else {
             return Ok(None);
         };
-        library
-            .bind_person_link(&link, bound.person)
-            .await
-            .context("binding the card's person")?;
-        drop(hold);
         let mut pass = Self {
             library_id: library_id.to_string(),
             holder,
@@ -209,23 +220,32 @@ impl PersonPass {
         more: bool,
     ) -> anyhow::Result<Step> {
         self.pushes += 1;
-        let hold = self.holder.hold().await;
+        let fence = self.fence(library);
+        let pushes = self.pushes;
         // Paused or signed out since the page went: nothing more is sent.
         // A paused card keeps its link, so the page the library stored is
         // confirmed and not sent again; a signed-out one was forgotten.
-        if !self.still_bound(library).await? {
-            if self.holder.paused(library).await? {
-                library.person_outbox_page(&self.link, next).await?;
-            }
-            return Ok(Step::Done);
+        let go_on = self
+            .holder
+            .run_held(async move {
+                if !fence.still_bound().await? {
+                    if fence.holder.paused(&fence.library).await? {
+                        fence.library.person_outbox_page(&fence.link, next).await?;
+                    }
+                    return Ok(None);
+                }
+                if !more || pushes >= MAX_PAGES_PER_PASS {
+                    fence.library.person_outbox_page(&fence.link, next).await?;
+                    return Ok(Some(false));
+                }
+                Ok(Some(true))
+            })
+            .await?;
+        match go_on {
+            None => Ok(Step::Done),
+            Some(false) => self.pull(library).await,
+            Some(true) => self.push_from(library, next).await,
         }
-        if !more || self.pushes >= MAX_PAGES_PER_PASS {
-            library.person_outbox_page(&self.link, next).await?;
-            drop(hold);
-            return self.pull(library).await;
-        }
-        drop(hold);
-        self.push_from(library, next).await
     }
 
     /// The library answered a pull: store the records and pull again while
@@ -250,29 +270,42 @@ impl PersonPass {
         if let Some(problem) = bookclerk_node_proto::person_records_problem(records, now_ms()) {
             anyhow::bail!("the library sent person records this clerk refuses: {problem}");
         }
-        // The generation check and the writes after it are one step: a
-        // relink in between would leave this sign-in's records and cursor
-        // on the replacement, which shares the person link id.
-        let hold = self.holder.hold().await;
-        if !self.still_bound(library).await? {
+        // The generation check and the writes after it are one step, run
+        // to its end even if this reader is aborted: a relink in between
+        // would leave this sign-in's records and cursor on the
+        // replacement, which shares the person link id.
+        let fence = self.fence(library);
+        let origin = self.origin.clone();
+        let records = records.to_vec();
+        let stored = self
+            .holder
+            .run_held(async move {
+                if !fence.still_bound().await? {
+                    return Ok(false);
+                }
+                if !records.is_empty() {
+                    // Writes made since the push become records first, so
+                    // a pulled record replaces one only when it is newer.
+                    fence
+                        .library
+                        .materialize_person_changes(&origin, now_ms())
+                        .await
+                        .context("reading the person's changes")?;
+                    fence
+                        .library
+                        .receive_person_records(&fence.link, fence.person, &records)
+                        .await
+                        .context("storing the library's person records")?;
+                }
+                if cursor != after {
+                    fence.library.set_person_pulled(&fence.link, cursor).await?;
+                }
+                Ok(true)
+            })
+            .await?;
+        if !stored {
             return Ok(Step::Done);
         }
-        if !records.is_empty() {
-            // Writes made since the push become records first, so a
-            // pulled record replaces one only when it is newer.
-            library
-                .materialize_person_changes(&self.origin, now_ms())
-                .await
-                .context("reading the person's changes")?;
-            library
-                .receive_person_records(&self.link, self.person, records)
-                .await
-                .context("storing the library's person records")?;
-        }
-        if cursor != after {
-            library.set_person_pulled(&self.link, cursor).await?;
-        }
-        drop(hold);
         self.pulls += 1;
         if more && self.pulls < MAX_PAGES_PER_PASS {
             return Ok(Step::Send(
@@ -290,15 +323,49 @@ impl PersonPass {
             .await
             .context("writing the library's person records")?;
         // A card that ended during the pass is forgotten (again).
-        let _hold = self.holder.hold().await;
-        self.still_bound(library).await?;
+        let fence = self.fence(library);
+        self.holder
+            .run_held(async move { fence.still_bound().await })
+            .await?;
         Ok(Step::Done)
     }
 
+    /// What [`Fence::still_bound`] checks for this pass.
+    fn fence(&self, library: &LibraryStore) -> Fence {
+        Fence {
+            library: library.clone(),
+            holder: self.holder,
+            library_id: self.library_id.clone(),
+            signed_in_at: self.signed_in_at.clone(),
+            person: self.person,
+            link: self.link.clone(),
+        }
+    }
+}
+
+/// A pass's sign-in, owned, so a held step can run in a task of its own
+/// ([`CardHolder::run_held`]).
+struct Fence {
+    /// The library store.
+    library: LibraryStore,
+    /// Whose card.
+    holder: CardHolder,
+    /// The card's library.
+    library_id: String,
+    /// The sign-in the pass runs for.
+    signed_in_at: String,
+    /// The local user.
+    person: i64,
+    /// The person link.
+    link: String,
+}
+
+impl Fence {
     /// True while the card is still the sign-in and person the pass runs
     /// for. A card that ended forgets the person link (again); one paused
     /// or signed in again meanwhile answers false and keeps it.
-    async fn still_bound(&self, library: &LibraryStore) -> anyhow::Result<bool> {
+    async fn still_bound(&self) -> anyhow::Result<bool> {
+        let library = &self.library;
         // Paused during the pass: stop, but keep what crossed.
         if self.holder.paused(library).await? {
             return Ok(false);

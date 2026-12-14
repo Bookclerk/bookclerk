@@ -206,14 +206,31 @@ impl CardHolder {
         })
     }
 
-    /// For a patron's card, holds patron links still
-    /// ([`hold_patron_links`](bookclerk_library::control_plane::hold_patron_links))
+    /// Runs `work`, for a patron's card while holding patron links still
+    /// ([`hold_patron_links`](bookclerk_library::control_plane::hold_patron_links)),
     /// so a generation check and the local writes after it see no relink
-    /// or unlink in between; this install's card needs none.
-    pub(crate) async fn hold(self) -> Option<bookclerk_library::control_plane::PatronLinkHold> {
+    /// or unlink in between. The held work runs in a task of its own that
+    /// owns the hold: if the reader is aborted meanwhile, the work still
+    /// runs to its end before a relink or unlink can start, since a
+    /// database call already sent finishes anyway. This install's card
+    /// needs no hold.
+    ///
+    /// # Errors
+    ///
+    /// Returns `work`'s error, or the held task's panic.
+    pub(crate) async fn run_held<T, F>(self, work: F) -> anyhow::Result<T>
+    where
+        F: std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+        T: Send + 'static,
+    {
         match self {
-            Self::Install => None,
-            Self::Patron(_) => Some(bookclerk_library::control_plane::hold_patron_links().await),
+            Self::Install => work.await,
+            Self::Patron(_) => bookclerk_config::task::spawn(async move {
+                let _hold = bookclerk_library::control_plane::hold_patron_links().await;
+                work.await
+            })
+            .await
+            .map_err(|err| anyhow::anyhow!("a held patron link step failed: {err}"))?,
         }
     }
 
