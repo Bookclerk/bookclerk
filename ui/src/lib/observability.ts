@@ -490,11 +490,12 @@ export function seriesTone(label: string): SeriesTone | null {
 }
 
 /**
- * Slots for series without a tone in a chart that has some: the
- * categorical colours no tone uses come first (pink, green), so an
- * unknown outcome is not read as an error or a success.
+ * Slots for series without a tone, in the order they are handed out:
+ * only colours no tone uses (pink, green, plum, lime, cyan, raspberry),
+ * so a plugin or a job kind is never read as an error, a warning, a
+ * success or a log level, whether or not the chart has toned series.
  */
-const SLOTS_BESIDE_TONES = [5, 6, 1, 2, 3, 4];
+const IDENTITY_SLOTS = [5, 6, 9, 10, 11, 12];
 
 /** One line of a chart. */
 export interface ChartSeries {
@@ -503,8 +504,9 @@ export interface ChartSeries {
   /** What it is called. */
   label: string;
   /**
-   * Its colour slot, 1 to 6, kept by name; 0 for the folded "Other" and
-   * for a series drawn in its tone's colour.
+   * Its colour slot (one of the identity slots 5, 6 and 9 to 12), kept by
+   * name; 0 for the folded "Other" and for a series drawn in its tone's
+   * colour.
    */
   slot: number;
   /** The meaning its name carries, which sets its colour; `null` for none. */
@@ -595,11 +597,10 @@ export function toChart(
   const keep = ranked.length > MAX_SERIES ? MAX_SERIES - (additive ? 1 : 0) : ranked.length;
   const kept = ranked.slice(0, keep);
   // Colour follows the name, never the rank: a name with a meaning gets
-  // its tone's colour, and the rest get slots in name order.
+  // its tone's colour, and the rest get identity slots in name order.
   const plain = kept.map(([label]) => label).filter((label) => !seriesTone(label));
-  const order = plain.length < kept.length ? SLOTS_BESIDE_TONES : [1, 2, 3, 4, 5, 6];
   const slots = new Map(
-    plain.sort((a, b) => a.localeCompare(b)).map((label, i) => [label, order[i] ?? 0]),
+    plain.sort((a, b) => a.localeCompare(b)).map((label, i) => [label, IDENTITY_SLOTS[i] ?? 0]),
   );
   const series: ChartSeries[] = kept.map(([label, values]) => ({
     key: `series:${label}`,

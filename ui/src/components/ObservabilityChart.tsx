@@ -25,15 +25,15 @@ const RIGHT = 12;
 
 /**
  * The colour of a series: its tone's colour when its name has a meaning
- * (an error is burnt orange wherever it appears), else one of the six chart colours
- * by slot, or muted ink for "Other".
+ * (an error is burnt orange wherever it appears), else its identity slot's
+ * colour, or muted ink for "Other".
  *
  * @param series - The series.
  * @returns A CSS colour.
  */
 function seriesColour(series: Pick<ChartSeries, "slot" | "tone">): string {
   if (series.tone) return `var(--color-tone-${series.tone})`;
-  return series.slot >= 1 && series.slot <= 6
+  return series.slot >= 1 && series.slot <= 12
     ? `var(--color-series-${series.slot})`
     : "color-mix(in srgb, var(--color-ink) 45%, transparent)";
 }

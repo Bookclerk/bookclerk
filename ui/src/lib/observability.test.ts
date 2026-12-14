@@ -288,7 +288,7 @@ describe("charts", () => {
       slot: 0,
     });
     expect(chart.series[MAX_SERIES - 1]?.values[0]).toBe(1 + 2 + 3);
-    expect(chart.series.find((s) => s.label === "s3")?.slot).toBe(1);
+    expect(chart.series.find((s) => s.label === "s3")?.slot).toBe(5);
     const averages = toChart(
       { columns: ["bucket", "series", "value"], rows, truncated: false },
       start,
