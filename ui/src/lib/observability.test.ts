@@ -227,6 +227,10 @@ describe("charts", () => {
     expect(seriesTone("ERROR")).toBe("critical");
     expect(seriesTone(" warn ")).toBe("warning");
     expect(seriesTone("5xx")).toBe("critical");
+    // The host's own outcomes.
+    expect(seriesTone("exception")).toBe("critical");
+    expect(seriesTone("exceededDeadline")).toBe("warning");
+    expect(seriesTone("canceled")).toBe("debug");
     expect(seriesTone("4xx")).toBe("warning");
     expect(seriesTone("2xx")).toBe("good");
     expect(seriesTone("Info")).toBe("info");
