@@ -101,7 +101,8 @@ export function utcDay(seconds: number): string {
  * Bumps a per-address counter and returns the new count.
  *
  * @param db - Database.
- * @param ipHash - Address HMAC.
+ * @param ipHash - Address HMAC (for the `alert` counter, the fixed key
+ *   {@link ALERT_KEY}, which names no address).
  * @param kind - Counter.
  * @param windowStart - Window start in Unix seconds.
  * @returns The count after this bump.
@@ -109,7 +110,7 @@ export function utcDay(seconds: number): string {
 async function bump(
   db: D1Database,
   ipHash: string,
-  kind: "session" | "signin",
+  kind: "session" | "signin" | "alert",
   windowStart: number,
 ): Promise<number> {
   const row = await db
@@ -134,14 +135,16 @@ async function bump(
  * @param s - The
  *   session id, address HMAC, current Unix seconds and image version.
  * @param limits - Limits.
- * @returns The hard stop in Unix seconds, or the refusal.
+ * @returns The hard stop in Unix seconds, the run ID and how many
+ *   sessions run now (this one included), or the refusal.
  */
 export async function admit(
   db: D1Database,
   s: { id: string; ipHash: string; now: number; version: string },
   limits: Limits,
 ): Promise<
-  { ok: true; endsAt: number; runId: string } | { ok: false; reason: "rate" | "busy" | "budget" }
+  | { ok: true; endsAt: number; runId: string; live: number }
+  | { ok: false; reason: "rate" | "busy" | "budget" }
 > {
   const hour = s.now - (s.now % 3600);
   if ((await bump(db, s.ipHash, "session", hour)) > limits.sessionsPerHour) {
@@ -151,7 +154,8 @@ export async function admit(
     .prepare("SELECT COUNT(*) AS n FROM sessions WHERE ended_at IS NULL AND ends_at > ?")
     .bind(s.now)
     .first();
-  if (Number(live?.n ?? Infinity) >= limits.maxLive) return { ok: false, reason: "busy" };
+  const running = Number(live?.n ?? Infinity);
+  if (running >= limits.maxLive) return { ok: false, reason: "busy" };
   const reserved = await db
     .prepare(
       `INSERT INTO budget (day, reserved) SELECT ?1, ?2 WHERE ?2 <= ?3
@@ -171,7 +175,25 @@ export async function admit(
     )
     .bind(s.id, s.ipHash, s.now, endsAt, s.version, runId)
     .run();
-  return { ok: true, endsAt, runId };
+  return { ok: true, endsAt, runId, live: running + 1 };
+}
+
+/**
+ * The `rate` table's key for the hourly Discord alert counter. It is not an
+ * address HMAC (those are 64 hex digits), so it never meets one.
+ */
+export const ALERT_KEY = "discord-alerts";
+
+/**
+ * Counts one Discord alert in the current UTC hour (src/alerts.ts caps
+ * them per hour). The row is pruned with the other rate rows.
+ *
+ * @param db - Database.
+ * @param now - Current Unix seconds.
+ * @returns The hour's count, this alert included.
+ */
+export async function countAlert(db: D1Database, now: number): Promise<number> {
+  return bump(db, ALERT_KEY, "alert", now - (now % 3600));
 }
 
 /**

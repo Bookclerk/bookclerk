@@ -35,9 +35,13 @@
 #                          database and its container application, see
 #                          docs/contributing/automation.md#cloudflare-worker-deploys
 #   CLOUDFLARE_ACCOUNT_ID
-# Worker secrets are made here, never stored in GitHub: the Turnstile widget
-# "bookclerk-demo" and its keys (scripts/worker-secrets.ts), and SESSION_KEY,
-# generated once and kept.
+#   DISCORD_WEBHOOK_URL    optional (organization or repository): the Discord
+#                          webhook for new-session alerts, copied to the Worker
+#                          secret of the same name on each deploy; unset, the
+#                          Worker keeps whatever it has (tools/demo/README.md)
+# The other Worker secrets are made here, never stored in GitHub: the
+# Turnstile widget "bookclerk-demo" and its keys (scripts/worker-secrets.ts),
+# and SESSION_KEY, generated once and kept.
 #
 # Where the Worker is served:
 #   DOMAIN set (organization or repository variable): the custom domain
@@ -584,6 +588,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           DEMO_HOST: ${{ steps.url.outputs.host }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
           set -euo pipefail
           # A failed list must fail the step: treating it as "no key" would

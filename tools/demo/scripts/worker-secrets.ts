@@ -11,11 +11,15 @@
 //   NEED_SESSION_KEY   "true" when the Worker has no SESSION_KEY yet; a new
 //     random key is printed then. Rotating it would end every live session,
 //     so an existing key is kept.
+//   DISCORD_WEBHOOK_URL  optional: the Discord webhook for new-session
+//     alerts (src/alerts.ts), from the GitHub secret of that name. Printed
+//     as is when set; when unset the Worker keeps whatever it has.
 //
 // The Turnstile widget "bookclerk-demo" is created on the first run and its
 // hostnames kept in step with DEMO_HOST afterwards.
 
 import { pathToFileURL } from "node:url";
+import { isDiscordWebhook } from "../src/alerts.ts";
 
 /** The widget's name in the Cloudflare account. */
 export const WIDGET_NAME = "bookclerk-demo";
@@ -232,7 +236,9 @@ export function newSessionKey(): string {
  * @param env - Environment (see header).
  * @param fetchFn - Fetch.
  * @returns Secret names and values.
- * @throws {Error} When a required variable is missing or the API fails.
+ * @throws {Error} When a required variable is missing, `DISCORD_WEBHOOK_URL`
+ *   is set but not a Discord webhook URL (the message never names its
+ *   value), or the API fails.
  */
 export async function workerSecrets(
   env: Record<string, string | undefined>,
@@ -243,12 +249,17 @@ export async function workerSecrets(
     if (!value) throw new Error(`${name} is not set`);
     return value;
   };
+  const webhook = env.DISCORD_WEBHOOK_URL;
+  if (webhook && !isDiscordWebhook(webhook)) {
+    throw new Error("DISCORD_WEBHOOK_URL is not a Discord webhook URL");
+  }
   const token = required("CLOUDFLARE_API_TOKEN");
   const account = required("CLOUDFLARE_ACCOUNT_ID");
   const host = required("DEMO_HOST");
   const { siteKey, secret } = await turnstileKeys({ fetchFn, token, account, host });
   const out: Record<string, string> = { TURNSTILE_SITE_KEY: siteKey, TURNSTILE_SECRET: secret };
   if (env.NEED_SESSION_KEY === "true") out.SESSION_KEY = newSessionKey();
+  if (webhook) out.DISCORD_WEBHOOK_URL = webhook;
   return out;
 }
 

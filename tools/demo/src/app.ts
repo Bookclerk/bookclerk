@@ -11,6 +11,7 @@ import { routedSession, type SignInPageStore } from "./sign-in-pages.ts";
 import {
   admit,
   claimSignInPage,
+  countAlert,
   countSignin,
   finish,
   limitsFrom,
@@ -44,6 +45,7 @@ import {
 import { LIVE_PATH, liveRequest, NO_SESSION, siteUrl } from "./live.ts";
 import { timed } from "./timing.ts";
 import { reportRun, stopEvent } from "./usage.ts";
+import { acceptedLanguages, requestCountry, sendAlert } from "./alerts.ts";
 
 /** Turnstile's server-side check. */
 const SITEVERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
@@ -73,9 +75,29 @@ export type Deps = {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
   /** Current time in milliseconds. */
   now: () => number;
+  /**
+   * Lets work finish after the response is sent (the Worker's
+   * `ctx.waitUntil`). Without it, that work is awaited before the response.
+   */
+  waitUntil?: (work: Promise<unknown>) => void;
 };
 
-const DEFAULT_DEPS: Deps = { fetch: (url, init) => fetch(url, init), now: () => Date.now() };
+/** The deps of a Worker without an execution context: real fetch and clock. */
+export const DEFAULT_DEPS: Deps = {
+  fetch: (url, init) => fetch(url, init),
+  now: () => Date.now(),
+};
+
+/**
+ * Runs work after the response when the Worker allows it, or now.
+ *
+ * @param deps - Outside dependencies.
+ * @param work - The work; it must not reject.
+ */
+async function afterResponse(deps: Deps, work: Promise<unknown>): Promise<void> {
+  if (deps.waitUntil) deps.waitUntil(work);
+  else await work;
+}
 
 /** The imported HMAC key, cached per key text (one Worker serves one key). */
 let hmacKey: { text: string; key: Promise<CryptoKey> | null } = { text: "", key: null };
@@ -428,6 +450,22 @@ async function start(request: Request, url: URL, env: Env, deps: Deps): Promise<
     ends_at: admitted.endsAt,
     version: version.slice(0, 64),
   });
+  // One Discord alert per admitted session, sent after the redirect.
+  await afterResponse(
+    deps,
+    sendAlert(
+      env,
+      {
+        country: requestCountry((request as { cf?: unknown }).cf),
+        languages: acceptedLanguages(request.headers.get("Accept-Language")),
+        endsAt: admitted.endsAt,
+        live: admitted.live,
+        maxLive: limitsFrom(env).maxLive,
+        version,
+      },
+      { fetch: deps.fetch, countAlert: () => countAlert(env.DB, now) },
+    ),
+  );
   const maxAge = admitted.endsAt - now;
   return redirect("/_demo/wait", [
     `${SESSION_COOKIE}=${sessionToken}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`,
