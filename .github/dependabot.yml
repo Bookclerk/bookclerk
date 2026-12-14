@@ -1,25 +1,22 @@
 version: 2
 
 # Every Dependabot pull request costs one full merge-queue run, so updates
-# that can land together arrive together (docs/contributing/automation.md#what-dependabot-updates):
+# that can land together arrive together (docs/contributing/automation.md#what-dependabot-updates).
+# No entry joins a multi-ecosystem group: Dependabot doesn't answer
+# `@dependabot rebase` on those pull requests (#1844).
 #
 # - Cargo: one pull request for minor and patch releases and one for majors
 #   (0.x minors count as majors), each covering both lockfiles.
 # - Base images: one pull request.
 # - Web UI: one pull request for minor and patch releases and one for majors.
-# - Tooling: one pull request for everything else (the Workers, the workerd
-#   guests' build tooling, the small npm tool directories, the plugin SDKs
-#   and GitHub Actions), every update type included.
+# - Tooling: one pull request per ecosystem for everything else, every
+#   update type included: npm (the Workers, the workerd guests' build
+#   tooling, the small tool directories and the TypeScript plugin SDK),
+#   TypeDoc's packages, the Python plugin SDK (uv) and GitHub Actions.
 # - The email notifier's bundle: one pull request, since a change there
 #   needs `npm run build` before the modules drift check passes.
 #
 # The rounds run on different days so they don't queue up behind each other.
-multi-ecosystem-groups:
-  tooling:
-    schedule:
-      interval: weekly
-      day: wednesday
-
 updates:
   - package-ecosystem: cargo
     # fuzz/ is its own workspace with its own lockfile. Listing it here moves
@@ -107,80 +104,40 @@ updates:
         patterns:
           - "*"
 
-  # The Cloudflare Workers: the diagnostics collector, the hosted demo
-  # (Containers library), the bookclerk.app website and the global catalog.
-  # Their tooling (wrangler, @cloudflare/vitest-plugin,
-  # @cloudflare/workers-types, vitest and @vitest/coverage-v8, which peers on
-  # the exact vitest release) has to move together in all four lockfiles. A separate vitest group still let
-  # vitest and @vitest/coverage-v8 arrive in two pull requests that each
-  # failed `npm ci` (#1473 and #1476, #1687 and #1694); in the tooling group
-  # every package of a directory is resolved in one pull request.
+  # Build, type-check and test tooling in one pull request across these
+  # directories:
+  #
+  # - The Cloudflare Workers: the diagnostics collector, the hosted demo
+  #   (Containers library), the bookclerk.app website and the global
+  #   catalog. Their tooling (wrangler, @cloudflare/vitest-plugin,
+  #   @cloudflare/workers-types, vitest and @vitest/coverage-v8, which
+  #   peers on the exact vitest release) has to move together in all four
+  #   lockfiles. A vitest-only group still let vitest and @vitest/coverage-v8
+  #   arrive in two pull requests that each failed `npm ci` (#1473 and #1476,
+  #   #1687 and #1694); with one catch-all group every package of a
+  #   directory is resolved in one pull request.
+  # - Small tool directories: Lighthouse and axe-core for the website's CI
+  #   audit, Prettier and markdownlint for the `lint` check, and the Codecov
+  #   Bundle Analysis uploader.
+  # - The TypeScript plugin SDK (@bookclerk/plugin-sdk), whose dependencies
+  #   are all build and test tooling.
+  # - The first-party workerd guests. Their shipped modules/ import nothing
+  #   from npm at run time.
+  #
+  # Each ecosystem has a group of its own rather than one multi-ecosystem
+  # group: Dependabot ignores `@dependabot rebase` and `recreate` on a
+  # multi-ecosystem pull request, so one that conflicted with main after a
+  # merge-queue drop never got rebased and re-queued (#1844).
   - package-ecosystem: npm
     directories:
       - "/tools/diagnostics-collector"
       - "/tools/demo"
       - "/tools/site"
       - "/tools/catalog"
-    multi-ecosystem-group: tooling
-    patterns: ["*"]
-    # TypeScript is pinned in .tool-versions (docs/contributing/ci.md#tool-versions).
-    ignore:
-      - dependency-name: typescript
-    cooldown:
-      default-days: 7
-
-  # Small tool directories: Lighthouse and axe-core for the website's CI
-  # audit, Prettier and markdownlint for the `lint` check, and the Codecov
-  # Bundle Analysis uploader.
-  - package-ecosystem: npm
-    directories:
       - "/tools/site/audit"
       - "/tools/lint"
       - "/tools/codecov"
-    multi-ecosystem-group: tooling
-    patterns: ["*"]
-    # TypeScript is pinned in .tool-versions (docs/contributing/ci.md#tool-versions).
-    ignore:
-      - dependency-name: typescript
-    cooldown:
-      default-days: 7
-
-  # The TypeScript plugin SDK (@bookclerk/plugin-sdk), whose dependencies are
-  # all build and test tooling.
-  - package-ecosystem: npm
-    directory: "/packages/plugin-sdk"
-    multi-ecosystem-group: tooling
-    patterns: ["*"]
-    # TypeScript is pinned in .tool-versions (docs/contributing/ci.md#tool-versions).
-    ignore:
-      - dependency-name: typescript
-    cooldown:
-      default-days: 7
-
-  # TypeDoc, which builds the plugin SDK's and the web UI's API references,
-  # in packages of its own. TypeDoc drives the TypeScript compiler API and
-  # peers on TypeScript 6.0 at most, so these stay on TypeScript 6 while the
-  # rest of the repository follows the .tool-versions pin; a TypeScript 7
-  # bump here fails `npm ci` and held back whole groups (#1772, #1808).
-  # Lift the ignore, and fold these packages back into their projects
-  # (scripts/tool_versions.py TYPEDOC_DIRS), once a TypeDoc release peers on
-  # TypeScript 7.
-  - package-ecosystem: npm
-    directories:
-      - "/packages/plugin-sdk/typedoc"
-      - "/ui/typedoc"
-    multi-ecosystem-group: tooling
-    patterns: ["*"]
-    ignore:
-      - dependency-name: typescript
-        versions: [">=7"]
-    cooldown:
-      default-days: 7
-
-  # Type-check, build and test tooling of the first-party workerd guests.
-  # Their shipped modules/ import nothing from npm at run time.
-  - package-ecosystem: npm
-    directories:
+      - "/packages/plugin-sdk"
       - "/crates/bookclerk-plugins/optional/destination-b2"
       - "/crates/bookclerk-plugins/optional/destination-r2"
       - "/crates/bookclerk-plugins/optional/destination-s3"
@@ -199,19 +156,51 @@ updates:
       - "/crates/bookclerk-plugins/optional/source-chirp"
       - "/crates/bookclerk-plugins/optional/source-graphicaudio"
       - "/crates/bookclerk-plugins/optional/source-libro"
-    multi-ecosystem-group: tooling
-    patterns: ["*"]
+    schedule:
+      interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     # TypeScript is pinned in .tool-versions (docs/contributing/ci.md#tool-versions).
     ignore:
       - dependency-name: typescript
+    groups:
+      npm-tooling:
+        patterns:
+          - "*"
+
+  # TypeDoc, which builds the plugin SDK's and the web UI's API references,
+  # in packages of its own. TypeDoc drives the TypeScript compiler API and
+  # peers on TypeScript 6.0 at most, so these stay on TypeScript 6 while the
+  # rest of the repository follows the .tool-versions pin; a TypeScript 7
+  # bump here fails `npm ci` and held back whole groups (#1772, #1808).
+  # Lift the ignore, and fold these packages back into their projects
+  # (scripts/tool_versions.py TYPEDOC_DIRS), once a TypeDoc release peers on
+  # TypeScript 7.
+  - package-ecosystem: npm
+    directories:
+      - "/packages/plugin-sdk/typedoc"
+      - "/ui/typedoc"
+    schedule:
+      interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    ignore:
+      - dependency-name: typescript
+        versions: [">=7"]
+    groups:
+      typedoc:
+        patterns:
+          - "*"
 
   # The email notifier bundles React and React Email (and builds with
   # esbuild) into its committed modules/index.js, so most updates here need
   # `npm run build` in that directory before the modules drift check passes
   # (#1692). It has a pull request of its own, so that one doesn't hold
-  # back the tooling round.
+  # back the npm-tooling round.
   - package-ecosystem: npm
     directory: "/crates/bookclerk-plugins/optional/notifier-email"
     schedule:
@@ -232,10 +221,16 @@ updates:
   # dependencies; uv.lock pins its dev and docs extras.
   - package-ecosystem: uv
     directory: "/packages/plugin-sdk-python"
-    multi-ecosystem-group: tooling
-    patterns: ["*"]
+    schedule:
+      interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    groups:
+      python-sdk:
+        patterns:
+          - "*"
 
   # Action pins. Every update type, digest-only ones included: a re-tagged
   # release (same version, new commit) is not a minor or patch update, so a
@@ -243,10 +238,16 @@ updates:
   # (#1696 and #1697 for two actions of one repository).
   - package-ecosystem: github-actions
     directory: "/"
-    multi-ecosystem-group: tooling
-    patterns: ["*"]
+    schedule:
+      interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
 
   # Web UI bundled into ui/dist and served by bookclerkd. Its own round,
   # because UI updates can change the visual baselines.
