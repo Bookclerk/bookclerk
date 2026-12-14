@@ -212,7 +212,7 @@ artifacts = ["bookclerk"]
 
 [targets.metadata_editions_reply]
 crate = "bookclerk-plugin-abi"
-boundary = "One MetadataProvider.editions reply: no more groups than identifiers asked about, each answering a distinct asked identifier, bounded valid work and other identifiers, and at most a bounded number of editions, each in a wanted carrier with at least one valid identifier"
+boundary = "One MetadataProvider.editions reply: no more groups than identifiers asked about, each answering a distinct asked identifier, bounded valid work and other identifiers, and at most a bounded number of editions, each in a wanted carrier with at least one valid identifier and a finite rating if any"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]

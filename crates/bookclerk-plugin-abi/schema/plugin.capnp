@@ -4298,7 +4298,8 @@ struct MetadataRecord {
   credits @15 :List(Credit);
   # Series the work belongs to.
   seriesEntries @16 :List(SeriesEntry);
-  # Aggregate rating when the provider publishes one.
+  # Aggregate rating when the provider publishes one; a finite number
+  # (the host refuses an `editions` reply carrying NaN or an infinity).
   ratingOverall @17 :Float64 $optional;
   # Number of ratings behind `ratingOverall` when known.
   ratingCount @18 :UInt32 $optional;
