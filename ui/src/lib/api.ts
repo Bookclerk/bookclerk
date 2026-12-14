@@ -13,7 +13,14 @@ export type AcquireStatus = "not_acquired" | "queued" | "downloading" | "acquire
  * Primary authenticated SPA views mirrored in the URL path.
  */
 export type AppView =
-  "discover" | "library" | "accounts" | "wishlist" | "taste" | "status" | "settings";
+  | "discover"
+  | "library"
+  | "accounts"
+  | "wishlist"
+  | "taste"
+  | "status"
+  | "observability"
+  | "settings";
 /**
  * Session role returned by the daemon auth APIs.
  */
@@ -3378,6 +3385,102 @@ export interface LibraryStatusResponse extends NodesResponse {
  */
 export async function fetchLibraryStatus(): Promise<LibraryStatusResponse> {
   const res = await fetch("/api/library-status", { credentials: "include" });
+  return parseJson(res);
+}
+
+/** One cell of an observability answer: text (times are RFC 3339 UTC), a number, a boolean or null. */
+export type ObservabilityCell = string | number | boolean | null;
+
+/** The rows one observability query answered. */
+export interface ObservabilityAnswer {
+  /** Column names in result order. */
+  columns: string[];
+  /** The rows, one cell per column. */
+  rows: ObservabilityCell[][];
+  /** Whether rows were left out: more matched than asked for, or the answer did not fit. */
+  truncated: boolean;
+}
+
+/** Another node whose last minutes (rows not yet in files) an answer lacks, and why. */
+export interface ObservabilityPartialNode {
+  /** The node's id; `*` when the other nodes could not be listed. */
+  node: string;
+  /** Why its rows are missing. */
+  reason: string;
+}
+
+/** `POST /api/observability/query`: the store's answer. */
+export interface ObservabilityQueryResponse extends ObservabilityAnswer {
+  /** The store that answered, by destination name. */
+  store: string;
+  /** Other nodes whose last minutes the answer lacks. */
+  partial: ObservabilityPartialNode[];
+}
+
+/** `GET /api/observability/traces/{trace_id}`: one trace's spans and logs. */
+export interface ObservabilityTraceResponse {
+  /** The store that answered, by destination name. */
+  store: string;
+  /** The trace's spans (every column), oldest first. */
+  spans: ObservabilityAnswer;
+  /** The log records written inside the trace (every column), oldest first. */
+  logs: ObservabilityAnswer;
+  /** Other nodes whose last minutes the answer lacks. */
+  partial: ObservabilityPartialNode[];
+}
+
+/** What `POST /api/observability/query` reads. */
+export interface ObservabilityQueryRequest {
+  /** One SQL `SELECT` over `logs`, `spans` and `metrics`. */
+  sql: string;
+  /** RFC 3339 time of the oldest record to read; an hour ago when left out. */
+  start?: string;
+  /** RFC 3339 time to read up to (exclusive); no limit when left out. */
+  end?: string;
+  /** Most rows to answer, 1 to 10000; 1000 when left out. */
+  max_rows?: number;
+}
+
+/**
+ * Runs one read-only SQL query on this library's observability store.
+ * Only the operator, the Owner and Administrators may.
+ *
+ * @param request - The SQL and the range it reads.
+ * @param signal - Aborts the request.
+ * @returns The columns and rows, and which nodes' last minutes are missing.
+ */
+export async function queryObservability(
+  request: ObservabilityQueryRequest,
+  signal?: AbortSignal,
+): Promise<ObservabilityQueryResponse> {
+  const res = await fetch("/api/observability/query", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+    signal,
+  });
+  return parseJson(res);
+}
+
+/**
+ * Reads one trace's spans and the log records written inside it.
+ *
+ * @param traceId - 32 hex digits.
+ * @param start - RFC 3339 time of the oldest record to read; a day ago when left out.
+ * @param signal - Aborts the request.
+ * @returns The trace's spans and logs.
+ */
+export async function fetchObservabilityTrace(
+  traceId: string,
+  start?: string,
+  signal?: AbortSignal,
+): Promise<ObservabilityTraceResponse> {
+  const query = start ? `?start=${encodeURIComponent(start)}` : "";
+  const res = await fetch(`/api/observability/traces/${encodeURIComponent(traceId)}${query}`, {
+    credentials: "include",
+    signal,
+  });
   return parseJson(res);
 }
 

@@ -48,6 +48,11 @@ paths = ["third_party/sentencepiece-lite/**"]
 package = "bookclerkd"
 paths = ["crates/bookclerk-integrations/src/portal/**"]
 
+# The store's tests run the web app's built-in observability dashboards.
+[[test_input]]
+package = "bookclerk-plugin-observability-store"
+paths = ["ui/src/lib/observability-dashboards.json"]
+
 # The installed-upgrade test packages two versions of the native echo guest.
 [[test_input]]
 package = "bookclerkd"
@@ -185,6 +190,8 @@ paths = [
     "fuzz/oracles/observability_store_query.rs",
     "fuzz/corpus/observability_store_key/**",
     "fuzz/oracles/observability_store_key.rs",
+    "fuzz/corpus/observability_attribute/**",
+    "fuzz/oracles/observability_attribute.rs",
 ]
 
 [[test_input]]

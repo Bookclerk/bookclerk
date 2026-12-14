@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { navLinksForRole, showStatusNav } from "./nav";
+import { navLinksForRole, showObservabilityNav, showStatusNav } from "./nav";
 
 describe("showStatusNav", () => {
   it("follows the session's administers_nodes when the server sends it", () => {
@@ -26,5 +26,14 @@ describe("navLinksForRole", () => {
 
   it("leaves Status out for a member who owns none", () => {
     expect(navLinksForRole("member", false).map((link) => link.id)).not.toContain("status");
+  });
+
+  it("adds Observability for the operator, Owners and Administrators only", () => {
+    for (const role of ["operator", "owner", "administrator"] as const) {
+      expect(navLinksForRole(role).map((link) => link.id)).toContain("observability");
+      expect(showObservabilityNav(role)).toBe(true);
+    }
+    expect(navLinksForRole("member", true).map((link) => link.id)).not.toContain("observability");
+    expect(showObservabilityNav(undefined)).toBe(false);
   });
 });

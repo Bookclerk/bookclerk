@@ -2152,6 +2152,8 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
                 "/accounts",
                 // The Status page. `/status` stays the legacy JSON route.
                 "/library-status",
+                // The Observability page (logs, traces and metrics).
+                "/observability",
                 "/settings",
                 // Join a library: the owner's consent page and the
                 // joining install's callback.

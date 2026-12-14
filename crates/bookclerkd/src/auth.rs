@@ -9272,6 +9272,17 @@ pub(crate) mod tests {
         );
         let body = page.into_body().collect().await.unwrap().to_bytes();
         assert!(String::from_utf8_lossy(&body).contains("<title>SPA</title>"));
+        let observability = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/observability")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(observability.status(), StatusCode::OK);
         // HTML straight from the build gets the policy; other files don't.
         std::fs::write(dist.path().join("theme-init.js"), "void 0;").unwrap();
         for (uri, html) in [("/index.html", true), ("/theme-init.js", false)] {

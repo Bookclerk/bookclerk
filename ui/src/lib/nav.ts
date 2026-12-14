@@ -36,9 +36,23 @@ export function showStatusNav(role?: AuthRole, administersNodes?: boolean): bool
 }
 
 /**
+ * Whether the Observability page is available: to the operator, Owners
+ * and Administrators, since stored logs and traces can name anyone in the
+ * library.
+ *
+ * @param role - Effective session role.
+ * @returns True when Observability appears in the nav and may be opened.
+ */
+export function showObservabilityNav(role?: AuthRole): boolean {
+  return role === "operator" || role === "owner" || role === "administrator";
+}
+
+/**
  * Primary nav links for an effective role (Settings always included).
  *
- * @param role - Effective session role; Status is added for node administrators.
+ * @param role - Effective session role; Status is added for node
+ *   administrators, Observability for the operator, Owners and
+ *   Administrators.
  * @param administersNodes - The session's `administers_nodes`, if sent.
  * @returns Nav link ids and labels.
  */
@@ -48,5 +62,6 @@ export function navLinksForRole(
 ): { id: AppView; label: string }[] {
   const links = [...BASE_LINKS];
   if (showStatusNav(role, administersNodes)) links.push({ id: "status", label: "Status" });
+  if (showObservabilityNav(role)) links.push({ id: "observability", label: "Observability" });
   return [...links, { id: "settings", label: "Settings" }];
 }

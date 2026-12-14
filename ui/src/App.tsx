@@ -43,7 +43,7 @@ import {
 } from "@/lib/routes";
 import { EntityNavContext } from "@/lib/entityNav";
 import { canListenAs } from "@/lib/desktop";
-import { showStatusNav } from "@/lib/nav";
+import { showObservabilityNav, showStatusNav } from "@/lib/nav";
 import { setPricesVisible } from "@/lib/pricesVisible";
 import { warmPageImages } from "@/lib/pageImageWarm";
 import type { SettingsTab } from "@/components/SettingsPage";
@@ -70,6 +70,9 @@ const SettingsPage = lazy(() =>
 );
 const StatusPage = lazy(() =>
   import("@/components/StatusPage").then((m) => ({ default: m.StatusPage })),
+);
+const ObservabilityPage = lazy(() =>
+  import("@/components/ObservabilityPage").then((m) => ({ default: m.ObservabilityPage })),
 );
 const TastePage = lazy(() =>
   import("@/components/TastePage").then((m) => ({ default: m.TastePage })),
@@ -570,6 +573,8 @@ export default function App() {
     );
   } else if (view === "status" && showStatusNav(role, session.administers_nodes)) {
     page = <StatusPage onLogout={onLogout} nav={nav} role={role} />;
+  } else if (view === "observability" && showObservabilityNav(role)) {
+    page = <ObservabilityPage onLogout={onLogout} nav={nav} role={role} />;
   }
   if (entity) {
     // A new identity (sign-in or impersonation) reads the page afresh.
