@@ -525,7 +525,9 @@ pub(crate) async fn wish_series(
 }
 
 /// Admits the library's follow check, claimable after `delay`; a check
-/// already waiting takes this one's place.
+/// already waiting takes this one's place, brought forward when it was due
+/// later (a young title's delayed check must not hold back a follow
+/// change's prompt one).
 ///
 /// # Errors
 ///
@@ -540,7 +542,7 @@ pub(crate) async fn enqueue_follow_check(
         .then(|| chrono::Duration::from_std(delay).ok())
         .flatten()
         .map(|d| Utc::now() + d);
-    admit(
+    let admitted = admit(
         state,
         EnqueueJobSpec {
             kind: JobKind::FollowCheck,
@@ -554,7 +556,21 @@ pub(crate) async fn enqueue_follow_check(
             run_after,
         },
     )
-    .await
+    .await?;
+    if let AdmitJob::Duplicate(id) = &admitted {
+        // Best effort: a failed move leaves the waiting check at its own
+        // time, which still runs this one's work.
+        let due = run_after.unwrap_or_else(Utc::now);
+        if let Err(err) = state
+            .library_snapshot()
+            .await
+            .advance_pending_job(id, due)
+            .await
+        {
+            warn!(error = %err, "a waiting follow check could not be brought forward");
+        }
+    }
+    Ok(admitted)
 }
 
 /// Queues a check after a follow changed or a fill listed titles. Best

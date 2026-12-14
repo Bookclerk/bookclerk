@@ -1,6 +1,6 @@
 //! Durable job-queue methods on [`LibraryStore`].
 
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use sea_orm::{
     sea_query::{Expr, Query},
     ActiveModelTrait,
@@ -405,6 +405,52 @@ impl LibraryStore {
                 None => return Ok(woken),
             }
         }
+    }
+
+    /// Brings a pending job's `run_after` forward to `run_after` when it
+    /// is due later than that; a job due sooner, or one no longer pending,
+    /// is left alone.
+    ///
+    /// A compare-and-swap on `state = 'pending'` and the generation it read,
+    /// which it bumps, so a job claimed meanwhile is never rescheduled.
+    ///
+    /// # Returns
+    ///
+    /// `true` when this write moved the job forward.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when the read or the write fails.
+    pub async fn advance_pending_job(&self, id: &str, run_after: DateTime<Utc>) -> Result<bool> {
+        let Some(job) = self.get_job(id).await? else {
+            return Ok(false);
+        };
+        if job.state != JobState::Pending || job.run_after <= run_after {
+            return Ok(false);
+        }
+        let res = self
+            .exec_bumped(
+                jobs::Entity::update_many()
+                    .col_expr(
+                        jobs::Column::RunAfter,
+                        sea_orm::sea_query::Expr::value(run_after.to_rfc3339()),
+                    )
+                    .col_expr(
+                        jobs::Column::LeaseGeneration,
+                        sea_orm::sea_query::Expr::value(job.lease_generation + 1),
+                    )
+                    .col_expr(
+                        jobs::Column::UpdatedAt,
+                        sea_orm::sea_query::Expr::value(now_str()),
+                    )
+                    .filter(jobs::Column::Id.eq(id))
+                    .filter(jobs::Column::State.eq(JobState::Pending.as_str()))
+                    .filter(jobs::Column::LeaseGeneration.eq(job.lease_generation)),
+                LiveTopic::Jobs,
+                Bump::Always,
+            )
+            .await?;
+        Ok(res == 1)
     }
 
     /// Replaces the payload of a pending job read at `lease_generation`.

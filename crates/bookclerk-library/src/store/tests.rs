@@ -3213,6 +3213,39 @@ async fn suspend_job_commits_checkpoint_and_stale_fence_cannot() {
     assert!(!store.suspend_job(&fence, &checkpoint, wake).await.unwrap());
 }
 
+/// A pending job is brought forward to an earlier time, never pushed back,
+/// and a claimed job is left alone.
+#[tokio::test]
+async fn a_pending_job_is_brought_forward_but_never_back() {
+    let store = kit_store().await;
+    let later = chrono::Utc::now() + chrono::Duration::minutes(10);
+    let created = store
+        .enqueue_job(EnqueueJobSpec {
+            kind: JobKind::Acquire,
+            payload: JobPayload::default(),
+            priority: 0,
+            max_attempts: 3,
+            max_pending: 8,
+            run_after: Some(later),
+        })
+        .await
+        .unwrap();
+    let EnqueueOutcome::Created { id } = created else {
+        panic!("expected created: {created:?}");
+    };
+    let farther = later + chrono::Duration::minutes(5);
+    assert!(!store.advance_pending_job(&id, farther).await.unwrap());
+    let soon = chrono::Utc::now() + chrono::Duration::seconds(2);
+    assert!(store.advance_pending_job(&id, soon).await.unwrap());
+    let job = store.get_job(&id).await.unwrap().unwrap();
+    assert!(job.run_after <= soon);
+    assert!(!store.advance_pending_job(&id, soon).await.unwrap());
+    assert!(!store
+        .advance_pending_job("no-such-job", soon)
+        .await
+        .unwrap());
+}
+
 /// A deferred job waits as `pending` with its reason, spends no attempt,
 /// drops any checkpoint, and a stale fence cannot defer it.
 #[tokio::test]

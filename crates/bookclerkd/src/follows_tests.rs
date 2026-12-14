@@ -603,3 +603,43 @@ async fn a_linked_follower_hears_of_a_title_once_across_libraries() {
         1
     );
 }
+
+/// A young title's delayed check does not hold back a prompt one: the
+/// waiting check comes forward, and a later admission never pushes it back.
+#[tokio::test]
+async fn a_prompt_check_brings_a_delayed_one_forward() {
+    use bookclerk_library::JobTrigger;
+
+    use crate::jobs::AdmitJob;
+
+    let (state, _app, library) = crate::auth::tests::phase2_harness(TOKEN).await;
+    let delayed =
+        crate::follows::enqueue_follow_check(&state, JobTrigger::Api, crate::follows::NOTICE_WAIT)
+            .await
+            .expect("admit");
+    let AdmitJob::Created(id) = delayed else {
+        panic!("expected a new check: {delayed:?}");
+    };
+    let waiting = library.get_job(&id).await.expect("read").expect("job");
+    assert!(waiting.run_after > chrono::Utc::now() + chrono::Duration::minutes(9));
+
+    let prompt = crate::follows::enqueue_follow_check(
+        &state,
+        JobTrigger::Api,
+        crate::follows::CHECK_DEBOUNCE,
+    )
+    .await
+    .expect("admit");
+    assert!(
+        matches!(&prompt, AdmitJob::Duplicate(dup) if *dup == id),
+        "{prompt:?}"
+    );
+    let moved = library.get_job(&id).await.expect("read").expect("job");
+    assert!(moved.run_after < chrono::Utc::now() + chrono::Duration::minutes(2));
+
+    crate::follows::enqueue_follow_check(&state, JobTrigger::Api, crate::follows::NOTICE_WAIT)
+        .await
+        .expect("admit");
+    let kept = library.get_job(&id).await.expect("read").expect("job");
+    assert_eq!(kept.run_after, moved.run_after);
+}
