@@ -41,8 +41,11 @@ tv = _load("tool_versions", ROOT / "scripts" / "tool_versions.py")
 
 #: Fixed clock, pins and cooldown for replay.
 NOW = datetime(2026, 10, 30, tzinfo=timezone.utc)
-CURRENT = {"uv": "0.13.6", "cargo-nextest": "0.9.146", "rust": "1.99.0", "playwright": "1.65.1", "typescript": "6.0.3"}
+CURRENT = {"uv": "0.13.6", "cargo-nextest": "0.9.146", "rust": "1.99.0", "playwright": "1.65.1", "typescript": "7.0.1"}
 COOLDOWN_DAYS = 7
+
+#: Tools whose majors move by hand: the bump stays within the pinned major.
+MAJORS_BY_HAND = {"typescript"}
 
 #: Fragments mutations splice in: JSON, version and date syntax.
 FRAGMENTS = [
@@ -123,6 +126,8 @@ def expected(tool: str, raw: bytes) -> str | None | type:
             return tv.ToolVersionsError
         if stamp > cutoff:
             continue
+        if tool in MAJORS_BY_HAND and version[0] != _exact(CURRENT[tool])[0]:
+            continue
         if best is None or version > best:
             best, best_text = version, tag[len(prefix):]
     if best is None or best <= _exact(CURRENT[tool]):
@@ -164,13 +169,17 @@ class CorpusTests(unittest.TestCase):
             "rust__typical": "1.99.1",
             # v1.66.0 is inside the cooldown; the unprefixed 1.65.3 tag and the beta don't count.
             "playwright__typical": "1.65.2",
-            # 7.0.3 is inside the cooldown; the beta and the unprefixed tag don't count.
+            # 7.0.3 is inside the cooldown, 8.0.0 is a new major (moved by hand),
+            # and the beta and the unprefixed tag don't count.
             "typescript__typical": "7.0.2",
         }
         for name, tool, raw in corpus():
             if name in outcomes:
                 with self.subTest(case=name):
                     self.assertEqual(run(tool, raw), outcomes[name])
+
+    def test_majors_by_hand_match_the_script(self) -> None:
+        self.assertEqual(MAJORS_BY_HAND, {t.name for t in tv.TOOLS if not t.bump_majors})
 
     def test_oversized_listing_is_refused(self) -> None:
         self.assertIs(run("uv", b"[" + b" " * tv.MAX_RELEASES_BYTES + b"]"), tv.ToolVersionsError)

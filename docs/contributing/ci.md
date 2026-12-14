@@ -808,7 +808,10 @@ three move in one pull request. A new Chromium can render some screenshots
 differently; approve them in the visual comment, and the pull request lands.
 For TypeScript it rewrites the pin in every `TYPESCRIPT_DIRS` `package.json`
 and regenerates each lockfile the same way, so the whole repository moves to
-a new TypeScript in one pull request.
+a new TypeScript in one pull request. It takes only releases in the pinned
+major: a TypeScript major, like a Node.js major, moves by hand, because it
+can break peer ranges and compiler options, and one directory's failed
+`npm install` would hold back every tool's bump that day.
 For Rust it also rewrites `rust-toolchain.toml`. It
 opens one pull request for every tool due that day, on the
 `deps/tool-versions` branch, with the
@@ -823,8 +826,8 @@ opens one pull request for every tool due that day, on the
 > lives in packages of its own, `packages/plugin-sdk/typedoc/` and
 > `ui/typedoc/` (`TYPEDOC_DIRS`), on TypeScript 6, and loads the TypeScript
 > beside it, so the references build on TypeScript 6 from sources the
-> projects type-check on the pinned TypeScript. `npm run docs` installs that
-> package and runs TypeDoc from it. Dependabot keeps those two packages below
+> projects type-check on the pinned TypeScript. `npm run docs:install`
+> installs that package and `npm run docs` runs TypeDoc from it. Dependabot keeps those two packages below
 > TypeScript 7. Once a TypeDoc release accepts the pinned major, fold them
 > back into their projects and drop the ignore.
 

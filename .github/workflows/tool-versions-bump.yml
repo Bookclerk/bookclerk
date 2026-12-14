@@ -14,7 +14,9 @@
 #   conflict on .tool-versions) with the automation App token and turn on
 #   auto-merge, so the merge queue lands it once the PR's required checks pass.
 #
-# Node.js majors are a decision, so `nodejs` is bumped by hand.
+# Node.js majors are a decision, so `nodejs` is bumped by hand; so are
+# TypeScript majors (the workflow takes only TypeScript releases in the
+# pinned major).
 #
 # The App token is required: the organization does not let GITHUB_TOKEN open
 # pull requests, and pushes made with GITHUB_TOKEN would not start CI on the
@@ -86,9 +88,11 @@ jobs:
             else
               python3 scripts/tool_versions.py apply "$tool" "$version"
             fi
-            while IFS= read -r npm_dir; do
-              npm install --package-lock-only --ignore-scripts --no-audit --no-fund --prefix "$npm_dir"
-            done < <(python3 scripts/tool_versions.py npm-dirs "$tool")
+            # Read the list first, so a failure of the script fails the step.
+            npm_dirs="$(python3 scripts/tool_versions.py npm-dirs "$tool")"
+            for npm_dir in $npm_dirs; do
+              npm install --package-lock-only --ignore-scripts --no-audit --no-fund --prefix "$npm_dir" </dev/null
+            done
             summary="${summary:+$summary, }${tool} ${version}"
           done
           git diff --stat

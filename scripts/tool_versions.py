@@ -30,7 +30,8 @@ Usage:
     regenerates those directories' lockfiles after ``apply``.
 ``tool_versions.py select <tool> --releases FILE [--cooldown-days N]``
     Prints the newest release older than the cooldown that is newer than the
-    pin. Exits 2 when there is none.
+    pin (within the pinned major for a tool whose majors move by hand).
+    Exits 2 when there is none.
 ``tool_versions.py prune-rust``
     Uninstalls every rustup toolchain except the pinned ``rust`` one. CI
     runs it after installing the pin: runner images preinstall other
@@ -150,6 +151,9 @@ class Tool:
         npm_packages: npm packages pinned to exactly the tool's version in
             each ``npm_dirs`` entry's ``package.json`` (as dependencies or
             overrides).
+        bump_majors: Whether the bump workflow may take a new major release;
+            when ``False`` it stays within the pinned major and majors move
+            by hand.
     """
 
     name: str
@@ -160,6 +164,7 @@ class Tool:
     image_tag: str = "{version}"
     npm_dirs: tuple[str, ...] = ()
     npm_packages: tuple[str, ...] = ()
+    bump_majors: bool = True
 
     def image_ref(self, version: str) -> str | None:
         """Names the tool's image at ``version``.
@@ -183,7 +188,10 @@ class Tool:
 #: override in ``ui/`` move together.
 #: TypeScript is one version across every npm directory that type-checks
 #: (``TYPESCRIPT_DIRS``); only TypeDoc's own directories differ
-#: (``TYPEDOC_DIRS``).
+#: (``TYPEDOC_DIRS``). Its majors move by hand: a new major has broken peer
+#: ranges and compiler options (TypeScript 7 dropped ``baseUrl``), and a bump
+#: that fails ``npm install`` in one directory would hold back every tool's
+#: bump that day.
 TOOLS = (
     Tool("nodejs", MAJOR_VERSION, None, "", None),
     Tool("uv", EXACT_VERSION, "astral-sh/uv", "", "ghcr.io/astral-sh/uv"),
@@ -207,6 +215,7 @@ TOOLS = (
         None,
         npm_dirs=TYPESCRIPT_DIRS,
         npm_packages=("typescript",),
+        bump_majors=False,
     ),
 )
 
@@ -271,7 +280,8 @@ def select_release(tool: Tool, raw: bytes, current: str, now: datetime, cooldown
 
     Only published, non-prerelease releases whose tag is the tool's prefix and
     an exact version, published at least ``cooldown_days`` before ``now``,
-    count. Anything else in the listing is skipped; a listing that is not the
+    and, for a tool whose majors move by hand, in the pinned major, count.
+    Anything else in the listing is skipped; a listing that is not the
     expected shape is refused.
 
     Args:
@@ -317,6 +327,8 @@ def select_release(tool: Tool, raw: bytes, current: str, now: datetime, cooldown
         except ValueError as err:
             raise ToolVersionsError(f"release {tag!r} has no valid published_at") from err
         if published_at > cutoff:
+            continue
+        if not tool.bump_majors and _version_key(version)[0] != _version_key(current)[0]:
             continue
         if best is None or _version_key(version) > _version_key(best):
             best = version
