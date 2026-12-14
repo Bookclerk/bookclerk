@@ -1329,7 +1329,7 @@ To connect an agent:
    its model provider receive what it reads. Press **Allow**.
 
 Access tokens last an hour and the agent refreshes them; the connection
-ends after 7 days, when you revoke it on **Connected agents** (`/agents`),
+ends 90 days after you approve it, when you revoke it on **Connected agents** (`/agents`),
 when an owner signs everyone out, or within 5 minutes of leaving the
 organization. A revoke or a sign-out stops the agent on its next request,
 even with a token that hasn't expired. A connection still being approved

@@ -5,7 +5,7 @@
  * on `@cloudflare/workers-oauth-provider`: clients identify themselves with
  * a Client ID Metadata Document (no dynamic registration), a member approves
  * them on a consent page after the dashboard's usual GitHub sign-in, and
- * the library issues one-hour access tokens and seven-day refresh tokens,
+ * the library issues one-hour access tokens and 90-day refresh tokens,
  * stored hashed in `OAUTH_KV`. GitHub tokens never leave the sign-in: the
  * agent only ever holds this Worker's tokens.
  *
@@ -52,8 +52,13 @@ import type { SealedStore } from "./sealed-reports.ts";
 /** Access token lifetime, in seconds. */
 export const ACCESS_TOKEN_SECONDS = 3600;
 
-/** Refresh token lifetime (absolute), in seconds. */
-export const REFRESH_TOKEN_SECONDS = 7 * 24 * 3600;
+/**
+ * Refresh token lifetime, in seconds, counted from the approval: rotating a
+ * refresh token does not extend it, so a connection always ends 90 days
+ * after the member approved it. The library's `refreshTokenIdleTTL` is left
+ * unset because it slides the expiry on every refresh, with no cap.
+ */
+export const REFRESH_TOKEN_SECONDS = 90 * 24 * 3600;
 
 /** How long a membership answer is reused, in ms. */
 export const MEMBERSHIP_CACHE_MS = 5 * 60_000;
