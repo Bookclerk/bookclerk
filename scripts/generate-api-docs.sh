@@ -25,6 +25,8 @@
 #   CARGO_TARGET_DIR - Cargo target directory (default from .cargo/config.toml /
 #                      $CARGO_TARGET_DIR). Rustdoc uses ${CARGO_TARGET_DIR:-target}/doc-ci
 #                      so artifacts participate in the normal CI cargo cache.
+#   CI_CARGO_MESSAGE_FORMAT - Passed to cargo doc as --message-format (set by
+#                      CI's cache step to record the units it builds).
 #   BOOKCLERK_DOC_PYTHON - Python interpreter (default: python3).
 #   SKIP_RUST / SKIP_TS / SKIP_PYTHON - Set to 1 to skip a language backend.
 #
@@ -96,10 +98,17 @@ TS_OUT="$OUT_ROOT/typescript"
 UI_OUT="$OUT_ROOT/ui"
 PY_OUT="$OUT_ROOT/python"
 
-# Prefer the workspace cargo target so Swatinem rust-cache covers rustdoc.
+# Inside the workspace cargo target, so CI's dependency cache covers the
+# dependencies rustdoc checks (docs/contributing/ci.md#caches).
 CARGO_TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
 DOC_TARGET="${CARGO_TARGET}/doc-ci"
 mkdir -p "$DOC_TARGET"
+# Set by that cache step: the builds report their units in this format so
+# the cache keeps them (scripts/cargo_cache.py).
+MESSAGE_FORMAT=()
+if [[ -n "${CI_CARGO_MESSAGE_FORMAT:-}" ]]; then
+  MESSAGE_FORMAT=(--message-format "$CI_CARGO_MESSAGE_FORMAT")
+fi
 
 PUBLISH_CRATES=(bookclerk-plugin-abi bookclerk-plugin-manifest bookclerk-plugin-sdk)
 
@@ -138,7 +147,7 @@ if [[ "$RUN_RUST" -eq 1 ]]; then
       cargo doc --workspace --exclude bookclerk-plugin-abi \
         --exclude bookclerk-plugin-manifest --exclude bookclerk-plugin-sdk \
         --exclude bookclerk-desktop \
-        --no-deps --all-features --target-dir "$DOC_TARGET"
+        --no-deps --all-features --target-dir "$DOC_TARGET" "${MESSAGE_FORMAT[@]+"${MESSAGE_FORMAT[@]}"}"
   else
     ARGS=()
     for p in "${RUST_PACKAGES[@]}"; do
@@ -151,7 +160,7 @@ if [[ "$RUN_RUST" -eq 1 ]]; then
     done
     if [[ ${#ARGS[@]} -gt 0 ]]; then
       RUSTDOCFLAGS="$WORKSPACE_RUSTDOCFLAGS" \
-        cargo doc "${ARGS[@]}" --no-deps --all-features --target-dir "$DOC_TARGET"
+        cargo doc "${ARGS[@]}" --no-deps --all-features --target-dir "$DOC_TARGET" "${MESSAGE_FORMAT[@]+"${MESSAGE_FORMAT[@]}"}"
     fi
   fi
 
@@ -159,7 +168,7 @@ if [[ "$RUN_RUST" -eq 1 ]]; then
     echo "==> rustdoc (publish crates: deny broken links + crate docs)"
     RUSTDOCFLAGS="${RUSTDOCFLAGS:-} -D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links -D rustdoc::redundant_explicit_links -D rustdoc::invalid_html_tags -D rustdoc::bare_urls -D rustdoc::invalid_codeblock_attributes -D rustdoc::missing_crate_level_docs" \
       cargo doc -p bookclerk-plugin-abi -p bookclerk-plugin-manifest \
-        -p bookclerk-plugin-sdk --no-deps --all-features --target-dir "$DOC_TARGET"
+        -p bookclerk-plugin-sdk --no-deps --all-features --target-dir "$DOC_TARGET" "${MESSAGE_FORMAT[@]+"${MESSAGE_FORMAT[@]}"}"
   fi
 
   rm -rf "$RUST_OUT"
