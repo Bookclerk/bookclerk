@@ -45,10 +45,9 @@ on:
       - "crates/bookclerk-player-api/**"
       - "crates/bookclerk-observability/**"
       - "crates/bookclerk-plugins/optional/observability-store/**"
+      # Includes the run-fuzzers actions, whose Dockerfiles pin the image.
       - ".clusterfuzzlite/**"
       - ".github/workflows/cflite-*.yml"
-      # The run-fuzzers image is pinned in these actions' Dockerfiles.
-      - ".github/actions/cflite-*/**"
   workflow_dispatch:
 
 permissions:
@@ -141,7 +140,7 @@ jobs:
       # out (docs/contributing/fuzzing.md#artifact-lookups).
       - name: Run fuzzers
         id: run
-        uses: ./.github/actions/cflite-run-fuzzers
+        uses: ./.clusterfuzzlite/actions/run-fuzzers
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fuzz-seconds: 600

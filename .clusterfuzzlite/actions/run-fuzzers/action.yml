@@ -1,5 +1,5 @@
 # Pull-request fuzzing: the stock ClusterFuzzLite `run_fuzzers` action in the
-# same pinned run-fuzzers image as `cflite-private-run`, entered through
+# same pinned run-fuzzers image as `private-run`, entered through
 # `scripts/cflite_artifacts.py` so each corpus and coverage lookup is one
 # API request instead of a walk through every artifact in the repository
 # (docs/contributing/fuzzing.md#artifact-lookups). Output, crash upload and

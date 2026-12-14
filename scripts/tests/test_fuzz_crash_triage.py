@@ -19,6 +19,9 @@ from typing import Any, ClassVar
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
+# The two ClusterFuzzLite run actions: outside .github/, where Dependabot
+# can bump the run image their Dockerfiles pin.
+CFLITE_ACTIONS = ROOT / ".clusterfuzzlite" / "actions"
 FIXTURES = Path(__file__).resolve().parent / "fuzz_crash_fixtures"
 
 
@@ -274,18 +277,17 @@ class WorkflowTest(unittest.TestCase):
     def test_one_runner_image(self) -> None:
         """Triage reproduces in the image the fuzzers ran in, and pull
         requests fuzz in that image too (both patch the same methods)."""
-        github = ROOT / ".github"
         refs = set()
-        for name in ("cflite-run-fuzzers", "cflite-private-run"):
-            action = (github / "actions" / name / "action.yml").read_text(encoding="utf-8")
+        for name in ("run-fuzzers", "private-run"):
+            action = (CFLITE_ACTIONS / name / "action.yml").read_text(encoding="utf-8")
             self.assertIn("\n  image: Dockerfile\n", action, name)
             self.assertNotIn("docker://", action, name)
-            refs.add(_runner_ref(github / "actions" / name / "Dockerfile"))
+            refs.add(_runner_ref(CFLITE_ACTIONS / name / "Dockerfile"))
         self.assertEqual(len(refs), 1, refs)
-        workflow = (github / "workflows" / "cflite-batch.yml").read_text(encoding="utf-8")
+        workflow = (ROOT / ".github" / "workflows" / "cflite-batch.yml").read_text(encoding="utf-8")
         self.assertNotIn("clusterfuzzlite-run-fuzzers", workflow)
         self.assertIn(
-            "RUNNER_IMAGE=\"$(sed -n 's/^FROM //p' .github/actions/cflite-private-run/Dockerfile)\"",
+            "RUNNER_IMAGE=\"$(sed -n 's/^FROM //p' .clusterfuzzlite/actions/private-run/Dockerfile)\"",
             workflow,
         )
 
@@ -298,16 +300,19 @@ class WorkflowTest(unittest.TestCase):
             re.MULTILINE,
         )
         self.assertIsNotNone(builder)
-        runner = _runner_ref(ROOT / ".github" / "actions" / "cflite-private-run" / "Dockerfile")
+        runner = _runner_ref(CFLITE_ACTIONS / "private-run" / "Dockerfile")
         self.assertEqual(runner.split(":", 1)[1].split("@", 1)[0], builder.group(1))
         config = (ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
         docker = config.split("package-ecosystem: docker", 1)[1].split("package-ecosystem:", 1)[0]
-        for directory in ("/.clusterfuzzlite", "/.github/actions/cflite-run-fuzzers", "/.github/actions/cflite-private-run"):
+        for directory in ("/.clusterfuzzlite", "/.clusterfuzzlite/actions/run-fuzzers", "/.clusterfuzzlite/actions/private-run"):
             self.assertIn(f'      - "{directory}"\n', docker, directory)
         self.assertIn("base-images:\n        patterns:\n          - \"*\"", docker)
         pr = (ROOT / ".github" / "workflows" / "cflite-pr.yml").read_text(encoding="utf-8")
         self.assertIn('      - ".clusterfuzzlite/**"\n', pr)
-        self.assertIn('      - ".github/actions/cflite-*/**"\n', pr)
+        # Dependabot refuses a Docker update that changes a file under
+        # .github/, so nothing a base-images bump touches may live there.
+        for directory in re.findall(r'^      - "(/[^"]*)"$', docker, re.MULTILINE):
+            self.assertFalse(directory.startswith("/.github"), directory)
 
     def test_no_fuzzing_uses_the_unbounded_artifact_lookup(self) -> None:
         """The stock run_fuzzers action can page through every artifact."""
@@ -315,7 +320,7 @@ class WorkflowTest(unittest.TestCase):
             workflow = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
             self.assertNotIn("actions/run_fuzzers@", workflow, name)
         pr = (ROOT / ".github" / "workflows" / "cflite-pr.yml").read_text(encoding="utf-8")
-        self.assertEqual(pr.count("uses: ./.github/actions/cflite-run-fuzzers"), 1)
+        self.assertEqual(pr.count("uses: ./.clusterfuzzlite/actions/run-fuzzers"), 1)
         source = (ROOT / "scripts" / "fuzz-crash-triage.py").read_text(encoding="utf-8")
         self.assertIn("cflite_artifacts.install_in_image()", source)
 
@@ -323,7 +328,7 @@ class WorkflowTest(unittest.TestCase):
         """The stock run_fuzzers action logs crashes publicly."""
         workflow = (ROOT / ".github" / "workflows" / "cflite-batch.yml").read_text(encoding="utf-8")
         self.assertNotIn("actions/run_fuzzers@", workflow)
-        self.assertEqual(workflow.count("uses: ./.github/actions/cflite-private-run"), 3)
+        self.assertEqual(workflow.count("uses: ./.clusterfuzzlite/actions/private-run"), 3)
 
     def test_scheduled_builds_skip_the_public_build_check(self) -> None:
         """The build check prints each target's output to the job log."""
@@ -345,7 +350,7 @@ class WorkflowTest(unittest.TestCase):
 
     def test_timeout_inputs_are_kept(self) -> None:
         """ClusterFuzzLite drops timeout inputs unless told to keep them."""
-        action = (ROOT / ".github" / "actions" / "cflite-private-run" / "action.yml").read_text(encoding="utf-8")
+        action = (CFLITE_ACTIONS / "private-run" / "action.yml").read_text(encoding="utf-8")
         self.assertIn('REPORT_TIMEOUTS: "True"', action)
 
 

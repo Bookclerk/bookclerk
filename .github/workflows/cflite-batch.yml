@@ -7,7 +7,7 @@
 #
 # Job logs and artifacts of this public repository are readable by anyone, so
 # nothing about a crash is published in the clear (docs/contributing/fuzzing.md#fuzz-crash-triage):
-# - `batch` fuzzes through .github/actions/cflite-private-run, which keeps
+# - `batch` fuzzes through .clusterfuzzlite/actions/private-run, which keeps
 #   the fuzzer output and crash files in the workspace, and sends them only
 #   to the diagnostics collector as a sealed report
 #   (docs/adr/sealed-ci-reports.md): the job authenticates with its GitHub
@@ -77,7 +77,7 @@ jobs:
 
       - name: Run fuzzers (private output)
         id: fuzz
-        uses: ./.github/actions/cflite-private-run
+        uses: ./.clusterfuzzlite/actions/private-run
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fuzz-seconds: 2700
@@ -166,8 +166,8 @@ jobs:
         run: |
           set -euo pipefail
           # Same image (and so the same sanitizer runtime and symbolizer) the
-          # fuzzers ran in: the one .github/actions/cflite-private-run pins.
-          RUNNER_IMAGE="$(sed -n 's/^FROM //p' .github/actions/cflite-private-run/Dockerfile)"
+          # fuzzers ran in: the one .clusterfuzzlite/actions/private-run pins.
+          RUNNER_IMAGE="$(sed -n 's/^FROM //p' .clusterfuzzlite/actions/private-run/Dockerfile)"
           crashes="$RUNNER_TEMP/fuzz-crashes"
           triage="$RUNNER_TEMP/fuzz-triage"
           mkdir -p "$triage"
@@ -242,7 +242,7 @@ jobs:
           bad-build-check: false
 
       - name: Prune corpus
-        uses: ./.github/actions/cflite-private-run
+        uses: ./.clusterfuzzlite/actions/private-run
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           # A ceiling, not a duration: each target's merge stops when it
@@ -275,7 +275,7 @@ jobs:
           sanitizer: coverage
 
       - name: Coverage report
-        uses: ./.github/actions/cflite-private-run
+        uses: ./.clusterfuzzlite/actions/private-run
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fuzz-seconds: 600
