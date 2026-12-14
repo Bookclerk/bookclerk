@@ -347,7 +347,8 @@ and since when.
   as the upper bound of the duration bucket they fall in (5 ms to
   5 min). A minute keeps at most 96 series; units past that are counted
   as `overflow`.
-- **Failed units**: the last 30 that did not end `ok`.
+- **Failed units**: the last 30 that did not end `ok`, kept with the
+  minute they ended in.
 - **Slowest units**: the 20 slowest in the window.
 
 Each failed or slow unit carries its trace id and span id, so the ring's
@@ -360,7 +361,8 @@ registry index by its package name. Its strings are
 redacted again when the report is built.
 
 The section is at most 64 KiB; past that the oldest minutes are left out
-first. It is left out when no unit finished in the window.
+first, then the oldest failed and the least slow units, and `trimmed`
+says failed or slowest units were dropped. It is left out when no unit finished in the window.
 
 It is recorded only while report sharing is on, whether or not
 [observability](observability.md) is, at the cost of one short lock per
@@ -369,8 +371,10 @@ over while it was off are never added. A clock that steps back leaves
 out units dated past it.
 
 The collector keeps a report whose section is malformed, out of order,
-names a series twice in one minute or is over 128 Ki characters, without
-the section.
+has minutes closer than its interval, names a series twice in one minute,
+has durations that contradict each other (a 95th percentile past the
+longest unit), lists an `ok` unit as failed or is over 128 Ki
+characters, without the section.
 
 The dashboard shows the section on the report page. Triage and the MCP
 server's `get_report` read a summary: the ten busiest series and the

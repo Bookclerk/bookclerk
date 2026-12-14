@@ -1228,6 +1228,19 @@ function outcomeChip(outcome: string): SafeHtml | string {
 }
 
 /**
+ * The clock part of a Unix time in UTC, read after the `T` of its ISO form so
+ * an expanded year (`+275760-…`) cannot shift it.
+ *
+ * @param ms - Milliseconds since the Unix epoch.
+ * @param length - Characters to keep: 5 for `HH:MM`, 8 for `HH:MM:SS`.
+ * @returns The clock text, or "" when the time is not a valid date.
+ */
+function clockOf(ms: number, length: number): string {
+  const iso = isoTime(ms);
+  return iso.slice(iso.indexOf("T") + 1).slice(0, length);
+}
+
+/**
  * Rows of failed or slowest units.
  *
  * @param units - The units.
@@ -1238,7 +1251,7 @@ function unitRows(units: readonly TelemetryUnit[], empty: string): SafeHtml | Sa
   return units.length
     ? units.map(
         (u) =>
-          html`<tr><td class="num">${isoTime(u.end_unix_ms).slice(11, 19)}</td><td>${unitKind(u.kind)}</td><td class="mono">${u.op ?? ""}${u.status === undefined ? "" : ` ${u.status}`}</td><td class="mono">${u.plugin ?? ""}</td><td>${outcomeChip(u.outcome)}</td><td class="num">${fmtMs(u.duration_ms)}</td><td class="mono" title="${u.trace_id}">${u.trace_id.slice(0, 8)}</td></tr>`,
+          html`<tr><td class="num">${clockOf(u.end_unix_ms, 8)}</td><td>${unitKind(u.kind)}</td><td class="mono">${u.op ?? ""}${u.status === undefined ? "" : ` ${u.status}`}</td><td class="mono">${u.plugin ?? ""}</td><td>${outcomeChip(u.outcome)}</td><td class="num">${fmtMs(u.duration_ms)}</td><td class="mono" title="${u.trace_id}">${u.trace_id.slice(0, 8)}</td></tr>`,
       )
     : html`<tr><td colspan="7" class="empty">${empty}</td></tr>`;
 }
@@ -1260,7 +1273,7 @@ export function unitsPanel(payload: JsonObject): SafeHtml | string {
   const span =
     first === undefined || last === undefined
       ? "no units in the window"
-      : `${fmtTime(first)} to ${isoTime(last + t.interval_ms).slice(11, 16)} UTC`;
+      : `${fmtTime(first)} to ${clockOf(last + t.interval_ms, 5)} UTC`;
   const overflow = t.minutes.reduce((n, m) => n + (m.overflow ?? 0), 0);
   const series = windowSeries(t, MAX_PANEL_SERIES);
   return html`<section class="panel s12"><h2>Units of work <span class="note">${span}; durations are upper bounds of their bucket</span></h2>
@@ -1275,7 +1288,9 @@ export function unitsPanel(payload: JsonObject): SafeHtml | string {
     ${overflow > 0 ? html`<p class="fine">${plural(overflow, "more unit")} fell in series past the client's per-minute limit.</p>` : ""}
     <h3>Failed</h3><div class="tbl" tabindex="0"><table><thead><tr><th>Ended (UTC)</th><th>Kind</th><th>Operation</th><th>Plugin</th><th>Outcome</th><th class="r">Took</th><th>Trace</th></tr></thead><tbody>${unitRows(
       t.failed,
-      overflow > 0 || t.minutes.some((m) => m.series.some((s) => s.outcome !== "ok"))
+      t.trimmed === true ||
+        overflow > 0 ||
+        t.minutes.some((m) => m.series.some((s) => s.outcome !== "ok"))
         ? "No failed unit was kept in the report."
         : "Every unit ended ok.",
     )}</tbody></table></div>

@@ -123,6 +123,8 @@ export function admitsTelemetry(t: unknown): boolean {
       if (!plain(s) || !dimsOk(s)) return false;
       if (!amount(s["count"]) || s["count"] === 0) return false;
       for (const k of ["total_ms", "max_ms", "p50_ms", "p95_ms"]) if (!amount(s[k])) return false;
+      const d = [s["p50_ms"], s["p95_ms"], s["max_ms"], s["total_ms"]] as number[];
+      if (d.some((v, i) => i > 0 && (d[i - 1] as number) > v)) return false;
     }
     // No two rows of one minute name the same series.
     for (let i = 0; i < series.length; i++) {
@@ -133,7 +135,10 @@ export function admitsTelemetry(t: unknown): boolean {
       }
     }
   }
-  if (!starts.every((v, i) => i === 0 || (starts[i - 1] as number) < v)) return false;
+  // Buckets never overlap: each starts once the one before it has ended.
+  if (!starts.every((v, i) => i === 0 || (starts[i - 1] as number) + (interval as number) <= v)) {
+    return false;
+  }
   for (const k of ["failed", "slowest"]) {
     const list = t[k];
     if (!Array.isArray(list) || list.length > MAX_TELEMETRY_UNITS) return false;
@@ -141,11 +146,14 @@ export function admitsTelemetry(t: unknown): boolean {
       if (!plain(u) || !dimsOk(u)) return false;
       if (!time(u["end_unix_ms"]) || !amount(u["duration_ms"])) return false;
       if (!hexOf(u["trace_id"], 32) || !hexOf(u["span_id"], 16)) return false;
+      if (k === "failed" && u["outcome"] === "ok") return false;
     }
     const key = k === "failed" ? "end_unix_ms" : "duration_ms";
     const values = list.map((u) => (u as Record<string, unknown>)[key] as number);
     if (!values.every((v, i) => i === 0 || (values[i - 1] as number) >= v)) return false;
   }
+  if (!(t["trimmed"] === undefined || t["trimmed"] === true || t["trimmed"] === false))
+    return false;
   try {
     return JSON.stringify(t).length <= MAX_TELEMETRY_CHARS;
   } catch {

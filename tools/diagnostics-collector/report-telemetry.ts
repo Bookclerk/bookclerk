@@ -112,6 +112,8 @@ export type Telemetry = {
   failed: TelemetryUnit[];
   /** The slowest units, slowest first. */
   slowest: TelemetryUnit[];
+  /** Whether failed or slowest rows were left out to fit the client's budget. */
+  trimmed?: boolean;
 };
 
 /**
@@ -189,6 +191,15 @@ function seriesRefusal(s: unknown): string | null {
   for (const key of ["total_ms", "max_ms", "p50_ms", "p95_ms"]) {
     if (!count(s[key])) return key;
   }
+  // A summary that contradicts itself (a p95 past the longest unit) would
+  // show work slower than it was.
+  const { p50_ms, p95_ms, max_ms, total_ms } = s as {
+    p50_ms: number;
+    p95_ms: number;
+    max_ms: number;
+    total_ms: number;
+  };
+  if (!(p50_ms <= p95_ms && p95_ms <= max_ms && max_ms <= total_ms)) return "durations";
   return null;
 }
 
@@ -224,18 +235,19 @@ export function telemetryRefusal(t: unknown): string | null {
   }
   const interval = t.interval_ms;
   if (!Array.isArray(t.minutes) || t.minutes.length > MAX_TELEMETRY_MINUTES) return "minutes";
-  let previousStart = -1;
+  let nextStart = 0;
   for (const m of t.minutes as unknown[]) {
     if (!isObject(m)) return "minute";
-    // Oldest first, and the minute's end must be a date too.
+    // Oldest first and never overlapping (each starts at or after the one
+    // before it ends), and the minute's end must be a date too.
     if (
       !instant(m.start_unix_ms) ||
       m.start_unix_ms + interval > MAX_TELEMETRY_TIME ||
-      m.start_unix_ms <= previousStart
+      m.start_unix_ms < nextStart
     ) {
       return "start_unix_ms";
     }
-    previousStart = m.start_unix_ms;
+    nextStart = m.start_unix_ms + interval;
     if (m.overflow !== undefined && !count(m.overflow)) return "overflow";
     if (!Array.isArray(m.series) || m.series.length > MAX_TELEMETRY_SERIES) return "series";
     // One row per series in a minute, so a series sums at most one row
@@ -261,11 +273,13 @@ export function telemetryRefusal(t: unknown): string | null {
     for (const u of list as unknown[]) {
       const why = unitRefusal(u);
       if (why !== null) return why;
+      if (key === "failed" && (u as JsonObject).outcome === "ok") return "failed outcome";
       const v = (u as JsonObject)[order] as number;
       if (v > previous) return `${key} order`;
       previous = v;
     }
   }
+  if (t.trimmed !== undefined && typeof t.trimmed !== "boolean") return "trimmed";
   // Checked last: the shape bounds above keep the serialization small, but
   // fields beyond them are not bounded, so a value too deep to serialize
   // is refused rather than thrown.

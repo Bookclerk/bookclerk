@@ -67,6 +67,11 @@ pub struct ReportTelemetry {
     pub failed: Vec<UnitRow>,
     /// The slowest units in the window, slowest first.
     pub slowest: Vec<UnitRow>,
+    /// Whether failed or slowest rows were left out to keep the section
+    /// within [`MAX_TELEMETRY_BYTES`], so an empty failed list does not mean
+    /// every unit ended `ok`.
+    #[serde(skip_serializing_if = "is_false")]
+    pub trimmed: bool,
 }
 
 /// The units of work that ended within one minute.
@@ -143,6 +148,12 @@ pub struct UnitRow {
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference.
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+/// Whether `b` is `false` (serde leaves such fields out).
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde passes a reference
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// The dimensions one series is keyed by.
@@ -230,6 +241,11 @@ struct Minute {
     /// old minute leaves the window, the slowest of the minutes still in it
     /// take its units' places.
     slowest: Vec<Unit>,
+    /// The failed units that ended in this minute, the earliest to end
+    /// first, at most [`MAX_FAILED_UNITS`]. Kept per minute for the same
+    /// reason, and so a minute dated past the clock (it stepped back) does
+    /// not push out failures that are still reported.
+    failed: Vec<Unit>,
 }
 
 /// One finished unit, as kept for the failed and slowest lists.
@@ -252,8 +268,6 @@ struct Unit {
 struct Window {
     /// Minutes that finished any unit, oldest first.
     minutes: VecDeque<Minute>,
-    /// Failed units, the earliest to end first.
-    failed: VecDeque<Unit>,
 }
 
 impl Window {
@@ -265,7 +279,7 @@ impl Window {
         let index = unit.end_ms / MINUTE_MS;
         let first = now.saturating_add(1).saturating_sub(WINDOW_MINUTES);
         let last = now.saturating_add(1);
-        self.forget_outside(first, last);
+        self.forget_before(first);
         if index < first || index > last {
             return;
         }
@@ -303,26 +317,23 @@ impl Window {
             if unit.key.outcome != Outcome::Ok {
                 // Kept in end order, whatever order units arrive in; the
                 // earliest to end goes first when the list is full.
-                let at = self.failed.partition_point(|u| u.end_ms <= unit.end_ms);
-                self.failed.insert(at, unit.clone());
-                if self.failed.len() > MAX_FAILED_UNITS {
-                    self.failed.pop_front();
+                let at = minute.failed.partition_point(|u| u.end_ms <= unit.end_ms);
+                minute.failed.insert(at, unit.clone());
+                if minute.failed.len() > MAX_FAILED_UNITS {
+                    minute.failed.remove(0);
                 }
             }
             keep_if_slow(&mut minute.slowest, unit);
         }
     }
 
-    /// Drops every minute and unit outside minutes `first..=last`.
-    fn forget_outside(&mut self, first: u64, last: u64) {
+    /// Drops every minute before minute `first`. Minutes dated after the
+    /// clock (it stepped back) are kept: the copy leaves them out, and they
+    /// come back once the clock catches up.
+    fn forget_before(&mut self, first: u64) {
         while self.minutes.front().is_some_and(|m| m.index < first) {
             self.minutes.pop_front();
         }
-        while self.minutes.back().is_some_and(|m| m.index > last) {
-            self.minutes.pop_back();
-        }
-        let inside = |u: &Unit| (first..=last).contains(&(u.end_ms / MINUTE_MS));
-        self.failed.retain(inside);
     }
 
     /// A copy of what the window holds as of minute `now`, taken quickly so
@@ -330,10 +341,7 @@ impl Window {
     /// minute `now` (the clock stepped back since) stay in the window but
     /// are left out of the copy.
     fn copy(&mut self, now: u64) -> Copied {
-        self.forget_outside(
-            now.saturating_add(1).saturating_sub(WINDOW_MINUTES),
-            now.saturating_add(1),
-        );
+        self.forget_before(now.saturating_add(1).saturating_sub(WINDOW_MINUTES));
         let past = |m: &&Minute| m.index <= now;
         Copied {
             minutes: self
@@ -352,10 +360,12 @@ impl Window {
                 })
                 .collect(),
             failed: self
-                .failed
+                .minutes
                 .iter()
                 .rev()
-                .filter(|u| u.end_ms / MINUTE_MS <= now)
+                .filter(past)
+                .flat_map(|m| m.failed.iter().rev())
+                .take(MAX_FAILED_UNITS)
                 .cloned()
                 .collect(),
             slowest: self
@@ -432,6 +442,7 @@ impl Copied {
                 .collect(),
             failed: self.failed.iter().map(unit_row).collect(),
             slowest: self.slowest.iter().map(unit_row).collect(),
+            trimmed: false,
         };
         fit(&mut section, MAX_TELEMETRY_BYTES);
         Some(section)
@@ -461,6 +472,7 @@ fn fit(section: &mut ReportTelemetry, budget: usize) {
         minutes: Vec::new(),
         failed: Vec::new(),
         slowest: Vec::new(),
+        trimmed: true,
     });
     let mut minutes: Vec<usize> = section.minutes.iter().map(json_len).collect();
     let mut failed: Vec<usize> = section.failed.iter().map(json_len).collect();
@@ -490,6 +502,9 @@ fn fit(section: &mut ReportTelemetry, budget: usize) {
     section
         .minutes
         .drain(..dropped_minutes.min(section.minutes.len()));
+    if failed.len() < section.failed.len() || slowest.len() < section.slowest.len() {
+        section.trimmed = true;
+    }
     section.failed.truncate(failed.len());
     section.slowest.truncate(slowest.len());
 }
@@ -667,7 +682,10 @@ fn plugin_label(key: &str) -> Cow<'_, str> {
         // A registry or package index read from a local folder
         // (`registry:file:///…/index.json#author/name`): the folder goes,
         // the scheme and package stay.
-        None if key.contains("file:") => {
+        None if key
+            .split_once(':')
+            .is_some_and(|(_, source)| source.starts_with("file:")) =>
+        {
             let scheme = key.split_once(':').map_or("", |(scheme, _)| scheme);
             match key.rsplit_once('#') {
                 Some((_, package)) => Cow::Owned(format!("{scheme}:local#{package}")),
@@ -707,7 +725,6 @@ impl Recorder {
             state: Mutex::new(RecorderState {
                 window: Window {
                     minutes: VecDeque::new(),
-                    failed: VecDeque::new(),
                 },
                 generation: 0,
             }),
@@ -743,21 +760,24 @@ impl Recorder {
     /// [`Recorder::recording`]) is still the current one. Checked under the
     /// lock, so a unit read just before recording stopped, or across a quick
     /// stop and start, is not added to the new window.
-    fn record(&self, unit: Unit, generation: u64, now: u64) {
+    ///
+    /// `now` reads the clock (minutes since the epoch) under the lock, so
+    /// a call that waited for the lock does not act on a stale minute.
+    fn record(&self, unit: Unit, generation: u64, now: impl FnOnce() -> u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if generation % 2 == 1 && state.generation == generation {
-            state.window.add(unit, now);
+            state.window.add(unit, now());
         }
     }
 
-    /// The section as of minute `now`.
-    fn snapshot(&self, now: u64) -> Option<ReportTelemetry> {
-        let copied = self
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .window
-            .copy(now);
+    /// The section as of the minute `now` reads under the lock; the section
+    /// is built after the lock is released.
+    fn snapshot(&self, now: impl FnOnce() -> u64) -> Option<ReportTelemetry> {
+        let copied = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let minute = now();
+            state.window.copy(minute)
+        };
         copied.build()
     }
 }
@@ -792,7 +812,7 @@ pub fn record(span: &SpanData) {
         return;
     };
     if let Some(unit) = unit_of(span) {
-        RECORDER.record(unit, generation, current_minute());
+        RECORDER.record(unit, generation, current_minute);
     }
 }
 
@@ -801,7 +821,7 @@ pub fn record(span: &SpanData) {
 /// lock; the section is built after the lock is released.
 #[must_use]
 pub fn snapshot() -> Option<ReportTelemetry> {
-    RECORDER.snapshot(current_minute())
+    RECORDER.snapshot(current_minute)
 }
 
 #[cfg(test)]
@@ -854,6 +874,57 @@ mod tests {
         assert_eq!(s.minutes.len(), 1);
         assert_eq!(s.minutes[0].start_unix_ms, at(0) - 1_000);
         assert_eq!(s.slowest.len(), 1);
+    }
+
+    #[test]
+    fn failures_still_reported_survive_a_clock_step_back() {
+        let failed = |end_ms| unit(InvocationKind::Job, Outcome::Exception, "j", end_ms, 5);
+        let mut w = Window::default();
+        let now = at(0) / MINUTE_MS;
+        w.add(failed(at(0)), now);
+        for i in 0..MAX_FAILED_UNITS as u64 {
+            w.add(failed(at(1) + i), now + 1);
+        }
+        // The clock goes back to minute 0: minute 1 is left out of the
+        // report, and minute 0's failure is still there to show.
+        let s = w.snapshot(at(0)).expect("units");
+        assert_eq!(s.failed.len(), 1);
+        assert_eq!(s.failed[0].end_unix_ms, at(0));
+        // Once the clock catches up, minute 1 comes back whole.
+        let s = w.snapshot(at(1)).expect("units");
+        assert_eq!(s.failed.len(), MAX_FAILED_UNITS);
+        assert_eq!(s.minutes.len(), 2);
+    }
+
+    #[test]
+    fn a_stale_clock_read_keeps_newer_minutes() {
+        let job = |end_ms| unit(InvocationKind::Job, Outcome::Ok, "j", end_ms, 5);
+        let mut w = Window::default();
+        let now = at(0) / MINUTE_MS;
+        w.add(job(at(2)), now + 2);
+        // A call that read minute 0 before the one above took the lock.
+        w.add(job(at(0)), now);
+        let s = w.snapshot(at(2)).expect("units");
+        assert_eq!(s.minutes.len(), 2);
+    }
+
+    #[test]
+    fn a_section_that_lost_rows_to_its_budget_says_so() {
+        let mut w = Window::default();
+        for i in 0..MAX_FAILED_UNITS as u64 {
+            w.push(unit(
+                InvocationKind::Job,
+                Outcome::Exception,
+                &"x".repeat(MAX_LABEL_CHARS),
+                at(0) + i,
+                5,
+            ));
+        }
+        let mut section = w.copy(at(0) / MINUTE_MS).build().expect("units");
+        assert!(!section.trimmed);
+        fit(&mut section, 1_024);
+        assert!(section.trimmed);
+        assert!(section.failed.len() < MAX_FAILED_UNITS);
     }
 
     #[test]
@@ -1048,7 +1119,12 @@ mod tests {
         };
         use opentelemetry::InstrumentationScope;
         use opentelemetry_sdk::trace::{SpanEvents, SpanLinks};
-        let start = SystemTime::now();
+        // Ended now, so a snapshot taken right after never sees it as a
+        // unit from a minute still to come.
+        let end = SystemTime::now();
+        let start = end
+            .checked_sub(std::time::Duration::from_millis(1_500))
+            .unwrap_or(end);
         SpanData {
             span_context: SpanContext::new(
                 TraceId::from_bytes([0xab; 16]),
@@ -1062,7 +1138,7 @@ mod tests {
             span_kind: SpanKind::Internal,
             name: name.into(),
             start_time: start,
-            end_time: start + std::time::Duration::from_millis(1_500),
+            end_time: end,
             attributes,
             dropped_attributes_count: 0,
             events: SpanEvents::default(),
@@ -1130,22 +1206,22 @@ mod tests {
         let now = at(0) / MINUTE_MS;
         let r = Recorder::new();
         assert_eq!(r.recording(), None);
-        r.record(job(at(0)), 0, now);
-        assert!(r.snapshot(now).is_none());
+        r.record(job(at(0)), 0, || now);
+        assert!(r.snapshot(|| now).is_none());
         r.set(true);
         let first = r.recording().expect("recording");
-        r.record(job(at(0)), first, now);
-        assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
+        r.record(job(at(0)), first, || now);
+        assert_eq!(r.snapshot(|| now).map(|s| s.slowest.len()), Some(1));
         r.set(false);
         assert_eq!(r.recording(), None);
-        assert!(r.snapshot(now).is_none());
+        assert!(r.snapshot(|| now).is_none());
         // A unit read while recording was on, handed over after it stopped.
-        r.record(job(at(0) + 20), first, now);
-        assert!(r.snapshot(now).is_none());
+        r.record(job(at(0) + 20), first, || now);
+        assert!(r.snapshot(|| now).is_none());
         r.set(true);
         let second = r.recording().expect("recording");
-        r.record(job(at(0) + 40), second, now);
-        assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
+        r.record(job(at(0) + 40), second, || now);
+        assert_eq!(r.snapshot(|| now).map(|s| s.slowest.len()), Some(1));
     }
 
     #[test]
@@ -1159,11 +1235,11 @@ mod tests {
         // within the millisecond it ended in.
         r.set(false);
         r.set(true);
-        r.record(job(at(0)), stale, now);
-        assert!(r.snapshot(now).is_none());
+        r.record(job(at(0)), stale, || now);
+        assert!(r.snapshot(|| now).is_none());
         let current = r.recording().expect("recording");
-        r.record(job(at(0)), current, now);
-        assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
+        r.record(job(at(0)), current, || now);
+        assert_eq!(r.snapshot(|| now).map(|s| s.slowest.len()), Some(1));
     }
 
     #[test]
@@ -1175,9 +1251,9 @@ mod tests {
         // Started at 12:00, then the clock is corrected to 11:00: units
         // that end at 11:00 still count.
         let earlier = at(0) - 3_600_000;
-        r.record(job(earlier), current, earlier / MINUTE_MS);
+        r.record(job(earlier), current, || earlier / MINUTE_MS);
         assert_eq!(
-            r.snapshot(earlier / MINUTE_MS).map(|s| s.slowest.len()),
+            r.snapshot(|| earlier / MINUTE_MS).map(|s| s.slowest.len()),
             Some(1)
         );
     }
@@ -1260,6 +1336,10 @@ mod tests {
         assert_eq!(
             plugin_label("registry:https://plugins.example/index.json#author/foo"),
             "registry:https://plugins.example/index.json#author/foo"
+        );
+        assert_eq!(
+            plugin_label("registry:https://plugins.example/releases/file:index.json#author/foo"),
+            "registry:https://plugins.example/releases/file:index.json#author/foo"
         );
         assert_eq!(plugin_label("libro"), "libro");
         assert_eq!(

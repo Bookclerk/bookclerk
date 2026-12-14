@@ -73,6 +73,9 @@ const FRAGMENTS = [
   '"slowest":',
   '"count":',
   '"status":',
+  '"trimmed":',
+  '"outcome":"ok"',
+  '"p95_ms":',
   '"trace_id":',
   '"span_id":"0123456789abcdeF"',
   '"kind":"' + "k".repeat(33) + '"',
@@ -85,16 +88,19 @@ const FRAGMENTS = [
 describe("telemetryRefusal", () => {
   it("replays the seed corpus", () => {
     for (const [name, raw] of seeds("report_telemetry")) check(raw, name);
-    for (const ok of ["section.json", "empty.json", "extra_fields.json"]) {
+    for (const ok of ["section.json", "empty.json", "extra_fields.json", "trimmed.json"]) {
       assert.equal(telemetryRefusal(JSON.parse(seed("report_telemetry", ok))), null, ok);
     }
     for (const off of [
       "bad_trace_id.json",
+      "durations_contradict.json",
       "end_past_dates.json",
+      "failed_ok.json",
       "fractional_duration.json",
       "interval_zero.json",
       "long_kind.json",
       "minutes_out_of_order.json",
+      "minutes_overlap.json",
       "minutes_same_start.json",
       "negative_total.json",
       "not_object.json",
@@ -103,6 +109,7 @@ describe("telemetryRefusal", () => {
       "status_out_of_range.json",
       "too_many_minutes.json",
       "total_past_cap.json",
+      "trimmed_not_boolean.json",
       "zero_count.json",
     ]) {
       assert.notEqual(telemetryRefusal(JSON.parse(seed("report_telemetry", off))), null, off);
@@ -126,12 +133,10 @@ describe("telemetryRefusal", () => {
     // The same series in two minutes is summed into one row.
     const twice = structuredClone(t);
     const first = twice.minutes[0];
-    assert.ok(first !== undefined);
-    twice.minutes.push({
-      ...first,
-      start_unix_ms: first.start_unix_ms + twice.interval_ms,
-      series: first.series.map((x) => ({ ...x, p95_ms: x.p95_ms + 1 })),
-    });
+    const last = twice.minutes[twice.minutes.length - 1];
+    assert.ok(first !== undefined && last !== undefined);
+    twice.minutes.push({ ...first, start_unix_ms: last.start_unix_ms + twice.interval_ms });
+    assert.equal(telemetryRefusal(twice), null);
     const summed = windowSeries(twice, 10);
     const top = summed[0];
     const once = rows.find((r) => r.op === top?.op && r.kind === top?.kind);
