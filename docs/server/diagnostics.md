@@ -347,7 +347,10 @@ A report includes `os`, `arch`, the Linux or macOS distribution string,
 and the rustc channel and release.
 
 The collector keeps no client IP address, and no hash of one. Each report
-stores the uploader's `User-Agent` (at most 200 characters).
+stores the uploader's `User-Agent` (at most 200 characters). Cloudflare
+Workers Logs keep only the Worker's own log lines, such as status codes
+and retry counts. Invocation logs and traces, which record each request's
+URL and headers, are off in `wrangler.toml`.
 
 > [!NOTE]
 > The hosted demo's copies send reports with sharing on, so the project
