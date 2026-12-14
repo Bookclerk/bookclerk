@@ -448,9 +448,18 @@ mod tests {
             ..Metric::default()
         };
         let work = || vec![kv("kind", "job"), kv("outcome", "ok")];
+        // A plugin's calls are a stream of their own: `bookclerk.plugin`
+        // moves to the `plugin` column, leaving the same attributes.
+        let plugin_work = || {
+            let mut attributes = work();
+            attributes.push(kv("bookclerk.plugin", "libro"));
+            attributes
+        };
         let metrics = vec![
             counter("bookclerk.invocations", work()),
+            counter("bookclerk.invocations", plugin_work()),
             histogram("bookclerk.invocation.duration", work()),
+            histogram("bookclerk.invocation.duration", plugin_work()),
             histogram(
                 "http.server.request.duration",
                 vec![
@@ -506,7 +515,11 @@ mod tests {
             answers.insert(id, String::from_utf8(rows.rows).expect("utf8"));
         }
         let counted = r#"[["1970-01-01T00:01:00Z","ok",2.0],["1970-01-01T00:03:00Z","ok",3.0]]"#;
-        assert_eq!(answers["invocations"], counted);
+        // The host's stream and the plugin's add up.
+        assert_eq!(
+            answers["invocations"],
+            r#"[["1970-01-01T00:01:00Z","ok",4.0],["1970-01-01T00:03:00Z","ok",6.0]]"#
+        );
         assert_eq!(
             answers["web-requests"],
             counted.replace("\"ok\"", "\"2xx\"")

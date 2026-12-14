@@ -47,7 +47,7 @@ import {
 import { cn, pageWidthClass } from "@/lib/utils";
 
 /** The page's tabs. */
-type Tab = "explore" | "dashboards" | "trace";
+type Tab = "explore" | "dashboards" | "trace" | "sql";
 
 /** The tabs in order, with their labels. */
 const TABS: { id: Tab; label: string }[] = [
@@ -347,18 +347,24 @@ export function ObservabilityPage({
     builderRef.current = builder;
   });
   /** The lookup in flight per tab; a newer one aborts it, so a late answer never lands. */
-  const lookups = useRef<Record<"explore" | "dashboards" | "trace", AbortController | null>>({
+  const lookups = useRef<
+    Record<"explore" | "dashboards" | "trace" | "sql", AbortController | null>
+  >({
     explore: null,
     dashboards: null,
     trace: null,
+    sql: null,
   });
   /** Aborts the tab's lookup in flight and starts the next one's. */
-  const nextLookup = useCallback((kind: "explore" | "dashboards" | "trace"): AbortSignal => {
-    lookups.current[kind]?.abort();
-    const controller = new AbortController();
-    lookups.current[kind] = controller;
-    return controller.signal;
-  }, []);
+  const nextLookup = useCallback(
+    (kind: "explore" | "dashboards" | "trace" | "sql"): AbortSignal => {
+      lookups.current[kind]?.abort();
+      const controller = new AbortController();
+      lookups.current[kind] = controller;
+      return controller.signal;
+    },
+    [],
+  );
   useEffect(() => {
     const inFlight = lookups.current;
     return () => {
@@ -495,16 +501,22 @@ export function ObservabilityPage({
 
   async function runSql(event: FormEvent) {
     event.preventDefault();
+    const signal = nextLookup("sql");
     setCustomError(null);
     try {
-      const answer = await queryObservability({
-        sql,
-        start: new Date(Date.now() - range.ms).toISOString(),
-        max_rows: LIST_ROWS,
-      });
+      const answer = await queryObservability(
+        {
+          sql,
+          start: new Date(Date.now() - range.ms).toISOString(),
+          max_rows: LIST_ROWS,
+        },
+        signal,
+      );
+      if (signal.aborted) return;
       setCustom(answer);
       setPartial(answer.partial);
     } catch (err) {
+      if (signal.aborted) return;
       setCustom(null);
       setCustomError(failed(err));
     }
