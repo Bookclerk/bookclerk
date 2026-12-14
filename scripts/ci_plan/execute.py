@@ -37,6 +37,7 @@ from .plan import (
     OS_LEG_TEST_ONLY_JOBS,
     REPORT_JOBS,
     STEP_GATED_JOBS,
+    TEST_PARTS,
     PlanError,
     Plan,
     discover_guests,
@@ -568,10 +569,11 @@ def job_outputs(artifact: Mapping[str, Any]) -> dict[str, str]:
     out["os_matrix"] = json.dumps(list(LINUX_RUNNERS if linux_only else ALL_RUNNERS), separators=(",", ":"))
     out["os_legs"] = _b(not linux_only)
     out["release_mode"] = plan.params("release").get("mode", "none") if plan.selected("release") else "none"
-    # The `test` job's matrix: one leg per part (see TEST_PARTS). A
+    # The `test` job's matrix: one leg per part (see test_parts). A
     # build-only `main` push only compiles, so it keeps one leg.
     split = plan.selected("rust_test") and plan.params("rust_test").get("workspace") and not artifact.get("build_only")
-    out["test_parts"] = json.dumps(list(range(1, (TEST_PARTS if split else 1) + 1)), separators=(",", ":"))
+    linux_parts = test_parts(plan.params("rust_test")) if plan.selected("rust_test") and not artifact.get("build_only") else 1
+    out["test_parts"] = json.dumps(list(range(1, linux_parts + 1)), separators=(",", ":"))
     # The `test-os` job's matrix (see OS_TEST_PARTS): empty in a Linux-only
     # pull request run or without `rust_test`; one leg per OS on a build-only
     # push, which only compiles and saves each OS's test cache.
@@ -746,12 +748,6 @@ def _pkg_args(pkgs: Sequence[str]) -> list[str]:
 COVERAGE_DIR_ENV = "CI_COVERAGE_DIR"
 # Which part of the split `test` job runs (`<part>/<parts>`); see test_part().
 TEST_PART_ENV = "CI_TEST_PART"
-# How many parts the `test` job splits a whole-workspace `rust_test` run
-# into. Each part compiles every test binary and runs every third test
-# (`--partition count:<part>/<parts>`), so the job takes about a third of
-# the time for two more compiles. A selective run of a few packages stays
-# whole: its tests are too few to repay the extra compiles.
-TEST_PARTS = 3
 # Set by the workflow on the jobs that build the web UI and the Workers: each
 # writes its built bundle to `<dir>/<bundle>/` for Codecov Bundle Analysis
 # (docs/contributing/ci.md#bundle-sizes). Unset, nothing is kept.
@@ -818,6 +814,28 @@ def _coverage_report(area: str, part: tuple[int, int] | None = None) -> Path | N
         report = Path(root) / area / f"part-{part[0]}" / "lcov.info"
     report.parent.mkdir(parents=True, exist_ok=True)
     return report
+
+
+def test_parts(params: Mapping[str, Any]) -> int:
+    """How many parts the `test` job splits a `rust_test` run into.
+
+    Args:
+        params: The ``rust_test`` check's parameters.
+
+    Returns:
+        ``TEST_PARTS`` for a whole-workspace run; for a selective one the
+        ``parts`` the planner estimated from its test count
+        (``selective_test_parts``), or 1 in a plan written before it did.
+
+    Raises:
+        ExecError: ``parts`` is not a whole number from 1 to ``TEST_PARTS``.
+    """
+    if params.get("workspace"):
+        return TEST_PARTS
+    parts = params.get("parts", 1)
+    if not isinstance(parts, int) or isinstance(parts, bool) or not 1 <= parts <= TEST_PARTS:
+        raise ExecError(f"rust_test parts {parts!r} is not a whole number from 1 to {TEST_PARTS}")
+    return parts
 
 
 def test_part() -> tuple[int, int] | None:
@@ -1576,8 +1594,13 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
         failure_mode = _nextest_mode(event, bool(os_suite))
         cmds: list[Command] = []
         part = test_part()
-        if part is not None and part[1] > 1 and not params.get("workspace"):
-            raise ExecError(f"{TEST_PART_ENV}={part[0]}/{part[1]} splits only a whole-workspace rust_test run")
+        # A selective run splits only as the plan says (see test_parts):
+        # each part compiles every test binary again.
+        if part is not None and part[1] > 1 and not params.get("workspace") and part[1] != test_parts(params):
+            raise ExecError(
+                f"{TEST_PART_ENV}={part[0]}/{part[1]}, but the plan runs this selective rust_test"
+                f" in {test_parts(params)} part(s)"
+            )
         archive = test_archive_mode()
         if archive and not os_suite:
             raise ExecError(f"{TEST_ARCHIVE_ENV} is only for the OS suite (set {OS_SUITE_ENV}=1)")
@@ -1607,8 +1630,11 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             cmds += _main_test_commands(archive, archive_file, ctx, label, main_mode, partition, scope, custom, env)
         elif params.get("packages"):
             custom = [t for t in CUSTOM_HARNESS_TESTS if t[0] in params["packages"]]
+            label = "unit + integration tests"
+            if part is not None and partition:
+                label = f"unit + integration tests (part {part[0]} of {part[1]})"
             cmds += _main_test_commands(
-                archive, archive_file, ctx, "unit + integration tests", main_mode, [], _pkg_args(params["packages"]), custom, env
+                archive, archive_file, ctx, label, main_mode, partition, _pkg_args(params["packages"]), custom, env
             )
         else:
             if archive in ("build", "run"):

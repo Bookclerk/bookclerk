@@ -60,7 +60,12 @@ from ci_plan.plan import (  # noqa: E402
     SITE_SOURCE_FILES,
     SITE_TEST_INPUTS,
     STEP_GATED_JOBS,
+    TESTS_PER_PART,
+    PackageIndex,
+    PackageInfo,
     build_plan,
+    estimated_tests,
+    selective_test_parts,
     discover_guests,
     plugin_test_runner,
     glob_match,
@@ -80,6 +85,10 @@ from ci_plan.plan import (  # noqa: E402
 FIXTURES = Path(__file__).resolve().parent / "ci_plan_fixtures"
 META = json.loads((FIXTURES / "workspace_metadata.json").read_text(encoding="utf-8"))
 INDEX = package_index_from_metadata(META)
+# The fixture's members rooted at this checkout, so the planner's test
+# estimate (estimated_tests) reads the real sources; INDEX's root does not
+# exist, so its estimates are 0 and every selective run stays in one part.
+SOURCE_INDEX = dataclasses.replace(INDEX, workspace_root=str(REPO))
 RELATIONS = load_relations()
 GUESTS = discover_guests(REPO, INDEX)
 WORKERD_RUNTIME = sorted(g.id for g in GUESTS.values() if g.runtime == "workerd")
@@ -2365,6 +2374,67 @@ class RunnerLayoutTests(unittest.TestCase):
         self.assertEqual(job_outputs(artifact(plan("crates/bookclerk-config/src/lib.rs")))["test_parts"], "[1]")
         self.assertEqual(job_outputs(dict(artifact(full), build_only=True))["test_parts"], "[1]")
 
+    def test_large_selective_tests_split_by_their_estimated_count(self) -> None:
+        """A change most of the workspace depends on tests thousands of tests: it splits like the full suite."""
+        wide = plan("crates/bookclerk-library/src/lib.rs", index=SOURCE_INDEX)
+        params = wide.params("rust_test")
+        self.assertNotIn("workspace", params)
+        self.assertGreater(estimated_tests(SOURCE_INDEX, params["packages"]), (TEST_PARTS - 1) * TESTS_PER_PART)
+        self.assertEqual(params["parts"], TEST_PARTS)
+        self.assertEqual(json.loads(job_outputs(artifact(wide))["test_parts"]), list(range(1, TEST_PARTS + 1)))
+        self.assertEqual(job_outputs(dict(artifact(wide), build_only=True))["test_parts"], "[1]")
+        # Each part runs its share of the same packages; only the first the rest.
+        whole = check_argv(wide, "rust_test")
+        for k in range(1, TEST_PARTS + 1):
+            with self.subTest(part=k), mock.patch.dict(os.environ, {"CI_TEST_PART": f"{k}/{TEST_PARTS}"}):
+                argv = check_argv(wide, "rust_test")
+                main = argv[0]
+                self.assertEqual(main[main.index("--partition") + 1], f"count:{k}/{TEST_PARTS}")
+                self.assertEqual([a for a in main if a not in ("--partition", f"count:{k}/{TEST_PARTS}")], whole[0])
+                self.assertEqual(argv[1:], whole[1:] if k == 1 else [])
+        # The OS suite keeps one leg per OS for a selective run.
+        legs = json.loads(job_outputs(dict(artifact(wide), linux_only=False))["os_test_matrix"])
+        self.assertTrue(all(leg["parts"] == 1 for leg in legs), legs)
+
+    def test_selective_parts_follow_the_estimate(self) -> None:
+        self.assertEqual(selective_test_parts(0), 1)
+        self.assertEqual(selective_test_parts(TESTS_PER_PART), 1)
+        self.assertEqual(selective_test_parts(TESTS_PER_PART + 1), 2)
+        self.assertEqual(selective_test_parts(100 * TESTS_PER_PART), TEST_PARTS)
+        # A plan written before the planner estimated parts runs whole; a bad value fails.
+        old = artifact(plan("crates/bookclerk-library/src/lib.rs", index=SOURCE_INDEX))
+        del old["execution"]["checks"]["rust_test"]["params"]["parts"]
+        self.assertEqual(job_outputs(old)["test_parts"], "[1]")
+        for bad in (0, TEST_PARTS + 1, "2", True):
+            with self.subTest(parts=bad):
+                art = artifact(plan("crates/bookclerk-config/src/lib.rs"))
+                art["execution"]["checks"]["rust_test"]["params"]["parts"] = bad
+                with self.assertRaisesRegex(ExecError, "rust_test parts"):
+                    job_outputs(art)
+
+    def test_the_estimate_counts_test_attributes_of_each_package_once(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="bc-est-") as tmp:
+            root = Path(tmp)
+            files = {
+                "outer/src/lib.rs": "#[test]\nfn a() {}\n    #[tokio::test(flavor = \"multi_thread\")]\nasync fn b() {}\n// #[test]\n",
+                "outer/tests/it.rs": "#[test]\nfn c() {}\n#[cfg(test)]\nmod t {}\n",
+                "outer/inner/src/lib.rs": "#[test]\nfn d() {}\n",
+                "outer/target/debug/build/x.rs": "#[test]\nfn e() {}\n",
+            }
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text, encoding="utf-8")
+            index = PackageIndex(
+                by_name={"outer": PackageInfo("outer", "outer"), "inner": PackageInfo("inner", "outer/inner")},
+                dirs=[("outer/inner", "inner"), ("outer", "outer")],
+                compile_consumers={},
+                dev_consumers={},
+                workspace_root=str(root),
+            )
+            self.assertEqual(estimated_tests(index, ["outer"]), 3)
+            self.assertEqual(estimated_tests(index, ["inner"]), 1)
+            self.assertEqual(estimated_tests(index, ["outer", "inner", "inner", "missing"]), 4)
+
     def test_each_part_runs_its_share_and_only_the_first_the_rest(self) -> None:
         full = build_plan(["docs/x.md"], INDEX, RELATIONS, force_full=True, guests=GUESTS)
         whole = check_argv(full, "rust_test")
@@ -2388,10 +2458,15 @@ class RunnerLayoutTests(unittest.TestCase):
             with self.subTest(value=bad), mock.patch.dict(os.environ, {"CI_TEST_PART": bad}):
                 with self.assertRaisesRegex(ExecError, "CI_TEST_PART"):
                     check_argv(full, "rust_test")
-        # Splitting a selective run would compile three times for a few tests.
+        # A selective run splits only into the parts its plan asks for.
+        small = plan("crates/bookclerk-config/src/lib.rs")
+        self.assertEqual(small.params("rust_test")["parts"], 1)
         with mock.patch.dict(os.environ, {"CI_TEST_PART": "2/3"}):
-            with self.assertRaisesRegex(ExecError, "whole-workspace"):
-                check_argv(plan("crates/bookclerk-config/src/lib.rs"), "rust_test")
+            with self.assertRaisesRegex(ExecError, "selective rust_test in 1 part"):
+                check_argv(small, "rust_test")
+        with mock.patch.dict(os.environ, {"CI_TEST_PART": "1/2"}):
+            with self.assertRaisesRegex(ExecError, "in 3 part"):
+                check_argv(plan("crates/bookclerk-library/src/lib.rs", index=SOURCE_INDEX), "rust_test")
 
     def test_a_shared_test_build_archives_once_and_parts_only_run(self) -> None:
         """`build` archives after the prerequisites, `extras` runs the rest, `run` tests one part from the archive."""
