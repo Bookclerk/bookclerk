@@ -11,7 +11,8 @@
 //! answer is handed out, so a caller that arrives afterwards reads afresh
 //! and a change committed before it arrived is always seen. A caller whose
 //! request is dropped while it runs the read leaves the entry unanswered,
-//! and the next waiter runs the read itself.
+//! and the next waiter runs the read itself; when no caller is left, the
+//! entry goes with the last one.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -53,17 +54,16 @@ impl<K: Eq + Hash + Clone, V: Clone> SingleFlight<K, V> {
         Fut: Future<Output = V>,
     {
         let cell = Arc::clone(self.lock().entry(key.clone()).or_default());
-        let answer = cell.get_or_init(read).await.clone();
-        // Removed in the same poll the answer arrived in, so no later caller
-        // can join a finished read and get an old answer.
-        let mut calls = self.lock();
-        if calls
-            .get(&key)
-            .is_some_and(|current| Arc::ptr_eq(current, &cell))
-        {
-            calls.remove(&key);
-        }
-        answer
+        // Holds this caller's only other copy of the cell and removes the
+        // entry when the caller is done with it, answered or dropped
+        // mid-read, so a key whose callers all went away does not stay in
+        // the table.
+        let leave = Leave {
+            flight: self,
+            key,
+            cell,
+        };
+        leave.cell.get_or_init(read).await.clone()
     }
 
     /// Locks the table; a poisoned lock still yields it, since a panic can
@@ -76,6 +76,38 @@ impl<K: Eq + Hash + Clone, V: Clone> SingleFlight<K, V> {
     #[cfg(test)]
     pub(crate) fn in_flight(&self) -> usize {
         self.lock().len()
+    }
+}
+
+/// One caller's claim on a table entry, released when the caller finishes
+/// or is dropped.
+struct Leave<'a, K: Eq + Hash, V> {
+    /// The table the entry lives in.
+    flight: &'a SingleFlight<K, V>,
+    /// The entry's key.
+    key: K,
+    /// The cell this caller joined; the entry is touched only while it is
+    /// still this cell.
+    cell: Arc<OnceCell<V>>,
+}
+
+impl<K: Eq + Hash, V> Drop for Leave<'_, K, V> {
+    /// Removes the entry once its read has answered, so no later caller
+    /// joins a finished read and gets an old answer, or once no other caller
+    /// still waits on it (the table's copy and this one are all that is
+    /// left), so an abandoned read does not linger.
+    fn drop(&mut self) {
+        let mut calls = self
+            .flight
+            .calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let ours = calls
+            .get(&self.key)
+            .is_some_and(|current| Arc::ptr_eq(current, &self.cell));
+        if ours && (self.cell.initialized() || Arc::strong_count(&self.cell) <= 2) {
+            calls.remove(&self.key);
+        }
     }
 }
 
@@ -157,6 +189,20 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(10)).await;
         first.abort();
         assert_eq!(waiter.await.unwrap(), "fresh");
+        assert_eq!(flight.in_flight(), 0);
+    }
+
+    /// A read whose callers are all dropped before it answers leaves no
+    /// entry behind.
+    #[tokio::test]
+    async fn an_abandoned_read_leaves_no_entry() {
+        let flight = SingleFlight::<&'static str, &'static str>::new();
+        let abandoned = tokio::time::timeout(
+            Duration::from_millis(10),
+            flight.run("session:a", std::future::pending::<&'static str>),
+        )
+        .await;
+        assert!(abandoned.is_err());
         assert_eq!(flight.in_flight(), 0);
     }
 }
