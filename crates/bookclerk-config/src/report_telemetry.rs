@@ -224,6 +224,11 @@ struct Minute {
     series: HashMap<SeriesKey, Totals>,
     /// Units past [`MAX_SERIES_PER_MINUTE`].
     overflow: u64,
+    /// The slowest units that ended in this minute, at most
+    /// [`MAX_SLOWEST_UNITS`], in no order. Kept per minute so that when an
+    /// old minute leaves the window, the slowest of the minutes still in it
+    /// take its units' places.
+    slowest: Vec<Unit>,
 }
 
 /// One finished unit, as kept for the failed and slowest lists.
@@ -248,8 +253,6 @@ struct Window {
     minutes: VecDeque<Minute>,
     /// Failed units, oldest first.
     failed: VecDeque<Unit>,
-    /// The slowest units, in no order.
-    slowest: Vec<Unit>,
 }
 
 impl Window {
@@ -296,27 +299,13 @@ impl Window {
                 }
                 None => minute.overflow = minute.overflow.saturating_add(1),
             }
-        }
-
-        if unit.key.outcome != Outcome::Ok {
-            if self.failed.len() >= MAX_FAILED_UNITS {
-                self.failed.pop_front();
-            }
-            self.failed.push_back(unit.clone());
-        }
-        if self.slowest.len() < MAX_SLOWEST_UNITS {
-            self.slowest.push(unit);
-        } else if let Some((i, fastest)) = self
-            .slowest
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, u)| (u.duration_ms, u.end_ms))
-        {
-            if unit.duration_ms > fastest.duration_ms {
-                if let Some(slot) = self.slowest.get_mut(i) {
-                    *slot = unit;
+            if unit.key.outcome != Outcome::Ok {
+                if self.failed.len() >= MAX_FAILED_UNITS {
+                    self.failed.pop_front();
                 }
+                self.failed.push_back(unit.clone());
             }
+            keep_if_slow(&mut minute.slowest, unit);
         }
     }
 
@@ -330,7 +319,6 @@ impl Window {
         }
         let inside = |u: &Unit| (first..=last).contains(&(u.end_ms / MINUTE_MS));
         self.failed.retain(inside);
-        self.slowest.retain(inside);
     }
 
     /// A copy of what the window holds as of minute `now`, taken quickly so
@@ -356,7 +344,36 @@ impl Window {
                 })
                 .collect(),
             failed: self.failed.iter().rev().cloned().collect(),
-            slowest: self.slowest.clone(),
+            slowest: self.minutes.iter().fold(Vec::new(), |mut slowest, m| {
+                for unit in &m.slowest {
+                    keep_if_slow(&mut slowest, unit.clone());
+                }
+                slowest
+            }),
+        }
+    }
+}
+
+/// Adds `unit` to `slowest` while it holds fewer than
+/// [`MAX_SLOWEST_UNITS`], or in place of its fastest unit when `unit` took
+/// longer.
+///
+/// # Arguments
+///
+/// * `slowest` - The units kept so far, in no order.
+/// * `unit` - The unit that may join them.
+fn keep_if_slow(slowest: &mut Vec<Unit>, unit: Unit) {
+    if slowest.len() < MAX_SLOWEST_UNITS {
+        slowest.push(unit);
+    } else if let Some((i, fastest)) = slowest
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, u)| (u.duration_ms, u.end_ms))
+    {
+        if unit.duration_ms > fastest.duration_ms {
+            if let Some(slot) = slowest.get_mut(i) {
+                *slot = unit;
+            }
         }
     }
 }
@@ -601,7 +618,6 @@ fn unit_of(span: &SpanData) -> Option<Unit> {
 static WINDOW: Mutex<Window> = Mutex::new(Window {
     minutes: VecDeque::new(),
     failed: VecDeque::new(),
-    slowest: Vec::new(),
 });
 
 /// Whether units are recorded: only while reports can be sent, so an
@@ -844,6 +860,30 @@ mod tests {
             1_000 + MAX_SLOWEST_UNITS as u64 + 2
         );
         assert_eq!(s.slowest[0].trace_id, "01".repeat(16));
+    }
+
+    #[test]
+    fn slow_units_of_later_minutes_take_the_places_of_expired_ones() {
+        let mut w = Window::default();
+        for _ in 0..MAX_SLOWEST_UNITS {
+            w.push(unit(InvocationKind::Job, Outcome::Ok, "j", at(0), 1_000));
+        }
+        for _ in 0..MAX_SLOWEST_UNITS {
+            w.push(unit(InvocationKind::Job, Outcome::Ok, "j", at(1), 500));
+        }
+        // Minute 0 has left the window; minute 1's units are still in it.
+        let s = w.snapshot(at(WINDOW_MINUTES)).expect("units");
+        assert_eq!(s.slowest.len(), MAX_SLOWEST_UNITS);
+        assert!(s.slowest.iter().all(|u| u.duration_ms == 500));
+        // While both minutes are in the window, the slower ones win.
+        let mut w = Window::default();
+        for _ in 0..MAX_SLOWEST_UNITS {
+            w.push(unit(InvocationKind::Job, Outcome::Ok, "j", at(0), 1_000));
+        }
+        w.push(unit(InvocationKind::Job, Outcome::Ok, "j", at(1), 500));
+        let s = w.snapshot(at(1)).expect("units");
+        assert_eq!(s.slowest.len(), MAX_SLOWEST_UNITS);
+        assert!(s.slowest.iter().all(|u| u.duration_ms == 1_000));
     }
 
     #[test]
