@@ -16,11 +16,11 @@
     "coverage": "vitest run --coverage"
   },
   "devDependencies": {
-    "@cloudflare/vitest-plugin": "^1.10.2",
-    "@cloudflare/workers-types": "^5.20261201.1",
-    "@shikijs/core": "4.6.0",
-    "@shikijs/engine-javascript": "4.6.0",
-    "@shikijs/langs": "4.6.0",
+    "@cloudflare/vitest-plugin": "^1.10.3",
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@shikijs/core": "4.6.1",
+    "@shikijs/engine-javascript": "4.6.1",
+    "@shikijs/langs": "4.6.1",
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^5.1.2",
@@ -29,6 +29,6 @@
     "oxlint": "^1.96.0",
     "typescript": "7.0.2",
     "vitest": "^5.1.1",
-    "wrangler": "^4.170.0"
+    "wrangler": "^4.171.0"
   }
 }
