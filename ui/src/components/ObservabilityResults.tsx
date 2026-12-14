@@ -55,7 +55,13 @@ export function ResultsTable({
   }
   return (
     <div className="space-y-2">
-      <div className="max-h-[32rem] overflow-auto rounded-lg border border-ink/10 bg-card">
+      {/* The table scrolls on narrow screens, so keyboards can reach it too. */}
+      <div
+        className="max-h-[32rem] overflow-auto rounded-lg border border-ink/10 bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+        tabIndex={0}
+        role="region"
+        aria-label={caption}
+      >
         <table className="w-full text-left text-xs text-ink">
           <caption className="sr-only">{caption}</caption>
           <thead className="sticky top-0 bg-paper">

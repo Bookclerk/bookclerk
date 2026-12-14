@@ -318,7 +318,12 @@ export function TimeSeriesChart({
         <summary className="cursor-pointer select-none text-ink/70 hover:text-ink">
           Show as a table
         </summary>
-        <div className="mt-2 max-h-64 overflow-auto rounded-md border border-ink/10">
+        <div
+          className="mt-2 max-h-64 overflow-auto rounded-md border border-ink/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+          tabIndex={0}
+          role="region"
+          aria-label={`${title} as a table`}
+        >
           <table className="w-full text-left tabular-nums">
             <caption className="sr-only">{title}</caption>
             <thead className="sticky top-0 bg-paper">
