@@ -2712,9 +2712,9 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
   - Oracle: the answer's shape walked by hand and its first characters
     compared without the module's expression (YES warns, NO doesn't,
     anything else is unchecked); the screened text is a prefix of the
-    distinct plugin and operation names of a well-formed telemetry
-    section, then every message and field value, joined in full, cut at
-    the limit, and the total counts all of it.
+    distinct kind, outcome, plugin and operation strings of a well-formed
+    telemetry section, then every message and field value, joined in
+    full, cut at the limit, and the total counts all of it.
 - **Sealed archive reader** (`TarScanner` in `tar-reader.ts`). It lists a
   decrypted sealed CI archive at upload, streaming, within member, header
   and size caps, and hands each member's data to the index.

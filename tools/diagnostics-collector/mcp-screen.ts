@@ -108,12 +108,14 @@ export function screenText(payload: unknown): { text: string; total: number } {
   };
   const p =
     typeof payload === "object" && payload !== null ? (payload as Record<string, unknown>) : {};
-  // The units-of-work section's labels come first, each distinct one once:
-  // they are short, and agents and triage read them beside the events.
+  // The units-of-work section's strings come first, each distinct one
+  // once: they are short, and agents and triage read them beside the events.
   const t = telemetryOf(p);
   if (t !== null) {
     const labels = new Set<string>();
-    const note = (row: { plugin?: string; op?: string }): void => {
+    const note = (row: { kind: string; outcome: string; plugin?: string; op?: string }): void => {
+      labels.add(row.kind);
+      labels.add(row.outcome);
       if (row.plugin !== undefined) labels.add(row.plugin);
       if (row.op !== undefined) labels.add(row.op);
     };

@@ -375,7 +375,7 @@ the section.
 The dashboard shows the section on the report page. Triage and the MCP
 server's `get_report` read a summary: the ten busiest series and the
 newest failed and slowest units. The MCP server's injection screen reads
-its plugin and operation names before the events.
+its kinds, outcomes, plugin and operation names before the events.
 
 ## Redaction & privacy
 
