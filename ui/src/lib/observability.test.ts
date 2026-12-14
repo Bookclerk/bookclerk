@@ -298,6 +298,8 @@ describe("traces", () => {
       ["loop one", 0, null],
       ["loop two", 1, "x"],
     ]);
+    expect(layout.spans.map((s) => s.loopStart)).toEqual([true, false]);
+    expect(layout.loops).toBe(1);
   });
 
   it("lays out nothing for an empty trace", () => {

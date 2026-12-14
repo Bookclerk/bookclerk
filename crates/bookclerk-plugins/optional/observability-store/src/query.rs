@@ -396,6 +396,12 @@ mod tests {
     /// The built-in metrics as the host sends them: cumulative, from a
     /// process that started at 30 s, with `total` of everything at `time`.
     fn builtin_metrics(time: u64, total: u64) -> Vec<u8> {
+        builtin_metrics_from(30_000_000_000, time, total)
+    }
+
+    /// The built-in metrics of a process that started at `start`
+    /// (nanoseconds since the epoch), with `total` of everything at `time`.
+    fn builtin_metrics_from(start: u64, time: u64, total: u64) -> Vec<u8> {
         use crate::decode::tests::{kv, resource};
         use opentelemetry_proto::tonic::collector::metrics::v1::ExportMetricsServiceRequest;
         use opentelemetry_proto::tonic::common::v1::{any_value, AnyValue, KeyValue};
@@ -405,7 +411,6 @@ mod tests {
         };
         use prost::Message;
 
-        let start = 30_000_000_000;
         let int = |key: &str, value: i64| KeyValue {
             key: key.into(),
             value: Some(AnyValue {
@@ -540,12 +545,44 @@ mod tests {
             .expect("sql")
             .replace("{bucket}", "1 minute")
             .replace("{start}", "1970-01-01T00:00:40Z");
-        let tables = BTreeMap::from([(Table::Metrics, vec![first, second])]);
+        let tables = BTreeMap::from([(Table::Metrics, vec![first.clone(), second.clone()])]);
         let rows = run(&sql, tables, 100).await.expect(&sql);
         assert_eq!(
             String::from_utf8(rows.rows).expect("utf8"),
             r#"[["1970-01-01T00:01:00Z","ok",null],["1970-01-01T00:03:00Z","ok",6.0]]"#
         );
+
+        // Every panel keeps a bucket with an unknown step as a NULL row,
+        // instead of a partial value or no row: when every stream began
+        // before the range, and when a process that started inside it has
+        // a known first step beside an older one that does not.
+        let late = decode(
+            Table::Metrics,
+            &builtin_metrics_from(50_000_000_000, 60_000_000_000, 1),
+        )
+        .expect("decode");
+        for batches in [
+            vec![first.clone(), second.clone()],
+            vec![first, second, late],
+        ] {
+            for panel in panels {
+                let sql = panel["sql"]
+                    .as_str()
+                    .expect("sql")
+                    .replace("{bucket}", "1 minute")
+                    .replace("{start}", "1970-01-01T00:00:40Z");
+                let tables = BTreeMap::from([(Table::Metrics, batches.clone())]);
+                let rows = run(&sql, tables, 100).await.expect(&sql);
+                let answer: serde_json::Value = serde_json::from_slice(&rows.rows).expect("json");
+                let first_bucket = answer
+                    .as_array()
+                    .expect("rows")
+                    .iter()
+                    .find(|row| row[0] == "1970-01-01T00:01:00Z")
+                    .unwrap_or_else(|| panic!("no first bucket: {sql}"));
+                assert!(first_bucket[2].is_null(), "{sql}: {answer}");
+            }
+        }
     }
 
     #[test]

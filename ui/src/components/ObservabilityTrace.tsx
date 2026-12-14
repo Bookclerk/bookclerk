@@ -40,6 +40,21 @@ export function TraceWaterfall({
           </span>
         ) : null}
       </div>
+      {layout.loops ? (
+        <p
+          role="note"
+          className="flex items-start gap-2 rounded-lg border border-brick/30 bg-brick/5 px-4 py-3 text-sm text-ink"
+        >
+          <AlertTriangle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            {layout.loops === 1
+              ? "Some spans name each other as parents, so they have no real root."
+              : `${layout.loops} groups of spans name each other as parents, so they have no real root.`}{" "}
+            Each group starts at its earliest span, marked “parent loop”, and its hierarchy may be
+            incomplete.
+          </span>
+        </p>
+      ) : null}
       {layout.spans.length === 0 ? (
         <p className="rounded-lg border border-ink/10 bg-card px-4 py-6 text-center text-sm text-ink/70">
           The store holds no spans of this trace in the range. Traces may be off, or the trace is
@@ -79,6 +94,11 @@ export function TraceWaterfall({
                       />
                     ) : null}
                     <span className="truncate font-medium text-ink">{span.name}</span>
+                    {span.loopStart ? (
+                      <span className="shrink-0 rounded bg-brick/10 px-1 text-[0.65rem] text-brick-text">
+                        parent loop
+                      </span>
+                    ) : null}
                   </span>
                   <span className="relative h-3 rounded-sm bg-ink/5" aria-hidden="true">
                     <span

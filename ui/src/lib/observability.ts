@@ -624,6 +624,11 @@ export interface TraceSpan {
   durationMs: number;
   /** Its other attributes, as JSON text. */
   attributes: string;
+  /**
+   * Whether it is drawn as a root only because its parents loop back to
+   * it: the stored hierarchy has no real root for it.
+   */
+  loopStart: boolean;
 }
 
 /** A trace laid out as a waterfall. */
@@ -634,6 +639,8 @@ export interface TraceLayout {
   totalMs: number;
   /** When the trace began, in milliseconds since the epoch. */
   startMs: number;
+  /** How many spans are drawn as roots because their parents loop. */
+  loops: number;
 }
 
 /**
@@ -651,7 +658,7 @@ export function layoutTrace(answer: ObservabilityAnswer): TraceLayout {
       return { row, start, duration };
     })
     .filter((span) => Number.isFinite(span.start) && typeof span.row.span_id === "string");
-  if (!rows.length) return { spans: [], totalMs: 0, startMs: 0 };
+  if (!rows.length) return { spans: [], totalMs: 0, startMs: 0, loops: 0 };
   const startMs = Math.min(...rows.map((span) => span.start));
   const endMs = Math.max(...rows.map((span) => span.start + span.duration));
   const ids = new Set(rows.map((span) => String(span.row.span_id)));
@@ -688,6 +695,7 @@ export function layoutTrace(answer: ObservabilityAnswer): TraceLayout {
         offsetMs: span.start - startMs,
         durationMs: span.duration,
         attributes: text("attributes"),
+        loopStart: parent?.startsWith("root:") ?? false,
       });
       visit(id, depth + 1);
     }
@@ -701,7 +709,8 @@ export function layoutTrace(answer: ObservabilityAnswer): TraceLayout {
     children.set(`root:${id}`, [span]);
     visit(`root:${id}`, 0);
   }
-  return { spans, totalMs: Math.max(endMs - startMs, 0), startMs };
+  const loops = spans.filter((span) => span.loopStart).length;
+  return { spans, totalMs: Math.max(endMs - startMs, 0), startMs, loops };
 }
 
 /**
