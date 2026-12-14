@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { JoinShell } from "@/components/JoinShell";
 import { Button } from "@/components/ui/button";
-import { ApiError } from "@/lib/api";
-import { clerkCallbackRetryable } from "@/lib/clerk";
 import {
   finishLibraryLink,
   linkErrorMessage,
+  linkRedeemOutcome,
   parseLinkCallback,
   type LinkCallback,
 } from "@/lib/linkedLibraries";
@@ -48,11 +47,8 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
     void finishLibraryLink(callback)
       .then((library) => setPhase({ kind: "linked", library: library.name }))
       .catch((err: unknown) => {
-        const retry = clerkCallbackRetryable(err);
-        // A try whose answer was lost may have linked the library and
-        // used the code, so a later "already used" is no sign it failed.
-        const unknown = unanswered.current && !retry;
-        if (!(err instanceof ApiError)) unanswered.current = true;
+        const { lost, retry, unknown } = linkRedeemOutcome(err, unanswered.current);
+        if (lost) unanswered.current = true;
         setPhase({
           kind: "failed",
           message: unknown

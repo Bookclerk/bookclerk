@@ -2552,12 +2552,33 @@ async fn an_unlink_ends_the_link_here_when_the_library_never_answers() {
     )
     .await
     .unwrap();
+    // State already synced over the link, which the unlink must forget.
+    branch_store
+        .bind_person_link(&patron_person_link("stalled", pat), pat)
+        .await
+        .unwrap();
+    assert!(branch_store
+        .person_link(&patron_person_link("stalled", pat))
+        .await
+        .unwrap()
+        .is_some());
 
     // Through the daemon's own deadline layer: the library's silence ends
     // the sign-out attempt, never the unlink.
     let pats = patron_routes(&branch_state, UserCaller::User { user_id: pat }).layer(
         axum::middleware::from_fn(crate::api::api_timeout_middleware),
     );
+    // A body past the server-wide 2 MiB cap is still refused as JSON: the
+    // route reads only one byte past its own 4 KiB limit.
+    let (status, _, out) = call(
+        &pats,
+        "POST",
+        "/api/me/linked-libraries/unlink",
+        Some(json!({ "library_id": "x".repeat(3 << 20) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{out}");
+    assert_eq!(out["error"], "invalid_request");
     let (status, _, out) = call(
         &pats,
         "POST",

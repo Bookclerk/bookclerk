@@ -153,10 +153,21 @@ async fn round_trip(store: &LibraryStore) {
         .await
         .unwrap()
         .expect("the link");
+    // Its clean-up failed half way: what crossed is still here.
+    store
+        .bind_person_link(&patron_person_link("alpha", patron.id), patron.id)
+        .await
+        .unwrap();
     let taken = record_patron_link(store, &link(other.id, 10), &card('e'))
         .await
         .unwrap();
     assert!(taken.is_active());
+    // Giving way forgets it, before the row the sweep finishes from goes.
+    assert!(store
+        .person_link(&patron_person_link("alpha", patron.id))
+        .await
+        .unwrap()
+        .is_none());
     assert!(load_patron_link(store, "alpha", patron.id)
         .await
         .unwrap()

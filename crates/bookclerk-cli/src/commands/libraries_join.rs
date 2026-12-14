@@ -401,7 +401,11 @@ pub async fn join_with_sign_in(
             .map_err(join_failed)?;
             // The CLI runs as the operator: the person is the install's only
             // Owner, as for the connections brought along.
-            bookclerk_node_client::bind_join_person(store, None, &redeemed).await;
+            if let Some(person) =
+                bookclerk_node_client::bind_join_person(store, None, &redeemed).await
+            {
+                retire_bound_patron_link(store, &redeemed.link.parent_library_id, person).await;
+            }
             if let Some(bundle) = &redeemed.accounts {
                 report_brought_connections(keep_brought_connections(store, None, bundle).await);
             }
@@ -563,6 +567,30 @@ fn default_branch_name() -> String {
         .map(|name| name.trim().chars().take(64).collect::<String>())
         .filter(|name| bookclerk_node_proto::is_branch_name(name))
         .unwrap_or_else(|| "branch".into())
+}
+
+/// Signs out the patron link of the person the branch's own link now
+/// binds: the branch link keeps their state in step, so the patron link
+/// stops here at once. The CLI holds no session to the library, so the
+/// library-side sign-out waits until the patron unlinks there or the
+/// library ends the card; nothing reads it from this branch meanwhile.
+async fn retire_bound_patron_link(
+    store: &bookclerk_library::LibraryStore,
+    library_id: &str,
+    person: i64,
+) {
+    use bookclerk_library::control_plane::{load_patron_link, sign_out_patron_link};
+    let link = match load_patron_link(store, library_id, person).await {
+        Ok(Some(link)) if link.is_active() => link,
+        Ok(_) => return,
+        Err(err) => {
+            tracing::warn!(%library_id, error = %err, "could not read the bound person's patron link");
+            return;
+        }
+    };
+    if let Err(err) = sign_out_patron_link(store, library_id, person, &link.created_at).await {
+        tracing::warn!(%library_id, error = %err, "could not sign out the bound person's patron link");
+    }
 }
 
 #[cfg(test)]

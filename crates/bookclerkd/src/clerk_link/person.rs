@@ -135,6 +135,12 @@ impl PersonPass {
         Ok(Some((pass, step)))
     }
 
+    /// The sign-in the pass runs for: a socket opened for another one
+    /// must not carry it.
+    pub(super) fn signed_in_at(&self) -> &str {
+        &self.signed_in_at
+    }
+
     /// The next page to push after confirming the outbox up to `acked`,
     /// or the pull once nothing waits.
     async fn push_from(&mut self, library: &LibraryStore, mut acked: u64) -> anyhow::Result<Step> {
@@ -278,21 +284,20 @@ impl PersonPass {
     }
 
     /// True while the card is still the sign-in and person the pass runs
-    /// for; otherwise forgets the person link (again) and answers false. A
-    /// card paused meanwhile answers false and keeps its link.
+    /// for. A card that ended forgets the person link (again); one paused
+    /// or signed in again meanwhile answers false and keeps it.
     async fn still_bound(&self, library: &LibraryStore) -> anyhow::Result<bool> {
         // Paused during the pass: stop, but keep what crossed.
         if self.holder.paused(library).await? {
             return Ok(false);
         }
-        let bound = self
-            .holder
-            .binding(library, &self.library_id)
-            .await?
-            .is_some_and(|bound| {
-                bound.signed_in_at == self.signed_in_at && bound.person == self.person
-            });
-        if !bound {
+        let binding = self.holder.binding(library, &self.library_id).await?;
+        let bound = binding.as_ref().is_some_and(|bound| {
+            bound.signed_in_at == self.signed_in_at && bound.person == self.person
+        });
+        // Only a card that ended forgets the link: a newer sign-in holds
+        // the same link id now, and what it brought is its own.
+        if binding.is_none() {
             library
                 .forget_person_link(&self.link)
                 .await

@@ -1481,6 +1481,26 @@ async fn a_daily_reconcile_queues_every_record_again_under_every_profile() {
             0,
             "{name}"
         );
+        // A new patron link makes the person's links due at once; other
+        // prefixes are left alone.
+        assert_eq!(
+            branch.reconcile_person_links_soon("clerk:").await.unwrap(),
+            0,
+            "{name}"
+        );
+        assert_eq!(
+            branch
+                .reconcile_person_links_soon("library:")
+                .await
+                .unwrap(),
+            1,
+            "{name}"
+        );
+        assert_eq!(
+            branch.reconcile_person_links(now).await.unwrap(),
+            1,
+            "{name}"
+        );
         let next_day = now + chrono::Duration::hours(PERSON_RECONCILE_INTERVAL_HOURS + 1);
         assert_eq!(
             branch.reconcile_person_links(next_day).await.unwrap(),

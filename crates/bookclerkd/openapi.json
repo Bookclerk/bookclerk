@@ -29053,7 +29053,7 @@
         "tags": [
           "Library"
         ],
-        "summary": "`POST /api/me/linked-libraries/unlink`: ends the patron's link at the\nlibrary when it can be reached, then deletes the token and what crossed\non it here whatever the library answered.",
+        "summary": "`POST /api/me/linked-libraries/unlink`: deletes the token and what\ncrossed on the patron's link here, then asks the library to end the\nlink's session when it can be reached.",
         "operationId": "post_linked_library_unlink",
         "requestBody": {
           "content": {
@@ -71241,7 +71241,8 @@
             "description": "The library's `error` (`access_denied`), when it sent one.",
             "example": "access_denied"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "LinkStartBody": {
         "type": "object",
@@ -71255,7 +71256,8 @@
             "description": "A library this branch joined.",
             "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "LinkStarted": {
         "type": "object",
@@ -86500,7 +86502,8 @@
             "description": "The library to unlink.",
             "example": "c1f2e3d4-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
           }
-        }
+        },
+        "additionalProperties": false
       },
       "Unlinked": {
         "type": "object",

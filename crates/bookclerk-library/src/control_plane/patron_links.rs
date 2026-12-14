@@ -258,24 +258,51 @@ pub async fn record_patron_link(
             .forget_person_link(&patron_person_link(&link.library_id, link.user_id))
             .await?;
     }
+    // Another patron's signed-out link to the same account gives way
+    // below; what it brought to that patron goes first, so the row the
+    // supervisor sweep would finish from is never deleted before that.
+    let given_way = patron_links::Entity::find()
+        .filter(patron_links::Column::LibraryId.eq(link.library_id.as_str()))
+        .filter(patron_links::Column::RemoteUserId.eq(link.remote_user_id))
+        .filter(patron_links::Column::UserId.ne(link.user_id))
+        .filter(patron_links::Column::State.eq(PatronLinkState::SignedOut.as_str()))
+        .all(store.db())
+        .await?;
+    for other in given_way {
+        store
+            .forget_person_link(&patron_person_link(&link.library_id, other.user_id))
+            .await?;
+    }
     let now = Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true);
     // One batch, every write guarded by the same check, so two callbacks
     // racing for one patron cannot pair one's token with the other's row:
     // the first to land makes the link active and the second changes
     // nothing. A signed-out row (this patron's earlier one, or another
     // patron's for the same account) holds no token and no queue: it
-    // gives way.
+    // gives way. The guard also repeats [`patron_link_refusal`] at
+    // commit time: a branch that left the library, a link that came to
+    // bind this patron, or a patron disabled since the check records
+    // nothing.
     let guard = "NOT EXISTS (SELECT 1 FROM patron_links \
                  WHERE library_id = ? AND user_id = ? AND state = 'active') \
                  AND NOT EXISTS (SELECT 1 FROM patron_links \
                  WHERE library_id = ? AND remote_user_id = ? AND user_id <> ? \
-                 AND state = 'active')";
+                 AND state = 'active') \
+                 AND EXISTS (SELECT 1 FROM library_links \
+                 WHERE parent_library_id = ? AND state = ? \
+                 AND (person_user_id IS NULL OR person_user_id <> ?)) \
+                 AND EXISTS (SELECT 1 FROM users WHERE id = ? AND status = ?)";
     let guard_params = [
         batch::text(&link.library_id),
         batch::int(link.user_id),
         batch::text(&link.library_id),
         batch::int(link.remote_user_id),
         batch::int(link.user_id),
+        batch::text(&link.library_id),
+        batch::text(crate::control_plane::library_links::LIBRARY_LINK_ACTIVE),
+        batch::int(link.user_id),
+        batch::int(link.user_id),
+        batch::text(UserStatus::Active.as_str()),
     ];
     let guard_it = |statement| batch::guarded(statement, guard, &guard_params);
     let statements = vec![
@@ -347,7 +374,10 @@ pub async fn record_patron_link(
         .await?;
     if batch::rows_affected(&reply, 3) == 0 {
         // Another callback for this patron, or another patron for this
-        // account, linked first.
+        // account, linked first, or the branch or the patron changed.
+        if let Some(refusal) = patron_link_refusal(store, &link.library_id, link.user_id).await? {
+            return Err(LibraryError::Conflict(refusal.into()));
+        }
         return Err(LibraryError::Conflict(LINKED_MEANWHILE.into()));
     }
     Ok(PatronLink {

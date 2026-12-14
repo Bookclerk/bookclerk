@@ -14,6 +14,7 @@
  */
 
 import { ApiError } from "@/lib/api";
+import { clerkCallbackRetryable } from "@/lib/clerk";
 import { request } from "@/lib/join";
 
 /** Whether a patron's state follows them to one library. */
@@ -177,4 +178,31 @@ export function linkErrorMessage(error: unknown, fallback: string): string {
     }
   }
   return error instanceof Error && error.message ? error.message : fallback;
+}
+
+/** How a failed link redeem ended, for the callback page. */
+export interface LinkRedeemOutcome {
+  /** No answer came (a network failure, or the daemon's 504 deadline). */
+  lost: boolean;
+  /** The same code may be sent again. */
+  retry: boolean;
+  /** An earlier try got no answer, so the library may already be linked. */
+  unknown: boolean;
+}
+
+/**
+ * Classifies a failed link redeem.
+ *
+ * A request with no answer, or one the daemon's own deadline cut off
+ * (504), may have linked the library and used the code, so it can be
+ * tried again, and a later refusal is no sign the link failed.
+ *
+ * @param error - What the redeem threw.
+ * @param earlierLost - Whether an earlier try on this page got no answer.
+ * @returns The outcome.
+ */
+export function linkRedeemOutcome(error: unknown, earlierLost: boolean): LinkRedeemOutcome {
+  const lost = !(error instanceof ApiError) || error.status === 504;
+  const retry = lost || clerkCallbackRetryable(error);
+  return { lost, retry, unknown: earlierLost && !retry };
 }

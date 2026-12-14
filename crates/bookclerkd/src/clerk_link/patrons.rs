@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-use axum::body::Bytes;
+use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -55,7 +55,7 @@ use bookclerk_node_proto::{
     is_clerk_name, parse_patron_link_callback, parse_patron_link_library,
     MAX_PATRON_LINK_BODY_BYTES, PATRON_CALLBACK_PATH,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use super::api::{end_session_at_library, redeem_failed};
@@ -261,9 +261,10 @@ pub async fn get_linked_libraries(
 }
 
 /// `POST /api/me/linked-libraries/start` body.
-// The OpenAPI schema only: the route reads the body with
-// `bookclerk-node-proto`'s checked parser.
-#[derive(Debug, utoipa::ToSchema)]
+// The OpenAPI schema only (its serde attributes shape it): the route
+// reads the body with `bookclerk-node-proto`'s checked parser.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 #[allow(dead_code)] // Read by `utoipa` for the schema, never built.
 pub struct LinkStartBody {
     /// A library this branch joined.
@@ -277,15 +278,17 @@ pub struct LinkStartBody {
 /// # Arguments
 ///
 /// * `headers` - The request headers, for its content type.
-/// * `body` - The request body bytes.
+/// * `body` - The request body, read only up to one byte past the limit
+///   (the route takes the raw body, so the server-wide 2 MiB cap never
+///   answers first).
 /// * `parse` - The body's checked reader in `bookclerk-node-proto`.
 ///
 /// # Returns
 ///
 /// What `parse` read, or 415, 413 or 400 `invalid_request`.
-fn read_body<T>(
+async fn read_body<T>(
     headers: &HeaderMap,
-    body: &[u8],
+    body: Body,
     parse: fn(&[u8]) -> Option<T>,
 ) -> Result<T, Response> {
     if !crate::node_api::branch::is_json(headers) {
@@ -295,14 +298,20 @@ fn read_body<T>(
             "send the body with Content-Type: application/json",
         ));
     }
-    if body.len() > MAX_PATRON_LINK_BODY_BYTES {
-        return Err(join_error(
+    let too_long = || {
+        join_error(
             StatusCode::PAYLOAD_TOO_LARGE,
             "invalid_request",
             "the body is at most 4096 bytes",
-        ));
+        )
+    };
+    let body = axum::body::to_bytes(body, MAX_PATRON_LINK_BODY_BYTES.saturating_add(1))
+        .await
+        .map_err(|_| too_long())?;
+    if body.len() > MAX_PATRON_LINK_BODY_BYTES {
+        return Err(too_long());
     }
-    parse(body).ok_or_else(|| {
+    parse(&body).ok_or_else(|| {
         join_error(
             StatusCode::BAD_REQUEST,
             "invalid_request",
@@ -366,13 +375,13 @@ pub async fn post_linked_library_start(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let user_id = match patron(caller) {
         Ok(user_id) => user_id,
         Err(refused) => return refused,
     };
-    let library_id = match read_body(&headers, &body, parse_patron_link_library) {
+    let library_id = match read_body(&headers, body, parse_patron_link_library).await {
         Ok(library_id) => library_id,
         Err(refused) => return refused,
     };
@@ -458,21 +467,22 @@ pub async fn post_linked_library_start(
 }
 
 /// `POST /api/me/linked-libraries/callback` body.
-// The OpenAPI schema only: the route reads the body with
-// `bookclerk-node-proto`'s checked parser.
-#[derive(utoipa::ToSchema)]
+// The OpenAPI schema only (its serde attributes shape it): the route
+// reads the body with `bookclerk-node-proto`'s checked parser.
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 #[allow(dead_code)] // Read by `utoipa` for the schema, never built.
 pub struct LinkCallbackBody {
     /// The code from the library.
-    #[schema(
-        example = "BhD5jGe21A8WEIm7SrdBZ-KXhs5B9HkeUSEc58grX94",
-        required = false
-    )]
+    #[serde(default)]
+    #[schema(example = "BhD5jGe21A8WEIm7SrdBZ-KXhs5B9HkeUSEc58grX94")]
     code: String,
     /// The `state` it came back with.
-    #[schema(example = "c3RhdGUtOGY2ZTJkMWE", required = false)]
+    #[serde(default)]
+    #[schema(example = "c3RhdGUtOGY2ZTJkMWE")]
     state: String,
     /// The library's `error` (`access_denied`), when it sent one.
+    #[serde(default)]
     #[schema(example = "access_denied")]
     error: Option<String>,
 }
@@ -503,13 +513,13 @@ pub async fn post_linked_library_callback(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let user_id = match patron(caller) {
         Ok(user_id) => user_id,
         Err(refused) => return refused,
     };
-    let body = match read_body(&headers, &body, parse_patron_link_callback) {
+    let body = match read_body(&headers, body, parse_patron_link_callback).await {
         Ok(body) => body,
         Err(refused) => return refused,
     };
@@ -625,9 +635,10 @@ struct PendingEnd {
 }
 
 /// `POST /api/me/linked-libraries/unlink` body.
-// The OpenAPI schema only: the route reads the body with
-// `bookclerk-node-proto`'s checked parser.
-#[derive(Debug, utoipa::ToSchema)]
+// The OpenAPI schema only (its serde attributes shape it): the route
+// reads the body with `bookclerk-node-proto`'s checked parser.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 #[allow(dead_code)] // Read by `utoipa` for the schema, never built.
 pub struct UnlinkBody {
     /// The library to unlink.
@@ -728,7 +739,15 @@ pub(crate) async fn retire_patron_link(
             }
         }
     }
-    sign_out_patron_link(store, &link.library_id, link.user_id, &link.created_at).await?;
+    // A link made since this one was read is not this caller's to end:
+    // the token read may be the newer link's, so nothing goes to the
+    // library.
+    if sign_out_patron_link(store, &link.library_id, link.user_id, &link.created_at)
+        .await?
+        .is_none()
+    {
+        pending = None;
+    }
     forget_patron_link(store, &link.library_id, link.user_id, &link.created_at).await?;
     super::notify_clerk_links_changed();
     crate::live::poke(bookclerk_library::control_plane::LiveTopic::Libraries);
@@ -759,9 +778,9 @@ pub(crate) async fn retire_patron_links_of(store: &LibraryStore, library_id: &st
     }
 }
 
-/// `POST /api/me/linked-libraries/unlink`: ends the patron's link at the
-/// library when it can be reached, then deletes the token and what crossed
-/// on it here whatever the library answered.
+/// `POST /api/me/linked-libraries/unlink`: deletes the token and what
+/// crossed on the patron's link here, then asks the library to end the
+/// link's session when it can be reached.
 #[utoipa::path(
     post,
     path = "/api/me/linked-libraries/unlink",
@@ -781,13 +800,13 @@ pub async fn post_linked_library_unlink(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     let user_id = match patron(caller) {
         Ok(user_id) => user_id,
         Err(refused) => return refused,
     };
-    let library_id = match read_body(&headers, &body, parse_patron_link_library) {
+    let library_id = match read_body(&headers, body, parse_patron_link_library).await {
         Ok(library_id) => library_id,
         Err(refused) => return refused,
     };

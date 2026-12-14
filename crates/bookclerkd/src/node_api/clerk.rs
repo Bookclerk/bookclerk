@@ -584,6 +584,17 @@ pub async fn post_clerk_token(State(state): State<Arc<AppState>>, request: Reque
         tracing::warn!(error = %err, "clerk sign-in could not record its session");
         return token_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     }
+    // A new patron link starts from nothing on its branch, and the queue
+    // here let go of what an earlier link of the person confirmed: the
+    // person's links are sent everything again on the next pass.
+    if approved == ClerkScope::PersonSync {
+        if let Err(err) = library
+            .reconcile_person_links_soon(&super::host_person::clerk_link(user.id, ""))
+            .await
+        {
+            tracing::warn!(error = %err, "patron link could not queue the person's records again");
+        }
+    }
     let detail = json!({ "clerk_name": name, "scope": approved.as_str() }).to_string();
     let _ = library
         .insert_security_audit_event(&format!("user:{}", user.id), "clerk_sign_in", Some(&detail))

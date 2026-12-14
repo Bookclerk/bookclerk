@@ -2272,6 +2272,49 @@ impl LibraryStore {
         Ok(rows.len())
     }
 
+    /// Makes the links whose ids start with `prefix` due for
+    /// [`Self::reconcile_person_links`] on its next pass, so their other
+    /// side is sent every record again soon. Nothing is dropped: queued
+    /// records stay, and a record the other side already holds is dropped
+    /// there as not newer.
+    ///
+    /// Used when a person signs a new patron link in: the branch forgot
+    /// what came over the link before, and the outbox already let go of
+    /// what it confirmed then.
+    ///
+    /// # Arguments
+    ///
+    /// * `prefix` - The links' common start, such as `clerk:7:`.
+    ///
+    /// # Returns
+    ///
+    /// How many links were made due.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn reconcile_person_links_soon(&self, prefix: &str) -> Result<u64> {
+        // The ids from `prefix` up to the next prefix of the same length.
+        let mut end = prefix.to_string();
+        let Some(last) = end.pop() else {
+            return Ok(0);
+        };
+        end.push(char::from_u32(u32::from(last) + 1).unwrap_or(char::MAX));
+        let statements = vec![batch::exec(
+            "UPDATE person_links SET reconciled_at = ? WHERE link_id >= ? AND link_id < ?",
+            vec![
+                batch::text(&stamp(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)),
+                batch::text(prefix),
+                batch::text(&end),
+            ],
+        )];
+        let operation_id = format!("person-link-reconcile-soon-{}", uuid::Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0))
+    }
+
     /// Queues every record of each link's person on the link again, once
     /// a day per link (`PERSON_RECONCILE_INTERVAL_HOURS`): a record the
     /// other side lost reaches it on the next exchange, and one it already

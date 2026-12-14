@@ -40,6 +40,14 @@ pub(super) struct FeedAsk {
     sent_at: chrono::DateTime<chrono::Utc>,
 }
 
+impl FeedAsk {
+    /// The sign-in the frame was made for: a socket opened for another
+    /// one must not carry it.
+    pub(super) fn signed_in_at(&self) -> &str {
+        &self.signed_in_at
+    }
+}
+
 /// The frame to send for `holder`'s card of `library_id`, when it is
 /// bound to a local person and due.
 ///

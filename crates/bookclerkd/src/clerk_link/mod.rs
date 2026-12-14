@@ -356,6 +356,17 @@ pub struct ClerkReader {
     pub daemon: Option<Arc<AppState>>,
 }
 
+/// What [`ClerkReader::start_feed`] did.
+enum FeedStart {
+    /// Nothing was due, or the feed could not be read.
+    Nothing,
+    /// The feed was sent; its answer is due by the instant.
+    Sent(linked_feed::FeedAsk, tokio::time::Instant),
+    /// The card was signed in again since the socket opened: nothing was
+    /// sent.
+    Relinked,
+}
+
 /// A frame sent to the library that waits for its answer.
 enum Asked {
     /// A `books` frame of the read in progress.
@@ -578,6 +589,11 @@ impl ClerkReader {
                 if let Some((pass, step)) =
                     PersonPass::start(&self.library, &self.library_id, self.holder).await?
                 {
+                    // Relinked between the check and the pass's read.
+                    if pass.signed_in_at() != signed_in_at {
+                        let _ = socket.close(None).await;
+                        return Ok(SessionEnd::Lost);
+                    }
                     person = self
                         .person_step(&mut socket, &mut waiting, pass, step)
                         .await?;
@@ -599,7 +615,18 @@ impl ClerkReader {
                     let _ = socket.close(None).await;
                     return Ok(SessionEnd::Lost);
                 }
-                feed = self.start_feed(&mut socket, &mut waiting).await?;
+                match self
+                    .start_feed(&mut socket, &mut waiting, signed_in_at)
+                    .await?
+                {
+                    FeedStart::Nothing => {}
+                    FeedStart::Sent(ask, deadline) => feed = Some((ask, deadline)),
+                    // Relinked between the check and the feed's read.
+                    FeedStart::Relinked => {
+                        let _ = socket.close(None).await;
+                        return Ok(SessionEnd::Lost);
+                    }
+                }
             }
             // A patron link reads no books: no books deadline, or an
             // expired one would wake this loop without end.
@@ -864,11 +891,17 @@ impl ClerkReader {
 
     /// Sends the person's feed when the card's link is due.
     ///
+    /// # Arguments
+    ///
+    /// * `signed_in_at` - The sign-in the socket was opened for: a feed
+    ///   read for another one is not sent on it.
+    ///
     /// # Returns
     ///
-    /// The exchange and its answer's deadline, or `None` when nothing was
-    /// sent. A feed that cannot be read here is logged and skipped, so
-    /// the socket's other work goes on.
+    /// The exchange and its answer's deadline, nothing when nothing was
+    /// sent, or that the card was signed in again. A feed that cannot be
+    /// read here is logged and skipped, so the socket's other work goes
+    /// on.
     ///
     /// # Errors
     ///
@@ -877,26 +910,33 @@ impl ClerkReader {
         &self,
         socket: &mut OwnerSocket,
         waiting: &mut VecDeque<Asked>,
-    ) -> anyhow::Result<Option<(linked_feed::FeedAsk, tokio::time::Instant)>> {
+        signed_in_at: &str,
+    ) -> anyhow::Result<FeedStart> {
         let (ask, frame, stale) =
             match linked_feed::start(&self.library, &self.library_id, self.holder).await {
                 Ok(Some(start)) => start,
-                Ok(None) => return Ok(None),
+                Ok(None) => return Ok(FeedStart::Nothing),
                 Err(err) => {
                     tracing::warn!(
                         library_id = %self.library_id,
                         error = %err,
                         "could not read the person's Discover picks; trying again later"
                     );
-                    return Ok(None);
+                    return Ok(FeedStart::Nothing);
                 }
             };
+        if ask.signed_in_at() != signed_in_at {
+            return Ok(FeedStart::Relinked);
+        }
         if stale {
             self.rank(ask.person).await;
         }
         send(socket, frame).await?;
         waiting.push_back(Asked::Feed);
-        Ok(Some((ask, tokio::time::Instant::now() + PAGE_TIMEOUT)))
+        Ok(FeedStart::Sent(
+            ask,
+            tokio::time::Instant::now() + PAGE_TIMEOUT,
+        ))
     }
 
     /// Queues `person`'s Discover ranking, when this reader has a daemon.
