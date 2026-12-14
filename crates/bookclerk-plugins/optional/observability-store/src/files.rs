@@ -538,8 +538,9 @@ pub fn declared_pages(
 pub const ROW_GROUP_BYTES: usize = 2 * 1024 * 1024;
 
 /// Encodes one batch as a zstd-compressed Parquet file, in row groups of
-/// at most [`ROW_GROUP_BYTES`] of values each by [`row_sizes`] (a row
-/// larger than that gets a group of its own).
+/// at most [`ROW_GROUP_BYTES`] of values each, measured row by row (text
+/// lengths plus fixed widths; a row larger than that gets a group of its
+/// own).
 ///
 /// # Errors
 ///
