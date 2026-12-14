@@ -2,7 +2,7 @@
 //! destination-sync / quality-upgrade / intake-sweep / edition-lookup-sweep
 //! scheduler (queue producers).
 
-use bookclerk_config::task::pass_span;
+use bookclerk_config::task::{fail_pass, pass_span};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument as _;
@@ -56,7 +56,10 @@ fn spawn_intake_sweep_loop(state: Arc<AppState>) {
                 match crate::wish_intake::sweep_intake(&state).await {
                     Ok(false) => {}
                     Ok(true) => info!("intake drain enqueued by the sweep"),
-                    Err(err) => warn!(error = %err, "intake sweep failed"),
+                    Err(err) => {
+                        fail_pass();
+                        warn!(error = %err, "intake sweep failed");
+                    }
                 }
             }
             .instrument(pass_span("scheduler.intake_sweep"))
@@ -75,7 +78,10 @@ fn spawn_edition_lookup_sweep_loop(state: Arc<AppState>) {
                 match crate::edition_lookup::sweep_edition_lookups(&state).await {
                     Ok(false) => {}
                     Ok(true) => info!("edition lookup enqueued by the sweep"),
-                    Err(err) => warn!(error = %err, "edition lookup sweep failed"),
+                    Err(err) => {
+                        fail_pass();
+                        warn!(error = %err, "edition lookup sweep failed");
+                    }
                 }
             }
             .instrument(pass_span("scheduler.edition_lookup_sweep"))
@@ -159,8 +165,24 @@ async fn copy_retry_pass(state: &Arc<AppState>) {
     match crate::jobs::queue_copy_retries(state.clone()).await {
         Ok(0) => {}
         Ok(queued) => info!(queued, "copy retries enqueued"),
-        Err(err) => warn!(error = %err, "copy retry enqueue failed"),
+        Err(err) => {
+            fail_pass();
+            warn!(error = %err, "copy retry enqueue failed");
+        }
     }
+}
+
+/// Whether the job queue refused any of a pass's admissions because it
+/// was full. A duplicate is not a refusal: equivalent work is already
+/// pending or running.
+///
+/// # Arguments
+///
+/// * `admit` - The admissions the pass got back.
+fn queue_refused(admit: &[crate::jobs::AdmitJob]) -> bool {
+    admit
+        .iter()
+        .any(|a| matches!(a, crate::jobs::AdmitJob::QueueFull))
 }
 
 /// One scheduled scan pass: admits a library scan, then an auto-acquire
@@ -179,8 +201,15 @@ async fn scan_pass(state: &Arc<AppState>) {
     )
     .await
     {
+        Ok(admit) if queue_refused(&admit) => {
+            fail_pass();
+            warn!(?admit, "scheduled scan refused: the job queue is full");
+        }
         Ok(admit) => info!(?admit, "scheduled scan enqueued"),
-        Err(err) => warn!(error = %err, "scheduled scan enqueue failed"),
+        Err(err) => {
+            fail_pass();
+            warn!(error = %err, "scheduled scan enqueue failed");
+        }
     }
     let auto = {
         let cfg = state.config.read().await;
@@ -202,8 +231,18 @@ async fn scan_pass(state: &Arc<AppState>) {
     )
     .await
     {
+        Ok(admit) if queue_refused(&admit) => {
+            fail_pass();
+            warn!(
+                ?admit,
+                "scheduled auto-acquire refused: the job queue is full"
+            );
+        }
         Ok(admit) => info!(?admit, "scheduled auto-acquire enqueued"),
-        Err(err) => warn!(error = %err, "scheduled auto-acquire enqueue failed"),
+        Err(err) => {
+            fail_pass();
+            warn!(error = %err, "scheduled auto-acquire enqueue failed");
+        }
     }
 }
 
@@ -214,8 +253,15 @@ async fn scan_pass(state: &Arc<AppState>) {
 /// * `state` - The daemon state whose accounts are synced.
 async fn listen_sync_pass(state: &Arc<AppState>) {
     match enqueue_listen_sync(state.clone(), JobTrigger::Scheduler).await {
+        Ok(crate::jobs::AdmitJob::QueueFull) => {
+            fail_pass();
+            warn!("scheduled listening sync refused: the job queue is full");
+        }
         Ok(admit) => info!(?admit, "scheduled listening sync enqueued"),
-        Err(err) => warn!(error = %err, "scheduled listening sync enqueue failed"),
+        Err(err) => {
+            fail_pass();
+            warn!(error = %err, "scheduled listening sync enqueue failed");
+        }
     }
 }
 
@@ -223,6 +269,19 @@ async fn listen_sync_pass(state: &Arc<AppState>) {
 mod tests {
     use crate::jobs::AdmitJob;
     use bookclerk_library::{EnqueueJobSpec, JobKind, JobPayload, JobTrigger, LibraryStore};
+
+    #[test]
+    fn only_a_full_queue_fails_a_pass() {
+        assert!(!super::queue_refused(&[]));
+        assert!(!super::queue_refused(&[
+            AdmitJob::Created("a".into()),
+            AdmitJob::Duplicate("b".into()),
+        ]));
+        assert!(super::queue_refused(&[
+            AdmitJob::Created("a".into()),
+            AdmitJob::QueueFull,
+        ]));
+    }
 
     #[tokio::test]
     async fn scheduler_helpers_enqueue_rather_than_run() {

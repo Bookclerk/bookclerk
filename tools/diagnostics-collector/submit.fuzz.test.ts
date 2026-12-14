@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import { MAX_SUBMIT_EVENTS, parseSubmit } from "./submit.ts";
 import { choose, mutate, rng, seed, seeds } from "./test-support/fuzz.ts";
+import { admitsTelemetry } from "./test-support/telemetry-oracle.ts";
 
 /**
  * Whether a value is a string of at most `max` UTF-16 units.
@@ -77,8 +78,13 @@ function check(text: string, label: string): void {
     return;
   }
   assert.notEqual(typeof got, "string", `${label}: oracle admits, parser said ${String(got)}`);
-  // An admitted report is the body as sent, field for field.
-  assert.deepEqual(got, data, label);
+  // An admitted report is the body as sent, field for field, except that a
+  // telemetry section the oracle refuses is left out.
+  const want = { ...(data as Record<string, unknown>) };
+  if (want["telemetry"] !== undefined && !admitsTelemetry(want["telemetry"])) {
+    delete want["telemetry"];
+  }
+  assert.deepEqual(got, want, label);
 }
 
 const FRAGMENTS = [
@@ -106,6 +112,8 @@ const FRAGMENTS = [
   '"message":',
   '"level":',
   '"target":',
+  '"telemetry":',
+  '"minutes":',
   '"__proto__":{}',
   '{"message":"m"}',
   "[]",
@@ -120,7 +128,12 @@ const FRAGMENTS = [
 describe("parseSubmit", () => {
   it("replays the seed corpus", () => {
     for (const [name, raw] of seeds("submit")) check(raw, name);
-    for (const ok of ["report.json", "empty_events.json", "extra_fields.json"]) {
+    for (const ok of [
+      "report.json",
+      "empty_events.json",
+      "extra_fields.json",
+      "with_telemetry.json",
+    ]) {
       assert.notEqual(typeof parseSubmit(seed("submit", ok)), "string", ok);
     }
     for (const off of [
@@ -138,6 +151,11 @@ describe("parseSubmit", () => {
       assert.equal(typeof parseSubmit(seed("submit", off)), "string", off);
     }
     check("", "empty body");
+    const dropped = parseSubmit(seed("submit", "bad_telemetry.json"));
+    assert.ok(
+      typeof dropped !== "string" && !("telemetry" in dropped),
+      "malformed telemetry is left out",
+    );
   });
 
   it("holds the oracle under seeded mutation", () => {

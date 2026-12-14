@@ -1,6 +1,6 @@
 # Privacy
 
-Last changed 7 December 2026
+Last changed 14 December 2026
 
 Bookclerk is free software you run on your own computer. This page explains what information reaches the Bookclerk project when you visit this website{{#demo}}, try the live demo{{/demo}} or choose to share problem reports or usage check-ins from the app, what we do with it, and how long we keep it. We do not sell or share it for advertising, and nothing here tracks you from one site to another.
 
@@ -57,6 +57,7 @@ With reports turned on, when Bookclerk crashes, a command or job fails, or many 
 
 - the Bookclerk version, your operating system, its processor type and Linux distribution, and the compiler version;
 - the last few hundred lines of Bookclerk's own log, such as which store or job was running and what went wrong;
+- totals of the work Bookclerk did in the 15 minutes before the report, such as how many requests each page of the app answered and how long they took, which store plugin was called and whether it failed (the kind of work, the app's route or the plugin's name, never a book, a folder or an account);
 - the time it was made, and the name and version of the program that sent it.
 
 Before a report leaves your computer, Bookclerk removes passwords, sign-in tokens and keys it knows about, and anything that looks like one. It also hides book titles, folder paths and account IDs, and partly masks email addresses. The collector refuses reports that still look like they contain a secret, and it does not store the IP address a report came from.

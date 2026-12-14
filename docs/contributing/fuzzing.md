@@ -2292,7 +2292,31 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     and OS (at most 64) are strings, whose `archived_at_unix_ms` is absent
     or a number, and whose `events` is an array of at most 1000 objects
     with no string `message`, `level` or `target` over 8,000, 32 or 256
-    characters. An admitted report equals the parsed body.
+    characters. An admitted report equals the parsed body, less a
+    `telemetry` section the telemetry oracle (below) refuses.
+- **Report telemetry section** (`telemetryRefusal` and `telemetryOf` in
+  `report-telemetry.ts`). It is the `telemetry` object inside a submitted
+  report: per-minute totals of the client's units of work and its failed
+  and slowest units, which the dashboard, triage and the MCP server read
+  back.
+  - Test and corpus: `report-telemetry.fuzz.test.ts`,
+    `corpus/report_telemetry/`.
+  - Oracle (`test-support/telemetry-oracle.ts`, shared with the submit
+    test): a section exactly when `interval_ms` is a whole number from 1
+    to 3,600,000, `minutes` holds at most 16 objects, oldest first and
+    starting at least `interval_ms` apart, whose `start_unix_ms` and end
+    are dates (at most 8.64e15), with an optional `overflow` and at most
+    128 series, `failed` (newest first, none ending `ok`) and `slowest`
+    (slowest first) hold at most 64 units each, and `trimmed`, when
+    present, is a boolean; every row has a
+    `kind` and `outcome` of 1 to 32 characters, an optional `plugin` and
+    `op` of at most 400, an optional status from 100 to 599 and whole
+    counts and durations of at most 2^48 (a series counts at least one
+    unit and its median, 95th percentile, longest and total never
+    decrease in that order), and every unit ends at a date and has a 32-digit and a
+    16-digit lower-case hex id; and its JSON serializes to at most
+    131,072 characters. Admitted sections are totalled over the window and
+    the totals checked against the minutes.
 - **Report lookup body** (`parseLookupInput` in `report-access.ts`). It
   is the body anyone can post to `/lookup` and `/lookup/delete`, as JSON
   or a form, and names the report a code is checked against and whether a
@@ -2693,9 +2717,10 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
     `corpus/screen_text/`.
   - Oracle: the answer's shape walked by hand and its first characters
     compared without the module's expression (YES warns, NO doesn't,
-    anything else is unchecked); the screened text is a prefix of every
-    message and field value joined in full, cut at the limit, and the
-    total counts all of it.
+    anything else is unchecked); the screened text is a prefix of the
+    distinct kind, outcome, plugin and operation strings of a well-formed
+    telemetry section, then every message and field value, joined in
+    full, cut at the limit, and the total counts all of it.
 - **Sealed archive reader** (`TarScanner` in `tar-reader.ts`). It lists a
   decrypted sealed CI archive at upload, streaming, within member, header
   and size caps, and hands each member's data to the index.

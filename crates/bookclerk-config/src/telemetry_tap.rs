@@ -280,6 +280,12 @@ impl SpanProcessor for TapSpanProcessor {
     fn on_start(&self, _span: &mut opentelemetry_sdk::trace::Span, _cx: &opentelemetry::Context) {}
 
     fn on_end(&self, mut span: SpanData) {
+        // Diagnostics reports count units of work whether or not
+        // observability is on; an unsampled trace (a telemetry send) is
+        // not one.
+        if span.span_context.is_sampled() {
+            crate::report_telemetry::record(&span);
+        }
         let Some(sink) = sink() else {
             return;
         };
