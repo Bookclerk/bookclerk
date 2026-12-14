@@ -1123,11 +1123,16 @@ pub async fn queue_daily_refresh(state: &AppState) -> usize {
                 continue;
             }
         }
-        let newest = library
-            .newest_discover_candidate_fetch(&subject)
-            .await
-            .ok()
-            .flatten();
+        // A lookup that fails fails the pass but still refreshes the
+        // subject, as one with no fetch on record would.
+        let newest = match library.newest_discover_candidate_fetch(&subject).await {
+            Ok(newest) => newest,
+            Err(err) => {
+                bookclerk_config::task::fail_pass();
+                tracing::warn!(subject = %subject.key(), error = %err, "discover refresh could not read a subject's last fetch");
+                None
+            }
+        };
         if newest.is_some_and(|at| at + CANDIDATES_MAX_AGE > now) {
             continue;
         }
