@@ -894,6 +894,78 @@ class Plan:
         return sorted(n for n, s in self.packages.items() if s.doctest)
 
 
+# How many parts the `test` job splits a whole-workspace `rust_test` run
+# into, and the most a selective run splits into. Each part compiles every
+# test binary and runs its share of the tests (`--partition
+# count:<part>/<parts>`), so the job takes about a third of the time for
+# two more compiles (docs/contributing/ci.md#test-runner-and-retries).
+TEST_PARTS = 3
+# How many tests one part of a selective `rust_test` run takes before the run
+# splits into another part, counted as test attributes in the sources (see
+# estimated_tests). A change to a crate most of the workspace depends on,
+# such as `bookclerk-library` or `bookclerk-config`, tests about 5,000 of
+# them, about 43 minutes in one job; a leaf crate tests a few hundred, too
+# few to repay another compile.
+TESTS_PER_PART = 1500
+# A test function's attribute: `#[test]` or a runtime's `#[tokio::test]`.
+_TEST_ATTRIBUTE = re.compile(rb"^[ \t]*#\[(?:[A-Za-z_][A-Za-z0-9_]*::)*test\b", re.M)
+# Directories under a package that hold no sources of its own.
+_NOT_SOURCES = frozenset({"target", "node_modules", ".git"})
+
+
+def estimated_tests(index: PackageIndex, packages: Iterable[str]) -> int:
+    """Estimates how many tests nextest runs for some workspace members.
+
+    Counts the test attributes (see ``_TEST_ATTRIBUTE``) in the Rust files
+    under each package's directory, leaving out files that belong to a
+    member nested inside it. Tests a macro generates are not counted; on
+    14 December 2026 the estimate for the 22 packages a `bookclerk-library`
+    change tests was 5,099 against nextest's 5,084.
+
+    Args:
+        index: The workspace members; their directories are read from
+            ``index.workspace_root``.
+        packages: The member names whose tests run.
+
+    Returns:
+        The number of test attributes found; 0 where a directory is missing.
+    """
+    root = Path(index.workspace_root)
+    nested = [d for d, _ in index.dirs]
+    total = 0
+    for name in sorted(set(packages)):
+        info = index.by_name.get(name)
+        if info is None:
+            continue
+        own = info.manifest_dir
+        inner = [d for d in nested if d != own and (own == "" or d.startswith(own + "/"))]
+        base = root / own
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*.rs")):
+            rel = path.relative_to(root).as_posix()
+            if _NOT_SOURCES & set(path.relative_to(base).parts) or any(rel.startswith(d + "/") for d in inner):
+                continue
+            try:
+                total += len(_TEST_ATTRIBUTE.findall(path.read_bytes()))
+            except OSError:
+                continue
+    return total
+
+
+def selective_test_parts(estimate: int) -> int:
+    """How many parts a selective `rust_test` run of ``estimate`` tests takes.
+
+    Args:
+        estimate: The run's test count from ``estimated_tests``.
+
+    Returns:
+        One part per ``TESTS_PER_PART`` tests, rounded up, from 1 to
+        ``TEST_PARTS``.
+    """
+    return max(1, min(TEST_PARTS, -(-estimate // TESTS_PER_PART)))
+
+
 def _select(plan: Plan, check: str, why: Iterable[str], **params: Any) -> None:
     entry = plan.checks.setdefault(check, {"why": [], "params": {}, "prereqs": []})
     for w in why:
@@ -1307,11 +1379,14 @@ def _select_checks(
         if f["package"] in tests
     ]
     if tests or benches or examples:
+        estimate = estimated_tests(index, tests)
+        parts = selective_test_parts(estimate)
         _select(
             plan,
             "rust_test",
-            [f"{len(tests)} package(s) with tests"],
+            [f"{len(tests)} package(s) with tests (about {estimate:,} tests, {parts} part(s))"],
             packages=sorted(tests),
+            parts=parts,
             benches=benches,
             examples=examples,
             feature_tests=feature_tests,

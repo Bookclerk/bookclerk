@@ -591,9 +591,10 @@ jobs:
     if: needs.plan.outputs.job_test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # A whole-workspace run splits into parts (`test_parts`, TEST_PARTS in
-    # scripts/ci_plan/execute.py): each compiles every test binary and runs
-    # its share of the tests (docs/contributing/ci.md#test-runner-and-retries).
+    # A whole-workspace run, or a selective one with many tests, splits into
+    # parts (`test_parts`; TEST_PARTS and TESTS_PER_PART in
+    # scripts/ci_plan/plan.py): each compiles every test binary and runs its
+    # share of the tests (docs/contributing/ci.md#test-runner-and-retries).
     strategy:
       fail-fast: false
       matrix:

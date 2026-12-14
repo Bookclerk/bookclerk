@@ -379,7 +379,8 @@ its own process.
   it can be fixed.
 
 A whole-workspace run splits into three parts (`TEST_PARTS` in
-`scripts/ci_plan/execute.py`), one `test` job leg each:
+`scripts/ci_plan/plan.py`), one `test` job leg each. A selective run
+splits too when it tests many packages:
 
 - The plan's `test_parts` output lists the parts, and each leg gets
   `CI_TEST_PART=<part>/<parts>`. Every part restores the `debug` cache,
@@ -391,14 +392,27 @@ A whole-workspace run splits into three parts (`TEST_PARTS` in
   contract files under `part-<n>/` (`rust/part-2/lcov.info`), in an
   artifact of its own (`coverage-rust-<n>`). The coverage gate reads the
   parts together: a line counts as hit when any part ran it.
-- A selective run of a few packages and the build-only `main` push stay
-  in one leg: their tests are too few to repay two more compiles.
+- A selective run takes one part per 1,500 tests (`TESTS_PER_PART`), up
+  to three. The planner estimates the count from the `#[test]` and
+  `#[tokio::test]` attributes in the tested packages' sources, and
+  records it in the `rust_test` reason and its `parts` parameter. A change
+  to a crate most of the workspace depends on, such as
+  `bookclerk-library` or `bookclerk-config`, tests about 5,000 tests and
+  splits three ways like the full suite. A leaf crate's few hundred tests
+  stay in one leg: too few to repay another compile.
+- The build-only `main` push stays in one leg: it only compiles.
 
 On 12 November 2026 the nextest run took 21 of the job's 32 to 36
 minutes, with 4,148 tests on the runner's four cores. Split three ways,
 each part compiles in about 4.5 minutes and runs about 7, so the job takes
 about 14 minutes for about 8 more runner-minutes. The slowest single test
 takes about 2.5 minutes, so the parts stay even.
+
+On 14 December 2026 a selective run for a change to `bookclerk-library` and
+`bookclerk-node-proto` ran 5,084 tests in one leg: about 43 minutes of
+tests after a 15-minute build, so it hit the job's 60-minute limit twice
+with every test passing. The planner estimated 5,099. Such a run now
+splits three ways.
 
 A merge group only needs to know whether it can land, so it fails fast.
 nextest stops at the first test that fails its retry. The
