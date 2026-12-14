@@ -408,6 +408,7 @@ mod tests {
             (EditionsField::EditionCount, "editions"),
             (EditionsField::EditionMediaKind, "editions.mediaKind"),
             (EditionsField::EditionIdentifiers, "editions.identifiers"),
+            (EditionsField::EditionRating, "editions.ratingOverall"),
             (EditionsField::OtherIdentifiers, "otherIdentifiers"),
         ];
         for (field, name) in fields {
