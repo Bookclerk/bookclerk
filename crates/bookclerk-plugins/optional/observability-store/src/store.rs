@@ -666,6 +666,27 @@ impl Store {
                 "a query carries at most {extra_cap} extraRows and {skip_cap} skipKeys"
             )));
         }
+        let answer = self.load_and_run(request, start, end, now).await;
+        // The rows and the plan are freed by now, whether the query answered
+        // or was refused part way: hand the memory back rather than keep its
+        // peak for the life of the guest.
+        crate::memory::release_freed();
+        answer
+    }
+
+    /// Loads the rows a validated query reads, from memory, files and the
+    /// other replicas, and runs it over them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::query`], past validation.
+    async fn load_and_run(
+        &self,
+        request: &ObservabilityQuery,
+        start: i64,
+        end: i64,
+        now: u64,
+    ) -> Result<ObservabilityRows, PluginError> {
         let skip: BTreeSet<&str> = request.skip_keys.iter().map(String::as_str).collect();
         let mut tables = BTreeMap::new();
         let settings = self.settings.get();
@@ -694,7 +715,7 @@ impl Store {
             tables.entry(table).or_default().extend(extra);
         }
         let max_rows = usize::try_from(request.max_rows).unwrap_or(usize::MAX);
-        let answer = tokio::time::timeout(
+        tokio::time::timeout(
             QUERY_DEADLINE,
             query::run_within(
                 &request.sql,
@@ -704,11 +725,7 @@ impl Store {
             ),
         )
         .await
-        .unwrap_or_else(|_| Err(past_deadline()));
-        // The rows and the plan are freed by now: hand the memory back
-        // rather than keep the query's peak for the life of the guest.
-        crate::memory::release_freed();
-        answer
+        .unwrap_or_else(|_| Err(past_deadline()))
     }
 
     /// The answer to a query whose rows pass the `query_memory_mib`
