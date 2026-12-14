@@ -491,10 +491,10 @@ export function seriesTone(label: string): SeriesTone | null {
 
 /**
  * Slots for series without a tone in a chart that has some: the
- * categorical colours least like a tone's come first (teal, pink), so
- * an unknown outcome is not read as an error or a success.
+ * categorical colours no tone uses come first (pink, green), so an
+ * unknown outcome is not read as an error or a success.
  */
-const SLOTS_BESIDE_TONES = [3, 5, 1, 2, 4, 6];
+const SLOTS_BESIDE_TONES = [5, 6, 1, 2, 3, 4];
 
 /** One line of a chart. */
 export interface ChartSeries {

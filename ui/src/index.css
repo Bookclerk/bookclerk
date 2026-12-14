@@ -183,26 +183,28 @@ html.dark {
 }
 
 /* Series whose names carry a meaning (log levels, outcomes, span and HTTP
-   status) take these colours in every chart instead of a slot, so ERROR is
-   always red and INFO always blue. Red, amber and green are the fixed
-   status steps; they are not told apart by hue alone, because errors are
-   dashed, warnings dotted and every series is named in text. */
+   status) take a fixed colour from the same palette in every chart instead
+   of a slot: errors the burnt orange, successes the teal, warnings the
+   amber, INFO the blue, and two quieter steps for DEBUG (lavender) and
+   TRACE (slate). Orange and amber are close for colour-blind readers, so
+   errors are dashed and warnings dotted, and every series is named. */
 :root {
-  --color-tone-critical: #dc3c3d;
-  --color-tone-warning: #c98a00;
-  --color-tone-good: #0aac23;
-  --color-tone-info: #257de0;
-  --color-tone-debug: #6b7280;
-  --color-tone-trace: #a3a8b0;
+  --color-series-7: #ad8fe8;
+  --color-series-8: #6f7b8a;
 }
 
 html.dark {
-  --color-tone-critical: #dc3c3d;
-  --color-tone-warning: #fbb315;
-  --color-tone-good: #0aac23;
-  --color-tone-info: #338ced;
-  --color-tone-debug: #aab1bc;
-  --color-tone-trace: #5f6774;
+  --color-series-7: #b39cf0;
+  --color-series-8: #5f6f82;
+}
+
+:root {
+  --color-tone-critical: var(--color-series-2);
+  --color-tone-warning: var(--color-series-4);
+  --color-tone-good: var(--color-series-3);
+  --color-tone-info: var(--color-series-1);
+  --color-tone-debug: var(--color-series-7);
+  --color-tone-trace: var(--color-series-8);
 }
 
 html.dark {

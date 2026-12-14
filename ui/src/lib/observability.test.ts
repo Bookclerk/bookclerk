@@ -255,8 +255,8 @@ describe("charts", () => {
     );
     expect(chart.series.map((s) => [s.label, s.tone, s.slot])).toEqual([
       ["INFO", "info", 0],
-      ["libro", null, 5],
-      ["audible", null, 3],
+      ["libro", null, 6],
+      ["audible", null, 5],
       ["ERROR", "critical", 0],
     ]);
   });

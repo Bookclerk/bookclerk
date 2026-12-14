@@ -25,7 +25,7 @@ const RIGHT = 12;
 
 /**
  * The colour of a series: its tone's colour when its name has a meaning
- * (an error is red wherever it appears), else one of the six chart colours
+ * (an error is burnt orange wherever it appears), else one of the six chart colours
  * by slot, or muted ink for "Other".
  *
  * @param series - The series.
@@ -40,8 +40,7 @@ function seriesColour(series: Pick<ChartSeries, "slot" | "tone">): string {
 
 /**
  * The dash pattern of a series' line. Errors are dashed and warnings
- * dotted, so they stay apart from successes without telling red from
- * green.
+ * dotted, so the two stay apart without telling orange from amber.
  *
  * @param series - The series.
  * @param short - Whether it is the legend's short sample, which needs

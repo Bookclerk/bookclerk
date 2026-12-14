@@ -326,9 +326,10 @@ minutes, an hour (the default), 6 hours, a day or 7 days.
 Each chart names its lines in a legend, shows every value at a time
 when you point at it or use the arrow keys, and offers its numbers as a
 table. A line whose name has a meaning keeps the same colour in every
-chart: errors (`ERROR`, `exception`, `5xx`) are red and dashed, warnings
-(`WARN`, `4xx`, `exceededDeadline`) amber and dotted, successes (`ok`,
-`2xx`) green, `INFO` blue, and `DEBUG`, `TRACE` and `canceled` grey. Other names, such as
+chart, from the same palette as the rest: errors (`ERROR`, `exception`,
+`5xx`) are burnt orange and dashed, warnings (`WARN`, `4xx`,
+`exceededDeadline`) amber and dotted, successes (`ok`, `2xx`) teal,
+`INFO` blue, `DEBUG` and `canceled` lavender, and `TRACE` slate. Other names, such as
 plugins or job kinds, take the chart's categorical colours. When other
 nodes didn't hand over their last minutes, the page says which, as
 `partial` does.
