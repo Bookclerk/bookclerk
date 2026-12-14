@@ -63,6 +63,14 @@ const FLUSH_POLL: Duration = Duration::from_millis(20);
 /// Longest a query may run, inside the host's 30-second call deadline, so
 /// a runaway query stops rather than hold up the batches behind it.
 pub const QUERY_DEADLINE: Duration = Duration::from_secs(25);
+/// The answer to a query that ran past [`QUERY_DEADLINE`].
+pub(crate) fn past_deadline() -> PluginError {
+    PluginError::new(
+        PluginErrorCode::DeadlineExceeded,
+        "the query ran past its deadline; narrow it",
+    )
+}
+
 /// Keys asked for per list call.
 const LIST_PAGE: u32 = 1_000;
 /// The content type of every file.
@@ -696,12 +704,7 @@ impl Store {
             ),
         )
         .await
-        .unwrap_or_else(|_| {
-            Err(PluginError::new(
-                PluginErrorCode::DeadlineExceeded,
-                "the query ran past its deadline; narrow it",
-            ))
-        });
+        .unwrap_or_else(|_| Err(past_deadline()));
         // The rows and the plan are freed by now: hand the memory back
         // rather than keep the query's peak for the life of the guest.
         crate::memory::release_freed();

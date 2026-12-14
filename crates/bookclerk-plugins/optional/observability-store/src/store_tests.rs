@@ -1070,3 +1070,10 @@ async fn one_tables_failure_leaves_the_others_maintained() {
     store.tick(NOW_MS + 3_600_000).await;
     assert!(store.health().ok, "{}", store.health().detail);
 }
+
+#[test]
+fn a_query_past_its_deadline_says_to_narrow_it() {
+    let err = crate::store::past_deadline();
+    assert_eq!(err.code, PluginErrorCode::DeadlineExceeded);
+    assert!(err.message.contains("narrow it"), "{}", err.message);
+}
