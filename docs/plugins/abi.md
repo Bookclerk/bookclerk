@@ -488,6 +488,86 @@ The rules:
   is `PUT /bucket/put?key=…` streamed in. Python guests get the same
   surface as `Bucket` (`head`, `list`, `get`, `put`, `delete`).
 
+## Metrics datasets
+
+`[[metrics.datasets]]` lets a plugin write its own metrics, shaped like
+Workers Analytics Engine's `writeDataPoint`. The host aggregates the
+points into OTLP metrics and sends them to every observability
+destination that takes metrics, beside the host's own (see
+[Custom metrics](../server/observability.md#custom-metrics)).
+
+```toml
+[[metrics.datasets]]
+binding = "DOWNLOADS"            # env.DOWNLOADS; [A-Z][A-Z0-9_]*, at most 8 rows
+dataset = "downloads"            # metric name prefix; [a-z][a-z0-9_]*, at most 63 chars
+blobs = ["store", "format"]      # attribute names for blob1, blob2, ...
+
+[[metrics.datasets.doubles]]
+name = "bytes"                   # double1 -> metric downloads.bytes
+aggregation = "sum"              # sum (default), histogram, last_value or max
+unit = "By"                      # UCUM unit, optional
+
+[[metrics.datasets.doubles]]
+name = "seconds"                 # double2 -> metric downloads.seconds
+aggregation = "histogram"
+unit = "s"
+```
+
+```ts
+env.DOWNLOADS.writeDataPoint({
+  blobs: ["libro", "m4b"],       // attributes store=libro, format=m4b
+  doubles: [52_428_800, 12.5],   // downloads.bytes += 52428800; downloads.seconds observes 12.5
+  indexes: [accountId],          // the sampling key, never an attribute
+});
+```
+
+The rules:
+
+- **Names.** Each declared double becomes the metric
+  `<dataset>.<name>`; a double past the declared ones becomes
+  `<dataset>.double<N>` and is summed. Each blob becomes the attribute its
+  `blobs` entry names (`blob<N>` past them). The host also counts the
+  points it kept as `<dataset>.data_points`, so a double may not be named
+  `data_points`. Every series carries `bookclerk.plugin` (the instance's
+  plugin key), and the instrumentation scope is the plugin id.
+- **Consent.** Each row adds a `metrics:<BINDING>` token to the consent
+  request, and the consent form lists the attributes the plugin will
+  label its metrics with. A binding the operator did not approve is not
+  handed out, so no `env.<BINDING>` appears.
+- **Limits.** A point holds at most 20 blobs of at most 16 KiB together,
+  20 doubles, each finite, and one index of at most 96 bytes
+  (`MAX_DATA_POINT_*`). A call carries at most 250 points
+  (`maxDataPointsPerInvocation`), and the SDKs count one invocation's
+  points across all its dataset bindings against the same limit. A point
+  past a limit fails with `invalid_params` when it is written.
+- **Writes never block.** `writeDataPoint` returns at once. The SDK sends
+  the points once the handler yields and the invocation waits for them,
+  so a handler never awaits a write. A failed send is logged and never
+  fails the handler.
+- **Sampling.** One session keeps the first 1,000 points of each minute
+  (`DATA_POINTS_PER_MINUTE`). Past that, the host samples equitably by
+  index: every index gets a fair share of the minute, and a busy index
+  keeps one point in each run of a power-of-two interval. A kept point
+  counts for the points it stands for, so sums and counts stay
+  estimates of the whole. At four times the budget the rest of the
+  minute is dropped.
+- **Cardinality.** A dataset keeps at most 1,000 attribute sets
+  (`MAX_DATASET_SERIES`); points with a new set past that go to one
+  series marked `otel.metric.overflow=true`, as the OpenTelemetry SDKs
+  do. Keep blobs to small sets of values (a store, a format), not ids.
+- **Redaction.** Text blobs pass the host's log redaction, so a secret
+  never leaves as an attribute; byte blobs become lowercase hex. A
+  destination that redacts for upload also rewrites values that look
+  like paths, addresses or ids.
+- **Transports.** Native guests receive `Bindings.metricsDatasets`
+  (`NamedMetricsDataset`), each a Cap'n Proto `MetricsDataset` with
+  `writeDataPoints` (Rust: `Bindings::take_named_metrics_dataset`). Under
+  workerd, the launcher mints one dataset-only grant token per binding,
+  and the adapter sends `POST /metrics/write` with the JSON body
+  `{"points": [{"blobs", "doubles", "indexes"}]}`, bytes as
+  `{"b64": "..."}`, split into bodies of about 1 MiB. Python guests get
+  the same surface as `MetricsDataset` (`write_data_point`).
+
 ## Queues
 
 `[queues]` gives a plugin Workers-shaped queues on the host outbox.

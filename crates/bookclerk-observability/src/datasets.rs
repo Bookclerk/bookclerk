@@ -695,13 +695,11 @@ impl DatasetSnapshot {
                             | DoubleState::Max(_) => None,
                         })
                         .collect();
-                    (!data_points.is_empty()).then(|| {
-                        metric::Data::Sum(Sum {
-                            data_points,
-                            aggregation_temporality: temporality as i32,
-                            is_monotonic: false,
-                        })
-                    })
+                    (!data_points.is_empty()).then_some(metric::Data::Sum(Sum {
+                        data_points,
+                        aggregation_temporality: temporality as i32,
+                        is_monotonic: false,
+                    }))
                 }
                 TapAggregation::Histogram => {
                     let data_points: Vec<HistogramDataPoint> = states
@@ -729,12 +727,10 @@ impl DatasetSnapshot {
                             | DoubleState::Max(_) => None,
                         })
                         .collect();
-                    (!data_points.is_empty()).then(|| {
-                        metric::Data::Histogram(Histogram {
-                            data_points,
-                            aggregation_temporality: temporality as i32,
-                        })
-                    })
+                    (!data_points.is_empty()).then_some(metric::Data::Histogram(Histogram {
+                        data_points,
+                        aggregation_temporality: temporality as i32,
+                    }))
                 }
                 TapAggregation::LastValue | TapAggregation::Max => {
                     let data_points: Vec<NumberDataPoint> = states
@@ -754,7 +750,7 @@ impl DatasetSnapshot {
                             })
                         })
                         .collect();
-                    (!data_points.is_empty()).then(|| metric::Data::Gauge(Gauge { data_points }))
+                    (!data_points.is_empty()).then_some(metric::Data::Gauge(Gauge { data_points }))
                 }
             };
             if let Some(data) = data {

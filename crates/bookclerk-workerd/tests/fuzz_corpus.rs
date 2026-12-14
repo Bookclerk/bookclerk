@@ -958,3 +958,40 @@ fn fuzz_corpus_bucket_request_holds_invariants() {
     assert!(accepted > 0, "the corpus has accepted keys");
     assert!(refused > 0, "the corpus has refused keys");
 }
+
+/// The `metrics_data_point` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/metrics_data_point.rs"]
+mod metrics_data_point_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/metrics_data_point.rs` with the shared
+/// oracle, and checks the corpus holds both accepted and refused bodies.
+// Test code: a missing or unreadable corpus is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_metrics_data_point_holds_invariants() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fuzz/corpus/metrics_data_point")
+        .canonicalize()
+        .expect("canonicalize metrics_data_point corpus");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .expect("metrics_data_point corpus")
+        .map(|entry| entry.expect("entry").path())
+        .filter_map(|path| path.canonicalize().ok())
+        .filter(|path| path.starts_with(&dir) && path.is_file())
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "empty metrics_data_point corpus");
+    let (mut accepted, mut refused) = (0, 0);
+    for path in &files {
+        let data = std::fs::read(path).expect("read");
+        metrics_data_point_oracle::check(&data);
+        if let [0, body @ ..] = data.as_slice() {
+            match bookclerk_workerd::granted_metrics::parse_data_points(body) {
+                Ok(_) => accepted += 1,
+                Err(_) => refused += 1,
+            }
+        }
+    }
+    assert!(accepted > 0, "the corpus has accepted bodies");
+    assert!(refused > 0, "the corpus has refused bodies");
+}

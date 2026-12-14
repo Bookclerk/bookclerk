@@ -138,8 +138,12 @@ The plan lands in six pull requests:
    metric rollups, merged files, size caps and a local file cache are
    **done**: a merged or rolled-up file names its level in its key and
    replaces its writer's older files of the hour, so there is still no
-   manifest table. The pages follow.
-3. Custom metrics (`[[metrics.datasets]]`).
+   manifest table. The Settings and Observability pages are **done**.
+3. Custom metrics (`[[metrics.datasets]]`). The binding in the ABI and
+   all three SDKs, its consent grant, host sampling per index, and the
+   aggregation into OTLP metrics with a cap on attribute sets are
+   **done**. Raw per-dataset tables in the local store and a `downloads`
+   dataset from the first-party storefronts follow.
 4. Cloud plugins: `cloudwatch`, `google-cloud`, `azure-monitor`.
 5. Other plugins: `loki`, `splunk-hec`, `syslog`, `gelf`.
 6. Tail consumers.

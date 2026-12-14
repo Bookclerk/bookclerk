@@ -576,6 +576,14 @@ The isolate runs at that applied date.
 - `[[buckets]]` is object storage in a folder of a storage destination
   the operator chooses on the consent form (see
   [Buckets](abi.md#buckets)). Each row names only its `binding`.
+- `[[metrics.datasets]]` lets the plugin write its own metrics with
+  `env.<BINDING>.writeDataPoint` (see
+  [Metrics datasets](abi.md#metrics-datasets)). Each row names its
+  `binding`, its `dataset` (the metric name prefix, `[a-z][a-z0-9_]*`),
+  the attribute names of its `blobs`, and its `[[metrics.datasets.doubles]]`
+  with a `name`, an `aggregation` (`sum`, `histogram`, `last_value` or
+  `max`) and an optional `unit`. At most 8 rows, each with at most 20
+  blobs and 20 doubles.
 - `[queues]` is typed. `[[queues.producers]]` rows are `env` send
   bindings, and `[[queues.consumers]]` rows are `queue(batch)` triggers,
   both on the host outbox (see [Queues](abi.md#queues)).

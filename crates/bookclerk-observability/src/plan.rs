@@ -274,6 +274,22 @@ mod tests {
     }
 
     #[test]
+    fn datasets_alone_turn_metrics_on() {
+        let mut settings = ObservabilitySettingsV1 {
+            enabled: true,
+            ..ObservabilitySettingsV1::default()
+        };
+        settings.metrics.built_in = false;
+        let (plan, _) = Plan::resolve(&settings, ResourceBase::default(), find, &[store()]);
+        assert!(plan.metrics_interval.is_some());
+        assert!(!plan.built_in_metrics);
+        assert!(plan.dataset_metrics);
+        settings.metrics.datasets = false;
+        let (plan, _) = Plan::resolve(&settings, ResourceBase::default(), find, &[store()]);
+        assert!(!plan.built_in_metrics && !plan.dataset_metrics);
+    }
+
+    #[test]
     fn persisted_signals_reach_a_store_without_being_named() {
         let mut settings = ObservabilitySettingsV1 {
             enabled: true,

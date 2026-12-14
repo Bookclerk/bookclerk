@@ -949,6 +949,16 @@ mod tests {
     }
 
     #[test]
+    fn metrics_datasets_default_on_and_can_be_set() {
+        let mut settings: ObservabilitySettingsV1 = serde_json::from_str("{}").unwrap();
+        assert!(settings.metrics.datasets);
+        settings.set_key("metrics.datasets", "false").unwrap();
+        assert!(!settings.metrics.datasets);
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["metrics"]["datasets"], serde_json::json!(false));
+    }
+
+    #[test]
     fn metrics_destinations_take_a_name_or_an_object() {
         let settings: ObservabilitySettingsV1 = serde_json::from_str(
             r#"{"metrics":{"destinations":["grafana",{"name":"datadog","temporality":"delta"}]}}"#,
