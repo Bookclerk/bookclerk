@@ -187,6 +187,11 @@ pub struct MetricsSettings {
     #[serde(default = "yes")]
     #[schema(example = true)]
     pub built_in: bool,
+    /// Whether data points plugins write to their `[[metrics.datasets]]`
+    /// bindings become metrics.
+    #[serde(default = "yes")]
+    #[schema(example = true)]
+    pub datasets: bool,
     /// Keep metrics in the local store when one is deployed.
     #[serde(default = "yes")]
     #[schema(example = true)]
@@ -203,6 +208,7 @@ impl Default for MetricsSettings {
             enabled: true,
             interval: 60,
             built_in: true,
+            datasets: true,
             persist: true,
             destinations: Vec::new(),
         }
@@ -643,6 +649,7 @@ pub const SETTING_KEYS: &[&str] = &[
     "metrics.enabled",
     "metrics.interval",
     "metrics.built_in",
+    "metrics.datasets",
     "metrics.persist",
     "metrics.destinations",
 ];
@@ -697,6 +704,7 @@ impl ObservabilitySettingsV1 {
                     .map_err(|_| InvalidSettings(format!("{key} must be a number of seconds")))?;
             }
             "metrics.built_in" => self.metrics.built_in = flag()?,
+            "metrics.datasets" => self.metrics.datasets = flag()?,
             "metrics.persist" => self.metrics.persist = flag()?,
             "metrics.destinations" => {
                 self.metrics.destinations = list(value)

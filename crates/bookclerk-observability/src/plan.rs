@@ -64,6 +64,8 @@ pub struct Plan {
     pub metrics_interval: Option<u32>,
     /// Whether built-in metrics are recorded.
     pub built_in_metrics: bool,
+    /// Whether plugins' custom data points become metrics.
+    pub dataset_metrics: bool,
     /// The destinations that receive something.
     pub destinations: Vec<DestinationPlan>,
     /// OTel resource facts about this node.
@@ -82,6 +84,7 @@ impl Plan {
             invocation_logs: false,
             metrics_interval: None,
             built_in_metrics: false,
+            dataset_metrics: false,
             destinations: Vec::new(),
             resource,
         }
@@ -118,7 +121,8 @@ impl Plan {
         let mut destinations: Vec<DestinationPlan> = Vec::new();
         let logs_on = settings.logs.enabled;
         let traces_on = settings.traces.enabled;
-        let metrics_on = settings.metrics.enabled && settings.metrics.built_in;
+        let metrics_on =
+            settings.metrics.enabled && (settings.metrics.built_in || settings.metrics.datasets);
         for name in settings.referenced_destinations() {
             let Some(running) = find(name) else {
                 notes.push(format!("destination `{name}` does not run on this node"));
@@ -205,7 +209,8 @@ impl Plan {
             traces_rate: settings.traces_rate(),
             invocation_logs: settings.logs.invocation_logs,
             metrics_interval: any_metrics.then_some(settings.metrics.interval),
-            built_in_metrics: any_metrics,
+            built_in_metrics: any_metrics && settings.metrics.built_in,
+            dataset_metrics: any_metrics && settings.metrics.datasets,
             destinations,
             resource,
         };

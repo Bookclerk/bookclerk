@@ -17,6 +17,13 @@ describe("host value grants", () => {
       detail: "~/.aws",
     });
     expect(bindingLabel("secrets", "s3")).toEqual({ label: "secrets" });
+    expect(bindingLabel("metrics:DOWNLOADS", "libro", { DOWNLOADS: ["store", "format"] })).toEqual({
+      label: "Send custom metrics to your observability destinations, labelled by store, format",
+      detail: "DOWNLOADS",
+    });
+    expect(bindingLabel("metrics:ERRORS", "libro").label).toBe(
+      "Send custom metrics to your observability destinations",
+    );
   });
 
   it("names the bucket binding a storage folder", () => {

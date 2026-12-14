@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use bookclerk_config::telemetry_tap::{send_span, TapLog, TelemetrySink};
+use bookclerk_config::telemetry_tap::{send_span, TapDataPoint, TapDataset, TapLog, TelemetrySink};
 use bookclerk_plugin_abi::observability::{outcome_after_reply, BatchDecision};
 use bookclerk_plugin_abi::{
     MetricsTemporality, ObservabilityBatch, ObservabilityEncoding, ObservabilityOutcome,
@@ -32,6 +32,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 use tracing::{Instrument as _, Level};
 
+use crate::datasets::{merge_requests, DatasetMetrics, DatasetSnapshot};
 use crate::encode::{self, encode, record_size, resource};
 use crate::metrics::{data_points, BuiltInMetrics};
 use crate::plan::{DestinationKey, DestinationPlan, Plan};
@@ -379,6 +380,8 @@ struct Inner {
     sender: Arc<dyn Sender>,
     /// Built-in metrics.
     metrics: BuiltInMetrics,
+    /// Custom metrics from plugins' datasets.
+    datasets: DatasetMetrics,
     /// Wakes the metrics collector when the plan changes.
     metrics_wake: Notify,
     /// Set by [`Pipeline::shutdown`].
@@ -410,6 +413,7 @@ impl Pipeline {
                 lanes: Mutex::new(HashMap::new()),
                 sender,
                 metrics: BuiltInMetrics::new(),
+                datasets: DatasetMetrics::default(),
                 metrics_wake: Notify::new(),
                 stopping: AtomicBool::new(false),
             }),
@@ -570,13 +574,29 @@ impl Pipeline {
             let lanes = self.lanes_for(ObservabilitySignalKind::Metrics);
             let mut collected: HashMap<TemporalityKind, Option<ExportMetricsServiceRequest>> =
                 HashMap::new();
+            // Both temporalities are taken every interval, wanted or not,
+            // so the delta series start afresh and the largest-value
+            // doubles cover one interval.
+            let now = record::nanos(std::time::SystemTime::now());
+            let snapshots: HashMap<TemporalityKind, DatasetSnapshot> =
+                [TemporalityKind::Cumulative, TemporalityKind::Delta]
+                    .into_iter()
+                    .map(|temporality| {
+                        (temporality, self.inner.datasets.snapshot(temporality, now))
+                    })
+                    .collect();
+            let dataset_metrics = self.plan().dataset_metrics;
             for lane in lanes {
                 let config = lane.config();
-                let request = collected
+                let built_in = collected
                     .entry(config.temporality)
                     .or_insert_with(|| self.inner.metrics.collect(config.temporality))
                     .clone();
-                let Some(request) = request else {
+                let datasets = snapshots
+                    .get(&config.temporality)
+                    .filter(|_| dataset_metrics)
+                    .and_then(|snapshot| snapshot.request(config.redaction));
+                let Some(request) = merge_requests(built_in, datasets) else {
                     continue;
                 };
                 let mut request = encode::metrics_request(config.resource.clone(), request);
@@ -1071,6 +1091,25 @@ impl TelemetrySink for Pipeline {
     fn wants_spans(&self) -> bool {
         let plan = self.plan();
         plan.sends_traces() || plan.built_in_metrics || (plan.invocation_logs && plan.sends_logs())
+    }
+
+    fn wants_data_points(&self) -> bool {
+        self.plan().dataset_metrics
+    }
+
+    fn data_points(&self, dataset: &Arc<TapDataset>, points: Vec<TapDataPoint>) {
+        if !self.plan().dataset_metrics {
+            return;
+        }
+        if self.inner.datasets.record(dataset, &points) {
+            tracing::warn!(
+                plugin = %dataset.plugin_key,
+                dataset = %dataset.dataset,
+                limit = crate::datasets::MAX_DATASET_SERIES,
+                "a metrics dataset has more attribute sets than the host keeps; the rest are \
+                 counted in one series marked otel.metric.overflow"
+            );
+        }
     }
 
     fn span(&self, data: SpanData) {

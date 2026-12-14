@@ -81,6 +81,13 @@ import type {
   WebhookDeliveredEvent,
 } from "./env.js";
 import { PluginError, parseLimitExceeded } from "./errors.js";
+import {
+  METRICS_DATASET_METHODS,
+  metricsDatasetBinding,
+  metricsWriteBodies,
+  type DataPointBudget,
+  type WireDataPoint,
+} from "./metrics-datasets.js";
 import { ExecuteStreamFrameCodec, encodeMessage } from "./generated-wire.js";
 import {
   dispatchInvoke,
@@ -1206,6 +1213,8 @@ export interface GrantedContext {
   kv?: NamedKv[];
   /** `[[buckets]]` bindings, when the operator mapped them to a folder. */
   buckets?: NamedBucket[];
+  /** `[[metrics.datasets]]` bindings, when the operator approved them. */
+  metricsDatasets?: NamedMetricsDataset[];
   /** The `[sockets]` binding, when granted (at most one entry). */
   sockets?: NamedSockets[];
   /**
@@ -1342,6 +1351,14 @@ export interface NamedBucket {
   bucket: SettledTransport;
 }
 
+/** One granted `[[metrics.datasets]]` binding on the granted context. */
+export interface NamedMetricsDataset {
+  /** Binding name (`env.<name>`). */
+  name: string;
+  /** The adapter's dataset grant (crosses the adapter → author RPC boundary). */
+  dataset: SettledTransport;
+}
+
 /** One granted `[[queues.producers]]` binding on the granted context. */
 export interface NamedQueue {
   /** Binding name (`env.<name>`). */
@@ -1437,7 +1454,7 @@ export interface NamedDatabase {
  */
 export interface BridgeContext extends Omit<
   GrantedContext,
-  "databases" | "queues" | "kv" | "buckets" | "sockets" | "origin"
+  "databases" | "queues" | "kv" | "buckets" | "metricsDatasets" | "sockets" | "origin"
 > {
   /** Granted-channel bearer for `env.EVENTS.publish`; stripped before dispatch. */
   eventsToken?: string;
@@ -1453,6 +1470,8 @@ export interface BridgeContext extends Omit<
   kv?: Record<string, string>;
   /** `[[buckets]]` binding → bucket-only bearer for `/bucket/*`. */
   buckets?: Record<string, string>;
+  /** `[[metrics.datasets]]` binding → dataset-only bearer for `/metrics/write`. */
+  metricsDatasets?: Record<string, string>;
   /** `[sockets]` binding → sockets-only bearer for `/sockets/*`. */
   sockets?: Record<string, string>;
   /** Origin-only bearer for `/origin/fetch`; stripped before dispatch. */
@@ -1534,7 +1553,11 @@ export function cliArgs(params: Pick<CliInvokeParams, "args"> | undefined): Reco
   return out;
 }
 
-function invocationEnv(rawEnv: unknown, context: GrantedContext | undefined): BookclerkEnv {
+function invocationEnv(
+  rawEnv: unknown,
+  context: GrantedContext | undefined,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): BookclerkEnv {
   const merged: Record<string, unknown> = { ...((rawEnv as Record<string, unknown>) ?? {}) };
   if (context && typeof context === "object") {
     if (context.config !== undefined) merged.CONFIG = decodeExtensibleConfig(context.config);
@@ -1573,6 +1596,19 @@ function invocationEnv(rawEnv: unknown, context: GrantedContext | undefined): Bo
       for (const entry of context.buckets) {
         if (!entry || typeof entry.name !== "string" || !entry.name || !entry.bucket) continue;
         merged[entry.name] = settledBinding<StorageBinding>(entry.bucket, BUCKET_METHODS);
+      }
+    }
+    if (Array.isArray(context.metricsDatasets)) {
+      // One count per invocation, shared by every dataset binding.
+      const budget: DataPointBudget = { written: 0 };
+      for (const entry of context.metricsDatasets) {
+        if (!entry || typeof entry.name !== "string" || !entry.name || !entry.dataset) continue;
+        const transport = entry.dataset;
+        merged[entry.name] = metricsDatasetBinding(
+          async (points) => unwrapGrantedReply(await transport.settle("writeDataPoints", [points])),
+          budget,
+          waitUntil,
+        );
       }
     }
     const sockets = socketsTransportOf(context);
@@ -1696,8 +1732,16 @@ function socketsTransportOf(context: GrantedContext | undefined): NamedSockets |
 }
 
 function applyInvocationEnv(instance: object, context: GrantedContext | undefined): void {
-  const target = instance as { env?: unknown };
-  const merged = invocationEnv(target.env, context);
+  const target = instance as {
+    env?: unknown;
+    ctx?: { waitUntil?: (promise: Promise<unknown>) => void };
+  };
+  const ctx = target.ctx;
+  const waitUntil =
+    ctx && typeof ctx.waitUntil === "function"
+      ? (promise: Promise<unknown>) => ctx.waitUntil?.(promise)
+      : undefined;
+  const merged = invocationEnv(target.env, context, waitUntil);
   try {
     target.env = merged;
   } catch {
@@ -4792,6 +4836,53 @@ function notifyFields(fields: NotifyRaise["fields"]): NotificationField[] {
  * holds the bearer itself. The host checks every raise against the
  * plugin's declared types.
  */
+/**
+ * `[[metrics.datasets]]` binding in the adapter: the author's buffered
+ * points go to `/metrics/write` with the binding's dataset-only grant
+ * token, split into bodies of about a mebibyte.
+ */
+class GrantedMetricsDataset {
+  #granted: GrantedFetcher;
+  #auth: Record<string, string>;
+
+  /**
+   * @param granted - Granted reverse channel.
+   * @param auth - Bearer header for the dataset grant.
+   */
+  constructor(granted: GrantedFetcher, auth: Record<string, string>) {
+    this.#granted = granted;
+    this.#auth = auth;
+  }
+
+  /**
+   * Sends points the author already checked; the host checks them again.
+   *
+   * @param points - Wire points.
+   * @returns How many points the host accepted.
+   */
+  async writeDataPoints(points: WireDataPoint[]): Promise<{ accepted: number }> {
+    let accepted = 0;
+    for (const body of metricsWriteBodies(Array.isArray(points) ? points : [])) {
+      const resp = await this.#granted.fetch("http://granted/metrics/write", {
+        method: "POST",
+        headers: { ...this.#auth, "content-type": "application/json" },
+        body,
+      });
+      const value = (await resp.json().catch(() => ({}))) as {
+        error?: GrantedErrorBody;
+        accepted?: unknown;
+      };
+      if (!resp.ok || value.error) {
+        throw value.error
+          ? grantedError(value.error)
+          : PluginError.fromWire("internal", `metrics write HTTP ${resp.status}`);
+      }
+      accepted += Number(value.accepted ?? 0) || 0;
+    }
+    return { accepted };
+  }
+}
+
 class GrantedNotify implements NotifyBinding {
   #granted: GrantedFetcher;
   #auth: Record<string, string>;
@@ -6105,6 +6196,7 @@ class InvocationAdapter extends WorkerEntrypoint<AdapterEnv> {
       queues,
       kv,
       buckets,
+      metricsDatasets,
       sockets,
       originToken,
       webhooksToken,
@@ -6182,6 +6274,25 @@ class InvocationAdapter extends WorkerEntrypoint<AdapterEnv> {
         });
       }
       if (named.length > 0) bound.buckets = named;
+    }
+    if (
+      metricsDatasets &&
+      typeof metricsDatasets === "object" &&
+      !Array.isArray(metricsDatasets) &&
+      granted
+    ) {
+      const named: NamedMetricsDataset[] = [];
+      for (const [name, token] of Object.entries(metricsDatasets)) {
+        if (!name || typeof token !== "string" || !token) continue;
+        named.push({
+          name,
+          dataset: new SettledTarget(
+            new GrantedMetricsDataset(granted, { Authorization: `Bearer ${token}` }),
+            METRICS_DATASET_METHODS,
+          ),
+        });
+      }
+      if (named.length > 0) bound.metricsDatasets = named;
     }
     if (sockets && typeof sockets === "object" && !Array.isArray(sockets) && granted) {
       const named: NamedSockets[] = [];

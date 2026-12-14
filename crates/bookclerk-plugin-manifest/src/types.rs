@@ -3225,7 +3225,6 @@ impl PluginManifest {
         Ok(())
     }
 
-
     /// Checks the `[observability]` table against the plugin's entrypoints
     /// and keeps an observability destination to that one job.
     ///
@@ -3860,16 +3859,14 @@ impl PluginManifest {
                 if matches!(
                     table,
                     "kv_namespaces" | "buckets" | "metrics.datasets" | "queues.producers"
-                )
-                    && matches!(
-                        name,
-                        CONFIG_BINDING
-                            | DEFAULT_SECRETS_BINDING
-                            | DEFAULT_EVENTS_BINDING
-                            | DEFAULT_WORK_FS_BINDING
-                            | DEFAULT_OAUTH_BINDING
-                    )
-                {
+                ) && matches!(
+                    name,
+                    CONFIG_BINDING
+                        | DEFAULT_SECRETS_BINDING
+                        | DEFAULT_EVENTS_BINDING
+                        | DEFAULT_WORK_FS_BINDING
+                        | DEFAULT_OAUTH_BINDING
+                ) {
                     return Err(Error::message(format!(
                         "plugin.toml: [{table}][{index}] binding collides with another binding"
                     )));

@@ -1162,7 +1162,11 @@ export function PluginConsentDialog({
                         {checked ? (
                           <Check className="h-3.5 w-3.5 text-teal-text" aria-hidden />
                         ) : null}
-                        <BindingName token={binding} pluginId={request.pluginId} />
+                        <BindingName
+                          token={binding}
+                          pluginId={request.pluginId}
+                          metricsBlobs={request.metricsBlobs}
+                        />
                         {!requested ? <span className="text-xs text-ink/70">extra</span> : null}
                       </span>
                     </label>
@@ -1488,8 +1492,16 @@ export function PluginConsentDialog({
  * One binding token as the consent form names it: the token itself, or for
  * a host value, what the host reads and from where.
  */
-function BindingName({ token, pluginId }: { token: string; pluginId?: string }) {
-  const { label, detail } = bindingLabel(token, pluginId);
+function BindingName({
+  token,
+  pluginId,
+  metricsBlobs,
+}: {
+  token: string;
+  pluginId?: string;
+  metricsBlobs?: Record<string, string[]> | null;
+}) {
+  const { label, detail } = bindingLabel(token, pluginId, metricsBlobs);
   return (
     <span>
       {label}
