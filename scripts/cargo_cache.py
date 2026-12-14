@@ -203,6 +203,11 @@ def cache_key(name: str, os_name: str, arch: str, env: str, files: str) -> Key:
 
 
 def _toolchain(workspace: Path) -> str:
+    """Returns the toolchain's version reports, ``rustc -vV`` then ``cargo -V``.
+
+    Raises:
+        CacheError: Either command failed.
+    """
     out = []
     for argv in (["rustc", "-vV"], ["cargo", "-V"]):
         proc = subprocess.run(argv, cwd=workspace, capture_output=True, text=True, check=False)
@@ -213,6 +218,14 @@ def _toolchain(workspace: Path) -> str:
 
 
 def _key_files(workspace: Path) -> dict[str, bytes]:
+    """Reads the git-tracked files the contents digest covers (``KEY_FILE_PATHSPECS``).
+
+    Returns:
+        Each file's contents by its workspace-relative path.
+
+    Raises:
+        CacheError: ``git ls-files`` failed, or no root ``Cargo.lock`` is tracked.
+    """
     proc = subprocess.run(
         ["git", "ls-files", "-z", "--", *KEY_FILE_PATHSPECS],
         cwd=workspace,
@@ -273,6 +286,7 @@ class Units:
 
 
 def _norm(path: str) -> str:
+    """Normalizes ``path`` (separators, ``..``, case on Windows) for comparison."""
     return os.path.normcase(os.path.normpath(path))
 
 
@@ -380,6 +394,11 @@ def lock_crates(data: bytes) -> set[tuple[str, str]]:
 
 
 def _aliases(workspace: Path) -> dict[str, list[str]]:
+    """Reads the ``[alias]`` table of the workspace's ``.cargo/config.toml``.
+
+    Returns:
+        Each alias's expansion as an argument list; empty without the file.
+    """
     config = workspace / ".cargo" / "config.toml"
     if not config.is_file():
         return {}
@@ -455,6 +474,8 @@ def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], 
         stream = proc.stdout
 
         def pump() -> None:
+            """Copies the command's stdout: unit messages to the log, other
+            Cargo messages nowhere, everything else to this process's stdout."""
             try:
                 for line in stream:
                     if line.startswith(b'{"reason":'):
@@ -486,7 +507,13 @@ def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], 
 
 
 def _rm(path: Path) -> None:
+    """Deletes ``path``, a file or a whole directory, without following links.
+
+    Read-only entries are made writable and retried, since Windows refuses
+    to delete them otherwise.
+    """
     def retry(func: Callable[[str], object], target: str, _info: object) -> None:
+        """Makes ``target`` writable and runs the failed deletion ``func`` again."""
         # Windows refuses to delete read-only files (git objects, some outputs).
         os.chmod(target, stat.S_IWRITE)
         func(target)
@@ -505,10 +532,15 @@ def _rm(path: Path) -> None:
 
 
 def _is_profile(path: Path) -> bool:
+    """Whether ``path`` is a Cargo profile directory (``build/`` plus a build lock file)."""
     return (path / "build").is_dir() and any((path / m).is_file() for m in PROFILE_MARKERS)
 
 
 def _holds_profile(path: Path, depth: int) -> bool:
+    """Whether ``path`` is, or holds within ``depth`` levels, a profile directory.
+
+    Symlinked and unreadable directories count as holding none.
+    """
     if _is_profile(path):
         return True
     if depth == 0:
@@ -524,14 +556,33 @@ def _holds_profile(path: Path, depth: int) -> bool:
 class PruneStats:
     """What a prune kept and removed."""
 
+    #: Unit directories kept because a recorded build reported them.
     kept_units: int = 0
+    #: Unit directories deleted because no recorded build reported them.
     removed_units: int = 0
+    #: Other entries deleted: profile outputs outside ``build/`` and
+    #: directories that hold no profile.
     removed_other: int = 0
+    #: ``.crate`` files kept because a lockfile lists them.
     kept_crates: int = 0
+    #: ``.crate`` files deleted because no lockfile lists them.
     removed_crates: int = 0
 
 
 def _prune_profile(profile: Path, kept: set[str], stats: PruneStats) -> None:
+    """Deletes everything in a profile directory but the kept unit directories.
+
+    Every entry other than ``build/`` goes (final binaries, ``deps``-style
+    outputs, incremental data); inside ``build/<package>/``, a unit
+    directory stays only when its path, as recorded or resolved, is in
+    ``kept``. Emptied package directories go too. Callers have already
+    checked the target with ``_refuse``.
+
+    Args:
+        profile: The profile directory, inside a checked target directory.
+        kept: Normalized unit directory paths (``_norm``) to keep.
+        stats: Counts to add to.
+    """
     for child in sorted(profile.iterdir()):
         if child.name != "build" or not child.is_dir():
             _rm(child)
@@ -553,6 +604,19 @@ def _prune_profile(profile: Path, kept: set[str], stats: PruneStats) -> None:
 
 
 def _prune_dir(path: Path, kept: set[str], stats: PruneStats, depth: int) -> None:
+    """Prunes the profiles in ``path`` and deletes directories that hold none.
+
+    Files and symlinks directly in ``path`` stay (``CACHEDIR.TAG``,
+    ``.rustc_info.json``). A child directory is pruned as a profile, entered
+    when it holds one within three levels (target triples, nested target
+    directories) and ``depth`` allows, or deleted otherwise.
+
+    Args:
+        path: A checked target directory or a directory inside it.
+        kept: Normalized unit directory paths (``_norm``) to keep.
+        stats: Counts to add to.
+        depth: How many more directory levels may be entered.
+    """
     for child in sorted(path.iterdir()):
         if child.is_symlink() or not child.is_dir():
             continue  # CACHEDIR.TAG, .rustc_info.json
@@ -566,6 +630,13 @@ def _prune_dir(path: Path, kept: set[str], stats: PruneStats, depth: int) -> Non
 
 
 def _refuse(target: Path, workspace: Path) -> None:
+    """Refuses a prune of anything but a Cargo target directory.
+
+    Raises:
+        CacheError: ``target`` resolves to ``/``, the home directory, the
+            workspace root or a path fewer than three levels deep, or has no
+            ``CACHEDIR.TAG`` (which Cargo writes in every target directory).
+    """
     resolved = target.resolve()
     protected = {Path("/").resolve(), Path.home().resolve(), workspace.resolve()}
     if resolved in protected or len(resolved.parts) < 3:
@@ -625,6 +696,11 @@ def prune_registry(home: Path, crates: set[tuple[str, str]], stats: PruneStats) 
 
 
 def _lockfiles(workspace: Path) -> list[Path]:
+    """Lists the git-tracked ``Cargo.lock`` files of the workspace.
+
+    Raises:
+        CacheError: ``git ls-files`` failed.
+    """
     proc = subprocess.run(
         ["git", "ls-files", "-z", "--", ":(glob)**/Cargo.lock"], cwd=workspace, capture_output=True, check=False
     )
@@ -634,6 +710,10 @@ def _lockfiles(workspace: Path) -> list[Path]:
 
 
 def _write_output(values: Mapping[str, str | list[str]]) -> None:
+    """Writes step outputs to ``$GITHUB_OUTPUT`` (when set) and to stdout.
+
+    A list becomes a multi-line value, one item per line.
+    """
     lines = []
     for name, value in values.items():
         if isinstance(value, list):
@@ -649,6 +729,11 @@ def _write_output(values: Mapping[str, str | list[str]]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Runs the ``key``, ``run`` or ``prune`` command.
+
+    Returns:
+        The process exit status.
+    """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
     k = sub.add_parser("key", help="print the cache key and paths")
