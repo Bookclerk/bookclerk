@@ -106,6 +106,36 @@ describe("workerSecrets", () => {
     assert.equal(seen.length, 1);
   });
 
+  it("passes the Discord webhook through when set, and refuses one that is not Discord's", async () => {
+    const hook = "https://discord.com/api/webhooks/1/tok";
+    const routes = {
+      [`GET ${BASE}?per_page=100`]: [
+        { name: WIDGET_NAME, sitekey: "0x4AAA", domains: ["demo.example.test"], mode: "managed" },
+      ],
+      [`GET ${BASE}/0x4AAA`]: KEYS,
+    };
+    const out = await workerSecrets(
+      { ...ENV, DISCORD_WEBHOOK_URL: hook },
+      scripted(routes).fetchFn,
+    );
+    assert.equal(out.DISCORD_WEBHOOK_URL, hook);
+    const without = await workerSecrets(
+      { ...ENV, DISCORD_WEBHOOK_URL: "" },
+      scripted(routes).fetchFn,
+    );
+    assert.equal("DISCORD_WEBHOOK_URL" in without, false);
+    const bad = "https://example.test/secret-hook";
+    const { fetchFn, seen } = scripted(routes);
+    await assert.rejects(
+      workerSecrets({ ...ENV, DISCORD_WEBHOOK_URL: bad }, fetchFn),
+      (err: Error) => {
+        assert.doesNotMatch(err.message, /secret-hook/);
+        return /not a Discord webhook/.test(err.message);
+      },
+    );
+    assert.equal(seen.length, 0, "checked before any API call");
+  });
+
   it("makes distinct session keys", () => {
     assert.notEqual(newSessionKey(), newSessionKey());
   });

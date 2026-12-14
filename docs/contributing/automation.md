@@ -1045,6 +1045,11 @@ and plugin changes reach the demo), and on demand.
   half-finished deploy is retried.
 - A repository without the two Cloudflare secrets gets a notice instead of
   a failure.
+- With the optional `DISCORD_WEBHOOK_URL` secret (organization or
+  repository), each deploy copies it to the Worker secret of the same name,
+  which turns on the demo's
+  [new-session alerts](../../tools/demo/README.md#discord-alerts). Unset, the
+  Worker keeps whatever it has.
 
 #### The daily seed refresh
 

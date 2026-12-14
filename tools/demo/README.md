@@ -293,20 +293,20 @@ last one says so. A session starts only after Turnstile and the admission
 limits above, so the alerts can't outrun them.
 
 To turn alerts on, create a webhook in the Discord channel's
-**Integrations** settings and store its URL as a Worker secret, from this
-directory with the deploy account's credentials:
+**Integrations** settings and store its URL as the GitHub Actions secret
+`DISCORD_WEBHOOK_URL` (organization or repository). Each deploy copies it
+to the Worker secret of the same name with the other Worker secrets
+(`scripts/worker-secrets.ts`, through `wrangler secret bulk`, so the value
+never reaches a command line or the log), on whichever account
+`CLOUDFLARE_ACCOUNT_ID` names. The deploy fails, without printing the value,
+when the secret is set but is not a Discord webhook URL
+(`https://discord.com/api/webhooks/…`).
 
-```bash
-npx wrangler secret put DISCORD_WEBHOOK_URL
-```
-
-Wrangler reads the value from the prompt, so it stays out of the shell's
-history. The deploy workflow never sets or removes this secret, so it
-survives redeploys; a Worker on another Cloudflare account needs it set
-there too. `npx wrangler secret delete DISCORD_WEBHOOK_URL` turns the
-alerts off again. A value that is not a Discord webhook URL
-(`https://discord.com/api/webhooks/…`) sends nothing and logs that it was
-refused, never the value.
+Removing the GitHub secret leaves the Worker's copy in place. To turn the
+alerts off, set `DISCORD_ALERTS_PER_HOUR` to `0`, or delete the Worker's
+copy too (`npx wrangler secret delete DISCORD_WEBHOOK_URL`). A Worker
+secret set by hand (`npx wrangler secret put DISCORD_WEBHOOK_URL`) works
+the same until the next deploy with the GitHub secret replaces it.
 
 ## Deploying
 
