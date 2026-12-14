@@ -711,6 +711,15 @@ impl Store {
         answer
     }
 
+    /// The answer to a query whose rows pass the `query_memory_mib`
+    /// setting.
+    fn past_query_memory(&self) -> PluginError {
+        PluginError::invalid_params(format!(
+            "the range's rows decode to more than {} MiB; narrow it",
+            self.settings.get().query_memory_mib
+        ))
+    }
+
     /// The rows of `table` in `[start, end)`, from memory and files.
     async fn table_rows(
         &self,
@@ -737,7 +746,14 @@ impl Store {
         let (list_start, list_end) = self.window(table, start, end, now);
         let mut rows = Vec::new();
         for batch in &snapshot.batches {
-            rows.push(filter(table, batch, list_start, list_end)?);
+            // Rows from memory are copied for the query, so they count
+            // against its budget as decoded file rows do.
+            let kept = filter(table, batch, list_start, list_end)?;
+            budget.decoded_left = budget
+                .decoded_left
+                .checked_sub(kept.get_array_memory_size())
+                .ok_or_else(|| self.past_query_memory())?;
+            rows.push(kept);
         }
         let Ok(bucket) = self.bucket() else {
             return Ok(rows);
@@ -818,10 +834,7 @@ impl Store {
                 Ok(batches) => rows.extend(batches),
                 Err(ReadError::Bucket(err)) => return Err(PluginError::unavailable(err)),
                 Err(ReadError::File(err)) if err.is_too_large() => {
-                    return Err(PluginError::invalid_params(format!(
-                        "the range's rows decode to more than {} MiB; narrow it",
-                        self.settings.get().query_memory_mib
-                    )))
+                    return Err(self.past_query_memory())
                 }
                 Err(ReadError::File(err)) => return Err(PluginError::internal(err.to_string())),
             }
@@ -943,6 +956,13 @@ impl Store {
                 .map(HotTable::shed_batches)
                 .sum()
         };
+        // A memory-only store writes no files, so rows that do not fit the
+        // answer cannot be paged out for the asker to read instead.
+        if self.settings.get().memory_only {
+            return Err(PluginError::unavailable(
+                "its rows do not fit the answer, and a memory-only store cannot page them out",
+            ));
+        }
         let shed_before = shed(self);
         for table in &wanted {
             self.flush_table(*table, now)

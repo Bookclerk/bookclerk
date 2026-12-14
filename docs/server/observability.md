@@ -254,7 +254,9 @@ records it dropped.
 On a short-lived machine whose files would be thrown away anyway, such as
 the [hosted demo](../../tools/demo/README.md), turn `memory_only` on and give
 `memory_mib` what the machine can spare. Records then last only as long
-as the store runs.
+as the store runs. When another node's query asks for more of its
+records than fit the answer, a memory-only store says so instead of
+writing them to files.
 
 ### Querying the store
 
@@ -299,7 +301,7 @@ since stored records can name people, books and paths.
 
 Queries can only read: a write, `CREATE`, `DROP` or `SET` is refused. A
 query reads at most 64 MiB of files, holding at most `query_memory_mib`
-(256 MiB by default) of their rows in range, and uses at most half that
+(256 MiB by default) of the rows in range, from files and memory alike, and uses at most half that
 for sorts and joins; a range that holds more is refused, so narrow it.
 The store checks a file's page headers before it decodes the file, and
 refuses one whose pages declare more than that. When a query ends, the

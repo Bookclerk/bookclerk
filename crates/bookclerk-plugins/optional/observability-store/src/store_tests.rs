@@ -1077,3 +1077,55 @@ fn a_query_past_its_deadline_says_to_narrow_it() {
     assert_eq!(err.code, PluginErrorCode::DeadlineExceeded);
     assert!(err.message.contains("narrow it"), "{}", err.message);
 }
+
+#[tokio::test]
+async fn rows_in_memory_count_against_the_query_memory_setting() {
+    let settings = StoreSettings {
+        memory_mib: 32,
+        query_memory_mib: 8,
+        memory_only: true,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(None, settings, 1, None);
+    let big = "x".repeat(512 * 1024);
+    for i in 0..24 {
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS + i, &big)])),
+                NOW_MS,
+            )
+            .await;
+    }
+    let err = store
+        .query(&query("SELECT count(*) FROM logs"), NOW_MS)
+        .await
+        .expect_err("past 8 MiB of rows held in memory");
+    assert!(err.message.contains("more than 8 MiB"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn a_memory_only_store_refuses_to_page_out_rows_that_do_not_fit() {
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let settings = StoreSettings {
+        memory_only: true,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(Some(bucket), settings, 1, None);
+    store
+        .receive(
+            Table::Logs,
+            &batch(logs_request(&[(NOW_NS, "kept in memory")])),
+            NOW_MS,
+        )
+        .await;
+    let err = store
+        .hot_rows(&hot(10), NOW_MS)
+        .await
+        .expect_err("too big to answer");
+    assert_eq!(err.code, PluginErrorCode::Unavailable);
+    assert!(keys(&objects).is_empty(), "memory only writes nothing");
+    let held = rows(&store, "SELECT count(*) FROM logs").await;
+    assert_eq!(held[0][0], QueryCell::Number(1.into()));
+}
