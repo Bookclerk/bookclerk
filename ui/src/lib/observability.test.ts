@@ -113,7 +113,7 @@ describe("charts", () => {
       true,
     );
     expect(chart.buckets).toHaveLength(3);
-    expect(chart.series).toEqual([{ label: "ok", slot: 1, values: [0, 4, 0] }]);
+    expect(chart.series).toEqual([{ key: "series:ok", label: "ok", slot: 1, values: [0, 4, 0] }]);
     expect(chart.truncated).toBe(false);
   });
 
@@ -131,7 +131,42 @@ describe("charts", () => {
     );
     expect(chart.truncated).toBe(true);
     for (const series of chart.series) expect(series.values[2]).toBeNull();
-    expect(chart.series.find((s) => s.label === "ok")?.values).toEqual([4, 0, null]);
+    expect(chart.series.find((s) => s.label === "ok")?.values).toEqual([4, null, null]);
+  });
+
+  it("leaves the series the last answered bucket did not reach unknown", () => {
+    const chart = toChart(
+      {
+        columns: ["bucket", "series", "value"],
+        rows: [
+          [at(0), "a", 1],
+          [at(0), "z", 2],
+          [at(1), "a", 3],
+        ],
+        truncated: true,
+      },
+      start,
+      end,
+      60_000,
+      true,
+    );
+    expect(chart.series.find((s) => s.label === "a")?.values).toEqual([1, 3, null]);
+    expect(chart.series.find((s) => s.label === "z")?.values).toEqual([2, null, null]);
+  });
+
+  it("makes Other unknown where a folded series is", () => {
+    const rows = [
+      ...Array.from({ length: MAX_SERIES + 1 }, (_, i) => [at(1), `s${i}`, 10 - i]),
+      [at(0), `s${MAX_SERIES}`, null],
+    ];
+    const chart = toChart(
+      { columns: ["bucket", "series", "value"], rows, truncated: false },
+      start,
+      end,
+      60_000,
+      true,
+    );
+    expect(chart.series.at(-1)?.values).toEqual([null, 5 + 4, 0]);
   });
 
   it("scales the value axis to negative values too", () => {
@@ -139,6 +174,8 @@ describe("charts", () => {
     expect(valueAxis([3, 7])).toEqual({ bottom: 0, top: 8, step: 2 });
     expect(valueAxis([-3, 7])).toEqual({ bottom: -5, top: 7.5, step: 2.5 });
     expect(valueAxis([-40, -10])).toEqual({ bottom: -40, top: 0, step: 10 });
+    const huge = valueAxis([0, Number.MAX_VALUE]);
+    expect(Number.isFinite(huge.top - huge.bottom) && huge.step > 0).toBe(true);
   });
 
   it("keeps a bucket the query could not tell as a gap", () => {
@@ -156,7 +193,9 @@ describe("charts", () => {
       60_000,
       true,
     );
-    expect(chart.series).toEqual([{ label: "ok", slot: 1, values: [null, 4, 0] }]);
+    expect(chart.series).toEqual([
+      { key: "series:ok", label: "ok", slot: 1, values: [null, 4, 0] },
+    ]);
   });
 
   it("leaves gaps in averages", () => {
@@ -180,7 +219,11 @@ describe("charts", () => {
       true,
     );
     expect(chart.series).toHaveLength(MAX_SERIES);
-    expect(chart.series[MAX_SERIES - 1]).toMatchObject({ label: "Other (3)", slot: 0 });
+    expect(chart.series[MAX_SERIES - 1]).toMatchObject({
+      key: "other",
+      label: "3 smaller groups combined",
+      slot: 0,
+    });
     expect(chart.series[MAX_SERIES - 1]?.values[0]).toBe(1 + 2 + 3);
     expect(chart.series.find((s) => s.label === "s3")?.slot).toBe(1);
     const averages = toChart(
@@ -243,6 +286,18 @@ describe("traces", () => {
     expect(layout.totalMs).toBeCloseTo(130);
     expect(layout.spans[1]?.offsetMs).toBeCloseTo(10);
     expect(layout.spans[0]?.where).toBe("bookclerk");
+  });
+
+  it("shows spans that name each other as parents", () => {
+    const layout = layoutTrace({
+      columns,
+      rows: [span("010", 5, "x", "y", "loop one"), span("020", 5, "y", "x", "loop two")],
+      truncated: false,
+    });
+    expect(layout.spans.map((s) => [s.name, s.depth, s.parent])).toEqual([
+      ["loop one", 0, null],
+      ["loop two", 1, "x"],
+    ]);
   });
 
   it("lays out nothing for an empty trace", () => {

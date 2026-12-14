@@ -39,9 +39,10 @@ function seriesColour(slot: number): string {
  *
  * @param ms - Milliseconds since the epoch.
  * @param long - Whether the range spans days, so the date is shown.
- * @returns Local time such as `14:05`, or `Dec 13, 14:00`.
+ * @param seconds - Whether buckets are shorter than a minute, so seconds are shown.
+ * @returns Local time such as `14:05`, `14:05:30`, or `Dec 13, 14:00`.
  */
-function timeLabel(ms: number, long: boolean): string {
+function timeLabel(ms: number, long: boolean, seconds = false): string {
   const date = new Date(ms);
   return long
     ? date.toLocaleString("en-US", {
@@ -51,8 +52,20 @@ function timeLabel(ms: number, long: boolean): string {
         minute: "2-digit",
         hour12: false,
       })
-    : date.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
+    : date.toLocaleTimeString("en-US", {
+        hour: "2-digit",
+        minute: "2-digit",
+        ...(seconds ? { second: "2-digit" as const } : {}),
+        hour12: false,
+      });
 }
+
+/** What a chart says when its answer was cut at a row or size cap. */
+const TRUNCATED =
+  "The answer hit its size limit, so the latest times are missing; narrow the range or add a filter.";
+
+/** Most grid lines the value axis draws. */
+const MAX_GRID_LINES = 20;
 
 /**
  * The SVG path of one series: straight segments, broken where a bucket
@@ -95,12 +108,17 @@ export function TimeSeriesChart({
   title: string;
   className?: string;
 }) {
-  const [active, setActive] = useState<number | null>(null);
+  // A bucket picked on one answer means nothing on the next: the pick
+  // remembers its chart, and a new chart starts with none.
+  const [picked, setPicked] = useState<{ chart: Chart; index: number } | null>(null);
+  const active = picked?.chart === chart ? picked.index : null;
+  const setActive = (index: number | null) => setPicked(index === null ? null : { chart, index });
   const [width, setWidth] = useState(DEFAULT_WIDTH);
   const frame = useRef<HTMLDivElement>(null);
   const id = useId();
   const long = chart.buckets.length > 1 && chart.buckets.at(-1)! - chart.buckets[0]! > 86_400_000;
   const values = chart.series.flatMap((s) => s.values).filter((v): v is number => v !== null);
+  const fine = chart.buckets.length > 1 && chart.buckets[1]! - chart.buckets[0]! < 60_000;
   const drawn = chart.buckets.length > 0 && values.length > 0;
   // Draw at the box's own width, so text stays its size on any screen.
   useEffect(() => {
@@ -114,15 +132,23 @@ export function TimeSeriesChart({
     return () => observer.disconnect();
   }, [drawn]);
   if (!drawn) {
+    // Series with no values are buckets the query could not work out, not
+    // an empty range.
+    const unknown = chart.buckets.length > 0 && chart.series.length > 0;
     return (
-      <p
+      <div
         className={cn(
-          "rounded-lg border border-ink/10 bg-card px-4 py-8 text-center text-sm text-ink/70",
+          "space-y-1 rounded-lg border border-ink/10 bg-card px-4 py-8 text-center text-sm text-ink/70",
           className,
         )}
       >
-        Nothing recorded in this range.
-      </p>
+        <p>
+          {unknown
+            ? "Records came back, but no value can be worked out for this range yet."
+            : "Nothing recorded in this range."}
+        </p>
+        {chart.truncated ? <p className="text-xs">{TRUNCATED}</p> : null}
+      </div>
     );
   }
   const { bottom, top, step } = valueAxis(values);
@@ -133,7 +159,8 @@ export function TimeSeriesChart({
   const y = (v: number) => TOP + plotH - ((v - bottom) / (top - bottom)) * plotH;
   const grid: number[] = [];
   // Counted in steps, so the lines land on round values (and 0).
-  for (let i = 0; i <= Math.round((top - bottom) / step); i += 1) grid.push(bottom + i * step);
+  const lines = Math.min(Math.round((top - bottom) / step), MAX_GRID_LINES);
+  for (let i = 0; i <= lines; i += 1) grid.push(bottom + i * step);
   const ticks = Array.from(
     new Set([0, Math.round((count - 1) / 3), Math.round((2 * (count - 1)) / 3), count - 1]),
   );
@@ -166,7 +193,7 @@ export function TimeSeriesChart({
           aria-label={`${title} series`}
         >
           {chart.series.map((s) => (
-            <li key={s.label} className="flex items-center gap-1.5">
+            <li key={s.key} className="flex items-center gap-1.5">
               <span
                 aria-hidden="true"
                 className="inline-block h-0.5 w-4 rounded-full"
@@ -222,7 +249,7 @@ export function TimeSeriesChart({
             </text>
           ))}
           {chart.series.map((s) => (
-            <g key={s.label} style={{ color: seriesColour(s.slot) }}>
+            <g key={s.key} style={{ color: seriesColour(s.slot) }}>
               <path
                 d={linePath(s, x, y)}
                 fill="none"
@@ -258,7 +285,7 @@ export function TimeSeriesChart({
               />
               {shown.map(({ series, value }) => (
                 <circle
-                  key={series.label}
+                  key={series.key}
                   cx={x(active)}
                   cy={y(value ?? 0)}
                   r={4}
@@ -281,11 +308,11 @@ export function TimeSeriesChart({
         >
           {active !== null ? (
             <>
-              <p className="font-semibold">{timeLabel(chart.buckets[active]!, long)}</p>
+              <p className="font-semibold">{timeLabel(chart.buckets[active]!, long, fine)}</p>
               {shown.length ? (
                 <ul className="mt-1 space-y-0.5">
                   {shown.map(({ series, value }) => (
-                    <li key={series.label} className="flex items-center gap-2">
+                    <li key={series.key} className="flex items-center gap-2">
                       <span
                         aria-hidden="true"
                         className="inline-block h-2 w-2 rounded-full"
@@ -303,12 +330,7 @@ export function TimeSeriesChart({
           ) : null}
         </div>
       </div>
-      {chart.truncated ? (
-        <p className="text-xs text-ink/70">
-          The answer hit its size limit, so the latest times are missing; narrow the range or add a
-          filter.
-        </p>
-      ) : null}
+      {chart.truncated ? <p className="text-xs text-ink/70">{TRUNCATED}</p> : null}
       {chart.hidden > 0 ? (
         <p className="text-xs text-ink/70">
           {chart.hidden} smaller series not shown; filter to see them.
@@ -332,7 +354,7 @@ export function TimeSeriesChart({
                   Time
                 </th>
                 {chart.series.map((s) => (
-                  <th key={s.label} scope="col" className="px-2 py-1 font-semibold">
+                  <th key={s.key} scope="col" className="px-2 py-1 font-semibold">
                     {s.label}
                   </th>
                 ))}
@@ -342,10 +364,10 @@ export function TimeSeriesChart({
               {chart.buckets.map((at, i) => (
                 <tr key={at} className="border-t border-ink/5">
                   <th scope="row" className="px-2 py-1 font-normal">
-                    {timeLabel(at, long)}
+                    {timeLabel(at, long, fine)}
                   </th>
                   {chart.series.map((s) => (
-                    <td key={s.label} className="px-2 py-1">
+                    <td key={s.key} className="px-2 py-1">
                       {s.values[i] === null ? "—" : formatValue(s.values[i] ?? 0, unit)}
                     </td>
                   ))}

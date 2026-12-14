@@ -413,6 +413,8 @@ export function timeMs(text: string): number {
 
 /** One line of a chart. */
 export interface ChartSeries {
+  /** A key no other series of the chart has, even one with the same label. */
+  key: string;
   /** What it is called. */
   label: string;
   /** Its colour slot, 1 to 6, kept by name; 0 for the folded "Other". */
@@ -464,6 +466,8 @@ export function toChart(
   const index = new Map(buckets.map((at, i) => [at, i]));
   const bySeries = new Map<string, (number | null)[]>();
   let last = -1;
+  // The series the last bucket answered so far; rows come oldest first.
+  let atLast = new Set<string>();
   for (const row of answer.rows) {
     const [when, name, value] = row;
     if (typeof when !== "string" || (typeof value !== "number" && value !== null)) continue;
@@ -479,11 +483,19 @@ export function toChart(
     // (a cumulative stream's first sample, say): a gap, never 0.
     if (value === null) values[at] = null;
     else values[at] = (additive ? (values[at] ?? 0) : 0) + value;
-    last = Math.max(last, at);
+    if (at > last) {
+      last = at;
+      atLast = new Set();
+    }
+    if (at === last) atLast.add(label);
   }
-  if (answer.truncated) {
-    // What the cap cut off is unknown, not zero.
-    for (const values of bySeries.values()) values.fill(null, last + 1);
+  if (answer.truncated && last >= 0) {
+    // What the cap cut off is unknown, not zero: every later bucket, and
+    // the series the last bucket did not reach.
+    for (const [label, values] of bySeries) {
+      values.fill(null, last + 1);
+      if (!atLast.has(label)) values[last] = null;
+    }
   }
   const total = (values: (number | null)[]) =>
     values.reduce<number>((sum, v) => sum + Math.abs(v ?? 0), 0);
@@ -497,6 +509,7 @@ export function toChart(
     [...kept.map(([label]) => label)].sort((a, b) => a.localeCompare(b)).map((l, i) => [l, i + 1]),
   );
   const series: ChartSeries[] = kept.map(([label, values]) => ({
+    key: `series:${label}`,
     label,
     slot: slots.get(label) ?? 0,
     values,
@@ -504,10 +517,13 @@ export function toChart(
   const rest = ranked.slice(keep);
   if (additive && rest.length) {
     series.push({
-      label: `Other (${rest.length})`,
+      key: "other",
+      label: `${rest.length} smaller groups combined`,
       slot: 0,
+      // A folded series whose value is unknown makes the sum unknown; an
+      // absent one is already 0.
       values: buckets.map((_, i) =>
-        (answer.truncated && i > last) || rest.every(([, values]) => values[i] === null)
+        rest.some(([, values]) => values[i] === null)
           ? null
           : rest.reduce((sum, [, values]) => sum + (values[i] ?? 0), 0),
       ),
@@ -539,7 +555,11 @@ export function valueAxis(values: number[]): ValueAxis {
   const rough = (high - low) / 4;
   const power = 10 ** Math.floor(Math.log10(rough));
   const step = ([1, 2, 2.5, 5, 10].find((m) => m * power >= rough) ?? 10) * power;
-  return { bottom: Math.floor(low / step) * step, top: Math.ceil(high / step) * step, step };
+  const axis = { bottom: Math.floor(low / step) * step, top: Math.ceil(high / step) * step, step };
+  if (Number.isFinite(axis.top - axis.bottom) && axis.step > 0) return axis;
+  // Values near the largest double do not round: span them as they are,
+  // in four plain steps (quartered first, so the step stays finite).
+  return { bottom: low, top: high, step: high / 4 - low / 4 };
 }
 
 /**
@@ -657,7 +677,9 @@ export function layoutTrace(answer: ObservabilityAnswer): TraceLayout {
       };
       spans.push({
         id,
-        parent,
+        // A loop's first span is drawn as a root (span ids are hex, so
+        // the `root:` keys never clash with them).
+        parent: parent?.startsWith("root:") ? null : parent,
         name: text("name") || "(unnamed)",
         where: [text("service"), text("plugin")].filter(Boolean).join(" · "),
         status: text("status_code"),
@@ -671,6 +693,14 @@ export function layoutTrace(answer: ObservabilityAnswer): TraceLayout {
     }
   };
   visit(null, 0);
+  // Spans that name each other as parents are no one's children: start
+  // each loop at its earliest span, so every stored span is shown.
+  for (const span of [...rows].sort((a, b) => a.start - b.start)) {
+    const id = String(span.row.span_id);
+    if (seen.has(id)) continue;
+    children.set(`root:${id}`, [span]);
+    visit(`root:${id}`, 0);
+  }
   return { spans, totalMs: Math.max(endMs - startMs, 0), startMs };
 }
 

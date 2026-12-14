@@ -532,6 +532,20 @@ mod tests {
             r#"[["1970-01-01T00:01:00Z","job",250.0],["1970-01-01T00:03:00Z","job",250.0]]"#;
         assert_eq!(answers["invocation-time"], timed);
         assert_eq!(answers["job-time"], timed.replace("\"job\"", "\"scan\""));
+
+        // A range that starts after the streams began: their first step is
+        // unknown, so that bucket is NULL rather than a partial sum.
+        let sql = panels[0]["sql"]
+            .as_str()
+            .expect("sql")
+            .replace("{bucket}", "1 minute")
+            .replace("{start}", "1970-01-01T00:00:40Z");
+        let tables = BTreeMap::from([(Table::Metrics, vec![first, second])]);
+        let rows = run(&sql, tables, 100).await.expect(&sql);
+        assert_eq!(
+            String::from_utf8(rows.rows).expect("utf8"),
+            r#"[["1970-01-01T00:01:00Z","ok",null],["1970-01-01T00:03:00Z","ok",6.0]]"#
+        );
     }
 
     #[test]

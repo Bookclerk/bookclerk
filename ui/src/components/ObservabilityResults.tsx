@@ -28,7 +28,11 @@ function cellText(column: string, value: ObservabilityCell): string {
       })}.${String(date.getMilliseconds()).padStart(3, "0")}`;
     }
   }
-  if (typeof value === "number") return value.toLocaleString("en-US", { maximumFractionDigits: 3 });
+  if (typeof value === "number") {
+    // Rounding must not turn a small value into 0: show it in full.
+    const rounded = value.toLocaleString("en-US", { maximumFractionDigits: 3 });
+    return value !== 0 && Math.abs(value) < 0.001 ? value.toExponential(3) : rounded;
+  }
   return String(value);
 }
 
@@ -49,7 +53,9 @@ export function ResultsTable({
   if (!answer.rows.length) {
     return (
       <p className="rounded-lg border border-ink/10 bg-card px-4 py-6 text-center text-sm text-ink/70">
-        No records match.
+        {answer.truncated
+          ? "Records matched, but not even one fit in the answer's size limit. Choose fewer or smaller columns."
+          : "No records match."}
       </p>
     );
   }
@@ -66,8 +72,8 @@ export function ResultsTable({
           <caption className="sr-only">{caption}</caption>
           <thead className="sticky top-0 bg-paper">
             <tr>
-              {answer.columns.map((column) => (
-                <th key={column} scope="col" className="whitespace-nowrap px-3 py-2 font-semibold">
+              {answer.columns.map((column, c) => (
+                <th key={c} scope="col" className="whitespace-nowrap px-3 py-2 font-semibold">
                   {column}
                 </th>
               ))}
@@ -80,7 +86,7 @@ export function ResultsTable({
                   const value = row[c] ?? null;
                   return (
                     <td
-                      key={column}
+                      key={c}
                       className={cn(
                         "px-3 py-1.5",
                         typeof value === "number" && "tabular-nums",

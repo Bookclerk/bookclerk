@@ -264,7 +264,7 @@ boolean as its JSON spelling), or `NULL` when the record has none, so a
 query can filter or group by it:
 
 ```sql
-SELECT attribute(attributes, 'http.route') AS route, count(*) AS n
+SELECT attribute(attributes, 'route') AS route, count(*) AS n
 FROM spans GROUP BY route ORDER BY n DESC
 ```
 

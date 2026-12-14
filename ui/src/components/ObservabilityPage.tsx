@@ -80,6 +80,8 @@ interface ChartResult {
   unit: PanelUnit | "value";
   /** Why it failed, if it did. */
   error: string | null;
+  /** The chart's title, from the query that drew it (Explore only). */
+  title?: string;
 }
 
 /**
@@ -362,6 +364,8 @@ export function ObservabilityPage({
   const [traceError, setTraceError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const logout = useRef(onLogout);
+  /** The range the open trace was read over. */
+  const traceRange = useRef<string | null>(null);
   const builderRef = useRef(builder);
   useEffect(() => {
     logout.current = onLogout;
@@ -422,6 +426,7 @@ export function ObservabilityPage({
         chart: toChart(chart.value, now - range.ms, now, range.bucketMs, additive),
         unit,
         error: null,
+        title: `${SIGNALS.find((s) => s.id === state.signal)?.label ?? "Records"} over time`,
       });
     } else {
       setExplore({ chart: null, unit, error: failed(chart.reason) });
@@ -482,6 +487,7 @@ export function ObservabilityPage({
         return;
       }
       setTraceId(wanted);
+      traceRange.current = rangeKey;
       setTrace(null);
       setPartial("trace", []);
       setTraceError(null);
@@ -501,14 +507,21 @@ export function ObservabilityPage({
         setTraceError(failed(err));
       }
     },
-    [range, failed, nextLookup, setPartial],
+    [range, rangeKey, failed, nextLookup, setPartial],
   );
 
   useEffect(() => {
     if (tab === "explore") void runExplore();
     if (tab === "dashboards") void runDashboards();
-    // The trace tab reads only when a trace is opened.
+    // The trace tab reads only when a trace is opened, or below.
   }, [tab, runExplore, runDashboards]);
+
+  useEffect(() => {
+    // A trace read over another range is read again over this one, when
+    // its tab is showing (an older trace may only now be in range).
+    if (tab !== "trace" || !traceId || traceRange.current === null) return;
+    if (traceRange.current !== rangeKey) void openTrace(traceId);
+  }, [tab, traceId, rangeKey, openTrace]);
 
   useEffect(() => {
     if (traceId) void openTrace(traceId);
@@ -638,7 +651,7 @@ export function ObservabilityPage({
                   <TimeSeriesChart
                     chart={explore.chart}
                     unit={explore.unit}
-                    title={`${SIGNALS.find((s) => s.id === builder.signal)?.label ?? "Records"} over time`}
+                    title={explore.title ?? "Records over time"}
                   />
                 ) : (
                   <p className="text-sm text-ink/70">Loading…</p>
