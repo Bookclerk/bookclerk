@@ -6,9 +6,10 @@
 # - scripts/tool_versions.py reads the releases listing and the image digest
 #   (both untrusted) and rewrites .tool-versions; for a tool with an image,
 #   every Dockerfile FROM line that builds from it and every workflow job
-#   `image:` that runs in it; for a tool with npm packages (Playwright), their
-#   exact pins in that directory's package.json, whose lockfile is then
-#   regenerated here; and for Rust, the channel in rust-toolchain.toml.
+#   `image:` that runs in it; for a tool with npm packages (Playwright,
+#   TypeScript), their exact pins in each of its directories' package.json,
+#   whose lockfiles are then regenerated here; and for Rust, the channel in
+#   rust-toolchain.toml.
 # - Open one PR for every tool due that day (one branch, so two bumps never
 #   conflict on .tool-versions) with the automation App token and turn on
 #   auto-merge, so the merge queue lands it once the PR's required checks pass.
@@ -55,7 +56,7 @@ jobs:
       # For each tool the script bumps: read its releases, pick the newest
       # past the cooldown and, for a tool with an image, resolve the new
       # tag's digest; then rewrite the pins and, for a tool with npm
-      # packages, regenerate that directory's lockfile (no install scripts).
+      # packages, regenerate its directories' lockfiles (no install scripts).
       - name: Select and apply eligible releases
         id: bump
         env:
@@ -85,10 +86,9 @@ jobs:
             else
               python3 scripts/tool_versions.py apply "$tool" "$version"
             fi
-            npm_dir="$(python3 scripts/tool_versions.py npm-dir "$tool")"
-            if [[ -n "$npm_dir" ]]; then
+            while IFS= read -r npm_dir; do
               npm install --package-lock-only --ignore-scripts --no-audit --no-fund --prefix "$npm_dir"
-            fi
+            done < <(python3 scripts/tool_versions.py npm-dirs "$tool")
             summary="${summary:+$summary, }${tool} ${version}"
           done
           git diff --stat
@@ -139,12 +139,12 @@ jobs:
           title: "build(deps): bump ${{ steps.bump.outputs.summary }}"
           body: |
             ## Summary
-            - Bump `.tool-versions` to ${{ steps.bump.outputs.summary }} (and a tool's image in every Dockerfile and workflow that uses it, Playwright's npm pins and lockfile in `ui/`, and `rust-toolchain.toml` for Rust)
+            - Bump `.tool-versions` to ${{ steps.bump.outputs.summary }} (and a tool's image in every Dockerfile and workflow that uses it, Playwright's and TypeScript's npm pins and lockfiles, and `rust-toolchain.toml` for Rust)
             - Cooldown: releases must be published ≥ **${{ env.TOOL_VERSIONS_COOLDOWN_DAYS }} days** ago
 
             ## Test plan
             - [x] `scripts/tool_versions.py` (cooldown filter, version and digest checks)
-            - [x] `scripts/tests/test_dev_env.py` (workflows, Dockerfiles, `ui/package.json` and `provision.sh` agree with `.tool-versions`)
+            - [x] `scripts/tests/test_dev_env.py` (workflows, Dockerfiles, the npm pins and `provision.sh` agree with `.tool-versions`)
 
             A Playwright bump brings a new Chromium, which can render some
             screenshots differently: approve them in the visual comment.
@@ -153,14 +153,16 @@ jobs:
             checks pass.
           labels: |
             dependencies
-          # Git pathspec wildcards cross directories: every Dockerfile.
+          # Git pathspec wildcards cross directories: every Dockerfile, and
+          # the package.json and lockfile of every npm directory a tool pins
+          # (`tool_versions.py npm-dirs`).
           add-paths: |
             .tool-versions
             rust-toolchain.toml
             *Dockerfile
             .github/workflows/*.yml
-            ui/package.json
-            ui/package-lock.json
+            *package.json
+            *package-lock.json
 
       # Runs even when the branch was already up to date, so a run whose
       # earlier `gh pr merge --auto` failed gets another try.

@@ -41,7 +41,7 @@ tv = _load("tool_versions", ROOT / "scripts" / "tool_versions.py")
 
 #: Fixed clock, pins and cooldown for replay.
 NOW = datetime(2026, 10, 30, tzinfo=timezone.utc)
-CURRENT = {"uv": "0.13.6", "cargo-nextest": "0.9.146", "rust": "1.99.0", "playwright": "1.65.1"}
+CURRENT = {"uv": "0.13.6", "cargo-nextest": "0.9.146", "rust": "1.99.0", "playwright": "1.65.1", "typescript": "6.0.3"}
 COOLDOWN_DAYS = 7
 
 #: Fragments mutations splice in: JSON, version and date syntax.
@@ -164,6 +164,8 @@ class CorpusTests(unittest.TestCase):
             "rust__typical": "1.99.1",
             # v1.66.0 is inside the cooldown; the unprefixed 1.65.3 tag and the beta don't count.
             "playwright__typical": "1.65.2",
+            # 7.0.3 is inside the cooldown; the beta and the unprefixed tag don't count.
+            "typescript__typical": "7.0.2",
         }
         for name, tool, raw in corpus():
             if name in outcomes:
@@ -222,7 +224,7 @@ class MutationFuzzTests(unittest.TestCase):
                     if rng.random() < 0.9:
                         release[key] = rng.choice(values)
                 listing.append(release)
-            tool = rng.choice(["uv", "cargo-nextest", "rust", "playwright"])
+            tool = rng.choice(["uv", "cargo-nextest", "rust", "playwright", "typescript"])
             raw = json.dumps(listing).encode()
             self.assertEqual(run(tool, raw), expected(tool, raw), f"generated {n}: {raw!r}")
 
@@ -341,24 +343,25 @@ class PinFileTests(unittest.TestCase):
     """``.tool-versions`` parsing, rendering and Dockerfile rewrites."""
 
     def test_round_trip(self) -> None:
-        text = "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\n"
+        text = "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\ntypescript 7.0.2\n"
         self.assertEqual(tv.render_pins(tv.parse_pins(text)), text)
 
     def test_refusals(self) -> None:
         for text in (
-            "uv 0.13.6\nnodejs 26\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\n",  # nodejs must come first
-            "# pins\nnodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\n",
+            "uv 0.13.6\nnodejs 26\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\ntypescript 7.0.2\n",  # nodejs must come first
+            "# pins\nnodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\ntypescript 7.0.2\n",
             "nodejs 26\nuv 0.13.6\n",
             "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\n",  # rust missing
-            "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust stable\nplaywright 1.65.1\n",
-            "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100\nplaywright 1.65.1\n",
+            "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust stable\nplaywright 1.65.1\ntypescript 7.0.2\n",
+            "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100\nplaywright 1.65.1\ntypescript 7.0.2\n",
             "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\npython 3.12\n",
-            "nodejs 26\nuv  0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\n",
-            "nodejs 26\nuv 0.13\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\n",
-            "nodejs 26.1\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\n",
+            "nodejs 26\nuv  0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\ntypescript 7.0.2\n",
+            "nodejs 26\nuv 0.13\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\ntypescript 7.0.2\n",
+            "nodejs 26.1\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\ntypescript 7.0.2\n",
             "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\n",  # playwright missing
             "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright v1.65.1\n",
-            "nodejs 26\nuv 0.13.6\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\n",
+            "nodejs 26\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\n",  # typescript missing
+            "nodejs 26\nuv 0.13.6\nuv 0.13.6\ncargo-nextest 0.9.146\nrust 1.100.0\nplaywright 1.65.1\ntypescript 7.0.2\n",
         ):
             with self.subTest(text=text), self.assertRaises(tv.ToolVersionsError):
                 tv.parse_pins(text)

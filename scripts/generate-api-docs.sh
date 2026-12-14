@@ -177,11 +177,17 @@ fi
 if [[ "$RUN_TS_BLOCK" -eq 1 ]]; then
   if [[ "$DO_TS" -eq 1 ]]; then
     echo "==> TypeDoc (@bookclerk/plugin-sdk)"
-    if [[ ! -d packages/plugin-sdk/node_modules/typedoc ]]; then
+    # TypeDoc has a package of its own beside each project, on the
+    # TypeScript release it supports (scripts/tool_versions.py TYPEDOC_DIRS);
+    # the project's own dependencies resolve its imports.
+    if [[ ! -d packages/plugin-sdk/node_modules ]]; then
       (cd packages/plugin-sdk && npm ci)
     fi
+    if [[ ! -d packages/plugin-sdk/typedoc/node_modules/typedoc ]]; then
+      (cd packages/plugin-sdk/typedoc && npm ci)
+    fi
     rm -rf "$TS_OUT"
-    (cd packages/plugin-sdk && npx typedoc \
+    (cd packages/plugin-sdk && node typedoc/node_modules/typedoc/bin/typedoc \
       --options typedoc.json \
       --out "$TS_OUT")
   fi
@@ -191,8 +197,11 @@ if [[ "$RUN_TS_BLOCK" -eq 1 ]]; then
     if [[ ! -d ui/node_modules ]]; then
       (cd ui && npm ci)
     fi
+    if [[ ! -d ui/typedoc/node_modules/typedoc ]]; then
+      (cd ui/typedoc && npm ci)
+    fi
     rm -rf "$UI_OUT"
-    (cd ui && npx typedoc \
+    (cd ui && node typedoc/node_modules/typedoc/bin/typedoc \
       --options typedoc.json \
       --out "$UI_OUT")
   fi

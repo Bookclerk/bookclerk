@@ -93,6 +93,8 @@ jobs:
           cache-dependency-path: |
             ui/package-lock.json
             packages/plugin-sdk/package-lock.json
+            ui/typedoc/package-lock.json
+            packages/plugin-sdk/typedoc/package-lock.json
 
       - name: Build the Markdown docs
         run: python3 scripts/docs-markdown.py --require-history

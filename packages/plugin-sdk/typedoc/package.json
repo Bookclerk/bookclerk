@@ -1,0 +1,11 @@
+{
+  "name": "@bookclerk/plugin-sdk-typedoc",
+  "private": true,
+  "description": "TypeDoc for the plugin SDK's API reference, on the TypeScript release TypeDoc supports",
+  "license": "MIT OR Apache-2.0",
+  "devDependencies": {
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-markdown": "^4.14.1",
+    "typescript": "6.0.3"
+  }
+}

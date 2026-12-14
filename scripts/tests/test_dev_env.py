@@ -283,25 +283,76 @@ class ProvisionScriptTests(unittest.TestCase):
 
         Playwright's image only ships its own release's browsers, so
         ``@playwright/test`` or the ``playwright-core`` override on another
-        version fails the UI visual jobs.
+        version fails the UI visual jobs. TypeScript is one version wherever
+        the repository type-checks.
         """
         pins = _tool_versions()
         checked = 0
-        for tool in (t for t in tool_versions.TOOLS if t.npm_dir is not None):
-            manifest = json.loads((ROOT / tool.npm_dir / "package.json").read_text(encoding="utf-8"))
-            lock = json.loads((ROOT / tool.npm_dir / "package-lock.json").read_text(encoding="utf-8"))
-            declared = {
-                **manifest.get("dependencies", {}),
-                **manifest.get("devDependencies", {}),
-            }
-            for package in tool.npm_packages:
-                checked += 1
-                with self.subTest(tool=tool.name, package=package):
-                    pinned = [v for v in (declared.get(package), manifest.get("overrides", {}).get(package)) if v]
-                    self.assertTrue(pinned, f"{tool.npm_dir}/package.json does not pin {package}")
-                    self.assertEqual({pins[tool.name]}, set(pinned))
-                    self.assertEqual(pins[tool.name], lock["packages"][f"node_modules/{package}"]["version"])
+        for tool in (t for t in tool_versions.TOOLS if t.npm_dirs):
+            for npm_dir in tool.npm_dirs:
+                manifest = json.loads((ROOT / npm_dir / "package.json").read_text(encoding="utf-8"))
+                lock = json.loads((ROOT / npm_dir / "package-lock.json").read_text(encoding="utf-8"))
+                declared = {
+                    **manifest.get("dependencies", {}),
+                    **manifest.get("devDependencies", {}),
+                }
+                for package in tool.npm_packages:
+                    checked += 1
+                    with self.subTest(tool=tool.name, npm_dir=npm_dir, package=package):
+                        pinned = [v for v in (declared.get(package), manifest.get("overrides", {}).get(package)) if v]
+                        self.assertTrue(pinned, f"{npm_dir}/package.json does not pin {package}")
+                        self.assertEqual({pins[tool.name]}, set(pinned))
+                        self.assertEqual(pins[tool.name], lock["packages"][f"node_modules/{package}"]["version"])
         self.assertGreater(checked, 0, "no tool pins npm packages")
+
+    def test_typescript_pin_covers_every_package(self) -> None:
+        """Every tracked package.json that declares TypeScript follows the pin, or is a TypeDoc package.
+
+        A directory left off ``TYPESCRIPT_DIRS`` would keep its own
+        TypeScript, which neither the bump workflow nor Dependabot moves.
+        """
+        listed = subprocess.run(
+            ["git", "ls-files", "-z", "--", "package.json", "*/package.json"],
+            cwd=ROOT,
+            capture_output=True,
+            check=True,
+        ).stdout.decode("utf-8")
+        declaring = set()
+        for name in filter(None, listed.split("\0")):
+            manifest = json.loads((ROOT / name).read_text(encoding="utf-8"))
+            sections = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "overrides")
+            if any("typescript" in manifest.get(section, {}) for section in sections):
+                declaring.add(str(Path(name).parent))
+        self.assertEqual(declaring, set(tool_versions.TYPESCRIPT_DIRS) | set(tool_versions.TYPEDOC_DIRS))
+        self.assertFalse(set(tool_versions.TYPESCRIPT_DIRS) & set(tool_versions.TYPEDOC_DIRS))
+
+    def test_typedoc_packages_hold_typescript_below_7(self) -> None:
+        """TypeDoc lives only in its own packages, on TypeScript 6, which Dependabot keeps below 7.
+
+        TypeDoc peers on TypeScript 6.0 at most: beside TypeScript 7 it
+        fails ``npm ci`` (#1772, #1808).
+        """
+        config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
+        for npm_dir in tool_versions.TYPEDOC_DIRS:
+            with self.subTest(npm_dir=npm_dir):
+                manifest = json.loads((ROOT / npm_dir / "package.json").read_text(encoding="utf-8"))
+                self.assertRegex(manifest["devDependencies"]["typescript"], r"\A6\.[0-9]+\.[0-9]+\Z")
+                self.assertIn("typedoc", manifest["devDependencies"])
+                updates = [
+                    u
+                    for u in config["updates"]
+                    if u["package-ecosystem"] == "npm" and f"/{npm_dir}" in (u.get("directories") or [u.get("directory")])
+                ]
+                self.assertEqual(1, len(updates), f"/{npm_dir} needs one Dependabot entry")
+                self.assertIn(
+                    {"dependency-name": "typescript", "versions": [">=7"]},
+                    updates[0].get("ignore", []),
+                )
+        for npm_dir in tool_versions.TYPESCRIPT_DIRS:
+            with self.subTest(npm_dir=npm_dir):
+                manifest = json.loads((ROOT / npm_dir / "package.json").read_text(encoding="utf-8"))
+                self.assertNotIn("typedoc", manifest.get("devDependencies", {}))
+                self.assertNotIn("typedoc", manifest.get("dependencies", {}))
 
     def test_workflow_images_match_tool_versions(self) -> None:
         """Every workflow job running in a tool's image uses the pinned tag, all on one digest."""
@@ -333,19 +384,18 @@ class ProvisionScriptTests(unittest.TestCase):
         create = next(s for s in steps if str(s.get("uses", "")).startswith("peter-evans/create-pull-request@"))
         paths = set(create["with"]["add-paths"].split())
         self.assertLessEqual({".tool-versions", "rust-toolchain.toml", "*Dockerfile", ".github/workflows/*.yml"}, paths)
-        for tool in (t for t in tool_versions.TOOLS if t.npm_dir is not None):
-            with self.subTest(tool=tool.name):
-                self.assertLessEqual({f"{tool.npm_dir}/package.json", f"{tool.npm_dir}/package-lock.json"}, paths)
+        if any(t.npm_dirs for t in tool_versions.TOOLS):
+            self.assertLessEqual({"*package.json", "*package-lock.json"}, paths)
         app = next(s for s in steps if s.get("id") == "app")
         self.assertEqual("write", app["with"].get("permission-workflows"))
 
     def test_dependabot_leaves_npm_tool_pins_alone(self) -> None:
         """Dependabot skips the npm packages ``.tool-versions`` owns, in their directory."""
         config = yaml.safe_load(DEPENDABOT.read_text(encoding="utf-8"))
-        for tool in (t for t in tool_versions.TOOLS if t.npm_dir is not None):
+        for tool in (t for t in tool_versions.TOOLS if t.npm_dirs):
             for update in (u for u in config["updates"] if u["package-ecosystem"] == "npm"):
                 directories = update.get("directories") or [update["directory"]]
-                if f"/{tool.npm_dir}" not in directories:
+                if not {f"/{d}" for d in tool.npm_dirs} & set(directories):
                     continue
                 ignored = {i["dependency-name"]: i for i in update.get("ignore", [])}
                 for package in tool.npm_packages:

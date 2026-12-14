@@ -123,6 +123,9 @@ updates:
       - "/tools/catalog"
     multi-ecosystem-group: tooling
     patterns: ["*"]
+    # TypeScript is pinned in .tool-versions (docs/contributing/ci.md#tool-versions).
+    ignore:
+      - dependency-name: typescript
     cooldown:
       default-days: 7
 
@@ -136,16 +139,36 @@ updates:
       - "/tools/codecov"
     multi-ecosystem-group: tooling
     patterns: ["*"]
+    # TypeScript is pinned in .tool-versions (docs/contributing/ci.md#tool-versions).
+    ignore:
+      - dependency-name: typescript
     cooldown:
       default-days: 7
 
   # The TypeScript plugin SDK (@bookclerk/plugin-sdk), whose dependencies are
-  # all build and test tooling. Its API reference is built with TypeDoc,
-  # which drives the TypeScript compiler API and peers on TypeScript 6.0 at
-  # most; TypeScript 7 (the native compiler) broke `npm ci` here (#1772).
-  # Lift the ignore once a TypeDoc release accepts TypeScript 7.
+  # all build and test tooling.
   - package-ecosystem: npm
     directory: "/packages/plugin-sdk"
+    multi-ecosystem-group: tooling
+    patterns: ["*"]
+    # TypeScript is pinned in .tool-versions (docs/contributing/ci.md#tool-versions).
+    ignore:
+      - dependency-name: typescript
+    cooldown:
+      default-days: 7
+
+  # TypeDoc, which builds the plugin SDK's and the web UI's API references,
+  # in packages of its own. TypeDoc drives the TypeScript compiler API and
+  # peers on TypeScript 6.0 at most, so these stay on TypeScript 6 while the
+  # rest of the repository follows the .tool-versions pin; a TypeScript 7
+  # bump here fails `npm ci` and held back whole groups (#1772, #1808).
+  # Lift the ignore, and fold these packages back into their projects
+  # (scripts/tool_versions.py TYPEDOC_DIRS), once a TypeDoc release peers on
+  # TypeScript 7.
+  - package-ecosystem: npm
+    directories:
+      - "/packages/plugin-sdk/typedoc"
+      - "/ui/typedoc"
     multi-ecosystem-group: tooling
     patterns: ["*"]
     ignore:
@@ -178,6 +201,9 @@ updates:
       - "/crates/bookclerk-plugins/optional/source-libro"
     multi-ecosystem-group: tooling
     patterns: ["*"]
+    # TypeScript is pinned in .tool-versions (docs/contributing/ci.md#tool-versions).
+    ignore:
+      - dependency-name: typescript
     cooldown:
       default-days: 7
 
@@ -194,6 +220,9 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+    # TypeScript is pinned in .tool-versions (docs/contributing/ci.md#tool-versions).
+    ignore:
+      - dependency-name: typescript
     groups:
       notifier-email-bundle:
         patterns:
@@ -233,9 +262,11 @@ updates:
     # tool-versions-bump.yml moves @playwright/test, the playwright-core
     # override and the UI visual jobs' Playwright image together, because the
     # image only ships its own release's browsers.
+    # TypeScript is pinned there too.
     ignore:
       - dependency-name: "@playwright/test"
       - dependency-name: "playwright-core"
+      - dependency-name: typescript
     groups:
       # Vite / ESLint / TypeScript tooling releases often; one PR a week.
       ui-minor-patch:

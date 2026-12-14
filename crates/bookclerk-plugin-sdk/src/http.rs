@@ -1026,16 +1026,7 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     static CELL: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    let config = Arc::clone(CELL.get_or_init(|| {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        Arc::new(
-            rustls::ClientConfig::builder()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
-        )
-    }));
+    let config = cached_client_config(&CELL, Vec::new())?;
     let server_name = rustls::pki_types::ServerName::try_from(hostname.to_string())
         .map_err(|err| SdkError::message(format!("tls server name `{hostname}`: {err}")))?;
     tokio_rustls::TlsConnector::from(config)
@@ -1331,19 +1322,49 @@ async fn wrap_tls(
 #[cfg(any(unix, windows))]
 /// # Errors
 ///
-/// Returns when the rustls client config cannot be built (does not currently fail).
+/// Returns when the rustls client config cannot be built (see
+/// [`cached_client_config`]).
 fn rustls_client_config() -> Result<Arc<rustls::ClientConfig>> {
     static CELL: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
-    Ok(Arc::clone(CELL.get_or_init(|| {
-        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-        let mut roots = rustls::RootCertStore::empty();
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let mut cfg = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Arc::new(cfg)
-    })))
+    cached_client_config(&CELL, vec![b"http/1.1".to_vec()])
+}
+
+/// Returns the client config cached in `cell`, building it on first use.
+///
+/// The config verifies servers against Mozilla's root certificates (the
+/// `webpki-roots` bundle), uses the aws-lc-rs crypto provider with rustls'
+/// safe default protocol versions (TLS 1.2 and 1.3), and offers `alpn` as its
+/// ALPN protocols (none when empty). The provider is passed to the builder
+/// rather than read from the process default, so a config never depends on
+/// which provider another part of the guest installed first.
+///
+/// # Arguments
+///
+/// * `cell` - The caller's cache; it holds one config for the guest's life.
+/// * `alpn` - ALPN protocol ids, most preferred first.
+///
+/// # Errors
+///
+/// Returns when the provider supports none of the default protocol versions,
+/// which cannot happen with aws-lc-rs and the `tls12` feature.
+fn cached_client_config(
+    cell: &OnceLock<Arc<rustls::ClientConfig>>,
+    alpn: Vec<Vec<u8>>,
+) -> Result<Arc<rustls::ClientConfig>> {
+    if let Some(config) = cell.get() {
+        return Ok(Arc::clone(config));
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|err| SdkError::message(format!("tls client config: {err}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.alpn_protocols = alpn;
+    // Two first uses racing build two equal configs; the first one stored wins.
+    Ok(Arc::clone(cell.get_or_init(|| Arc::new(config))))
 }
 
 #[cfg(any(unix, windows))]
