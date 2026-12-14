@@ -37,6 +37,15 @@ export const MAX_TELEMETRY_CHARS = 128 * 1024;
 /** Longest `interval_ms`: one hour. */
 const MAX_INTERVAL_MS = 3_600_000;
 
+/**
+ * Largest count or duration: 2^48, so summing one series over at most
+ * {@link MAX_TELEMETRY_MINUTES} minutes stays an exact integer.
+ */
+export const MAX_TELEMETRY_VALUE = 2 ** 48;
+
+/** Latest instant a date can show (ECMAScript's limit), Unix ms. */
+export const MAX_TELEMETRY_TIME = 8.64e15;
+
 /** Totals of one series in one minute. */
 export type TelemetrySeries = {
   /** What kind of unit (`request`, `job`, `event`, `scheduled`, `plugin_call`). */
@@ -106,13 +115,23 @@ export type Telemetry = {
 };
 
 /**
- * Whether a value is a non-negative safe integer.
+ * Whether a value is a count or a duration.
  *
  * @param v - Any value.
- * @returns True for 0 through 2^53 − 1.
+ * @returns True for whole numbers 0 through {@link MAX_TELEMETRY_VALUE}.
  */
 function count(v: unknown): v is number {
-  return isSafeInteger(v) && v >= 0;
+  return isSafeInteger(v) && v >= 0 && v <= MAX_TELEMETRY_VALUE;
+}
+
+/**
+ * Whether a value is an instant a date can show.
+ *
+ * @param v - Any value.
+ * @returns True for whole numbers 0 through {@link MAX_TELEMETRY_TIME}.
+ */
+function instant(v: unknown): v is number {
+  return isSafeInteger(v) && v >= 0 && v <= MAX_TELEMETRY_TIME;
 }
 
 /**
@@ -173,7 +192,7 @@ function unitRefusal(u: unknown): string | null {
   if (!isObject(u)) return "unit";
   const dims = dimensionsRefusal(u);
   if (dims !== null) return dims;
-  if (!count(u.end_unix_ms)) return "end_unix_ms";
+  if (!instant(u.end_unix_ms)) return "end_unix_ms";
   if (!count(u.duration_ms)) return "duration_ms";
   if (typeof u.trace_id !== "string" || !/^[0-9a-f]{32}$/.test(u.trace_id)) return "trace_id";
   if (typeof u.span_id !== "string" || !/^[0-9a-f]{16}$/.test(u.span_id)) return "span_id";
@@ -193,10 +212,20 @@ export function telemetryRefusal(t: unknown): string | null {
   if (!count(t.interval_ms) || t.interval_ms === 0 || t.interval_ms > MAX_INTERVAL_MS) {
     return "interval_ms";
   }
+  const interval = t.interval_ms;
   if (!Array.isArray(t.minutes) || t.minutes.length > MAX_TELEMETRY_MINUTES) return "minutes";
+  let previousStart = 0;
   for (const m of t.minutes as unknown[]) {
     if (!isObject(m)) return "minute";
-    if (!count(m.start_unix_ms)) return "start_unix_ms";
+    // Oldest first, and the minute's end must be a date too.
+    if (
+      !instant(m.start_unix_ms) ||
+      m.start_unix_ms + interval > MAX_TELEMETRY_TIME ||
+      m.start_unix_ms < previousStart
+    ) {
+      return "start_unix_ms";
+    }
+    previousStart = m.start_unix_ms;
     if (m.overflow !== undefined && !count(m.overflow)) return "overflow";
     if (!Array.isArray(m.series) || m.series.length > MAX_TELEMETRY_SERIES) return "series";
     for (const s of m.series as unknown[]) {
@@ -204,16 +233,33 @@ export function telemetryRefusal(t: unknown): string | null {
       if (why !== null) return why;
     }
   }
-  for (const key of ["failed", "slowest"]) {
+  // Failed units newest first, the slowest slowest first: readers take
+  // the first rows.
+  for (const [key, order] of [
+    ["failed", "end_unix_ms"],
+    ["slowest", "duration_ms"],
+  ] as const) {
     const list = t[key];
     if (!Array.isArray(list) || list.length > MAX_TELEMETRY_UNITS) return key;
+    let previous = Infinity;
     for (const u of list as unknown[]) {
       const why = unitRefusal(u);
       if (why !== null) return why;
+      const v = (u as JsonObject)[order] as number;
+      if (v > previous) return `${key} order`;
+      previous = v;
     }
   }
-  // Checked last: the shape bounds above keep the serialization small.
-  if (JSON.stringify(t).length > MAX_TELEMETRY_CHARS) return "too large";
+  // Checked last: the shape bounds above keep the serialization small, but
+  // fields beyond them are not bounded, so a value too deep to serialize
+  // is refused rather than thrown.
+  let chars: number;
+  try {
+    chars = JSON.stringify(t).length;
+  } catch {
+    return "not serializable";
+  }
+  if (chars > MAX_TELEMETRY_CHARS) return "too large";
   return null;
 }
 

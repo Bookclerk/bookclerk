@@ -152,7 +152,9 @@ where
 }
 
 /// The root span of one pass of a background service: a new trace whose
-/// lines name the service.
+/// lines name the service. A pass that fails records
+/// `outcome = "exception"` on it (see [`crate::invocation::Outcome`]); one
+/// that records nothing ended ok.
 ///
 /// # Arguments
 ///
@@ -163,7 +165,7 @@ where
 /// The span, not yet entered.
 #[must_use]
 pub fn pass_span(service: &'static str) -> tracing::Span {
-    crate::root_span!("service.pass", service)
+    crate::root_span!("service.pass", service, outcome = tracing::field::Empty)
 }
 
 /// Runs blocking `work` on Tokio's blocking pool inside the caller's

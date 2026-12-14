@@ -351,20 +351,28 @@ and since when.
 - **Slowest units**: the 20 slowest in the window.
 
 Each failed or slow unit carries its trace id and span id, so the ring's
-lines from the same trace can be found. The section never holds a
-concrete path, a title, a user or an account, only the dimensions listed
-above, and its strings are redacted again when the report is built. It
-is at most 64 KiB; past that the oldest minutes are left out first.
+lines from the same trace can be found.
+
+The section never holds a concrete path, a title, a user or an account,
+only the dimensions listed above. A plugin installed from a local folder
+is named by the folder's last part, not its path. Its strings are
+redacted again when the report is built.
+
+The section is at most 64 KiB; past that the oldest minutes are left out
+first. It is left out when no unit finished in the window.
 
 It is recorded only while report sharing is on, whether or not
 [observability](observability.md) is, at the cost of one short lock per
-finished unit of work; turning sharing off empties it. A clock that steps
-back leaves out units dated past it. The section is left out when no unit
-finished in the window. The collector keeps a report whose section is
-malformed or over 128 Ki characters, without the section. The dashboard
-shows it on the report page, triage reads the ten busiest series and the
-newest failed and slowest units, and the MCP server's injection screen
-reads its plugin and operation names before the events.
+finished unit of work. Turning sharing off empties it, and units that
+ended while it was off are never added. A clock that steps back leaves
+out units dated past it.
+
+The collector keeps a report whose section is malformed, out of order or
+over 128 Ki characters, without the section. The dashboard shows it on
+the report page. Triage and the MCP server's `get_report` read a summary:
+the ten busiest series and the newest failed and slowest units. The MCP
+server's injection screen reads its plugin and operation names before the
+events.
 
 ## Redaction & privacy
 
@@ -1374,7 +1382,7 @@ when an owner signs everyone out is refused rather than completed.
 | Tool | Scope | Reads |
 | --- | --- | --- |
 | `list_reports` | `reports:read` | Reports newest first, with the Reports page's filters |
-| `get_report` | `reports:read` | One report's index facts, issue links, its [units of work](#units-of-work) and a page of its events |
+| `get_report` | `reports:read` | One report's index facts, issue links, a summary of its [units of work](#units-of-work) (the same one triage reads) and a page of its events |
 | `get_report_links` | `reports:read` | A report's issues and pull requests, and reports with the same signature |
 | `list_issue_reports` | `reports:read` | The reports an issue tracks |
 | `list_sealed` | `sealed:read` | Unexpired sealed CI reports |

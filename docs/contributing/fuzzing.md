@@ -2302,13 +2302,15 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     `corpus/report_telemetry/`.
   - Oracle (`test-support/telemetry-oracle.ts`, shared with the submit
     test): a section exactly when `interval_ms` is a whole number from 1
-    to 3,600,000, `minutes` holds at most 16 objects with a whole
-    `start_unix_ms`, an optional whole `overflow` and at most 128 series,
-    and `failed` and `slowest` hold at most 64 units each; every row has
-    a `kind` and `outcome` of 1 to 32 characters, an optional `plugin` and
+    to 3,600,000, `minutes` holds at most 16 objects, oldest first, whose
+    `start_unix_ms` and end are dates (at most 8.64e15), with an optional
+    `overflow` and at most 128 series, and `failed` (newest first) and
+    `slowest` (slowest first) hold at most 64 units each; every row has a
+    `kind` and `outcome` of 1 to 32 characters, an optional `plugin` and
     `op` of at most 400, an optional status from 100 to 599 and whole
-    durations (a series counts at least one unit), and every unit has a
-    32-digit and a 16-digit lower-case hex id; and its JSON is at most
+    counts and durations of at most 2^48 (a series counts at least one
+    unit), and every unit ends at a date and has a 32-digit and a
+    16-digit lower-case hex id; and its JSON serializes to at most
     131,072 characters. Admitted sections are totalled over the window and
     the totals checked against the minutes.
 - **Report lookup body** (`parseLookupInput` in `report-access.ts`). It

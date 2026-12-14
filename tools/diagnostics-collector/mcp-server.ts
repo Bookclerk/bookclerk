@@ -22,7 +22,8 @@ import {
   utcDayOf,
 } from "./dashboard/db.ts";
 import { readStoredReport, type B2Access } from "./dashboard/storage.ts";
-import { asObject } from "./json.ts";
+import { telemetryOf, triageTelemetry, type TriageTelemetry } from "./report-telemetry.ts";
+import { asObject, type JsonObject } from "./json.ts";
 import {
   MAX_REQUEST_BYTES,
   MODERN_VERSIONS,
@@ -551,7 +552,11 @@ async function getReportTool(
   await logAccess(ctx.db, caller, "mcp:view-report", a.reportId, ctx.now, caller.clientDomain);
   const rest: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(payload)) {
-    if (k !== "events") Object.defineProperty(rest, k, { value: v, enumerable: true });
+    if (k === "events") continue;
+    // The telemetry section goes out cut down to the triage summary, so it
+    // stays small however the reply is paged; the dashboard shows all of it.
+    const value = k === "telemetry" ? reportTelemetrySummary(payload) : v;
+    if (value !== undefined) Object.defineProperty(rest, k, { value, enumerable: true });
   }
   const collector = (count: number): Record<string, unknown> => ({
     report_id: r.report_id,
@@ -997,4 +1002,17 @@ async function sealedFileTool(
     },
     submitted,
   );
+}
+
+/**
+ * A stored report's telemetry section as `get_report` returns it: the
+ * triage summary (busiest series, newest failed and slowest units), or
+ * nothing when the section is missing or malformed.
+ *
+ * @param payload - The stored report body (untrusted).
+ * @returns The summary, or undefined.
+ */
+function reportTelemetrySummary(payload: JsonObject): TriageTelemetry | undefined {
+  const t = telemetryOf(payload);
+  return t === null ? undefined : triageTelemetry(t);
 }

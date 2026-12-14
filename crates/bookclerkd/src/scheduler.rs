@@ -180,7 +180,11 @@ async fn scan_pass(state: &Arc<AppState>) {
     .await
     {
         Ok(admit) => info!(?admit, "scheduled scan enqueued"),
-        Err(err) => warn!(error = %err, "scheduled scan enqueue failed"),
+        Err(err) => {
+            // The pass failed: its report and metrics say so.
+            tracing::Span::current().record("outcome", "exception");
+            warn!(error = %err, "scheduled scan enqueue failed");
+        }
     }
     let auto = {
         let cfg = state.config.read().await;
@@ -203,7 +207,11 @@ async fn scan_pass(state: &Arc<AppState>) {
     .await
     {
         Ok(admit) => info!(?admit, "scheduled auto-acquire enqueued"),
-        Err(err) => warn!(error = %err, "scheduled auto-acquire enqueue failed"),
+        Err(err) => {
+            // The pass failed: its report and metrics say so.
+            tracing::Span::current().record("outcome", "exception");
+            warn!(error = %err, "scheduled auto-acquire enqueue failed");
+        }
     }
 }
 

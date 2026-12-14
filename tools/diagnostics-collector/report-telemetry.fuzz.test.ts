@@ -90,17 +90,28 @@ describe("telemetryRefusal", () => {
     }
     for (const off of [
       "bad_trace_id.json",
+      "end_past_dates.json",
       "fractional_duration.json",
       "interval_zero.json",
       "long_kind.json",
+      "minutes_out_of_order.json",
       "negative_total.json",
       "not_object.json",
+      "slowest_out_of_order.json",
       "status_out_of_range.json",
       "too_many_minutes.json",
+      "total_past_cap.json",
       "zero_count.json",
     ]) {
       assert.notEqual(telemetryRefusal(JSON.parse(seed("report_telemetry", off))), null, off);
     }
+  });
+
+  it("refuses a section it cannot serialize instead of throwing", () => {
+    // JSON.stringify throws on a BigInt, as on a value nested past the
+    // engine's limit.
+    const t = { ...JSON.parse(seed("report_telemetry", "empty.json")), extension: 1n };
+    assert.equal(telemetryRefusal(t), "not serializable");
   });
 
   it("totals series over the window", () => {

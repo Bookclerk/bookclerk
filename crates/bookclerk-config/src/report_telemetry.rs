@@ -16,6 +16,7 @@
 //! observability is on, so a report has it even with no destination, but
 //! only while reports can be sent ([`set_recording`]).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -251,7 +252,7 @@ struct Unit {
 struct Window {
     /// Minutes that finished any unit, oldest first.
     minutes: VecDeque<Minute>,
-    /// Failed units, oldest first.
+    /// Failed units, the earliest to end first.
     failed: VecDeque<Unit>,
 }
 
@@ -300,10 +301,13 @@ impl Window {
                 None => minute.overflow = minute.overflow.saturating_add(1),
             }
             if unit.key.outcome != Outcome::Ok {
-                if self.failed.len() >= MAX_FAILED_UNITS {
+                // Kept in end order, whatever order units arrive in; the
+                // earliest to end goes first when the list is full.
+                let at = self.failed.partition_point(|u| u.end_ms <= unit.end_ms);
+                self.failed.insert(at, unit.clone());
+                if self.failed.len() > MAX_FAILED_UNITS {
                     self.failed.pop_front();
                 }
-                self.failed.push_back(unit.clone());
             }
             keep_if_slow(&mut minute.slowest, unit);
         }
@@ -322,16 +326,20 @@ impl Window {
     }
 
     /// A copy of what the window holds as of minute `now`, taken quickly so
-    /// the lock is not held while the section is built.
+    /// the lock is not held while the section is built. Units dated after
+    /// minute `now` (the clock stepped back since) stay in the window but
+    /// are left out of the copy.
     fn copy(&mut self, now: u64) -> Copied {
         self.forget_outside(
             now.saturating_add(1).saturating_sub(WINDOW_MINUTES),
             now.saturating_add(1),
         );
+        let past = |m: &&Minute| m.index <= now;
         Copied {
             minutes: self
                 .minutes
                 .iter()
+                .filter(past)
                 .map(|m| {
                     (
                         m.index,
@@ -343,13 +351,23 @@ impl Window {
                     )
                 })
                 .collect(),
-            failed: self.failed.iter().rev().cloned().collect(),
-            slowest: self.minutes.iter().fold(Vec::new(), |mut slowest, m| {
-                for unit in &m.slowest {
-                    keep_if_slow(&mut slowest, unit.clone());
-                }
-                slowest
-            }),
+            failed: self
+                .failed
+                .iter()
+                .rev()
+                .filter(|u| u.end_ms / MINUTE_MS <= now)
+                .cloned()
+                .collect(),
+            slowest: self
+                .minutes
+                .iter()
+                .filter(past)
+                .fold(Vec::new(), |mut slowest, m| {
+                    for unit in &m.slowest {
+                        keep_if_slow(&mut slowest, unit.clone());
+                    }
+                    slowest
+                }),
         }
     }
 }
@@ -586,7 +604,7 @@ fn unit_of(span: &SpanData) -> Option<Unit> {
     let kind = InvocationKind::of_span(&span.name)?;
     let plugin = attribute(span, "plugin")
         .or_else(|| attribute(span, "plugin_id"))
-        .map(|p| cut(&p));
+        .map(|p| cut(&plugin_label(&p)));
     let status = match kind {
         // Only real HTTP statuses: the collector refuses others.
         InvocationKind::Request => status_code(span).filter(|code| (100..=599).contains(code)),
@@ -614,27 +632,111 @@ fn unit_of(span: &SpanData) -> Option<Unit> {
     })
 }
 
-/// The process's window.
-static WINDOW: Mutex<Window> = Mutex::new(Window {
-    minutes: VecDeque::new(),
-    failed: VecDeque::new(),
-});
+/// A plugin key as the section names it: a key that holds a folder
+/// (`path:file:///home/…/example`, a plugin installed from a local folder)
+/// becomes `path:` and the folder's last part, so no path leaves the
+/// machine; any other key is kept.
+///
+/// # Arguments
+///
+/// * `key` - The span's `plugin` or `plugin_id` value.
+///
+/// # Returns
+///
+/// The label.
+fn plugin_label(key: &str) -> Cow<'_, str> {
+    let path = key.strip_prefix("path:").or_else(|| {
+        (key.starts_with('/') || key.contains(":\\") || key.starts_with("file:")).then_some(key)
+    });
+    match path {
+        Some(path) => {
+            let last = path
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default();
+            Cow::Owned(format!("path:{last}"))
+        }
+        None => Cow::Borrowed(key),
+    }
+}
 
-/// Whether units are recorded: only while reports can be sent, so an
-/// install that shares none pays one atomic load per span.
-static RECORDING: AtomicBool = AtomicBool::new(false);
+/// Records units into a window while reports can be sent.
+#[derive(Debug)]
+struct Recorder {
+    /// The window, and the Unix ms recording last started at (`None` while
+    /// it is off).
+    state: Mutex<(Window, Option<u64>)>,
+    /// Whether units are recorded, read without the lock first so an
+    /// install that shares no reports pays one atomic load per span.
+    on: AtomicBool,
+}
+
+impl Recorder {
+    /// A recorder that is off.
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new((
+                Window {
+                    minutes: VecDeque::new(),
+                    failed: VecDeque::new(),
+                },
+                None,
+            )),
+            on: AtomicBool::new(false),
+        }
+    }
+
+    /// Starts or stops recording as of `now_ms`. Stopping empties the
+    /// window; starting again records only units that end from then on.
+    fn set(&self, on: bool, now_ms: u64) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.on.swap(on, Ordering::AcqRel) == on {
+            return;
+        }
+        *state = if on {
+            (Window::default(), Some(now_ms))
+        } else {
+            (Window::default(), None)
+        };
+    }
+
+    /// Adds `unit` as of minute `now`, when recording was on before it
+    /// ended. Checked under the lock, so a unit that passed the fast check
+    /// just before recording stopped is not added after the window was
+    /// emptied.
+    fn record(&self, unit: Unit, now: u64) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let (window, since) = &mut *state;
+        if since.is_some_and(|since| unit.end_ms >= since) {
+            window.add(unit, now);
+        }
+    }
+
+    /// The section as of minute `now`.
+    fn snapshot(&self, now: u64) -> Option<ReportTelemetry> {
+        let copied = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .0
+            .copy(now);
+        copied.build()
+    }
+}
+
+/// The process's recorder.
+static RECORDER: Recorder = Recorder::new();
 
 /// Starts or stops recording (the diagnostics handle follows
-/// `diagnostics.share_reports` with it). Stopping empties the window.
+/// `diagnostics.share_reports` with it). Stopping empties the window, and
+/// units that ended while it was off are never added.
 ///
 /// # Arguments
 ///
 /// * `on` - Whether reports can be sent from now on.
 pub fn set_recording(on: bool) {
-    if !RECORDING.swap(on, Ordering::AcqRel) || on {
-        return;
-    }
-    *WINDOW.lock().unwrap_or_else(PoisonError::into_inner) = Window::default();
+    RECORDER.set(on, unix_ms(SystemTime::now()));
 }
 
 /// The current minute since the Unix epoch.
@@ -649,15 +751,11 @@ fn current_minute() -> u64 {
 ///
 /// * `span` - The finished span, as the OpenTelemetry SDK hands it over.
 pub fn record(span: &SpanData) {
-    if !RECORDING.load(Ordering::Acquire) {
+    if !RECORDER.on.load(Ordering::Acquire) {
         return;
     }
     if let Some(unit) = unit_of(span) {
-        let now = current_minute();
-        WINDOW
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .add(unit, now);
+        RECORDER.record(unit, current_minute());
     }
 }
 
@@ -666,12 +764,7 @@ pub fn record(span: &SpanData) {
 /// lock; the section is built after the lock is released.
 #[must_use]
 pub fn snapshot() -> Option<ReportTelemetry> {
-    let now = current_minute();
-    let copied = WINDOW
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .copy(now);
-    copied.build()
+    RECORDER.snapshot(current_minute())
 }
 
 #[cfg(test)]
@@ -996,30 +1089,101 @@ mod tests {
 
     #[test]
     fn units_are_recorded_only_while_reports_can_be_sent() {
+        let job = |end_ms| unit(InvocationKind::Job, Outcome::Ok, "j", end_ms, 5);
+        let now = at(0) / MINUTE_MS;
+        let r = Recorder::new();
+        r.record(job(at(0)), now);
+        assert!(r.snapshot(now).is_none());
+        r.set(true, at(0) - 500);
+        r.record(job(at(0)), now);
+        assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
+        r.set(false, at(0) + 10);
+        assert!(r.snapshot(now).is_none());
+        r.record(job(at(0) + 20), now);
+        assert!(r.snapshot(now).is_none());
+        // A unit that ended while recording was off stays out after it
+        // starts again.
+        r.set(true, at(0) + 30);
+        r.record(job(at(0) + 20), now);
+        assert!(r.snapshot(now).is_none());
+        r.record(job(at(0) + 40), now);
+        assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
+    }
+
+    #[test]
+    fn the_process_recorder_counts_finished_spans() {
         use opentelemetry::KeyValue;
-        let marked = || {
-            span(
-                "plugin.call",
-                vec![
-                    KeyValue::new("plugin", "recording-test"),
-                    KeyValue::new("method", "recordingTest"),
-                ],
-            )
-        };
-        let has_it = || {
-            snapshot().is_some_and(|s| {
-                s.slowest
-                    .iter()
-                    .any(|u| u.op.as_deref() == Some("recordingTest"))
-            })
-        };
         set_recording(true);
-        record(&marked());
-        assert!(has_it());
-        set_recording(false);
-        assert!(snapshot().is_none());
-        record(&marked());
-        assert!(snapshot().is_none());
+        record(&span(
+            "plugin.call",
+            vec![
+                KeyValue::new("plugin", "recording-test"),
+                KeyValue::new("method", "recordingTest"),
+            ],
+        ));
+        assert!(snapshot().is_some_and(|s| s
+            .slowest
+            .iter()
+            .any(|u| u.op.as_deref() == Some("recordingTest"))));
+    }
+
+    #[test]
+    fn failed_units_are_ordered_by_when_they_ended() {
+        let mut w = Window::default();
+        let failed = |end_ms| unit(InvocationKind::Job, Outcome::Exception, "j", end_ms, 5);
+        for i in 0..MAX_FAILED_UNITS as u64 {
+            w.push(failed(at(0) + 100 + i));
+        }
+        // Arrives last but ended first: it is the one left out.
+        w.push(failed(at(0)));
+        w.push(failed(at(0) + 50));
+        let s = w.snapshot(at(0)).expect("units");
+        assert_eq!(s.failed.len(), MAX_FAILED_UNITS);
+        assert_eq!(
+            s.failed[0].end_unix_ms,
+            at(0) + 100 + MAX_FAILED_UNITS as u64 - 1
+        );
+        assert!(s
+            .failed
+            .windows(2)
+            .all(|p| p[0].end_unix_ms >= p[1].end_unix_ms));
+        assert!(s.failed.iter().all(|u| u.end_unix_ms != at(0)));
+    }
+
+    #[test]
+    fn a_snapshot_leaves_out_units_dated_after_it() {
+        let mut w = Window::default();
+        let now = at(1) / MINUTE_MS;
+        w.add(
+            unit(InvocationKind::Job, Outcome::Exception, "j", at(1), 9),
+            now,
+        );
+        w.add(unit(InvocationKind::Job, Outcome::Ok, "j", at(0), 5), now);
+        // The clock stepped back one minute.
+        let s = w.snapshot(at(0)).expect("units");
+        assert_eq!(s.minutes.len(), 1);
+        assert!(s.failed.is_empty());
+        assert_eq!(s.slowest.len(), 1);
+        assert_eq!(s.slowest[0].duration_ms, 5);
+    }
+
+    #[test]
+    fn plugin_keys_that_hold_a_folder_keep_only_its_last_part() {
+        assert_eq!(
+            plugin_label("path:file:///home/alice/plugins/example"),
+            "path:example"
+        );
+        assert_eq!(
+            plugin_label("path:file:///home/alice/plugins/example/"),
+            "path:example"
+        );
+        assert_eq!(plugin_label("/srv/plugins/x"), "path:x");
+        assert_eq!(plugin_label("C:\\Users\\a\\p"), "path:p");
+        assert_eq!(plugin_label("libro"), "libro");
+        assert_eq!(
+            plugin_label("platform:bookclerk/sqlite"),
+            "platform:bookclerk/sqlite"
+        );
     }
 
     #[test]
