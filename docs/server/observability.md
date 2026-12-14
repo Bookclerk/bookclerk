@@ -26,7 +26,9 @@ observability on and name a destination.
   passed and `canceled` when it was called off. An event delivery's
   outcome is `exception` when the handler failed, rejected or
   dead-lettered it, and `canceled` when it was called off or released
-  unrun.
+  unrun. A scheduled pass's outcome is `exception` when it could not
+  read what it checks or the job queue refused or failed to take the
+  work it admits; a pass that found nothing to do ended `ok`.
 - **Traces**: the spans of the host's units of work, with the same trace
   ids that log lines and diagnostics reports carry.
 - **Metrics**: built-in metrics, collected every `interval` seconds.

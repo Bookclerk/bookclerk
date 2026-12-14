@@ -1098,12 +1098,15 @@ pub async fn queue_refresh(state: &AppState, subject: &DiscoverSubject, refresh:
 ///
 /// # Returns
 ///
-/// How many fetches were admitted. Failures are logged, not returned.
+/// How many fetches were admitted. Failures are logged, not returned, and
+/// mark the caller's pass as failed
+/// ([`bookclerk_config::task::fail_pass`]).
 pub async fn queue_daily_refresh(state: &AppState) -> usize {
     let library = state.library_snapshot().await;
     let subjects = match library.list_discover_feed_subjects().await {
         Ok(subjects) => subjects,
         Err(err) => {
+            bookclerk_config::task::fail_pass();
             tracing::warn!(error = %err, "discover refresh could not list subjects");
             return 0;
         }
@@ -1115,6 +1118,7 @@ pub async fn queue_daily_refresh(state: &AppState) -> usize {
             Ok(false) => {}
             Ok(true) => continue,
             Err(err) => {
+                bookclerk_config::task::fail_pass();
                 tracing::warn!(subject = %subject.key(), error = %err, "discover refresh could not check a subject");
                 continue;
             }
@@ -1130,8 +1134,13 @@ pub async fn queue_daily_refresh(state: &AppState) -> usize {
         match enqueue_discover_candidates(state, &subject, JobTrigger::Scheduler, Duration::ZERO)
             .await
         {
+            Ok(AdmitJob::QueueFull) => {
+                bookclerk_config::task::fail_pass();
+                tracing::warn!(subject = %subject.key(), "daily discover refresh refused: the job queue is full");
+            }
             Ok(_) => queued += 1,
             Err(err) => {
+                bookclerk_config::task::fail_pass();
                 tracing::warn!(subject = %subject.key(), error = %err, "daily discover refresh enqueue failed");
             }
         }

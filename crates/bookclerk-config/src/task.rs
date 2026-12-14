@@ -152,9 +152,8 @@ where
 }
 
 /// The root span of one pass of a background service: a new trace whose
-/// lines name the service. A pass that fails records
-/// `outcome = "exception"` on it (see [`crate::invocation::Outcome`]); one
-/// that records nothing ended ok.
+/// lines name the service. A pass that fails calls [`fail_pass`] inside
+/// it; one that records nothing ended ok.
 ///
 /// # Arguments
 ///
@@ -166,6 +165,13 @@ where
 #[must_use]
 pub fn pass_span(service: &'static str) -> tracing::Span {
     crate::root_span!("service.pass", service, outcome = tracing::field::Empty)
+}
+
+/// Marks the current [`pass_span`] as failed: its unit of work ends with
+/// `outcome = "exception"` (see [`crate::invocation::Outcome`]) in reports
+/// and metrics. Outside a pass span it records nothing.
+pub fn fail_pass() {
+    tracing::Span::current().record("outcome", crate::invocation::Outcome::Exception.as_str());
 }
 
 /// Runs blocking `work` on Tokio's blocking pool inside the caller's
@@ -577,5 +583,44 @@ mod tests {
         }
         let service = trace_of(&seen, "service").expect("the service line is captured");
         assert_ne!(service, caller);
+    }
+
+    /// Records every `outcome` recorded on a span after it was created.
+    struct Outcomes(Arc<Mutex<Vec<String>>>);
+
+    impl<S: tracing::Subscriber> Layer<S> for Outcomes {
+        fn on_record(
+            &self,
+            _span: &tracing::span::Id,
+            values: &tracing::span::Record<'_>,
+            _ctx: Context<'_, S>,
+        ) {
+            /// The `outcome` value, when the record has one.
+            #[derive(Default)]
+            struct Outcome(Option<String>);
+            impl tracing::field::Visit for Outcome {
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "outcome" {
+                        self.0 = Some(value.to_owned());
+                    }
+                }
+                fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            }
+            let mut outcome = Outcome::default();
+            values.record(&mut outcome);
+            self.0.lock().unwrap().extend(outcome.0);
+        }
+    }
+
+    /// A failed pass records `exception` on its pass span; outside one
+    /// nothing is recorded.
+    #[test]
+    fn a_failed_pass_records_an_exception() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::registry().with(Outcomes(Arc::clone(&seen)));
+        let _default = tracing::subscriber::set_default(subscriber);
+        fail_pass();
+        pass_span("test").in_scope(fail_pass);
+        assert_eq!(*seen.lock().unwrap(), ["exception"]);
     }
 }

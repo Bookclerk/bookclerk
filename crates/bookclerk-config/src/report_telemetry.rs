@@ -796,6 +796,15 @@ pub fn set_recording(on: bool) {
     RECORDER.set(on);
 }
 
+/// The recorder's current generation: it changes each time recording
+/// starts or stops, so an upload that read it before copying the window
+/// can tell, just before it sends, whether sharing was turned off (or off
+/// and on again) since.
+#[must_use]
+pub fn generation() -> u64 {
+    RECORDER.generation.load(Ordering::Acquire)
+}
+
 /// The current minute since the Unix epoch.
 fn current_minute() -> u64 {
     unix_ms(SystemTime::now()) / MINUTE_MS
@@ -1262,6 +1271,8 @@ mod tests {
     fn the_process_recorder_counts_finished_spans() {
         use opentelemetry::KeyValue;
         set_recording(true);
+        // An odd generation is a recording one.
+        assert_eq!(generation() % 2, 1);
         record(&span(
             "plugin.call",
             vec![
