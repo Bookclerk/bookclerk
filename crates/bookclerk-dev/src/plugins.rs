@@ -1,5 +1,6 @@
 //! Directory-driven discovery, build, stage, and platform install for guests.
 
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1051,22 +1052,12 @@ fn copy_dir_all(src: &Path, dest: &Path) -> Result<()> {
 ///
 /// Returns an error when `cargo` cannot be spawned or exits non-zero.
 pub fn build_packages(root: &Path, release: bool, packages: &[String]) -> Result<()> {
-    let mut cmd = cargo(root);
-    cmd.arg("build");
-    if release {
-        cmd.arg("--release");
-    }
-    for pkg in packages {
-        cmd.args(["-p", pkg]);
-    }
-    if let Some(features) = release_features(release, packages) {
-        cmd.args(["--features", features]);
-    }
-    // CI's dependency cache records the units each build reports; see
-    // `scripts/cargo_cache.py` (docs/contributing/ci.md#caches).
-    if let Some(format) = std::env::var_os(MESSAGE_FORMAT_ENV).filter(|f| !f.is_empty()) {
-        cmd.arg("--message-format").arg(format);
-    }
+    let mut cmd = build_command(
+        root,
+        release,
+        packages,
+        std::env::var_os(MESSAGE_FORMAT_ENV),
+    );
     cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
@@ -1090,6 +1081,44 @@ fn release_features(release: bool, packages: &[String]) -> Option<&'static str> 
         && cfg!(any(unix, all(windows, target_env = "msvc")))
         && packages.iter().any(|p| p == "bookclerk-media-worker"))
     .then_some("bookclerk-media-worker/libav")
+}
+
+/// `cargo build` command for the selected packages, before stdio is set.
+///
+/// # Arguments
+///
+/// * `root` - Cargo workspace root directory.
+/// * `release` - Build with `--release` when true.
+/// * `packages` - Cargo package names passed as `-p`.
+/// * `message_format` - Value of [`MESSAGE_FORMAT_ENV`]; when present and
+///   non-empty it is passed as `--message-format`, so CI's dependency cache
+///   can record the units the build reports (`scripts/cargo_cache.py`,
+///   docs/contributing/ci.md#caches).
+///
+/// # Returns
+///
+/// The command, ready to run.
+fn build_command(
+    root: &Path,
+    release: bool,
+    packages: &[String],
+    message_format: Option<OsString>,
+) -> Command {
+    let mut cmd = cargo(root);
+    cmd.arg("build");
+    if release {
+        cmd.arg("--release");
+    }
+    for pkg in packages {
+        cmd.args(["-p", pkg]);
+    }
+    if let Some(features) = release_features(release, packages) {
+        cmd.args(["--features", features]);
+    }
+    if let Some(format) = message_format.filter(|f| !f.is_empty()) {
+        cmd.arg("--message-format").arg(format);
+    }
+    cmd
 }
 
 /// Environment variable naming the `--message-format` for the builds this
@@ -1489,6 +1518,35 @@ mode = "deny"
         assert_eq!(release_features(true, &worker), want);
         assert_eq!(release_features(false, &worker), None);
         assert_eq!(release_features(true, &["bookclerkd".to_string()]), None);
+    }
+
+    #[test]
+    fn build_command_passes_ci_message_format_only_when_set() {
+        let args = |format: Option<&str>| -> Vec<String> {
+            build_command(
+                Path::new("/work"),
+                true,
+                &["bookclerkd".to_string()],
+                format.map(OsString::from),
+            )
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+        };
+        let plain = ["build", "--release", "-p", "bookclerkd"];
+        assert_eq!(args(None), plain);
+        assert_eq!(args(Some("")), plain);
+        assert_eq!(
+            args(Some("json-render-diagnostics")),
+            [
+                "build",
+                "--release",
+                "-p",
+                "bookclerkd",
+                "--message-format",
+                "json-render-diagnostics"
+            ]
+        );
     }
 
     #[test]
