@@ -13,7 +13,7 @@
     "@bookclerk/plugin-sdk": "file:../../packages/plugin-sdk"
   },
   "devDependencies": {
-    "typescript": "^5.8.2"
+    "typescript": "7.0.2"
   },
   "engines": {
     "node": ">=20"

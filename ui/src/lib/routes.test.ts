@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   entityFromPath,
   entityHomeView,
@@ -6,8 +6,40 @@ import {
   normalizeAppView,
   pathForEntity,
   pathForView,
+  syncUrlToView,
   viewFromPath,
 } from "./routes";
+
+describe("syncUrlToView", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /**
+   * Runs a sync from a stubbed location and answers the pushed URL.
+   *
+   * @param pathname - The location's path before the sync.
+   * @param search - The location's query string before the sync.
+   * @param view - The view to sync the URL to.
+   * @returns The URL the sync pushed.
+   */
+  function syncFrom(
+    pathname: string,
+    search: string,
+    view: Parameters<typeof syncUrlToView>[0],
+  ): string {
+    const pushState = vi.fn();
+    vi.stubGlobal("window", {
+      location: { pathname, search, hash: "" },
+      history: { pushState, replaceState: vi.fn() },
+    });
+    syncUrlToView(view);
+    return String(pushState.mock.calls[0]?.[2]);
+  }
+
+  it("keeps an open trace on its Observability entry only", () => {
+    expect(syncFrom("/observability", "?trace=abc&q=1", "library")).toBe("/library?q=1");
+    expect(syncFrom("/library", "?trace=abc", "observability")).toBe("/observability?trace=abc");
+  });
+});
 
 describe("routes", () => {
   it("maps My Taste to its own page", () => {
@@ -15,6 +47,13 @@ describe("routes", () => {
     expect(viewFromPath("/taste/")).toBe("taste");
     expect(pathForView("taste")).toBe("/taste");
     expect(isAppPath("/taste")).toBe(true);
+  });
+
+  it("maps the Observability page to its own path", () => {
+    expect(viewFromPath("/observability")).toBe("observability");
+    expect(pathForView("observability")).toBe("/observability");
+    expect(isAppPath("/observability")).toBe(true);
+    expect(normalizeAppView("observability")).toBe("discover");
   });
 
   it("never makes My Taste the start page", () => {

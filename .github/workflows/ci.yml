@@ -51,7 +51,7 @@ env:
   # hold the new dependencies until the next manifest change. Each cache
   # step lists its own; test_ci_contract.py fails until they match the
   # planner (docs/contributing/ci.md#caches).
-  CI_BUILD_PLAN_LINT: "3f22f48e8799e68c"
+  CI_BUILD_PLAN_LINT: "f64806193881fd7e"
   CI_BUILD_PLAN_DEBUG: "26d41841a10828f4"
   CI_BUILD_PLAN_RELEASE: "065d3a2b38c07a3a"
   # A failing test's panic prints its backtrace. Library backtraces stay off:
@@ -440,6 +440,8 @@ jobs:
             tools/lint/package-lock.json
             ui/package-lock.json
             packages/plugin-sdk/package-lock.json
+            ui/typedoc/package-lock.json
+            packages/plugin-sdk/typedoc/package-lock.json
             crates/bookclerk-plugins/optional/destination-b2/package-lock.json
             crates/bookclerk-plugins/optional/destination-r2/package-lock.json
             crates/bookclerk-plugins/optional/destination-s3/package-lock.json
@@ -589,9 +591,10 @@ jobs:
     if: needs.plan.outputs.job_test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # A whole-workspace run splits into parts (`test_parts`, TEST_PARTS in
-    # scripts/ci_plan/execute.py): each compiles every test binary and runs
-    # its share of the tests (docs/contributing/ci.md#test-runner-and-retries).
+    # A whole-workspace run, or a selective one with many tests, splits into
+    # parts (`test_parts`; TEST_PARTS and TESTS_PER_PART in
+    # scripts/ci_plan/plan.py): each compiles every test binary and runs its
+    # share of the tests (docs/contributing/ci.md#test-runner-and-retries).
     strategy:
       fail-fast: false
       matrix:

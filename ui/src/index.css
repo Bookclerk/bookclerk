@@ -168,6 +168,65 @@ html.dark {
   --shadow-xl: 0 25px 50px -12px rgb(0 0 0 / 0.82), 0 12px 24px -8px rgb(0 0 0 / 0.7);
 }
 
+/* Chart series, in this fixed order, outside @theme so every one is
+   emitted (no utility class names them). They are checked for colour-blind
+   separation on paper and on the dark paper. The light steps sit below 3:1
+   on paper, so every chart that uses them also names its series in text
+   and offers its numbers as a table. */
+:root {
+  --color-series-1: #257de0;
+  --color-series-2: #f47230;
+  --color-series-3: #00b894;
+  --color-series-4: #f2a600;
+  --color-series-5: #ee7fac;
+  --color-series-6: #008a17;
+}
+
+/* Series whose names carry a meaning (log levels, outcomes, span and HTTP
+   status) take a fixed colour from the same palette in every chart instead
+   of a slot: errors the burnt orange, successes the teal, warnings the
+   amber, INFO the blue, and two quieter steps for DEBUG (lavender) and
+   TRACE (slate). Orange and amber are close for colour-blind readers, so
+   errors are dashed and warnings dotted, and every series is named.
+   Series without a meaning (plugins, job kinds) take only colours no tone
+   uses, in this order: pink (5), green (6), plum (9), lime (10), cyan
+   (11) and raspberry (12), checked as a set like the six above. */
+:root {
+  --color-series-7: #ad8fe8;
+  --color-series-8: #6f7b8a;
+  --color-series-9: #8a52c2;
+  --color-series-10: #a3b81c;
+  --color-series-11: #1b8fb8;
+  --color-series-12: #b0306a;
+}
+
+html.dark {
+  --color-series-7: #b39cf0;
+  --color-series-8: #5f6f82;
+  --color-series-9: #a06ad8;
+  --color-series-10: #94ab1e;
+  --color-series-11: #2aa3d0;
+  --color-series-12: #d0507f;
+}
+
+:root {
+  --color-tone-critical: var(--color-series-2);
+  --color-tone-warning: var(--color-series-4);
+  --color-tone-good: var(--color-series-3);
+  --color-tone-info: var(--color-series-1);
+  --color-tone-debug: var(--color-series-7);
+  --color-tone-trace: var(--color-series-8);
+}
+
+html.dark {
+  --color-series-1: #338ced;
+  --color-series-2: #e76624;
+  --color-series-3: #00a888;
+  --color-series-4: #d28e05;
+  --color-series-5: #e24d8b;
+  --color-series-6: #0aac23;
+}
+
 html,
 body,
 #root {

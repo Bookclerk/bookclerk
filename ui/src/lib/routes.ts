@@ -33,6 +33,7 @@ const APP_PATHS = new Set([
   "/taste",
   "/accounts",
   "/library-status",
+  "/observability",
   "/settings",
   "/invite",
   // Join a library: the library's consent page, and the joining install's
@@ -186,6 +187,8 @@ export function viewFromPath(pathname: string): AppView | null {
       return "accounts";
     case "/library-status":
       return "status";
+    case "/observability":
+      return "observability";
     case "/settings":
       return "settings";
     default:
@@ -214,6 +217,8 @@ export function pathForView(view: AppView): string {
     case "status":
       // `/status` is the daemon's legacy JSON status route.
       return "/library-status";
+    case "observability":
+      return "/observability";
     case "settings":
       return "/settings";
   }
@@ -307,7 +312,9 @@ export function dropTicketUnlessInvitePath(): void {
  * Updates the URL bar without a full reload.
  *
  * Drops `ticket` and `sso_error` so a claimed invite URL is not kept on
- * `/discover?ticket=…` (a refresh of that path would skip the 410 invite page).
+ * `/discover?ticket=…` (a refresh of that path would skip the 410 invite page),
+ * and `trace` on any page but Observability, so an opened trace stays with its
+ * own history entry instead of reopening from the next Observability link.
  *
  * @param view - View to reflect in the path.
  * @param mode - History `push` (default) or `replace`.
@@ -317,6 +324,7 @@ export function syncUrlToView(view: AppView, mode: "push" | "replace" = "push") 
   const params = new URLSearchParams(window.location.search);
   params.delete("ticket");
   params.delete("sso_error");
+  if (view !== "observability") params.delete("trace");
   const search = params.toString();
   const url = `${next}${search ? `?${search}` : ""}${window.location.hash}`;
   const current = `${normalizePathname(window.location.pathname)}${window.location.search}${window.location.hash}`;

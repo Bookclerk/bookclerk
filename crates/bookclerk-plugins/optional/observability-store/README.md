@@ -29,7 +29,10 @@ network grant (`[observability] store = true`).
 - `query` (`src/query.rs`) loads the tables a query names, from memory
   and from the files whose range overlaps the request (at most 64 MiB of
   files that decode to at most 256 MiB of rows in range), and runs it in DataFusion with DDL, DML and `SET` refused and a 128 MiB
-  memory cap.
+  memory cap. `src/functions.rs` adds `attribute(attributes, key)`, which
+  reads one attribute out of a record's JSON. The web app's built-in
+  dashboards (`ui/src/lib/observability-dashboards.json`) run in this
+  crate's tests, so a change that breaks one fails here.
   `extraRows` and `skipKeys` add other replicas' unwritten rows.
 - `hotRows` answers another node's query with this replica's unwritten
   rows as Parquet when they fit the request's `maxBytes` (the asking

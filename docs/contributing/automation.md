@@ -90,11 +90,15 @@ type for two reasons:
   minor or patch update, so a minor and patch group left each such action
   in a pull request of its own.
 
-One update is ignored there: TypeScript 7 in `packages/plugin-sdk`. The
-SDK's API reference is built with TypeDoc, which drives the TypeScript
-compiler API and accepts TypeScript 6.0 at most, so TypeScript 7 broke
-`npm ci` in that directory. The other directories already use TypeScript 7.
-Lift the ignore in `.github/dependabot.yml` once TypeDoc accepts it.
+Dependabot leaves `typescript` alone in every directory that follows the
+`typescript` pin in `.tool-versions`, which `tool-versions-bump.yml` moves
+in all of them at once (see [Tool versions](ci.md#tool-versions)). The one
+exception is TypeDoc's own packages, `packages/plugin-sdk/typedoc` and
+`ui/typedoc`, where Dependabot updates TypeScript but ignores TypeScript 7.
+TypeDoc drives the TypeScript compiler API and accepts TypeScript 6.0 at
+most, so a TypeScript 7 bump there fails `npm ci` and held back the whole
+group it came in (#1772, #1808). Lift that ignore once TypeDoc accepts
+TypeScript 7.
 
 The email notifier has its own pull request because its `modules/index.js`
 bundles React and React Email with esbuild. An update there usually needs
@@ -718,7 +722,9 @@ the landing page is missing, or when a generated page would land on a
 hand-written one.
 
 - **TypeScript**: TypeDoc's Markdown theme for `@bookclerk/plugin-sdk` and
-  `ui/src/lib` (`typedoc-plugin-markdown`, a dev dependency of both). One
+  `ui/src/lib` (`typedoc-plugin-markdown`, beside TypeDoc in each
+  project's `typedoc/` package, on the TypeScript release TypeDoc
+  supports; see [Tool versions](ci.md#tool-versions)). One
   page per module, without source links or breadcrumbs. The SDK's root
   module is named `plugin-sdk` (`@module` in `src/index.ts`) rather than
   TypeDoc's default `index`; the build folds it into the landing page and
@@ -868,17 +874,24 @@ redirects, so the token is only sent to `api.github.com`.
 The tree lands in `target/docs-markdown/out/`:
 
 ```sh
-rustup toolchain install nightly-2025-11-15 --profile minimal
 python3 scripts/docs-markdown.py
 ```
 
-The nightly is pinned because rustdoc's JSON format changes between
-nightlies, and `rustdoc_markdown.py` reads format 56.
+The Rust reference is built on the workspace's own Rust (`rust` in
+`.tool-versions`), the same release as every other build. rustdoc's JSON
+output is still unstable, so the script sets `RUSTC_BOOTSTRAP` to the
+documented crates' names, which unlocks `-Z unstable-options` for those
+crates only; dependencies build as on any stable run.
 
-- Bump `RUST_NIGHTLY` and `RUST_JSON_FORMAT` in `docs-markdown.py` and the
-  workflow together, and adjust the renderer for any change in the format.
-- The nightly may predate the workspace's `rust-version`, so the build
-  passes `--ignore-rust-version`. It only produces documentation.
+- `RUST_JSON_FORMAT` in `docs-markdown.py` is the oldest rustdoc JSON format
+  `rustdoc_markdown.py` reads (61). A newer format is read too, with a note,
+  because rustdoc mostly appends fields the renderer ignores.
+- A pull request that changes `rust-toolchain.toml` (every Rust bump),
+  `docs-markdown.py`, `rustdoc_markdown.py` or this workflow also renders
+  the Rust reference in the `api_docs` check, so a format change that does
+  break rendering fails there, not in the publish on `main`. Adjust the
+  renderer then, and raise `RUST_JSON_FORMAT` when it relies on the new
+  format.
 
 ## Website checks
 

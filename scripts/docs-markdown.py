@@ -48,6 +48,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -66,10 +67,10 @@ DEFAULT_OUT = DEFAULT_SCRATCH / "out"
 # cleared. `docs-publish.py` skips it.
 OUTPUT_MARKER = ".bookclerk-docs-markdown"
 
-# rustdoc_markdown.py reads rustdoc JSON format 56, which nightlies emitted
-# between 2025-09 and 2025-11-21. Bump both together.
-RUST_NIGHTLY = "nightly-2025-11-15"
-RUST_JSON_FORMAT = 56
+# The oldest rustdoc JSON format rustdoc_markdown.py reads: the one Rust 1.99
+# through 1.102 emit. A newer format is read too (rustdoc mostly adds fields);
+# CI renders the reference on every Rust bump, so a breaking one shows there.
+RUST_JSON_FORMAT = 61
 
 # Markdown-theme options for TypeDoc: no GitHub source links (the docs are
 # read on the site), no per-page package banner or breadcrumbs, no README (the
@@ -656,36 +657,40 @@ def write_last_updated(out: Path, log: str, generated: set[str] = frozenset()) -
     return len(pages)
 
 
-def build_rust_json(target_dir: Path) -> Path:
-    """Generate rustdoc JSON for every workspace library on the pinned nightly.
+def build_rust_json(target_dir: Path, libraries: Iterable[str]) -> Path:
+    """Generate rustdoc JSON for every workspace library on the pinned Rust.
 
     Binaries are left out: they have no API, and a binary named like its
     package's library would overwrite that library's JSON.
 
-        ``--ignore-rust-version`` because the pinned nightly can predate the
-        workspace's ``rust-version``; only documentation is produced.
+    rustdoc's JSON output is unstable, so ``RUSTC_BOOTSTRAP`` unlocks
+    ``-Z unstable-options`` on the workspace's own release (``.tool-versions``)
+    for the documented crates only, by name: dependencies still build as on
+    any other stable run.
 
-        Args:
-            target_dir: Cargo target directory for this build.
+    Args:
+        target_dir: Cargo target directory for this build.
+        libraries: rustdoc names of the crates documented.
 
-        Returns:
-            The directory holding one ``<crate>.json`` per crate.
+    Returns:
+        The directory holding one ``<crate>.json`` per crate.
     """
     run(
         [
             "cargo",
-            f"+{RUST_NIGHTLY}",
             "doc",
             "--workspace",
             "--lib",
             "--no-deps",
             "--all-features",
-            "--ignore-rust-version",
             "--target-dir",
             str(target_dir),
         ],
         cwd=ROOT,
-        env={"RUSTDOCFLAGS": "-Z unstable-options --output-format json"},
+        env={
+            "RUSTC_BOOTSTRAP": ",".join(sorted(libraries)),
+            "RUSTDOCFLAGS": "-Z unstable-options --output-format json",
+        },
     )
     return target_dir / "doc"
 
@@ -1025,15 +1030,18 @@ def rust_index(crates: list[RustCrate], reference: Reference, sdk: Reference) ->
 def build_typedoc(project: Path, out: Path) -> None:
     """Run TypeDoc's Markdown theme over one TypeScript project.
 
-    The project's own TypeDoc, TypeScript and ``typedoc.json`` are used, so
+    The project's own TypeDoc package (its ``typedoc/`` folder, on the
+    TypeScript release TypeDoc supports) and ``typedoc.json`` are used, so
     the reference matches what ``generate-api-docs.sh`` checks.
 
     Args:
-        project: The TypeScript project directory, dependencies installed.
+        project: The TypeScript project directory, its and its ``typedoc/``
+            folder's dependencies installed.
         out: A scratch folder for its pages.
     """
     cmd = [
-        str(project / "node_modules" / ".bin" / "typedoc"),
+        "node",
+        str(project / "typedoc" / "node_modules" / "typedoc" / "bin" / "typedoc"),
         "--options",
         "typedoc.json",
         "--plugin",
@@ -1500,8 +1508,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.skip_typescript:
             for reference in (r for r in REFERENCES if r.kind == "typescript"):
                 project = ROOT / reference.project
-                if not (project / "node_modules").is_dir():
-                    run(["npm", "ci", "--no-audit", "--no-fund"], cwd=project)
+                for folder in (project, project / "typedoc"):
+                    if not (folder / "node_modules").is_dir():
+                        run(["npm", "ci", "--no-audit", "--no-fund"], cwd=folder)
                 with tempfile.TemporaryDirectory(prefix="typedoc-", dir=scratch) as tmp:
                     build_typedoc(project, Path(tmp))
                     modules = place_typedoc(Path(tmp), tree, reference)
@@ -1524,8 +1533,11 @@ def main(argv: list[str] | None = None) -> int:
                 for line in relative[:50]:
                     print(f"relative link in a doc comment: {line}", file=sys.stderr)
                 raise BuildError(f"{len(relative)} relative file links in Rust doc comments")
-            json_dir = args.rust_json_dir.resolve() if args.rust_json_dir else build_rust_json(scratch / "cargo-target")
-            crates = convert_rust(json_dir, tree, workspace_libraries())
+            libraries = workspace_libraries()
+            json_dir = (
+                args.rust_json_dir.resolve() if args.rust_json_dir else build_rust_json(scratch / "cargo-target", libraries)
+            )
+            crates = convert_rust(json_dir, tree, libraries)
             print(f"==> Rust: {len(crates)} crates")
 
         write_generated(out, tree)

@@ -259,6 +259,14 @@ record's other attributes as one JSON object.
 Every table also has `scope`, `service`, `node` (the node's id),
 `plugin` (the plugin a record came from) and `attributes`. In `metrics`,
 `value` is a gauge's or sum's value and a histogram's or summary's sum.
+`attribute(attributes, 'key')` reads one attribute as text (a number or
+boolean as its JSON spelling), or `NULL` when the record has none, so a
+query can filter or group by it:
+
+```sql
+SELECT attribute(attributes, 'route') AS route, count(*) AS n
+FROM spans GROUP BY route ORDER BY n DESC
+```
 
 ```sh
 bookclerk observability query "SELECT time, level, body FROM logs WHERE level = 'ERROR' ORDER BY time DESC"
@@ -283,6 +291,49 @@ range that holds more is refused, so narrow it. The store checks a file's
 page headers before it decodes the file, and refuses one whose pages
 declare more than that. An answer is at most 480 KiB, and `truncated` says when rows were
 left out.
+
+### The Observability page
+
+The **Observability** page in the web app runs the same queries. The
+operator, the Owner and Administrators see it in the navigation; nobody
+else can open it. A picker at the top chooses how far back it reads: 15
+minutes, an hour (the default), 6 hours, a day or 7 days.
+
+- **Explore** is the Query Builder. Pick logs, spans or metrics, what to
+  measure (a count of records, or the average, highest or sum of a number
+  such as a span's duration), what splits the chart into lines (a column
+  or any attribute) and filters, then choose **Run**. The chart shows one
+  point per bucket of the range (a minute in an hour, say) and up to six
+  lines; smaller ones are added up as "Other", or left out of averages.
+  When the answer hits its row or size limit, the chart says so and
+  leaves the latest buckets it did not reach empty. Below it are the
+  newest 200 matching records. **Write your own SQL** runs any query of
+  your own over the range.
+- **Dashboards** charts the [built-in metrics](#what-is-sent): units of
+  work by outcome, how long they took by kind, web requests by status
+  class, how long jobs took, and records destinations dropped. The
+  metrics are cumulative, so each point is how much a series grew in
+  that bucket. A series that began before the range counts from its
+  second point; its first bucket is left empty, not drawn as 0.
+- **Trace** shows one trace as a waterfall: each span under the span
+  that started it, drawn where it ran, with failed spans marked. Spans
+  whose parents loop back to them start at their earliest span, marked
+  "parent loop", under a warning that the hierarchy may be incomplete. Open a
+  span to see its status and attributes; the log lines written inside the
+  trace are listed below. A trace id in any table opens it, and so does
+  `/observability?trace=<trace id>`.
+
+Each chart names its lines in a legend, shows every value at a time
+when you point at it or use the arrow keys, and offers its numbers as a
+table. A line whose name has a meaning keeps the same colour in every
+chart, from the same palette as the rest: errors (`ERROR`, `exception`,
+`5xx`) are burnt orange and dashed, warnings (`WARN`, `4xx`,
+`exceededDeadline`) amber and dotted, successes (`ok`, `2xx`) teal,
+`INFO` blue, `DEBUG` and `canceled` lavender, and `TRACE` slate. Other names, such as
+plugins or job kinds, take colours none of those use (pink, green, plum,
+lime, cyan and raspberry), so they never read as an error or a level. When other
+nodes didn't hand over their last minutes, the page says which, as
+`partial` does.
 
 ### More than one node
 

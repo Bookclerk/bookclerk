@@ -1,7 +1,8 @@
 //! Replays the checked-in `observability_store_file`,
-//! `observability_store_key` and `observability_store_query` fuzz corpora
-//! in PR CI (no libFuzzer required), so a stored file, key or query that
-//! once broke the store stays handled (`docs/adr/untrusted-input-fuzzing.md`).
+//! `observability_store_key`, `observability_store_query` and
+//! `observability_attribute` fuzz corpora in PR CI (no libFuzzer
+//! required), so a stored file, key, query or attribute text that once
+//! broke the store stays handled (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! `UPDATE_FUZZ_SEEDS=1` rewrites the generated seeds; without it the test
 //! fails when a generated seed no longer matches its file.
@@ -33,6 +34,12 @@ mod query_oracle;
 
 #[path = "../../../../../fuzz/oracles/observability_store_key.rs"]
 mod key_oracle;
+
+#[path = "../../../../../fuzz/oracles/observability_attribute.rs"]
+mod attribute_oracle;
+
+/// The `attribute()` fuzz target's name.
+const ATTRIBUTE_TARGET: &str = "observability_attribute";
 
 /// The file-key fuzz target's name.
 const KEY_TARGET: &str = "observability_store_key";
@@ -292,6 +299,56 @@ fn fuzz_corpus_observability_store_query_holds_invariants() {
     assert!(!files.is_empty(), "no {QUERY_TARGET} seed");
     for path in files {
         query_oracle::check(&std::fs::read(&path).expect("read"));
+    }
+}
+
+/// Seeds: each kind of value, a nested object, a missing key, a `null`,
+/// an array and a scalar where an object belongs, a duplicate key, broken
+/// JSON, quotes and escapes, a key with no NUL, and lines that build
+/// objects of their own.
+#[test]
+fn observability_attribute_seeds_are_current() {
+    let seeds: [(&str, &[u8]); 14] = [
+        ("string.bin", b"{\"outcome\":\"ok\"}\0outcome"),
+        ("number.bin", b"{\"code\":200}\0code"),
+        ("float.bin", b"{\"ratio\":1.5e3}\0ratio"),
+        ("boolean.bin", b"{\"slow\":false}\0slow"),
+        ("nested.bin", b"{\"http\":{\"route\":\"/a\"}}\0http"),
+        ("missing.bin", b"{\"outcome\":\"ok\"}\0code"),
+        ("null.bin", b"{\"none\":null}\0none"),
+        ("array.bin", b"[\"outcome\"]\0outcome"),
+        ("scalar.bin", b"\"outcome\"\0outcome"),
+        ("duplicate.bin", b"{\"a\":\"1\",\"a\":\"2\"}\0a"),
+        ("broken.bin", b"{\"a\":\0a"),
+        (
+            "quotes.bin",
+            b"{\"it's\":\"a \\\"quoted\\\" \\u00e9\"}\0it's",
+        ),
+        ("no_key.bin", b"{\"\":\"empty key\"}"),
+        ("lines.bin", b"outcome\nok\nroute\n/api/x\nodd"),
+    ];
+    for (name, bytes) in seeds {
+        let path = corpus_dir(ATTRIBUTE_TARGET).join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(corpus_dir(ATTRIBUTE_TARGET)).expect("corpus folder");
+            std::fs::write(&path, bytes).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            bytes,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+/// Runs every `attribute()` corpus file through the shared oracle.
+#[test]
+fn fuzz_corpus_observability_attribute_holds_invariants() {
+    let files = corpus_files(ATTRIBUTE_TARGET);
+    assert!(!files.is_empty(), "no {ATTRIBUTE_TARGET} seed");
+    for path in files {
+        attribute_oracle::check(&std::fs::read(&path).expect("read"));
     }
 }
 

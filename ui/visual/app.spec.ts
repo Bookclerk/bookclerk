@@ -16,7 +16,7 @@
  */
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route, type WebSocketRoute } from "@playwright/test";
-import { NOW_MS, answer, type Scenario, type Viewer } from "./app/fixtures.ts";
+import { NOW_MS, SAMPLE_TRACE, answer, type Scenario, type Viewer } from "./app/fixtures.ts";
 import { saveRecording, startRecording } from "./coverage.ts";
 import { documented, mismatches } from "./app/openapi.ts";
 import { APP_ORIGIN } from "./servers.ts";
@@ -109,6 +109,24 @@ const PAGES: AppPage[] = [
   { name: "my-taste", viewer: "owner", path: "/taste" },
   { name: "accounts", viewer: "owner", path: "/accounts" },
   { name: "status", viewer: "owner", path: "/library-status" },
+  { name: "observability", viewer: "owner", path: "/observability" },
+  {
+    name: "observability-dashboards",
+    viewer: "owner",
+    path: "/observability",
+    prepare: async (page) => {
+      await page.getByRole("tab", { name: "Dashboards" }).click();
+      await expect(page.getByRole("img", { name: "Invocations" })).toBeVisible();
+    },
+  },
+  {
+    name: "observability-trace",
+    viewer: "owner",
+    path: `/observability?trace=${SAMPLE_TRACE}`,
+    prepare: async (page) => {
+      await page.getByRole("button", { name: /plugin call libro\.lookup/ }).click();
+    },
+  },
   { name: "settings-account", viewer: "owner", path: "/settings" },
   // The one page with the elevation banner: the Owner elevated to the
   // operator, on the tab where they end it.

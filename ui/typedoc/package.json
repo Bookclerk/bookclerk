@@ -1,0 +1,10 @@
+{
+  "name": "ui-typedoc",
+  "private": true,
+  "description": "TypeDoc for ui/src/lib's API reference, on the TypeScript release TypeDoc supports",
+  "devDependencies": {
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-markdown": "^4.14.1",
+    "typescript": "6.0.3"
+  }
+}
