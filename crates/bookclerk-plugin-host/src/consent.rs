@@ -2044,9 +2044,15 @@ pub fn pending_structural(existing: &PluginGrant, requested: &PluginGrant) -> Pe
         .cloned()
         .collect();
     let jobs = requested.jobs.difference(&existing.jobs).cloned().collect();
+    // A dataset whose attribute names changed asks again: its blob values
+    // leave the machine, so the operator approves the names, not only the
+    // binding.
     let bindings = requested
         .bindings
-        .difference(&existing.bindings)
+        .iter()
+        .filter(|token| {
+            !existing.bindings.contains(*token) || metrics_blobs_changed(existing, requested, token)
+        })
         .cloned()
         .collect();
     let compatibility_flags = requested
@@ -2115,6 +2121,27 @@ pub fn pending_structural(existing: &PluginGrant, requested: &PluginGrant) -> Pe
         address_cidrs,
         undeclared_public_redirects,
     }
+}
+
+/// True when `token` is a `metrics:<BINDING>` grant whose declared blob
+/// names (the attributes its values leave the machine as) differ between
+/// the stored grant and the request.
+///
+/// # Arguments
+///
+/// * `existing` - The stored grant.
+/// * `requested` - The grant the current manifest asks for.
+/// * `token` - One binding token.
+///
+/// # Returns
+///
+/// `false` for any other token.
+fn metrics_blobs_changed(existing: &PluginGrant, requested: &PluginGrant, token: &str) -> bool {
+    token
+        .strip_prefix(METRICS_BINDING_PREFIX)
+        .is_some_and(|binding| {
+            existing.metrics_blobs.get(binding) != requested.metrics_blobs.get(binding)
+        })
 }
 
 /// True when the approved fetch pattern `approved` allows every host the
@@ -2641,7 +2668,10 @@ pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> Plugi
         ),
         own_user_agent_refused_hosts: existing.own_user_agent_refused_hosts.clone(),
         declared_own_user_agent_hosts: Some(requested.approved_own_user_agent_hosts()),
-        bindings: intersect_structural(&existing.bindings, &requested.bindings),
+        bindings: intersect_structural(&existing.bindings, &requested.bindings)
+            .into_iter()
+            .filter(|token| !metrics_blobs_changed(existing, requested, token))
+            .collect(),
         compatibility_flags: intersect_structural(
             &existing.compatibility_flags,
             &requested.compatibility_flags,

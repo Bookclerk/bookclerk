@@ -307,3 +307,24 @@ fn the_series_limit_is_the_abi_one() {
         Some(bookclerk_plugin_abi::metrics_datasets::MAX_DATASET_SERIES)
     );
 }
+
+#[test]
+fn a_changed_aggregation_starts_the_double_afresh() {
+    let metrics = DatasetMetrics::new(1);
+    let before = downloads();
+    metrics.record(&before, &[point(10, &["a", "b"], &[1.0, 2.0], 1)]);
+    // An update turns `count` from a sum into a histogram.
+    let mut changed = (*before).clone();
+    changed.doubles[1].aggregation = TapAggregation::Histogram;
+    let after = Arc::new(changed);
+    metrics.record(&after, &[point(20, &["a", "b"], &[1.0, 3.0], 1)]);
+    let request = metrics
+        .snapshot(TemporalityKind::Cumulative, 30)
+        .request(Redaction::Secrets)
+        .expect("request");
+    let Some(Data::Histogram(count)) = &metric(&request, "downloads.count").data else {
+        panic!("count is now a histogram");
+    };
+    assert_eq!(count.data_points[0].count, 1);
+    assert_eq!(count.data_points[0].sum, Some(3.0));
+}

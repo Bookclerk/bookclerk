@@ -586,12 +586,17 @@ impl Pipeline {
                     })
                     .collect();
             let dataset_metrics = self.plan().dataset_metrics;
+            // Collected either way, so a delta collection starts afresh
+            // when the built-in metrics are turned back on; sent only when
+            // they are on (datasets alone also open metrics lanes).
+            let built_in_metrics = self.plan().built_in_metrics;
             for lane in lanes {
                 let config = lane.config();
                 let built_in = collected
                     .entry(config.temporality)
                     .or_insert_with(|| self.inner.metrics.collect(config.temporality))
-                    .clone();
+                    .clone()
+                    .filter(|_| built_in_metrics);
                 let datasets = snapshots
                     .get(&config.temporality)
                     .filter(|_| dataset_metrics)

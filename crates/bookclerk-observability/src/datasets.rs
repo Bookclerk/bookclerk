@@ -157,6 +157,16 @@ impl DoubleState {
         }
     }
 
+    /// The aggregation this state keeps.
+    fn aggregation(&self) -> TapAggregation {
+        match self {
+            Self::Sum(_) => TapAggregation::Sum,
+            Self::Histogram { .. } => TapAggregation::Histogram,
+            Self::Last { .. } => TapAggregation::LastValue,
+            Self::Max(_) => TapAggregation::Max,
+        }
+    }
+
     /// Folds `other`, a state of the same aggregation, into this one.
     fn merge(&mut self, other: &Self) {
         match (self, other) {
@@ -262,7 +272,16 @@ impl Series {
             let Some(slot) = self.doubles.get_mut(at) else {
                 continue;
             };
-            slot.get_or_insert_with(|| DoubleState::new(aggregation_of(dataset, at)))
+            let aggregation = aggregation_of(dataset, at);
+            // A plugin update that changes a double's aggregation starts its
+            // state afresh, so the series keeps being exported.
+            if slot
+                .as_ref()
+                .is_some_and(|state| state.aggregation() != aggregation)
+            {
+                *slot = None;
+            }
+            slot.get_or_insert_with(|| DoubleState::new(aggregation))
                 .record(*value, point.sample_interval, point.time_unix_nano);
         }
     }

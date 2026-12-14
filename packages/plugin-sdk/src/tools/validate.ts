@@ -2627,6 +2627,11 @@ function validateMetricsDatasets(m: Manifest): void {
           `${at} double name \`data_points\` is reserved for the host's point counter`,
         );
       }
+      if (/^double[0-9]+$/.test(String(double.name))) {
+        throw new Error(
+          `${at} double name \`${String(double.name)}\` is reserved for undeclared doubles`,
+        );
+      }
       if (seenDoubles.has(String(double.name))) throw new Error(`${at} names a double twice`);
       seenDoubles.add(String(double.name));
       if (double.aggregation !== undefined && !DATASET_AGGREGATIONS.has(double.aggregation)) {

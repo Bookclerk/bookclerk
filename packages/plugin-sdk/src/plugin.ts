@@ -83,6 +83,7 @@ import type {
 import { PluginError, parseLimitExceeded } from "./errors.js";
 import {
   METRICS_DATASET_METHODS,
+  drainDataPointSends,
   metricsDatasetBinding,
   metricsWriteBodies,
   type DataPointBudget,
@@ -409,6 +410,9 @@ async function settleAuthorCall(
     };
   } catch (err) {
     return { err: settledFailure(err) };
+  } finally {
+    // Data points the handler wrote reach the host before it answers.
+    await drainDataPointSends();
   }
 }
 
@@ -4831,12 +4835,6 @@ function notifyFields(fields: NotifyRaise["fields"]): NotificationField[] {
 }
 
 /**
- * `NOTIFY` binding handed to the author: the adapter exchanges the host's
- * notify grant token on the granted channel, so the author isolate never
- * holds the bearer itself. The host checks every raise against the
- * plugin's declared types.
- */
-/**
  * `[[metrics.datasets]]` binding in the adapter: the author's buffered
  * points go to `/metrics/write` with the binding's dataset-only grant
  * token, split into bodies of about a mebibyte.
@@ -4883,6 +4881,12 @@ class GrantedMetricsDataset {
   }
 }
 
+/**
+ * `NOTIFY` binding handed to the author: the adapter exchanges the host's
+ * notify grant token on the granted channel, so the author isolate never
+ * holds the bearer itself. The host checks every raise against the
+ * plugin's declared types.
+ */
 class GrantedNotify implements NotifyBinding {
   #granted: GrantedFetcher;
   #auth: Record<string, string>;

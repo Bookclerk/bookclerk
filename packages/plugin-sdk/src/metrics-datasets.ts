@@ -6,8 +6,9 @@
  *
  * `writeDataPoint` checks a point against the limits at once and throws for
  * a bad one, then buffers it; the buffer is sent once the current task
- * yields, and the invocation waits for it (`ctx.waitUntil`), so a handler
- * never awaits a write. One invocation writes at most
+ * yields, and the dispatch waits for it before it answers (and
+ * `ctx.waitUntil` keeps the isolate alive), so a handler never awaits a
+ * write. One invocation writes at most
  * `maxDataPointsPerInvocation` points across its dataset bindings.
  *
  * @module
@@ -213,6 +214,24 @@ export interface MetricsDatasetBinding {
   writeDataPoint(point?: DataPointInput): void;
 }
 
+/** Buffered writes on their way to the host; the dispatch awaits them before it answers. */
+const pendingSends = new Set<Promise<void>>();
+
+/**
+ * Waits for every buffered data point write still on its way to the host.
+ *
+ * The adapter revokes an invocation's grants once the invocation answers,
+ * so the dispatch awaits this before it settles; a write the handler made
+ * just before returning still reaches the host.
+ *
+ * @returns Once no send is pending.
+ */
+export async function drainDataPointSends(): Promise<void> {
+  while (pendingSends.size > 0) {
+    await Promise.allSettled([...pendingSends]);
+  }
+}
+
 /** What one invocation's dataset bindings share: the point count. */
 export interface DataPointBudget {
   /** Points written so far in the invocation. */
@@ -260,6 +279,8 @@ export function metricsDatasetBinding(
       if (!scheduled) {
         scheduled = true;
         const sent = Promise.resolve().then(flush);
+        pendingSends.add(sent);
+        void sent.finally(() => pendingSends.delete(sent));
         waitUntil?.(sent);
       }
     },

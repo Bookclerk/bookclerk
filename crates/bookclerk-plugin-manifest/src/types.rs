@@ -3140,7 +3140,8 @@ impl PluginManifest {
     /// `[a-z][a-z0-9_]*` of at most [`MAX_DATASET_NAME_LEN`] bytes, unique
     /// dataset names, at most [`MAX_DATASET_FIELDS`] blobs and doubles,
     /// no name given twice in a row, no double named `data_points` (the
-    /// host's own counter) and units of printable ASCII of at most
+    /// host's own counter) or `double<N>` (an undeclared double's name),
+    /// and units of printable ASCII of at most
     /// [`MAX_DATASET_UNIT_LEN`] bytes. Binding names are checked with the
     /// other bindings.
     ///
@@ -3207,6 +3208,16 @@ impl PluginManifest {
                     return Err(Error::message(format!(
                         "{at} double name `{DATASET_POINTS_METRIC}` is reserved for the \
                          host's point counter"
+                    )));
+                }
+                if double
+                    .name
+                    .strip_prefix("double")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    return Err(Error::message(format!(
+                        "{at} double name `{}` is reserved for undeclared doubles",
+                        double.name
                     )));
                 }
                 if !doubles.insert(double.name.as_str()) {

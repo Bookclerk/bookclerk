@@ -2151,6 +2151,8 @@ def _validate_metrics_datasets(m: dict[str, Any]) -> None:
                 raise ValueError(
                     f"{at} double name `data_points` is reserved for the host's point counter"
                 )
+            if re.fullmatch(r"double[0-9]+", name):
+                raise ValueError(f"{at} double name `{name}` is reserved for undeclared doubles")
             if name in seen_doubles:
                 raise ValueError(f"{at} names a double twice")
             seen_doubles.add(str(name))

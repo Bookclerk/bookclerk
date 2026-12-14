@@ -4,8 +4,10 @@
 //!
 //! A binding is handed out only when the manifest declares it and the
 //! operator approved `metrics:<BINDING>`. Each call is checked against the
-//! per-point limits and the per-call cap; text blobs are redacted like any
-//! log field; byte blobs become lowercase hex. The points then go to the
+//! per-point limits and the per-call cap (the SDKs also count an
+//! invocation's calls; the host bounds the rest with the per-minute
+//! sampling below). Blobs past the declared names are dropped; text blobs
+//! are redacted like any log field; byte blobs become lowercase hex. The points then go to the
 //! observability tap ([`bookclerk_config::telemetry_tap`]), which the daemon's
 //! pipeline aggregates into OTLP metrics, or nowhere when no metrics
 //! destination wants them.
@@ -228,11 +230,21 @@ struct GrantedDataset {
 }
 
 /// The tap's form of one blob: redacted text, hex bytes, or `None`.
+///
+/// Bytes that read as UTF-8 text holding something redaction removes are
+/// sent as that redacted text, so a secret written as an `ArrayBuffer`
+/// does not leave as hex the redaction patterns cannot see.
 fn blob_text(name: &str, value: &DataPointValue) -> Option<String> {
     match value {
         DataPointValue::Null => None,
         DataPointValue::Text(text) => Some(bookclerk_config::redact_field_value(name, text)),
-        DataPointValue::Bytes(bytes) => Some(hex::encode(bytes)),
+        DataPointValue::Bytes(bytes) => Some(
+            std::str::from_utf8(bytes)
+                .ok()
+                .map(|text| (text, bookclerk_config::redact_field_value(name, text)))
+                .filter(|(text, redacted)| redacted != text)
+                .map_or_else(|| hex::encode(bytes), |(_, redacted)| redacted),
+        ),
     }
 }
 
@@ -254,19 +266,13 @@ impl GrantedDataset {
             .iter()
             .filter_map(|point| {
                 let weight = sampler.admit(self.position, &index_key(point), now)?;
+                // Only the blobs the manifest names leave the machine: the
+                // operator approved those attribute names, and no others.
                 let blobs = point
                     .blobs
                     .iter()
-                    .enumerate()
-                    .map(|(at, value)| {
-                        let name = self
-                            .dataset
-                            .blobs
-                            .get(at)
-                            .cloned()
-                            .unwrap_or_else(|| format!("blob{}", at + 1));
-                        blob_text(&name, value)
-                    })
+                    .zip(&self.dataset.blobs)
+                    .map(|(value, name)| blob_text(name, value))
                     .collect();
                 Some(TapDataPoint {
                     time_unix_nano: time,

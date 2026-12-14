@@ -50,7 +50,7 @@ Plugins can add metrics of their own through
 their `metrics:<BINDING>` grant. A plugin writes data points, Workers
 Analytics Engine style, and the host turns each dataset into metrics
 named `<dataset>.<value name>` (for example `downloads.bytes`), plus
-`<dataset>.data_points`, the number of points it kept. Each series
+`<dataset>.data_points`, an estimate of the points written. Each series
 carries `bookclerk.plugin` and the attributes the plugin declared; the
 consent form lists them. They go to the same destinations, at the same
 interval, as the built-in metrics.

@@ -121,7 +121,7 @@ pub fn check_data_point(point: &DataPoint) -> Result<(), PluginError> {
 ///
 /// * `points` - The points of one call, in order.
 /// * `written` - Points the invocation wrote in earlier calls (`0` where
-///   the caller does not count them; the host does).
+///   the caller does not count them).
 ///
 /// # Errors
 ///

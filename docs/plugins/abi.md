@@ -525,24 +525,28 @@ The rules:
 
 - **Names.** Each declared double becomes the metric
   `<dataset>.<name>`; a double past the declared ones becomes
-  `<dataset>.double<N>` and is summed. Each blob becomes the attribute its
-  `blobs` entry names (`blob<N>` past them). The host also counts the
-  points it kept as `<dataset>.data_points`, so a double may not be named
-  `data_points`. Every series carries `bookclerk.plugin` (the instance's
-  plugin key), and the instrumentation scope is the plugin id.
+  `<dataset>.double<N>` and is summed, so a declared double may not be
+  named `double<N>`. Each blob becomes the attribute its `blobs` entry
+  names; blobs past the declared names are dropped, since the operator
+  approved only those. The host also estimates the points written as
+  `<dataset>.data_points` (each kept point counts for the points it
+  stands for), so a double may not be named `data_points`. Every series
+  carries `bookclerk.plugin` (the instance's plugin key), and the
+  instrumentation scope is the plugin id.
 - **Consent.** Each row adds a `metrics:<BINDING>` token to the consent
   request, and the consent form lists the attributes the plugin will
-  label its metrics with. A binding the operator did not approve is not
+  label its metrics with. An update that changes a dataset's `blobs` asks
+  for that grant again. A binding the operator did not approve is not
   handed out, so no `env.<BINDING>` appears.
 - **Limits.** A point holds at most 20 blobs of at most 16 KiB together,
   20 doubles, each finite, and one index of at most 96 bytes
-  (`MAX_DATA_POINT_*`). A call carries at most 250 points
+  (`MAX_DATA_POINT_*`). The host takes at most 250 points a call
   (`maxDataPointsPerInvocation`), and the SDKs count one invocation's
   points across all its dataset bindings against the same limit. A point
   past a limit fails with `invalid_params` when it is written.
 - **Writes never block.** `writeDataPoint` returns at once. The SDK sends
-  the points once the handler yields and the invocation waits for them,
-  so a handler never awaits a write. A failed send is logged and never
+  the points once the handler yields, and the invocation answers only
+  after they are sent, so a handler never awaits a write. A failed send is logged and never
   fails the handler.
 - **Sampling.** One session keeps the first 1,000 points of each minute
   (`DATA_POINTS_PER_MINUTE`). Past that, the host samples equitably by
@@ -556,7 +560,9 @@ The rules:
   series marked `otel.metric.overflow=true`, as the OpenTelemetry SDKs
   do. Keep blobs to small sets of values (a store, a format), not ids.
 - **Redaction.** Text blobs pass the host's log redaction, so a secret
-  never leaves as an attribute; byte blobs become lowercase hex. A
+  never leaves as an attribute; byte blobs become lowercase hex, or the
+  redacted text when they read as text holding something redaction
+  removes. A
   destination that redacts for upload also rewrites values that look
   like paths, addresses or ids.
 - **Transports.** Native guests receive `Bindings.metricsDatasets`

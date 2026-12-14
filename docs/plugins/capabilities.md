@@ -453,7 +453,9 @@ choose a destination or read anything back.
 
 What it sends is what its blobs say, after the host's redaction. Read the
 attribute names before approving: a plugin that labels its metrics with
-titles or account ids sends those to the destinations too. An operator
+titles or account ids sends those to the destinations too. Values in
+blobs the manifest does not name are dropped, and an update that changes
+the names asks for the grant again. An operator
 who wants none of it can decline the grant, or turn custom metrics off for
 the whole library with `metrics.datasets = false` (see
 [Custom metrics](../server/observability.md#custom-metrics)).

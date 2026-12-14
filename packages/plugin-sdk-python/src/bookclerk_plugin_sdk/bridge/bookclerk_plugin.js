@@ -15500,6 +15500,12 @@ function metricsWriteBodies(points) {
     bodies.push(`{"points":[${chunk.join(",")}]}`);
   return bodies;
 }
+var pendingSends = /* @__PURE__ */ new Set();
+async function drainDataPointSends() {
+  while (pendingSends.size > 0) {
+    await Promise.allSettled([...pendingSends]);
+  }
+}
 function metricsDatasetBinding(send, budget, waitUntil) {
   let buffer = [];
   let scheduled = false;
@@ -15526,6 +15532,8 @@ function metricsDatasetBinding(send, budget, waitUntil) {
       if (!scheduled) {
         scheduled = true;
         const sent = Promise.resolve().then(flush);
+        pendingSends.add(sent);
+        void sent.finally(() => pendingSends.delete(sent));
         waitUntil?.(sent);
       }
     }
@@ -17187,6 +17195,8 @@ async function settleAuthorCall(target, allowed, method, args) {
     };
   } catch (err) {
     return { err: settledFailure(err) };
+  } finally {
+    await drainDataPointSends();
   }
 }
 function utf8Bytes2(value) {

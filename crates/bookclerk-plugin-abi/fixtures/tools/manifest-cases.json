@@ -1619,6 +1619,11 @@
       "error": "plugin.toml: [metrics.datasets][0] double name `data_points` is reserved for the host's point counter"
     },
     {
+      "name": "metrics dataset double takes a positional name",
+      "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\n[[metrics.datasets.doubles]]\nname = \"double2\"\n",
+      "error": "plugin.toml: [metrics.datasets][0] double name `double2` is reserved for undeclared doubles"
+    },
+    {
       "name": "metrics dataset names a double twice",
       "tables": "[[metrics.datasets]]\nbinding = \"DOWNLOADS\"\ndataset = \"downloads\"\n[[metrics.datasets.doubles]]\nname = \"bytes\"\n[[metrics.datasets.doubles]]\nname = \"bytes\"\n",
       "error": "plugin.toml: [metrics.datasets][0] names a double twice"

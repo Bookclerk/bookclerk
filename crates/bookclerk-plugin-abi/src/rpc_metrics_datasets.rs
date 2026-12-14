@@ -18,11 +18,11 @@ use crate::{DataPoint, DataPointsWritten, LimitExceeded, MetricsDataset, PluginE
 
 /// Host-side server for one [`MetricsDataset`] handed to a guest on
 /// `Bindings.metricsDatasets`. Every call is checked against the
-/// per-point limits here; the host implementation counts the
-/// invocation's total.
+/// per-point limits and the per-call cap here; the SDKs count an
+/// invocation's calls, and the host implementation's per-minute sampling
+/// bounds the rest.
 pub(super) struct MetricsDatasetServer {
-    /// Host implementation (validation of the total, sampling, the
-    /// metrics pipeline).
+    /// Host implementation (sampling, the metrics pipeline).
     pub(super) inner: Arc<dyn MetricsDataset>,
 }
 

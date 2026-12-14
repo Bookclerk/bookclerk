@@ -85,6 +85,13 @@ fn blobs_are_redacted_text_or_hex() {
         blob_text("store", &DataPointValue::Text("libro".into())),
         Some("libro".to_string())
     );
+    // A secret written as bytes leaves redacted, not as hex.
+    let bytes = blob_text("token", &DataPointValue::Bytes(b"s3cr3t-value".to_vec()));
+    assert_ne!(
+        bytes.as_deref(),
+        Some(hex::encode(b"s3cr3t-value").as_str())
+    );
+    assert_ne!(bytes.as_deref(), Some("s3cr3t-value"));
 }
 
 /// A manifest declaring the `DOWNLOADS` and `ERRORS` datasets.
@@ -167,4 +174,46 @@ async fn a_write_past_the_limits_is_refused() {
         err.code,
         bookclerk_plugin_abi::PluginErrorCode::InvalidParams
     );
+}
+
+#[test]
+fn only_declared_blobs_leave_the_machine() {
+    let manifest = manifest();
+    let grant = crate::consent::consent_request_alias(&manifest);
+    let datasets = HostDatasets::new("demo", &manifest, &grant).expect("datasets");
+    let served = GrantedDataset {
+        position: 0,
+        dataset: Arc::clone(&datasets.datasets[0].1),
+        sampler: Arc::clone(&datasets.sampler),
+    };
+    let kept = served.sample(
+        &[DataPoint {
+            blobs: vec![
+                DataPointValue::Text("libro".into()),
+                DataPointValue::Text("someone@example.com".into()),
+            ],
+            doubles: vec![1.0],
+            indexes: Vec::new(),
+        }],
+        Instant::now(),
+    );
+    assert_eq!(kept[0].blobs, vec![Some("libro".to_string())]);
+}
+
+#[test]
+fn a_changed_blob_list_asks_for_the_grant_again() {
+    let approved = crate::consent::consent_request_alias(&manifest());
+    let mut renamed = manifest();
+    renamed.metrics.datasets[0].blobs.push("title".into());
+    let requested = crate::consent::consent_request_alias(&renamed);
+    let pending = crate::consent::pending_structural(&approved, &requested);
+    assert!(pending.bindings.contains("metrics:DOWNLOADS"));
+    assert!(!pending.bindings.contains("metrics:ERRORS"));
+    let effective = crate::consent::effective_grant(&approved, &requested);
+    assert!(!effective.bindings.contains("metrics:DOWNLOADS"));
+    assert!(effective.bindings.contains("metrics:ERRORS"));
+    // The same names stay approved.
+    let same = crate::consent::consent_request_alias(&manifest());
+    let pending = crate::consent::pending_structural(&approved, &same);
+    assert!(!pending.bindings.contains("metrics:DOWNLOADS"));
 }
