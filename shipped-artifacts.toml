@@ -43,6 +43,8 @@ not_shipped = [
   { path = "scripts/tests/requirements.txt", why = "CI test tooling" },
   { path = "tools/catalog/package-lock.json", why = "the global catalog Worker, not deployed yet (no deploy workflow); it moves to a [[shipped]] entry when its deploy workflow lands" },
   { path = "tools/codecov/package-lock.json", why = "CI-only Codecov Bundle Analysis uploader for coverage-upload.yml; never deployed or packaged" },
+  { path = "packages/plugin-sdk/typedoc/package-lock.json", why = "TypeDoc for the plugin SDK's API reference, docs build only; the published SDK bundles none of it" },
+  { path = "ui/typedoc/package-lock.json", why = "TypeDoc for ui/src/lib's API reference, docs build only; never part of ui/dist" },
   { path = "tools/lint/package-lock.json", why = "CI-only Prettier and markdownlint for the repository-wide lint check" },
   { path = "tools/site/audit/package-lock.json", why = "CI-only Lighthouse and axe-core audit of the website, and the TypeScript checker for it; never deployed or packaged" },
   { path = "tools/site/package-lock.json", why = "website build, type-check and deploy tooling (markdown-it, TypeScript and its type packages, wrangler); the site is static HTML with no client-side npm code" },
