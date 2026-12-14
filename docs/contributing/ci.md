@@ -1002,7 +1002,10 @@ Prettier and markdownlint-cli2) and runs both from the repository root:
 
 Each language's own linter runs in its own check: oxlint in `ui`, the
 TypeScript SDK and the Workers, and `ruff check` plus
-`ruff format --check` in `python_sdk`.
+`ruff format --check` in `python_sdk`. Every oxlint run passes
+`--deny-warnings`, so a warning fails the check rather than collecting as
+annotations: GitHub shows only the first 10 warnings of a step, which once
+hid 66 of the UI's 76.
 
 The `plugin_sdk_abi` and `python_sdk` checks build the `bookclerk-db-testkit`
 executable first (`cargo build -p bookclerk-db-testkit`) and name it to the

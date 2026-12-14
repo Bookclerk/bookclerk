@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { fetchLibraryEntities, type EntityKind, type EntityTile } from "@/lib/api";
 import { useOpenEntity } from "@/lib/entityNav";
 import { pathForEntity } from "@/lib/routes";
+import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
 /** Empty-list text for each list. */
 const EMPTY: Record<EntityKind, string> = {
@@ -34,10 +35,8 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
   // a refresh or append a stale page.
   const generation = useRef(0);
 
-  const loadFirst = useCallback(async () => {
+  const readFirst = useCallback(async () => {
     const mine = ++generation.current;
-    setState("loading");
-    setLoadingMore(false);
     try {
       const page = await fetchLibraryEntities(kind);
       if (mine !== generation.current) return;
@@ -50,12 +49,25 @@ export function EntityBrowseGrid({ kind, reload = 0 }: { kind: EntityKind; reloa
     }
   }, [kind]);
 
-  useEffect(() => {
+  /** Reads the first page again (Try again). */
+  function loadFirst() {
+    setState("loading");
+    setLoadingMore(false);
+    return readFirst();
+  }
+
+  // Another list, or a reload, starts empty; the reset runs while
+  // rendering, so the last list is never painted under the new one.
+  const listKey = `${kind}|${reload}`;
+  const listChanged = useKeyChanged(listKey);
+  if (listChanged) {
     setItems([]);
     setNext(null);
     setMoreFailed(false);
-    void loadFirst();
-  }, [loadFirst, reload]);
+    setState("loading");
+    setLoadingMore(false);
+  }
+  useLoadOn(listKey, readFirst);
 
   const loadMore = useCallback(async () => {
     if (!next || loadingMore) return;

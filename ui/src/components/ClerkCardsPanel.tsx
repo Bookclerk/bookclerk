@@ -19,6 +19,7 @@ import {
   type LibraryInfoView,
 } from "@/lib/join";
 import { useLiveRefresh } from "@/lib/live";
+import { useLoad } from "@/lib/hooks";
 
 /** Props for {@link ClerkCardsPanel}. */
 export interface ClerkCardsPanelProps {
@@ -69,9 +70,7 @@ export function ClerkCardsPanel({ onSessionExpired, canJoin = false }: ClerkCard
     }
   }, []);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  useLoad(refresh);
   // A sign-in, a sign-out, or the library ending a card.
   useLiveRefresh(["libraries"], refresh, { pollMs: 60_000, openPollMs: 300_000 });
 

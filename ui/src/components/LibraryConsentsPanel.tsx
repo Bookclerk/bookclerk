@@ -30,6 +30,7 @@ import {
 import { backoffDelay, useLiveRefresh } from "@/lib/live";
 import { domainLabel } from "@/lib/networkGrant";
 import { cn } from "@/lib/utils";
+import { useKeyChanged, useLoad } from "@/lib/hooks";
 
 /** Poll interval while the live socket is down. */
 const REFRESH_MS = 15_000;
@@ -529,13 +530,14 @@ function ConsentRow({
 
   // A new request (another version or archive, or more asked for) starts unnarrowed.
   const requestKey = `${row.request_digest}|${JSON.stringify(requested)}`;
-  useEffect(() => {
+  const requestChanged = useKeyChanged(requestKey);
+  if (requestChanged) {
     setDeniedDomains(new Set());
     setDeniedBindings(new Set());
     setDeniedOwnAgents(new Set());
     setDenyNetwork(false);
     setError(null);
-  }, [requestKey]);
+  }
 
   function toggle(set: Set<string>, value: string, on: boolean): Set<string> {
     const next = new Set(set);
@@ -816,9 +818,7 @@ export function LibraryConsentsPanel({
     }
   }, [sharingOnly]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  useLoad(refresh);
   // Consents, and the links themselves (a join, leave or revoke).
   // A slow poll while the socket is up too: a change stamped by an owner
   // node whose clock runs behind does not move the revision the socket

@@ -51,7 +51,7 @@
     "docs:install": "npm ci --prefix typedoc --no-audit --no-fund",
     "docs": "node typedoc/node_modules/typedoc/bin/typedoc --options typedoc.json",
     "docs:check": "node typedoc/node_modules/typedoc/bin/typedoc --options typedoc.json",
-    "lint": "oxlint",
+    "lint": "oxlint --deny-warnings",
     "prepare": "npm run build",
     "test:tools": "node scripts/test-tools.mjs",
     "test:path-security": "node scripts/test-path-security.mjs",

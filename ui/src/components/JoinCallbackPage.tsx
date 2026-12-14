@@ -54,16 +54,23 @@ export interface JoinCallbackPageProps {
  * A shared branch uses the library's settings, so it gets no diagnostics step.
  */
 export function JoinCallbackPage({ onOpenLibrary }: JoinCallbackPageProps) {
-  const [phase, setPhase] = useState<Phase>({ kind: "working" });
+  // Read once, before the effect below takes it out of the address bar,
+  // and kept in memory only, for Try again.
+  const [pending] = useState<JoinCallback | null>(() => parseJoinCallback(window.location.search));
+  const [phase, setPhase] = useState<Phase>(() =>
+    pending
+      ? { kind: "working" }
+      : {
+          kind: "failed",
+          message: "This page has nothing to finish. Start Join a library again.",
+          retry: false,
+        },
+  );
   const [diagnosticsDone, setDiagnosticsDone] = useState(false);
   // One redeem per page load (StrictMode runs effects twice).
   const sent = useRef(false);
 
-  // The callback, kept for Try again.
-  const pending = useRef<JoinCallback | null>(null);
-
   const redeem = useCallback((callback: JoinCallback) => {
-    setPhase({ kind: "working" });
     void finishJoin(callback)
       .then((joined) => {
         if (isSharedBranchJoined(joined)) {
@@ -99,19 +106,9 @@ export function JoinCallbackPage({ onOpenLibrary }: JoinCallbackPageProps) {
   useEffect(() => {
     if (sent.current) return;
     sent.current = true;
-    const callback = parseJoinCallback(window.location.search);
     window.history.replaceState(null, "", window.location.pathname);
-    if (!callback) {
-      setPhase({
-        kind: "failed",
-        message: "This page has nothing to finish. Start Join a library again.",
-        retry: false,
-      });
-      return;
-    }
-    pending.current = callback;
-    redeem(callback);
-  }, [redeem]);
+    if (pending) redeem(pending);
+  }, [pending, redeem]);
 
   if (phase.kind === "working") {
     return (
@@ -125,11 +122,14 @@ export function JoinCallbackPage({ onOpenLibrary }: JoinCallbackPageProps) {
     return (
       <JoinShell title="Could not join" lead={phase.message}>
         <div className="flex gap-2">
-          {phase.retry && pending.current ? (
+          {phase.retry && pending ? (
             <Button
               type="button"
               onClick={() => {
-                if (pending.current) redeem(pending.current);
+                if (pending) {
+                  setPhase({ kind: "working" });
+                  redeem(pending);
+                }
               }}
             >
               Try again

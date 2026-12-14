@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { isApiError, type ConfigNodeView } from "@/lib/api";
 import {
@@ -7,6 +7,7 @@ import {
   listSharedBranches,
   removeSharedBranch,
 } from "@/lib/join";
+import { useLoad } from "@/lib/hooks";
 
 /** Props for {@link SharedBranchesPanel}. */
 export interface SharedBranchesPanelProps {
@@ -45,9 +46,7 @@ export function SharedBranchesPanel({ onSessionExpired, canRemove }: SharedBranc
     }
   }, [onSessionExpired]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  useLoad(refresh);
 
   async function onRemove(nodeId: string) {
     if (!window.confirm(`Remove shared branch ${nodeId} from this library?`)) return;
