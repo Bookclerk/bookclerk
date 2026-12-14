@@ -411,14 +411,100 @@ export function timeMs(text: string): number {
   return whole + fraction;
 }
 
+/**
+ * What a series' name says about its records, when it names a log level,
+ * an outcome, a span status or an HTTP status class: its colour then
+ * follows that meaning instead of a categorical slot.
+ */
+export type SeriesTone = "critical" | "warning" | "good" | "info" | "debug" | "trace";
+
+/** Names that carry a meaning, lower case, by tone. */
+const TONES: Record<SeriesTone, string[]> = {
+  critical: [
+    "error",
+    "errors",
+    "err",
+    "fatal",
+    "critical",
+    "crit",
+    "alert",
+    "emergency",
+    "panic",
+    "failed",
+    "failure",
+    "fail",
+    "5xx",
+  ],
+  warning: [
+    "warn",
+    "warning",
+    "warnings",
+    "4xx",
+    "timeout",
+    "timed out",
+    "timed_out",
+    "rejected",
+    "denied",
+    "aborted",
+    "degraded",
+    "retry",
+    "retried",
+  ],
+  good: [
+    "ok",
+    "success",
+    "succeeded",
+    "successful",
+    "completed",
+    "complete",
+    "done",
+    "passed",
+    "2xx",
+  ],
+  info: ["info", "information", "notice", "1xx", "3xx"],
+  debug: ["debug", "unset", "cancelled", "canceled", "skipped"],
+  trace: ["trace"],
+};
+
+/** Each meaningful name's tone. */
+const TONE_OF = new Map<string, SeriesTone>(
+  (Object.entries(TONES) as [SeriesTone, string[]][]).flatMap(([tone, names]) =>
+    names.map((name) => [name, tone] as const),
+  ),
+);
+
+/**
+ * The tone a series name carries, if any: `ERROR` is critical, `WARN` and
+ * `4xx` are warnings, `ok` and `2xx` are good, `INFO` is info, `DEBUG`
+ * and `TRACE` are quiet. Case and surrounding spaces don't matter.
+ *
+ * @param label - A series name.
+ * @returns Its tone, or `null` for a name with no fixed meaning.
+ */
+export function seriesTone(label: string): SeriesTone | null {
+  return TONE_OF.get(label.trim().toLowerCase()) ?? null;
+}
+
+/**
+ * Slots for series without a tone in a chart that has some: the
+ * categorical colours least like a tone's come first (teal, pink), so
+ * an unknown outcome is not read as an error or a success.
+ */
+const SLOTS_BESIDE_TONES = [3, 5, 1, 2, 4, 6];
+
 /** One line of a chart. */
 export interface ChartSeries {
   /** A key no other series of the chart has, even one with the same label. */
   key: string;
   /** What it is called. */
   label: string;
-  /** Its colour slot, 1 to 6, kept by name; 0 for the folded "Other". */
+  /**
+   * Its colour slot, 1 to 6, kept by name; 0 for the folded "Other" and
+   * for a series drawn in its tone's colour.
+   */
   slot: number;
+  /** The meaning its name carries, which sets its colour; `null` for none. */
+  tone: SeriesTone | null;
   /** One value per bucket; `null` where it has none. */
   values: (number | null)[];
 }
@@ -504,14 +590,18 @@ export function toChart(
   );
   const keep = ranked.length > MAX_SERIES ? MAX_SERIES - (additive ? 1 : 0) : ranked.length;
   const kept = ranked.slice(0, keep);
-  // Colour follows the name, never the rank: slots go in name order.
+  // Colour follows the name, never the rank: a name with a meaning gets
+  // its tone's colour, and the rest get slots in name order.
+  const plain = kept.map(([label]) => label).filter((label) => !seriesTone(label));
+  const order = plain.length < kept.length ? SLOTS_BESIDE_TONES : [1, 2, 3, 4, 5, 6];
   const slots = new Map(
-    [...kept.map(([label]) => label)].sort((a, b) => a.localeCompare(b)).map((l, i) => [l, i + 1]),
+    plain.sort((a, b) => a.localeCompare(b)).map((label, i) => [label, order[i] ?? 0]),
   );
   const series: ChartSeries[] = kept.map(([label, values]) => ({
     key: `series:${label}`,
     label,
     slot: slots.get(label) ?? 0,
+    tone: seriesTone(label),
     values,
   }));
   const rest = ranked.slice(keep);
@@ -520,6 +610,7 @@ export function toChart(
       key: "other",
       label: `${rest.length} smaller groups combined`,
       slot: 0,
+      tone: null,
       // A folded series whose value is unknown makes the sum unknown; an
       // absent one is already 0.
       values: buckets.map((_, i) =>

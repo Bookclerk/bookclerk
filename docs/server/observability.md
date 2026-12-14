@@ -325,8 +325,13 @@ minutes, an hour (the default), 6 hours, a day or 7 days.
 
 Each chart names its lines in a legend, shows every value at a time
 when you point at it or use the arrow keys, and offers its numbers as a
-table. When other nodes didn't hand over their last minutes, the page
-says which, as `partial` does.
+table. A line whose name has a meaning keeps the same colour in every
+chart: errors (`ERROR`, `error`, `5xx`) are red and dashed, warnings
+(`WARN`, `4xx`, timeouts) amber and dotted, successes (`ok`, `2xx`)
+green, `INFO` blue, and `DEBUG` and `TRACE` grey. Other names, such as
+plugins or job kinds, take the chart's categorical colours. When other
+nodes didn't hand over their last minutes, the page says which, as
+`partial` does.
 
 ### More than one node
 

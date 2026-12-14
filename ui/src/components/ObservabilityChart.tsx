@@ -24,16 +24,34 @@ const BOTTOM = 28;
 const RIGHT = 12;
 
 /**
- * The colour of a series slot: one of the six chart colours, or muted ink
- * for "Other".
+ * The colour of a series: its tone's colour when its name has a meaning
+ * (an error is red wherever it appears), else one of the six chart colours
+ * by slot, or muted ink for "Other".
  *
- * @param slot - 1 to 6, or 0.
+ * @param series - The series.
  * @returns A CSS colour.
  */
-function seriesColour(slot: number): string {
-  return slot >= 1 && slot <= 6
-    ? `var(--color-series-${slot})`
+function seriesColour(series: Pick<ChartSeries, "slot" | "tone">): string {
+  if (series.tone) return `var(--color-tone-${series.tone})`;
+  return series.slot >= 1 && series.slot <= 6
+    ? `var(--color-series-${series.slot})`
     : "color-mix(in srgb, var(--color-ink) 45%, transparent)";
+}
+
+/**
+ * The dash pattern of a series' line. Errors are dashed and warnings
+ * dotted, so they stay apart from successes without telling red from
+ * green.
+ *
+ * @param series - The series.
+ * @param short - Whether it is the legend's short sample, which needs
+ *   shorter dashes to show the pattern.
+ * @returns An SVG `stroke-dasharray`, or `undefined` for a solid line.
+ */
+function seriesDash(series: Pick<ChartSeries, "tone">, short = false): string | undefined {
+  if (series.tone === "critical") return short ? "4 3" : "6 4";
+  if (series.tone === "warning") return short ? "0.5 3" : "0.5 4";
+  return undefined;
 }
 
 /**
@@ -194,11 +212,18 @@ export function TimeSeriesChart({
         >
           {chart.series.map((s) => (
             <li key={s.key} className="flex items-center gap-1.5">
-              <span
-                aria-hidden="true"
-                className="inline-block h-0.5 w-4 rounded-full"
-                style={{ background: seriesColour(s.slot) }}
-              />
+              <svg aria-hidden="true" width="16" height="4" className="shrink-0">
+                <line
+                  x1="1"
+                  x2="15"
+                  y1="2"
+                  y2="2"
+                  stroke={seriesColour(s)}
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeDasharray={seriesDash(s, true)}
+                />
+              </svg>
               {s.label}
             </li>
           ))}
@@ -249,12 +274,13 @@ export function TimeSeriesChart({
             </text>
           ))}
           {chart.series.map((s) => (
-            <g key={s.key} style={{ color: seriesColour(s.slot) }}>
+            <g key={s.key} style={{ color: seriesColour(s) }}>
               <path
                 d={linePath(s, x, y)}
                 fill="none"
                 stroke="currentColor"
                 strokeWidth={2}
+                strokeDasharray={seriesDash(s)}
                 strokeLinejoin="round"
                 strokeLinecap="round"
               />
@@ -289,7 +315,7 @@ export function TimeSeriesChart({
                   cx={x(active)}
                   cy={y(value ?? 0)}
                   r={4}
-                  fill={seriesColour(series.slot)}
+                  fill={seriesColour(series)}
                   className="stroke-paper"
                   strokeWidth={2}
                 />
@@ -316,7 +342,7 @@ export function TimeSeriesChart({
                       <span
                         aria-hidden="true"
                         className="inline-block h-2 w-2 rounded-full"
-                        style={{ background: seriesColour(series.slot) }}
+                        style={{ background: seriesColour(series) }}
                       />
                       <span className="min-w-0 flex-1 truncate">{series.label}</span>
                       <span className="tabular-nums">{formatValue(value ?? 0, unit)}</span>

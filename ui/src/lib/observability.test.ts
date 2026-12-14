@@ -15,6 +15,7 @@ import {
   newBuilder,
   panelSql,
   project,
+  seriesTone,
   sqlLiteral,
   timeMs,
   timeRange,
@@ -115,7 +116,9 @@ describe("charts", () => {
       true,
     );
     expect(chart.buckets).toHaveLength(3);
-    expect(chart.series).toEqual([{ key: "series:ok", label: "ok", slot: 1, values: [0, 4, 0] }]);
+    expect(chart.series).toEqual([
+      { key: "series:ok", label: "ok", slot: 0, tone: "good", values: [0, 4, 0] },
+    ]);
     expect(chart.truncated).toBe(false);
   });
 
@@ -216,7 +219,41 @@ describe("charts", () => {
       true,
     );
     expect(chart.series).toEqual([
-      { key: "series:ok", label: "ok", slot: 1, values: [null, 4, 0] },
+      { key: "series:ok", label: "ok", slot: 0, tone: "good", values: [null, 4, 0] },
+    ]);
+  });
+
+  it("colours series by what their names mean", () => {
+    expect(seriesTone("ERROR")).toBe("critical");
+    expect(seriesTone(" warn ")).toBe("warning");
+    expect(seriesTone("5xx")).toBe("critical");
+    expect(seriesTone("4xx")).toBe("warning");
+    expect(seriesTone("2xx")).toBe("good");
+    expect(seriesTone("Info")).toBe("info");
+    expect(seriesTone("DEBUG")).toBe("debug");
+    expect(seriesTone("TRACE")).toBe("trace");
+    expect(seriesTone("libro")).toBeNull();
+    const chart = toChart(
+      {
+        columns: ["bucket", "series", "value"],
+        rows: [
+          [at(0), "INFO", 9],
+          [at(0), "ERROR", 1],
+          [at(0), "libro", 3],
+          [at(0), "audible", 2],
+        ],
+        truncated: false,
+      },
+      start,
+      end,
+      60_000,
+      true,
+    );
+    expect(chart.series.map((s) => [s.label, s.tone, s.slot])).toEqual([
+      ["INFO", "info", 0],
+      ["libro", null, 5],
+      ["audible", null, 3],
+      ["ERROR", "critical", 0],
     ]);
   });
 
