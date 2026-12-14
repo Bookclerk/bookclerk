@@ -506,7 +506,9 @@ A job that saves (the build-only `main` push) records what its builds use.
 The cache step sets `CI_CARGO_UNITS_DIR`, and every command `ci-exec.py`
 runs then reports its units: cargo commands get
 `--message-format=json-render-diagnostics` (diagnostics stay readable on
-stderr), cargo aliases are expanded first, and `bookclerk-dev` and
+stderr), `cargo nextest` commands that build get
+`--cargo-message-format=json-render-diagnostics` (a run of a prebuilt
+archive builds nothing), cargo aliases are expanded first, and `bookclerk-dev` and
 `generate-api-docs.sh` pass `$CI_CARGO_MESSAGE_FORMAT` to the builds they
 run. Each `compiler-artifact` and `build-script-executed` message names a
 unit's directory, `<profile>/build/<package>/<hash>/`, whether the unit was

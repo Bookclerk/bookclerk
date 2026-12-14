@@ -209,6 +209,17 @@ class ReportingArgvTests(unittest.TestCase):
             ["cargo", "test", "--doc", self.FLAG, "--", "--nocapture"],
         )
 
+    def test_nextest_builds_report_through_cargo(self) -> None:
+        flag = "--cargo-message-format=json-render-diagnostics"
+        self.assertEqual(
+            cc.reporting_argv(["cargo", "nextest", "archive", "--tests", "--archive-file", "a.tar.zst"], {}),
+            ["cargo", "nextest", "archive", flag, "--tests", "--archive-file", "a.tar.zst"],
+        )
+        self.assertEqual(
+            cc.reporting_argv(["cargo", "nextest", "run", "--workspace", "--", "--skip", "x"], {}),
+            ["cargo", "nextest", "run", flag, "--workspace", "--", "--skip", "x"],
+        )
+
     def test_aliases_expand(self) -> None:
         self.assertEqual(
             cc.reporting_argv(["cargo", "build-app", "--release", "--platform"], self.ALIASES),
@@ -223,7 +234,11 @@ class ReportingArgvTests(unittest.TestCase):
     def test_left_alone(self) -> None:
         for argv in (
             ["cargo", "fmt", "--check"],
-            ["cargo", "nextest", "run"],
+            ["cargo", "nextest", "run", "--archive-file", "t.tar.zst", "--workspace-remap", "."],
+            ["cargo", "nextest", "run", "--archive-file=t.tar.zst"],
+            ["cargo", "nextest", "run", "--cargo-message-format=json"],
+            ["cargo", "nextest", "show-config", "test-groups"],
+            ["cargo", "nextest"],
             ["cargo", "llvm-cov", "show-env"],
             ["cargo", "build", "--message-format=json"],
             ["cargo", "build", "--message-format", "short"],
