@@ -874,17 +874,24 @@ redirects, so the token is only sent to `api.github.com`.
 The tree lands in `target/docs-markdown/out/`:
 
 ```sh
-rustup toolchain install nightly-2025-11-15 --profile minimal
 python3 scripts/docs-markdown.py
 ```
 
-The nightly is pinned because rustdoc's JSON format changes between
-nightlies, and `rustdoc_markdown.py` reads format 56.
+The Rust reference is built on the workspace's own Rust (`rust` in
+`.tool-versions`), the same release as every other build. rustdoc's JSON
+output is still unstable, so the script sets `RUSTC_BOOTSTRAP` to the
+documented crates' names, which unlocks `-Z unstable-options` for those
+crates only; dependencies build as on any stable run.
 
-- Bump `RUST_NIGHTLY` and `RUST_JSON_FORMAT` in `docs-markdown.py` and the
-  workflow together, and adjust the renderer for any change in the format.
-- The nightly may predate the workspace's `rust-version`, so the build
-  passes `--ignore-rust-version`. It only produces documentation.
+- `RUST_JSON_FORMAT` in `docs-markdown.py` is the oldest rustdoc JSON format
+  `rustdoc_markdown.py` reads (61). A newer format is read too, with a note,
+  because rustdoc mostly appends fields the renderer ignores.
+- A pull request that changes `rust-toolchain.toml` (every Rust bump),
+  `docs-markdown.py`, `rustdoc_markdown.py` or this workflow also renders
+  the Rust reference in the `api_docs` check, so a format change that does
+  break rendering fails there, not in the publish on `main`. Adjust the
+  renderer then, and raise `RUST_JSON_FORMAT` when it relies on the new
+  format.
 
 ## Website checks
 

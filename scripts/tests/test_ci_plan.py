@@ -2571,6 +2571,22 @@ class RunnerLayoutTests(unittest.TestCase):
         # Other scripts still drop out.
         self.assertIsNone(build_only_command(Command("store-free host scan", ["./scripts/check-store-free-hosts.sh"])))
 
+    def test_a_rust_bump_renders_the_rust_reference(self) -> None:
+        # The docs publish renders the Rust reference from rustdoc JSON, whose
+        # format can change with Rust; a bump renders it before main does.
+        render = ["python3", "scripts/docs-markdown.py", "--skip-typescript", "--skip-python"]
+        for path in ("rust-toolchain.toml", "scripts/rustdoc_markdown.py", ".github/workflows/docs-publish.yml"):
+            with self.subTest(path=path):
+                p = plan(path)
+                self.assertTrue(p.params("api_docs")["rust_markdown"])
+                api_docs = [c.argv for _, c in planned_commands(artifact(p), "api_docs", CTX)]
+                self.assertEqual(api_docs, [["./scripts/generate-api-docs.sh", "--check", "--all"], render])
+                self.assertIsNone(build_only_command(Command("Rust reference as Markdown", render)))
+        # Other full-suite causes leave it to the publish.
+        for path in ("Cargo.lock", ".tool-versions"):
+            with self.subTest(path=path):
+                self.assertNotIn("rust_markdown", plan(path).params("api_docs"))
+
     def draft_artifact(self, *paths: str, force_full: bool = False) -> dict:
         return resolve(
             base=None,
