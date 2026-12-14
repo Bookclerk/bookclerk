@@ -25,6 +25,11 @@ SESSION_MINUTES = "30"
 SESSIONS_PER_HOUR = "3"
 SIGNINS_PER_SESSION = "5"
 SIGNINS_PER_DAY = "10"
+# Discord alerts for new sessions (src/alerts.ts): at most this many per UTC
+# hour; 0 turns them off. They go out only when the DISCORD_WEBHOOK_URL
+# secret is set (`npx wrangler secret put DISCORD_WEBHOOK_URL`), and the
+# deploy never sets or removes it.
+DISCORD_ALERTS_PER_HOUR = "30"
 
 # Sessions, the daily budget and rate counters. No id: wrangler creates the
 # database on the first deploy, and the deploy workflow then applies

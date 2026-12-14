@@ -384,6 +384,50 @@ describe("launch and admission", () => {
     assert.equal(res.status, 403);
   });
 
+  it("sends one Discord alert per admitted session after the response, naming no visitor", async () => {
+    const hook = "https://discord.com/api/webhooks/1/tok";
+    const env = makeEnv({ DISCORD_WEBHOOK_URL: hook });
+    const base = makeDeps();
+    const posts: string[] = [];
+    const later: Array<Promise<unknown>> = [];
+    const deps: TestDeps = {
+      ...base,
+      fetch: async (url, init) => {
+        if (url !== hook) return base.fetch(url, init);
+        posts.push(String(init.body));
+        return new Response(null, { status: 204 });
+      },
+      waitUntil: (work) => later.push(work),
+    };
+    const res = await handle(
+      new Request(`${ORIGIN}/_demo/start`, {
+        method: "POST",
+        headers: {
+          Origin: ORIGIN,
+          "Content-Type": "application/x-www-form-urlencoded",
+          "CF-Connecting-IP": "203.0.113.7",
+          "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
+        },
+        body: "cf-turnstile-response=token123",
+      }),
+      env,
+      deps,
+    );
+    assert.equal(res.status, 303);
+    assert.equal(later.length, 1, "the alert waits for after the response");
+    await Promise.all(later);
+    assert.equal(posts.length, 1);
+    const text = (JSON.parse(posts[0]!) as { content: string }).content;
+    assert.match(text, /pt-BR/);
+    assert.match(text, /Running now: 1 of 20/);
+    assert.doesNotMatch(text, /203\.0\.113\.7/);
+    // A second session counts toward the hour's alerts too.
+    await startSession(env, deps, "198.51.100.1");
+    await Promise.all(later);
+    assert.equal(posts.length, 2);
+    assert.match((JSON.parse(posts[1]!) as { content: string }).content, /Running now: 2 of 20/);
+  });
+
   it("limits sessions per address per hour", async () => {
     const env = makeEnv();
     const deps = makeDeps();

@@ -104,6 +104,14 @@ export interface Env {
    * is sent.
    */
   USAGE?: UsageService;
+  /**
+   * Discord webhook URL (secret). When set, each new session posts one
+   * alert there with the visitor's country and languages (src/alerts.ts);
+   * without it nothing is sent.
+   */
+  DISCORD_WEBHOOK_URL?: string;
+  /** Most Discord alerts per UTC hour, as decimal text; 0 turns them off. */
+  DISCORD_ALERTS_PER_HOUR?: string;
   /** Sessions that may run at once, as decimal text. */
   MAX_LIVE_SESSIONS?: string;
   /** Visitor-hours per UTC day, as decimal text. */

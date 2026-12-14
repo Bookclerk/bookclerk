@@ -262,6 +262,52 @@ seconds, is logged and dropped. The dashboard's Demo page shows live runs
 and the daily trends (see
 [`docs/server/diagnostics.md`](../../docs/server/diagnostics.md#hosted-demo-runs)).
 
+## Discord alerts
+
+With the `DISCORD_WEBHOOK_URL` secret set, the Worker posts one message
+to that Discord webhook for each session it admits (`src/alerts.ts`), so
+maintainers see the demo being used as it happens and which languages its
+visitors read. A message looks like this:
+
+```text
+New demo session · 🇧🇷 Brazil
+Languages: Brazilian Portuguese (pt-BR), Portuguese (pt), English (en)
+Running now: 2 of 20 · ends in 30 minutes
+Version: 0e336e04b30c
+```
+
+- **Country** is the one Cloudflare places the request in
+  (`request.cf.country`), with `Unknown country` and `Tor network` for its
+  `XX` and `T1`.
+- **Languages** are the first three tags of the browser's
+  `Accept-Language`, by weight, parsed strictly (`acceptedLanguages`).
+- **Ends** is a Discord timestamp, so each reader sees their own time.
+
+The message names no visitor: no address, session, cookie or run ID, and
+it asks Discord to ping no one. It is sent after the redirect to the
+waiting page (`ctx.waitUntil`), so it never holds the visitor up; a
+refused or failed post, or one slower than five seconds, is logged and
+dropped. At most `DISCORD_ALERTS_PER_HOUR` alerts go out per UTC hour (30
+by default, counted in the `rate` table; 0 turns them off), and the hour's
+last one says so. A session starts only after Turnstile and the admission
+limits above, so the alerts can't outrun them.
+
+To turn alerts on, create a webhook in the Discord channel's
+**Integrations** settings and store its URL as a Worker secret, from this
+directory with the deploy account's credentials:
+
+```bash
+npx wrangler secret put DISCORD_WEBHOOK_URL
+```
+
+Wrangler reads the value from the prompt, so it stays out of the shell's
+history. The deploy workflow never sets or removes this secret, so it
+survives redeploys; a Worker on another Cloudflare account needs it set
+there too. `npx wrangler secret delete DISCORD_WEBHOOK_URL` turns the
+alerts off again. A value that is not a Discord webhook URL
+(`https://discord.com/api/webhooks/…`) sends nothing and logs that it was
+refused, never the value.
+
 ## Deploying
 
 `.github/workflows/demo-deploy.yml` deploys on demo changes to `main`, on

@@ -2,7 +2,8 @@
 // the route check, the launch form, the visitor's cookies, the sign-in page
 // routing, the container's Set-Cookie lines
 // and JSON answers, Turnstile's verdict, and the live status socket's
-// handshake and messages. Each replays its seed corpus
+// handshake and messages, and the language and country a new-session
+// alert names. Each replays its seed corpus
 // under corpus/<name>/ and runs seeded mutation fuzzing, checking every
 // result against an oracle written without the module's helpers.
 
@@ -27,6 +28,13 @@ import {
   siteverifyPassed,
 } from "../src/inputs.ts";
 import { liveCommand, liveRequest } from "../src/live.ts";
+import {
+  acceptedLanguages,
+  MAX_ACCEPT_LANGUAGE_CHARS,
+  MAX_LANGUAGES,
+  MAX_TAG_CHARS,
+  requestCountry,
+} from "../src/alerts.ts";
 import {
   routedSession,
   SIGN_IN_PAGE_SECONDS,
@@ -214,6 +222,99 @@ function mapSignInStore(): SignInPageStore & {
       return row !== undefined && row.expiresAt > now ? row.id : null;
     },
   };
+}
+
+/**
+ * Whether a character code is an ASCII letter.
+ *
+ * @param c - Character code.
+ * @returns True for A–Z or a–z.
+ */
+function isLetter(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+/**
+ * Whether a character code is an ASCII digit.
+ *
+ * @param c - Character code.
+ * @returns True for 0–9.
+ */
+function isDigit(c: number): boolean {
+  return c >= 48 && c <= 57;
+}
+
+/**
+ * Oracle: strips spaces and tabs from both ends, character by character.
+ *
+ * @param s - Text.
+ * @returns Trimmed text.
+ */
+function trimOws(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && (s[a] === " " || s[a] === "\t")) a++;
+  while (b > a && (s[b - 1] === " " || s[b - 1] === "\t")) b--;
+  return s.slice(a, b);
+}
+
+/**
+ * Oracle: a language range's subtags, or null unless the first is 1–8
+ * letters and each later one 1–8 letters or digits.
+ *
+ * @param tag - Candidate tag.
+ * @returns Subtags.
+ */
+function oracleSubtags(tag: string): string[] | null {
+  const subs: string[] = [];
+  let cur = "";
+  for (let i = 0; i <= tag.length; i++) {
+    if (i === tag.length || tag[i] === "-") {
+      if (cur.length < 1 || cur.length > 8) return null;
+      subs.push(cur);
+      cur = "";
+      continue;
+    }
+    const c = tag.charCodeAt(i);
+    if (!(isLetter(c) || (subs.length > 0 && isDigit(c)))) return null;
+    cur += tag[i];
+  }
+  return subs;
+}
+
+/**
+ * Oracle: a qvalue after `q=`, or null.
+ *
+ * @param v - Text after `q=`.
+ * @returns The weight.
+ */
+function oracleQvalue(v: string): number | null {
+  if (v.length === 0 || v.length > 5) return null;
+  if (v[0] !== "0" && v[0] !== "1") return null;
+  if (v.length === 1) return Number(v);
+  if (v[1] !== ".") return null;
+  for (const ch of v.slice(2)) {
+    if (!isDigit(ch.charCodeAt(0))) return null;
+    if (v[0] === "1" && ch !== "0") return null;
+  }
+  return Number(v);
+}
+
+/**
+ * Oracle: the conventional case of a tag's subtags.
+ *
+ * @param subs - Subtags.
+ * @returns The tag.
+ */
+function oracleCase(subs: string[]): string {
+  return subs
+    .map((p, i) => {
+      const letters = [...p].every((ch) => isLetter(ch.charCodeAt(0)));
+      if (i > 0 && p.length === 4 && letters) return p[0]!.toUpperCase() + p.slice(1).toLowerCase();
+      if (i > 0 && p.length === 2 && letters) return p.toUpperCase();
+      return p.toLowerCase();
+    })
+    .join("-");
 }
 
 describe("demo input boundaries", () => {
@@ -827,6 +928,63 @@ describe("demo input boundaries", () => {
         const frame = new ArrayBuffer(bytes.byteLength);
         new Uint8Array(frame).set(bytes);
         assert.equal(liveCommand(frame), null, label);
+      },
+    );
+  });
+  it("Accept-Language yields at most three distinct well-formed tags by weight", () => {
+    fuzz(
+      "accept_language",
+      [",", ";", "q=", "Q=0.5", ";q=0", ";q=1", ";q=0.999", "-", "*", " ", "\t", "en", "DE", "x"],
+      (input, label) => {
+        const expected: Array<{ tag: string; w: number }> = [];
+        if (input.length <= MAX_ACCEPT_LANGUAGE_CHARS) {
+          const seen: string[] = [];
+          for (const entry of input.split(",")) {
+            const segs = entry.split(";").map(trimOws);
+            if (segs.length > 2) continue;
+            const tag = segs[0]!;
+            const subs = tag.length <= MAX_TAG_CHARS ? oracleSubtags(tag) : null;
+            if (!subs) continue;
+            let w: number | null = 1;
+            if (segs.length === 2) {
+              const seg = segs[1]!;
+              w =
+                (seg[0] === "q" || seg[0] === "Q") && seg[1] === "="
+                  ? oracleQvalue(seg.slice(2))
+                  : null;
+            }
+            if (w === null || w === 0 || seen.includes(tag.toLowerCase())) continue;
+            seen.push(tag.toLowerCase());
+            expected.push({ tag: oracleCase(subs), w });
+          }
+        }
+        const want = expected
+          .map((e, i) => ({ ...e, i }))
+          .sort((a, b) => (a.w !== b.w ? b.w - a.w : a.i - b.i))
+          .slice(0, MAX_LANGUAGES)
+          .map((e) => e.tag);
+        const got = acceptedLanguages(input);
+        assert.deepEqual(got, want, label);
+        for (const tag of got) assert.ok(tag.length <= MAX_TAG_CHARS, label);
+      },
+    );
+    assert.deepEqual(acceptedLanguages(null), []);
+  });
+
+  it("country reader takes only a two-character Cloudflare country code", () => {
+    fuzz(
+      "cf_country",
+      ['"', "{", "}", "[", "]", ":", ",", '"country"', '"US"', '"T1"', '"xx"', "null", "1"],
+      (input, label) => {
+        const v = parseOrUndefined(input);
+        const c = plainObject(v) ? v.country : undefined;
+        const ok =
+          typeof c === "string" &&
+          c.length === 2 &&
+          c.charCodeAt(0) >= 65 &&
+          c.charCodeAt(0) <= 90 &&
+          ((c.charCodeAt(1) >= 65 && c.charCodeAt(1) <= 90) || isDigit(c.charCodeAt(1)));
+        assert.equal(requestCountry(v), ok ? c : null, label);
       },
     );
   });

@@ -2,7 +2,7 @@
 // request handler and sweep from app.ts, and the container class from
 // session.ts, which Cloudflare binds as SESSIONS.
 
-import { handle, sweep } from "./app.ts";
+import { DEFAULT_DEPS, handle, sweep } from "./app.ts";
 import type { Env } from "./env.ts";
 
 export { DemoSession } from "./session.ts";
@@ -13,10 +13,11 @@ export default {
    *
    * @param request - The request.
    * @param env - Worker env.
+   * @param ctx - Lets the new-session alert be sent after the response.
    * @returns The response.
    */
-  fetch(request: Request, env: Env): Promise<Response> {
-    return handle(request, env);
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return handle(request, env, { ...DEFAULT_DEPS, waitUntil: (work) => ctx.waitUntil(work) });
   },
 
   /**
