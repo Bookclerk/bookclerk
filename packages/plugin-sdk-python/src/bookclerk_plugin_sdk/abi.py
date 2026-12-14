@@ -896,6 +896,10 @@ class Bindings(TypedDict):
             `head`, `list`, `get`, `put` (not staged) and `delete` (every other
             `Destination` method answers `unsupported`). Empty when the manifest
             declares none or the operator has not mapped a binding.
+        metricsDatasets: Named `[[metrics.datasets]]` bindings: each writes custom
+            metrics data points into one dataset (Workers Analytics Engine's
+            `writeDataPoint`). Empty when the manifest declares none or the operator did
+            not grant the binding.
     """
 
     config: ExtensibleConfig
@@ -916,6 +920,7 @@ class Bindings(TypedDict):
     hostEnv: list[HostValue]
     hostFiles: list[HostValue]
     buckets: list[NamedBucket]
+    metricsDatasets: list[NamedMetricsDataset]
 
 
 class HostValue(TypedDict):
@@ -2852,6 +2857,42 @@ class NamedBucket(TypedDict):
 
     name: str
     bucket: NotRequired[Destination | None]
+
+
+class MetricsDataset(Protocol):
+    """`[[metrics.datasets]]` binding: writes custom metrics data points.
+    The host checks each point against the `maxDataPoint*` limits, keeps an
+    equitable sample past `dataPointsPerMinute`, and aggregates the kept
+    points into OTLP metrics named `<dataset>.<double name>` with the blobs
+    as attributes. Points are written only while observability collects
+    metrics; otherwise the call succeeds and keeps nothing.
+    """
+
+    async def write_data_points(self, points: list[DataPoint]) -> WriteDataPointsReply:
+        """Write data points, in order. A point past a per-point limit refuses
+        the whole call (`invalid_params`) and writes none; points past
+        `maxDataPointsPerInvocation` refuse it with `limit_exceeded`.
+
+        Args:
+            points: Points to write, at most `maxDataPointsPerInvocation`.
+
+        Returns:
+            ``WriteDataPointsReply``
+        """
+        ...
+
+
+class NamedMetricsDataset(TypedDict):
+    """One metrics dataset binding delivered on `Bindings.metricsDatasets`.
+
+    Attributes:
+        name: Binding name from `plugin.toml` `[[metrics.datasets]]`.
+        dataset: The dataset's writer. Null when the guest does not export this
+            capability.
+    """
+
+    name: str
+    dataset: NotRequired[MetricsDataset | None]
 
 
 class NamedKv(TypedDict):
@@ -7621,6 +7662,118 @@ NotifyRaiseReply = Union[
 """Result union of `NotificationRaiser.raise`."""
 
 
+class DataPoint(TypedDict):
+    """One data point, shaped like Workers Analytics Engine's
+    `writeDataPoint({ blobs, doubles, indexes })`.
+
+    Attributes:
+        blobs: Dimensions, `blob1` onwards; at most `maxDataPointBlobs`, together at
+            most `maxDataPointBlobBytes`.
+        doubles: Numeric values, `double1` onwards; at most `maxDataPointDoubles`, each
+            finite.
+        indexes: The sampling key; at most `maxDataPointIndexes`, at most
+            `maxDataPointIndexBytes`.
+    """
+
+    blobs: list[DataPointValue]
+    doubles: list[float]
+    indexes: list[DataPointValue]
+
+
+class DataPointValueNull(TypedDict):
+    """``DataPointValue`` member ``null``.
+
+    No value (JavaScript `null`).
+
+    Attributes:
+        kind: Always ``"null"``.
+    """
+
+    kind: Literal["null"]
+
+
+class DataPointValueText(TypedDict):
+    """``DataPointValue`` member ``text``.
+
+    A UTF-8 string.
+
+    Attributes:
+        kind: Always ``"text"``.
+        value: A UTF-8 string.
+    """
+
+    kind: Literal["text"]
+    value: str
+
+
+class DataPointValueBytes(TypedDict):
+    """``DataPointValue`` member ``bytes``.
+
+    Bytes (JavaScript `ArrayBuffer`).
+
+    Attributes:
+        kind: Always ``"bytes"``.
+        value: Bytes (JavaScript `ArrayBuffer`).
+    """
+
+    kind: Literal["bytes"]
+    value: bytes
+
+
+DataPointValue = Union[
+    DataPointValueNull,
+    DataPointValueText,
+    DataPointValueBytes,
+]
+"""One blob or index of a `DataPoint`."""
+
+
+class DataPointsWritten(TypedDict):
+    """Success payload of `MetricsDataset.writeDataPoints`.
+
+    Attributes:
+        accepted: Points accepted: kept, sampled out, or dropped because metrics are
+            off.
+    """
+
+    accepted: int
+
+
+class WriteDataPointsReplyOk(TypedDict):
+    """``WriteDataPointsReply`` member ``ok``.
+
+    The points were accepted.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: The points were accepted.
+    """
+
+    kind: Literal["ok"]
+    value: DataPointsWritten
+
+
+class WriteDataPointsReplyErr(TypedDict):
+    """``WriteDataPointsReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+WriteDataPointsReply = Union[
+    WriteDataPointsReplyOk,
+    WriteDataPointsReplyErr,
+]
+"""Result union of `MetricsDataset.writeDataPoints`."""
+
+
 class AiModel(TypedDict):
     """One model an `ai` plugin serves.
 
@@ -11205,6 +11358,8 @@ __all__ = [
     "NamedQueue",
     "KvNamespace",
     "NamedBucket",
+    "MetricsDataset",
+    "NamedMetricsDataset",
     "NamedKv",
     "Sockets",
     "SocketHandler",
@@ -11457,6 +11612,15 @@ __all__ = [
     "NotifyRaiseReplyOk",
     "NotifyRaiseReplyErr",
     "NotifyRaiseReply",
+    "DataPoint",
+    "DataPointValueNull",
+    "DataPointValueText",
+    "DataPointValueBytes",
+    "DataPointValue",
+    "DataPointsWritten",
+    "WriteDataPointsReplyOk",
+    "WriteDataPointsReplyErr",
+    "WriteDataPointsReply",
     "AiModel",
     "AiModelList",
     "AiModelsReplyOk",

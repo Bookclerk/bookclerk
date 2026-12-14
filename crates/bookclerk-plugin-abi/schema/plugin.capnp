@@ -163,6 +163,27 @@ const maxObservabilityHotSkipKeys :UInt32 = 16;
 const maxObservabilityQueryExtraTables :UInt32 = 96;
 # Most `ObservabilityQuery.skipKeys` (32 stores' `skipKeys`).
 const maxObservabilityQuerySkipKeys :UInt32 = 512;
+# Most blobs one `DataPoint` carries (Workers Analytics Engine's limit).
+const maxDataPointBlobs :UInt32 = 20;
+# Most doubles one `DataPoint` carries (Workers Analytics Engine's limit).
+const maxDataPointDoubles :UInt32 = 20;
+# Most indexes one `DataPoint` carries (Workers Analytics Engine's limit).
+const maxDataPointIndexes :UInt32 = 1;
+# Largest total size of one `DataPoint`'s blobs, in bytes (16 KiB).
+const maxDataPointBlobBytes :UInt32 = 16384;
+# Largest `DataPoint` index, in bytes.
+const maxDataPointIndexBytes :UInt32 = 96;
+# Most data points one invocation may write across all its
+# `MetricsDataset` bindings; later writes answer `limit_exceeded`.
+const maxDataPointsPerInvocation :UInt32 = 250;
+# Most data points a plugin instance keeps in a minute before the host
+# samples them (equitably per index, each kept point weighted by its
+# sample interval, as Workers Analytics Engine does).
+const dataPointsPerMinute :UInt32 = 1000;
+# Most distinct blob combinations one dataset keeps per metrics interval;
+# further combinations fold into one series marked
+# `otel.metric.overflow = true`.
+const maxDatasetSeries :UInt32 = 1000;
 # How a store's `invalid_params` message starts when it cannot read the
 # `ObservabilityQuery.extraRows` another replica handed over; the host
 # then asks again without them and names those replicas partial.
@@ -848,6 +869,11 @@ struct Bindings {
   # `Destination` method answers `unsupported`). Empty when the manifest
   # declares none or the operator has not mapped a binding.
   buckets @17 :List(NamedBucket);
+  # Named `[[metrics.datasets]]` bindings: each writes custom metrics data
+  # points into one dataset (Workers Analytics Engine's `writeDataPoint`).
+  # Empty when the manifest declares none or the operator did not grant
+  # the binding.
+  metricsDatasets @18 :List(NamedMetricsDataset);
 }
 
 # One read-only value the host hands a guest: a `HOST_ENV` variable or a
@@ -1723,6 +1749,29 @@ struct NamedBucket {
   name @0 :Text;
   # The destination's objects under the operator's prefix.
   bucket @1 :Destination;
+}
+
+# `[[metrics.datasets]]` binding: writes custom metrics data points.
+# The host checks each point against the `maxDataPoint*` limits, keeps an
+# equitable sample past `dataPointsPerMinute`, and aggregates the kept
+# points into OTLP metrics named `<dataset>.<double name>` with the blobs
+# as attributes. Points are written only while observability collects
+# metrics; otherwise the call succeeds and keeps nothing.
+interface MetricsDataset {
+  # Write data points, in order. A point past a per-point limit refuses
+  # the whole call (`invalid_params`) and writes none; points past
+  # `maxDataPointsPerInvocation` refuse it with `limit_exceeded`.
+  writeDataPoints @0 (
+      points :List(DataPoint)  # Points to write, at most `maxDataPointsPerInvocation`.
+  ) -> (result :WriteDataPointsReply);
+}
+
+# One metrics dataset binding delivered on `Bindings.metricsDatasets`.
+struct NamedMetricsDataset {
+  # Binding name from `plugin.toml` `[[metrics.datasets]]`.
+  name @0 :Text;
+  # The dataset's writer.
+  dataset @1 :MetricsDataset;
 }
 
 # One named durable namespace delivered on `Bindings.kv`.
@@ -4913,6 +4962,48 @@ struct NotifyRaiseReply {
   union {
     # Accepted by the router.
     ok @0 :NotifyRaised;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# One data point, shaped like Workers Analytics Engine's
+# `writeDataPoint({ blobs, doubles, indexes })`.
+struct DataPoint {
+  # Dimensions, `blob1` onwards; at most `maxDataPointBlobs`, together at
+  # most `maxDataPointBlobBytes`.
+  blobs @0 :List(DataPointValue);
+  # Numeric values, `double1` onwards; at most `maxDataPointDoubles`, each
+  # finite.
+  doubles @1 :List(Float64);
+  # The sampling key; at most `maxDataPointIndexes`, at most
+  # `maxDataPointIndexBytes`.
+  indexes @2 :List(DataPointValue);
+}
+
+# One blob or index of a `DataPoint`.
+struct DataPointValue {
+  union {
+    # No value (JavaScript `null`).
+    null @0 :Void;
+    # A UTF-8 string.
+    text @1 :Text;
+    # Bytes (JavaScript `ArrayBuffer`).
+    bytes @2 :Data;
+  }
+}
+
+# Success payload of `MetricsDataset.writeDataPoints`.
+struct DataPointsWritten {
+  # Points accepted: kept, sampled out, or dropped because metrics are off.
+  accepted @0 :UInt32;
+}
+
+# Result union of `MetricsDataset.writeDataPoints`.
+struct WriteDataPointsReply {
+  union {
+    # The points were accepted.
+    ok @0 :DataPointsWritten;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

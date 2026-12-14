@@ -160,6 +160,18 @@ class _CapnpMessage:
             )
         self.write_list_pointer(ptr_word, target, size_code, count)
 
+    def set_f64_list(self, ptr_word: int, values: list[float]) -> None:
+        """Write a ``List(Float64)``, little-endian IEEE 754."""
+        count = len(values)
+        if count == 0:
+            self.write_list_pointer(ptr_word, ptr_word + 1, 5, 0)
+            return
+        target = self.alloc(count)
+        base = target * WORD
+        for i, value in enumerate(values):
+            self._buf[base + i * 8 : base + (i + 1) * 8] = struct.pack("<d", float(value))
+        self.write_list_pointer(ptr_word, target, 5, count)
+
     def set_bool_list(self, ptr_word: int, values: list[bool]) -> None:
         count = len(values)
         if count == 0:
@@ -267,6 +279,9 @@ class _CapnpStruct:
 
     def set_u32_list(self, pointer_index: int, values: list[int]) -> None:
         self.msg.set_uint_list(self.pointer_word(pointer_index), values, 4)
+
+    def set_f64_list(self, pointer_index: int, values: list[float]) -> None:
+        self.msg.set_f64_list(self.pointer_word(pointer_index), values)
 
     def init_struct_list(
         self, pointer_index: int, count: int, data_words: int, pointer_words: int
@@ -473,6 +488,18 @@ class _CapnpReader:
             for i in range(lp.length)
         ]
 
+    def read_f64_list(self, ptr_word: int) -> list[float]:
+        """Read a ``List(Float64)``."""
+        lp = self._list_pointer(ptr_word, 5)
+        if lp is None or lp.length == 0:
+            return []
+        self._visit(lp.target, lp.length)
+        base = self._seg + lp.target * WORD
+        return [
+            struct.unpack("<d", bytes(self._data[base + i * 8 : base + (i + 1) * 8]))[0]
+            for i in range(lp.length)
+        ]
+
     def read_bool_list(self, ptr_word: int) -> list[bool]:
         lp = self._list_pointer(ptr_word, 1)
         if lp is None or lp.length == 0:
@@ -633,6 +660,10 @@ class _StructReader:
     def get_u32_list(self, pointer_index: int) -> list[int]:
         ptr = self.pointer_word(pointer_index)
         return [] if ptr is None else self.reader.read_uint_list(ptr, 4)
+
+    def get_f64_list(self, pointer_index: int) -> list[float]:
+        ptr = self.pointer_word(pointer_index)
+        return [] if ptr is None else self.reader.read_f64_list(ptr)
 
     def get_struct_list(
         self, pointer_index: int, data_words: int, pointer_words: int
