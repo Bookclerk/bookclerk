@@ -84,12 +84,24 @@ runs:
         key: ${{ steps.key.outputs.key }}
         restore-keys: ${{ steps.key.outputs.restore-prefix }}
 
-    # Until this cache has a key of this action's own, start from the
-    # newest one the previous cache action saved: its paths are listed
-    # exactly as that action listed them, which GitHub needs to match it.
-    # Cargo's fingerprints judge its units like any other.
-    - name: Restore the previous action's cache
+    # Until this cache has a key of this action's own (any toolchain or
+    # environment), start from the newest one the previous cache action
+    # saved: its paths are listed exactly as that action listed them, which
+    # GitHub needs to match it. Cargo's fingerprints judge its units like
+    # any other. Once a key of this action exists, this never runs again,
+    # and the previous action's caches expire unused.
+    - name: Look for any cache of this action
+      id: any
       if: steps.current.outputs.cache-hit != 'true' && steps.restore.outputs.cache-matched-key == ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.paths }}
+        key: ${{ steps.key.outputs.any-prefix }}none
+        restore-keys: ${{ steps.key.outputs.any-prefix }}
+        lookup-only: true
+
+    - name: Restore the previous action's cache
+      if: steps.any.outcome == 'success' && steps.any.outputs.cache-matched-key == ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.key.outputs.legacy-paths }}

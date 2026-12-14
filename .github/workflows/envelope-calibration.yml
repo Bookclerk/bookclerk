@@ -60,7 +60,9 @@ jobs:
 
       - uses: ./.github/actions/install-capnproto
 
-      # CI's `release` dependency cache, restored only (docs/contributing/ci.md#caches).
+      # Restores CI's `release` dependency cache when this job's compiler
+      # environment matches the one that saved it; never saves
+      # (docs/contributing/ci.md#caches).
       - name: Restore release dependencies
         uses: ./.github/actions/cargo-cache
         with:

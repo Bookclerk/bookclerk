@@ -128,34 +128,36 @@ def kept_from(data: bytes) -> set[str]:
 class KeyTests(unittest.TestCase):
     """What a key covers."""
 
-    def test_env_digest_covers_build_variables_only(self) -> None:
+    def test_env_digest_covers_the_compiler_environment_only(self) -> None:
         base = {"RUSTFLAGS": "-D warnings", "HOME": "/home/runner", "CI_BUILD_PLAN_DEBUG": "abc"}
-        digest = cc.env_digest(base, ["CI_BUILD_PLAN_DEBUG"], "rustc 1.100.1")
-        self.assertEqual(digest, cc.env_digest({**base, "HOME": "/elsewhere"}, ["CI_BUILD_PLAN_DEBUG"], "rustc 1.100.1"))
-        for change in ({"RUSTFLAGS": "-C opt-level=1"}, {"CARGO_PROFILE_RELEASE_LTO": "thin"}, {"CC": "clang"}, {"CI_BUILD_PLAN_DEBUG": "def"}):
+        digest = cc.env_digest(base, "rustc 1.100.1")
+        for same in ({"HOME": "/elsewhere"}, {"CI_BUILD_PLAN_DEBUG": "def"}, {"CARGO_TERM_QUIET": ""}, {cc.UNITS_DIR_ENV: "/tmp/u"}):
+            with self.subTest(same=same):
+                self.assertEqual(digest, cc.env_digest({**base, **same}, "rustc 1.100.1"))
+        for change in ({"RUSTFLAGS": "-C opt-level=1"}, {"CARGO_PROFILE_RELEASE_LTO": "thin"}, {"CC": "clang"}, {"CFLAGS_x86_64": "-O2"}):
             with self.subTest(change=change):
-                self.assertNotEqual(digest, cc.env_digest({**base, **change}, ["CI_BUILD_PLAN_DEBUG"], "rustc 1.100.1"))
-        self.assertNotEqual(digest, cc.env_digest(base, ["CI_BUILD_PLAN_DEBUG"], "rustc 1.101.0"))
-        # Empty is unset; the units directory is this script's own.
-        self.assertEqual(digest, cc.env_digest({**base, "CARGO_TERM_QUIET": ""}, ["CI_BUILD_PLAN_DEBUG"], "rustc 1.100.1"))
-        self.assertEqual(digest, cc.env_digest({**base, cc.UNITS_DIR_ENV: "/tmp/u"}, ["CI_BUILD_PLAN_DEBUG"], "rustc 1.100.1"))
-        # A value can't pose as another variable.
-        self.assertNotEqual(
-            cc.env_digest({"RUSTA": "1\0RUSTB=2"}, [], ""), cc.env_digest({"RUSTA": "1", "RUSTB": "2"}, [], "")
-        )
+                self.assertNotEqual(digest, cc.env_digest({**base, **change}, "rustc 1.100.1"))
+        self.assertNotEqual(digest, cc.env_digest(base, "rustc 1.101.0"))
+        # Encoded per variable, so a value can't pose as another variable.
+        self.assertNotEqual(cc.env_digest({"RUSTA": '1", "RUSTB": "2'}, ""), cc.env_digest({"RUSTA": "1", "RUSTB": "2"}, ""))
 
-    def test_files_digest_covers_names_and_bytes(self) -> None:
+    def test_contents_digest_covers_files_and_listed_values(self) -> None:
         files = {"Cargo.lock": b"a", "fuzz/Cargo.toml": b"b"}
-        digest = cc.files_digest(files)
-        self.assertEqual(digest, cc.files_digest(dict(reversed(files.items()))))
-        self.assertNotEqual(digest, cc.files_digest({**files, "fuzz/Cargo.toml": b"c"}))
-        self.assertNotEqual(digest, cc.files_digest({"Cargo.lock": b"a", "fuzz/Cargo.tom": b"b"}))
+        plan = {"CI_BUILD_PLAN_DEBUG": "abc"}
+        digest = cc.contents_digest(files, plan)
+        self.assertEqual(digest, cc.contents_digest(dict(reversed(files.items())), plan))
+        self.assertNotEqual(digest, cc.contents_digest({**files, "fuzz/Cargo.toml": b"c"}, plan))
+        self.assertNotEqual(digest, cc.contents_digest({"Cargo.lock": b"a", "fuzz/Cargo.tom": b"b"}, plan))
+        self.assertNotEqual(digest, cc.contents_digest(files, {"CI_BUILD_PLAN_DEBUG": "abd"}))
+        self.assertNotEqual(digest, cc.contents_digest(files, {}))
 
     def test_key_shape(self) -> None:
         key = cc.cache_key("debug-tests", "Windows", "X64", "e" * 16, "f" * 16)
         self.assertEqual(key.key, f"cargo-v1-debug-tests-Windows-X64-{'e' * 16}-{'f' * 16}")
         self.assertEqual(key.restore_prefix, f"cargo-v1-debug-tests-Windows-X64-{'e' * 16}-")
         self.assertTrue(key.key.startswith(key.restore_prefix))
+        self.assertEqual(key.any_prefix, "cargo-v1-debug-tests-Windows-X64-")
+        self.assertTrue(key.restore_prefix.startswith(key.any_prefix))
         self.assertEqual(key.legacy_prefix, "v0-rust-debug-tests-Windows_NT-x64-")
         self.assertEqual(cc.cache_key("debug", "macOS", "ARM64", "e", "f").legacy_prefix, "v0-rust-debug-Darwin-arm64-")
         self.assertEqual(cc.cache_key("lint", "Linux", "X64", "e", "f").legacy_prefix, "v0-rust-lint-Linux-x64-")
@@ -287,6 +289,23 @@ class RunReportingTests(unittest.TestCase):
             log = (units / "units.jsonl").read_bytes()
             self.assertEqual(log.count(b"\n"), 1)
             self.assertEqual(kept_from(log), {os.path.normcase(os.path.normpath("/t/debug/build/a/0123456789abcdef"))})
+
+    @unittest.skipIf(os.name == "nt", "the fake cargo is a POSIX script")
+    def test_a_process_left_running_does_not_hold_the_run(self) -> None:
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "cargo"
+            script.write_text("#!/bin/sh\necho started\nsleep 30 &\nexit 0\n", encoding="utf-8")
+            script.chmod(0o755)
+            env = {**os.environ, cc.UNITS_DIR_ENV: str(root / "units")}
+            started = time.monotonic()
+            with mock.patch.object(cc, "PIPE_DRAIN_SECONDS", 1):
+                code, out = self._run([str(script), "fmt"], env)
+            self.assertEqual(code, 0)
+            self.assertIn("started", out)
+            self.assertLess(time.monotonic() - started, 20)
 
     @unittest.skipIf(os.name == "nt", "the fake cargo is a POSIX script")
     def test_without_a_units_directory_runs_as_is(self) -> None:

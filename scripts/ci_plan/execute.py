@@ -1930,13 +1930,14 @@ BUILD_PLAN_ENV = {"lint": "CI_BUILD_PLAN_LINT", "debug": "CI_BUILD_PLAN_DEBUG", 
 def build_plan_digests(artifact: Mapping[str, Any], workspace: Path) -> dict[str, str]:
     """Digests of what a build-only push compiles into each dependency cache.
 
-    rust-cache keys cover the lockfile, the manifests, the toolchain and the
-    listed environment, not the commands that fill the cache. A change that
-    makes a build-only job compile something new (a command, a feature set,
-    a profile override) would keep the old key: the build-only push finds it
-    saved and skips the build, and every later run compiles the new
-    dependencies cold until the next lockfile change. Carrying these digests
-    in the cache keys re-keys exactly the caches whose builds changed.
+    Cache keys (``scripts/cargo_cache.py``) cover the lockfiles, the
+    manifests, the toolchain and the compiler environment, not the commands
+    that fill the cache. A change that makes a build-only job compile
+    something new (a command, a feature set, a profile override) would keep
+    the old key: the build-only push finds it saved and skips the build, and
+    every later run compiles the new dependencies until the next manifest
+    change. Carrying these digests in the cache keys re-keys exactly the
+    caches whose builds changed.
 
     Args:
         artifact: A build-only, full-suite plan artifact.

@@ -27,11 +27,12 @@ Usage:
 
 ``cargo_cache.py key --name NAME [--env-var NAME ...]``
     Prints ``key=``, ``restore-prefix=``, ``paths=`` and ``legacy-paths=``
-    for ``$GITHUB_OUTPUT``. The key covers the runner OS and architecture,
-    the toolchain this checkout resolves (``rustc -vV``, ``cargo -V``), the
-    Cargo, Rust and C toolchain variables plus the named ones, and every
-    tracked ``Cargo.toml``, ``Cargo.lock``, ``rust-toolchain.toml`` and
-    ``.cargo/config.toml``.
+    for ``$GITHUB_OUTPUT``. The restore prefix covers the runner OS and
+    architecture, the toolchain this checkout resolves (``rustc -vV``,
+    ``cargo -V``) and the Cargo, Rust and C toolchain variables; the full
+    key adds every tracked ``Cargo.toml``, ``Cargo.lock``,
+    ``rust-toolchain.toml`` and ``.cargo/config.toml`` and the named
+    variables.
 
 ``cargo_cache.py run -- CARGO_ARGV...``
     Runs a command; when ``$CI_CARGO_UNITS_DIR`` is set, records the units
@@ -39,8 +40,10 @@ Usage:
     every command this way.
 
 ``cargo_cache.py prune --units DIR --target DIR [--cargo-home DIR]``
-    Prunes as described above. Refuses when the recorded reports name no
-    unit, or the target directory is not one Cargo made.
+    Prunes as described above and prints ``save=true``. Prints
+    ``save=false`` and prunes nothing when no build reported a dependency
+    unit. Refuses when the reports name files outside any unit directory,
+    or the target directory is not one Cargo made.
 
 The message and lockfile readers are sans-IO, so
 ``scripts/tests/test_cargo_cache.py`` replays and mutates the same code the
@@ -59,8 +62,9 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -79,6 +83,8 @@ UNITS_DIR_ENV = "CI_CARGO_UNITS_DIR"
 # units they build are reported too.
 MESSAGE_FORMAT_ENV = "CI_CARGO_MESSAGE_FORMAT"
 MESSAGE_FORMAT = "json-render-diagnostics"
+# How long to keep reading a command's output after it exits.
+PIPE_DRAIN_SECONDS = 30
 # The files every key hashes (git pathspecs).
 KEY_FILE_PATHSPECS = (
     ":(glob)**/Cargo.toml",
@@ -110,33 +116,46 @@ class CacheError(Exception):
 # key
 
 
-def env_digest(environ: Mapping[str, str], extra: Iterable[str], toolchain: str) -> str:
-    """16-hex digest of the toolchain and the build-relevant environment.
+def env_digest(environ: Mapping[str, str], toolchain: str) -> str:
+    """16-hex digest of the toolchain and the compiler environment.
+
+    A change here makes cached units useless (Cargo would rebuild them all),
+    so it is part of the restore prefix.
 
     Args:
-        environ: The process environment.
-        extra: More variable names to hash (the step's `env-vars`).
+        environ: The process environment; only ``ENV_PREFIXES`` variables count.
         toolchain: ``rustc -vV`` and ``cargo -V`` output.
 
     Returns:
         The digest. Empty variables are skipped, as unset ones are.
     """
-    names = set(extra)
     hasher = hashlib.sha256(toolchain.encode())
     for name in sorted(environ):
-        if name == UNITS_DIR_ENV or not environ[name]:
-            continue
-        if name.startswith(ENV_PREFIXES) or name in names:
+        if environ[name] and name.startswith(ENV_PREFIXES):
             hasher.update(json.dumps([name, environ[name]]).encode())
     return hasher.hexdigest()[:16]
 
 
-def files_digest(files: Mapping[str, bytes]) -> str:
-    """16-hex digest of the key files, by repository path and contents."""
+def contents_digest(files: Mapping[str, bytes], values: Mapping[str, str]) -> str:
+    """16-hex digest of what the cache should hold: the key files and listed values.
+
+    A change here leaves most cached units valid, so it is only in the full
+    key: a run restores the newest cache with the same prefix and Cargo
+    rebuilds what changed.
+
+    Args:
+        files: Key files by repository path.
+        values: The variables the step lists in `env-vars` (build plan
+            digests), by name; unset ones as empty.
+
+    Returns:
+        The digest.
+    """
     hasher = hashlib.sha256()
     for name in sorted(files):
         hasher.update(json.dumps(name).encode())
         hasher.update(hashlib.sha256(files[name]).digest())
+    hasher.update(json.dumps(sorted(values.items())).encode())
     return hasher.hexdigest()[:16]
 
 
@@ -147,9 +166,11 @@ class Key:
     #: The full key: saved under, and an exact hit when it exists.
     key: str
     #: Every key of the same cache, OS, architecture, toolchain and
-    #: environment starts with this; the newest such key is restored when
-    #: the full key has not been saved.
+    #: compiler environment starts with this; the newest such key is
+    #: restored when the full key has not been saved.
     restore_prefix: str
+    #: Every key of this script for the same cache, OS and architecture.
+    any_prefix: str
     #: The previous action's prefix for the same cache, OS and architecture
     #: (`v0-rust-<cache>-<os.type()>-<os.arch()>-`).
     legacy_prefix: str
@@ -163,7 +184,7 @@ def cache_key(name: str, os_name: str, arch: str, env: str, files: str) -> Key:
         os_name: ``$RUNNER_OS``.
         arch: ``$RUNNER_ARCH``.
         env: :func:`env_digest`.
-        files: :func:`files_digest`.
+        files: :func:`contents_digest`.
 
     Returns:
         The key.
@@ -175,9 +196,10 @@ def cache_key(name: str, os_name: str, arch: str, env: str, files: str) -> Key:
     for part, allowed in ((name, r"[a-z0-9][a-z0-9-]*"), (os_name, r"[A-Za-z0-9]+"), (arch, r"[A-Za-z0-9_]+")):
         if not re.fullmatch(allowed, part):
             raise CacheError(f"unexpected key part {part!r}")
-    prefix = f"cargo-{KEY_VERSION}-{name}-{os_name}-{arch}-{env}-"
+    any_prefix = f"cargo-{KEY_VERSION}-{name}-{os_name}-{arch}-"
+    prefix = f"{any_prefix}{env}-"
     legacy = f"{LEGACY_PREFIX}-{name}-{LEGACY_OS.get(os_name, os_name)}-{LEGACY_ARCH.get(arch, arch)}-"
-    return Key(prefix + files, prefix, legacy)
+    return Key(prefix + files, prefix, any_prefix, legacy)
 
 
 def _toolchain(workspace: Path) -> str:
@@ -427,19 +449,36 @@ def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], 
     child_env = {**env, MESSAGE_FORMAT_ENV: MESSAGE_FORMAT}
     Path(units_dir).mkdir(parents=True, exist_ok=True)
     out = sys.stdout.buffer
-    with (
-        open(Path(units_dir) / "units.jsonl", "ab") as log,
-        subprocess.Popen(run_argv, cwd=cwd, env=child_env, stdout=subprocess.PIPE) as proc,
-    ):
+    with open(Path(units_dir) / "units.jsonl", "ab") as log:
+        proc = subprocess.Popen(run_argv, cwd=cwd, env=child_env, stdout=subprocess.PIPE)
         assert proc.stdout is not None
-        for line in proc.stdout:
-            if line.startswith(b'{"reason":'):
-                if line.startswith((b'{"reason":"compiler-artifact"', b'{"reason":"build-script-executed"')):
-                    log.write(line if line.endswith(b"\n") else line + b"\n")
-                continue
-            out.write(line)
-            out.flush()
-    return proc.returncode
+        stream = proc.stdout
+
+        def pump() -> None:
+            try:
+                for line in stream:
+                    if line.startswith(b'{"reason":'):
+                        if line.startswith((b'{"reason":"compiler-artifact"', b'{"reason":"build-script-executed"')):
+                            log.write(line if line.endswith(b"\n") else line + b"\n")
+                        continue
+                    out.write(line)
+                    out.flush()
+            except ValueError:
+                pass  # the log closed after the command exited (see below)
+
+        # Read on a thread and stop with the command: a process it leaves
+        # running could hold the pipe open forever.
+        reader = threading.Thread(target=pump, daemon=True)
+        reader.start()
+        returncode = proc.wait()
+        reader.join(timeout=PIPE_DRAIN_SECONDS)
+        if reader.is_alive():
+            print(
+                f"::warning::cargo_cache: `{' '.join(run_argv[:3])}` exited but its output stayed open;"
+                " stopped reading it",
+                flush=True,
+            )
+    return returncode
 
 
 # ---------------------------------------------------------------------------
@@ -447,7 +486,7 @@ def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], 
 
 
 def _rm(path: Path) -> None:
-    def retry(func, target, _info):  # type: ignore[no-untyped-def]
+    def retry(func: Callable[[str], object], target: str, _info: object) -> None:
         # Windows refuses to delete read-only files (git objects, some outputs).
         os.chmod(target, stat.S_IWRITE)
         func(target)
@@ -632,14 +671,15 @@ def main(argv: list[str] | None = None) -> int:
                 args.name,
                 os_name,
                 arch,
-                env_digest(env, args.env_var, _toolchain(ROOT)),
-                files_digest(_key_files(ROOT)),
+                env_digest(env, _toolchain(ROOT)),
+                contents_digest(_key_files(ROOT), {name: env.get(name, "") for name in args.env_var}),
             )
             home = cargo_home(env)
             _write_output(
                 {
                     "key": key.key,
                     "restore-prefix": key.restore_prefix,
+                    "any-prefix": key.any_prefix,
                     "legacy-prefix": key.legacy_prefix,
                     "paths": cache_paths(home, args.target),
                     "legacy-paths": legacy_paths(home, Path(env.get("GITHUB_WORKSPACE") or os.getcwd())),
@@ -656,12 +696,19 @@ def main(argv: list[str] | None = None) -> int:
             logs = sorted(args.units.glob("*.jsonl")) if args.units.is_dir() else []
             for log in logs:
                 parse_units(log.read_bytes(), units)
+            if units.dependency_messages == 0:
+                # Nothing built (the job's builds were all gated off, or it
+                # failed first): there is nothing to carry forward.
+                print("::notice::cargo_cache: no build in this job reported a dependency; not saving")
+                _write_output({"save": "false"})
+                return 0
             kept = kept_units(units)
             stats = prune_target(args.target, kept)
             crates: set[tuple[str, str]] = set()
             for lock in _lockfiles(ROOT):
                 crates |= lock_crates(lock.read_bytes())
             prune_registry(args.cargo_home or cargo_home(os.environ), crates, stats)
+            _write_output({"save": "true"})
             print(
                 f"kept {stats.kept_units} reported units, removed {stats.removed_units} stale units"
                 f" and {stats.removed_other} other outputs; kept {stats.kept_crates} crate files,"

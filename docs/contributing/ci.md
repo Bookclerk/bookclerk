@@ -466,15 +466,16 @@ valid is Cargo's decision, through its fingerprints, never the unit's age.
 A cache saved weeks ago is as good as one saved today for every dependency
 that hasn't changed.
 
-The key is `cargo-v1-<cache>-<OS>-<arch>-<environment>-<files>`:
+The key is `cargo-v1-<cache>-<OS>-<arch>-<environment>-<contents>`:
 
 - The environment digest covers the toolchain this checkout resolves
-  (`rustc -vV` and `cargo -V`), every `CARGO*`, `RUST*`, `CC*`, `CFLAGS*`,
-  `CXX*` and `CMAKE*` variable, and the variables the step lists in
-  `env-vars`.
-- The files digest covers every tracked `Cargo.toml` (its `[profile]`
+  (`rustc -vV` and `cargo -V`) and every `CARGO*`, `RUST*`, `CC*`,
+  `CFLAGS*`, `CXX*` and `CMAKE*` variable. A change there makes every
+  cached unit useless.
+- The contents digest covers every tracked `Cargo.toml` (its `[profile]`
   tables included), `Cargo.lock`, `rust-toolchain.toml` and
-  `.cargo/config.toml`.
+  `.cargo/config.toml`, and the variables the step lists in `env-vars`
+  (the build plan digests below). A change there leaves most units valid.
 
 When the exact key isn't saved, the newest key with the same environment
 digest is restored instead, and Cargo rebuilds only what the change made
@@ -504,16 +505,18 @@ Before saving, the job prunes the cache to what is still in use:
 - Registry crate files and sparse index entries of crates that no tracked
   `Cargo.lock` lists.
 
-The prune refuses to run, and the job fails without saving, when no build
-reported a dependency unit or the reported files are in no unit directory
-(a Cargo layout the script doesn't know).
+When no build in the job reported a dependency (its builds were all gated
+off, or it failed first), nothing is saved. When the reported files are in
+no unit directory (a Cargo layout the script doesn't know), the prune fails
+the job instead of saving an empty cache.
 
-Until a cache has a key of this kind, the action restores the newest cache
-the previous action (`Swatinem/rust-cache`) saved for the same cache name,
-OS and architecture. That action deleted every cached unit older than a
-week whenever its key didn't match exactly, so any change to a manifest
-rebuilt every dependency once main's units were a week old. Its caches
-expire on their own once nothing restores them.
+Until a cache has any key of this kind for its OS and architecture, the
+action restores the newest cache the previous action
+(`Swatinem/rust-cache`) saved for it. That action deleted every cached unit
+older than a week whenever its key didn't match exactly, so once `main`'s
+units were a week old, any change to a manifest rebuilt every dependency
+and the Windows and macOS queue legs ran out of time. Its caches expire on
+their own once nothing restores them.
 
 #### Build plan digests
 
