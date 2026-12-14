@@ -874,15 +874,18 @@ redirects, so the token is only sent to `api.github.com`.
 The tree lands in `target/docs-markdown/out/`:
 
 ```sh
-rustup toolchain install nightly-2025-11-15 --profile minimal
+rustup toolchain install nightly-2026-12-07 --profile minimal
 python3 scripts/docs-markdown.py
 ```
 
 The nightly is pinned because rustdoc's JSON format changes between
-nightlies, and `rustdoc_markdown.py` reads format 56.
+nightlies, and `rustdoc_markdown.py` reads format 61.
 
 - Bump `RUST_NIGHTLY` and `RUST_JSON_FORMAT` in `docs-markdown.py` and the
   workflow together, and adjust the renderer for any change in the format.
+- The nightly still compiles every dependency, so it must be new enough for
+  their `rust-version`: a dependency that needs a newer Rust fails the
+  publish with `use of unstable library feature`. Move the pin forward then.
 - The nightly may predate the workspace's `rust-version`, so the build
   passes `--ignore-rust-version`. It only produces documentation.
 

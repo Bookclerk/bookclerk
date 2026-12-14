@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """rustdoc_markdown.py: types, doc comments, placement and links (offline).
 
-The crates here are small hand-written rustdoc JSON documents in format 56's
+The crates here are small hand-written rustdoc JSON documents in format 61's
 shape, so the tests need no toolchain.
 """
 
@@ -117,7 +117,7 @@ def demo_crate() -> dict[str, Any]:
     index["0"]["inner"]["module"]["items"].append(20)
     return {
         "root": 0,
-        "format_version": 56,
+        "format_version": 61,
         "index": index,
         "paths": {
             "10": {"crate_id": 0, "path": ["demo", "inner", "Mux"], "kind": "struct"},
@@ -135,7 +135,7 @@ def other_crate() -> dict[str, Any]:
     enum with a struct variant that docs link to."""
     return {
         "root": 0,
-        "format_version": 56,
+        "format_version": 61,
         "index": {
             "0": item(0, "other", {"module": {"is_crate": True, "items": [1, 2, 5, 7, 8, 9, 10, 11], "is_stripped": False}}),
             "1": item(1, "Thing", {"struct": {"kind": "unit", "generics": NO_GENERICS, "impls": []}}, docs="A thing; see [`Signal::Hello`] and its [`node`](Signal::Hello::node).", links={"`Signal::Hello`": 12, "Signal::Hello::node": 13}),
@@ -334,10 +334,10 @@ class RenderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="rustdoc-markdown-") as tmp:
             d = Path(tmp)
             (d / "demo.json").write_text(json.dumps(demo_crate()))
-            (d / "old.json").write_text(json.dumps({**other_crate(), "format_version": 55}))
-            self.assertEqual(list(rm.load_crates(d, ["demo", "missing"], 56)), ["demo"])
+            (d / "old.json").write_text(json.dumps({**other_crate(), "format_version": 56}))
+            self.assertEqual(list(rm.load_crates(d, ["demo", "missing"], 61)), ["demo"])
             with self.assertRaises(ValueError):
-                rm.load_crates(d, ["old"], 56)
+                rm.load_crates(d, ["old"], 61)
 
 
 if __name__ == "__main__":

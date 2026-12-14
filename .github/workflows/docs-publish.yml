@@ -68,12 +68,12 @@ jobs:
       - name: Install Rust nightly
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
-          toolchain: nightly-2025-11-15
+          toolchain: nightly-2026-12-07
 
       - name: Check the toolchain pin
         run: |
           set -euo pipefail
-          grep -q '^RUST_NIGHTLY = "nightly-2025-11-15"$' scripts/docs-markdown.py \
+          grep -q '^RUST_NIGHTLY = "nightly-2026-12-07"$' scripts/docs-markdown.py \
             || { echo "::error::nightly pin differs from scripts/docs-markdown.py"; exit 1; }
 
       - name: Install capnproto

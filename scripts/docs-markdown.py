@@ -66,10 +66,11 @@ DEFAULT_OUT = DEFAULT_SCRATCH / "out"
 # cleared. `docs-publish.py` skips it.
 OUTPUT_MARKER = ".bookclerk-docs-markdown"
 
-# rustdoc_markdown.py reads rustdoc JSON format 56, which nightlies emitted
-# between 2025-09 and 2025-11-21. Bump both together.
-RUST_NIGHTLY = "nightly-2025-11-15"
-RUST_JSON_FORMAT = 56
+# rustdoc_markdown.py reads rustdoc JSON format 61, which nightlies have
+# emitted since the Rust 1.99 cycle. Bump both together, and keep the nightly
+# new enough to compile every dependency (lock_api 0.5 needs Rust 1.95).
+RUST_NIGHTLY = "nightly-2026-12-07"
+RUST_JSON_FORMAT = 61
 
 # Markdown-theme options for TypeDoc: no GitHub source links (the docs are
 # read on the site), no per-page package banner or breadcrumbs, no README (the
