@@ -335,7 +335,7 @@ tested that exact commit. So the push run resolves with `--build-only`
   queue run (about 10 of its 18 minutes).
 - The Rust reference render that `api_docs` adds when a pull request
   changes `rust-toolchain.toml` or the docs build is dropped. It builds in
-  its own target folder, which no cache keeps (see
+  its own target folder, which no `ci.yml` cache keeps (see
   [Docs publishing](automation.md#build-the-tree-locally)).
 
 Caches are saved only on `main`, because merge-group refs can't share
