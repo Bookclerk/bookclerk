@@ -31374,13 +31374,21 @@
             }
           },
           "401": {
-            "description": "The caller has no portal identity, or their session ended.",
+            "description": "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).",
             "content": {
               "text/plain": {
                 "schema": {
                   "type": "string"
                 },
                 "example": "Unauthorized"
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
               }
             }
           },
@@ -31530,13 +31538,21 @@
             }
           },
           "401": {
-            "description": "The caller has no portal identity, or their session ended.",
+            "description": "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).",
             "content": {
               "text/plain": {
                 "schema": {
                   "type": "string"
                 },
                 "example": "Unauthorized"
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
               }
             }
           },
@@ -31738,13 +31754,21 @@
             }
           },
           "401": {
-            "description": "The caller has no portal identity, or their session ended.",
+            "description": "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).",
             "content": {
               "text/plain": {
                 "schema": {
                   "type": "string"
                 },
                 "example": "Unauthorized"
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
               }
             }
           },
@@ -31943,13 +31967,21 @@
             }
           },
           "401": {
-            "description": "The caller has no portal identity, or their session ended.",
+            "description": "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).",
             "content": {
               "text/plain": {
                 "schema": {
                   "type": "string"
                 },
                 "example": "Unauthorized"
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
               }
             }
           },
@@ -32111,13 +32143,21 @@
             }
           },
           "401": {
-            "description": "The caller has no portal identity, or their session ended.",
+            "description": "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).",
             "content": {
               "text/plain": {
                 "schema": {
                   "type": "string"
                 },
                 "example": "Unauthorized"
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
               }
             }
           },
@@ -32269,13 +32309,21 @@
             }
           },
           "401": {
-            "description": "The caller has no portal identity, or their session ended.",
+            "description": "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).",
             "content": {
               "text/plain": {
                 "schema": {
                   "type": "string"
                 },
                 "example": "Unauthorized"
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "sign in again"
+                }
               }
             }
           },
