@@ -9,6 +9,7 @@
  */
 
 import { isObject, isRecordLike, type JsonObject } from "./json.ts";
+import { telemetryRefusal } from "./report-telemetry.ts";
 
 /** Largest report body accepted, in bytes (UTF-8, as it arrives). */
 export const MAX_SUBMIT_BYTES = 1024 * 1024;
@@ -76,6 +77,12 @@ export function validateClientPayload(p: unknown): ClientPayload | string {
     }
     if (typeof ev.level === "string" && ev.level.length > 32) return "event level too long";
     if (typeof ev.target === "string" && ev.target.length > 256) return "event target too long";
+  }
+  // The units-of-work section is optional; when sent it must be well formed,
+  // since the dashboard and triage read it (see report-telemetry.ts).
+  if (p.telemetry !== undefined) {
+    const why = telemetryRefusal(p.telemetry);
+    if (why !== null) return `invalid telemetry (${why})`;
   }
   return { ...p, trigger: p.trigger, version: p.version, os: p.os, events: p.events };
 }

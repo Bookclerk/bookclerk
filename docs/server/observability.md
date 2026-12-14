@@ -42,6 +42,10 @@ observability on and name a destination.
 Metric dimensions never carry personal data: no titles, paths, user ids
 or account ids.
 
+Diagnostics reports carry their own 15-minute summary of the same units
+of work, whether or not observability is on (see
+[Units of work](diagnostics.md#units-of-work)).
+
 Everything is redacted before it leaves the host, the same way stderr is.
 Each destination chooses how much (see [Redaction](#redaction)).
 

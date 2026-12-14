@@ -136,6 +136,11 @@ pub struct UploadPayload {
     pub archived_at_unix_ms: u64,
     /// Redacted ring-buffer snapshot (oldest first).
     pub events: Vec<BufferedEvent>,
+    /// Per-minute totals of the units of work of the last 15 minutes and
+    /// the failed and slowest ones, when any ended (see
+    /// [`crate::report_telemetry`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<crate::report_telemetry::ReportTelemetry>,
 }
 
 /// In-memory ring of redacted events plus burst clocks for automatic upload.
@@ -614,6 +619,7 @@ impl DiagnosticsHandle {
                 .to_string(),
             archived_at_unix_ms: unix_now_ms(),
             events: events.clone(),
+            telemetry: crate::report_telemetry::snapshot(),
         };
 
         self.inner.uploads_attempted.fetch_add(1, Ordering::Relaxed);

@@ -33,6 +33,7 @@ import type { SignatureMute } from "./triage-state.ts";
 import type { Proposal } from "./triage-now.ts";
 import type { Env } from "../env.ts";
 import { MAX_SUBMIT_EVENTS } from "../submit.ts";
+import { telemetryOf, windowSeries, type TelemetryUnit } from "../report-telemetry.ts";
 import type { Member } from "./session.ts";
 import { asObject, type JsonObject } from "../json.ts";
 
@@ -1171,6 +1172,7 @@ export function reportPage(d: ReportData): SafeHtml {
           ${fix && (d.regression || fix.after > 0) ? html`<div class="link-item"><span class="chip crit">${d.regression ? "Regression" : "Seen after fix"}</span><span class="fine">${d.regression ? `this report runs ${r.version}, after the fix; ` : ""}${afterFixText(fix)}</span></div>` : ""}
         </div></section>
         ${triagePanel(d)}
+        ${d.stored ? unitsPanel(p) : ""}
         <section class="panel s12"><h2>Event log <span class="note">secrets were redacted on the client before upload</span></h2>
           ${
             d.stored
@@ -1191,6 +1193,89 @@ export function reportPage(d: ReportData): SafeHtml {
         }</tbody></table></div></section>
       </div></div>`,
   });
+}
+
+/** Most series the units-of-work panel lists. */
+const MAX_PANEL_SERIES = 15;
+
+/** Plain names of the unit kinds a report counts. */
+const UNIT_KINDS: Record<string, string> = {
+  request: "Request",
+  job: "Job",
+  event: "Event",
+  scheduled: "Scheduled",
+  plugin_call: "Plugin call",
+};
+
+/**
+ * A unit kind's plain name.
+ *
+ * @param kind - The report's kind (untrusted).
+ * @returns The name, or the kind as sent.
+ */
+function unitKind(kind: string): string {
+  return UNIT_KINDS[kind] ?? kind;
+}
+
+/**
+ * An outcome chip: plain text for `ok`, marked otherwise.
+ *
+ * @param outcome - The report's outcome (untrusted).
+ * @returns The cell content.
+ */
+function outcomeChip(outcome: string): SafeHtml | string {
+  return outcome === "ok" ? "ok" : html`<span class="chip crit">${outcome}</span>`;
+}
+
+/**
+ * Rows of failed or slowest units.
+ *
+ * @param units - The units.
+ * @param empty - Text when there are none.
+ * @returns Table rows.
+ */
+function unitRows(units: readonly TelemetryUnit[], empty: string): SafeHtml | SafeHtml[] {
+  return units.length
+    ? units.map(
+        (u) =>
+          html`<tr><td class="num">${isoTime(u.end_unix_ms).slice(11, 19)}</td><td>${unitKind(u.kind)}</td><td class="mono">${u.op ?? ""}${u.status === undefined ? "" : ` ${u.status}`}</td><td class="mono">${u.plugin ?? ""}</td><td>${outcomeChip(u.outcome)}</td><td class="num">${fmtMs(u.duration_ms)}</td><td class="mono" title="${u.trace_id}">${u.trace_id.slice(0, 8)}</td></tr>`,
+      )
+    : html`<tr><td colspan="7" class="empty">${empty}</td></tr>`;
+}
+
+/**
+ * The units-of-work panel: the report's per-minute totals summed over its
+ * window, and its failed and slowest units with their trace ids (the log
+ * lines of the same trace carry them too). Empty when the report has no
+ * `telemetry` section (older clients) or it is malformed.
+ *
+ * @param payload - The stored report body (untrusted).
+ * @returns The panel, or "".
+ */
+export function unitsPanel(payload: JsonObject): SafeHtml | string {
+  const t = telemetryOf(payload);
+  if (t === null) return "";
+  const first = t.minutes[0]?.start_unix_ms;
+  const last = t.minutes[t.minutes.length - 1]?.start_unix_ms;
+  const span =
+    first === undefined || last === undefined
+      ? "no units in the window"
+      : `${fmtTime(first)} to ${isoTime(last + t.interval_ms).slice(11, 16)} UTC`;
+  const overflow = t.minutes.reduce((n, m) => n + (m.overflow ?? 0), 0);
+  const series = windowSeries(t, MAX_PANEL_SERIES);
+  return html`<section class="panel s12"><h2>Units of work <span class="note">${span}; durations are upper bounds of their bucket</span></h2>
+    <div class="tbl" tabindex="0"><table><thead><tr><th>Kind</th><th>Operation</th><th>Plugin</th><th>Outcome</th><th class="r">Units</th><th class="r">Worst minute p95</th><th class="r">Longest</th><th class="r">Total</th></tr></thead><tbody>${
+      series.length
+        ? series.map(
+            (s) =>
+              html`<tr><td>${unitKind(s.kind)}</td><td class="mono">${s.op ?? ""}${s.status === undefined ? "" : ` ${s.status}`}</td><td class="mono">${s.plugin ?? ""}</td><td>${outcomeChip(s.outcome)}</td><td class="r num">${fmtInt(s.count)}</td><td class="r num">${fmtMs(s.worst_p95_ms)}</td><td class="r num">${fmtMs(s.max_ms)}</td><td class="r num">${fmtMs(s.total_ms)}</td></tr>`,
+          )
+        : html`<tr><td colspan="8" class="empty">No unit of work finished in the window.</td></tr>`
+    }</tbody></table></div>
+    ${overflow > 0 ? html`<p class="fine">${plural(overflow, "more unit")} fell in series past the client's per-minute limit.</p>` : ""}
+    <h3>Failed</h3><div class="tbl" tabindex="0"><table><thead><tr><th>Ended (UTC)</th><th>Kind</th><th>Operation</th><th>Plugin</th><th>Outcome</th><th class="r">Took</th><th>Trace</th></tr></thead><tbody>${unitRows(t.failed, "Every unit ended ok.")}</tbody></table></div>
+    <h3>Slowest</h3><div class="tbl" tabindex="0"><table><thead><tr><th>Ended (UTC)</th><th>Kind</th><th>Operation</th><th>Plugin</th><th>Outcome</th><th class="r">Took</th><th>Trace</th></tr></thead><tbody>${unitRows(t.slowest, "No unit of work finished in the window.")}</tbody></table></div>
+  </section>`;
 }
 
 /**
@@ -1682,6 +1767,7 @@ export function lookupResultPage(v: LookupView): SafeHtml {
         }
         ${fixLine}
       </div></section>
+      ${v.deletedAt === null && v.stored ? unitsPanel(p) : ""}
       <section class="panel s12"><h2>Event log <span class="note">secrets were removed before the report left your computer</span></h2>
         ${
           v.deletedAt !== null

@@ -2291,7 +2291,26 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     and OS (at most 64) are strings, whose `archived_at_unix_ms` is absent
     or a number, and whose `events` is an array of at most 1000 objects
     with no string `message`, `level` or `target` over 8,000, 32 or 256
-    characters. An admitted report equals the parsed body.
+    characters, and whose `telemetry`, when present, is a section the
+    telemetry oracle admits (below). An admitted report equals the parsed
+    body.
+- **Report telemetry section** (`telemetryRefusal` and `telemetryOf` in
+  `report-telemetry.ts`). It is the `telemetry` object inside a submitted
+  report: per-minute totals of the client's units of work and its failed
+  and slowest units, which the dashboard, triage and the MCP server read
+  back.
+  - Test and corpus: `report-telemetry.fuzz.test.ts`,
+    `corpus/report_telemetry/`.
+  - Oracle (`test-support/telemetry-oracle.ts`, shared with the submit
+    test): a section exactly when `interval_ms` is a whole number from 1
+    to 3,600,000, `minutes` holds at most 16 objects with a whole
+    `start_unix_ms`, an optional whole `overflow` and at most 128 series,
+    and `failed` and `slowest` hold at most 64 units each; every row has
+    a `kind` and `outcome` of 1 to 32 characters, an optional `plugin` and
+    `op` of at most 400, an optional status from 100 to 599 and whole
+    durations (a series counts at least one unit), and every unit has a
+    32-digit and a 16-digit lower-case hex id. Admitted sections are
+    totalled over the window and the totals checked against the minutes.
 - **Report lookup body** (`parseLookupInput` in `report-access.ts`). It
   is the body anyone can post to `/lookup` and `/lookup/delete`, as JSON
   or a form, and names the report a code is checked against and whether a

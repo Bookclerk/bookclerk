@@ -30,7 +30,7 @@ import {
   type GitHubConfig,
 } from "./dashboard/github.ts";
 import { escapeHtml, fmtTime, html, isoTime } from "./dashboard/html.ts";
-import { buckets } from "./dashboard/pages.ts";
+import { buckets, unitsPanel } from "./dashboard/pages.ts";
 import { parseIssueReportIds, reportIdOf } from "./dashboard/report-ids.ts";
 import { dashboardFetch, dashboardFiledReportIds } from "./dashboard/routes.ts";
 import { SESSION_COOKIE, createSession } from "./dashboard/session.ts";
@@ -39,6 +39,7 @@ import { indexSubmitted, storeIssue, syncIssueNow, syncIssues } from "./dashboar
 import { applyMute, endMutesReachedBy } from "./dashboard/triage-state.ts";
 import { DemoRuns, demoStats, liveDemoRuns, recordDemoRun, sweepDemoRuns } from "./demo-runs.ts";
 import { makeB2 } from "./test-support/b2.ts";
+import { seed as corpusSeed } from "./test-support/fuzz.ts";
 import { createD1 } from "./test-support/d1.ts";
 import type { DashboardEnv, Env } from "./env.ts";
 import type { B2Access } from "./dashboard/storage.ts";
@@ -369,6 +370,30 @@ describe("html", () => {
       String(html`<p title="${'"><script>'}">${"<b>"}</p>`),
       '<p title="&quot;&gt;&lt;script&gt;">&lt;b&gt;</p>',
     );
+  });
+});
+
+describe("units of work panel", () => {
+  it("lists the busiest series and the failed and slowest units, escaped", () => {
+    const telemetry = JSON.parse(corpusSeed("report_telemetry", "section.json")) as Record<
+      string,
+      unknown
+    >;
+    const out = String(unitsPanel({ telemetry }));
+    assert.match(out, /Units of work/);
+    assert.match(out, /GET \/api\/covers\/\{id\} 503/);
+    assert.match(out, /Plugin call/);
+    assert.match(out, /exceededDeadline/);
+    assert.match(out, /2 more units/);
+    assert.match(out, /title="0123456789abcdef0123456789abcdef">01234567</);
+    const hostile = structuredClone(telemetry) as { failed: { op: string }[] };
+    if (hostile.failed[0]) hostile.failed[0].op = "<script>x</script>";
+    assert.doesNotMatch(String(unitsPanel(hostile as Record<string, unknown>)), /<script>/);
+  });
+
+  it("is empty without a well-formed section", () => {
+    assert.equal(String(unitsPanel({})), "");
+    assert.equal(String(unitsPanel({ telemetry: { minutes: [] } })), "");
   });
 });
 

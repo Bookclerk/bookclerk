@@ -1,0 +1,1 @@
+{"interval_ms": 60000, "minutes": [{"start_unix_ms": 1765710660000, "series": [{"kind": "request", "outcome": "exception", "op": "GET /api/covers/{id}", "status": 503, "count": 36, "total_ms": 110000,

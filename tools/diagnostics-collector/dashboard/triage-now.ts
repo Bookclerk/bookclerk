@@ -15,6 +15,7 @@
  * of it and built plans must give the same proposal on both sides.
  */
 
+import { telemetryOf, triageTelemetry } from "../report-telemetry.ts";
 import { asObject, type JsonObject } from "../json.ts";
 import { REPORT_BLOCK_CLOSE, REPORT_BLOCK_OPEN, TRIAGE_MARKER } from "./report-ids.ts";
 import { defang } from "./summary.ts";
@@ -145,6 +146,7 @@ export function triageItem(reportId: string, fileName: string, stored: unknown):
   const text = (v: unknown, fallback: string | null): string | null =>
     typeof v === "string" ? v : fallback;
   const events = Array.isArray(p.events) ? p.events : [];
+  const telemetry = telemetryOf(p);
   const item = {
     report_id: reportId,
     file_name: fileName,
@@ -156,6 +158,7 @@ export function triageItem(reportId: string, fileName: string, stored: unknown):
     rustc_channel: text(p.rustc_channel, null),
     received_at_unix_ms: typeof s.received_at_unix_ms === "number" ? s.received_at_unix_ms : null,
     event_count: events.length,
+    telemetry: telemetry === null ? null : triageTelemetry(telemetry),
     events: events
       .filter(forTriage)
       .slice(0, EVENT_CAPS.events)
