@@ -511,6 +511,43 @@ pub struct LeftBranch {
     pub owner_notified: bool,
 }
 
+/// Binds a new card to the local user whose own state it keeps in step
+/// with the library's person (`docs/adr/person-state.md`): `preferred`,
+/// the Owner who signed in, or else the only active Owner. A card no Owner
+/// settles keeps no state in step.
+///
+/// # Returns
+///
+/// The bound user, when one was.
+async fn bind_card_person(
+    store: &bookclerk_library::LibraryStore,
+    preferred: Option<i64>,
+    link: &bookclerk_library::control_plane::ClerkLink,
+) -> Option<i64> {
+    let person = match bookclerk_library::control_plane::branch_person(store, preferred).await {
+        Ok(person) => person?,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not name who signed in to the library");
+            return None;
+        }
+    };
+    match bookclerk_library::control_plane::set_clerk_link_person(
+        store,
+        &link.library_id,
+        &link.created_at,
+        Some(person),
+    )
+    .await
+    {
+        Ok(true) => Some(person),
+        Ok(false) => None,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not record who signed in to the library");
+            None
+        }
+    }
+}
+
 /// `POST /api/config/clerk/callback`: redeems the library's code with the
 /// sign-in's verifier, seals the card and starts reading the person's
 /// books. The pending sign-in is ended whatever the outcome; a failed one
@@ -597,6 +634,10 @@ pub async fn post_clerk_callback(
     // (the client gone, or the API deadline) still finishes both once the
     // library has handed over the card.
     let replaces_node = sign_in.replaces_node;
+    let preferred = match caller {
+        UserCaller::User { user_id } => Some(user_id),
+        UserCaller::Operator => None,
+    };
     let finished = bookclerk_config::task::spawn(async move {
         let left_branch = if let Some(node_id) = replaces_node {
             match crate::library_link::leave_link(&state, exchanged.library_id(), Some(&node_id))
@@ -613,7 +654,10 @@ pub async fn post_clerk_callback(
         };
         let store = state.library_snapshot().await;
         match exchanged.record(&store).await {
-            Ok(link) => Ok((link, left_branch)),
+            Ok(mut link) => {
+                link.person_user_id = bind_card_person(&store, preferred, &link).await;
+                Ok((link, left_branch))
+            }
             Err(err) => Err(redeem_failed(&err)),
         }
     });

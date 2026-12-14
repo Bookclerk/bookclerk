@@ -94,6 +94,16 @@ pub struct ClerkLink {
     pub created_at: String,
     /// RFC 3339 time of the last change.
     pub updated_at: String,
+    /// The local user whose own state the card keeps in step with the
+    /// library's person ([`set_clerk_link_person`]); `None` until bound.
+    pub person_user_id: Option<i64>,
+}
+
+/// The person link a library card's own state goes over on this install
+/// (`docs/adr/person-state.md`).
+#[must_use]
+pub fn clerk_card_person_link(library_id: &str) -> String {
+    format!("card:{library_id}")
 }
 
 impl ClerkLink {
@@ -117,6 +127,7 @@ impl From<clerk_links::Model> for ClerkLink {
             state: ClerkLinkState::from_column(&row.state),
             created_at: row.created_at,
             updated_at: row.updated_at,
+            person_user_id: row.person_user_id,
         }
     }
 }
@@ -253,6 +264,8 @@ pub async fn record_clerk_link(
         state: Set(ClerkLinkState::Active.as_str().into()),
         created_at: Set(now.clone()),
         updated_at: Set(now),
+        // Bound by the sign-in afterwards with [`set_clerk_link_person`].
+        person_user_id: Set(None),
     };
     let insert = clerk_links::Entity::insert(row).on_conflict(
         OnConflict::column(clerk_links::Column::LibraryId)
@@ -266,6 +279,7 @@ pub async fn record_clerk_link(
                 clerk_links::Column::State,
                 clerk_links::Column::CreatedAt,
                 clerk_links::Column::UpdatedAt,
+                clerk_links::Column::PersonUserId,
             ])
             .to_owned(),
     );
@@ -274,9 +288,13 @@ pub async fn record_clerk_link(
         .exec_bumped(insert, LiveTopic::Libraries, Bump::Always)
         .await?;
     // A sign-in as another person must not show the previous person's
-    // books, even for the moment before the reader replaces them.
+    // books, even for the moment before the reader replaces them, nor
+    // keep what the previous person's state brought here.
     if previous.is_some_and(|prev| prev.remote_user_id != link.remote_user_id) {
         clear_window_books(store, &link.library_id).await?;
+        store
+            .forget_person_link(&clerk_card_person_link(&link.library_id))
+            .await?;
     }
     load_clerk_link(store, &link.library_id)
         .await?
@@ -399,11 +417,53 @@ pub async fn sign_out_clerk_link(
     {
         clear_window_books(store, library_id).await?;
     }
+    // The person's state stops following the card, and what it brought
+    // here goes with it.
+    store
+        .forget_person_link(&clerk_card_person_link(library_id))
+        .await?;
     if link.is_active() {
         link.state = ClerkLinkState::SignedOut;
         link.updated_at = now;
     }
     Ok(Some(link))
+}
+
+/// Binds the card to the local user whose own state it keeps in step: the
+/// Owner who signed in, or the only active Owner
+/// ([`super::branch_person`]).
+///
+/// # Arguments
+///
+/// * `library_id` - The card's library.
+/// * `created_at` - The sign-in the binding is for: a sign-in that
+///   replaced it since binds nothing.
+/// * `person_user_id` - The local user.
+///
+/// # Returns
+///
+/// Whether the card exists as that sign-in.
+///
+/// # Errors
+///
+/// Returns the write error.
+pub async fn set_clerk_link_person(
+    store: &LibraryStore,
+    library_id: &str,
+    created_at: &str,
+    person_user_id: Option<i64>,
+) -> Result<bool> {
+    let update = clerk_links::Entity::update_many()
+        .col_expr(
+            clerk_links::Column::PersonUserId,
+            Expr::value(person_user_id),
+        )
+        .filter(clerk_links::Column::LibraryId.eq(library_id))
+        .filter(clerk_links::Column::CreatedAt.eq(created_at));
+    let updated = store
+        .exec_bumped(update, LiveTopic::Libraries, Bump::Always)
+        .await?;
+    Ok(updated == 1)
 }
 
 /// Deletes a signed-out link's row, so it leaves the list. Answers false

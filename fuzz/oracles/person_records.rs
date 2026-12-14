@@ -12,7 +12,8 @@
 //!   or `_` and whose time leads the receiver's clock by at most the
 //!   allowed lead; every reference names a catalog id or at least one
 //!   identifier and at most the identifier limit; no record's kind and key
-//!   repeat; positions, ratings and tags are within their limits. These are
+//!   repeat; positions, ratings, tags and wished titles and people are
+//!   within their limits. These are
 //!   checked here rather than through the parser's own rule;
 //! - an accepted batch serializes and parses back to an equal batch.
 
@@ -22,6 +23,7 @@ use bookclerk_node_proto::{
     parse_person_records, PersonState, MAX_BOOKMARK_TITLE_BYTES, MAX_HLC_LEAD_MS,
     MAX_HLC_ORIGIN_BYTES, MAX_PERSON_BATCH_BYTES, MAX_PERSON_MS, MAX_PERSON_RECORDS,
     MAX_PERSON_TAGS, MAX_PERSON_TAG_BYTES, MAX_RATING_TENTHS, MAX_REF_IDENTIFIERS,
+    MAX_WISH_AUTHORS, MAX_WISH_AUTHOR_BYTES, MAX_WISH_TITLE_BYTES,
 };
 
 /// The receiver's clock the oracle parses at, in milliseconds (seeds stay
@@ -152,8 +154,34 @@ pub fn check(data: &[u8]) {
             PersonState::Follow { entity, .. } => {
                 assert_reference(entity.catalog.as_ref(), entity.ids.len());
             }
-            PersonState::Exclusion { work, .. } => {
+            PersonState::Exclusion { work, .. } | PersonState::Held { work, .. } => {
                 assert_reference(work.catalog.as_ref(), work.ids.len());
+            }
+            PersonState::Wish { work, state } => {
+                assert_reference(work.catalog.as_ref(), work.ids.len());
+                if let Some(state) = state {
+                    let plain = |text: &str, max: usize| {
+                        !text.is_empty()
+                            && text.len() <= max
+                            && !text.chars().any(char::is_control)
+                            && text.trim() == text
+                    };
+                    assert!(
+                        plain(&state.title, MAX_WISH_TITLE_BYTES),
+                        "wish title {:?} accepted",
+                        state.title
+                    );
+                    assert!(
+                        state.authors.len() <= MAX_WISH_AUTHORS,
+                        "too many wish authors accepted"
+                    );
+                    for author in &state.authors {
+                        assert!(
+                            plain(author, MAX_WISH_AUTHOR_BYTES),
+                            "wish author {author:?} accepted"
+                        );
+                    }
+                }
             }
         }
         let key = record.record.key().expect("accepted record has a key");

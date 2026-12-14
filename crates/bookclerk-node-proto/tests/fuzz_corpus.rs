@@ -1,4 +1,5 @@
 //! Replays the checked-in `node_frame`, `node_account_bundle`, `person_records`,
+//! `linked_feed`,
 //! `shared_branch_bootstrap`,
 //! `clerk_authorization`, `clerk_authorize`, `clerk_token_request`,
 //! `clerk_token_answer`, `clerk_socket_frame`, `copy_range`, `copy_answer`
@@ -23,6 +24,10 @@ mod bundle_oracle;
 /// The `person_records` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/person_records.rs"]
 mod person_oracle;
+
+/// The `linked_feed` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/linked_feed.rs"]
+mod linked_feed_oracle;
 
 /// The `shared_branch_bootstrap` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/shared_branch_bootstrap.rs"]
@@ -231,6 +236,26 @@ fn person_records_corpus_keeps_every_invariant() {
     }
     assert!(accepted > 0, "no corpus batch parsed");
     assert!(refused > 0, "every corpus batch parsed");
+}
+
+#[test]
+#[allow(clippy::expect_used)]
+fn linked_feed_corpus_keeps_every_invariant() {
+    let (mut accepted, mut refused) = (0usize, 0usize);
+    for path in corpus_files("linked_feed") {
+        let data = std::fs::read(&path).expect("read corpus file");
+        let ok = linked_feed_oracle::check(&data);
+        // A seed's name says whether the list is refused.
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        assert_eq!(ok, !name.ends_with("_refused"), "{name}");
+        if ok {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(accepted > 0, "no corpus list parsed");
+    assert!(refused > 0, "every corpus list parsed");
 }
 
 #[test]

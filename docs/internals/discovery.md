@@ -910,7 +910,7 @@ with a weight:
 | --- | --- |
 | Finished | 3 |
 | Rated four stars or more (three) | 2 (1) |
-| In the library (an account or a branch holds it, with its audio or not) | 0.5 |
+| In the library (an account or a branch holds it, with its audio or not), or held on the patron's linked accounts in another of their libraries ([person records](../adr/person-state.md)) | 0.5 |
 | Listening | The listen's engagement, up to 6 |
 | Open wish | 1.5, or the book's own weight when that is more |
 
@@ -2762,6 +2762,30 @@ recording until a store lists the edition. The wish's `work_key` is derived on r
 identifiers, for display matching only. The global queue ranks with
 **overall / operator** taste plus `wish_count × 40`. Every viewer sees the same
 queue order; Discover personalizes the feed (including wishlist items).
+
+### Picks from linked installs
+
+A person bound on linked installs (a branch and its library, or a
+library card's clerk and its library) gets the other side's Discover
+picks too ([ADR](../adr/person-state.md#linked-recommendations)). The
+dialing side trades stored feeds at most once every 30 minutes per link
+(`person_links.feed_at`), and `bookclerk_discover::linked_feed_for`
+builds what it sends: the person's stored feed as it stands, flattened
+best first, with up to four storefront editions per card of the same
+class as the card's first row, never a request card, and never a card
+back to the install that ranked it.
+
+The receiver (`LibraryStore::store_linked_cards`) resolves each card into
+the shared listing pool as a listing of `library:<origin>` with product id
+`<store>:<product>`, keeping the card's identifiers, store link and
+non-member price, and stores it as the person's candidate under the key
+`linked:<link>|<hops>|<origin>`. Linked candidates count in every seed
+scope, carry the reason "Picked from the stores of …", and resolve their
+purchase hint and store editions to the real store's listing, never the
+`library:` pair. A candidate the sender stops naming is dropped on the
+next exchange and skipped two days after its last one; leaving or
+rebinding the link deletes its candidates. Only hop-1 candidates go on,
+as hop 2 with the receiver's name for their origin.
 
 ### Store feed shelves
 

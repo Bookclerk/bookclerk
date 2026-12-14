@@ -1413,6 +1413,298 @@ async fn leaving_returns_a_held_record_to_the_local_write_it_waited_on() {
 }
 
 #[tokio::test]
+async fn removals_are_swept_after_their_keep_time_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, _) = library(profile, "B0PERSON34").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        sent_progress(&branch, b_user, &b_edition, 120_000).await;
+        branch
+            .delete_playback_progress(b_user, &b_edition)
+            .await
+            .unwrap();
+        outgoing(&branch, "lib-b", "library:lib-l").await;
+        let now = chrono::Utc::now();
+        assert_eq!(
+            branch.sweep_person_tombstones(now).await.unwrap(),
+            0,
+            "{name}"
+        );
+        let later = now + chrono::Duration::days(PERSON_TOMBSTONE_DAYS + 1);
+        assert_eq!(
+            branch.sweep_person_tombstones(later).await.unwrap(),
+            1,
+            "{name}"
+        );
+        assert_eq!(
+            branch.sweep_person_tombstones(later).await.unwrap(),
+            0,
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_daily_reconcile_queues_every_record_again_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, _) = library(profile, "B0PERSON35").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        sent_progress(&branch, b_user, &b_edition, 120_000).await;
+        let page = branch.person_outbox_page("library:lib-l", 0).await.unwrap();
+        assert_eq!(page.records.len(), 1, "{name}");
+        let acked = branch
+            .person_outbox_page("library:lib-l", page.next)
+            .await
+            .unwrap();
+        assert!(acked.records.is_empty(), "{name}");
+        let now = chrono::Utc::now();
+        assert_eq!(
+            branch.reconcile_person_links(now).await.unwrap(),
+            1,
+            "{name}"
+        );
+        let again = branch
+            .person_outbox_page("library:lib-l", page.next)
+            .await
+            .unwrap();
+        assert_eq!(again.records.len(), 1, "{name}: {again:?}");
+        // Not due again within the day.
+        assert_eq!(
+            branch.reconcile_person_links(now).await.unwrap(),
+            0,
+            "{name}"
+        );
+        let next_day = now + chrono::Duration::hours(PERSON_RECONCILE_INTERVAL_HOURS + 1);
+        assert_eq!(
+            branch.reconcile_person_links(next_day).await.unwrap(),
+            1,
+            "{name}"
+        );
+        // Already queued: not queued twice.
+        let queued = branch
+            .person_outbox_page("library:lib-l", page.next)
+            .await
+            .unwrap();
+        assert_eq!(queued.records.len(), 1, "{name}");
+    }
+}
+
+/// The open wishes of `user`'s identities, as (work, status).
+async fn wishes_of(store: &LibraryStore, user: i64) -> Vec<(String, String)> {
+    let rows = bookclerk_db_exec::query_canonical(
+        store.db(),
+        "SELECT r.work_id, r.status FROM title_requests r \
+         JOIN portal_identities p ON p.id = r.identity_id WHERE p.user_id = ? \
+         ORDER BY r.work_id",
+        [Value::from(user)],
+    )
+    .await
+    .unwrap();
+    rows.iter()
+        .map(|row| {
+            (
+                text_col(row, "work_id").unwrap(),
+                text_col(row, "status").unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_wish_and_its_cancel_cross_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, _, b_work) = library(profile, "B0PERSON36").await;
+        let (lib, l_user, _, l_work) = library(profile, "B0PERSON36").await;
+        // A library that does not hold the book places the wish anyway.
+        let (other, o_user, _, _) = library(profile, "B0PERSON37").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        lib.bind_person_link("node:n1", l_user).await.unwrap();
+        other.bind_person_link("node:n2", o_user).await.unwrap();
+        let identity = branch
+            .ensure_local_portal_identity(b_user, None)
+            .await
+            .unwrap();
+        lib.ensure_local_portal_identity(l_user, None)
+            .await
+            .unwrap();
+        other
+            .ensure_local_portal_identity(o_user, None)
+            .await
+            .unwrap();
+        let wish = branch
+            .create_title_request(&crate::NewTitleRequest {
+                uuid: None,
+                identity_id: Some(identity.id),
+                title: "Title B0PERSON36".into(),
+                authors: None,
+                asin: Some("B0PERSON36".into()),
+                isbn: None,
+                notes: None,
+                status: crate::RequestStatus::Open,
+                resolved_edition_id: None,
+                cover_url: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(wish.work_id, b_work, "{name}");
+        let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+        let sent: Vec<PersonRecord> = page
+            .records
+            .into_iter()
+            .filter(|r| r.record.kind() == PersonKind::Wish)
+            .collect();
+        assert_eq!(sent.len(), 1, "{name}: {sent:?}");
+        for (store, link, user) in [(&lib, "node:n1", l_user), (&other, "node:n2", o_user)] {
+            deliver(store, "lib-l", link, user, &sent).await.unwrap();
+            assert_eq!(
+                store.apply_pending_person_records(None).await.unwrap(),
+                1,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            wishes_of(&lib, l_user).await,
+            vec![(l_work.clone(), "open".to_string())],
+            "{name}"
+        );
+        let placed = wishes_of(&other, o_user).await;
+        assert_eq!(placed.len(), 1, "{name}: {placed:?}");
+        // Nothing echoes back.
+        let echo = outgoing(&lib, "lib-l", "node:n1").await;
+        assert!(echo.records.is_empty(), "{name}: {echo:?}");
+
+        branch
+            .update_title_request_status(&wish.uuid, crate::RequestStatus::Cancelled, None)
+            .await
+            .unwrap();
+        let page = outgoing(&branch, "lib-b", "library:lib-l").await;
+        let cancel: Vec<PersonRecord> = page
+            .records
+            .into_iter()
+            .filter(|r| r.record.kind() == PersonKind::Wish)
+            .collect();
+        assert!(cancel[0].record.is_tombstone(), "{name}");
+        deliver(&lib, "lib-l", "node:n1", l_user, &cancel)
+            .await
+            .unwrap();
+        assert_eq!(
+            lib.apply_pending_person_records(None).await.unwrap(),
+            1,
+            "{name}"
+        );
+        assert_eq!(
+            wishes_of(&lib, l_user).await,
+            vec![(l_work.clone(), "cancelled".to_string())],
+            "{name}"
+        );
+    }
+}
+
+/// The works `user` holds in their other libraries, as this one knows.
+async fn held_elsewhere(store: &LibraryStore, user: i64) -> Vec<String> {
+    let mut works: Vec<String> = store
+        .works_held_elsewhere(&[user])
+        .await
+        .unwrap()
+        .into_iter()
+        .collect();
+    works.sort();
+    works
+}
+
+/// The held records `page` carries.
+fn held_records(page: PersonOutboxPage) -> Vec<PersonRecord> {
+    page.records
+        .into_iter()
+        .filter(|r| r.record.kind() == PersonKind::Held)
+        .collect()
+}
+
+#[tokio::test]
+async fn what_a_person_holds_crosses_as_evidence_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, _, _) = library(profile, "B0PERSON38").await;
+        let (lib, l_user, _, l_work) = library(profile, "B0PERSON38").await;
+        let identity = branch
+            .ensure_local_portal_identity(b_user, None)
+            .await
+            .unwrap();
+        branch
+            .link_account(identity.id, "audible", "riley-acct", "audible")
+            .await
+            .unwrap();
+        // Binding the link seeds a held record for what the account holds.
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        lib.bind_person_link("node:n1", l_user).await.unwrap();
+        let sent = held_records(outgoing(&branch, "lib-b", "library:lib-l").await);
+        assert_eq!(sent.len(), 1, "{name}: {sent:?}");
+        assert!(!sent[0].record.is_tombstone(), "{name}");
+        deliver(&lib, "lib-l", "node:n1", l_user, &sent)
+            .await
+            .unwrap();
+        assert_eq!(
+            lib.apply_pending_person_records(None).await.unwrap(),
+            1,
+            "{name}"
+        );
+        assert_eq!(
+            held_elsewhere(&lib, l_user).await,
+            vec![l_work.clone()],
+            "{name}"
+        );
+        // Evidence, never a holding: nothing echoes back, and the
+        // library's own reconcile marks nothing of it.
+        lib.reconcile_person_links(chrono::Utc::now())
+            .await
+            .unwrap();
+        let echo = held_records(outgoing(&lib, "lib-l", "node:n1").await);
+        assert!(echo.is_empty(), "{name}: {echo:?}");
+
+        // The account goes; the next daily pass says so.
+        branch
+            .unlink_account(identity.id, "audible", "riley-acct")
+            .await
+            .unwrap();
+        let page = branch.person_outbox_page("library:lib-l", 0).await.unwrap();
+        let acked = page.next;
+        branch
+            .person_outbox_page("library:lib-l", acked)
+            .await
+            .unwrap();
+        branch
+            .reconcile_person_links(chrono::Utc::now())
+            .await
+            .unwrap();
+        let gone: Vec<PersonRecord> =
+            held_records(outgoing(&branch, "lib-b", "library:lib-l").await)
+                .into_iter()
+                .filter(|r| r.record.is_tombstone())
+                .collect();
+        assert_eq!(gone.len(), 1, "{name}: {gone:?}");
+        deliver(&lib, "lib-l", "node:n1", l_user, &gone)
+            .await
+            .unwrap();
+        lib.apply_pending_person_records(None).await.unwrap();
+        assert!(held_elsewhere(&lib, l_user).await.is_empty(), "{name}");
+    }
+}
+
+#[tokio::test]
 async fn leaving_keeps_a_row_a_newer_record_of_another_key_wrote() {
     for profile in Profile::ALL {
         let name = profile.name();
@@ -1465,5 +1757,60 @@ async fn leaving_keeps_a_row_a_newer_record_of_another_key_wrote() {
             .unwrap()
             .unwrap();
         assert_eq!(progress.position.get(), 300_000, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_idle_card_link_is_let_go_and_keeps_what_it_brought_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, _) = library(profile, "B0PERSON40").await;
+        let (lib, l_user, l_edition, _) = library(profile, "B0PERSON40").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        let link = format!("clerk:{l_user}:lib-b");
+        lib.bind_person_link(&link, l_user).await.unwrap();
+        lib.bind_person_link("node:n9", l_user).await.unwrap();
+        let record = sent_progress(&branch, b_user, &b_edition, 60_000).await;
+        deliver(&lib, "lib-l", &link, l_user, std::slice::from_ref(&record))
+            .await
+            .unwrap();
+        assert_eq!(lib.apply_pending_person_records(None).await.unwrap(), 1);
+        let now = chrono::Utc::now();
+        lib.touch_person_link(&link, now).await.unwrap();
+        // Used within the month: kept.
+        let soon = now + chrono::Duration::days(PERSON_IDLE_LINK_DAYS - 1);
+        assert_eq!(
+            lib.retire_idle_person_links("clerk:", soon).await.unwrap(),
+            0,
+            "{name}"
+        );
+        let later = now + chrono::Duration::days(PERSON_IDLE_LINK_DAYS + 1);
+        assert_eq!(
+            lib.retire_idle_person_links("clerk:", later).await.unwrap(),
+            1,
+            "{name}"
+        );
+        assert!(lib.person_link(&link).await.unwrap().is_none(), "{name}");
+        // Another kind of link is never let go this way.
+        assert!(
+            lib.person_link("node:n9").await.unwrap().is_some(),
+            "{name}"
+        );
+        // What the card brought stays.
+        let progress = lib
+            .playback_progress(l_user, &l_edition)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(progress.position.get(), 60_000, "{name}");
+        // A small page holds at least one record.
+        let page = lib
+            .person_outbox_page_within("node:n9", 0, 1)
+            .await
+            .unwrap();
+        assert_eq!(page.records.len(), 1, "{name}: {page:?}");
     }
 }

@@ -24,14 +24,17 @@
 //!    `clerk_sockets_busy` with `Retry-After`.
 //!
 //! **Serving.** The socket sends `hello` with every [`ClerkTopic`], then
-//! `changed` whenever the matching live topic moves, read exactly as the
+//! `changed` whenever the matching live topic moves (`person` on every
+//! commit to the person tables), read exactly as the
 //! SPA's live socket reads them (the shared revision read every
 //! [`crate::live::POLL_INTERVAL`] and in-process pokes). It answers each
 //! `books` frame, in order, with `books.page` from
 //! [`person_books_page`] for the card's person, or `error`, and each
 //! `copy.grant` with `copy.granted` (the library's copy of that edition
 //! and the token its files are downloaded with, from
-//! `GET /api/copies/v1/{copy_id}/files/{n}`) or `error`; the card is
+//! `GET /api/copies/v1/{copy_id}/files/{n}`) or `error`, and each
+//! `person.push` and `person.pull` as `super::host_person` says (the card's
+//! person's own state, `docs/adr/person-state.md`); the card is
 //! checked again in the library snapshot each answer is read from, and a
 //! card that no longer names that person closes the socket. Nothing on it
 //! claims work, names a node, or reads another person's books.
@@ -53,6 +56,7 @@ use axum::extract::{FromRequestParts as _, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bookclerk_library::commit_signal::{self, CommitTopic};
 use bookclerk_library::control_plane::{
     changed_topics, person_books_page, CopyListing, LiveTopic, OpenedCopy,
 };
@@ -129,7 +133,7 @@ fn refusal(status: StatusCode, error: &str) -> Response {
     path = "/api/clerk/v1/connect",
     security(("clerkToken" = [])),
     responses(
-        (status = 101, description = "Switching to the clerk socket: `hello` and `changed` frames name the topics that changed, each `books` frame is answered with one page of the card's person's books (`books.page`), and each `copy.grant` frame with the library's copy of that edition and a one-hour token for `GET /api/copies/v1/{copy_id}/files/{index}` (`copy.granted`). An ask that is not answered gets an `error` frame instead: `invalid` for a frame the library cannot read, `unavailable` when it cannot answer just now, and for `copy.grant` `not_found` when the person may not take that edition or the library holds no copy of it."),
+        (status = 101, description = "Switching to the clerk socket: `hello` and `changed` frames name the topics that changed, each `books` frame is answered with one page of the card's person's books (`books.page`), each `copy.grant` frame with the library's copy of that edition and a one-hour token for `GET /api/copies/v1/{copy_id}/files/{index}` (`copy.granted`), each `person.push` with `person.applied` once the card's person's records are stored, and each `person.pull` with the records waiting for that clerk (`person.records`). An ask that is not answered gets an `error` frame instead: `invalid` for a frame the library cannot read, `unavailable` when it cannot answer just now, for `copy.grant` `not_found` when the person may not take that edition or the library holds no copy of it, and for `person.push` `refused` when a record breaks a rule."),
         (status = 400, description = "The request does not offer the `bookclerk-clerk.v1` subprotocol (`subprotocol_required`)."),
         (status = 401, description = "No library card, or the card is not signed in (`unauthorized`)."),
         (status = 403, description = "The transport is not allowed (`transport_insecure`), or the card's person must enroll a second factor first (`mfa_enrollment_required`)."),
@@ -291,6 +295,15 @@ async fn answer(state: &AppState, token: &str, person: i64, frame: &[u8]) -> Opt
                 _granted: granted,
             });
         }
+        ClerkFrame::PersonPush { clerk, records } => {
+            super::host_person::clerk_push(&library, person, &clerk, &records).await
+        }
+        ClerkFrame::PersonPull { clerk, cursor } => {
+            super::host_person::clerk_pull(&library, person, &clerk, cursor).await
+        }
+        ClerkFrame::DiscoverFeed { clerk, cards } => {
+            super::host_linked_feed::clerk_feed(state, &library, person, &clerk, &cards).await
+        }
     };
     Some(frame.into())
 }
@@ -323,6 +336,9 @@ async fn run(
     // Baseline and pokes before `hello`, as on the live socket: a change
     // made once the clerk has `hello` is always reported.
     let mut pokes = subscribe_pokes();
+    // A commit to the person tables: the card's person may have records
+    // waiting (`person`).
+    let mut person_commits = commit_signal::subscribe(CommitTopic::Person);
     let mut seen = read_revisions(&state).await;
     let hello = LibraryFrame::Hello {
         topics: ClerkTopic::ALL.into_iter().collect(),
@@ -349,6 +365,13 @@ async fn run(
                     .collect();
                 seen = Some(now);
                 changed
+            }
+            () = person_commits.changed() => {
+                let topics = BTreeSet::from([ClerkTopic::Person]);
+                if !send(&mut tx, text(&LibraryFrame::Changed { topics })).await {
+                    return;
+                }
+                continue;
             }
             poked = pokes.recv() => match poked {
                 Ok(topic) => BTreeSet::from([topic]),

@@ -17,10 +17,25 @@
 //! | library → clerk | `books.page` | `after`, `works`, `next?` | that page ([`WindowWork`]); no `next` on the last page |
 //! | clerk → library | `copy.grant` | `store`, `marketplace?`, `product_id` | ask for the library's copy of the edition that store listing names ([`crate::copy_grant_problem`]) |
 //! | library → clerk | `copy.granted` | `store`, `marketplace?`, `product_id`, `copy_id`, `token`, `expires_in_secs`, `copy`, `files` | the copy may be downloaded ([`ClerkCopy`]) |
-//! | library → clerk | `error` | `code` | a `books` or `copy.grant` frame was not answered ([`ClerkSocketError`]) |
+//! | clerk → library | `person.push` | `clerk`, `records` | records of the card's person's own state that changed on the clerk ([`PersonRecord`], at most [`MAX_CLERK_PERSON_BYTES`] of them) |
+//! | library → clerk | `person.applied` | `applied`, `stale` | the pushed records are stored |
+//! | clerk → library | `person.pull` | `clerk`, `cursor` | the person's records the library has for this clerk, after dropping those up to `cursor` |
+//! | library → clerk | `person.records` | `records`, `cursor`, `more` | those records; `cursor` is the next pull's |
+//! | clerk → library | `discover.feed` | `clerk`, `cards` | the clerk's own Discover feed for the card's person ([`LinkedCard`]), and a request for the library's |
+//! | library → clerk | `discover.cards` | `cards`, `refreshing` | the person's stored feed on the library; `refreshing` when the library is ranking it again |
+//! | library → clerk | `error` | `code` | a `books`, `copy.grant`, person or feed frame was not answered ([`ClerkSocketError`]) |
 //!
 //! Answers come in the order the frames were asked. A page echoes the
 //! `after` it answers and a granted copy echoes its listing.
+//!
+//! The person frames keep the card's person's own state in step
+//! (`docs/adr/person-state.md`): `clerk` names the clerk install (its
+//! library id, [`is_clerk_id`]), so each clerk of one person has its own
+//! queue on the library. The `person` topic says the person's state
+//! changed on the library: pull again. The feed frames trade the
+//! person's Discover picks the same way (`docs/adr/person-state.md`,
+//! *Linked recommendations*): at most every 30 minutes the clerk sends its
+//! own and takes the library's.
 //!
 //! A clerk has no box key, so the copy token is frame text here, where a
 //! node's is sealed: the socket is the card's own connection (TLS, except
@@ -44,7 +59,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     copy_grant_problem, copy_granted_problem, window_page_problem, CopyFile, CopyGrantedFrame,
-    WindowCopy, WindowCursor, WindowWork, MAX_FRAME_BYTES,
+    LinkedCard, PersonRecord, WindowCopy, WindowCursor, WindowWork, MAX_FRAME_BYTES,
+    MAX_LINKED_CARDS, MAX_PERSON_RECORDS,
 };
 
 /// Path of the clerk socket.
@@ -57,8 +73,15 @@ pub const CLERK_SUBPROTOCOL: &str = "bookclerk-clerk.v1";
 pub const CLERK_SOCKET_VERSION: u8 = 1;
 
 /// Largest frame a library accepts from a clerk, in bytes; a `books` frame
-/// is under 120.
-pub const MAX_CLERK_FRAME_BYTES: usize = 4 * 1024;
+/// is under 120, a `person.push` at most [`MAX_CLERK_PERSON_BYTES`] of
+/// records and its envelope.
+pub const MAX_CLERK_FRAME_BYTES: usize = 64 * 1024;
+
+/// Most bytes of records (their JSON) a clerk puts in one `person.push`.
+pub const MAX_CLERK_PERSON_BYTES: usize = 60 * 1024;
+
+/// Longest clerk id, in bytes.
+pub const MAX_CLERK_ID_BYTES: usize = 64;
 
 /// Most topic names one `hello` or `changed` frame may carry, known or not.
 pub const MAX_CLERK_TOPICS: usize = 16;
@@ -75,11 +98,13 @@ pub enum ClerkTopic {
     Library,
     /// The person's stored Discover shelves may have changed.
     Discover,
+    /// The person's own state changed on the library: pull it.
+    Person,
 }
 
 impl ClerkTopic {
     /// Every topic.
-    pub const ALL: [Self; 2] = [Self::Library, Self::Discover];
+    pub const ALL: [Self; 3] = [Self::Library, Self::Discover, Self::Person];
 
     /// The topic's wire name.
     #[must_use]
@@ -87,6 +112,7 @@ impl ClerkTopic {
         match self {
             Self::Library => "library",
             Self::Discover => "discover",
+            Self::Person => "person",
         }
     }
 
@@ -109,6 +135,17 @@ pub fn is_topic_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
+/// True when `id` could name a clerk install: 1 to [`MAX_CLERK_ID_BYTES`]
+/// bytes of ASCII letters, digits, `-` and `_`.
+#[must_use]
+pub fn is_clerk_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_CLERK_ID_BYTES
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Why the library did not answer a `books` or `copy.grant` frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -120,6 +157,9 @@ pub enum ClerkSocketError {
     /// `copy.grant` only: the person may not take that edition, or the
     /// library holds no copy of it. One code for both.
     NotFound,
+    /// `person.push` only: a record breaks a rule of
+    /// [`crate::person_records_problem`].
+    Refused,
 }
 
 /// A copy token as a clerk socket frame carries it: the bearer of the
@@ -222,6 +262,30 @@ pub enum ClerkFrame {
         /// The listing's product id.
         product_id: String,
     },
+    /// `person.push`: records of the card's person's own state.
+    PersonPush {
+        /// The clerk install ([`is_clerk_id`]).
+        clerk: String,
+        /// At most [`MAX_PERSON_RECORDS`] records.
+        records: Vec<PersonRecord>,
+    },
+    /// `person.pull`: the person's records the library has for this
+    /// clerk.
+    PersonPull {
+        /// The clerk install ([`is_clerk_id`]).
+        clerk: String,
+        /// The `cursor` of the last `person.records` the clerk stored; the
+        /// library drops what it sent up to it. Zero for none.
+        cursor: u64,
+    },
+    /// `discover.feed`: the clerk's own Discover feed for the card's
+    /// person, and a request for the library's.
+    DiscoverFeed {
+        /// The clerk install ([`is_clerk_id`]).
+        clerk: String,
+        /// At most [`crate::MAX_LINKED_CARDS`] cards, best first.
+        cards: Vec<LinkedCard>,
+    },
 }
 
 /// A frame from a library to a clerk.
@@ -249,7 +313,31 @@ pub enum LibraryFrame {
     },
     /// `copy.granted`: the copy may be downloaded.
     CopyGranted(Box<ClerkCopy>),
-    /// `error`: a `books` or `copy.grant` frame was not answered.
+    /// `person.applied`: the pushed records are stored.
+    PersonApplied {
+        /// Records newer than what the library held, now applied.
+        applied: u32,
+        /// Records the library already held at that version or newer.
+        stale: u32,
+    },
+    /// `person.records`: the person's records waiting for this clerk.
+    PersonRecords {
+        /// At most [`MAX_PERSON_RECORDS`] records.
+        records: Vec<PersonRecord>,
+        /// What to send as the next pull's `cursor` once these are stored.
+        cursor: u64,
+        /// True when more records wait after these.
+        more: bool,
+    },
+    /// `discover.cards`: the person's stored feed on the library.
+    DiscoverCards {
+        /// At most [`crate::MAX_LINKED_CARDS`] cards, best first.
+        cards: Vec<LinkedCard>,
+        /// True when the library is ranking its feed again.
+        refreshing: bool,
+    },
+    /// `error`: a `books`, `copy.grant`, person or feed frame was not
+    /// answered.
     Error {
         /// Why.
         code: ClerkSocketError,
@@ -278,6 +366,18 @@ struct ClerkWire {
     /// `copy.grant`: the listing's product id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     product_id: Option<String>,
+    /// `person.push` and `person.pull`: the clerk install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clerk: Option<String>,
+    /// `person.push`: the records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    records: Option<Vec<PersonRecord>>,
+    /// `person.pull`: the cursor the clerk last stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<u64>,
+    /// `discover.feed`: the clerk's cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cards: Option<Vec<LinkedCard>>,
 }
 
 /// A library frame as written; every field is checked by
@@ -329,6 +429,27 @@ struct LibraryWire {
     /// `copy.granted`: the copy's files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     files: Option<Vec<CopyFile>>,
+    /// `person.applied`: records applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    applied: Option<u32>,
+    /// `person.applied`: records already held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stale: Option<u32>,
+    /// `person.records`: the records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    records: Option<Vec<PersonRecord>>,
+    /// `person.records`: the next pull's cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<u64>,
+    /// `person.records`: whether more wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    more: Option<bool>,
+    /// `discover.cards`: the library's cards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cards: Option<Vec<LinkedCard>>,
+    /// `discover.cards`: whether the library is ranking its feed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refreshing: Option<bool>,
 }
 
 /// A marketplace as a wire field: absent when empty.
@@ -340,29 +461,50 @@ impl ClerkFrame {
     /// The frame's JSON text, as a clerk sends it.
     #[must_use]
     pub fn encode(&self) -> String {
-        let wire = match self {
-            Self::Books { after } => ClerkWire {
-                v: CLERK_SOCKET_VERSION,
-                kind: "books".into(),
-                after: Some(after.clone()),
-                store: None,
-                marketplace: None,
-                product_id: None,
-            },
+        let mut wire = ClerkWire {
+            v: CLERK_SOCKET_VERSION,
+            kind: String::new(),
+            after: None,
+            store: None,
+            marketplace: None,
+            product_id: None,
+            clerk: None,
+            records: None,
+            cursor: None,
+            cards: None,
+        };
+        match self {
+            Self::Books { after } => {
+                wire.kind = "books".into();
+                wire.after = Some(after.clone());
+            }
             Self::CopyGrant {
                 store,
                 marketplace,
                 product_id,
-            } => ClerkWire {
-                v: CLERK_SOCKET_VERSION,
-                kind: "copy.grant".into(),
-                after: None,
-                store: Some(store.clone()),
-                marketplace: marketplace_field(marketplace),
-                product_id: Some(product_id.clone()),
-            },
-        };
-        // A struct of an integer and strings always serializes.
+            } => {
+                wire.kind = "copy.grant".into();
+                wire.store = Some(store.clone());
+                wire.marketplace = marketplace_field(marketplace);
+                wire.product_id = Some(product_id.clone());
+            }
+            Self::PersonPush { clerk, records } => {
+                wire.kind = "person.push".into();
+                wire.clerk = Some(clerk.clone());
+                wire.records = Some(records.clone());
+            }
+            Self::PersonPull { clerk, cursor } => {
+                wire.kind = "person.pull".into();
+                wire.clerk = Some(clerk.clone());
+                wire.cursor = Some(*cursor);
+            }
+            Self::DiscoverFeed { clerk, cards } => {
+                wire.kind = "discover.feed".into();
+                wire.clerk = Some(clerk.clone());
+                wire.cards = Some(cards.clone());
+            }
+        }
+        // Integers, strings and the derived records always serialize.
         serde_json::to_string(&wire).unwrap_or_default()
     }
 }
@@ -390,6 +532,13 @@ impl LibraryFrame {
             expires_in_secs: None,
             copy: None,
             files: None,
+            applied: None,
+            stale: None,
+            records: None,
+            cursor: None,
+            more: None,
+            cards: None,
+            refreshing: None,
         };
         match self {
             Self::Hello { topics } => {
@@ -417,6 +566,26 @@ impl LibraryFrame {
                 wire.copy = Some(granted.copy.clone());
                 wire.files = Some(granted.files.clone());
             }
+            Self::PersonApplied { applied, stale } => {
+                wire.kind = "person.applied".into();
+                wire.applied = Some(*applied);
+                wire.stale = Some(*stale);
+            }
+            Self::PersonRecords {
+                records,
+                cursor,
+                more,
+            } => {
+                wire.kind = "person.records".into();
+                wire.records = Some(records.clone());
+                wire.cursor = Some(*cursor);
+                wire.more = Some(*more);
+            }
+            Self::DiscoverCards { cards, refreshing } => {
+                wire.kind = "discover.cards".into();
+                wire.cards = Some(cards.clone());
+                wire.refreshing = Some(*refreshing);
+            }
             Self::Error { code } => {
                 wire.kind = "error".into();
                 wire.code = Some(*code);
@@ -435,6 +604,13 @@ impl LibraryFrame {
 /// - `books`: `after`, a string [`WindowCursor`].
 /// - `copy.grant`: `store`, `product_id` and, for a store with
 ///   marketplaces, `marketplace`, passing [`copy_grant_problem`].
+/// - `person.push`: `clerk` ([`is_clerk_id`]) and `records`, at most
+///   [`MAX_PERSON_RECORDS`]; the library checks each record with
+///   [`crate::person_records_problem`] against its clock.
+/// - `person.pull`: `clerk` and `cursor`.
+/// - `discover.feed`: `clerk` and `cards`, at most
+///   [`crate::MAX_LINKED_CARDS`]; the library checks the list with
+///   [`crate::linked_cards_problem`].
 ///
 /// # Arguments
 ///
@@ -458,17 +634,52 @@ pub fn parse_clerk_frame(text: &[u8]) -> Option<ClerkFrame> {
         store,
         marketplace,
         product_id,
+        clerk,
+        records,
+        cursor,
+        cards,
         ..
     } = wire;
+    let listing = store.is_some() || marketplace.is_some() || product_id.is_some();
+    let person = clerk.is_some() || records.is_some() || cursor.is_some() || cards.is_some();
     match kind.as_str() {
         "books" => {
-            if store.is_some() || marketplace.is_some() || product_id.is_some() {
+            if listing || person {
                 return None;
             }
             Some(ClerkFrame::Books { after: after? })
         }
+        "discover.feed" => {
+            if listing || after.is_some() || records.is_some() || cursor.is_some() {
+                return None;
+            }
+            let clerk = clerk.filter(|clerk| is_clerk_id(clerk))?;
+            let cards = cards.filter(|cards| cards.len() <= MAX_LINKED_CARDS)?;
+            Some(ClerkFrame::DiscoverFeed { clerk, cards })
+        }
+        "person.push" | "person.pull" => {
+            if listing || after.is_some() || cards.is_some() {
+                return None;
+            }
+            let clerk = clerk.filter(|clerk| is_clerk_id(clerk))?;
+            if kind == "person.push" {
+                if cursor.is_some() {
+                    return None;
+                }
+                let records = records.filter(|records| records.len() <= MAX_PERSON_RECORDS)?;
+                Some(ClerkFrame::PersonPush { clerk, records })
+            } else {
+                if records.is_some() {
+                    return None;
+                }
+                Some(ClerkFrame::PersonPull {
+                    clerk,
+                    cursor: cursor?,
+                })
+            }
+        }
         "copy.grant" => {
-            if after.is_some() {
+            if after.is_some() || person {
                 return None;
             }
             let (store, product_id) = (store?, product_id?);
@@ -497,6 +708,13 @@ pub fn parse_clerk_frame(text: &[u8]) -> Option<ClerkFrame> {
 /// - `copy.granted`: `store`, `product_id`, `copy_id`, `token`,
 ///   `expires_in_secs`, `copy`, `files` and, for a store with
 ///   marketplaces, `marketplace`, passing [`ClerkCopy::problem`].
+/// - `person.applied`: `applied` and `stale`.
+/// - `person.records`: `records` (at most [`MAX_PERSON_RECORDS`]),
+///   `cursor` and `more`; the clerk checks each record with
+///   [`crate::person_records_problem`] against its clock.
+/// - `discover.cards`: `cards` (at most [`crate::MAX_LINKED_CARDS`]) and
+///   `refreshing`; the clerk checks the list with
+///   [`crate::linked_cards_problem`].
 /// - `error`: a [`ClerkSocketError`] `code`.
 ///
 /// # Arguments
@@ -530,8 +748,22 @@ pub fn parse_library_frame(text: &[u8]) -> Option<LibraryFrame> {
         expires_in_secs,
         copy,
         files,
+        applied,
+        stale,
+        records,
+        cursor,
+        more,
+        cards,
+        refreshing,
         ..
     } = wire;
+    let feed = cards.is_some() || refreshing.is_some();
+    let person = applied.is_some()
+        || stale.is_some()
+        || records.is_some()
+        || cursor.is_some()
+        || more.is_some()
+        || feed;
     let page = after.is_some() || works.is_some() || next.is_some();
     let granted = store.is_some()
         || marketplace.is_some()
@@ -543,7 +775,7 @@ pub fn parse_library_frame(text: &[u8]) -> Option<LibraryFrame> {
         || files.is_some();
     match kind.as_str() {
         "hello" | "changed" => {
-            if page || granted || code.is_some() {
+            if page || granted || person || code.is_some() {
                 return None;
             }
             let topics = known_topics(topics?)?;
@@ -554,7 +786,7 @@ pub fn parse_library_frame(text: &[u8]) -> Option<LibraryFrame> {
             })
         }
         "books.page" => {
-            if topics.is_some() || code.is_some() || granted {
+            if topics.is_some() || code.is_some() || granted || person {
                 return None;
             }
             let (after, works) = (after?, works?);
@@ -564,7 +796,7 @@ pub fn parse_library_frame(text: &[u8]) -> Option<LibraryFrame> {
             Some(LibraryFrame::BooksPage { after, works, next })
         }
         "copy.granted" => {
-            if topics.is_some() || code.is_some() || page {
+            if topics.is_some() || code.is_some() || page || person {
                 return None;
             }
             let granted = ClerkCopy {
@@ -582,8 +814,50 @@ pub fn parse_library_frame(text: &[u8]) -> Option<LibraryFrame> {
             }
             Some(LibraryFrame::CopyGranted(Box::new(granted)))
         }
+        "discover.cards" => {
+            if topics.is_some() || code.is_some() || page || granted {
+                return None;
+            }
+            if applied.is_some() || stale.is_some() || records.is_some() {
+                return None;
+            }
+            if cursor.is_some() || more.is_some() {
+                return None;
+            }
+            let cards = cards.filter(|cards| cards.len() <= MAX_LINKED_CARDS)?;
+            Some(LibraryFrame::DiscoverCards {
+                cards,
+                refreshing: refreshing?,
+            })
+        }
+        "person.applied" => {
+            if topics.is_some() || code.is_some() || page || granted || feed {
+                return None;
+            }
+            if records.is_some() || cursor.is_some() || more.is_some() {
+                return None;
+            }
+            Some(LibraryFrame::PersonApplied {
+                applied: applied?,
+                stale: stale?,
+            })
+        }
+        "person.records" => {
+            if topics.is_some() || code.is_some() || page || granted || feed {
+                return None;
+            }
+            if applied.is_some() || stale.is_some() {
+                return None;
+            }
+            let records = records.filter(|records| records.len() <= MAX_PERSON_RECORDS)?;
+            Some(LibraryFrame::PersonRecords {
+                records,
+                cursor: cursor?,
+                more: more?,
+            })
+        }
         "error" => {
-            if topics.is_some() || page || granted {
+            if topics.is_some() || page || granted || person {
                 return None;
             }
             Some(LibraryFrame::Error { code: code? })
@@ -782,6 +1056,112 @@ mod tests {
         );
         assert_eq!(
             parse_library_frame(br#"{"v":1,"type":"error","code":"invalid","copy_id":"x"}"#),
+            None
+        );
+    }
+
+    fn record() -> PersonRecord {
+        serde_json::from_str(
+            r#"{"hlc":{"ms":5,"counter":0,"origin":"lib-b"},"record":{"kind":"held","work":{"catalog":"W0123456789ABCDEFGHJKMNPQRS"},"state":{}}}"#,
+        )
+        .unwrap()
+    }
+
+    fn card() -> LinkedCard {
+        serde_json::from_str(
+            r#"{"origin":"lib-b","hops":1,"position":0,"metadata":{"title":"Dune"},"editions":[{"store":"audible","marketplace":"us","product_id":"B001"}]}"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn feed_frames_round_trip_and_stray_fields_are_refused() {
+        let frame = ClerkFrame::DiscoverFeed {
+            clerk: "lib-c".into(),
+            cards: vec![card()],
+        };
+        let text = frame.encode();
+        assert_eq!(parse_clerk_frame(text.as_bytes()), Some(frame), "{text}");
+        let frame = LibraryFrame::DiscoverCards {
+            cards: vec![card()],
+            refreshing: true,
+        };
+        let text = frame.encode();
+        assert_eq!(parse_library_frame(text.as_bytes()), Some(frame), "{text}");
+        let card = serde_json::to_string(&card()).unwrap();
+        for refused in [
+            format!(r#"{{"v":1,"type":"discover.feed","cards":[{card}]}}"#),
+            format!(r#"{{"v":1,"type":"discover.feed","clerk":"c","cards":[{card}],"cursor":1}}"#),
+            format!(r#"{{"v":1,"type":"person.push","clerk":"c","records":[],"cards":[{card}]}}"#),
+        ] {
+            assert_eq!(parse_clerk_frame(refused.as_bytes()), None, "{refused}");
+        }
+        for refused in [
+            format!(r#"{{"v":1,"type":"discover.cards","cards":[{card}]}}"#),
+            r#"{"v":1,"type":"discover.cards","cards":[],"refreshing":false,"more":true}"#
+                .to_owned(),
+            r#"{"v":1,"type":"person.applied","applied":1,"stale":0,"refreshing":true}"#.to_owned(),
+        ] {
+            assert_eq!(parse_library_frame(refused.as_bytes()), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn person_frames_round_trip_and_stray_fields_are_refused() {
+        let clerk = [
+            ClerkFrame::PersonPush {
+                clerk: "lib-c".into(),
+                records: vec![record()],
+            },
+            ClerkFrame::PersonPull {
+                clerk: "lib-c".into(),
+                cursor: 9,
+            },
+        ];
+        for frame in clerk {
+            let text = frame.encode();
+            assert_eq!(parse_clerk_frame(text.as_bytes()), Some(frame), "{text}");
+        }
+        let library = [
+            LibraryFrame::PersonApplied {
+                applied: 1,
+                stale: 2,
+            },
+            LibraryFrame::PersonRecords {
+                records: vec![record()],
+                cursor: 4,
+                more: true,
+            },
+            LibraryFrame::Changed {
+                topics: BTreeSet::from([ClerkTopic::Person]),
+            },
+        ];
+        for frame in library {
+            let text = frame.encode();
+            assert_eq!(parse_library_frame(text.as_bytes()), Some(frame), "{text}");
+        }
+        let too_many = format!(
+            r#"{{"v":1,"type":"person.push","clerk":"c","records":[{}]}}"#,
+            vec![serde_json::to_string(&record()).unwrap(); MAX_PERSON_RECORDS + 1].join(",")
+        );
+        for refused in [
+            r#"{"v":1,"type":"person.pull","clerk":"","cursor":0}"#.to_owned(),
+            r#"{"v":1,"type":"person.pull","clerk":"c"}"#.to_owned(),
+            r#"{"v":1,"type":"person.push","clerk":"c"}"#.to_owned(),
+            r#"{"v":1,"type":"person.push","clerk":"c","records":[],"after":""}"#.to_owned(),
+            format!(
+                r#"{{"v":1,"type":"person.pull","clerk":"{}","cursor":0}}"#,
+                "c".repeat(MAX_CLERK_ID_BYTES + 1)
+            ),
+        ] {
+            assert_eq!(parse_clerk_frame(refused.as_bytes()), None, "{refused}");
+        }
+        assert!(
+            too_many.len() > MAX_CLERK_FRAME_BYTES
+                || parse_clerk_frame(too_many.as_bytes()).is_none()
+        );
+        assert_eq!(
+            parse_library_frame(br#"{"v":1,"type":"person.applied","applied":1}"#),
             None
         );
     }

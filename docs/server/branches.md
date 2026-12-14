@@ -514,6 +514,13 @@ separate switch.
 - **Changes on both sides.** When the same thing changes on two installs
   while they are apart, the later change wins on both once they talk
   again.
+- **Discover picks.** At most every 30 minutes the branch sends the
+  person's stored Discover feed (`discover.feed`) and gets the library's
+  back (`discover.cards`). Each side ranks the other's picks with its own
+  taste, beside its own store suggestions, as "Picked from the stores of
+  …" with that store's link and price. A pick travels two links at most
+  and never back to where it was ranked, and one the other side stops
+  naming is gone after two days.
 - **What stays.** Listening sessions, imported listening from other
   servers, store accounts and other members' state never cross.
 - **Leaving.** Leaving the library or revoking the branch stops the

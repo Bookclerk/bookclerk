@@ -932,6 +932,13 @@ input_from = "peer"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.linked_feed]
+crate = "bookclerk-node-proto"
+boundary = "Discover picks a linked install sends for a person (discover.feed, discover.cards)"
+input_from = "peer"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.node_account_bundle]
 crate = "bookclerk-node-proto"
 boundary = "Store accounts and their secrets a library sends a joining branch for its person"

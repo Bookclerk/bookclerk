@@ -111,6 +111,12 @@ export function ClerkApprovePage({ onSignOut }: ClerkApprovePageProps) {
         <ul className="list-disc space-y-1 pl-5">
           <li>Show your books, Discover and your wishlist from this library.</li>
           <li>Change your own preferences and profile here.</li>
+          <li>
+            Keep your listening, bookmarks, finished books, ratings, tags, follows, wishes, the
+            books you left out of your taste and the books on your linked store accounts in step
+            between this library and that clerk, and trade your Discover picks with it, until the
+            card is signed out. Whoever runs each server can read them there.
+          </li>
         </ul>
         <p>It can't change this library's settings, and this library sends it no work.</p>
         <p>

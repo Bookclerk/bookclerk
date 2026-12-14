@@ -119,6 +119,7 @@ pub mod patron_scope_keys;
 pub mod patron_scopes;
 pub mod pending_joins;
 pub mod person_changes;
+pub mod person_held_works;
 pub mod person_links;
 pub mod person_outbox;
 pub mod person_records;

@@ -40,6 +40,7 @@ pub(crate) mod copies;
 mod host_accounts;
 mod host_catalog;
 mod host_interlibrary;
+pub(crate) mod host_linked_feed;
 mod host_lookup;
 pub(crate) mod host_person;
 mod host_requests;

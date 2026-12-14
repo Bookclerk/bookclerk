@@ -644,6 +644,14 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-node-proto"
+# The linked feed oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/linked_feed/**",
+  "fuzz/oracles/linked_feed.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
 # The shared branch bootstrap oracle is shared with the replay test through `#[path]`.
 paths = [
   "fuzz/corpus/shared_branch_bootstrap/**",

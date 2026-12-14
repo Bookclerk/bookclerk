@@ -815,11 +815,15 @@ pub async fn load_subject_taste(
         .filter(|s| users.contains(&s.user_id))
         .map(|s| s.work_id.as_str())
         .collect();
+    // Works they hold on store accounts linked to them in their other
+    // libraries (person records, docs/adr/person-state.md): theirs as
+    // much as a book on an account linked here.
+    let held_elsewhere = library.works_held_elsewhere(&users).await?;
     let library_stands_in = match choices.library_prior {
         bookclerk_library::LibraryPrior::On => true,
         bookclerk_library::LibraryPrior::Off => false,
     };
-    if identities.is_empty() && stated.is_empty() {
+    if identities.is_empty() && stated.is_empty() && held_elsewhere.is_empty() {
         // Nothing of their own and no way to have any. Anyone but the
         // operator, whose taste the household's is, may have said the
         // library is not to stand in for them: an empty taste of their
@@ -887,8 +891,9 @@ pub async fn load_subject_taste(
         .iter()
         .filter_map(|r| r.work_id.as_deref())
         .collect();
-    // A work they finished, rated or tagged is theirs too, even with no
-    // linked account holding it.
+    // A work they finished, rated or tagged, or hold in another of their
+    // libraries, is theirs too, even with no linked account here holding
+    // it.
     let (mut own, mut rest): (Vec<TasteTitle>, Vec<TasteTitle>) =
         household.into_iter().partition(|b| {
             b.holders
@@ -896,6 +901,7 @@ pub async fn load_subject_taste(
                 .any(|h| held.contains(&(h.plugin_key.clone(), h.account_id.clone())))
                 || listened.contains(b.work_id.as_str())
                 || stated.contains(b.work_id.as_str())
+                || held_elsewhere.contains(&b.work_id)
         });
     // Their books are dated by their own purchases: another patron's
     // newer purchase of the same work does not make it recent for them.
@@ -3374,7 +3380,8 @@ async fn rank_feed_once(
     let scored = scored.ranked_with(opts);
     // With storefront candidates turned off, stored rows from before stay
     // out of the feed; rows fetched for another seed scope (before the
-    // subject had taste of their own, or after they lost it) do too.
+    // subject had taste of their own, or after they lost it) do too, except
+    // a linked install's cards, which it ranked for the person themselves.
     // Read the fetch time before the rows: a fetch that finishes between
     // the two reads then leaves the feed older than its rows, so the next
     // read ranks again instead of taking stale shelves as current.
@@ -3393,7 +3400,7 @@ async fn rank_feed_once(
     let scored = scored.queued(crate::stored_feed::queue_digest(&queue));
     let rows: Vec<StorefrontCandidate> = stored
         .iter()
-        .filter(|row| row.seed_scope == scope)
+        .filter(|row| crate::linked::ranked_in(row, scope))
         .map(|row| candidate_from_stored(row, now))
         .collect();
     // Titles the library already holds stay out, looked up for these
@@ -5248,6 +5255,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_book_held_in_another_of_their_libraries_is_their_own() {
+        use bookclerk_library::entities::person_held_works;
+        use sea_orm::{ActiveModelTrait, Set};
+        let (library, alice) = two_member_library().await;
+        let opts = RecommendOptions::default();
+        let user = alice.user_id.unwrap();
+        let household = library.taste_titles().await.unwrap();
+        let bob_book = household
+            .iter()
+            .find(|book| book.title == "Bob Book")
+            .unwrap();
+        // What another of her libraries said she holds there.
+        person_held_works::ActiveModel {
+            user_id: Set(user),
+            work_id: Set(bob_book.work_id.clone()),
+            created_at: Set("2026-12-13T00:00:00Z".into()),
+        }
+        .insert(library.db())
+        .await
+        .unwrap();
+        let own = load_subject_taste(&library, &DiscoverSubject::User(user), &opts)
+            .await
+            .unwrap();
+        // Both books are hers now: none blends in from the household.
+        let titles: HashSet<&str> = own.books.iter().map(|b| b.title.as_str()).collect();
+        assert_eq!(titles, HashSet::from(["Alice Book", "Bob Book"]));
+        assert!(own.weights.is_empty(), "{:?}", own.weights);
+        // Bob's purchase does not date it for her.
+        let held = own.books.iter().find(|b| b.title == "Bob Book").unwrap();
+        assert_eq!(held.purchased_at, None);
+    }
+
+    #[tokio::test]
     async fn a_member_seeds_from_their_own_books_and_others_from_the_household() {
         let (library, alice) = two_member_library().await;
         let opts = RecommendOptions::default();
@@ -6246,6 +6286,233 @@ mod tests {
         );
         assert!(!taste.weights.contains_key(&taste.books[0].work_id));
         assert!(taste.weights.contains_key(&taste.books[1].work_id));
+    }
+
+    /// A card another install sends: one Audible edition, priced.
+    fn linked_card(origin: &str, hops: u8, asin: &str) -> bookclerk_node_proto::LinkedCard {
+        bookclerk_node_proto::LinkedCard {
+            origin: origin.into(),
+            origin_label: (hops == 2).then(|| "Sam's library".to_string()),
+            hops,
+            position: 0,
+            catalog: None,
+            metadata: bookclerk_node_proto::CatalogMetadata {
+                title: format!("Linked {asin}"),
+                authors: Some("Lin Author".into()),
+                ..bookclerk_node_proto::CatalogMetadata::default()
+            },
+            cover_url: None,
+            editions: vec![bookclerk_node_proto::LinkedEdition {
+                store: "audible".into(),
+                marketplace: "us".into(),
+                product_id: asin.into(),
+                asin: Some(asin.into()),
+                isbn: None,
+                url: Some(format!("https://www.audible.com/pd/{asin}")),
+                price: Some(bookclerk_node_proto::LinkedPrice {
+                    cents: 2499,
+                    currency: "USD".into(),
+                    label: Some("$24.99".into()),
+                }),
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn a_linked_librarys_picks_rank_here_and_travel_one_hop_on() {
+        let (library, alice) = two_member_library().await;
+        let user = alice.user_id.unwrap();
+        let subject = DiscoverSubject::User(user);
+        let link = "library:lib-a";
+        library.bind_person_link(link, user).await.unwrap();
+        let mut two_stores = linked_card("lib-a", 1, "B0LINKED01");
+        // One book on two stores: the same ISBN makes them one edition.
+        two_stores.editions[0].isbn = Some("9780000000017".into());
+        two_stores
+            .editions
+            .push(bookclerk_node_proto::LinkedEdition {
+                store: "libro".into(),
+                marketplace: String::new(),
+                product_id: "9780000000017".into(),
+                asin: None,
+                isbn: Some("9780000000017".into()),
+                url: Some("https://libro.fm/audiobooks/9780000000017".into()),
+                price: None,
+            });
+        let cards = vec![
+            two_stores,
+            // This install's own pick, sent back: dropped.
+            linked_card("lib-self", 1, "B0LINKED02"),
+            // Ranked by a third library and carried by lib-a.
+            linked_card("lib-c", 2, "B0LINKED03"),
+        ];
+        let stored = library
+            .store_linked_cards(link, user, "lib-self", "books.example", &cards, Utc::now())
+            .await
+            .unwrap();
+        assert_eq!(stored, 2);
+        // Bound to nobody else: another person's link stores nothing.
+        assert_eq!(
+            library
+                .store_linked_cards(link, user + 1, "lib-self", "x", &cards, Utc::now())
+                .await
+                .unwrap(),
+            0
+        );
+
+        let mut registry = SourceRegistry::new();
+        registry.register(std::sync::Arc::new(FakeStore {
+            id: "up",
+            instance: None,
+            deals: Some(vec!["d1"]),
+            calls: std::sync::Arc::default(),
+            price_calls: std::sync::Arc::default(),
+            related: false,
+        }));
+        let opts = RecommendOptions::default();
+        fetch_subject_candidates(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        rank_subject_feed(&library, &registry, &subject, &opts)
+            .await
+            .unwrap();
+        let read =
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .unwrap();
+        let items: Vec<_> = read.feed.shelves.iter().flat_map(|s| &s.items).collect();
+        let linked = items
+            .iter()
+            .find(|c| c.candidate_source.as_deref() == Some("library:lib-a"))
+            .expect("the linked library's pick is on a shelf");
+        assert_eq!(linked.title, "Linked B0LINKED01");
+        assert_eq!(
+            linked.reasons.first().map(String::as_str),
+            Some("Picked from the stores of books.example")
+        );
+        let hint = &linked.purchase_hints[0];
+        assert_eq!(
+            (hint.source.as_str(), hint.product_id.as_str()),
+            ("audible", "B0LINKED01")
+        );
+        assert_eq!(
+            hint.url.as_deref(),
+            Some("https://www.audible.com/pd/B0LINKED01")
+        );
+        assert_eq!(hint.price_cents, Some(2499));
+        assert!(linked
+            .store_editions
+            .iter()
+            .all(|e| !e.source.starts_with("library:")));
+        // Every store the card came with keeps its link here, even with no
+        // plugin for it.
+        let query = crate::purchase::PurchaseHintsQuery {
+            title: linked.title.clone(),
+            candidate_source: linked.candidate_source.clone(),
+            candidate_product_id: linked.candidate_product_id.clone(),
+            store_editions: linked.store_editions.clone(),
+            ..crate::purchase::PurchaseHintsQuery::default()
+        };
+        let answered = crate::purchase::resolve_purchase_hints_batch(
+            &SourceRegistry::new(),
+            Some(&library),
+            &[query],
+            4,
+        )
+        .await;
+        let stores: std::collections::BTreeSet<String> = answered[0]
+            .as_ref()
+            .unwrap()
+            .hints
+            .iter()
+            .map(|h| h.source.clone())
+            .collect();
+        assert!(
+            stores.contains("audible") && stores.contains("libro"),
+            "{stores:?}"
+        );
+        let carried = items
+            .iter()
+            .find(|c| c.candidate_source.as_deref() == Some("library:lib-c"))
+            .expect("a card the link carried from a third library");
+        assert_eq!(
+            carried.reasons.first().map(String::as_str),
+            Some("Picked from the stores of Sam's library")
+        );
+        assert!(items
+            .iter()
+            .all(|c| c.candidate_source.as_deref() != Some("library:lib-self")));
+
+        // Shared on: own picks as hop 1, lib-a's as hop 2 under this
+        // install's name for that link, lib-c's not at all.
+        let labels: HashMap<String, String> =
+            HashMap::from([(link.to_string(), "Riley's library".to_string())]);
+        let shared = crate::linked_feed_for(&library, user, "lib-self", Some("lib-x"), &labels)
+            .await
+            .unwrap();
+        assert!(!shared.refreshing);
+        assert_eq!(
+            bookclerk_node_proto::linked_cards_problem(&shared.cards),
+            None
+        );
+        let from_a = shared
+            .cards
+            .iter()
+            .find(|c| c.origin == "lib-a")
+            .expect("lib-a's pick goes on");
+        assert_eq!(from_a.hops, 2);
+        assert_eq!(from_a.origin_label.as_deref(), Some("Riley's library"));
+        assert_eq!(from_a.editions[0].product_id, "B0LINKED01");
+        // Its other store goes on too, found under its linked key.
+        assert!(
+            from_a
+                .editions
+                .iter()
+                .any(|e| e.store == "libro" && e.product_id == "9780000000017"),
+            "{:?}",
+            from_a.editions
+        );
+        assert_eq!(
+            from_a.editions[0].price.as_ref().map(|p| p.cents),
+            Some(2499)
+        );
+        assert!(
+            shared.cards.iter().all(|c| c.origin != "lib-c"),
+            "two hops at most"
+        );
+        let own = shared
+            .cards
+            .iter()
+            .find(|c| c.origin == "lib-self")
+            .expect("this install's own pick");
+        assert_eq!(own.hops, 1);
+        assert_eq!(own.origin_label, None);
+        assert_eq!(own.editions[0].store, "up");
+        // Never back to the library that ranked it.
+        let back = crate::linked_feed_for(&library, user, "lib-self", Some("lib-a"), &labels)
+            .await
+            .unwrap();
+        assert!(back.cards.iter().all(|c| c.origin != "lib-a"));
+
+        // Leaving the link takes its cards with it, from the stored feed
+        // too, before the next ranking.
+        library.forget_person_link(link).await.unwrap();
+        let read =
+            stored_subject_feed(&library, &subject, &[], &FeedWindow::Rows(usize::MAX), None)
+                .await
+                .unwrap()
+                .unwrap();
+        assert!(read.feed.shelves.iter().flat_map(|s| &s.items).all(|c| !c
+            .candidate_source
+            .as_deref()
+            .is_some_and(|s| s.starts_with("library:"))));
+        assert!(library
+            .list_discover_candidates(&subject)
+            .await
+            .unwrap()
+            .iter()
+            .all(|row| !row.store_key.starts_with("linked:")));
     }
 
     #[tokio::test]

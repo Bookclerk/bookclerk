@@ -5652,7 +5652,14 @@ impl LibraryStore {
     /// * `identity_id` - The portal identity that wished for it, when any.
     /// * `status` - The row's status after the write (`open` or `cancelled`),
     ///   or `deleted` when the row was removed with its user.
-    async fn publish_wishlist_changed(&self, uuid: &str, identity_id: Option<i64>, status: &str) {
+    pub(crate) async fn publish_wishlist_changed(
+        &self,
+        uuid: &str,
+        identity_id: Option<i64>,
+        status: &str,
+    ) {
+        // The person's wish crosses their links.
+        self.note_wish_change(uuid).await;
         // A wish is evidence of taste: a taste built before this one
         // reads as stale. Best effort like the event, for the same reason.
         if let Err(err) = self
@@ -7951,7 +7958,11 @@ pub use follows::{
 };
 pub use holdings::{HoldingSelection, NodeHoldingSelection, HOLDING_REMOVED};
 pub use notifications::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
-pub use person_records::{PersonLink, PersonOutboxPage, PersonReceipt};
+pub use person_records::{
+    linked_source, linked_store_key, parse_linked_store_key, LinkedRow, PersonLink,
+    PersonOutboxPage, PersonReceipt, LINKED_CARD_TTL, LINKED_FEED_EVERY, LINKED_SOURCE_PREFIX,
+    LINKED_STORE_PREFIX,
+};
 pub use preferences_request::{parse_preferences_patch, PatchPreferencesBody};
 pub use recording_tracks::{
     default_track, group_by_track, wish_satisfied, HeldTracks, RecordingKind, RecordingTrack,

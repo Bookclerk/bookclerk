@@ -16,6 +16,15 @@ pub struct Model {
     pub pulled_after: i64,
     /// RFC 3339 time the binding was made.
     pub created_at: String,
+    /// RFC 3339 time every record was last queued on the link again (the
+    /// daily reconcile); empty before the first.
+    pub reconciled_at: String,
+    /// RFC 3339 time a library card's clerk last exchanged records on the
+    /// link, to the hour; empty for other links.
+    pub seen_at: String,
+    /// RFC 3339 time the two sides last traded Discover feeds on the link
+    /// (`discover.feed`); empty before the first.
+    pub feed_at: String,
 }
 
 /// Declared SeaORM relations (none).

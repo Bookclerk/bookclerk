@@ -18,6 +18,12 @@
 //! branch's trust again once their work is done, and refuse and forget
 //! the link when a revocation or leave finished meanwhile.
 //!
+//! A library card's clerk exchanges the same records on the clerk socket
+//! (`person.push` and `person.pull` there, [`clerk_push`] and
+//! [`clerk_pull`]), for the card's person, over one link per clerk
+//! install (`clerk:<user>:<clerk>`), in pages that fit the clerk socket's
+//! frames. A card's link unused for 30 days is let go.
+//!
 //! [`spawn_person_changes`] turns local changes into records as they
 //! commit and wakes the branches of the person's links.
 
@@ -26,7 +32,10 @@ use std::sync::Arc;
 use bookclerk_library::commit_signal::{self, CommitTopic};
 use bookclerk_library::control_plane::{load_library_row, trusted_branch_owner};
 use bookclerk_library::LibraryStore;
-use bookclerk_node_proto::{person_records_problem, Body, Frame, PersonRecord};
+use bookclerk_node_proto::{
+    person_records_problem, Body, ClerkSocketError, Frame, LibraryFrame, PersonRecord,
+    MAX_CLERK_PERSON_BYTES,
+};
 use tracing::Instrument as _;
 
 use super::work::{error, HostContext};
@@ -148,6 +157,108 @@ pub(super) async fn pull(
     ))
 }
 
+/// The person link a library card's clerk exchanges records over: one per
+/// person and clerk install, so each clerk keeps its own queue.
+pub(crate) fn clerk_link(user_id: i64, clerk: &str) -> String {
+    format!("clerk:{user_id}:{clerk}")
+}
+
+/// `person.push` on the clerk socket: records of the card's person's own
+/// state, stored as a branch's are ([`push`]).
+///
+/// # Arguments
+///
+/// * `library` - The library snapshot the card was checked in.
+/// * `person` - The card's person.
+/// * `clerk` - The clerk install, already a well-formed id.
+/// * `records` - The records.
+pub(super) async fn clerk_push(
+    library: &LibraryStore,
+    person: i64,
+    clerk: &str,
+    records: &[PersonRecord],
+) -> LibraryFrame {
+    if person_records_problem(records, now_ms()).is_some() {
+        return LibraryFrame::Error {
+            code: ClerkSocketError::Refused,
+        };
+    }
+    let link = clerk_link(person, clerk);
+    let work = async {
+        library.bind_person_link(&link, person).await?;
+        library.touch_person_link(&link, chrono::Utc::now()).await?;
+        library
+            .materialize_person_changes(&origin(library).await?, now_ms())
+            .await?;
+        let receipt = library
+            .receive_person_records(&link, person, records)
+            .await?;
+        if let Err(err) = library.apply_pending_person_records(Some(person)).await {
+            tracing::warn!(error = %err, "could not apply a clerk's person records yet");
+        }
+        Ok::<_, bookclerk_library::LibraryError>(receipt)
+    }
+    .await;
+    match work {
+        Ok(receipt) => LibraryFrame::PersonApplied {
+            applied: receipt.applied,
+            stale: receipt.stale,
+        },
+        Err(err) => {
+            tracing::warn!(error = %err, "could not store a clerk's person records");
+            LibraryFrame::Error {
+                code: ClerkSocketError::Unavailable,
+            }
+        }
+    }
+}
+
+/// `person.pull` on the clerk socket: the card's person's records waiting
+/// for this clerk, after dropping those up to `cursor`, in pages small
+/// enough for the clerk socket.
+///
+/// # Arguments
+///
+/// * `library` - The library snapshot the card was checked in.
+/// * `person` - The card's person.
+/// * `clerk` - The clerk install, already a well-formed id.
+/// * `cursor` - What the clerk last stored.
+pub(super) async fn clerk_pull(
+    library: &LibraryStore,
+    person: i64,
+    clerk: &str,
+    cursor: u64,
+) -> LibraryFrame {
+    let link = clerk_link(person, clerk);
+    let work = async {
+        library.bind_person_link(&link, person).await?;
+        library.touch_person_link(&link, chrono::Utc::now()).await?;
+        if let Err(err) = library.apply_pending_person_records(Some(person)).await {
+            tracing::warn!(error = %err, "could not apply a clerk's person records yet");
+        }
+        library
+            .materialize_person_changes(&origin(library).await?, now_ms())
+            .await?;
+        library
+            .person_outbox_page_within(&link, cursor, MAX_CLERK_PERSON_BYTES)
+            .await
+    }
+    .await;
+    match work {
+        Ok(page) => LibraryFrame::PersonRecords {
+            records: page.records,
+            cursor: page.next,
+            more: page.more,
+        },
+        Err(err) => {
+            tracing::warn!(error = %err, "could not read a clerk's person records");
+            LibraryFrame::Error {
+                code: ClerkSocketError::Unavailable,
+            }
+        }
+    }
+}
+
 /// Refuses a frame from a node this library does not trust, and forgets
 /// any person link it still has: one a frame that raced a revocation and
 /// then failed may have left behind.
@@ -209,7 +320,18 @@ pub(crate) fn spawn_person_changes(state: Arc<crate::api::AppState>) {
                 // topic again, so the next page follows at once, and a pass
                 // that finds none writes nothing and signals nothing.
                 let origin = origin(&library).await?;
-                library.materialize_person_changes(&origin, now_ms()).await
+                library
+                    .materialize_person_changes(&origin, now_ms())
+                    .await?;
+                // Once a day per link every record is queued again, and
+                // removals past their keep time are dropped; both read
+                // one indexed page and write nothing when nothing is due.
+                let now = chrono::Utc::now();
+                library.reconcile_person_links(now).await?;
+                // A library card unused for a month is let go; it is
+                // bound again when its clerk comes back.
+                library.retire_idle_person_links("clerk:", now).await?;
+                library.sweep_person_tombstones(now).await
             };
             if let Err(err) = pass
                 .instrument(bookclerk_config::task::pass_span("person_changes"))

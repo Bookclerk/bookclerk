@@ -302,6 +302,10 @@ pub use store::{
     OBJECT_TOMBSTONE_DAYS,
 };
 pub use store::{
+    linked_source, linked_store_key, parse_linked_store_key, LinkedRow, LINKED_CARD_TTL,
+    LINKED_FEED_EVERY, LINKED_SOURCE_PREFIX, LINKED_STORE_PREFIX,
+};
+pub use store::{
     parse_follow_request, parse_series_wish_request, FollowEntityId, FollowRequest,
     SeriesWishRequest, MAX_FOLLOW_ID_BYTES, MAX_TRACK_KEY_BYTES,
 };

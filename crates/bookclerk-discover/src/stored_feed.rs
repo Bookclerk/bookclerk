@@ -518,7 +518,10 @@ pub fn candidates_digest(
     // In the order the ranking reads them: where two rows merge into one
     // card, the first one's fields win, so the order is input too.
     let mut digest = sha2::Sha256::new();
-    for row in rows.iter().filter(|row| row.seed_scope == scope) {
+    for row in rows
+        .iter()
+        .filter(|row| crate::linked::ranked_in(row, scope))
+    {
         let c = candidate_from_stored(row, now);
         let text = serde_json::to_string(&(&c, &row.listing.work_id)).unwrap_or_default();
         digest.update(text.as_bytes());
@@ -863,9 +866,24 @@ pub fn feed_needs_pool(feed: &DiscoverFeed) -> bool {
 ///
 /// * `feed` - The decoded feed.
 /// * `pool` - The subject's candidate pool as it is now.
+///
+/// A card a linked install sent whose pool row is gone (expired, or its
+/// link left) is dropped, so the person never sees a pick its sender stopped
+/// naming.
 pub fn join_feed(feed: &mut DiscoverFeed, pool: &CandidatePool) {
-    for card in feed.shelves.iter_mut().flat_map(|s| s.items.iter_mut()) {
-        join_card(card, pool);
+    for shelf in &mut feed.shelves {
+        let before = shelf.items.len();
+        shelf.items.retain(|card| {
+            !card
+                .candidate_source
+                .as_deref()
+                .is_some_and(|source| source.starts_with(bookclerk_library::LINKED_SOURCE_PREFIX))
+                || !pool.rows_for(card).is_empty()
+        });
+        shelf.total = shelf.total.saturating_sub(before - shelf.items.len());
+        for card in &mut shelf.items {
+            join_card(card, pool);
+        }
     }
 }
 
