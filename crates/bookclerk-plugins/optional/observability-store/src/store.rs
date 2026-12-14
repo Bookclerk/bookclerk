@@ -48,13 +48,13 @@ pub const TICK: Duration = Duration::from_secs(30);
 const MAINTENANCE_EVERY_MS: u64 = 3_600_000;
 /// Most compressed file bytes one query may read.
 pub const MAX_QUERY_FILE_BYTES: u64 = 64 * 1024 * 1024;
-/// Most decoded bytes of rows one merge may hold: the merge holds them
-/// twice (as read and merged), so this is half of a query's.
-pub const MAX_MERGE_DECODED_BYTES: usize = MAX_QUERY_DECODED_BYTES / 2;
-/// Most decoded bytes of file rows one query may hold before it runs:
-/// compressed files can expand many times over, and DataFusion's memory
-/// cap does not count its inputs.
-pub const MAX_QUERY_DECODED_BYTES: usize = 256 * 1024 * 1024;
+/// Most decoded bytes of rows one merge may hold, and so the most one
+/// written file decodes to: the merge holds them twice (as read and
+/// merged), so this is half of the largest query budget. A query's own
+/// budget is the `query_memory_mib` setting (compressed files can expand
+/// many times over, and DataFusion's memory cap does not count its
+/// inputs).
+pub const MAX_MERGE_DECODED_BYTES: usize = 128 * 1024 * 1024;
 /// While a page-out is in flight, a table may hold this many times its
 /// memory cap before the oldest pending rows are dropped anyway.
 const HARD_CAP_FACTOR: usize = 4;
@@ -185,14 +185,20 @@ impl Store {
             Ok(rows) => rows,
             Err(err) => return ObservabilityOutcome::Failed(message(&err.to_string())),
         };
-        let cap = self.settings.get().memory_bytes();
+        let settings = self.settings.get();
+        let cap = settings.memory_bytes();
         let full = {
             let mut hot = self.hot.borrow_mut();
             let entry = hot.entry(table).or_default();
             entry.push(rows, now);
             entry.bytes() > cap
         };
-        if full {
+        if full && settings.memory_only {
+            // Nothing is written: past the cap the oldest rows go.
+            if let Some(entry) = self.hot.borrow_mut().get_mut(&table) {
+                entry.shed_to(cap);
+            }
+        } else if full {
             // Write early rather than drop; drop the oldest only if that
             // fails. While a page-out is already in flight its outcome is
             // not known yet, so the rows stay (up to a hard ceiling): a
@@ -379,11 +385,17 @@ impl Store {
     /// Pages out what is due at `now` and runs the maintenance pass when an
     /// hour has passed since it last ran.
     pub async fn tick(&self, now: u64) {
+        if self.settings.get().memory_only {
+            // Nothing to write or tidy: `receive` keeps memory under its cap.
+            return;
+        }
         self.page_out_due(now).await;
         if now.saturating_sub(self.last_maintenance_ms.get()) >= MAINTENANCE_EVERY_MS {
             self.last_maintenance_ms.set(now);
             let result = self.maintain(now).await;
             *self.maintenance_error.borrow_mut() = result.err();
+            // Merges read whole hours: hand their memory back too.
+            crate::memory::release_freed();
         }
     }
 
@@ -648,7 +660,8 @@ impl Store {
         }
         let skip: BTreeSet<&str> = request.skip_keys.iter().map(String::as_str).collect();
         let mut tables = BTreeMap::new();
-        let mut budget = ReadBudget::default();
+        let settings = self.settings.get();
+        let mut budget = ReadBudget::new(settings.query_decoded_bytes());
         let referenced = query::referenced_tables(&request.sql)?;
         // This store's own rows first, so only the other replicas' rows can
         // be what passes the budget (and the host can ask without them).
@@ -673,14 +686,26 @@ impl Store {
             tables.entry(table).or_default().extend(extra);
         }
         let max_rows = usize::try_from(request.max_rows).unwrap_or(usize::MAX);
-        tokio::time::timeout(QUERY_DEADLINE, query::run(&request.sql, tables, max_rows))
-            .await
-            .unwrap_or_else(|_| {
-                Err(PluginError::new(
-                    PluginErrorCode::DeadlineExceeded,
-                    "the query ran past its deadline; narrow it",
-                ))
-            })
+        let answer = tokio::time::timeout(
+            QUERY_DEADLINE,
+            query::run_within(
+                &request.sql,
+                tables,
+                max_rows,
+                settings.query_operator_bytes(),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(PluginError::new(
+                PluginErrorCode::DeadlineExceeded,
+                "the query ran past its deadline; narrow it",
+            ))
+        });
+        // The rows and the plan are freed by now: hand the memory back
+        // rather than keep the query's peak for the life of the guest.
+        crate::memory::release_freed();
+        answer
     }
 
     /// The rows of `table` in `[start, end)`, from memory and files.
@@ -792,7 +817,7 @@ impl Store {
                 Err(ReadError::File(err)) if err.is_too_large() => {
                     return Err(PluginError::invalid_params(format!(
                         "the range's rows decode to more than {} MiB; narrow it",
-                        MAX_QUERY_DECODED_BYTES / (1024 * 1024)
+                        self.settings.get().query_memory_mib
                     )))
                 }
                 Err(ReadError::File(err)) => return Err(PluginError::internal(err.to_string())),
@@ -935,6 +960,9 @@ impl Store {
     /// already in flight, then writes what is still pending, until nothing
     /// is left or a write fails. The caller bounds how long this may take.
     pub async fn flush(&self, now: u64) {
+        if self.settings.get().memory_only {
+            return;
+        }
         for table in Table::ALL {
             let _ = self.flush_table(table, now).await;
         }
@@ -969,7 +997,19 @@ impl Store {
         let mut hot = self.hot.borrow_mut();
         let bytes: usize = hot.values().map(HotTable::bytes).sum();
         let dropped: u64 = hot.values_mut().map(HotTable::take_dropped).sum();
+        let memory_only = self.settings.get().memory_only;
         let mut detail = format!("{} KiB in memory", bytes / 1024);
+        if memory_only {
+            detail = format!("memory only; {detail}");
+            if dropped > 0 {
+                detail.push_str(&format!("; {dropped} oldest records dropped"));
+            }
+            drop(hot);
+            return HealthOk {
+                ok: true,
+                detail: message(&detail),
+            };
+        }
         if dropped > 0 {
             detail.push_str(&format!(
                 "; {dropped} records dropped while files could not be written"
@@ -1118,15 +1158,16 @@ fn hour_rows(table: Table, hour_ns: i64, batch: RecordBatch) -> Option<HourRows>
 struct ReadBudget {
     /// Compressed bytes of the files it will read.
     file_bytes: u64,
-    /// Decoded bytes it may still hold, of [`MAX_QUERY_DECODED_BYTES`].
+    /// Decoded bytes it may still hold, of the store's `query_memory_mib`.
     decoded_left: usize,
 }
 
-impl Default for ReadBudget {
-    fn default() -> Self {
+impl ReadBudget {
+    /// A budget of `decoded` bytes of rows and no files read yet.
+    fn new(decoded: usize) -> Self {
         Self {
             file_bytes: 0,
-            decoded_left: MAX_QUERY_DECODED_BYTES,
+            decoded_left: decoded,
         }
     }
 }

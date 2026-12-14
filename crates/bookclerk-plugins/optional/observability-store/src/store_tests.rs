@@ -667,6 +667,80 @@ async fn without_a_bucket_rows_stay_in_memory_and_health_says_so() {
     assert_eq!(keys(&objects).len(), 1);
 }
 
+#[tokio::test]
+async fn memory_only_keeps_the_newest_rows_writes_nothing_and_is_healthy() {
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let settings = StoreSettings {
+        memory_mib: 1,
+        page_out_seconds: 10,
+        memory_only: true,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(Some(bucket), settings, 1, None);
+    let big = "x".repeat(64 * 1024);
+    for i in 0..40 {
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS + i, &big)])),
+                NOW_MS,
+            )
+            .await;
+    }
+    store.tick(NOW_MS + 3_600_000).await;
+    store.flush(NOW_MS + 3_600_000).await;
+    assert!(keys(&objects).is_empty(), "memory only writes nothing");
+    let held = rows(&store, "SELECT count(*) FROM logs").await;
+    let QueryCell::Number(held) = &held[0][0] else {
+        panic!("count");
+    };
+    let held = held.as_u64().expect("whole");
+    assert!(held > 0 && held < 40, "{held}");
+    let health = store.health();
+    assert!(health.ok, "{}", health.detail);
+    assert!(
+        health.detail.starts_with("memory only"),
+        "{}",
+        health.detail
+    );
+    assert!(
+        health.detail.contains("oldest records dropped"),
+        "{}",
+        health.detail
+    );
+    // Without a bucket too.
+    let bare = Store::new(None, settings, 1, None);
+    assert!(bare.health().ok);
+}
+
+#[tokio::test]
+async fn a_query_past_its_memory_setting_is_refused() {
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let settings = StoreSettings {
+        query_memory_mib: 8,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(Some(bucket), settings, 1, None);
+    let big = "x".repeat(512 * 1024);
+    for i in 0..24 {
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS + i, &big)])),
+                NOW_MS,
+            )
+            .await;
+        store.page_out(Table::Logs, NOW_MS).await.expect("written");
+    }
+    let err = store
+        .query(&query("SELECT count(*) FROM logs"), NOW_MS)
+        .await
+        .expect_err("past 8 MiB of rows");
+    assert!(err.message.contains("more than 8 MiB"), "{}", err.message);
+}
+
 /// A `hotRows` request for every table, of `max_bytes`.
 fn hot(max_bytes: u32) -> ObservabilityHotRequest {
     ObservabilityHotRequest {

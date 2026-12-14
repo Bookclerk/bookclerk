@@ -245,9 +245,16 @@ lost there.
 | `traces_max_mib` | `1024` | Most MiB of live span files kept; `0` for no cap |
 | `metrics_max_mib` | `1024` | Most MiB of live metric files kept; `0` for no cap |
 | `cache_mib` | `256` | MiB of files cached on this node's disk, 0 to 3072; keep it below the plugin's disk grant. `0` turns the cache off |
+| `query_memory_mib` | `256` | Most MiB of records one query may hold, 8 to 1024; its sorts and joins may hold half as much again |
+| `memory_only` | `false` | Keep records in memory only: nothing is written, the `FILES` bucket need not be granted, and past `memory_mib` per signal the oldest records are dropped |
 
 The store's health says when its folder can't be written, and counts the
 records it dropped.
+
+On a short-lived machine whose files would be thrown away anyway, such as
+the [hosted demo](../../tools/demo/README.md), turn `memory_only` on and give
+`memory_mib` what the machine can spare. Records then last only as long
+as the store runs.
 
 ### Querying the store
 
@@ -291,11 +298,13 @@ and `logs` the same way. Both need the operator or an Administrator,
 since stored records can name people, books and paths.
 
 Queries can only read: a write, `CREATE`, `DROP` or `SET` is refused. A
-query reads at most 64 MiB of files, holding at most 256 MiB of their
-rows in range, and uses at most 128 MiB of memory for sorts and joins; a
-range that holds more is refused, so narrow it. The store checks a file's
-page headers before it decodes the file, and refuses one whose pages
-declare more than that. An answer is at most 480 KiB, and `truncated` says when rows were
+query reads at most 64 MiB of files, holding at most `query_memory_mib`
+(256 MiB by default) of their rows in range, and uses at most half that
+for sorts and joins; a range that holds more is refused, so narrow it.
+The store checks a file's page headers before it decodes the file, and
+refuses one whose pages declare more than that. When a query ends, the
+store hands the memory it used back to the system, so its size returns
+to what it holds between queries. An answer is at most 480 KiB, and `truncated` says when rows were
 left out.
 
 ### The Observability page

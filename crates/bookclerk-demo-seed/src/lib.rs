@@ -41,8 +41,11 @@ pub mod covers;
 use anyhow::{bail, Context};
 use bookclerk_library::control_plane::{
     accept_catalog_batch, begin_catalog, default_instance_for_key, ensure_hand_managed,
-    ensure_plugin_deployment, load_deployment_for_node, replace_plugin_deployment, CatalogAccept,
-    CatalogBegin, ConfigActor, DeploymentReplace, DesiredState,
+    ensure_plugin_deployment, load_deployment_for_node, load_instance_config,
+    load_observability_settings, parse_setting_text, replace_instance_config,
+    replace_observability_settings, replace_plugin_deployment, require_plugin_schema, set_setting,
+    CatalogAccept, CatalogBegin, ConfigActor, DeploymentReplace, DesiredState,
+    InstanceConfigReplace, ObservabilityReplace,
 };
 use bookclerk_library::entities::{node_credentials, nodes};
 use bookclerk_library::EditionEnrichment;
@@ -122,6 +125,23 @@ pub const STOREFRONTS: [Storefront; 4] = [AUDIBLE, LIBRO, CHIRP, GRAPHIC_AUDIO];
 /// `tools/demo/src/lifecycle.ts`). The seed enables them too, so a baked
 /// image already has them, and one missing from the image is skipped.
 pub const EXTRA_PLUGINS: [&str; 1] = ["media_download"];
+
+/// The observability store's manifest id. Only the bake enables it (the
+/// Worker does not: without [`STORE_SETTINGS`] it would wait for a bucket
+/// the demo has no destination for), so a demo built without it runs as
+/// before.
+pub const OBSERVABILITY_STORE: &str = "store";
+
+/// Settings the demo's store runs with, sized for a 1 GiB container that
+/// lives 30 minutes: records stay in memory (the demo has no storage
+/// destination, so acquire stays impossible), 8 MiB per signal, no file
+/// cache, and a query holds at most 32 MiB of records.
+pub const STORE_SETTINGS: [(&str, &str); 4] = [
+    ("memory_only", "true"),
+    ("memory_mib", "8"),
+    ("cache_mib", "0"),
+    ("query_memory_mib", "32"),
+];
 
 /// Account id of each of Sam's store accounts. `example.com` is reserved, so
 /// it names no real person.
@@ -1547,6 +1567,8 @@ fn remove_dir_if_present(path: &Path) -> anyhow::Result<()> {
 /// Deploys a plugin's default instance on `node_id` as the operator, as
 /// `plugins deploy` does; an instance already present is left alone.
 ///
+/// See [`configure_store`] for the observability store's settings.
+///
 /// # Arguments
 ///
 /// * `store` - The library.
@@ -1593,6 +1615,71 @@ pub async fn deploy_on_node(store: &LibraryStore, node_id: &str, key: &str) -> a
         DeploymentReplace::Applied(_) | DeploymentReplace::Replayed { .. } => Ok(()),
         DeploymentReplace::Conflict { current_revision } => {
             bail!("deployment of {key} changed concurrently (revision {current_revision})")
+        }
+    }
+}
+
+/// Gives the observability store's default instance [`STORE_SETTINGS`] and
+/// turns observability on with traces, as `bookclerk plugins config set`
+/// and `bookclerk observability set` would. Logs and metrics keep their
+/// defaults (on), and every signal goes to the store.
+///
+/// # Arguments
+///
+/// * `store` - The library.
+/// * `key` - The store plugin's canonical key.
+///
+/// # Errors
+///
+/// Returns an error when the plugin has no pinned schema or default
+/// instance, a setting does not fit the schema, or a write fails or races
+/// another writer.
+pub async fn configure_store(store: &LibraryStore, key: &str) -> anyhow::Result<()> {
+    let actor = ConfigActor::Operator {
+        id: "demo-seed".into(),
+    };
+    let pinned = require_plugin_schema(store, key).await?;
+    let instance = default_instance_for_key(store, key)
+        .await?
+        .with_context(|| format!("no default instance for {key}"))?;
+    let document = load_instance_config(store, &instance.id).await?;
+    let mut body = document.body.clone();
+    for (setting, value) in STORE_SETTINGS {
+        let parsed = parse_setting_text(&pinned.schema, setting, value)
+            .with_context(|| format!("store setting {setting}"))?;
+        set_setting(&mut body, setting, Some(parsed));
+    }
+    let operation = format!(
+        "demo-seed-store-{}-{}",
+        instance.id,
+        Utc::now().timestamp_micros()
+    );
+    match replace_instance_config(
+        store,
+        &actor,
+        &instance.id,
+        &pinned.schema,
+        document.revision,
+        &body,
+        &operation,
+    )
+    .await?
+    {
+        InstanceConfigReplace::Applied(_) | InstanceConfigReplace::Replayed { .. } => {}
+        InstanceConfigReplace::Conflict { current_revision } => {
+            bail!("the store's settings changed concurrently (revision {current_revision})")
+        }
+    }
+    let current = load_observability_settings(store).await?;
+    let revision = current.as_ref().map_or(0, |doc| doc.revision);
+    let mut settings = current.map(|doc| doc.body).unwrap_or_default();
+    settings.enabled = true;
+    settings.traces.enabled = true;
+    let operation = format!("demo-seed-observability-{}", Utc::now().timestamp_micros());
+    match replace_observability_settings(store, &actor, revision, &settings, &operation).await? {
+        ObservabilityReplace::Applied(_) | ObservabilityReplace::Replayed { .. } => Ok(()),
+        ObservabilityReplace::Conflict { current_revision } => {
+            bail!("observability settings changed concurrently (revision {current_revision})")
         }
     }
 }
