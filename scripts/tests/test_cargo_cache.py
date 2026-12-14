@@ -308,6 +308,52 @@ class RunReportingTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 20)
 
     @unittest.skipIf(os.name == "nt", "the fake cargo is a POSIX script")
+    def test_a_failed_recording_keeps_reading_and_marks_the_report(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script = root / "cargo"
+            line = '{"reason":"compiler-artifact","package_id":"registry+x#a@1","filenames":[]}'
+            # More than a pipe holds, then plain output the run must still echo.
+            script.write_text(
+                f"#!/bin/sh\ni=0\nwhile [ $i -lt 4000 ]; do echo '{line}'; i=$((i+1)); done\necho done\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            units = root / "units"
+            env = {**os.environ, cc.UNITS_DIR_ENV: str(units)}
+
+            class FullDisk(io.BytesIO):
+                """A log whose writes fail as on a full disk."""
+
+                def write(self, data: object) -> int:
+                    """Fails every write with ``ENOSPC``."""
+                    raise OSError(28, "No space left on device")
+
+            with mock.patch.object(cc, "open", create=True, return_value=FullDisk()):
+                code, out = self._run([str(script), "fmt"], env)
+            self.assertEqual(code, 0)
+            self.assertIn("done\n", out)
+            self.assertIn("will not save its cache", out)
+            self.assertTrue((units / cc.INCOMPLETE_MARKER).exists())
+
+    def test_an_incomplete_report_saves_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            units = Path(tmp) / "units"
+            units.mkdir()
+            (units / "units.jsonl").write_bytes(
+                b'{"reason":"compiler-artifact","package_id":"registry+x#a@1",'
+                b'"filenames":["/t/debug/build/a/0123456789abcdef/out/liba.rlib"]}\n'
+            )
+            (units / cc.INCOMPLETE_MARKER).touch()
+            output = Path(tmp) / "output"
+            buffer = io.StringIO()
+            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), mock.patch.object(sys, "stdout", buffer):
+                code = cc.main(["prune", "--units", str(units), "--target", str(Path(tmp) / "missing")])
+            self.assertEqual(code, 0)
+            self.assertEqual(output.read_text(encoding="utf-8"), "save=false\n")
+            self.assertIn("incomplete", buffer.getvalue())
+
+    @unittest.skipIf(os.name == "nt", "the fake cargo is a POSIX script")
     def test_without_a_units_directory_runs_as_is(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cargo = self._fake_cargo(Path(tmp))

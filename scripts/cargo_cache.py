@@ -85,6 +85,8 @@ MESSAGE_FORMAT_ENV = "CI_CARGO_MESSAGE_FORMAT"
 MESSAGE_FORMAT = "json-render-diagnostics"
 # How long to keep reading a command's output after it exits.
 PIPE_DRAIN_SECONDS = 30
+# File in the units directory that marks a unit report as incomplete.
+INCOMPLETE_MARKER = "incomplete"
 # The files every key hashes (git pathspecs).
 KEY_FILE_PATHSPECS = (
     ":(glob)**/Cargo.toml",
@@ -473,14 +475,26 @@ def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], 
         assert proc.stdout is not None
         stream = proc.stdout
 
+        recording: list[OSError] = []
+
         def pump() -> None:
             """Copies the command's stdout: unit messages to the log, other
-            Cargo messages nowhere, everything else to this process's stdout."""
+            Cargo messages nowhere, everything else to this process's stdout.
+
+            A failed log write (a full disk) stops the recording, not the
+            reading, so the command never blocks on a full pipe.
+            """
             try:
                 for line in stream:
                     if line.startswith(b'{"reason":'):
-                        if line.startswith((b'{"reason":"compiler-artifact"', b'{"reason":"build-script-executed"')):
-                            log.write(line if line.endswith(b"\n") else line + b"\n")
+                        if not recording and line.startswith(
+                            (b'{"reason":"compiler-artifact"', b'{"reason":"build-script-executed"')
+                        ):
+                            try:
+                                log.write(line if line.endswith(b"\n") else line + b"\n")
+                                log.flush()
+                            except OSError as err:
+                                recording.append(err)
                         continue
                     out.write(line)
                     out.flush()
@@ -499,7 +513,23 @@ def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], 
                 " stopped reading it",
                 flush=True,
             )
+    if recording:
+        _mark_incomplete(Path(units_dir), f"recording `{' '.join(run_argv[:3])}` failed: {recording[0]}")
     return returncode
+
+
+def _mark_incomplete(units_dir: Path, reason: str) -> None:
+    """Records that a unit report is missing, so ``prune`` saves nothing.
+
+    A partial report would make the prune delete units the job built, so
+    the job saves no cache instead. The marker is an empty file, which a
+    full disk still takes when it has inodes left.
+    """
+    print(f"::warning::cargo_cache: {reason}; this job will not save its cache", flush=True)
+    try:
+        (units_dir / INCOMPLETE_MARKER).touch()
+    except OSError as err:
+        print(f"::warning::cargo_cache: could not mark the report incomplete: {err}", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -777,6 +807,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise CacheError("run needs a command after --")
             return run_reporting(command, os.getcwd(), os.environ)
         if args.cmd == "prune":
+            if (args.units / INCOMPLETE_MARKER).exists():
+                # A command's units went unrecorded: pruning would delete them.
+                print("::warning::cargo_cache: a build's unit report is incomplete; not saving")
+                _write_output({"save": "false"})
+                return 0
             units = Units()
             logs = sorted(args.units.glob("*.jsonl")) if args.units.is_dir() else []
             for log in logs:
