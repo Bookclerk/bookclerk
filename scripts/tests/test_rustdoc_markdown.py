@@ -7,6 +7,8 @@ shape, so the tests need no toolchain.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -335,9 +337,19 @@ class RenderTest(unittest.TestCase):
             d = Path(tmp)
             (d / "demo.json").write_text(json.dumps(demo_crate()))
             (d / "old.json").write_text(json.dumps({**other_crate(), "format_version": 56}))
+            (d / "unversioned.json").write_text(json.dumps({k: v for k, v in other_crate().items() if k != "format_version"}))
+            (d / "other.json").write_text(json.dumps({**other_crate(), "format_version": 62}))
             self.assertEqual(list(rm.load_crates(d, ["demo", "missing"], 61)), ["demo"])
-            with self.assertRaises(ValueError):
-                rm.load_crates(d, ["old"], 61)
+            for name in ("old", "unversioned"):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    rm.load_crates(d, [name], 61)
+            # A newer format is read (rustdoc mostly appends fields), with a note.
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                crates = rm.load_crates(d, ["demo", "other"], 61)
+            self.assertEqual(list(crates), ["demo", "other"])
+            self.assertIn("rustdoc JSON format 62 is newer than 61", err.getvalue())
+            self.assertIn("other/README.md", rm.Renderer(crates).render_all())
 
 
 if __name__ == "__main__":

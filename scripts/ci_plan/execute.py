@@ -261,6 +261,9 @@ BUILD_SUBCOMMANDS = frozenset({"build", "build-app", "check", "clippy", "install
 # Generates the API reference (`api_docs`); a build-only run keeps it, since
 # its `cargo doc --all-features` dependencies are cached nowhere else.
 API_DOCS_SCRIPT = "./scripts/generate-api-docs.sh"
+# Renders the Rust reference the docs publish ships (and the web API one its
+# pages link to) from rustdoc JSON, when the plan's `rust_markdown` is set.
+DOCS_MARKDOWN_RUST = ("python3", "scripts/docs-markdown.py", "--skip-typescript", "--skip-python")
 # Jobs that save the dependency caches other runs restore (see ci.yml
 # `save-if`). Build-only runs skip every other job.
 BUILD_ONLY_JOBS = frozenset({"check", "test", "native-gateway", "release"})
@@ -1531,7 +1534,10 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
         return cmds
     if check == "api_docs":
         if params.get("all"):
-            return [Command("API docs (all)", [API_DOCS_SCRIPT, "--check", "--all"])]
+            cmds = [Command("API docs (all)", [API_DOCS_SCRIPT, "--check", "--all"])]
+            if params.get("rust_markdown"):
+                cmds.append(Command("Rust reference as Markdown", list(DOCS_MARKDOWN_RUST)))
+            return cmds
         argv = [API_DOCS_SCRIPT, "--check"]
         for p in params.get("rust_packages", []):
             argv += ["--rust-package", p]

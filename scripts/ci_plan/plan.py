@@ -39,6 +39,19 @@ FULL_SUITE_PATHS = frozenset(
     }
 )
 
+# Inputs of the Rust reference the docs publish renders from rustdoc JSON:
+# a change to any of them (a Rust bump moves rust-toolchain.toml) also renders that
+# reference in `api_docs`, so a new rustdoc JSON format fails the pull
+# request rather than the publish on main. All of them force the full suite.
+RUST_MARKDOWN_PATHS = frozenset(
+    {
+        "rust-toolchain.toml",
+        "scripts/docs-markdown.py",
+        "scripts/rustdoc_markdown.py",
+        ".github/workflows/docs-publish.yml",
+    }
+)
+
 FULL_SUITE_PATH_PREFIXES = (
     ".cargo/",
     # nextest profiles: every Rust test run reads them.
@@ -1413,6 +1426,8 @@ def _finalize_full(
         _select(plan, check, why)
     plan.checks["clippy"]["params"] = {"workspace": True}
     plan.checks["api_docs"]["params"] = {"all": True}
+    if RUST_MARKDOWN_PATHS.intersection(plan.changed_paths):
+        plan.checks["api_docs"]["params"]["rust_markdown"] = True
     plan.checks["doctest"]["params"] = {"workspace": True}
     plan.checks["rust_test"]["params"] = {
         "workspace": True,

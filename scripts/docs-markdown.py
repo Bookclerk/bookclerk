@@ -48,6 +48,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -66,10 +67,9 @@ DEFAULT_OUT = DEFAULT_SCRATCH / "out"
 # cleared. `docs-publish.py` skips it.
 OUTPUT_MARKER = ".bookclerk-docs-markdown"
 
-# rustdoc_markdown.py reads rustdoc JSON format 61, which nightlies have
-# emitted since the Rust 1.99 cycle. Bump both together, and keep the nightly
-# new enough to compile every dependency (lock_api 0.5 needs Rust 1.95).
-RUST_NIGHTLY = "nightly-2026-12-07"
+# The oldest rustdoc JSON format rustdoc_markdown.py reads: the one Rust 1.99
+# through 1.102 emit. A newer format is read too (rustdoc mostly adds fields);
+# CI renders the reference on every Rust bump, so a breaking one shows there.
 RUST_JSON_FORMAT = 61
 
 # Markdown-theme options for TypeDoc: no GitHub source links (the docs are
@@ -657,36 +657,40 @@ def write_last_updated(out: Path, log: str, generated: set[str] = frozenset()) -
     return len(pages)
 
 
-def build_rust_json(target_dir: Path) -> Path:
-    """Generate rustdoc JSON for every workspace library on the pinned nightly.
+def build_rust_json(target_dir: Path, libraries: Iterable[str]) -> Path:
+    """Generate rustdoc JSON for every workspace library on the pinned Rust.
 
     Binaries are left out: they have no API, and a binary named like its
     package's library would overwrite that library's JSON.
 
-        ``--ignore-rust-version`` because the pinned nightly can predate the
-        workspace's ``rust-version``; only documentation is produced.
+    rustdoc's JSON output is unstable, so ``RUSTC_BOOTSTRAP`` unlocks
+    ``-Z unstable-options`` on the workspace's own release (``.tool-versions``)
+    for the documented crates only, by name: dependencies still build as on
+    any other stable run.
 
-        Args:
-            target_dir: Cargo target directory for this build.
+    Args:
+        target_dir: Cargo target directory for this build.
+        libraries: rustdoc names of the crates documented.
 
-        Returns:
-            The directory holding one ``<crate>.json`` per crate.
+    Returns:
+        The directory holding one ``<crate>.json`` per crate.
     """
     run(
         [
             "cargo",
-            f"+{RUST_NIGHTLY}",
             "doc",
             "--workspace",
             "--lib",
             "--no-deps",
             "--all-features",
-            "--ignore-rust-version",
             "--target-dir",
             str(target_dir),
         ],
         cwd=ROOT,
-        env={"RUSTDOCFLAGS": "-Z unstable-options --output-format json"},
+        env={
+            "RUSTC_BOOTSTRAP": ",".join(sorted(libraries)),
+            "RUSTDOCFLAGS": "-Z unstable-options --output-format json",
+        },
     )
     return target_dir / "doc"
 
@@ -1529,8 +1533,11 @@ def main(argv: list[str] | None = None) -> int:
                 for line in relative[:50]:
                     print(f"relative link in a doc comment: {line}", file=sys.stderr)
                 raise BuildError(f"{len(relative)} relative file links in Rust doc comments")
-            json_dir = args.rust_json_dir.resolve() if args.rust_json_dir else build_rust_json(scratch / "cargo-target")
-            crates = convert_rust(json_dir, tree, workspace_libraries())
+            libraries = workspace_libraries()
+            json_dir = (
+                args.rust_json_dir.resolve() if args.rust_json_dir else build_rust_json(scratch / "cargo-target", libraries)
+            )
+            crates = convert_rust(json_dir, tree, libraries)
             print(f"==> Rust: {len(crates)} crates")
 
         write_generated(out, tree)

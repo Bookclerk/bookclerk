@@ -333,6 +333,10 @@ tested that exact commit. So the push run resolves with `--build-only`
   uses, and Cargo can't only compile them. Without them in the `lint`
   cache, the `check` job compiled about 1,500 dependencies for them on every
   queue run (about 10 of its 18 minutes).
+- The Rust reference render that `api_docs` adds when a pull request
+  changes `rust-toolchain.toml` or the docs build is dropped. It builds in
+  its own target folder, which no cache keeps (see
+  [Docs publishing](automation.md#build-the-tree-locally)).
 
 Caches are saved only on `main`, because merge-group refs can't share
 theirs. So this run is what keeps pull-request and queue runs warm.
