@@ -698,8 +698,6 @@ struct RecorderState {
     /// The generation `window` belongs to (equal to
     /// [`Recorder::generation`] whenever the lock is free).
     generation: u64,
-    /// The Unix ms recording last started at, `None` while it is off.
-    since_ms: Option<u64>,
 }
 
 impl Recorder {
@@ -712,7 +710,6 @@ impl Recorder {
                     failed: VecDeque::new(),
                 },
                 generation: 0,
-                since_ms: None,
             }),
             generation: AtomicU64::new(0),
         }
@@ -725,11 +722,11 @@ impl Recorder {
         (generation % 2 == 1).then_some(generation)
     }
 
-    /// Starts or stops recording as of `now_ms`. Stopping empties the
-    /// window; starting again records only units that end from then on.
-    /// Either one starts a new generation, so a unit read under the old one
-    /// is never added.
-    fn set(&self, on: bool, now_ms: u64) {
+    /// Starts or stops recording. Stopping empties the window. Either one
+    /// starts a new generation, so a unit read under the old one is never
+    /// added. No wall-clock time is compared, so a clock that steps back
+    /// does not hold recording up.
+    fn set(&self, on: bool) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if (state.generation % 2 == 1) == on {
             return;
@@ -738,22 +735,17 @@ impl Recorder {
         *state = RecorderState {
             window: Window::default(),
             generation,
-            since_ms: on.then_some(now_ms),
         };
         self.generation.store(generation, Ordering::Release);
     }
 
     /// Adds `unit` as of minute `now` when `generation` (from
-    /// [`Recorder::recording`]) is still the current one and the unit ended
-    /// after recording started. Checked under the lock, so a unit read just
-    /// before recording stopped, or across a quick stop and start, is not
-    /// added to the new window.
+    /// [`Recorder::recording`]) is still the current one. Checked under the
+    /// lock, so a unit read just before recording stopped, or across a quick
+    /// stop and start, is not added to the new window.
     fn record(&self, unit: Unit, generation: u64, now: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.generation != generation {
-            return;
-        }
-        if state.since_ms.is_some_and(|since| unit.end_ms >= since) {
+        if generation % 2 == 1 && state.generation == generation {
             state.window.add(unit, now);
         }
     }
@@ -775,13 +767,13 @@ static RECORDER: Recorder = Recorder::new();
 
 /// Starts or stops recording (the diagnostics handle follows
 /// `diagnostics.share_reports` with it). Stopping empties the window, and
-/// units that ended while it was off are never added.
+/// units handed over while it was off are never added.
 ///
 /// # Arguments
 ///
 /// * `on` - Whether reports can be sent from now on.
 pub fn set_recording(on: bool) {
-    RECORDER.set(on, unix_ms(SystemTime::now()));
+    RECORDER.set(on);
 }
 
 /// The current minute since the Unix epoch.
@@ -1140,21 +1132,18 @@ mod tests {
         assert_eq!(r.recording(), None);
         r.record(job(at(0)), 0, now);
         assert!(r.snapshot(now).is_none());
-        r.set(true, at(0) - 500);
+        r.set(true);
         let first = r.recording().expect("recording");
         r.record(job(at(0)), first, now);
         assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
-        r.set(false, at(0) + 10);
+        r.set(false);
         assert_eq!(r.recording(), None);
         assert!(r.snapshot(now).is_none());
+        // A unit read while recording was on, handed over after it stopped.
         r.record(job(at(0) + 20), first, now);
         assert!(r.snapshot(now).is_none());
-        // A unit that ended while recording was off stays out after it
-        // starts again.
-        r.set(true, at(0) + 30);
+        r.set(true);
         let second = r.recording().expect("recording");
-        r.record(job(at(0) + 20), second, now);
-        assert!(r.snapshot(now).is_none());
         r.record(job(at(0) + 40), second, now);
         assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
     }
@@ -1164,22 +1153,33 @@ mod tests {
         let job = |end_ms| unit(InvocationKind::Job, Outcome::Ok, "j", end_ms, 5);
         let now = at(0) / MINUTE_MS;
         let r = Recorder::new();
-        r.set(true, at(0));
+        r.set(true);
         let stale = r.recording().expect("recording");
-        // Stopped and started again within the same millisecond the unit
-        // ended in: the time check alone would admit it.
-        r.set(false, at(0) + 5);
-        r.set(true, at(0) + 5);
-        r.record(job(at(0) + 5), stale, now);
-        assert!(r.snapshot(now).is_none());
-        // Even with the clock stepped back before the restart.
-        r.set(false, at(0) - 60_000);
-        r.set(true, at(0) - 60_000);
-        let current = r.recording().expect("recording");
+        // Stopped and started again before the unit was handed over, even
+        // within the millisecond it ended in.
+        r.set(false);
+        r.set(true);
         r.record(job(at(0)), stale, now);
         assert!(r.snapshot(now).is_none());
+        let current = r.recording().expect("recording");
         r.record(job(at(0)), current, now);
         assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
+    }
+
+    #[test]
+    fn recording_keeps_going_after_the_clock_steps_back() {
+        let job = |end_ms| unit(InvocationKind::Job, Outcome::Ok, "j", end_ms, 5);
+        let r = Recorder::new();
+        r.set(true);
+        let current = r.recording().expect("recording");
+        // Started at 12:00, then the clock is corrected to 11:00: units
+        // that end at 11:00 still count.
+        let earlier = at(0) - 3_600_000;
+        r.record(job(earlier), current, earlier / MINUTE_MS);
+        assert_eq!(
+            r.snapshot(earlier / MINUTE_MS).map(|s| s.slowest.len()),
+            Some(1)
+        );
     }
 
     #[test]

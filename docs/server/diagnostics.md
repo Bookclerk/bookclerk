@@ -364,8 +364,8 @@ first. It is left out when no unit finished in the window.
 
 It is recorded only while report sharing is on, whether or not
 [observability](observability.md) is, at the cost of one short lock per
-finished unit of work. Turning sharing off empties it, and units that
-ended while it was off are never added. A clock that steps back leaves
+finished unit of work. Turning sharing off empties it, and units handed
+over while it was off are never added. A clock that steps back leaves
 out units dated past it.
 
 The collector keeps a report whose section is malformed, out of order,
