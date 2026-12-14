@@ -367,12 +367,14 @@ finished unit of work. Turning sharing off empties it, and units that
 ended while it was off are never added. A clock that steps back leaves
 out units dated past it.
 
-The collector keeps a report whose section is malformed, out of order or
-over 128 Ki characters, without the section. The dashboard shows it on
-the report page. Triage and the MCP server's `get_report` read a summary:
-the ten busiest series and the newest failed and slowest units. The MCP
-server's injection screen reads its plugin and operation names before the
-events.
+The collector keeps a report whose section is malformed, out of order,
+names a series twice in one minute or is over 128 Ki characters, without
+the section.
+
+The dashboard shows the section on the report page. Triage and the MCP
+server's `get_report` read a summary: the ten busiest series and the
+newest failed and slowest units. The MCP server's injection screen reads
+its plugin and operation names before the events.
 
 ## Redaction & privacy
 

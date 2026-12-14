@@ -1275,7 +1275,7 @@ export function unitsPanel(payload: JsonObject): SafeHtml | string {
     ${overflow > 0 ? html`<p class="fine">${plural(overflow, "more unit")} fell in series past the client's per-minute limit.</p>` : ""}
     <h3>Failed</h3><div class="tbl" tabindex="0"><table><thead><tr><th>Ended (UTC)</th><th>Kind</th><th>Operation</th><th>Plugin</th><th>Outcome</th><th class="r">Took</th><th>Trace</th></tr></thead><tbody>${unitRows(
       t.failed,
-      overflow > 0 || series.some((s) => s.outcome !== "ok")
+      overflow > 0 || t.minutes.some((m) => m.series.some((s) => s.outcome !== "ok"))
         ? "No failed unit was kept in the report."
         : "Every unit ended ok.",
     )}</tbody></table></div>

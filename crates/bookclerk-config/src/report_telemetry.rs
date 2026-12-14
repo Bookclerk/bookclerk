@@ -18,7 +18,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -646,7 +646,12 @@ fn unit_of(span: &SpanData) -> Option<Unit> {
 /// The label.
 fn plugin_label(key: &str) -> Cow<'_, str> {
     let path = key.strip_prefix("path:").or_else(|| {
-        (key.starts_with('/') || key.contains(":\\") || key.starts_with("file:")).then_some(key)
+        let drive = matches!(
+            key.as_bytes(),
+            [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic()
+        );
+        (drive || key.starts_with(['/', '\\']) || key.contains(":\\") || key.starts_with("file:"))
+            .then_some(key)
     });
     match path {
         Some(path) => {
@@ -664,52 +669,80 @@ fn plugin_label(key: &str) -> Cow<'_, str> {
 /// Records units into a window while reports can be sent.
 #[derive(Debug)]
 struct Recorder {
-    /// The window, and the Unix ms recording last started at (`None` while
-    /// it is off).
-    state: Mutex<(Window, Option<u64>)>,
-    /// Whether units are recorded, read without the lock first so an
-    /// install that shares no reports pays one atomic load per span.
-    on: AtomicBool,
+    /// The window, the generation it belongs to, and the Unix ms recording
+    /// last started at (`None` while it is off).
+    state: Mutex<RecorderState>,
+    /// The recording generation: odd while recording, even while off, and
+    /// raised by one on every start and stop. Read without the lock first,
+    /// so an install that shares no reports pays one atomic load per span.
+    generation: AtomicU64,
+}
+
+/// What [`Recorder`] keeps under its lock.
+#[derive(Debug)]
+struct RecorderState {
+    /// The units recorded in the current generation.
+    window: Window,
+    /// The generation `window` belongs to (equal to
+    /// [`Recorder::generation`] whenever the lock is free).
+    generation: u64,
+    /// The Unix ms recording last started at, `None` while it is off.
+    since_ms: Option<u64>,
 }
 
 impl Recorder {
     /// A recorder that is off.
     const fn new() -> Self {
         Self {
-            state: Mutex::new((
-                Window {
+            state: Mutex::new(RecorderState {
+                window: Window {
                     minutes: VecDeque::new(),
                     failed: VecDeque::new(),
                 },
-                None,
-            )),
-            on: AtomicBool::new(false),
+                generation: 0,
+                since_ms: None,
+            }),
+            generation: AtomicU64::new(0),
         }
+    }
+
+    /// The generation to pass to [`Recorder::record`], or `None` while
+    /// recording is off.
+    fn recording(&self) -> Option<u64> {
+        let generation = self.generation.load(Ordering::Acquire);
+        (generation % 2 == 1).then_some(generation)
     }
 
     /// Starts or stops recording as of `now_ms`. Stopping empties the
     /// window; starting again records only units that end from then on.
+    /// Either one starts a new generation, so a unit read under the old one
+    /// is never added.
     fn set(&self, on: bool, now_ms: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.on.swap(on, Ordering::AcqRel) == on {
+        if (state.generation % 2 == 1) == on {
             return;
         }
-        *state = if on {
-            (Window::default(), Some(now_ms))
-        } else {
-            (Window::default(), None)
+        let generation = state.generation.wrapping_add(1);
+        *state = RecorderState {
+            window: Window::default(),
+            generation,
+            since_ms: on.then_some(now_ms),
         };
+        self.generation.store(generation, Ordering::Release);
     }
 
-    /// Adds `unit` as of minute `now`, when recording was on before it
-    /// ended. Checked under the lock, so a unit that passed the fast check
-    /// just before recording stopped is not added after the window was
-    /// emptied.
-    fn record(&self, unit: Unit, now: u64) {
+    /// Adds `unit` as of minute `now` when `generation` (from
+    /// [`Recorder::recording`]) is still the current one and the unit ended
+    /// after recording started. Checked under the lock, so a unit read just
+    /// before recording stopped, or across a quick stop and start, is not
+    /// added to the new window.
+    fn record(&self, unit: Unit, generation: u64, now: u64) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let (window, since) = &mut *state;
-        if since.is_some_and(|since| unit.end_ms >= since) {
-            window.add(unit, now);
+        if state.generation != generation {
+            return;
+        }
+        if state.since_ms.is_some_and(|since| unit.end_ms >= since) {
+            state.window.add(unit, now);
         }
     }
 
@@ -719,7 +752,7 @@ impl Recorder {
             .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .0
+            .window
             .copy(now);
         copied.build()
     }
@@ -751,11 +784,11 @@ fn current_minute() -> u64 {
 ///
 /// * `span` - The finished span, as the OpenTelemetry SDK hands it over.
 pub fn record(span: &SpanData) {
-    if !RECORDER.on.load(Ordering::Acquire) {
+    let Some(generation) = RECORDER.recording() else {
         return;
-    }
+    };
     if let Some(unit) = unit_of(span) {
-        RECORDER.record(unit, current_minute());
+        RECORDER.record(unit, generation, current_minute());
     }
 }
 
@@ -1092,21 +1125,48 @@ mod tests {
         let job = |end_ms| unit(InvocationKind::Job, Outcome::Ok, "j", end_ms, 5);
         let now = at(0) / MINUTE_MS;
         let r = Recorder::new();
-        r.record(job(at(0)), now);
+        assert_eq!(r.recording(), None);
+        r.record(job(at(0)), 0, now);
         assert!(r.snapshot(now).is_none());
         r.set(true, at(0) - 500);
-        r.record(job(at(0)), now);
+        let first = r.recording().expect("recording");
+        r.record(job(at(0)), first, now);
         assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
         r.set(false, at(0) + 10);
+        assert_eq!(r.recording(), None);
         assert!(r.snapshot(now).is_none());
-        r.record(job(at(0) + 20), now);
+        r.record(job(at(0) + 20), first, now);
         assert!(r.snapshot(now).is_none());
         // A unit that ended while recording was off stays out after it
         // starts again.
         r.set(true, at(0) + 30);
-        r.record(job(at(0) + 20), now);
+        let second = r.recording().expect("recording");
+        r.record(job(at(0) + 20), second, now);
         assert!(r.snapshot(now).is_none());
-        r.record(job(at(0) + 40), now);
+        r.record(job(at(0) + 40), second, now);
+        assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
+    }
+
+    #[test]
+    fn a_unit_read_before_a_quick_stop_and_start_is_not_added() {
+        let job = |end_ms| unit(InvocationKind::Job, Outcome::Ok, "j", end_ms, 5);
+        let now = at(0) / MINUTE_MS;
+        let r = Recorder::new();
+        r.set(true, at(0));
+        let stale = r.recording().expect("recording");
+        // Stopped and started again within the same millisecond the unit
+        // ended in: the time check alone would admit it.
+        r.set(false, at(0) + 5);
+        r.set(true, at(0) + 5);
+        r.record(job(at(0) + 5), stale, now);
+        assert!(r.snapshot(now).is_none());
+        // Even with the clock stepped back before the restart.
+        r.set(false, at(0) - 60_000);
+        r.set(true, at(0) - 60_000);
+        let current = r.recording().expect("recording");
+        r.record(job(at(0)), stale, now);
+        assert!(r.snapshot(now).is_none());
+        r.record(job(at(0)), current, now);
         assert_eq!(r.snapshot(now).map(|s| s.slowest.len()), Some(1));
     }
 
@@ -1179,6 +1239,8 @@ mod tests {
         );
         assert_eq!(plugin_label("/srv/plugins/x"), "path:x");
         assert_eq!(plugin_label("C:\\Users\\a\\p"), "path:p");
+        assert_eq!(plugin_label("C:/Users/a/p"), "path:p");
+        assert_eq!(plugin_label("\\\\server\\share\\p"), "path:p");
         assert_eq!(plugin_label("libro"), "libro");
         assert_eq!(
             plugin_label("platform:bookclerk/sqlite"),

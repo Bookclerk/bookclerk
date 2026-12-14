@@ -124,8 +124,16 @@ export function admitsTelemetry(t: unknown): boolean {
       if (!amount(s["count"]) || s["count"] === 0) return false;
       for (const k of ["total_ms", "max_ms", "p50_ms", "p95_ms"]) if (!amount(s[k])) return false;
     }
+    // No two rows of one minute name the same series.
+    for (let i = 0; i < series.length; i++) {
+      for (let j = i + 1; j < series.length; j++) {
+        const a = series[i] as Record<string, unknown>;
+        const b = series[j] as Record<string, unknown>;
+        if (["kind", "outcome", "plugin", "op", "status"].every((k) => a[k] === b[k])) return false;
+      }
+    }
   }
-  if (!starts.every((v, i) => i === 0 || (starts[i - 1] as number) <= v)) return false;
+  if (!starts.every((v, i) => i === 0 || (starts[i - 1] as number) < v)) return false;
   for (const k of ["failed", "slowest"]) {
     const list = t[k];
     if (!Array.isArray(list) || list.length > MAX_TELEMETRY_UNITS) return false;

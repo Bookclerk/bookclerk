@@ -393,6 +393,32 @@ describe("units of work panel", () => {
     assert.ok(escaped.includes("&lt;script&gt;x&lt;/script&gt;"));
   });
 
+  it("does not claim every unit ended ok when a failed series is past the table", () => {
+    const row = (op: string, outcome: string, total: number) => ({
+      kind: "job",
+      outcome,
+      op,
+      count: 1,
+      total_ms: total,
+      max_ms: total,
+      p50_ms: total,
+      p95_ms: total,
+    });
+    const series = Array.from({ length: 16 }, (_, i) => row(`busy.${i}`, "ok", 1000 + i));
+    series.push(row("quiet", "exception", 1));
+    const telemetry = {
+      interval_ms: 60_000,
+      minutes: [{ start_unix_ms: NOW - 60_000, series }],
+      failed: [],
+      slowest: [],
+    };
+    const out = String(unitsPanel({ telemetry }));
+    assert.match(out, /Units of work/);
+    assert.ok(!out.includes(">quiet<"), "the failed series is past the table");
+    assert.match(out, /No failed unit was kept in the report\./);
+    assert.ok(!out.includes("Every unit ended ok."));
+  });
+
   it("is empty without a well-formed section", () => {
     assert.equal(String(unitsPanel({})), "");
     assert.equal(String(unitsPanel({ telemetry: { minutes: [] } })), "");

@@ -166,6 +166,16 @@ function dimensionsRefusal(o: JsonObject): string | null {
 }
 
 /**
+ * The text that names a series by its dimensions.
+ *
+ * @param s - A series row whose dimensions were checked.
+ * @returns Equal text for rows of the same series.
+ */
+function seriesKey(s: TelemetrySeries): string {
+  return JSON.stringify([s.kind, s.outcome, s.plugin ?? null, s.op ?? null, s.status ?? null]);
+}
+
+/**
  * Why one series row is wrong, or null.
  *
  * @param s - The row.
@@ -214,23 +224,29 @@ export function telemetryRefusal(t: unknown): string | null {
   }
   const interval = t.interval_ms;
   if (!Array.isArray(t.minutes) || t.minutes.length > MAX_TELEMETRY_MINUTES) return "minutes";
-  let previousStart = 0;
+  let previousStart = -1;
   for (const m of t.minutes as unknown[]) {
     if (!isObject(m)) return "minute";
     // Oldest first, and the minute's end must be a date too.
     if (
       !instant(m.start_unix_ms) ||
       m.start_unix_ms + interval > MAX_TELEMETRY_TIME ||
-      m.start_unix_ms < previousStart
+      m.start_unix_ms <= previousStart
     ) {
       return "start_unix_ms";
     }
     previousStart = m.start_unix_ms;
     if (m.overflow !== undefined && !count(m.overflow)) return "overflow";
     if (!Array.isArray(m.series) || m.series.length > MAX_TELEMETRY_SERIES) return "series";
+    // One row per series in a minute, so a series sums at most one row
+    // from each minute and its window total stays exact.
+    const seen = new Set<string>();
     for (const s of m.series as unknown[]) {
       const why = seriesRefusal(s);
       if (why !== null) return why;
+      const key = seriesKey(s as TelemetrySeries);
+      if (seen.has(key)) return "series repeated";
+      seen.add(key);
     }
   }
   // Failed units newest first, the slowest slowest first: readers take
@@ -295,13 +311,7 @@ export function windowSeries(t: Telemetry, limit: number): WindowSeries[] {
   const byKey = new Map<string, WindowSeries>();
   for (const m of t.minutes) {
     for (const s of m.series) {
-      const key = JSON.stringify([
-        s.kind,
-        s.outcome,
-        s.plugin ?? null,
-        s.op ?? null,
-        s.status ?? null,
-      ]);
+      const key = seriesKey(s);
       const row = byKey.get(key);
       if (row === undefined) {
         const fresh: WindowSeries = {
