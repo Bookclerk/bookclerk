@@ -47,7 +47,10 @@ import {
 import { cn, pageWidthClass } from "@/lib/utils";
 
 /** The page's tabs. */
-type Tab = "explore" | "dashboards" | "trace" | "sql";
+type Tab = "explore" | "dashboards" | "trace";
+
+/** The page's lookups: one per tab, and the custom SQL on Explore. */
+type Lookup = Tab | "sql";
 
 /** The tabs in order, with their labels. */
 const TABS: { id: Tab; label: string }[] = [
@@ -330,7 +333,25 @@ export function ObservabilityPage({
   const [explore, setExplore] = useState<ChartResult>({ chart: null, unit: "count", error: null });
   const [list, setList] = useState<ObservabilityAnswer | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const [partial, setPartial] = useState<ObservabilityPartialNode[]>([]);
+  // Each lookup keeps its own missing nodes, so the notice matches what is shown.
+  const [partials, setPartials] = useState<Record<Lookup, ObservabilityPartialNode[]>>({
+    explore: [],
+    dashboards: [],
+    trace: [],
+    sql: [],
+  });
+  const setPartial = useCallback(
+    (lookup: Lookup, nodes: ObservabilityPartialNode[]) =>
+      setPartials((prev) => ({ ...prev, [lookup]: nodes })),
+    [],
+  );
+  const shownPartial =
+    tab === "explore"
+      ? [
+          ...partials.explore,
+          ...partials.sql.filter((n) => !partials.explore.some((m) => m.node === n.node)),
+        ]
+      : partials[tab];
   const [sql, setSql] = useState("");
   const [custom, setCustom] = useState<ObservabilityAnswer | null>(null);
   const [customError, setCustomError] = useState<string | null>(null);
@@ -347,24 +368,19 @@ export function ObservabilityPage({
     builderRef.current = builder;
   });
   /** The lookup in flight per tab; a newer one aborts it, so a late answer never lands. */
-  const lookups = useRef<
-    Record<"explore" | "dashboards" | "trace" | "sql", AbortController | null>
-  >({
+  const lookups = useRef<Record<Lookup, AbortController | null>>({
     explore: null,
     dashboards: null,
     trace: null,
     sql: null,
   });
   /** Aborts the tab's lookup in flight and starts the next one's. */
-  const nextLookup = useCallback(
-    (kind: "explore" | "dashboards" | "trace" | "sql"): AbortSignal => {
-      lookups.current[kind]?.abort();
-      const controller = new AbortController();
-      lookups.current[kind] = controller;
-      return controller.signal;
-    },
-    [],
-  );
+  const nextLookup = useCallback((kind: Lookup): AbortSignal => {
+    lookups.current[kind]?.abort();
+    const controller = new AbortController();
+    lookups.current[kind] = controller;
+    return controller.signal;
+  }, []);
   useEffect(() => {
     const inFlight = lookups.current;
     return () => {
@@ -418,8 +434,8 @@ export function ObservabilityPage({
       setList(null);
       setListError(failed(rows.reason));
     }
-    setPartial(missing);
-  }, [range, failed, nextLookup]);
+    setPartial("explore", missing);
+  }, [range, failed, nextLookup, setPartial]);
 
   const runDashboards = useCallback(async () => {
     const now = Date.now();
@@ -452,8 +468,8 @@ export function ObservabilityPage({
       }
     });
     setPanels(next);
-    setPartial(missing);
-  }, [range, failed, nextLookup]);
+    setPartial("dashboards", missing);
+  }, [range, failed, nextLookup, setPartial]);
 
   const openTrace = useCallback(
     async (id: string) => {
@@ -467,6 +483,7 @@ export function ObservabilityPage({
       }
       setTraceId(wanted);
       setTrace(null);
+      setPartial("trace", []);
       setTraceError(null);
       const url = new URL(window.location.href);
       url.searchParams.set("trace", wanted);
@@ -478,13 +495,13 @@ export function ObservabilityPage({
         const answer = await fetchObservabilityTrace(wanted, start, signal);
         if (signal.aborted) return;
         setTrace(answer);
-        setPartial(answer.partial);
+        setPartial("trace", answer.partial);
       } catch (err) {
         if (signal.aborted) return;
         setTraceError(failed(err));
       }
     },
-    [range, failed, nextLookup],
+    [range, failed, nextLookup, setPartial],
   );
 
   useEffect(() => {
@@ -514,10 +531,11 @@ export function ObservabilityPage({
       );
       if (signal.aborted) return;
       setCustom(answer);
-      setPartial(answer.partial);
+      setPartial("sql", answer.partial);
     } catch (err) {
       if (signal.aborted) return;
       setCustom(null);
+      setPartial("sql", []);
       setCustomError(failed(err));
     }
   }
@@ -596,7 +614,7 @@ export function ObservabilityPage({
               </button>
             ))}
           </div>
-          <PartialNotice nodes={partial} />
+          <PartialNotice nodes={shownPartial} />
           <section
             id="observability-panel"
             role="tabpanel"
