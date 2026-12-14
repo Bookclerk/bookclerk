@@ -1,0 +1,125 @@
+# Restore a Cargo dependency cache, under a key scripts/cargo_cache.py
+# computes. A restore never deletes anything: a partial match restores the
+# newest cache of the same toolchain and environment as it was saved, and
+# Cargo's fingerprints decide which units are still valid. A job that saves
+# the cache records the units its builds report, and the
+# `cargo-cache-save` action prunes to those before saving.
+# See docs/contributing/ci.md#caches.
+
+name: Cargo cache
+description: Restore a Cargo dependency cache; when this job saves it and its key is already saved, skip the build instead.
+
+inputs:
+  name:
+    description: The cache (`lint`, `debug`, `debug-tests`, `release`).
+    required: true
+  env-vars:
+    description: More environment variables, space-separated, whose values the key covers.
+    required: false
+    default: ""
+  save:
+    description: >-
+      "true" when this job saves the cache (a build-only push to main). Its
+      key already saved, the action sets CI_SAVED_CACHE_CURRENT and restores
+      nothing; otherwise it restores and records the units the job builds.
+    required: false
+    default: "false"
+  target-dir:
+    description: The Cargo target directory, relative to the workspace.
+    required: false
+    default: target
+
+outputs:
+  key:
+    description: The cache key.
+    value: ${{ steps.key.outputs.key }}
+  paths:
+    description: The cached paths, one per line.
+    value: ${{ steps.key.outputs.paths }}
+  saved-current:
+    description: '"true" when the job saves the cache and its key is already saved.'
+    value: ${{ steps.current.outputs.cache-hit == 'true' }}
+  save:
+    description: '"true" when the job is to save the cache after its build (`cargo-cache-save`).'
+    value: ${{ steps.units.outputs.save }}
+
+runs:
+  using: composite
+  steps:
+    - name: Compute the cache key
+      id: key
+      shell: bash
+      env:
+        CACHE_NAME: ${{ inputs.name }}
+        CACHE_ENV_VARS: ${{ inputs.env-vars }}
+        CACHE_TARGET: ${{ inputs.target-dir }}
+      run: |
+        py="$(command -v python || command -v python3)"
+        args=(key --name "$CACHE_NAME" --target "$CACHE_TARGET")
+        for var in $CACHE_ENV_VARS; do
+          args+=(--env-var "$var")
+        done
+        "$py" scripts/cargo_cache.py "${args[@]}"
+
+    - name: Look up the saved cache
+      id: current
+      if: inputs.save == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.paths }}
+        key: ${{ steps.key.outputs.key }}
+        lookup-only: true
+
+    - name: Skip the build when the saved cache is current
+      if: steps.current.outputs.cache-hit == 'true'
+      shell: bash
+      run: echo "CI_SAVED_CACHE_CURRENT=true" >> "$GITHUB_ENV"
+
+    - name: Restore the cache
+      id: restore
+      if: steps.current.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.paths }}
+        key: ${{ steps.key.outputs.key }}
+        restore-keys: ${{ steps.key.outputs.restore-prefix }}
+
+    # Until this cache has a key of this action's own (any toolchain or
+    # environment), start from the newest one the previous cache action
+    # saved: its paths are listed exactly as that action listed them, which
+    # GitHub needs to match it. Cargo's fingerprints judge its units like
+    # any other. Once a key of this action exists, this never runs again,
+    # and the previous action's caches expire unused.
+    - name: Look for any cache of this action
+      id: any
+      if: steps.current.outputs.cache-hit != 'true' && steps.restore.outputs.cache-matched-key == ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.paths }}
+        key: ${{ steps.key.outputs.any-prefix }}none
+        restore-keys: ${{ steps.key.outputs.any-prefix }}
+        lookup-only: true
+
+    - name: Restore the previous action's cache
+      if: steps.any.outcome == 'success' && steps.any.outputs.cache-matched-key == ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.key.outputs.legacy-paths }}
+        key: ${{ steps.key.outputs.legacy-prefix }}none
+        restore-keys: ${{ steps.key.outputs.legacy-prefix }}
+
+    - name: Record the units the build reports
+      id: units
+      if: inputs.save == 'true' && steps.current.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        CACHE_NAME: ${{ inputs.name }}
+      run: |
+        echo "CI_CARGO_UNITS_DIR=${RUNNER_TEMP}/cargo-units/${CACHE_NAME}" >> "$GITHUB_ENV"
+        echo "save=true" >> "$GITHUB_OUTPUT"
+
+    # As the previous cache action did: incremental artifacts are never
+    # cached, and the job builds without them.
+    - name: Turn off incremental compilation
+      shell: bash
+      run: echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"

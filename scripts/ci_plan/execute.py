@@ -25,6 +25,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from cargo_cache import run_reporting
+
 from .github_paths import open_github_actions_append
 from .plan import (
     CHECK_JOB,
@@ -1928,13 +1930,14 @@ BUILD_PLAN_ENV = {"lint": "CI_BUILD_PLAN_LINT", "debug": "CI_BUILD_PLAN_DEBUG", 
 def build_plan_digests(artifact: Mapping[str, Any], workspace: Path) -> dict[str, str]:
     """Digests of what a build-only push compiles into each dependency cache.
 
-    rust-cache keys cover the lockfile, the manifests, the toolchain and the
-    listed environment, not the commands that fill the cache. A change that
-    makes a build-only job compile something new (a command, a feature set,
-    a profile override) would keep the old key: the build-only push finds it
-    saved and skips the build, and every later run compiles the new
-    dependencies cold until the next lockfile change. Carrying these digests
-    in the cache keys re-keys exactly the caches whose builds changed.
+    Cache keys (``scripts/cargo_cache.py``) cover the lockfiles, the
+    manifests, the toolchain and the compiler environment, not the commands
+    that fill the cache. A change that makes a build-only job compile
+    something new (a command, a feature set, a profile override) would keep
+    the old key: the build-only push finds it saved and skips the build, and
+    every later run compiles the new dependencies until the next manifest
+    change. Carrying these digests in the cache keys re-keys exactly the
+    caches whose builds changed.
 
     Args:
         artifact: A build-only, full-suite plan artifact.
@@ -2027,11 +2030,13 @@ def _run_one(cmd: Command, ctx: Context) -> None:
         return
     env = {**os.environ, **cmd.env}
     try:
-        proc = subprocess.run(cmd.argv, cwd=cmd.cwd or str(ctx.workspace), env=env)
+        # Records the units Cargo builds when the job saves a dependency
+        # cache (scripts/cargo_cache.py); otherwise runs the command as is.
+        returncode = run_reporting(cmd.argv, cmd.cwd or str(ctx.workspace), env, ctx.workspace)
     except FileNotFoundError as err:
         raise ExecError(f"{cmd.label}: `{head}` is not installed or not on PATH") from err
-    if proc.returncode != 0:
-        raise ExecError(f"{cmd.label}: `{' '.join(cmd.argv)}` exited {proc.returncode}")
+    if returncode != 0:
+        raise ExecError(f"{cmd.label}: `{' '.join(cmd.argv)}` exited {returncode}")
 
 
 def run_check(

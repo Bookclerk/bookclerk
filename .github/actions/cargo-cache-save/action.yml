@@ -1,0 +1,41 @@
+# Save a Cargo dependency cache the `cargo-cache` action restored, after
+# pruning it to what is still in use: the build units this job's builds
+# reported (fresh or rebuilt), minus the workspace's own, and the registry
+# crates the repository's Cargo.lock files list. Run it as the job's last
+# step, when that action's `save` output is "true".
+# See docs/contributing/ci.md#caches.
+
+name: Save the Cargo cache
+description: Prune a Cargo dependency cache to the units this job's builds reported, then save it.
+
+inputs:
+  key:
+    description: The `cargo-cache` action's `key` output.
+    required: true
+  paths:
+    description: The `cargo-cache` action's `paths` output.
+    required: true
+  target-dir:
+    description: The Cargo target directory, relative to the workspace.
+    required: false
+    default: target
+
+runs:
+  using: composite
+  steps:
+    - name: Prune to the units the build reported
+      id: prune
+      shell: bash
+      env:
+        CACHE_TARGET: ${{ inputs.target-dir }}
+      run: |
+        py="$(command -v python || command -v python3)"
+        "$py" scripts/cargo_cache.py prune --units "$CI_CARGO_UNITS_DIR" --target "$CACHE_TARGET"
+
+    # Not when no build in the job reported a dependency: nothing to carry.
+    - name: Save the cache
+      if: steps.prune.outputs.save == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.paths }}
+        key: ${{ inputs.key }}

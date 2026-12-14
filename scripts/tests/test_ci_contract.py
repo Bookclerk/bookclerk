@@ -33,6 +33,8 @@ sys.path.insert(0, str(SCRIPTS))
 from ci_plan.execute import BUILD_ONLY_HOSTED_CHECKS, BUILD_PLAN_ENV, NEXTEST_ARCHIVE_FILE, OS_ARCHIVE_PARTS, OS_TEST_PARTS  # noqa: E402
 from ci_plan.plan import CHECK_JOB, JOB_CHECKS, OS_LEG_JOBS, OS_LEG_TEST_ONLY_JOBS, REPORT_JOBS, STEP_GATED_JOBS  # noqa: E402
 
+import cargo_cache  # noqa: E402
+
 WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
 OUTPUT_REF = re.compile(r"needs\.plan\.outputs\.([A-Za-z0-9_]+)")
 RUN_CHECK = re.compile(r"ci-exec\.py run ([a-z0-9_]+)\b")
@@ -42,6 +44,9 @@ LANES_OUTPUT = "lanes"
 FAIL_FAST_JOB = "merge-queue-fail-fast"
 # Checks out the OSV remediation workflow's sealed lockfile bump.
 PRIVATE_HEAD_ACTION = "./.github/actions/osv-remediation-head"
+# The dependency cache actions (scripts/cargo_cache.py).
+CACHE_ACTION = "./.github/actions/cargo-cache"
+SAVE_ACTION = "./.github/actions/cargo-cache-save"
 CAPNPROTO_ACTION = "./.github/actions/install-capnproto"
 # Installs apt packages (or fetches them for an image) from main's cached
 # .deb files when Ubuntu's archive is down; install-capnproto wraps it.
@@ -331,7 +336,7 @@ class WorkflowContractTests(unittest.TestCase):
         test = next(s for s in job["steps"] if RUN_CHECK.search(s.get("run", "")))
         self.assertEqual(test["env"]["CI_TEST_PART"], "${{ format('{0}/{1}', matrix.part, matrix.parts) }}")
         # Its own cache, so it never changes what the gating OS jobs restore.
-        keys = {s["with"]["shared-key"] for s in job["steps"] if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")}
+        keys = {s["with"]["name"] for s in job["steps"] if s.get("uses") == CACHE_ACTION}
         self.assertEqual(keys, {"debug-tests"})
 
     def test_macos_parts_share_one_test_build(self) -> None:
@@ -370,11 +375,11 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertLess(steps.index(upload), steps.index(runs[1]))
         self.assertEqual(upload["with"]["name"], "test-archive-${{ matrix.os }}")
         self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/" + NEXTEST_ARCHIVE_FILE.as_posix())
-        keys = {s["with"]["shared-key"] for s in steps if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")}
+        keys = {s["with"]["name"] for s in steps if s.get("uses") == CACHE_ACTION}
         self.assertEqual(keys, {"debug-tests"})
 
         # The parts: no cache, no compile, the archive where ci-exec reads it.
-        self.assertFalse([s for s in shared["steps"] if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")])
+        self.assertFalse([s for s in shared["steps"] if s.get("uses") in (CACHE_ACTION, SAVE_ACTION)])
         fetch = next(s for s in shared["steps"] if s.get("with", {}).get("name") == "test-archive-${{ matrix.os }}")
         self.assertEqual(fetch["with"]["path"], "${{ runner.temp }}/" + NEXTEST_ARCHIVE_FILE.parent.as_posix())
         test = next(s for s in shared["steps"] if RUN_CHECK.search(s.get("run", "")))
@@ -464,13 +469,12 @@ class WorkflowContractTests(unittest.TestCase):
             " && '[\"thin\"]' || '[\"fat\"]') }}",
         )
         self.assertIn("${{ matrix.lto }}", job["name"])
-        # The LTO mode reaches the cache key through rust-cache's built-in
-        # CARGO* prefix, so each mode keeps its own `release` cache.
-        caches = [s for s in job["steps"] if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")]
-        self.assertEqual(len(caches), 2)
-        for step in caches:
-            self.assertEqual(step["with"]["shared-key"], "release")
-            self.assertNotIn("prefix-key", step["with"])
+        # The LTO mode reaches the cache key through the CARGO* variables
+        # every key hashes, so each mode keeps its own `release` cache.
+        self.assertIn("CARGO", cargo_cache.ENV_PREFIXES)
+        caches = [s for s in job["steps"] if s.get("uses") == CACHE_ACTION]
+        self.assertEqual(len(caches), 1)
+        self.assertEqual(caches[0]["with"]["name"], "release")
         cargo = tomllib.loads((REPO / "Cargo.toml").read_text(encoding="utf-8"))
         self.assertIs(cargo["profile"]["release"]["lto"], True)
         self.assertEqual(cargo["profile"]["release"]["codegen-units"], 1)
@@ -516,43 +520,42 @@ class WorkflowContractTests(unittest.TestCase):
 
         savers: set[str] = set()
         for name, job in self.jobs.items():
-            for step in job.get("steps", []):
-                if not str(step.get("uses", "")).startswith("Swatinem/rust-cache@"):
-                    continue
+            steps = job.get("steps", [])
+            self.assertFalse([s for s in steps if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")], name)
+            caches = [s for s in steps if s.get("uses") == CACHE_ACTION]
+            saves = [i for i, s in enumerate(steps) if s.get("uses") == SAVE_ACTION]
+            for step in caches:
                 with self.subTest(job=name):
-                    self.assertIn(step["with"].get("shared-key"), {"lint", "debug", "release", *REPORT_CACHES})
+                    self.assertIn(step["with"].get("name"), {"lint", "debug", "release", *REPORT_CACHES})
                     self.assertIn("CARGO_PROFILE_DEV_DEBUG", step["with"]["env-vars"].split())
-                    self.assertIn("CI_CARGO_PROFILES", step["with"]["env-vars"].split())
                     listed = step["with"]["env-vars"].split()
-                    key = step["with"]["shared-key"]
+                    key = step["with"]["name"]
                     own = BUILD_PLAN_ENV[REPORT_CACHES.get(key, key)]
                     self.assertIn(own, listed)
                     self.assertEqual([v for v in listed if v.startswith("CI_BUILD_PLAN_")], [own])
-                    if step["with"]["save-if"] is not False and step["with"]["save-if"] != "false":
-                        self.assertIn("refs/heads/main", step["with"]["save-if"])
-                        savers.add(name)
+                    if "save" not in step["with"]:
+                        self.assertFalse(saves, "a job that never saves has no save step")
+                        continue
+                    self.assertTrue(step["with"]["save"].startswith("${{ env.CI_BUILD_ONLY == 'true' && "))
+                    savers.add(name)
+                    # One save, the job's last step, for this restore's key.
+                    self.assertEqual(len(caches), 1)
+                    self.assertEqual(saves, [len(steps) - 1])
+                    save = steps[saves[0]]
+                    sid = step["id"]
+                    self.assertEqual(save["if"], f"${{{{ !cancelled() && steps.{sid}.outputs.save == 'true' }}}}")
+                    self.assertEqual(save["with"]["key"], f"${{{{ steps.{sid}.outputs.key }}}}")
+                    self.assertEqual(save["with"]["paths"], f"${{{{ steps.{sid}.outputs.paths }}}}")
         # The shared OS test parts compile nothing, so they have no cache.
         self.assertEqual(savers, set(BUILD_ONLY_JOBS) | (set(OS_LEG_JOBS) - OS_LEG_TEST_ONLY_JOBS) | set(REPORT_JOBS))
 
-    def test_cache_keys_follow_the_cargo_profiles(self) -> None:
-        """CI_CARGO_PROFILES is the digest of the workspace Cargo.toml's profile tables.
-
-        rust-cache keys hash the manifests' dependencies but not their
-        profiles, so a profile change must change this value, or every job
-        restores dependencies built under the old profile and rebuilds them.
-        """
-        import hashlib
-        import json
-
-        with (REPO / "Cargo.toml").open("rb") as manifest:
-            profiles = tomllib.load(manifest).get("profile", {})
-        canonical = json.dumps(profiles, sort_keys=True, separators=(",", ":"))
-        digest = hashlib.sha256(canonical.encode()).hexdigest()[:16]
-        self.assertEqual(
-            self.wf["env"]["CI_CARGO_PROFILES"],
-            digest,
-            f"Cargo.toml's [profile] tables changed: set CI_CARGO_PROFILES to \"{digest}\" in ci.yml",
-        )
+    def test_cache_keys_cover_the_manifests_and_toolchain(self) -> None:
+        """Every Cargo.toml (its `[profile]` tables too), lockfile and toolchain file is in the key."""
+        tracked = subprocess.run(
+            ["git", "ls-files", "--", *cargo_cache.KEY_FILE_PATHSPECS], cwd=REPO, capture_output=True, text=True, check=True
+        ).stdout.split()
+        for name in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", "fuzz/Cargo.toml"):
+            self.assertIn(name, tracked)
 
     def test_cache_keys_follow_the_build_only_plan(self) -> None:
         """Each CI_BUILD_PLAN_* is the digest of what the build-only push compiles into that cache.
@@ -587,20 +590,17 @@ class WorkflowContractTests(unittest.TestCase):
                     f"the build-only builds for the `{key}` cache changed: set {var} to \"{digest}\" in ci.yml",
                 )
 
-    def test_cached_jobs_prune_other_toolchains_first(self) -> None:
-        """rust-cache hashes every installed toolchain, so each cached job keeps only the pin."""
+    def test_cached_jobs_install_the_pin_before_the_key(self) -> None:
+        """The key hashes the toolchain the checkout resolves, so the pin is installed first."""
         for name, job in self.jobs.items():
             steps = job.get("steps", [])
-            caches = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")]
+            caches = [i for i, s in enumerate(steps) if s.get("uses") == CACHE_ACTION]
             if not caches:
                 continue
             with self.subTest(job=name):
                 install = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("dtolnay/rust-toolchain@")]
-                prune = [i for i, s in enumerate(steps) if "tool_versions.py prune-rust" in s.get("run", "")]
                 self.assertEqual(len(install), 1)
-                self.assertEqual(prune, [install[0] + 1], "prune right after installing the pin")
-                self.assertLess(prune[0], caches[0])
-                self.assertEqual(steps[prune[0]].get("if"), steps[install[0]].get("if"))
+                self.assertLess(install[0], caches[0])
 
     def test_build_only_jobs_skip_when_their_saved_cache_is_current(self) -> None:
         """Each cache-saving job looks its own key up first and skips the build on a hit."""
@@ -613,30 +613,50 @@ class WorkflowContractTests(unittest.TestCase):
         for name in (*BUILD_ONLY_JOBS, "macos"):
             with self.subTest(job=name):
                 steps = self.jobs[name]["steps"]
-                caches = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("Swatinem/rust-cache@")]
-                self.assertEqual(len(caches), 2)
-                lookup, skip, cache = steps[caches[0]], steps[caches[0] + 1], steps[caches[1]]
-                self.assertEqual(caches[1], caches[0] + 2, "lookup, skip and cache steps must be adjacent")
-                self.assertEqual(lookup["uses"], cache["uses"])
-                self.assertIs(lookup["with"]["lookup-only"], True)
-                self.assertIs(lookup["with"]["save-if"], False)
-                # Same key inputs, or the lookup would answer for another key.
-                for key in ("shared-key", "env-vars", "workspaces", "prefix-key", "key"):
-                    self.assertEqual(lookup["with"].get(key), cache["with"].get(key), key)
-                self.assertTrue(lookup["if"].startswith("env.CI_BUILD_ONLY == 'true'"), lookup["if"])
-                self.assertEqual(lookup["id"], "saved")
-                self.assertTrue(skip["if"].startswith("steps.saved.outputs.cache-hit == 'true'"), skip["if"])
-                self.assertIn(f'echo "{SAVED_CACHE_CURRENT_ENV}=true" >> "$GITHUB_ENV"', skip["run"])
-                self.assertIn(f"env.{SAVED_CACHE_CURRENT_ENV} != 'true'", cache["if"])
-                # Anything beyond the hit may only widen the skip within build-only runs.
-                rest = skip["if"].removeprefix("steps.saved.outputs.cache-hit == 'true'")
-                self.assertIn(rest, ("", " || (env.CI_BUILD_ONLY == 'true' && runner.os == 'Linux')"))
+                caches = [i for i, s in enumerate(steps) if s.get("uses") == CACHE_ACTION]
+                self.assertEqual(len(caches), 1)
+                cache = steps[caches[0]]
+                self.assertIn("save", cache["with"])
+                if name == "native-gateway":
+                    # Linux never saves here, so a build-only Linux leg always skips.
+                    skip = steps[caches[0] - 1]
+                    self.assertEqual(skip["if"], "env.CI_BUILD_ONLY == 'true' && runner.os == 'Linux'")
+                    self.assertIn(f'echo "{SAVED_CACHE_CURRENT_ENV}=true" >> "$GITHUB_ENV"', skip["run"])
+                    self.assertEqual(cache["if"], f"env.{SAVED_CACHE_CURRENT_ENV} != 'true'")
+                    self.assertIn("matrix.os != 'ubuntu-latest'", cache["with"]["save"])
+        # The action looks the exact key up only when the job saves, and then
+        # skips the build instead of restoring.
+        action = yaml.safe_load((REPO / ".github/actions/cargo-cache/action.yml").read_text(encoding="utf-8"))
+        steps = {s.get("id") or s["name"]: s for s in action["runs"]["steps"]}
+        lookup = steps["current"]
+        self.assertEqual(lookup["if"], "inputs.save == 'true'")
+        self.assertIs(lookup["with"]["lookup-only"], True)
+        self.assertNotIn("restore-keys", lookup["with"])
+        self.assertEqual(lookup["with"]["key"], "${{ steps.key.outputs.key }}")
+        skip = steps["Skip the build when the saved cache is current"]
+        self.assertEqual(skip["if"], "steps.current.outputs.cache-hit == 'true'")
+        self.assertIn(f'echo "{SAVED_CACHE_CURRENT_ENV}=true" >> "$GITHUB_ENV"', skip["run"])
+        self.assertEqual(steps["restore"]["if"], "steps.current.outputs.cache-hit != 'true'")
+        units = steps["units"]
+        self.assertEqual(units["if"], "inputs.save == 'true' && steps.current.outputs.cache-hit != 'true'")
+        self.assertIn(cargo_cache.UNITS_DIR_ENV, units["run"])
+
+    def test_cache_actions_never_delete_on_restore(self) -> None:
+        """Restoring runs no cleanup: only the save action prunes, from Cargo's reports."""
+        restore = yaml.safe_load((REPO / ".github/actions/cargo-cache/action.yml").read_text(encoding="utf-8"))
+        runs = " ".join(s.get("run", "") for s in restore["runs"]["steps"])
+        self.assertNotIn("prune", runs)
+        self.assertNotIn("rm ", runs)
+        save = yaml.safe_load((REPO / ".github/actions/cargo-cache-save/action.yml").read_text(encoding="utf-8"))
+        prune, store = save["runs"]["steps"]
+        self.assertIn("scripts/cargo_cache.py prune", prune["run"])
+        self.assertTrue(store["uses"].startswith("actions/cache/save@"))
 
     def test_site_job_needs_no_rust_and_keeps_private_reports(self) -> None:
         job = self.jobs["site"]
         self.assertEqual(job["runs-on"], "ubuntu-latest")
         uses = [str(s.get("uses", "")) for s in job["steps"]]
-        self.assertFalse([u for u in uses if u.startswith(("dtolnay/", "Swatinem/"))], "the site job runs no cargo")
+        self.assertFalse([u for u in uses if u.startswith(("dtolnay/", CACHE_ACTION))], "the site job runs no cargo")
         upload = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
         # Lighthouse reports, coverage and the Worker bundles.
         self.assertEqual(len(upload), 3)
@@ -895,7 +915,7 @@ class WorkflowContractTests(unittest.TestCase):
                     )
 
     def test_actions_are_pinned(self) -> None:
-        local = (PRIVATE_HEAD_ACTION, CAPNPROTO_ACTION, APT_DEBS_ACTION)
+        local = (PRIVATE_HEAD_ACTION, CAPNPROTO_ACTION, APT_DEBS_ACTION, CACHE_ACTION, SAVE_ACTION)
         for name, job in self.jobs.items():
             for step in job.get("steps", []):
                 uses = step.get("uses")
@@ -973,10 +993,10 @@ class WorkflowContractTests(unittest.TestCase):
             for step in job.get("steps", []):
                 uses = str(step.get("uses", ""))
                 with self.subTest(job=name, step=step.get("name", uses)):
-                    save_if = step.get("with", {}).get("save-if")
-                    if uses.startswith("Swatinem/rust-cache@") and save_if not in (False, "false"):
-                        # Any main/matrix condition, always ANDed with the private-head veto.
-                        self.assertRegex(save_if, r"^\$\{\{ [^|]+ && !inputs\.private-head \}\}$")
+                    save = step.get("with", {}).get("save")
+                    if uses == CACHE_ACTION and save is not None:
+                        # Any build-only/matrix condition, always ANDed with the private-head veto.
+                        self.assertRegex(save, r"^\$\{\{ [^|]+ && !inputs\.private-head \}\}$")
                     if uses.startswith("actions/setup-node@") and "cache" in step.get("with", {}):
                         self.assertEqual(step["with"]["cache"], "${{ !inputs.private-head && 'npm' || '' }}")
                     if uses.startswith("astral-sh/setup-uv@"):
