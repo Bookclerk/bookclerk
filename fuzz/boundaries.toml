@@ -645,6 +645,13 @@ input_from = "peer"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.patron_link_request]
+crate = "bookclerk-node-proto"
+boundary = "What a patron's browser sends a branch's patron link routes: the bodies of POST /api/me/linked-libraries/start, /callback (what the library put on the browser's address) and /unlink"
+input_from = "signed-in user"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.clerk_token_answer]
 crate = "bookclerk-node-proto"
 boundary = "A library's answer to a clerk's token exchange, read on the clerk before the card is sealed"
