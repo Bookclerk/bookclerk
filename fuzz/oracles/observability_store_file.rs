@@ -12,8 +12,8 @@
 //! written copy reads back to the same rows and writes the same bytes again.
 //! The page check is held to the Parquet crate's own page reader: the
 //! pages of an accepted file decompress to no more than its headers
-//! declared, and a budget one byte short of that is refused by the page
-//! check itself, before anything is decoded.
+//! declared, and a budget one byte short of its largest row group is
+//! refused by the page check itself, before anything is decoded.
 
 use bookclerk_plugin_observability_store::files::{
     declared_pages, filter_range, read_parquet, reader_page_bytes, write_parquet, FileError,
@@ -64,7 +64,7 @@ pub fn check(data: &[u8]) {
             declared.total_bytes
         );
     }
-    if let Some(short) = declared.total_bytes.checked_sub(1) {
+    if let Some(short) = declared.row_group_bytes.checked_sub(1) {
         let mut left = short;
         assert!(
             matches!(

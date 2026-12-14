@@ -303,8 +303,11 @@ Queries can only read: a write, `CREATE`, `DROP` or `SET` is refused. A
 query reads at most 64 MiB of files, holding at most `query_memory_mib`
 (256 MiB by default) of the rows in range, from files and memory alike, and uses at most half that
 for sorts and joins; a range that holds more is refused, so narrow it.
-The store checks a file's page headers before it decodes the file, and
-refuses one whose pages declare more than that. When a query ends, the
+The store writes each file in row groups of about 2 MiB of records and
+reads only the row groups whose times overlap the range, so a narrow
+query over a large hour holds only those. It checks their page headers
+before it decodes them, and refuses a row group whose pages declare
+more than `query_memory_mib`. When a query ends, the
 store hands the memory it used back to the system, so its size returns
 to what it holds between queries. An answer is at most 480 KiB, and `truncated` says when rows were
 left out.

@@ -1105,6 +1105,44 @@ async fn rows_in_memory_count_against_the_query_memory_setting() {
 }
 
 #[tokio::test]
+async fn a_narrow_query_reads_a_file_larger_than_the_query_memory_setting() {
+    let objects = Rc::new(Objects::default());
+    let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));
+    let settings = StoreSettings {
+        memory_mib: 64,
+        query_memory_mib: 8,
+        ..StoreSettings::default()
+    };
+    let store = Store::new(Some(bucket), settings, 1, None);
+    // About 16 MiB of log bodies in one hour, each body its own text so
+    // the file cannot shrink them to one dictionary entry.
+    for i in 0..32 {
+        let body = format!("{i:04}").repeat(128 * 1024);
+        store
+            .receive(
+                Table::Logs,
+                &batch(logs_request(&[(NOW_NS - 100 + i, &body)])),
+                NOW_MS,
+            )
+            .await;
+    }
+    store.page_out(Table::Logs, NOW_MS).await.expect("page out");
+    assert_eq!(keys(&objects).len(), 1, "one file for the hour");
+    let mut request = query("SELECT count(*) FROM logs");
+    request.start_time_unix_nano = NOW_NS - 100;
+    request.end_time_unix_nano = NOW_NS - 99;
+    let answer = store.query(&request, NOW_MS).await.expect("one row fits");
+    let checked = checked_query_rows(&answer, 100).expect("accepted");
+    assert_eq!(checked.rows, [[QueryCell::Number(1.into())]]);
+    // The whole hour still does not fit.
+    let err = store
+        .query(&query("SELECT count(*) FROM logs"), NOW_MS)
+        .await
+        .expect_err("past 8 MiB of rows");
+    assert!(err.message.contains("more than 8 MiB"), "{}", err.message);
+}
+
+#[tokio::test]
 async fn a_memory_only_store_refuses_to_page_out_rows_that_do_not_fit() {
     let objects = Rc::new(Objects::default());
     let bucket: Box<dyn Destination> = Box::new(MemoryBucket(Rc::clone(&objects)));

@@ -858,8 +858,8 @@ async fn the_store_gets_its_demo_settings_and_observability_turns_on() {
     use bookclerk_demo_seed::{configure_store, STORE_SETTINGS};
     use bookclerk_library::control_plane::{
         default_instance_for_key, ensure_plugin_instance, import_instance_config_if_absent,
-        load_instance_config, load_observability_settings, pin_plugin_schema, ConfigActor,
-        PluginInstanceConfigV1, SchemaPin,
+        load_instance_config, load_observability_settings, parse_setting_text, pin_plugin_schema,
+        ConfigActor, PluginInstanceConfigV1, SchemaPin,
     };
     let dir = tempfile::tempdir().unwrap();
     let store = fresh(dir.path()).await;
@@ -904,15 +904,19 @@ async fn the_store_gets_its_demo_settings_and_observability_turns_on() {
         .unwrap()
         .unwrap();
     assert_eq!(found.id, instance.id);
-    let text = load_instance_config(&store, &instance.id)
-        .await
-        .unwrap()
-        .body
-        .to_json()
-        .unwrap();
-    for (setting, _) in STORE_SETTINGS {
-        assert!(text.contains(setting), "{setting} missing from {text}");
-    }
+    // Each setting holds exactly the demo's value.
+    let assert_settings = |body: &PluginInstanceConfigV1| {
+        for (setting, value) in STORE_SETTINGS {
+            let expected = parse_setting_text(&schema, setting, value).unwrap();
+            assert_eq!(body.settings.get(setting), Some(&expected), "{setting}");
+        }
+    };
+    assert_settings(
+        &load_instance_config(&store, &instance.id)
+            .await
+            .unwrap()
+            .body,
+    );
     let observability = load_observability_settings(&store)
         .await
         .unwrap()
@@ -923,4 +927,10 @@ async fn the_store_gets_its_demo_settings_and_observability_turns_on() {
     assert!(observability.logs.persist && observability.traces.persist);
     // Running it again (a reseed) changes nothing it already set.
     configure_store(&store, key).await.unwrap();
+    assert_settings(
+        &load_instance_config(&store, &instance.id)
+            .await
+            .unwrap()
+            .body,
+    );
 }

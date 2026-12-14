@@ -5,8 +5,8 @@
 //! declare a 2 GiB page would make it reserve 2 GiB. Files reach the store
 //! from its bucket and from other replicas (`extraRows`), so every page
 //! header is read here first (sans-IO, over the file's bytes) and a file
-//! whose pages declare more than the caller may hold is refused before the
-//! reader runs.
+//! with a row group whose pages declare more than the caller may hold is
+//! refused before the reader runs.
 //!
 //! Page headers are Thrift structs in the compact protocol; only the three
 //! leading `PageHeader` fields matter here (`type`, `uncompressed_page_size`
@@ -28,11 +28,15 @@ const DICTIONARY_PAGE: i32 = 2;
 /// What the page headers of a file declare.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DeclaredPages {
-    /// Decoded bytes of every page together.
+    /// Decoded bytes of every checked page together.
     pub total_bytes: usize,
-    /// Decoded bytes of every dictionary page together (0 when none):
-    /// every row of a batch may repeat the largest value of each column,
-    /// so one row can cost up to this much.
+    /// Decoded bytes of the pages of the largest checked row group: the
+    /// reader decodes one row group at a time, so this is what one read
+    /// may reserve at once.
+    pub row_group_bytes: usize,
+    /// Decoded bytes of the dictionary pages of the row group with the
+    /// most (0 when none): every row of a batch may repeat the largest
+    /// value of each column, so one row can cost up to this much.
     pub dictionary_bytes: usize,
 }
 
@@ -45,8 +49,8 @@ pub enum PageError {
     /// One page declares this many bytes decoded, more than
     /// [`MAX_PAGE_BYTES`].
     PageTooLarge(usize),
-    /// The pages together declare this many bytes decoded, more than the
-    /// caller may hold.
+    /// The pages of one row group together declare this many bytes
+    /// decoded, more than the caller may hold.
     TooLarge(usize),
 }
 
@@ -68,22 +72,31 @@ impl std::fmt::Display for PageError {
 
 impl std::error::Error for PageError {}
 
-/// Reads every page header of `file` (described by `metadata`) and checks
-/// that each page declares at most [`MAX_PAGE_BYTES`] and all of them at
-/// most `budget` bytes decoded.
+/// Reads the page headers of the row groups `row_groups` of `file`
+/// (described by `metadata`) and checks that each page declares at most
+/// [`MAX_PAGE_BYTES`] and the pages of each row group together at most
+/// `budget` bytes decoded. The reader decodes one row group at a time, so
+/// a file may declare more than `budget` in all when its row groups are
+/// read one after another (the caller counts the rows it keeps).
 ///
 /// # Errors
 ///
-/// [`PageError`] for a column chunk outside the file, a header that does
-/// not parse, a page larger than its chunk, or declared sizes past the
-/// caps.
+/// [`PageError`] for a row group that does not exist, a column chunk
+/// outside the file, a header that does not parse, a page larger than its
+/// chunk, or declared sizes past the caps.
 pub fn check_pages(
     file: &[u8],
     metadata: &ParquetMetaData,
+    row_groups: &[usize],
     budget: usize,
 ) -> Result<DeclaredPages, PageError> {
     let mut declared = DeclaredPages::default();
-    for row_group in metadata.row_groups() {
+    for &index in row_groups {
+        let row_group = metadata
+            .row_groups()
+            .get(index)
+            .ok_or(PageError::Malformed("row group"))?;
+        let mut group = DeclaredPages::default();
         for column in row_group.columns() {
             let start = column
                 .dictionary_page_offset()
@@ -95,14 +108,17 @@ pub fn check_pages(
                 .checked_add(len)
                 .filter(|end| *end <= file.len())
                 .ok_or(PageError::Malformed("range"))?;
-            check_chunk(&file[start..end], budget, &mut declared)?;
+            check_chunk(&file[start..end], budget, &mut group)?;
         }
+        declared.total_bytes = declared.total_bytes.saturating_add(group.total_bytes);
+        declared.row_group_bytes = declared.row_group_bytes.max(group.total_bytes);
+        declared.dictionary_bytes = declared.dictionary_bytes.max(group.dictionary_bytes);
     }
     Ok(declared)
 }
 
 /// Walks the pages of one column chunk, adding what they declare to
-/// `declared`.
+/// `declared` (the totals of its row group so far).
 ///
 /// # Errors
 ///
