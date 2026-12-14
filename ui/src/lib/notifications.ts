@@ -66,9 +66,7 @@ export interface InboxPageView {
 
 /** Who shows this device's alerts. */
 export type AlertSink =
-  | { kind: "desktop"; bridge: TauriBridge }
-  | { kind: "browser" }
-  | { kind: "none" };
+  { kind: "desktop"; bridge: TauriBridge } | { kind: "browser" } | { kind: "none" };
 
 /** Whether alerts can be turned on here, and whether they are. */
 export type AlertState =
