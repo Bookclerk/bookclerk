@@ -229,11 +229,17 @@ jobs:
       # The scripts under test append to $GITHUB_STEP_SUMMARY by default;
       # their tests' runs are not this job's results, so none reach its
       # summary (the Web API contract report belongs to CI Gate alone).
+      # They also print workflow commands (`::error::`, `::notice::`) while
+      # exercising failure paths; stop-commands keeps the runner from turning
+      # that test output into annotations on the run. A failing test still
+      # fails the step, which annotates the failure itself.
       - name: Planner, executor and workflow-contract tests
         run: |
           set -euo pipefail
           unset GITHUB_STEP_SUMMARY
           PY="$RUNNER_TEMP/ci-venv/bin/python"
+          RESUME="$("$PY" -c 'import secrets; print(secrets.token_hex(16))')"
+          echo "::stop-commands::$RESUME"
           "$PY" scripts/tests/test_ci_plan.py
           "$PY" scripts/tests/test_ci_relations.py
           "$PY" scripts/tests/test_ci_contract.py
@@ -281,12 +287,25 @@ jobs:
           "$PY" scripts/tests/test_tool_versions.py
           "$PY" scripts/tests/test_visual_baselines.py
           "$PY" scripts/tests/test_portable_paths.py
+          echo "::$RESUME::"
 
+      # Both print workflow commands from the scripts they test; see the
+      # step above.
       - name: Database plugin isolation
-        run: python3 scripts/tests/test_db_plugin_isolation.py -q
+        run: |
+          set -euo pipefail
+          RESUME="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+          echo "::stop-commands::$RESUME"
+          python3 scripts/tests/test_db_plugin_isolation.py -q
+          echo "::$RESUME::"
 
       - name: Private-docs lint regression
-        run: python3 scripts/tests/test_private_docs_lint.py
+        run: |
+          set -euo pipefail
+          RESUME="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+          echo "::stop-commands::$RESUME"
+          python3 scripts/tests/test_private_docs_lint.py
+          echo "::$RESUME::"
 
       - name: Resolve CI plan
         id: resolve

@@ -157,7 +157,12 @@ jobs:
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --require-hashes -r scripts/tests/requirements.txt
+          # The gate's tests print `::error::` lines for their failure cases;
+          # stop-commands keeps them from becoming annotations on this run.
+          RESUME="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+          echo "::stop-commands::$RESUME"
           "$RUNNER_TEMP/venv/bin/python" scripts/tests/test_coverage_gate.py
+          echo "::$RESUME::"
           {
             echo "## Summary"
             echo

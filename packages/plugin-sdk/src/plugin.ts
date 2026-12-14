@@ -151,7 +151,6 @@ import type {
   DownloadResult,
   MetadataChapters,
   MetadataChaptersParams,
-  MetadataEditionGroup,
   MetadataEditions,
   MetadataEditionsParams,
   MetadataFileParseParams,

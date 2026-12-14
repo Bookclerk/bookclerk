@@ -2103,7 +2103,8 @@ def run_check(
             continue
         marker = markers / key if key else None
         if marker is not None and marker.exists():
-            print(f"::notice::{cmd.label}: already done in this job")
+            # Routine, not worth an annotation: a plain log line.
+            print(f"{cmd.label}: already done in this job", flush=True)
             continue
         print(f"::group::{line}", flush=True)
         try:
