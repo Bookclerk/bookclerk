@@ -181,6 +181,14 @@ pub(crate) struct RadarAxis {
     /// measure of a match.
     #[schema(example = 0.82)]
     pub(crate) strength: f32,
+    /// How much of the caller's taste the axis carries, 0 to 1: 1 for the
+    /// heaviest axis, and for the others the square root of their weight
+    /// (all their works' weights together) over its. It grows with the
+    /// axis's books, where `strength` is how much each weighs on average;
+    /// the radar draws and words the taste's shape from it. A property of
+    /// the taste, not of the book.
+    #[schema(example = 0.71)]
+    pub(crate) share: f32,
     /// How far the axis can be trusted as a lasting interest, 0 to below
     /// 1: two equally weighted works give 0.5 and eight give 0.8. Told to
     /// the reader; it does not change the score.
@@ -719,10 +727,12 @@ fn grouped(
     names: &HashMap<&str, &str>,
 ) -> Vec<RadarAxis> {
     let mut interests: Vec<Option<RadarAxis>> = interests.into_iter().map(Some).collect();
-    profile
-        .broad_groups()
+    let groups = profile.broad_groups();
+    let shares = profile.group_shares(&groups);
+    groups
         .iter()
-        .filter_map(|group| {
+        .zip(shares)
+        .filter_map(|(group, share)| {
             // The interest the book adds most to; the heaviest of equals.
             let lead = group.axes.iter().copied().max_by(|a, b| {
                 let of = |at: usize| {
@@ -763,6 +773,7 @@ fn grouped(
                 .filter_map(|at| interests.get(*at)?.as_ref())
                 .map(|interest| interest.position)
                 .fold(axis.position, f32::max);
+            axis.share = share;
             // A stored group keeps its own id and name, as My Taste lists
             // it, even when it holds one interest.
             if !profile.groups.is_empty() {
@@ -804,13 +815,15 @@ fn placed(
     weighed: &SemanticProfile,
 ) -> Vec<RadarAxis> {
     let may_see = |member: &ProfileMember| is_own_wish(member) || !hidden.contains(&member.work_id);
+    let shares = kept.profile.axis_shares();
     kept.profile
         .axes
         .iter()
         .zip(&fit.axes)
         .zip(candidates)
         .zip(&weighed.axes)
-        .map(|(((axis, fit), candidates), weighed)| {
+        .zip(shares)
+        .map(|((((axis, fit), candidates), weighed), share)| {
             // A name that carries one work's title is shown only to a
             // caller who may see that work.
             let named_after_hidden = axis.named_after.as_ref().is_some_and(|work| {
@@ -835,6 +848,7 @@ fn placed(
                 importance_factor: weighed.importance,
                 contribution: fit.fit * weighed.pull(),
                 strength: axis.strength,
+                share,
                 confidence: axis.confidence(),
                 books: axis.support(),
                 provenance: provenance(axis),
@@ -971,6 +985,11 @@ pub(crate) async fn taste_radar(
     if !shows_only_visible(&library, scope.as_ref(), &profile).await? {
         crate::my_taste::rebuild(&state, &subject).await;
         return Ok(TasteRadar::empty(RadarState::Rebuilding));
+    }
+    // A profile grouped by an earlier release is still drawn, and built
+    // again by this one's grouping.
+    if !profile.is_current_grouping() {
+        crate::my_taste::rebuild(&state, &subject).await;
     }
     let matrix = matrix(&state, &library, &standing.reading, ROUTE)
         .await
@@ -1522,6 +1541,7 @@ pub(crate) mod tests {
             importance_factor: 1.0,
             contribution,
             strength: 0.5,
+            share: 0.5,
             confidence: 0.5,
             books: 2,
             provenance: AxisProvenance::Own,
@@ -1593,6 +1613,16 @@ pub(crate) mod tests {
         assert_eq!(
             axes[0].books,
             profile.axes[1].support() + profile.axes[2].support()
+        );
+        // A group's share is of all its interests' weight: two interests
+        // as heavy as the one in the other group carry twice its weight.
+        let crime = profile.axes[1].mass + profile.axes[2].mass;
+        let expected = (profile.axes[0].mass / crime).sqrt();
+        assert!((axes[0].share - 1.0).abs() < f32::EPSILON);
+        assert!(
+            (f64::from(axes[1].share) - expected).abs() < 1e-6,
+            "{}",
+            axes[1].share
         );
     }
 
@@ -1698,6 +1728,10 @@ pub(crate) mod tests {
         assert_eq!(axes[0].books, 2, "the axis still counts its works");
         assert!((axes[0].score - fit.axes[0].fit).abs() < f32::EPSILON);
         assert!((axes[0].strength - kept.profile.axes[0].strength).abs() < f32::EPSILON);
+        assert_eq!(
+            axes.iter().map(|axis| axis.share).collect::<Vec<_>>(),
+            kept.profile.axis_shares()
+        );
         // A name the caller gave the axis is theirs to see.
         let own = HashMap::from([(kept.profile.axes[0].id.as_str(), "Dragons, mostly")]);
         let axes = placed(&kept, &fit, &candidates, &hidden, &own, &kept.profile);

@@ -128,12 +128,12 @@ function nearestHeading(axis: TasteRadarAxis): string {
  * Says in words how much an axis weighs in the viewer's taste: a property
  * of the taste, never of the book.
  *
- * @param strength - The axis's strength, 0 to 1.
+ * @param share - How much of the taste the axis carries, 0 to 1.
  * @returns A sentence such as "One of the strongest parts of your taste".
  */
-function weighs(strength: number): string {
-  if (strength >= 0.75) return "One of the strongest parts of your taste";
-  if (strength >= 0.4) return "A steady part of your taste";
+function weighs(share: number): string {
+  if (share >= 0.75) return "One of the strongest parts of your taste";
+  if (share >= 0.4) return "A steady part of your taste";
   return "A smaller part of your taste";
 }
 
@@ -144,7 +144,7 @@ function spoken(axis: TasteRadarAxis): string {
       ? ` ${nearestHeading(axis)}: ${axis.examples.map((e) => e.title).join(", ")}.`
       : "";
   const closest = axis.interests > 1 ? ` Closest to ${axis.interest_name}.` : "";
-  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}. ${weighs(axis.strength)}.${closest}${like}`;
+  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}. ${weighs(axis.share)}.${closest}${like}`;
 }
 
 /** Props of {@link TasteRadarChart}. */
@@ -180,7 +180,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
   const step = 1 / axes.length;
   // Positions, not scores, so the shape stays a shape.
   const shape = axes.map((axis, i) => point(i * step, reach(axis.position)));
-  const weights = axes.map((axis, i) => point(i * step, reach(axis.strength)));
+  const weights = axes.map((axis, i) => point(i * step, reach(axis.share)));
   return (
     <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
       <svg
@@ -409,7 +409,7 @@ function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
         {closeness(axis.score)}
         <span className="text-ink/70"> {yourBooks(axis)}</span>
       </p>
-      <p className="text-xs text-ink/70">{weighs(axis.strength)}</p>
+      <p className="text-xs text-ink/70">{weighs(axis.share)}</p>
       {axis.interests > 1 ? (
         <p className="text-xs text-ink/70">Closest to {axis.interest_name}</p>
       ) : null}
@@ -461,7 +461,7 @@ export function TasteAxisRows({ axes }: TasteAxisRowsProps) {
               />
               <div
                 className="absolute -top-0.5 h-2.5 w-0.5 -translate-x-1/2 rounded-full bg-ink/50"
-                style={{ left: `${Math.round(clamp(axis.strength) * 100)}%` }}
+                style={{ left: `${Math.round(clamp(axis.share) * 100)}%` }}
               />
             </div>
           </li>

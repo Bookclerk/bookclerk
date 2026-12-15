@@ -446,7 +446,7 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(axis.name);
   const importanceId = useId();
-  const strength = Math.round(Math.min(Math.max(axis.strength, 0), 1) * 100);
+  const share = Math.round(Math.min(Math.max(axis.share, 0), 1) * 100);
 
   async function save() {
     const name = draft.trim();
@@ -549,9 +549,9 @@ export function AxisCard({ axis, busy, onRename, onImportance, onLeaveOut }: Axi
             aria-label="Weight on your shelves"
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-valuenow={strength}
+            aria-valuenow={share}
           >
-            <div className="h-full rounded-full bg-teal" style={{ width: `${strength}%` }} />
+            <div className="h-full rounded-full bg-teal" style={{ width: `${share}%` }} />
           </div>
           <p className="text-xs text-ink/70">
             {madeOf(axis)}. {settled(axis.confidence)}

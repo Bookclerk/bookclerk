@@ -45,8 +45,10 @@ use crate::taste_interests::{broad_split, interests, recency, NEW_SIGNALS};
 pub const MAX_PROFILE_SEEDS: usize = 10_000;
 
 /// Version of how a profile's works are grouped. Part of a taste's input
-/// digest, so a release that groups another way builds every profile
-/// again. 2: fine interests by k-means started from the stored ones,
+/// digest and stored with the profile ([`SemanticProfile::grouping`]), so
+/// a release that groups another way builds every profile again: the next
+/// candidate fetch does not reuse a profile of another grouping, and the
+/// radar and My Taste queue that fetch when they read one. 2: fine interests by k-means started from the stored ones,
 /// joined into broad groups, where 1 split the 400 heaviest works into at
 /// most six axes. 4: a broad group lighter than one in twenty of the
 /// taste's weight joins the group it is most like.
@@ -511,6 +513,10 @@ pub struct SemanticProfile {
     pub space: ProfileSpace,
     /// [`CALIBRATION_VERSION`] when written.
     pub calibration_version: u32,
+    /// The grouping version (`PROFILE_GROUPING`) when written; 0 for a
+    /// profile written before profiles carried it.
+    #[serde(default)]
+    pub grouping: u32,
     /// The background the axes were measured against
     /// ([`Reference::id`]); `None` when the scales come from the taste's
     /// own works alone, as every install's do.
@@ -551,6 +557,23 @@ pub struct ProfileGroup {
     /// The group's axes, as positions in [`SemanticProfile::axes`],
     /// heaviest first; never empty.
     pub axes: Vec<usize>,
+}
+
+/// Each weight's share of the heaviest, as the square root of the ratio,
+/// so 1 for the heaviest and 0.5 for one a quarter as heavy. With no
+/// weight at all every share is 0.
+fn shares(masses: Vec<f64>) -> Vec<f32> {
+    let heaviest = masses.iter().copied().fold(0.0_f64, f64::max);
+    masses
+        .into_iter()
+        .map(|mass| {
+            if heaviest > 0.0 {
+                narrow((mass.max(0.0) / heaviest).sqrt())
+            } else {
+                0.0
+            }
+        })
+        .collect()
 }
 
 /// The id of the broad group whose heaviest axis has the id `axis`.
@@ -1070,6 +1093,7 @@ impl SemanticProfile {
             revision: String::new(),
             space: ProfileSpace::of(space),
             calibration_version: CALIBRATION_VERSION,
+            grouping: PROFILE_GROUPING,
             reference: reference.map(|reference| reference.id.clone()),
             axes,
             groups: Vec::new(),
@@ -1098,6 +1122,45 @@ impl SemanticProfile {
                 axes: vec![at],
             })
             .collect()
+    }
+
+    /// How much of the taste each axis carries, in the order of
+    /// [`Self::axes`], 0 to 1: the square root of its weight (the sum of
+    /// its works' weights, [`ProfileAxis::mass`]) over the heaviest
+    /// axis's, so 1 for the heaviest. Unlike [`ProfileAxis::strength`],
+    /// which is how much each of its works weighs on average, it grows
+    /// with the axis's works: nine wished books do not outweigh two
+    /// hundred on the shelves.
+    #[must_use]
+    pub fn axis_shares(&self) -> Vec<f32> {
+        shares(self.axes.iter().map(|axis| axis.mass).collect())
+    }
+
+    /// [`Self::axis_shares`] for broad groups: each group's weight is the
+    /// sum of its axes', over the heaviest group's.
+    ///
+    /// # Arguments
+    ///
+    /// * `groups` - The groups, as [`Self::broad_groups`] gives them.
+    ///
+    /// # Returns
+    ///
+    /// One share per group, in the order of `groups`.
+    #[must_use]
+    pub fn group_shares(&self, groups: &[ProfileGroup]) -> Vec<f32> {
+        shares(
+            groups
+                .iter()
+                .map(|group| {
+                    group
+                        .axes
+                        .iter()
+                        .filter_map(|at| self.axes.get(*at))
+                        .map(|axis| axis.mass)
+                        .sum()
+                })
+                .collect(),
+        )
     }
 
     /// The profile with its axes joined into broad groups when it has
@@ -1345,6 +1408,13 @@ impl SemanticProfile {
     #[must_use]
     pub fn is_settled(&self) -> bool {
         self.seeds.with_vector * 2 >= self.seeds.wanted
+    }
+
+    /// Whether this release groups works as the profile was grouped. One
+    /// grouped another way still serves a ranking, but is built again.
+    #[must_use]
+    pub fn is_current_grouping(&self) -> bool {
+        self.grouping == PROFILE_GROUPING
     }
 
     /// Whether this release can measure vectors of `space` against the
@@ -2977,6 +3047,18 @@ mod tests {
     }
 
     #[test]
+    fn a_share_grows_with_an_axis_works_not_their_average_weight() {
+        // Nine heavy wishes weigh less in all than two hundred library
+        // books at half weight.
+        let split = shares(vec![200.0 * 0.5, 9.0 * 1.0]);
+        assert_eq!(split[0], 1.0);
+        assert!((split[1] - 0.3).abs() < 1e-6, "{split:?}");
+        assert_eq!(shares(vec![0.0, 0.0]), [0.0, 0.0]);
+        assert_eq!(shares(vec![4.0, -1.0]), [1.0, 0.0]);
+        assert!(shares(Vec::new()).is_empty());
+    }
+
+    #[test]
     fn axes_keep_stable_ids_and_strengths_follow_their_weights() {
         let vectors = vectors();
         let mut weighted = drafts(&vectors);
@@ -2993,6 +3075,21 @@ mod tests {
         );
         assert_eq!(profile.axes[0].strength, 1.0);
         assert!((profile.axes[1].strength - 0.5).abs() < 1e-6);
+        // The share counts every work's weight, so it follows the axes'
+        // whole weights, heaviest 1.
+        let shares = profile.axis_shares();
+        let expected = (profile.axes[1].mass / profile.axes[0].mass).sqrt();
+        assert_eq!(shares[0], 1.0);
+        assert!((f64::from(shares[1]) - expected).abs() < 1e-6, "{shares:?}");
+        let groups = profile.broad_groups();
+        assert_eq!(profile.group_shares(&groups), shares);
+        let together = [ProfileGroup {
+            id: "gr_all".into(),
+            name: "All".into(),
+            named_after: None,
+            axes: vec![0, 1],
+        }];
+        assert_eq!(profile.group_shares(&together), [1.0]);
         // A ranking counts the weaker axis for more than its strength
         // alone, and never for less than half.
         assert_eq!(profile.axes[0].pull(), 1.0);

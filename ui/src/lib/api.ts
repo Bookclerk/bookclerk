@@ -4477,6 +4477,13 @@ export interface TasteRadarAxis {
    */
   strength: number;
   /**
+   * How much of the viewer's taste the axis carries, 0 to 1: 1 for the
+   * heaviest axis, the square root of their weight over its for the
+   * others. It grows with the axis's books, where `strength` is how much
+   * each weighs on average; the radar draws the taste's shape from it.
+   */
+  share: number;
+  /**
    * How far the axis can be trusted as a lasting interest, 0 to below 1:
    * two equally weighted works give 0.5 and eight give 0.8.
    */
@@ -4586,6 +4593,11 @@ export interface MyTasteAxis {
   /** How much the axis weighs when shelves are ranked, 0 to 1. */
   strength: number;
   /**
+   * How much of the viewer's taste the axis carries, 0 to 1: 1 for the
+   * heaviest axis, the square root of their weight over its for the others.
+   */
+  share: number;
+  /**
    * How far the axis can be trusted as a lasting interest, 0 to below 1:
    * two equally weighted works give 0.5 and eight give 0.8.
    */
@@ -4608,6 +4620,8 @@ export interface MyTasteGroup {
   name: string;
   /** The ids of its interests in {@link MyTaste.axes}, heaviest first. */
   axes: string[];
+  /** How much of the viewer's taste the group carries, 0 to 1, as the radar says it. */
+  share: number;
 }
 
 /** What the My Taste routes answer. */

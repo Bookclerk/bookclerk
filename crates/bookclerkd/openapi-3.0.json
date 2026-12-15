@@ -73035,6 +73035,7 @@
           "importance_factor",
           "pull",
           "strength",
+          "share",
           "confidence",
           "books",
           "provenance",
@@ -73088,6 +73089,12 @@
             "description": "How much the axis weighs in the caller's taste when shelves are\nranked, 0 to 1: 1 for the axis whose works weigh most. It says how\nstrong the interest is, not how well any book fits it.",
             "example": 0.82
           },
+          "share": {
+            "type": "number",
+            "format": "float",
+            "description": "How much of the caller's taste the axis carries, 0 to 1: 1 for the\nheaviest axis, and for the others the square root of their weight\n(all their works' weights together) over its. It grows with the\naxis's books, where [`Self::strength`] is how much each weighs on\naverage; the page's weight bar shows it.",
+            "example": 0.71
+          },
           "confidence": {
             "type": "number",
             "format": "float",
@@ -73128,7 +73135,8 @@
         "required": [
           "id",
           "name",
-          "axes"
+          "axes",
+          "share"
         ],
         "properties": {
           "id": {
@@ -73151,6 +73159,12 @@
               "ax_3f9c1d2e4a",
               "ax_7b2e9f0c1d"
             ]
+          },
+          "share": {
+            "type": "number",
+            "format": "float",
+            "description": "How much of the caller's taste the group carries, 0 to 1, as the\nradar says it: 1 for the heaviest group, and for the others the\nsquare root of their weight over its.",
+            "example": 0.71
           }
         }
       },
@@ -82920,6 +82934,7 @@
           "importance_factor",
           "contribution",
           "strength",
+          "share",
           "confidence",
           "books",
           "provenance",
@@ -82981,6 +82996,12 @@
             "format": "float",
             "description": "How much the axis weighs in the caller's taste when shelves are\nranked, 0 to 1: 1 for the axis whose works weigh most. A property\nof the caller's taste, not of the book: a book that fits an axis\nin full need not reach its strength, and the two together are no\nmeasure of a match.",
             "example": 0.82
+          },
+          "share": {
+            "type": "number",
+            "format": "float",
+            "description": "How much of the caller's taste the axis carries, 0 to 1: 1 for the\nheaviest axis, and for the others the square root of their weight\n(all their works' weights together) over its. It grows with the\naxis's books, where `strength` is how much each weighs on average;\nthe radar draws and words the taste's shape from it. A property of\nthe taste, not of the book.",
+            "example": 0.71
           },
           "confidence": {
             "type": "number",

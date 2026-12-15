@@ -110,6 +110,13 @@ pub(crate) struct MyTasteAxis {
     /// strong the interest is, not how well any book fits it.
     #[schema(example = 0.82)]
     strength: f32,
+    /// How much of the caller's taste the axis carries, 0 to 1: 1 for the
+    /// heaviest axis, and for the others the square root of their weight
+    /// (all their works' weights together) over its. It grows with the
+    /// axis's books, where [`Self::strength`] is how much each weighs on
+    /// average; the page's weight bar shows it.
+    #[schema(example = 0.71)]
+    share: f32,
     /// How far the axis can be trusted as a lasting interest, 0 to below
     /// 1: two equally weighted works give 0.5 and eight give 0.8.
     #[schema(example = 0.8)]
@@ -143,6 +150,11 @@ pub(crate) struct MyTasteGroup {
     /// The ids of its interests in [`MyTaste::axes`], heaviest first.
     #[schema(example = json!(["ax_3f9c1d2e4a", "ax_7b2e9f0c1d"]))]
     axes: Vec<String>,
+    /// How much of the caller's taste the group carries, 0 to 1, as the
+    /// radar says it: 1 for the heaviest group, and for the others the
+    /// square root of their weight over its.
+    #[schema(example = 0.71)]
+    share: f32,
 }
 
 /// Answer of the My Taste routes.
@@ -296,6 +308,13 @@ async fn shown_profile(
         }
         other => other,
     };
+    // A profile grouped by an earlier release is still shown, and built
+    // again by this one's grouping.
+    if let Ok(profile) = &shown {
+        if !profile.is_current_grouping() {
+            rebuild(state, subject).await;
+        }
+    }
     Ok((built, shown))
 }
 
@@ -407,10 +426,12 @@ async fn my_taste(
             .flat_map(|axis| axis.members.iter())
             .chain(profile.unplaced.iter())
             .any(|member| member.evidence.contains(&Evidence::Household));
-        taste.groups = profile
-            .broad_groups()
+        let groups = profile.broad_groups();
+        let group_shares = profile.group_shares(&groups);
+        taste.groups = groups
             .iter()
-            .map(|group| MyTasteGroup {
+            .zip(group_shares)
+            .map(|(group, share)| MyTasteGroup {
                 id: group.id.clone(),
                 name: group_name(profile, group, &hidden),
                 axes: group
@@ -419,16 +440,19 @@ async fn my_taste(
                     .filter_map(|at| profile.axes.get(*at))
                     .map(|axis| axis.id.clone())
                     .collect(),
+                share,
             })
             .collect();
         // The profile as the caller's shelves read it.
         let weighed = profile.clone().weighing_choices(&choices);
+        let shares = profile.axis_shares();
         taste.axes = profile
             .axes
             .iter()
             .zip(&listed)
             .zip(&weighed.axes)
-            .map(|((axis, listed), weighed)| {
+            .zip(shares)
+            .map(|(((axis, listed), weighed), share)| {
                 let named_after_hidden = axis.named_after.as_ref().is_some_and(|work| {
                     axis.members
                         .iter()
@@ -451,6 +475,7 @@ async fn my_taste(
                     importance_factor: weighed.importance,
                     pull: weighed.pull(),
                     strength: axis.strength,
+                    share,
                     confidence: axis.confidence(),
                     books: axis.support(),
                     provenance: provenance(axis),

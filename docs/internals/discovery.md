@@ -1230,6 +1230,15 @@ strength, so 0.5 to 1. The strength alone let three wishes take a whole
 shelf from ten library books; with no strength a wish counted no more
 than a held book ([Taste evaluation](taste-evaluation.md)).
 
+**Share.** How much of the taste an axis carries is its share
+(`SemanticProfile::axis_shares`): the square root of its weight (all its
+works' weights together, `ProfileAxis::mass`) over the heaviest axis's,
+so 1 for the heaviest. A broad group's share is of its interests'
+weights together (`SemanticProfile::group_shares`). Unlike the strength,
+which is an average, the share grows with an axis's works: nine wished
+books do not outweigh two hundred on the shelves. The radar and My Taste
+show the share; no ranking reads it.
+
 An axis also reports its **support** (how many works are on it) and a
 **confidence**, `n / (n + 2)` for `n` works counted by their weights:
 0.5 for two works, 0.8 for eight. Confidence is told to the reader and
@@ -1429,7 +1438,12 @@ one:
 - belongs to another space than the ranking reads, or was measured by
   another calibration version;
 - was built while fewer than half of the seed works had a vector (a
-  fresh library whose first taste is stored before it is embedded).
+  fresh library whose first taste is stored before it is embedded);
+- was grouped by another grouping version (`SemanticProfile::grouping`,
+  0 for a profile stored before profiles carried it). The radar and My
+  Taste still show such a profile, and queue the patron's candidate
+  fetch, which builds it again by this release's grouping without
+  waiting for a refresh or a change to the library.
 
 A book whose vector is of another space or length than the profile has
 no fit. That is reported as such and never as a fit of 0: the radar
@@ -1682,7 +1696,8 @@ carries the id of its group (`gr_` and ten hex digits), and its score,
 contribution and examples are those of the group's interest the book
 adds most to, named in `interest` and `interest_name`. `interests` says
 how many interests it joins, `books` counts the works of all of them,
-and its strength and confidence are the highest of theirs. The web app
+its strength and confidence are the highest of theirs, and its share is
+of all their weight together. The web app
 draws three or more axes as a radar and one or two as a row each, and
 says which interest of a group the book is closest to.
 
@@ -1710,9 +1725,13 @@ for what the viewer asked of the axis on [My Taste](#my-taste) (0.5,
 which need not be the axis of the largest score. The score itself is
 never weighed.
 
-**Strength.** Each axis also carries its strength in the viewer's
-taste. It is a property of the taste, not of the book, and the web app
-draws it as a dashed outline beside the book's filled shape. A book
+**Strength and share.** Each axis also carries its strength in the
+viewer's taste, which a ranking reads, and its `share`, how much of the
+taste it carries ([Share](#taste-axes)). Both are properties of the
+taste, not of the book. The web app draws the share as a dashed outline
+beside the book's filled shape and words it ("one of the strongest parts
+of your taste"), so a few heavy wishes do not read as outweighing a
+shelf of books. A book
 need not reach it to be a good match, and the gap between the two is
 not a measure of anything: the chart does not draw it as a score.
 
@@ -1827,7 +1846,7 @@ The tables:
 
 | Route | Does |
 | --- | --- |
-| `GET /api/discover/taste` | The axes (the fine interests) with up to 24 of their works each, heaviest first, and `groups`: the broad groups the radar draws, each with its axes' ids, heaviest first; each axis's strength, importance (and the `importance_factor` a ranking applies), `pull` (what a ranking multiplies a book's fit by, importance included) and name; the works left out; the library setting |
+| `GET /api/discover/taste` | The axes (the fine interests) with up to 24 of their works each, heaviest first, and `groups`: the broad groups the radar draws, each with its axes' ids, heaviest first, and its `share`; each axis's strength, `share` (the page's weight bar), importance (and the `importance_factor` a ranking applies), `pull` (what a ranking multiplies a book's fit by, importance included) and name; the works left out; the library setting |
 | `PATCH /api/discover/taste/axes/{axis_id}` | Renames an axis (`name`, at most 60 characters; `null` gives back the profile's) or sets its `importance` (`less`, `usual`, `more`). The axis must be on the caller's current profile |
 | `PUT /api/discover/taste/exclusions/{work_id}` | Leaves out a work on the caller's current profile that they may see |
 | `DELETE /api/discover/taste/exclusions/{work_id}` | Takes a work back |

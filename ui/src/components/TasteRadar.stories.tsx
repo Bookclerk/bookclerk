@@ -32,6 +32,7 @@ function axis(
     importance_factor: 1,
     contribution: score * (0.5 + 0.5 * strength),
     strength,
+    share: strength,
     confidence: books / (books + 2),
     books,
     provenance,
