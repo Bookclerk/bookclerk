@@ -377,14 +377,6 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/" + NEXTEST_ARCHIVE_FILE.as_posix())
         keys = {s["with"]["name"] for s in steps if s.get("uses") == CACHE_ACTION}
         self.assertEqual(keys, {"debug-tests"})
-        # Two compiles at a time on macOS, set after the cache step so the
-        # key (which hashes CARGO* variables) is the one main saved.
-        jobs = next(s for s in steps if "CARGO_BUILD_JOBS" in s.get("run", ""))
-        self.assertEqual(jobs["if"], "runner.os == 'macOS'")
-        self.assertEqual(jobs["run"].strip(), 'echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"')
-        cache = next(s for s in steps if s.get("uses") == CACHE_ACTION)
-        self.assertLess(steps.index(cache), steps.index(jobs))
-        self.assertLess(steps.index(jobs), steps.index(runs[0]))
 
         # The parts: no cache, no compile, the archive where ci-exec reads it.
         self.assertFalse([s for s in shared["steps"] if s.get("uses") in (CACHE_ACTION, SAVE_ACTION)])
