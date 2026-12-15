@@ -1403,3 +1403,56 @@ async fn a_leave_that_cannot_be_recorded_can_be_retried() {
     assert_eq!(accepted.body, Body::Accepted {});
     assert_eq!(next(&mut client).await.unwrap_err(), Some(CLOSE_REVOKED));
 }
+
+/// The owner lets a leaving branch node's socket go only after the host's
+/// close, so it never closes with the host's frames unread. A socket
+/// closed with unread input is reset, and the reset throws away what the
+/// owner had not yet put on the wire: on a busy host, whose other tasks
+/// keep sending after `node.leaving`, the leave's answer and close were
+/// lost that way and the host reported the leave as unanswered.
+#[tokio::test]
+async fn a_leaving_node_socket_ends_cleanly_while_the_host_kept_sending() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store) = super::tests::test_state(&files).await;
+    let addr = serve(crate::api::router(Arc::clone(&state), None)).await;
+    let node_id = enroll(&store).await;
+    let origin = owner_origin(&state).await;
+    let key = SigningKey::from_bytes(&SEED);
+    let mut client = dial(addr, Some(SUBPROTOCOL)).await.unwrap();
+    handshake(&mut client, &node_id, &key, &origin)
+        .await
+        .unwrap();
+
+    client
+        .send(WsMessage::Text(
+            Frame::new("leave", Body::NodeLeaving {}).to_text().into(),
+        ))
+        .await
+        .unwrap();
+    // Frames the owner does not serve: it stops at the leave. More than
+    // one socket read takes, so they are still unread when it closes.
+    for _ in 0..32 {
+        client
+            .send(WsMessage::Text("x".repeat(2048).into()))
+            .await
+            .unwrap();
+    }
+    let answer = next(&mut client).await.expect("the leave's answer arrived");
+    assert_eq!(answer.id, "leave");
+    assert_eq!(answer.body, Body::Accepted {});
+    assert_eq!(next(&mut client).await.unwrap_err(), Some(CLOSE_REVOKED));
+    // The host's close reply is written, and the owner then ends the
+    // socket with nothing unread: no reset.
+    let end = tokio::time::timeout(std::time::Duration::from_secs(10), client.next())
+        .await
+        .expect("the owner ended the socket in time");
+    assert!(
+        matches!(
+            end,
+            None | Some(Err(tokio_tungstenite::tungstenite::Error::ConnectionClosed
+                | tokio_tungstenite::tungstenite::Error::AlreadyClosed))
+        ),
+        "{end:?}"
+    );
+}
