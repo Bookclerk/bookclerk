@@ -200,7 +200,13 @@ fn reads_a_dataset(sql: &str) -> bool {
         }
         if !word.is_empty() {
             let current = std::mem::take(&mut word);
-            if expect_name {
+            if expect_name && ["select", "with", "values"].contains(&current.as_str()) {
+                // A subquery where a name was due: its own FROM decides.
+                expect_name = false;
+                in_list = false;
+            } else if expect_name && current == "lateral" {
+                // The name or subquery follows.
+            } else if expect_name {
                 expect_name = false;
                 if !bookclerk_plugin_abi::observability::OBSERVABILITY_STORE_TABLES
                     .contains(&current.as_str())
@@ -218,10 +224,12 @@ fn reads_a_dataset(sql: &str) -> bool {
             ',' if in_list => expect_name = true,
             // A parenthesis opens a new scope (a subquery, a call); the
             // enclosing `FROM` list, if any, resumes when it closes.
+            // A parenthesis where a name was due holds a subquery or a
+            // joined relation (`FROM (a JOIN b)`), whose first word is
+            // still a name unless it starts a query.
             '(' => {
                 outer.push(in_list);
-                in_list = false;
-                expect_name = false;
+                in_list = expect_name;
             }
             ')' => {
                 in_list = outer.pop().unwrap_or(false);
@@ -747,6 +755,19 @@ mod tests {
         assert_eq!(
             tables_named("SELECT * FROM logs l JOIN spans s USING (trace_id, span_id)"),
             ["logs", "spans"]
+        );
+        // A parenthesized join is read like a FROM list.
+        assert_eq!(
+            tables_named("SELECT COUNT(*) FROM (downloads d CROSS JOIN logs l)"),
+            ["logs", "data_points"]
+        );
+        assert_eq!(
+            tables_named("SELECT * FROM ((SELECT * FROM spans)) s"),
+            ["spans"]
+        );
+        assert_eq!(
+            tables_named("SELECT * FROM logs, LATERAL (SELECT 1) x"),
+            ["logs"]
         );
         // A subquery in the FROM list doesn't end it.
         assert_eq!(
