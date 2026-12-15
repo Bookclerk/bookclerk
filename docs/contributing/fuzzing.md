@@ -71,6 +71,7 @@ boundary extends it.
 | `observability_store_key` | An object key a local observability store's `FILES` bucket lists back: the table, row range, writer and sequence it trusts to admit files to a query, delete them past retention and skip files it holds in memory | `bookclerk-plugin-observability-store::files::parse_key` |
 | `observability_store_query` | The SQL an operator sends a local observability store through `POST /api/observability/query`: the tables it may name, the read-only refusal and the answer's columns and rows | `bookclerk-plugin-observability-store::query::referenced_tables`, `run` |
 | `observability_attribute` | The JSON text and key a query hands a local observability store's `attribute(attributes, key)` SQL function: the value it reads out of the object | `bookclerk-plugin-observability-store::functions::attribute_value` |
+| `observability_query_tables` | The SQL an operator sends to `POST /api/observability/query`, read to choose which store tables the other replicas send their unwritten rows of | `bookclerk-observability::query_tables::store_tables_read` |
 | `observability_settings` | The library's `observability` settings document an operator sends to `PUT /api/config/domains/core.observability`: its tables, options, rates, levels, destination names and routes | `bookclerk-observability::parse_settings` |
 | `otlp_response` | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers | `bookclerk-plugin-sdk::otlp::otlp_outcome` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
@@ -761,6 +762,13 @@ only that. The others check:
   `null`, must answer each value it holds and nothing for a key it does
   not. The shared oracle is `fuzz/oracles/observability_attribute.rs`,
   replayed from `bookclerk-plugin-observability-store`.
+- **`observability_query_tables`**: the bytes of a query (UTF-8, lossily
+  decoded, at most the ABI's SQL limit). Every table the store's own
+  reading (`referenced_tables`, which also maps dataset names to
+  `data_points`) finds in it must be among the tables the host asks other
+  replicas for, so an accepted query never runs without their rows. The
+  shared oracle is `fuzz/oracles/observability_query_tables.rs`, replayed
+  from `bookclerk-observability`.
 - **`observability_settings`**: the bytes of a settings document. It is
   accepted exactly when an independent reading of the JSON value agrees:
   the document, every signal block, the destinations table and each of its

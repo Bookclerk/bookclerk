@@ -1,0 +1,1 @@
+CREATE TABLE logs2 AS SELECT * FROM logs

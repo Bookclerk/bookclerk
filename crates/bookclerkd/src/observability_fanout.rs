@@ -100,145 +100,14 @@ pub(crate) struct FanOut {
     pub(crate) rows_from: Vec<String>,
 }
 
-/// The tables a query's SQL may read: each of `logs`, `spans`, `metrics`
-/// and `data_points` it names as a word (case ignored), and `data_points`
-/// too when a name it reads from is none of them, since the store reads
-/// any other name as a dataset of `data_points`. Naming one too many only
-/// asks for rows the query then ignores.
+/// The store tables a query's SQL reads, so other replicas send their
+/// unwritten rows of just those (see
+/// [`bookclerk_observability::query_tables::store_tables_read`]).
 pub(crate) fn tables_named(sql: &str) -> Vec<String> {
-    let sql = &without_comments_or_strings(sql);
-    let words: BTreeSet<String> = sql
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .map(str::to_ascii_lowercase)
-        .collect();
-    let dataset = reads_a_dataset(sql);
-    bookclerk_plugin_abi::observability::OBSERVABILITY_STORE_TABLES
+    bookclerk_observability::query_tables::store_tables_read(sql)
         .into_iter()
-        .filter(|table| words.contains(*table) || (dataset && *table == "data_points"))
         .map(str::to_string)
         .collect()
-}
-
-/// `sql` with its comments (`-- …` to the end of the line, `/* … */`)
-/// and string literals (`'…'`, `''` inside one) each replaced by a space,
-/// so neither can hide or stand in for a table name. An unterminated one
-/// runs to the end.
-fn without_comments_or_strings(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len());
-    let mut chars = sql.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '-' if chars.peek() == Some(&'-') => {
-                for next in chars.by_ref() {
-                    if next == '\n' {
-                        break;
-                    }
-                }
-                out.push(' ');
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut last = '\0';
-                for next in chars.by_ref() {
-                    if last == '*' && next == '/' {
-                        break;
-                    }
-                    last = next;
-                }
-                out.push(' ');
-            }
-            '\'' => {
-                while let Some(next) = chars.next() {
-                    if next == '\'' {
-                        if chars.peek() == Some(&'\'') {
-                            chars.next();
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                out.push(' ');
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-/// Whether `sql` reads from a name that is not one of the store's tables:
-/// the first name after `FROM`, `JOIN` or a comma in a `FROM` list (also
-/// one that continues after a parenthesized subquery). A
-/// common table expression's name counts too, which only over-asks.
-fn reads_a_dataset(sql: &str) -> bool {
-    /// Words that end a `FROM` list. A join's `ON` or `USING` doesn't:
-    /// a comma after its condition, outside parentheses, still starts the
-    /// next item of the list.
-    const ENDS_LIST: [&str; 12] = [
-        "where",
-        "group",
-        "order",
-        "limit",
-        "having",
-        "union",
-        "except",
-        "intersect",
-        "window",
-        "qualify",
-        "offset",
-        "select",
-    ];
-    let mut in_list = false;
-    let mut expect_name = false;
-    // Whether each enclosing parenthesis was opened inside a `FROM` list.
-    let mut outer: Vec<bool> = Vec::new();
-    let mut word = String::new();
-    // A trailing space flushes the last word.
-    for c in sql.chars().chain(std::iter::once(' ')) {
-        if c.is_ascii_alphanumeric() || c == '_' {
-            word.push(c.to_ascii_lowercase());
-            continue;
-        }
-        if !word.is_empty() {
-            let current = std::mem::take(&mut word);
-            if expect_name && ["select", "with", "values"].contains(&current.as_str()) {
-                // A subquery where a name was due: its own FROM decides.
-                expect_name = false;
-                in_list = false;
-            } else if expect_name && current == "lateral" {
-                // The name or subquery follows.
-            } else if expect_name {
-                expect_name = false;
-                if !bookclerk_plugin_abi::observability::OBSERVABILITY_STORE_TABLES
-                    .contains(&current.as_str())
-                {
-                    return true;
-                }
-            } else if current == "from" || current == "join" {
-                in_list = true;
-                expect_name = true;
-            } else if ENDS_LIST.contains(&current.as_str()) {
-                in_list = false;
-            }
-        }
-        match c {
-            ',' if in_list => expect_name = true,
-            // A parenthesis opens a new scope (a subquery, a call); the
-            // enclosing `FROM` list, if any, resumes when it closes.
-            // A parenthesis where a name was due holds a subquery or a
-            // joined relation (`FROM (a JOIN b)`), whose first word is
-            // still a name unless it starts a query.
-            '(' => {
-                outer.push(in_list);
-                in_list = expect_name;
-            }
-            ')' => {
-                in_list = outer.pop().unwrap_or(false);
-                expect_name = false;
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 /// The other live shared nodes running `instance`: those to ask (at most
@@ -714,69 +583,10 @@ mod tests {
     }
 
     #[test]
-    fn tables_are_the_words_a_query_names() {
-        assert_eq!(
-            tables_named("SELECT * FROM Logs l JOIN spans s ON l.trace_id = s.trace_id"),
-            ["logs", "spans"]
-        );
-        assert_eq!(
-            tables_named("SELECT count(*) FROM \"metrics\""),
-            ["metrics"]
-        );
-        assert!(tables_named("SELECT 1 WHERE logsx = 1").is_empty());
-        // Any other name read from is a dataset of `data_points`.
-        assert_eq!(tables_named("SELECT 1 FROM logsx"), ["data_points"]);
+    fn tables_are_the_ones_a_query_reads() {
         assert_eq!(
             tables_named("SELECT * FROM logs, downloads WHERE a IN (1, 2)"),
             ["logs", "data_points"]
-        );
-        assert_eq!(
-            tables_named("SELECT count(*) FROM spans WHERE name IN (SELECT 1)"),
-            ["spans"]
-        );
-        assert_eq!(tables_named("SELECT a, b FROM metrics m"), ["metrics"]);
-        // Comments and strings neither hide a dataset nor name a table.
-        assert_eq!(
-            tables_named("SELECT COUNT(*) FROM /* metrics */ downloads"),
-            ["data_points"]
-        );
-        assert_eq!(
-            tables_named("SELECT 1 FROM -- logs\n downloads WHERE a = 'it''s spans'"),
-            ["data_points"]
-        );
-        assert_eq!(tables_named("SELECT 1 FROM logs /* unterminated"), ["logs"]);
-        // Nor does a join condition.
-        assert_eq!(
-            tables_named(
-                "SELECT COUNT(*) FROM logs l JOIN spans s ON l.trace_id = s.trace_id, downloads d"
-            ),
-            ["logs", "spans", "data_points"]
-        );
-        assert_eq!(
-            tables_named("SELECT * FROM logs l JOIN spans s USING (trace_id, span_id)"),
-            ["logs", "spans"]
-        );
-        // A parenthesized join is read like a FROM list.
-        assert_eq!(
-            tables_named("SELECT COUNT(*) FROM (downloads d CROSS JOIN logs l)"),
-            ["logs", "data_points"]
-        );
-        assert_eq!(
-            tables_named("SELECT * FROM ((SELECT * FROM spans)) s"),
-            ["spans"]
-        );
-        assert_eq!(
-            tables_named("SELECT * FROM logs, LATERAL (SELECT 1) x"),
-            ["logs"]
-        );
-        // A subquery in the FROM list doesn't end it.
-        assert_eq!(
-            tables_named("SELECT COUNT(*) FROM (SELECT * FROM logs) l, downloads d"),
-            ["logs", "data_points"]
-        );
-        assert_eq!(
-            tables_named("SELECT * FROM logs WHERE level IN ('a', 'b') AND f(x, y) > 1"),
-            ["logs"]
         );
     }
 

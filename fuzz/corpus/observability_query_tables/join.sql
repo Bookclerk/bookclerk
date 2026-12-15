@@ -1,0 +1,1 @@
+SELECT l.body, s.name FROM logs l JOIN spans s ON l.trace_id = s.trace_id

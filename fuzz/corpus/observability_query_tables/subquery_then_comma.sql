@@ -1,0 +1,1 @@
+SELECT COUNT(*) FROM (SELECT * FROM logs) l, downloads d
