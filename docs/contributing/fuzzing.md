@@ -2535,6 +2535,20 @@ The tests and corpora live in `tools/catalog/` (see the
     within its cap and every other value has its one spelling; the text
     checks never name another id than the parser or keep a line that is
     not a book.
+- **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
+  `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
+  replies `scripts/fetch-plots.ts` gets for each book's English
+  Wikipedia article in the Wikidata import job, and the plots it writes
+  for `scripts/pack-wikidata.ts`.
+  - Test and corpus: `wikipedia-plot.fuzz.test.ts`, `corpus/wikipedia_plot/`.
+  - Oracle: a separate reading of the JSON finds an error for a reply
+    that is not a JSON object or carries another API error, a retry
+    exactly when the error code is `maxlag` or `ratelimited`, and the same
+    first page with
+    a usable title, text and positive whole revision; every plot kept
+    holds 200 characters to 24,000 bytes, no control characters but line
+    breaks, no heading line, no run of blank lines and only lines of the
+    article, and reads back unchanged through `parsePlotFact`.
 - **Wikidata facts manifests** (`parseFactManifest` in
   `wikidata-facts.ts`). It reads `wikidata/manifest.json`, which the
   Wikidata import job writes from a Container outside the Worker.
