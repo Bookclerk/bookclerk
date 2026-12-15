@@ -38,7 +38,7 @@ use tracing::{debug, warn};
 
 use crate::api::AppState;
 
-pub(crate) use bookclerkd_core::route_budgets::FAN_OUT_DEADLINE;
+pub use bookclerkd_core::route_budgets::FAN_OUT_DEADLINE;
 /// Most other replicas one query asks (three tables each fill
 /// `maxObservabilityQueryExtraTables`); the rest are named partial.
 pub(crate) const MAX_REPLICAS: usize = 32;

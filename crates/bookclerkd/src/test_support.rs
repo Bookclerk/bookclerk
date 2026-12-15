@@ -23,19 +23,8 @@ pub(crate) async fn test_state_with(
 }
 
 /// A minimal [`AppState`](crate::api::AppState) and the daemon's router
-/// over it, with Owner / Administrator / Member rows, for authorization
-/// tests (the router test target's `auth::tests::phase2_harness`).
-pub(crate) async fn phase2_harness(
-    token: &str,
-) -> (
-    Arc<crate::api::AppState>,
-    axum::Router,
-    bookclerk_library::LibraryStore,
-) {
-    phase2_harness_opts(token, true).await
-}
-
-/// Like [`phase2_harness`] without seeding Owner / Member rows.
+/// over it, without seeding Owner / Member rows (the router test target's
+/// `auth::tests::phase2_harness_unseeded`).
 pub(crate) async fn phase2_harness_unseeded(
     token: &str,
 ) -> (
@@ -65,4 +54,36 @@ async fn phase2_harness_opts(
         bookclerkd_auth::test_support::phase2_state_opts(token, seed_users).await;
     let app = crate::api::router(state.clone(), None);
     (state, app, library)
+}
+
+/// An in-memory library with the control plane bootstrapped and its events
+/// settings laid over a default config (the router test target's
+/// `config_authority::tests::enrolled`).
+pub(crate) async fn enrolled() -> (
+    bookclerk_library::LibraryStore,
+    bookclerk_control_plane::ControlPlaneSession,
+    bookclerk_config::Config,
+    tempfile::TempDir,
+) {
+    let db = bookclerk_plugin_database_sqlite::open_memory()
+        .await
+        .expect("sqlite");
+    bookclerk_library::apply_host_schema(&db)
+        .await
+        .expect("schema");
+    let store = bookclerk_library::LibraryStore::from_connection(db);
+    let files = tempfile::tempdir().expect("files");
+    let mut config = bookclerk_config::Config::default();
+    let scratch = files.path().join("cache");
+    let session = bookclerk_control_plane::bootstrap_control_plane(
+        &store,
+        files.path(),
+        &scratch,
+        None,
+        &config,
+    )
+    .await
+    .expect("bootstrap");
+    bookclerk_control_plane::overlay_events(&mut config, &session.events, &session.library_id);
+    (store, session, config, files)
 }

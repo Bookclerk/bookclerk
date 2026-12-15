@@ -624,7 +624,7 @@ pub(crate) mod tests {
         bookclerk_library::LibraryStore,
         tempfile::TempDir,
     ) {
-        let (store, _session, mut config, files) = crate::config_authority::tests::enrolled().await;
+        let (store, _session, mut config, files) = crate::test_support::enrolled().await;
         config.paths = Some(bookclerk_config::Paths::from_files_dir(
             files.path().to_path_buf(),
         ));

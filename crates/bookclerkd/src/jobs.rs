@@ -354,7 +354,7 @@ pub struct AcquireMode {
 /// The content source of a [`AcquireMode::copies_only`] run: it answers
 /// every store call with an error, so the run can only copy what the
 /// library already stores, whichever node runs the title's store.
-struct NoStoreFetch {
+pub struct NoStoreFetch {
     /// The plugin key of the title being copied, for logs.
     plugin_key: String,
 }

@@ -22,6 +22,10 @@ pub mod api;
 #[cfg(not(feature = "test-support"))]
 mod api;
 mod cache_jobs;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod config_authority;
+#[cfg(not(feature = "test-support"))]
 mod config_authority;
 mod cron_worker;
 #[cfg(feature = "test-support")]
@@ -31,6 +35,10 @@ pub mod daemon_hooks;
 mod daemon_hooks;
 mod destination_sync;
 mod diagnostics_lookup;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod event_worker;
+#[cfg(not(feature = "test-support"))]
 mod event_worker;
 mod heartbeat;
 #[cfg(feature = "test-support")]
@@ -46,6 +54,10 @@ pub mod jobs;
 mod jobs;
 mod maintenance;
 mod observability;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod observability_fanout;
+#[cfg(not(feature = "test-support"))]
 mod observability_fanout;
 mod observability_query;
 #[cfg(feature = "test-support")]
@@ -56,6 +68,10 @@ mod openapi;
 #[cfg(any(test, feature = "test-support"))]
 mod openapi_contract;
 mod placement;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod plugin_installs;
+#[cfg(not(feature = "test-support"))]
 mod plugin_installs;
 mod quality_upgrades;
 /// Builds the daemon source / integration registry for [`AppState`].

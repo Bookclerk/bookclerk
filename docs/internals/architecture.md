@@ -161,7 +161,11 @@ keeps the OpenAPI contract check on the router, and reaches the daemon's
 the docs. Its crate root names every module by the path the daemon's files
 use: a module with router tests through its test folder (`crate::auth` is
 `router_tests::auth`, which re-exports `bookclerkd_auth::auth` and adds its
-`tests`), every other module from its crate.
+`tests`), every other module from its crate. The unit tests of the daemon's
+own `api` and `config_authority` modules, which build the router too, run
+there the same way (`crate::api` re-exports `bookclerkd::api` and adds its
+`tests`), so the daemon's items they reach are `pub` only with
+`test-support`.
 
 ## Files directory layout
 

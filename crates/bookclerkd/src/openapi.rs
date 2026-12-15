@@ -1,11 +1,12 @@
 //! The daemon's OpenAPI document, served at `GET /api/openapi.json`.
 //!
 //! Every route the daemon documents is registered through a utoipa-axum
-//! [`OpenApiRouter`] from its handler's `#[utoipa::path]`, so a documented
-//! route and its spec entry cannot drift apart. The route groups carry no
-//! state or auth layers ([`RouteGroup`]): [`crate::api::router`]
-//! layers them for serving, and [`document`] reads their paths, adding each
-//! group's [`Access`] as the operation's security requirements.
+//! [`OpenApiRouter`](utoipa_axum::router::OpenApiRouter) from its handler's
+//! `#[utoipa::path]`, so a documented route and its spec entry cannot drift
+//! apart. The route groups carry no state or auth layers ([`RouteGroup`]):
+//! [`crate::api::router`] layers them for serving, and [`document`] reads
+//! their paths, adding each group's [`Access`] as the operation's security
+//! requirements.
 //!
 //! Routes registered with a plain `.route(…)` (the SPA documents, the
 //! static assets, the invite page) are left out of the document on purpose;

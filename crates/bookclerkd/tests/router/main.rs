@@ -6,11 +6,15 @@
 //! own test target, not part of the daemon's unit tests, so that no single
 //! compiler process holds both (see `docs/contributing/ci.md`).
 //!
+//! The unit tests of the daemon's own `api` and `config_authority` modules
+//! build the router too, so they run here as well, under the module paths
+//! they had (`api::tests`, `config_authority::tests`).
+//!
 //! The crate root names every module the tests reach through `crate::` by
 //! the path the daemon's own files use: the daemon's modules come from
 //! `bookclerkd` (built with its `test-support` feature, which keeps the
 //! OpenAPI contract check on the router), the feature modules from their
-//! crates, and a module with router tests through its test folder, which
+//! crates, and a module with tests here through its folder, which
 //! re-exports the module and adds its `tests`.
 
 // Test code: unwrap/expect are fine here.
@@ -31,11 +35,17 @@
 #[allow(unused_imports)]
 mod router_tests;
 
-pub(crate) use bookclerkd::{api, daemon_hooks, embedded, job_handler, jobs, openapi};
+mod api;
+mod config_authority;
+
+pub(crate) use bookclerkd::{
+    daemon_hooks, embedded, event_worker, job_handler, jobs, observability_fanout, openapi,
+    plugin_installs,
+};
 
 pub(crate) use bookclerkd_core::{
-    clerk_token, config_authority, covers, cross_origin, http_error, live, node_queue, origin,
-    patron_scopes, request_queue_job,
+    clerk_token, covers, cross_origin, http_error, live, node_queue, origin, patron_scopes,
+    registry, request_queue_job,
 };
 
 pub(crate) use bookclerkd_media::{

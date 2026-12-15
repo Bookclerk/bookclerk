@@ -438,7 +438,8 @@ pub(crate) async fn put_observability_domain(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config_authority::{control_plane_test_state, tests::enrolled};
+    use crate::config_authority::control_plane_test_state;
+    use crate::test_support::enrolled;
     use bookclerk_plugin_abi::{MetricsTemporality, ObservabilityEncoding, ObservabilitySignal};
     use http_body_util::BodyExt;
 
