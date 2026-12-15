@@ -299,8 +299,7 @@ pub struct UploadList {
         (status = 507, description = "The disk would drop below its free-space floor.", body = ErrorMessage, example = json!({"error": "this server is low on disk space"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn create_upload(
+pub(crate) async fn create_upload(
     State(state): State<Arc<AppState>>,
     request: Request,
 ) -> Result<(StatusCode, Json<UploadJson>), UploadError> {
@@ -396,8 +395,7 @@ pub async fn create_upload(
         (status = 500, description = "The uploads could not be read.", body = ErrorMessage, example = json!({"error": "the upload could not be read or written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_uploads(
+pub(crate) async fn list_uploads(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<UploadList>, UploadError> {
@@ -427,8 +425,7 @@ pub async fn list_uploads(
         (status = 500, description = "The upload could not be read.", body = ErrorMessage, example = json!({"error": "the upload could not be read or written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_upload(
+pub(crate) async fn get_upload(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -484,8 +481,7 @@ pub(crate) struct ReceivedJson {
         (status = 507, description = "The disk would drop below its free-space floor.", body = ErrorMessage, example = json!({"error": "this server is low on disk space"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn patch_upload_file(
+pub(crate) async fn patch_upload_file(
     State(state): State<Arc<AppState>>,
     Path((id, member_no)): Path<(String, String)>,
     request: Request,
@@ -592,8 +588,7 @@ pub async fn patch_upload_file(
         (status = 503, description = "The job queue is full; try again later.", body = ErrorMessage, example = json!({"error": "the job queue is full"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn commit_upload(
+pub(crate) async fn commit_upload(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -770,8 +765,7 @@ pub async fn queue_intake_batch(
         (status = 500, description = "The upload could not be cancelled.", body = ErrorMessage, example = json!({"error": "the upload could not be read or written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_upload(
+pub(crate) async fn delete_upload(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -853,8 +847,7 @@ pub struct ReviewPage {
         (status = 500, description = "The list could not be read.", body = ErrorMessage, example = json!({"error": "the upload could not be read or written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_upload_review(
+pub(crate) async fn list_upload_review(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<ReviewQuery>,

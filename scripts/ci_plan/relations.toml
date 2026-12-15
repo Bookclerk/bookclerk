@@ -949,6 +949,7 @@ paths = [
     "crates/bookclerk-library/src/store/library_index.rs",
     "crates/bookclerkd/src/api.rs",
     "crates/bookclerkd-works/src/library_works.rs",
+    "crates/bookclerkd-works/src/routes.rs",
     "crates/bookclerkd-works/src/library_index.rs",
     "crates/bookclerkd-works/src/search_index.rs",
     "crates/bookclerk-search/src/index_dir.rs",

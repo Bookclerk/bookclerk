@@ -70,8 +70,7 @@ impl From<Capabilities> for MediaCapabilitiesJson {
         (status = 200, description = "What the media worker reads and writes.", body = MediaCapabilitiesJson),
     ),
 )]
-#[doc(hidden)]
-pub async fn media_capabilities() -> Json<MediaCapabilitiesJson> {
+pub(crate) async fn media_capabilities() -> Json<MediaCapabilitiesJson> {
     Json(capabilities().into())
 }
 

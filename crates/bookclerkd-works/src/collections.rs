@@ -85,8 +85,7 @@ fn library_error(route: &str, err: LibraryError) -> CollectionsError {
         (status = 500, description = "The collections could not be read.", body = ErrorMessage, example = json!({"error": "the collections could not be read or saved"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_collections(
+pub(crate) async fn get_collections(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<LibraryCollections>, CollectionsError> {
@@ -118,8 +117,7 @@ pub async fn get_collections(
         (status = 500, description = "The collections could not be saved.", body = ErrorMessage, example = json!({"error": "the collections could not be read or saved"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_collections(
+pub(crate) async fn put_collections(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<LibraryCollections>,

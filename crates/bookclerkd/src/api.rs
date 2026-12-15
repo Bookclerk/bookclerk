@@ -1299,9 +1299,15 @@ struct DatabaseMigrateRequest {
 /// ([`documented_groups`]) reads the same groups, so a served route always
 /// has its spec entry and states the access that is enforced.
 ///
+/// Each feature crate registers its own routes (`route_groups` in its
+/// `routes` module); this function only composes them. The order is the
+/// document's path order and is fixed: by access (`access_rank`) first, then by
+/// crate in the order below, each group keeping its own route order; then
+/// the groups single modules register (`module_route_groups`).
+///
 /// # Returns
 ///
-/// The groups from this module and the auth, OIDC, passkey and TOTP modules.
+/// The daemon's own groups and every feature crate's.
 pub fn route_groups() -> Vec<RouteGroup> {
     // Use `route_layer` (not `layer`) for auth, so auth never wraps the
     // router's fallback: `.layer(auth)` made unmatched paths, including `/`
@@ -1315,24 +1321,40 @@ pub fn route_groups() -> Vec<RouteGroup> {
         RouteGroup::new(user_scoped_routes(), Access::OperatorOrUser),
         RouteGroup::new(shared_routes(), Access::OperatorOrPortal),
     ];
-    // OIDC authorization server (ABS / third-party user tokens).
-    groups.extend(crate::oidc::route_groups());
-    // Optional upstream OIDC/OAuth relying party (identity broker).
-    groups.extend(crate::oidc_rp::route_groups());
-    // WebAuthn passkeys (login + Owner elevate).
-    groups.extend(crate::passkeys::route_groups());
-    // TOTP MFA + host second-factor policy.
-    groups.extend(crate::totp::route_groups());
-    // Self-service password reset by account mail.
-    groups.extend(crate::password_reset::route_groups());
-    // Second-factor recovery codes.
-    groups.extend(crate::recovery_codes::route_groups());
-    groups.extend(crate::recovery::route_groups());
-    // The player API for audiobook apps (`/player`).
-    groups.extend(crate::player::route_groups());
-    // The library key's recovery copy (the desktop first run, Settings).
-    groups.extend(crate::master_key_recovery::route_groups());
+    groups.extend(bookclerkd_core::routes::route_groups());
+    groups.extend(bookclerkd_auth::routes::route_groups());
+    groups.extend(bookclerkd_works::routes::route_groups());
+    groups.extend(bookclerkd_media::routes::route_groups());
+    groups.extend(bookclerkd_link::routes::route_groups());
+    groups.extend(bookclerkd_node::routes::route_groups());
+    // Stable: groups of one access keep the crate order above.
+    groups.sort_by_key(|group| access_rank(group.access));
+    // The groups single modules register, after all of the above.
+    groups.extend(bookclerkd_auth::routes::module_route_groups());
+    groups.extend(bookclerkd_media::routes::module_route_groups());
     groups
+}
+
+/// Where a group's access puts it in the document's path order.
+///
+/// # Arguments
+///
+/// * `access` - Who the group admits.
+///
+/// # Returns
+///
+/// The rank: lower ranks come first.
+fn access_rank(access: Access) -> u8 {
+    match access {
+        Access::Public => 0,
+        Access::OperatorOrAdministrator => 1,
+        Access::Operator => 2,
+        Access::OperatorOrNodeOwner => 3,
+        Access::OperatorOrUser => 4,
+        Access::OperatorOrPortal => 5,
+        Access::OperatorOrOwner => 6,
+        Access::Player => 7,
+    }
 }
 
 /// Routes for the operator or an Administrator (jobs, events, queues, legacy aliases).
@@ -1356,7 +1378,6 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(legacy_cancel_job))
         .routes(routes!(trigger_integration_scan))
         .routes(routes!(status))
-        .routes(routes!(crate::media_capabilities::media_capabilities))
         .routes(routes!(trigger_convert))
         .routes(routes!(list_jobs))
         .routes(routes!(cancel_job))
@@ -1376,7 +1397,7 @@ fn operator_or_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::observability_query::get_observability_trace))
 }
 
-/// Routes for the operator alone (configuration, plugins, library consents, joining a library).
+/// Routes for the operator alone (configuration, plugins, settings, diagnostics, database migration).
 ///
 /// Kept out of line so the optimizer works on one group at a time: inlined
 /// together, the whole route table is a single function that the
@@ -1440,11 +1461,6 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::config_authority::put_node_labels))
         .routes(routes!(crate::config_authority::put_node_owner))
-        // The library's public address: the operator (or an elevated Owner).
-        .routes(routes!(
-            crate::ingress::get_ingress,
-            crate::ingress::post_ingress
-        ))
         .routes(routes!(
             crate::plugin_installs::get_plugins,
             crate::plugin_installs::post_plugin_install
@@ -1455,22 +1471,6 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(routes!(crate::plugin_installs::put_active_version))
         .routes(routes!(crate::plugin_installs::approve_plugin_version))
-        .routes(routes!(crate::library_link::api::get_library_consents))
-        .routes(routes!(crate::library_link::api::post_library_scan))
-        .routes(routes!(crate::library_link::api::post_library_jobs))
-        .routes(routes!(
-            crate::library_link::api::post_library_consent_approve
-        ))
-        .routes(routes!(
-            crate::library_link::api::post_library_consent_revoke
-        ))
-        // Join a library / Leave library (the welcome screen and wizard).
-        .routes(routes!(crate::library_link::join::get_join_status))
-        .routes(routes!(crate::library_link::join::post_join_inspect))
-        .routes(routes!(crate::library_link::join::post_join_start))
-        .routes(routes!(crate::library_link::join::post_join_callback))
-        .routes(routes!(crate::library_link::join::post_join_invite))
-        .routes(routes!(crate::library_link::join::post_join_leave))
         .routes(routes!(get_settings, patch_settings))
         .routes(routes!(get_diagnostics_reports))
         .routes(routes!(
@@ -1480,8 +1480,6 @@ fn operator_only_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(get_plugin_consent, post_plugin_consent))
         .routes(routes!(get_plugin_logo))
         .routes(routes!(migrate_database))
-        .routes(routes!(auth::impersonate, auth::impersonate_end))
-        .routes(routes!(auth::elevate_end))
 }
 
 /// Node administration routes: operators see and edit every node; a node owner sees and edits only theirs.
@@ -1506,7 +1504,7 @@ fn node_admin_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(crate::config_authority::get_library_status))
 }
 
-/// Routes any signed-in user calls for themselves (enrollment links, branch and client consents, branch settings).
+/// Routes any signed-in user calls (scans and acquires).
 ///
 /// Kept out of line so the optimizer works on one group at a time: inlined
 /// together, the whole route table is a single function that the
@@ -1515,8 +1513,6 @@ fn node_admin_routes() -> OpenApiRouter<Arc<AppState>> {
 /// # Returns
 ///
 /// The group's routes, without auth layers (see [`route_groups`]).
-// Branch enrollment links: any signed-in user acts for themselves; the
-// library lets the operator or an Owner act for others.
 #[inline(never)]
 fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
@@ -1524,156 +1520,9 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
         // Member to the store accounts linked to them.
         .routes(routes!(trigger_scan))
         .routes(routes!(trigger_acquire))
-        // Notifications: what is sent where, and the delivery log. The
-        // handlers admit only the operator, an Owner or an Administrator.
-        .routes(routes!(crate::notifications_api::get_catalog))
-        .routes(routes!(
-            crate::notifications_api::list_channels,
-            crate::notifications_api::post_channel
-        ))
-        .routes(routes!(
-            crate::notifications_api::patch_channel,
-            crate::notifications_api::delete_channel
-        ))
-        .routes(routes!(crate::notifications_api::post_channel_resume))
-        .routes(routes!(crate::notifications_api::post_channel_test))
-        .routes(routes!(
-            crate::notifications_api::post_notifier_deliverability
-        ))
-        .routes(routes!(crate::notifications_api::get_routes))
-        .routes(routes!(crate::notifications_api::put_routes))
-        .routes(routes!(crate::notifications_api::get_offers))
-        .routes(routes!(crate::notifications_api::put_offers))
-        .routes(routes!(crate::notifications_api::list_deliveries))
-        .routes(routes!(
-            crate::account_mail::get_account_mail,
-            crate::account_mail::put_account_mail
-        ))
-        .routes(routes!(crate::account_mail::post_account_mail_test))
-        .routes(routes!(crate::account_mail::post_my_email_verification))
-        // A user's own notification settings and inbox.
-        .routes(routes!(crate::notifications_api::get_my_settings))
-        .routes(routes!(
-            crate::notifications_api::put_my_choice,
-            crate::notifications_api::delete_my_choice
-        ))
-        .routes(routes!(crate::notifications_api::post_my_destination))
-        .routes(routes!(crate::notifications_api::delete_my_destination))
-        .routes(routes!(
-            crate::notifications_api::post_my_destination_resume
-        ))
-        .routes(routes!(crate::notifications_api::get_my_inbox))
-        .routes(routes!(crate::notifications_api::post_my_inbox_read))
-        // How listings resolve: the handlers admit only the operator, an
-        // Owner or an Administrator.
-        .routes(routes!(
-            crate::library_overrides::put_listing_pin,
-            crate::library_overrides::delete_listing_pin
-        ))
-        .routes(routes!(crate::library_overrides::list_conflicts))
-        .routes(routes!(crate::library_chapters::list_chapter_claims))
-        .routes(routes!(crate::library_chapters::post_chapter_realign))
-        .routes(routes!(
-            crate::library_chapters::put_edition_chapters,
-            crate::library_chapters::delete_edition_chapters
-        ))
-        .routes(routes!(
-            crate::library_chapters::put_chapter_pin,
-            crate::library_chapters::delete_chapter_pin
-        ))
-        .routes(routes!(crate::library_overrides::post_work_split))
-        // Library tags: the handlers admit only the operator, an Owner or
-        // an Administrator.
-        .routes(routes!(
-            crate::work_tags::get_work_tags,
-            crate::work_tags::put_work_tags
-        ))
-        .routes(routes!(
-            crate::collections::get_collections,
-            crate::collections::put_collections
-        ))
-        .routes(routes!(
-            crate::node_api::get_node_invites,
-            crate::node_api::post_node_invite
-        ))
-        .routes(routes!(crate::node_api::delete_node_invite))
-        // A branch's sign-in consent ("Let <branch> join <library> as
-        // yours?"): a signed-in user, never the operator alone.
-        .routes(routes!(
-            crate::node_api::branch::get_branch_consent,
-            crate::node_api::branch::post_branch_consent
-        ))
-        // A shared branch consent's fresh passkey step (an Owner with a passkey).
-        .routes(routes!(
-            crate::node_api::branch::post_branch_consent_step_up
-        ))
-        // A clerk sign-in's consent ("Let <clerk> show your books from
-        // <library>?"): a signed-in user, never the operator alone.
-        .routes(routes!(
-            crate::node_api::clerk::get_clerk_consent,
-            crate::node_api::clerk::post_clerk_consent
-        ))
-        // Settings → Branches: the library's join settings (operator or
-        // Owner; the handler checks).
-        .routes(routes!(
-            crate::node_api::branch::get_branches,
-            crate::node_api::branch::put_branches
-        ))
-        .routes(routes!(crate::node_api::branch::post_remove_branch_titles))
-        .routes(routes!(crate::node_api::branch::put_branch_members_books))
-        // Settings → Library's two sharing settings on a branch (operator
-        // or Owner; the handler checks).
-        .routes(routes!(
-            crate::library_link::join::get_join_sharing,
-            crate::library_link::join::post_join_sharing
-        ))
-        // The window view on a branch (operator or Owner; the handler
-        // checks).
-        .routes(routes!(crate::library_link::join::get_join_window))
-        // Library cards: signing in to a library as a clerk (operator or
-        // Owner; the handlers check).
-        .routes(routes!(crate::clerk_link::api::get_clerk_cards))
-        .routes(routes!(crate::clerk_link::api::post_clerk_inspect))
-        .routes(routes!(crate::clerk_link::api::post_clerk_start))
-        .routes(routes!(crate::clerk_link::api::post_clerk_callback))
-        .routes(routes!(crate::clerk_link::api::post_clerk_sign_out))
-        .routes(routes!(crate::clerk_link::requests::post_clerk_request))
-        // Linked libraries: a patron's own links to their accounts on the
-        // libraries this branch joined (the signed-in patron; the
-        // handlers check).
-        .routes(routes!(crate::clerk_link::patrons::get_linked_libraries))
-        .routes(routes!(
-            crate::clerk_link::patrons::post_linked_library_start
-        ))
-        .routes(routes!(
-            crate::clerk_link::patrons::post_linked_library_callback
-        ))
-        .routes(routes!(
-            crate::clerk_link::patrons::post_linked_library_unlink
-        ))
-        // Store connections across linked libraries: the branch's person
-        // only (the handler checks).
-        .routes(routes!(
-            crate::library_link::connections::post_join_connections
-        ))
-        .routes(routes!(
-            crate::library_link::connections::post_join_connections_disconnect
-        ))
-        // Settings → Library's job cap on a branch (operator or Owner; the
-        // handler checks).
-        .routes(routes!(crate::library_link::join::post_join_capacity))
-        // The library lets the operator or an Owner revoke any host and
-        // anyone else only the hosts they own.
-        .routes(routes!(crate::node_api::delete_node_credential))
-        // Any user reads the switch; the handler lets only the operator or
-        // an active Owner change it.
-        .routes(routes!(
-            crate::node_api::get_branch_enrollment,
-            crate::node_api::put_branch_enrollment
-        ))
 }
 
-/// Routes for the operator or any signed-in patron (works, covers, wishlist, sessions, profile).
+/// Routes for the operator or any signed-in patron (Discover, wishlist, request queue, preferences).
 ///
 /// Kept out of line so the optimizer works on one group at a time: inlined
 /// together, the whole route table is a single function that the
@@ -1685,62 +1534,6 @@ fn user_scoped_routes() -> OpenApiRouter<Arc<AppState>> {
 #[inline(never)]
 fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
-        .routes(routes!(crate::library_works::list_works))
-        .routes(routes!(crate::library_meaning::get_meaning_status))
-        .routes(routes!(crate::library_meaning::list_similar_works))
-        .routes(routes!(crate::taste_radar::taste_radar))
-        .routes(routes!(
-            crate::my_taste::get_my_taste,
-            crate::my_taste::patch_my_taste
-        ))
-        .routes(routes!(crate::my_taste::patch_taste_axis))
-        .routes(routes!(
-            crate::my_taste::put_taste_exclusion,
-            crate::my_taste::delete_taste_exclusion
-        ))
-        .routes(routes!(crate::my_taste::reset_taste_choices))
-        .routes(routes!(crate::library_works::get_work))
-        .routes(routes!(crate::entity_pages::get_series_page))
-        .routes(routes!(crate::follows::list_follows))
-        .routes(routes!(
-            crate::follows::put_follow,
-            crate::follows::delete_follow
-        ))
-        .routes(routes!(crate::follows::wish_series))
-        .routes(routes!(crate::entity_pages::get_person_page))
-        .routes(routes!(crate::entity_pages::get_work_entities))
-        .routes(routes!(crate::entity_pages::browse_library_series))
-        .routes(routes!(crate::entity_pages::browse_library_authors))
-        .routes(routes!(crate::entity_pages::browse_library_narrators))
-        .routes(routes!(crate::library_works::put_work_state))
-        .routes(routes!(crate::library_works::list_facet_values))
-        .routes(routes!(crate::library_works::get_edition_cover))
-        .routes(routes!(crate::library_chapters::get_edition_chapters))
-        .routes(routes!(crate::playback::get_edition_playback))
-        .routes(routes!(crate::playback::post_session))
-        .routes(routes!(crate::playback::post_session_sync))
-        .routes(routes!(crate::playback::post_session_close))
-        .routes(routes!(crate::playback::get_session_track))
-        .routes(routes!(crate::playback::list_progress))
-        .routes(routes!(
-            crate::playback::put_progress,
-            crate::playback::delete_progress
-        ))
-        .routes(routes!(
-            crate::playback::list_edition_bookmarks,
-            crate::playback::post_edition_bookmark
-        ))
-        .routes(routes!(
-            crate::playback::put_bookmark,
-            crate::playback::delete_bookmark
-        ))
-        .routes(routes!(crate::covers::get_cover))
-        .routes(routes!(crate::covers::get_image))
-        .routes(routes!(crate::covers::get_gravatar))
-        .routes(routes!(crate::covers::get_store_icon))
-        .routes(routes!(crate::samples::get_edition_sample))
-        .routes(routes!(crate::samples::get_store_sample))
-        .routes(routes!(crate::samples::post_title_sample))
         .routes(routes!(discover_status))
         .routes(routes!(discover_refresh))
         .routes(routes!(discover_recommendations))
@@ -1754,35 +1547,7 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
         .routes(routes!(list_wishlist, create_wishlist))
         .routes(routes!(delete_wishlist))
         .routes(routes!(list_request_queue))
-        .routes(routes!(crate::branch_requests::create_branch_request))
-        .routes(routes!(crate::download_requests::create_download_request))
-        .routes(routes!(auth::logout))
-        .routes(routes!(auth::list_sessions))
-        .routes(routes!(auth::revoke_session))
-        .routes(routes!(crate::profile::patch_profile))
-        .routes(routes!(
-            crate::profile::get_catalog_listing,
-            crate::profile::put_catalog_listing
-        ))
-        .routes(routes!(
-            crate::profile::put_avatar,
-            crate::profile::delete_avatar
-        ))
-        .routes(routes!(crate::profile::get_avatar))
         .routes(routes!(get_preferences, patch_preferences))
-        // Uploads: the handlers resolve the patron who holds the books, and
-        // the review list admits only an Administrator.
-        .routes(routes!(
-            crate::uploads::create_upload,
-            crate::uploads::list_uploads
-        ))
-        .routes(routes!(crate::uploads::list_upload_review))
-        .routes(routes!(
-            crate::uploads::get_upload,
-            crate::uploads::delete_upload
-        ))
-        .routes(routes!(crate::uploads::patch_upload_file))
-        .routes(routes!(crate::uploads::commit_upload))
 }
 
 /// Routes with no auth layer; each handler checks what it needs.
@@ -1794,61 +1559,9 @@ fn shared_routes() -> OpenApiRouter<Arc<AppState>> {
 /// # Returns
 ///
 /// The group's routes, without auth layers (see [`route_groups`]).
-// `/api/auth/me` stays public so the SPA bootstrap can probe session state
-// without a bare middleware 401 (which some browsers render as an error
-// document). The handler itself reports operator / portal / anonymous.
 #[inline(never)]
 fn public_routes() -> OpenApiRouter<Arc<AppState>> {
-    OpenApiRouter::new()
-        .routes(routes!(health))
-        .routes(routes!(auth::login))
-        .routes(routes!(auth::signin_methods))
-        .routes(routes!(auth::tray_handoff_prepare))
-        .routes(routes!(auth::tray_handoff))
-        // Direct loopback and the operator Bearer only; checked in the handler.
-        .routes(routes!(crate::local_wake::post_local_wake))
-        .routes(routes!(auth::me))
-        // The SPA's live socket checks Origin and the caller itself.
-        .routes(routes!(crate::live::get_live))
-        .routes(routes!(auth::elevate))
-        .routes(routes!(auth::bootstrap))
-        .routes(routes!(auth::password_login, auth::set_password))
-        // The link's token is the proof; no sign-in is needed.
-        .routes(routes!(crate::account_mail::post_verify_email))
-        // One-click unsubscribe: the token is the proof (RFC 8058).
-        .routes(routes!(
-            crate::unsubscribe::get_unsubscribe,
-            crate::unsubscribe::post_unsubscribe
-        ))
-        .routes(routes!(auth::list_users, auth::create_user))
-        .routes(routes!(auth::patch_user, auth::delete_user))
-        .routes(routes!(
-            crate::patron_scopes::get_default_scope,
-            crate::patron_scopes::put_default_scope
-        ))
-        .routes(routes!(
-            crate::patron_scopes::get_user_scope,
-            crate::patron_scopes::put_user_scope
-        ))
-        .routes(routes!(
-            crate::patron_scopes::get_default_controls,
-            crate::patron_scopes::patch_default_controls
-        ))
-        .routes(routes!(
-            crate::patron_scopes::get_user_controls,
-            crate::patron_scopes::patch_user_controls
-        ))
-        .routes(routes!(
-            crate::admin_controls::get_default_admin_controls,
-            crate::admin_controls::patch_default_admin_controls
-        ))
-        .routes(routes!(
-            crate::admin_controls::get_user_admin_controls,
-            crate::admin_controls::patch_user_admin_controls
-        ))
-        .routes(routes!(auth::create_user_claim_ticket))
-        .routes(routes!(auth::post_user_invite_email))
-        .routes(routes!(auth::reset_user_password))
+    OpenApiRouter::new().routes(routes!(health))
 }
 
 /// Wraps a route group in the auth middleware its access names.

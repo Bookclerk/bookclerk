@@ -37,6 +37,7 @@ mod router_tests;
 
 mod api;
 mod config_authority;
+mod route_access;
 
 pub(crate) use bookclerkd::{
     daemon_hooks, embedded, event_worker, job_handler, jobs, observability_fanout, openapi,

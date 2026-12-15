@@ -2875,6 +2875,7 @@ dependencies = [
  "tracing",
  "url",
  "utoipa",
+ "utoipa-axum",
  "zeroize",
 ]
 
@@ -3015,6 +3016,7 @@ dependencies = [
  "tower",
  "tracing",
  "utoipa",
+ "utoipa-axum",
  "uuid",
 ]
 

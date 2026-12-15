@@ -147,8 +147,7 @@ pub fn mp3_response(bytes: Vec<u8>, range: Option<&HeaderValue>, cache: &'static
         (status = 503, description = "No confined media worker or storage is available; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_edition_sample(
+pub(crate) async fn get_edition_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -315,8 +314,7 @@ async fn edition_sample_here(state: &AppState, headers: &HeaderMap, id: &str) ->
         (status = 400, description = "The query is malformed or too large.", body = String, content_type = "text/plain", example = json!("title, asin, or isbn is required")),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_title_sample(
+pub(crate) async fn post_title_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<TitleSampleQuery>,
@@ -366,8 +364,7 @@ pub async fn post_title_sample(
         (status = 503, description = "No `mediaDownload` plugin or confined media worker is available; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_store_sample(
+pub(crate) async fn get_store_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(token): AxumPath<String>,

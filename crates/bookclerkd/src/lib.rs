@@ -89,37 +89,34 @@ pub mod embedded;
 // Modules that moved to `bookclerkd-core`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_core::{
-    cache_policy, clerk_token, covers, cross_origin, csrf, http_error, idle_wait, live,
-    media_capabilities, node_queue, origin, patron_scopes, registry, request_queue_job, restart,
+    cache_policy, clerk_token, covers, cross_origin, csrf, http_error, idle_wait, live, node_queue,
+    origin, registry, request_queue_job, restart,
 };
 
 // Modules that moved to `bookclerkd-media`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_media::{
-    chapter_align, file_probes, intake, library_chapters, playback, player, samples, uploads,
+    chapter_align, file_probes, intake, playback, player, samples, uploads,
 };
 
 // Modules that moved to `bookclerkd-works`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_works::{
-    catalog_fill, collections, discover_events, discover_jobs, edition_lookup, embedding,
-    entity_pages, follows, library_index, library_meaning, library_overrides, library_works,
-    my_taste, passage_lookup, search_index, search_rerank, taste_radar, wish_intake, work_tags,
+    catalog_fill, discover_events, discover_jobs, edition_lookup, embedding, follows,
+    library_index, library_works, passage_lookup, search_index, search_rerank, taste_radar,
+    wish_intake,
 };
 
 // Modules that moved to `bookclerkd-node` and `bookclerkd-link`, under the
 // paths the daemon's files name them by.
-pub(crate) use bookclerkd_link::{branch_requests, clerk_link, download_requests, library_link};
+pub(crate) use bookclerkd_link::{clerk_link, library_link};
 pub(crate) use bookclerkd_node::{ingress, node_api};
 
 // Modules that moved to `bookclerkd-auth`, under the paths the daemon's
 // files name them by. Their router-driven tests are the `router` test
 // target (`tests/router`), which names each module the same way.
 pub(crate) use bookclerkd_auth::notify_jobs;
-pub(crate) use bookclerkd_auth::{
-    account_mail, admin_controls, auth, local_wake, master_key_recovery, notifications_api, oidc,
-    oidc_rp, passkeys, password_reset, profile, recovery, recovery_codes, totp, unsubscribe,
-};
+pub(crate) use bookclerkd_auth::{auth, oidc, profile, totp};
 
 use bookclerk_config::task::JoinSetExt as _;
 use std::path::PathBuf;

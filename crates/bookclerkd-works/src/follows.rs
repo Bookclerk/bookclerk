@@ -160,8 +160,7 @@ fn facet(kind: FollowKind) -> WorkFacet {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_follows(
+pub(crate) async fn list_follows(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<FollowsJson>, Response> {
@@ -342,8 +341,7 @@ fn no_such_track() -> Response {
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_follow(
+pub(crate) async fn put_follow(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((kind, id)): AxumPath<(FollowKind, String)>,
@@ -442,8 +440,7 @@ async fn follow_checked(
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_follow(
+pub(crate) async fn delete_follow(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((kind, id)): AxumPath<(FollowKind, String)>,
@@ -481,8 +478,7 @@ pub async fn delete_follow(
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn wish_series(
+pub(crate) async fn wish_series(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
