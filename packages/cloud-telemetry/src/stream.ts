@@ -4,8 +4,9 @@
  *
  * Stream protocols answer nothing, so a batch whose bytes were all written
  * and whose socket closed cleanly counts as taken. A failure to connect is
- * worth a retry unless the host refused the destination or the server's
- * certificate did not verify, which only the operator can fix. A failure
+ * worth a retry unless the host refused the destination, the server's
+ * certificate did not verify or the server refused the TLS handshake,
+ * which only the operator can fix. A failure
  * part way through is a retry too; the receiver may then see some messages
  * twice.
  *
@@ -45,8 +46,9 @@ class StreamFailure extends Error {
  * The outcome for a socket that would not open.
  *
  * @param err - What `connect()` or `opened` threw.
- * @returns `failed` for a destination the host refused or a certificate
- *   that did not verify; `retry` for anything else.
+ * @returns `failed` for a destination the host refused, a certificate
+ *   that did not verify or a server that refused the handshake; `retry`
+ *   for anything else, a handshake cut short included.
  */
 export function connectFailure(err: unknown): ObservabilityOutcome {
   const detail = err instanceof Error ? err.message : String(err);
@@ -57,10 +59,14 @@ export function connectFailure(err: unknown): ObservabilityOutcome {
         "the host refused the connection; approve the server's destination in the plugin's network settings",
     };
   }
-  if (/certificate|handshake|tls/i.test(detail)) {
+  // The relay words every TLS failure "the TLS handshake failed: ...";
+  // only a certificate that does not verify or a server that refuses the
+  // handshake (a fatal alert) needs the operator. A reset or early close
+  // during the handshake is transport trouble worth a retry.
+  if (/certificate|fatal alert/i.test(detail)) {
     return {
       kind: "failed",
-      value: "the TLS handshake failed (the server's certificate must be valid for its name)",
+      value: clip(`the TLS connection could not be set up: ${detail}`),
     };
   }
   return { kind: "retry", value: { message: clip(`the server could not be reached: ${detail}`) } };

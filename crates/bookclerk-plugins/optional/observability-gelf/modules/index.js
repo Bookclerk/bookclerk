@@ -219,10 +219,10 @@ function connectFailure(err) {
       value: "the host refused the connection; approve the server's destination in the plugin's network settings"
     };
   }
-  if (/certificate|handshake|tls/i.test(detail)) {
+  if (/certificate|fatal alert/i.test(detail)) {
     return {
       kind: "failed",
-      value: "the TLS handshake failed (the server's certificate must be valid for its name)"
+      value: clip(`the TLS connection could not be set up: ${detail}`)
     };
   }
   return { kind: "retry", value: { message: clip(`the server could not be reached: ${detail}`) } };

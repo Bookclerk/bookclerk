@@ -15,9 +15,10 @@ in `workerd`.
   IDs, the scope and each attribute. A message longer than `max_bytes`
   loses the end of its text, then its structured data.
 - With `tls` on (the default) the host's egress relay speaks TLS and checks
-  the receiver's certificate; a certificate that does not verify, or a
-  receiver the operator has not approved, fails the batch. Any other
-  connection failure is retried. Syslog over a stream has no answer, so a
+  the receiver's certificate; a certificate that does not verify, a
+  receiver that refuses the handshake or one the operator has not
+  approved fails the batch. Any other connection failure, a handshake cut
+  short included, is retried. Syslog over a stream has no answer, so a
   batch whose bytes were all written counts as delivered.
 - `health` checks the settings without connecting. Nothing is logged: a
   batch is the library's own telemetry.

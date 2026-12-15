@@ -63,6 +63,15 @@ test("connectFailure tells operator fixes from transient failures", () => {
   assert.equal(connectFailure(new Error("network_not_granted")).kind, "failed");
   assert.equal(connectFailure(new Error("certificate has expired")).kind, "failed");
   assert.equal(connectFailure("ECONNRESET").kind, "retry");
+  assert.equal(
+    connectFailure(new Error("TLS handshake failed: received fatal alert: HandshakeFailure")).kind,
+    "failed",
+  );
+  assert.equal(
+    connectFailure(new Error("TLS handshake failed: Connection reset by peer (os error 104)")).kind,
+    "retry",
+  );
+  assert.equal(connectFailure(new Error("TLS handshake failed: tls handshake eof")).kind, "retry");
 });
 
 test("sendStream retries a connection that never opens", async () => {

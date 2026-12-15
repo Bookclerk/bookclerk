@@ -354,8 +354,8 @@ syslog-ng or a SIEM's collector, over TLS (RFC 5425) or plain TCP
 
 The trace and span IDs, the scope and the attributes go in one
 structured data element, `bookclerk@32473`. A receiver whose
-certificate does not verify, or that you have not approved, fails the
-batch; any other connection failure is retried. Syslog has no answer,
+certificate does not verify, that refuses the TLS handshake, or that
+you have not approved fails the batch; any other connection failure is retried. Syslog has no answer,
 so a batch counts as delivered once its bytes are written, and a batch
 retried after a broken connection may repeat some lines.
 
