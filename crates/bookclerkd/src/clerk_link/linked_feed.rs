@@ -8,17 +8,18 @@
 //! stores the library's answer (`discover.cards`) as the person's
 //! candidates ([`LibraryStore::store_linked_cards`]) and queues the
 //! person's ranking, as a branch does over the node socket
-//! ([`crate::library_link::linked_feed`]).
+//! ([`crate::library_link::linked_feed`]). A patron link trades the
+//! patron's feed the same way, over its own person link.
 
 use std::time::Duration;
 
 use anyhow::Context as _;
-use bookclerk_library::control_plane::{clerk_card_person_link, load_clerk_link, ClerkLink};
 use bookclerk_library::LibraryStore;
 #[cfg(doc)]
 use bookclerk_library::LINKED_FEED_EVERY;
 use bookclerk_node_proto::{ClerkFrame, LinkedCard};
 
+use super::CardHolder;
 use crate::node_api::host_linked_feed::link_labels;
 use crate::node_api::host_person::origin;
 
@@ -39,8 +40,16 @@ pub(super) struct FeedAsk {
     sent_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// The frame to send for the card of `library_id`, when it is bound to a
-/// local person and due.
+impl FeedAsk {
+    /// The sign-in the frame was made for: a socket opened for another
+    /// one must not carry it.
+    pub(super) fn signed_in_at(&self) -> &str {
+        &self.signed_in_at
+    }
+}
+
+/// The frame to send for `holder`'s card of `library_id`, when it is
+/// bound to a local person and due.
 ///
 /// # Returns
 ///
@@ -54,16 +63,17 @@ pub(super) struct FeedAsk {
 pub(super) async fn start(
     library: &LibraryStore,
     library_id: &str,
+    holder: CardHolder,
 ) -> anyhow::Result<Option<(FeedAsk, ClerkFrame, bool)>> {
-    let link = clerk_card_person_link(library_id);
+    let link = holder.person_link(library_id);
     let now = chrono::Utc::now();
-    let card = load_clerk_link(library, library_id).await?;
-    let Some((card, person)) = card
-        .filter(ClerkLink::is_active)
-        .and_then(|card| card.person_user_id.map(|person| (card, person)))
-    else {
+    if holder.paused(library).await? {
+        return Ok(None);
+    }
+    let Some(bound) = holder.binding(library, library_id).await? else {
         return Ok(None);
     };
+    let person = bound.person;
     // The person pass binds the link; until it has, nothing is due.
     if !library.linked_feed_due(&link, now).await? {
         return Ok(None);
@@ -84,7 +94,7 @@ pub(super) async fn start(
     };
     Ok(Some((
         FeedAsk {
-            signed_in_at: card.created_at,
+            signed_in_at: bound.signed_in_at,
             person,
             own,
             sender,
@@ -108,24 +118,40 @@ pub(super) async fn start(
 pub(super) async fn finish(
     library: &LibraryStore,
     library_id: &str,
+    holder: CardHolder,
     ask: &FeedAsk,
     cards: &[LinkedCard],
 ) -> anyhow::Result<Option<usize>> {
-    let still = load_clerk_link(library, library_id)
-        .await?
-        .is_some_and(|card| {
-            card.is_active()
-                && card.created_at == ask.signed_in_at
-                && card.person_user_id == Some(ask.person)
-        });
-    if !still {
-        return Ok(None);
-    }
-    let link = clerk_card_person_link(library_id);
-    let stored = library
-        .store_linked_cards(&link, ask.person, &ask.own, &ask.sender, cards, ask.sent_at)
+    // From the generation check through both writes, so an unlink or
+    // relink can't clean up between them and have the cards come back;
+    // the held step runs to its end even if this reader is aborted.
+    let library = library.clone();
+    let library_id = library_id.to_string();
+    let signed_in_at = ask.signed_in_at.clone();
+    let person = ask.person;
+    let own = ask.own.clone();
+    let sender = ask.sender.clone();
+    let sent_at = ask.sent_at;
+    let cards = cards.to_vec();
+    holder
+        .run_held(async move {
+            if holder.paused(&library).await? {
+                return Ok(None);
+            }
+            let still = holder
+                .binding(&library, &library_id)
+                .await?
+                .is_some_and(|bound| bound.signed_in_at == signed_in_at && bound.person == person);
+            if !still {
+                return Ok(None);
+            }
+            let link = holder.person_link(&library_id);
+            let stored = library
+                .store_linked_cards(&link, person, &own, &sender, &cards, sent_at)
+                .await
+                .context("storing the library's picks")?;
+            library.mark_linked_feed(&link, sent_at).await?;
+            Ok(Some(stored))
+        })
         .await
-        .context("storing the library's picks")?;
-    library.mark_linked_feed(&link, ask.sent_at).await?;
-    Ok(Some(stored))
 }

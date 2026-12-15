@@ -84,6 +84,10 @@ desktop/app--library-series--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
 
 desktop/app--library-series--light.png b937f5ea9b33fca07511687d2a551cc5696155db
 
+desktop/app--link-callback--dark.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
+
+desktop/app--link-callback--light.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
+
 desktop/app--my-taste--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
 
 desktop/app--my-taste--light.png b937f5ea9b33fca07511687d2a551cc5696155db
@@ -107,6 +111,10 @@ desktop/app--observability-dashboards--light.png b937f5ea9b33fca07511687d2a551cc
 desktop/app--observability-trace--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
 
 desktop/app--observability-trace--light.png b937f5ea9b33fca07511687d2a551cc5696155db
+
+desktop/app--patron-link-approve--dark.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
+
+desktop/app--patron-link-approve--light.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
 
 desktop/app--player--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
 
@@ -155,6 +163,10 @@ desktop/app--settings-account--light.png b937f5ea9b33fca07511687d2a551cc5696155d
 desktop/app--settings-account-elevated--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
 
 desktop/app--settings-account-elevated--light.png b937f5ea9b33fca07511687d2a551cc5696155db
+
+desktop/app--settings-account-linked-libraries--dark.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
+
+desktop/app--settings-account-linked-libraries--light.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
 
 desktop/app--settings-branches--dark.png b937f5ea9b33fca07511687d2a551cc5696155db
 
@@ -796,6 +808,10 @@ phone/app--library-series--dark.png 848049e0f6fa4ec963639f501ae41f9472039bc9
 
 phone/app--library-series--light.png 848049e0f6fa4ec963639f501ae41f9472039bc9
 
+phone/app--link-callback--dark.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
+
+phone/app--link-callback--light.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
+
 phone/app--my-taste--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
 
 phone/app--my-taste--full--dark.png 353c542f5fa02d81522488dbf3d5dcfdc3aeae34
@@ -843,6 +859,10 @@ phone/app--observability-trace--full--dark.png b937f5ea9b33fca07511687d2a551cc56
 phone/app--observability-trace--full--light.png b937f5ea9b33fca07511687d2a551cc5696155db
 
 phone/app--observability-trace--light.png b937f5ea9b33fca07511687d2a551cc5696155db
+
+phone/app--patron-link-approve--dark.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
+
+phone/app--patron-link-approve--light.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
 
 phone/app--player--dark.png 848049e0f6fa4ec963639f501ae41f9472039bc9
 
@@ -907,6 +927,14 @@ phone/app--settings-account-elevated--full--dark.png a8224836f7fcd67a25f87becfa1
 phone/app--settings-account-elevated--full--light.png a8224836f7fcd67a25f87becfa170e0c707efbb6
 
 phone/app--settings-account-elevated--light.png edcf1a0c0b31e6f1a151ab7fd294c1242c55e9f5
+
+phone/app--settings-account-linked-libraries--dark.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
+
+phone/app--settings-account-linked-libraries--full--dark.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
+
+phone/app--settings-account-linked-libraries--full--light.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
+
+phone/app--settings-account-linked-libraries--light.png 8814f4b8014fa1a095b3cd21d22224780b0373d2
 
 phone/app--settings-branches--dark.png 41bfddffbe6cbf7dbd23e52a10df0bcdc293510c
 

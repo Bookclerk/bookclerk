@@ -33,7 +33,7 @@ import {
   isResetPasswordPath,
   isVerifyEmailPath,
   joinPage,
-  isConsentPage,
+  keepsAddressAcrossSignIn,
   normalizeAppView,
   pathForEntity,
   resolveView,
@@ -100,6 +100,9 @@ const ClerkApprovePage = lazy(() =>
 );
 const JoinCallbackPage = lazy(() =>
   import("@/components/JoinCallbackPage").then((m) => ({ default: m.JoinCallbackPage })),
+);
+const LinkCallbackPage = lazy(() =>
+  import("@/components/LinkCallbackPage").then((m) => ({ default: m.LinkCallbackPage })),
 );
 const ClerkCallbackPage = lazy(() =>
   import("@/components/ClerkCallbackPage").then((m) => ({ default: m.ClerkCallbackPage })),
@@ -203,7 +206,7 @@ export default function App() {
         const me = await authMeUntilAnswered(() => cancelled);
         if (cancelled || me === null) return;
         if (me.authenticated && joinPage() != null) {
-          if (isConsentPage(joinPage())) takeApproveReturn();
+          if (keepsAddressAcrossSignIn(joinPage())) takeApproveReturn();
           setSession(me);
           setAuth("authed");
         } else if (me.authenticated && entityFromPath(window.location.pathname)) {
@@ -331,10 +334,10 @@ export default function App() {
     };
   }, [auth, join, warmIdentity]);
 
-  // Signing in on the consent page with SSO leaves the SPA and comes back
-  // to `/`: remember where to return.
+  // Signing in on the consent page (or a patron link's callback) with SSO
+  // leaves the SPA and comes back to `/`: remember where to return.
   useEffect(() => {
-    if (auth === "anon" && isConsentPage(join)) {
+    if (auth === "anon" && keepsAddressAcrossSignIn(join)) {
       rememberApproveReturn(`${window.location.pathname}${window.location.search}`);
     }
   }, [auth, join]);
@@ -348,7 +351,7 @@ export default function App() {
 
   function onLoginSuccess(next: AuthSession) {
     if (joinPage() != null) {
-      if (isConsentPage(joinPage())) takeApproveReturn();
+      if (keepsAddressAcrossSignIn(joinPage())) takeApproveReturn();
       setSession(next);
       setAuth("authed");
       return;
@@ -504,6 +507,14 @@ export default function App() {
     return (
       <PageSuspense>
         <ClerkCallbackPage onOpenLibrary={() => openSettings("libraries")} />
+      </PageSuspense>
+    );
+  }
+
+  if (join === "link-callback") {
+    return (
+      <PageSuspense>
+        <LinkCallbackPage onOpenAccount={() => openSettings("account")} />
       </PageSuspense>
     );
   }

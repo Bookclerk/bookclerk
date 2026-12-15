@@ -125,12 +125,13 @@ boundary extends it.
 | `clerk_authorization` | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person | `bookclerk-node-proto::parse_clerk_authorization` |
 | `clerk_authorize` | A clerk's authorization request, the `/oidc/authorize` query that decides whether the library shows its library card consent page and where it sends the code | `bookclerk-node-proto::parse_clerk_query`, `clerk_request_problem` |
 | `clerk_token_request` | A library card's token exchange, the body of `POST /api/clerk/v1/token` and its match against the code the library stored | `bookclerk-node-proto::parse_clerk_token_request`, `clerk_exchange_matches` |
+| `patron_link_request` | What a patron's browser sends a branch's patron link routes, the bodies of `POST /api/me/linked-libraries/start`, `/callback` (what the library put on the browser's address) and `/unlink` | `bookclerk-node-proto::parse_patron_link_library`, `parse_patron_link_callback` |
 | `clerk_token_answer` | A library's answer to a clerk's token exchange, read on the clerk before it seals the library card and records the library | `bookclerk-node-proto::parse_clerk_token_answer` |
 | `copy_range` | The `Range` header of a copy download, `GET /api/copies/v1/{copy_id}/files/{n}`, and of the book-sample routes (`/api/library/editions/{id}/sample`, `/api/samples/{token}`), which decides which bytes are sent | `bookclerk-node-proto::parse_copy_range` |
 | `upload_part` | The `Content-Range` header of an upload `PUT`, `/api/node/v1/uploads/{upload_id}/files/{n}`, which decides which bytes of a declared file the body is, or that it only asks where the owner is | `bookclerk-node-proto::parse_upload_range` |
 | `tunnel_policy` | Paths of requests a relay ingress plugin carries from the public internet on the `tunnel` transport, which reach the router unless refused as operator-only or outside the exposure the operator chose | `bookclerk-node-proto::normalize_tunnel_path`, `tunnel_refusal` |
 | `copy_answer` | A library's answer to a copy download, read on the branch or clerk that took the copy: where its head ends, how many bytes follow and where in the file they are written | `bookclerk-node-proto::copy_answer_head_end`, `parse_copy_answer` |
-| `clerk_socket_frame` | The clerk socket's frames, `GET /api/clerk/v1/connect`: what a library reads from a clerk, and what a clerk reads back (changed topics, pages of the library's books with the person's marked, the grant of a copy with its download token, and the person's own records both ways) | `bookclerk-node-proto::parse_clerk_frame`, `parse_library_frame` |
+| `clerk_socket_frame` | The clerk socket's frames, `GET /api/clerk/v1/connect`: what a library reads from a clerk, and what a clerk reads back (changed topics, pages of the library's books with the person's marked, the grant of a copy with its download token, and the person's own records both ways) | `bookclerk-node-proto::parse_clerk_frame`, `parse_library_frame`, `ClerkScope::allows` |
 | `instance_config` | A plugin instance's settings, table rows included: the `settings` object of `PUT /api/config/plugin-instances/{id}/config` and the row text of `bookclerk plugins config set` | `bookclerk-library::control_plane::PluginInstanceConfigV1::validate`, `parse_setting_text` |
 | `job_cap_request` | A branch's job cap for one library, the body of `POST /api/config/join/capacity` | `bookclerk-library::control_plane::parse_job_cap_request` |
 | `sharing_request` | A branch's sharing and work settings for one library, the body of `POST /api/config/join/sharing` | `bookclerk-library::control_plane::parse_sharing_request` |
@@ -1199,7 +1200,8 @@ only that. The others check:
   each field is the decoded value sent. It is accepted exactly when the
   client is `bookclerk-clerk`, the response type is `code`, the
   challenge is S256 with 43 base64url characters, the scope is
-  `library:member`, the redirect URI is `https` with a host or `http` on
+  `library:member` or `person:sync` (exactly one, surrounding whitespace
+  trimmed), the redirect URI is `https` with a host or `http` on
   a loopback address or `localhost` (no user info, no fragment), the
   clerk name is 1 to 64 bytes, not blank and without control
   characters, and any state is at most 512 bytes without control
@@ -1215,6 +1217,16 @@ only that. The others check:
   verifier is not empty and hashes to the stored challenge (checked
   against RFC 7636's example pair). The shared oracle is
   `fuzz/oracles/clerk_token_request.rs`, replayed from
+  `bookclerk-node-proto`.
+- **`patron_link_request`**: the first byte picks the body (`l` for
+  start or unlink, `c` for the callback), checked against the body read
+  as an untyped JSON value. Each must be at most 4 KiB and one object
+  with no key written twice. A start or unlink body has only
+  `library_id`, a string whose trimmed text is 1 to 128 ASCII letters,
+  digits, `-`, `_`, `.` or `:`, and the trimmed text is kept. A
+  callback body has no keys besides `code` and `state` (strings) and
+  `error` (a string or `null`), each kept as sent. The shared oracle is
+  `fuzz/oracles/patron_link_request.rs`, replayed from
   `bookclerk-node-proto`.
 - **`clerk_token_answer`**: the input is the answer body, checked
   against the body read as an untyped JSON value. It parses exactly when
@@ -1310,7 +1322,11 @@ only that. The others check:
   names and exactly one primary audio, in a well-formed playing order
   (only the primary audio and parts numbered, 1 to n). Every accepted frame
   round-trips through its encoder, unless the encoded text is over the
-  size limit. The shared oracle is
+  size limit. Which scope may ask an accepted clerk frame
+  (`ClerkScope::allows`, the library's `out_of_scope` check) follows its
+  `type`: a library card any frame, a patron link only `person.push`,
+  `person.pull` and `discover.feed`; a patron link hears only the
+  `person` topic. The shared oracle is
   `fuzz/oracles/clerk_socket_frame.rs`, replayed from
   `bookclerk-node-proto`.
 - **`instance_config`**: the first byte picks the path, against a fixed

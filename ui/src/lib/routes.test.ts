@@ -8,6 +8,7 @@ import {
   pathForView,
   syncUrlToView,
   viewFromPath,
+  keepsAddressAcrossSignIn,
 } from "./routes";
 
 describe("syncUrlToView", () => {
@@ -78,5 +79,17 @@ describe("routes", () => {
     expect(entityHomeView("?from=library")).toBe("library");
     expect(entityHomeView("")).toBe("discover");
     expect(entityHomeView("?from=wishlist")).toBe("discover");
+  });
+});
+
+describe("keepsAddressAcrossSignIn", () => {
+  it("keeps consent pages and a patron link's callback", () => {
+    expect(keepsAddressAcrossSignIn("approve")).toBe(true);
+    expect(keepsAddressAcrossSignIn("clerk-approve")).toBe(true);
+    expect(keepsAddressAcrossSignIn("player-approve")).toBe(true);
+    expect(keepsAddressAcrossSignIn("link-callback")).toBe(true);
+    expect(keepsAddressAcrossSignIn("callback")).toBe(false);
+    expect(keepsAddressAcrossSignIn("clerk-callback")).toBe(false);
+    expect(keepsAddressAcrossSignIn(null)).toBe(false);
   });
 });

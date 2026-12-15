@@ -525,6 +525,7 @@ async fn a_library_card_is_granted_a_copy_while_it_is_signed_in_under_every_prof
                 identity.id,
                 Utc::now() + Duration::hours(1),
                 "Morgan's phone",
+                bookclerk_node_proto::ClerkScope::Member,
             )
             .await
             .unwrap();

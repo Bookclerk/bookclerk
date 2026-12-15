@@ -137,7 +137,14 @@ async fn consent(
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let redirect = url::Url::parse(answer["redirect"].as_str().unwrap()).unwrap();
-    assert_eq!(redirect.path(), bookclerk_node_proto::CLERK_CALLBACK_PATH);
+    assert!(
+        [
+            bookclerk_node_proto::CLERK_CALLBACK_PATH,
+            bookclerk_node_proto::PATRON_CALLBACK_PATH
+        ]
+        .contains(&redirect.path()),
+        "{redirect}"
+    );
     redirect.query_pairs().into_owned().collect()
 }
 
@@ -293,6 +300,7 @@ async fn a_card_signs_in_reads_the_books_and_signs_out_when_the_library_ends_it(
     let (stop, shutdown) = watch::channel(false);
     let reader = bookclerk_config::task::spawn(
         ClerkReader {
+            holder: super::CardHolder::Install,
             library: clerk_store.clone(),
             library_id: library_id.clone(),
             daemon: None,
@@ -971,6 +979,7 @@ async fn one_session(store: &LibraryStore, library_id: &str) -> anyhow::Result<s
     tokio::time::timeout(
         Duration::from_secs(20),
         ClerkReader {
+            holder: super::CardHolder::Install,
             library: store.clone(),
             library_id: library_id.into(),
             daemon: None,
@@ -1185,6 +1194,7 @@ async fn the_supervisor_starts_and_stops_readers_and_shutdown_ends_a_session() {
     // A session ends when it is told to stop.
     let (stop, mut shutdown) = watch::channel(false);
     let reader = ClerkReader {
+        holder: super::CardHolder::Install,
         library: store.clone(),
         library_id: library.clone(),
         daemon: None,
@@ -1402,6 +1412,7 @@ async fn a_grant_is_answered_in_order_and_a_copy_of_another_edition_ends_the_ses
         let store = store.clone();
         bookclerk_config::task::spawn(async move {
             ClerkReader {
+                holder: super::CardHolder::Install,
                 library: store,
                 library_id: "fake-grants".into(),
                 daemon: None,
@@ -1525,6 +1536,7 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
         let store = store.clone();
         bookclerk_config::task::spawn(async move {
             ClerkReader {
+                holder: super::CardHolder::Install,
                 library: store,
                 library_id: "fake-late-grant".into(),
                 daemon: None,
@@ -1658,6 +1670,7 @@ async fn a_card_takes_the_librarys_copy_of_its_persons_book() {
     let (stop, shutdown) = watch::channel(false);
     let reader = bookclerk_config::task::spawn(
         ClerkReader {
+            holder: super::CardHolder::Install,
             library: clerk_store.clone(),
             library_id: library_id.clone(),
             daemon: None,
@@ -2214,6 +2227,7 @@ async fn a_cards_person_keeps_their_listening_in_step_with_the_library() {
     let (stop, shutdown) = watch::channel(false);
     let reader = bookclerk_config::task::spawn(
         ClerkReader {
+            holder: super::CardHolder::Install,
             library: clerk_store.clone(),
             library_id: library_id.clone(),
             daemon: None,
@@ -2279,5 +2293,338 @@ async fn a_cards_person_keeps_their_listening_in_step_with_the_library() {
     assert_eq!(
         position(&library_store, member, &there).await,
         Some(300_000)
+    );
+}
+
+/// A branch patron's routes for their linked libraries, as `caller`.
+fn patron_routes(state: &Arc<AppState>, caller: UserCaller) -> axum::Router {
+    axum::Router::new()
+        .route(
+            "/api/me/linked-libraries",
+            get(super::patrons::get_linked_libraries),
+        )
+        .route(
+            "/api/me/linked-libraries/start",
+            post(super::patrons::post_linked_library_start),
+        )
+        .route(
+            "/api/me/linked-libraries/callback",
+            post(super::patrons::post_linked_library_callback),
+        )
+        .route(
+            "/api/me/linked-libraries/unlink",
+            post(super::patrons::post_linked_library_unlink),
+        )
+        .layer(axum::Extension(caller))
+        .with_state(Arc::clone(state))
+}
+
+/// The state `routes` lists for library `library_id`.
+async fn linked_state(routes: &axum::Router, library_id: &str) -> Value {
+    let (status, _, listed) = call(routes, "GET", "/api/me/linked-libraries", None).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    listed["libraries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|library| library["library_id"] == library_id)
+        .map_or(Value::Null, |library| library["state"].clone())
+}
+
+#[tokio::test]
+async fn a_branch_patron_links_their_own_account_and_unlinks_it() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let library_files = tempfile::tempdir().unwrap();
+    let (library_state, library_store, origin, member) = library(&library_files).await;
+    hold(&library_store, member, "riley-acct", "B0PATRON10").await;
+    let library_id = bookclerk_library::control_plane::load_library_row(&library_store)
+        .await
+        .unwrap()
+        .unwrap()
+        .library_id;
+
+    // A branch of that library, joined by its Owner; Pat is another patron.
+    let branch_files = tempfile::tempdir().unwrap();
+    let (branch_state, branch_store) = crate::node_api::tests::test_state(&branch_files).await;
+    let owner = branch_store
+        .create_user(UserRole::Owner, Some("Owner"), None)
+        .await
+        .unwrap()
+        .id;
+    let pat = branch_store
+        .create_user(UserRole::Member, Some("Pat"), None)
+        .await
+        .unwrap()
+        .id;
+    hold(&branch_store, pat, "pat-acct", "B0PATRON10").await;
+    record_library_link(
+        &branch_store,
+        &NewLibraryLink {
+            parent_library_id: library_id.clone(),
+            owner_origin: origin.clone(),
+            remote_node_id: "node-branch".into(),
+            spki_pin: None,
+        },
+        &LibraryLinkKeys::generate(),
+    )
+    .await
+    .unwrap();
+    assert!(bookclerk_library::control_plane::set_library_link_person(
+        &branch_store,
+        &library_id,
+        "node-branch",
+        Some(owner),
+    )
+    .await
+    .unwrap());
+
+    // The operator has no person; the Owner already follows the link.
+    let (status, _, _) = call(
+        &patron_routes(&branch_state, UserCaller::Operator),
+        "GET",
+        "/api/me/linked-libraries",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let owners = patron_routes(&branch_state, UserCaller::User { user_id: owner });
+    assert_eq!(linked_state(&owners, &library_id).await, "this_branch");
+    let (status, _, refused) = call(
+        &owners,
+        "POST",
+        "/api/me/linked-libraries/start",
+        Some(json!({ "library_id": library_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+
+    // Pat links their own account on the library.
+    let pats = patron_routes(&branch_state, UserCaller::User { user_id: pat });
+    assert_eq!(linked_state(&pats, &library_id).await, "not_linked");
+    let (status, headers, started) = call(
+        &pats,
+        "POST",
+        "/api/me/linked-libraries/start",
+        Some(json!({ "library_id": library_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(headers[axum::http::header::CACHE_CONTROL], "no-store");
+    let authorize = started["authorize_url"].as_str().unwrap();
+    assert!(authorize.contains("scope=person%3Async"), "{authorize}");
+    let back = consent(&library_state, member, authorize).await;
+    // Only Pat finishes Pat's link.
+    let (status, _, _) = call(
+        &owners,
+        "POST",
+        "/api/me/linked-libraries/callback",
+        Some(json!({ "code": back["code"], "state": back["state"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::GONE);
+    let (status, _, linked) = call(
+        &pats,
+        "POST",
+        "/api/me/linked-libraries/callback",
+        Some(json!({ "code": back["code"], "state": back["state"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{linked}");
+    assert_eq!(linked["state"], "linked");
+    assert_eq!(linked["display_name"], "Riley");
+    assert_eq!(linked_state(&pats, &library_id).await, "linked");
+
+    // Pat's listening crosses both ways over the patron link.
+    let here = edition_of(&branch_store, "B0PATRON10").await;
+    let there = edition_of(&library_store, "B0PATRON10").await;
+    listen(&branch_store, pat, &here, 90_000).await;
+    let (stop, shutdown) = watch::channel(false);
+    let reader = bookclerk_config::task::spawn(
+        ClerkReader {
+            holder: super::CardHolder::Patron(pat),
+            library: branch_store.clone(),
+            library_id: library_id.clone(),
+            daemon: None,
+        }
+        .run(shutdown),
+    );
+    eventually("the patron's position at the library", 30, || async {
+        position(&library_store, member, &there).await == Some(90_000)
+    })
+    .await;
+    listen(&library_store, member, &there, 240_000).await;
+    eventually("the library's position on the branch", 30, || async {
+        position(&branch_store, pat, &here).await == Some(240_000)
+    })
+    .await;
+    // The patron link read no books into the branch's window.
+    assert!(titles(&branch_store).await.is_empty());
+    let _ = stop.send(true);
+    tokio::time::timeout(Duration::from_secs(10), reader)
+        .await
+        .expect("the reader stops")
+        .unwrap();
+
+    // Unlinking ends the session at the library and takes back what came.
+    let (status, _, out) = call(
+        &pats,
+        "POST",
+        "/api/me/linked-libraries/unlink",
+        Some(json!({ "library_id": library_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["library_signed_out"], true);
+    assert_eq!(position(&branch_store, pat, &here).await, None);
+    assert_eq!(linked_state(&pats, &library_id).await, "not_linked");
+    assert!(branch_store
+        .person_link(&bookclerk_library::control_plane::patron_person_link(
+            &library_id,
+            pat
+        ))
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        position(&library_store, member, &there).await,
+        Some(240_000)
+    );
+}
+
+#[tokio::test]
+async fn an_unlink_ends_the_link_here_when_the_library_never_answers() {
+    use bookclerk_library::control_plane::{
+        load_patron_link, patron_person_link, record_patron_link, LibraryCard, NewPatronLink,
+    };
+
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    // A library address that takes the connection and never answers.
+    let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = stalled.local_addr().unwrap().port();
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&accepted);
+    let held = bookclerk_config::task::spawn(async move {
+        let mut open = Vec::new();
+        while let Ok((socket, _)) = stalled.accept().await {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            open.push(socket);
+        }
+    });
+    let branch_files = tempfile::tempdir().unwrap();
+    let (branch_state, branch_store) = crate::node_api::tests::test_state(&branch_files).await;
+    let owner = branch_store
+        .create_user(UserRole::Owner, Some("Owner"), None)
+        .await
+        .unwrap()
+        .id;
+    let pat = branch_store
+        .create_user(UserRole::Member, Some("Pat"), None)
+        .await
+        .unwrap()
+        .id;
+    record_library_link(
+        &branch_store,
+        &NewLibraryLink {
+            parent_library_id: "stalled".into(),
+            owner_origin: format!("http://127.0.0.1:{port}"),
+            remote_node_id: "node-branch".into(),
+            spki_pin: None,
+        },
+        &LibraryLinkKeys::generate(),
+    )
+    .await
+    .unwrap();
+    assert!(bookclerk_library::control_plane::set_library_link_person(
+        &branch_store,
+        "stalled",
+        "node-branch",
+        Some(owner),
+    )
+    .await
+    .unwrap());
+    let card = LibraryCard::new("p".repeat(43)).unwrap();
+    record_patron_link(
+        &branch_store,
+        &NewPatronLink {
+            library_id: "stalled".into(),
+            user_id: pat,
+            remote_user_id: 7,
+            display_name: Some("Pat".into()),
+        },
+        &card,
+    )
+    .await
+    .unwrap();
+    // State already synced over the link, which the unlink must forget.
+    branch_store
+        .bind_person_link(&patron_person_link("stalled", pat), pat)
+        .await
+        .unwrap();
+    assert!(branch_store
+        .person_link(&patron_person_link("stalled", pat))
+        .await
+        .unwrap()
+        .is_some());
+
+    // Through the daemon's own deadline layer: the library's silence ends
+    // the sign-out attempt, never the unlink.
+    let pats = patron_routes(&branch_state, UserCaller::User { user_id: pat }).layer(
+        axum::middleware::from_fn(crate::api::api_timeout_middleware),
+    );
+    // A body past the server-wide 2 MiB cap is still refused as JSON: the
+    // route reads only one byte past its own 4 KiB limit.
+    let (status, _, out) = call(
+        &pats,
+        "POST",
+        "/api/me/linked-libraries/unlink",
+        Some(json!({ "library_id": "x".repeat(3 << 20) })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{out}");
+    assert_eq!(out["error"], "invalid_request");
+    let (status, _, out) = call(
+        &pats,
+        "POST",
+        "/api/me/linked-libraries/unlink",
+        Some(json!({ "library_id": "stalled" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["library_signed_out"], false);
+    assert!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the unlink never tried to end the session at the library"
+    );
+    assert!(load_patron_link(&branch_store, "stalled", pat)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(branch_store
+        .person_link(&patron_person_link("stalled", pat))
+        .await
+        .unwrap()
+        .is_none());
+    held.abort();
+}
+
+/// A held step of a patron's pass runs to its end, holding patron links
+/// still, even when its reader is aborted part way.
+#[tokio::test]
+async fn a_held_step_outlives_an_aborted_reader() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let done = Arc::new(AtomicBool::new(false));
+    let finished = Arc::clone(&done);
+    let reader = bookclerk_config::task::spawn(super::CardHolder::Patron(1).run_held(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        finished.store(true, Ordering::SeqCst);
+        Ok(())
+    }));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    reader.abort();
+    // A relink or unlink waits for the hold, which the step still owns.
+    let _hold = bookclerk_library::control_plane::hold_patron_links().await;
+    assert!(
+        done.load(Ordering::SeqCst),
+        "the hold ended before the step"
     );
 }

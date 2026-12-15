@@ -1,0 +1,1 @@
+client_id=bookclerk-clerk&response_type=code&scope=person%3Async&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&redirect_uri=https%3A%2F%2Fbranch.example%2Flinked-libraries%2Fcallback&clerk_name=Riley%27s%20branch

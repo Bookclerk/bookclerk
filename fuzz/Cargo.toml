@@ -611,6 +611,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "patron_link_request"
+path = "fuzz_targets/patron_link_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "clerk_token_answer"
 path = "fuzz_targets/clerk_token_answer.rs"
 test = false
