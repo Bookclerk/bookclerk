@@ -51,7 +51,7 @@ boundary extends it.
 | `archive_report` | The media worker's extract report, read by the host: written paths, sizes and totals | `bookclerk-archive::ExtractReport::validate` |
 | `media_keep_codec` | Audio parts the media worker copies into an M4B without re-encoding them (`output.keep_codec_in_m4b`): MP4 sample entries and tables, Ogg and FLAC headers and packets | `bookclerk-media::package_keeping_codec` |
 | `media_decode` | Audio the media worker demuxes and decodes before it encodes or repackages it: store downloads, library copies and files on storage, recognised by their bytes, never their names | `bookclerk-media::decode_pcm_bytes` |
-| `media_pcm_wire` | PCM worker frames for the desktop window's player and for book samples: requests the worker reads, and the worker's whole output (byte-range requests, the stream format, samples or encoded MP3, the end) the host reads while the worker decodes untrusted audio | `bookclerk-media::pcm_wire` |
+| `media_pcm_wire` | PCM worker frames for the desktop window's player and for book samples: requests the worker reads, and the worker's whole output (byte-range requests, the stream format, samples or an encoded sample in the format it names, the end) the host reads while the worker decodes untrusted audio | `bookclerk-media::pcm_wire` |
 | `cache_headers` | `If-None-Match` on image requests, which decides a `304` answer, and an image host's caching headers, which decide whether and how long a fetched image is kept | `bookclerk-cover::http_cache` |
 | `abi_roundtrip` | Every generated Cap'n Proto `read_*` / `write_*` codec pair | `bookclerk-plugin-abi-wire` |
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
@@ -533,7 +533,7 @@ only that. The others check:
   exactly the bytes it consumed, it yields nothing after an error, and
   every `Pcm` that `ReplyOrder` admits holds whole frames of the `Format`
   it admitted first. When the first byte divided by 3 is odd, the output
-  is read as a sample's instead: `ReplyOrder` admits only a mono `Format` of at most 48 kHz, then
+  is read as a sample's instead: `ReplyOrder` admits only a `Format` of at most 48 kHz, then
   `Encoded` frames, and refuses `Pcm`; a PCM stream refuses `Encoded`. The
   shared oracle is `fuzz/oracles/media_pcm_wire.rs`,
   replayed from `bookclerk-media`.
