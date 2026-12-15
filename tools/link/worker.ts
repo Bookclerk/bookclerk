@@ -274,6 +274,21 @@ async function register(request: Request, env: Env, ip: string): Promise<Respons
 }
 
 /**
+ * Whether a POST to the confirm screen came from the relay's own page.
+ *
+ * @param request - The POST.
+ * @param env - Bindings, for the public origin.
+ * @returns True for the relay's own form, false for any other site.
+ */
+function fromOwnPage(request: Request, env: Env): boolean {
+  const origin = request.headers.get("Origin");
+  // The confirm page sends no referrer, so a browser posts its form with
+  // `Origin: null`; Fetch Metadata then says whether it came from this site.
+  if (origin === "null") return request.headers.get("Sec-Fetch-Site") === "same-origin";
+  return origin === env.PUBLIC_ORIGIN;
+}
+
+/**
  * GET and POST /v1/start/<id>: the confirm screen, and Continue.
  *
  * @param request - The request.
@@ -291,8 +306,7 @@ async function start(request: Request, env: Env, id: string): Promise<Response> 
     const target = mode.kind === "redirect" ? new URL(mode.returnUrl).host : undefined;
     return html(confirmPage(target, START_PREFIX + id));
   }
-  const origin = request.headers.get("Origin");
-  if (origin !== env.PUBLIC_ORIGIN)
+  if (!fromOwnPage(request, env))
     return html(errorPage("Press Continue on the sign-in page to go on."), 403);
   const cookie = randomText(32);
   const started = await stub.start(await sha256(cookie));

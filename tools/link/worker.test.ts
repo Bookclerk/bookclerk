@@ -76,7 +76,8 @@ async function register(extra: Record<string, string>): Promise<Record<string, s
 async function pressContinue(session: string): Promise<{ location: string; cookie: string }> {
   const response = await call(`/v1/start/${session}`, {
     method: "POST",
-    headers: { Origin: ORIGIN },
+    // What a browser sends for the page's form under `no-referrer`.
+    headers: { Origin: "null", "Sec-Fetch-Site": "same-origin" },
   });
   assert.equal(response.status, 303);
   const setCookie = response.headers.get("Set-Cookie") ?? "";
@@ -256,6 +257,18 @@ describe("relay", () => {
       headers: { Origin: "https://evil.example" },
     });
     assert.equal(forged.status, 403);
+    for (const site of ["cross-site", "same-site", "none"]) {
+      const opaque = await call(`/v1/start/${session}`, {
+        method: "POST",
+        headers: { Origin: "null", "Sec-Fetch-Site": site },
+      });
+      assert.equal(opaque.status, 403, site);
+    }
+    const bare = await call(`/v1/start/${session}`, {
+      method: "POST",
+      headers: { Origin: "null" },
+    });
+    assert.equal(bare.status, 403);
     await pressContinue(session);
     const twice = await call(`/v1/start/${session}`, {
       method: "POST",
