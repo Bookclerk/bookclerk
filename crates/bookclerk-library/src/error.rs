@@ -409,6 +409,36 @@ mod tests {
     use super::{EntityKind, LibraryError, Missing};
     use bookclerk_plugin_abi::{LimitExceeded, PluginError};
 
+    /// Every key error lands on the same library variant with the same text.
+    #[test]
+    fn key_errors_keep_their_variant_and_message() {
+        use bookclerk_secrets::KeyError;
+
+        let invalid = LibraryError::from(KeyError::Invalid("bad nonce".into()));
+        assert!(matches!(&invalid, LibraryError::Invalid(m) if m == "bad nonce"));
+        assert_eq!(invalid.to_string(), "bad nonce");
+
+        let io = std::io::Error::other("disk gone");
+        let key_text = KeyError::from(std::io::Error::other("disk gone")).to_string();
+        let lib = LibraryError::from(KeyError::from(io));
+        assert!(matches!(lib, LibraryError::Io(_)));
+        assert_eq!(lib.to_string(), key_text);
+        assert_eq!(lib.to_string(), "I/O error: disk gone");
+
+        let config = bookclerk_config::ConfigError::Invalid("no files dir".into());
+        let key_text = KeyError::from(bookclerk_config::ConfigError::Invalid(
+            "no files dir".into(),
+        ))
+        .to_string();
+        let lib = LibraryError::from(KeyError::from(config));
+        assert!(matches!(lib, LibraryError::Config(_)));
+        assert_eq!(lib.to_string(), key_text);
+
+        let other = LibraryError::from(KeyError::Other(anyhow::anyhow!("argon2 hash: failed")));
+        assert!(matches!(other, LibraryError::Other(_)));
+        assert_eq!(other.to_string(), "argon2 hash: failed");
+    }
+
     #[test]
     fn limit_errors_stay_typed_across_string_hops() {
         let limit = LimitExceeded::new("maxResultBytes", 262_144, 300_000);

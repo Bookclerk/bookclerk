@@ -537,6 +537,67 @@ mod tests {
         assert_eq!(secrets.len(), 2);
     }
 
+    /// The `SecretStore` handle reads and writes through the same helpers.
+    #[tokio::test]
+    async fn secret_store_handle_round_trips() {
+        let _dek = setup_dek().await;
+        let db = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .unwrap();
+        let store = SecretStore::new(&db);
+        let rec = build_sealed_record(
+            b"handle-payload",
+            secret_kind::SOURCE_AUTH,
+            "chirp",
+            secret_account_type::INTEGRATION,
+            "dana",
+            "dana.chirp.auth",
+        )
+        .unwrap();
+        store.upsert(&rec).await.unwrap();
+
+        let fetched = store
+            .get(
+                secret_kind::SOURCE_AUTH,
+                Some("chirp"),
+                secret_account_type::INTEGRATION,
+                Some("dana"),
+                "dana.chirp.auth",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(unseal_secret(&fetched).unwrap(), b"handle-payload");
+        assert!(store
+            .list(secret_kind::SOURCE_AUTH)
+            .await
+            .unwrap()
+            .iter()
+            .any(|r| r.name == "dana.chirp.auth"));
+
+        store
+            .delete(
+                secret_kind::SOURCE_AUTH,
+                Some("chirp"),
+                secret_account_type::INTEGRATION,
+                Some("dana"),
+                "dana.chirp.auth",
+            )
+            .await
+            .unwrap();
+        assert!(store
+            .get(
+                secret_kind::SOURCE_AUTH,
+                Some("chirp"),
+                secret_account_type::INTEGRATION,
+                Some("dana"),
+                "dana.chirp.auth",
+            )
+            .await
+            .unwrap()
+            .is_none());
+    }
+
     #[tokio::test]
     async fn delete_secret_test() {
         let _dek = setup_dek().await;
