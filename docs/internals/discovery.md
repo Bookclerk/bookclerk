@@ -1715,10 +1715,14 @@ the book has little overlap with every part the chart is nearly empty,
 and a line under it says that this is how alike the book is to their
 books and wishes, not a guess at whether they would enjoy it.
 
-**Drawing.** A fit of 0 is drawn at the centre; nothing is drawn out
-to make the shape visible. Each axis answers a pointer, focus or tap
-over its whole wedge, out to the chart's edge, so an axis at the centre
-is as easy to reach as one at the rim.
+**Drawing.** A fit of 0 is drawn on a small inner ring, not at the
+centre, so a book that fits one part and none of the others draws as
+a wedge rather than a single line; the taste's dashed outline uses the
+same scale. Each axis answers a pointer, focus or tap over its whole
+wedge, out to the chart's edge, so an axis on the inner ring is as
+easy to reach as one at the rim. The axis names are drawn outside the
+wedges' buttons, since a long name is cut short on the chart; each
+button says the whole name.
 
 **Names.** An axis the viewer renamed on their [My Taste](#my-taste)
 page carries their name.
