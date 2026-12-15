@@ -2267,13 +2267,16 @@ impl LibraryStore {
         Ok(rows.len())
     }
 
-    /// Queues every record of `user_id` on `link_id` that is not queued
-    /// there yet, including the ones that came over the link itself.
+    /// Queues every record of `user_id` on `link_id` again, including the
+    /// ones that came over the link itself and the ones queued already.
     ///
     /// For a clerk that pulls from the start (cursor 0): a new patron link
     /// of a branch may reuse the link of an earlier patron of the same
     /// branch, who already took and confirmed what was queued, and who
-    /// may have sent some of the person's records itself.
+    /// may have sent some of the person's records itself. The new rows
+    /// come after every row the earlier patron can have been sent, so a
+    /// confirmation of theirs still on its way takes none of them; a
+    /// record that arrives twice is dropped as not newer.
     ///
     /// # Returns
     ///
@@ -2286,17 +2289,12 @@ impl LibraryStore {
         let statements = vec![batch::exec(
             "INSERT INTO person_outbox (link_id, user_id, kind, record_key, created_at) \
              SELECT ?, user_id, kind, record_key, ? FROM person_records \
-             WHERE user_id = ? AND NOT EXISTS (\
-             SELECT 1 FROM person_outbox WHERE person_outbox.link_id = ? \
-             AND person_outbox.user_id = person_records.user_id \
-             AND person_outbox.kind = person_records.kind \
-             AND person_outbox.record_key = person_records.record_key) \
+             WHERE user_id = ? \
              AND EXISTS (SELECT 1 FROM person_links WHERE link_id = ? AND user_id = ?)",
             vec![
                 batch::text(link_id),
                 batch::text(&now_str()),
                 batch::int(user_id),
-                batch::text(link_id),
                 batch::text(link_id),
                 batch::int(user_id),
             ],

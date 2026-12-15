@@ -1555,18 +1555,25 @@ async fn a_clerk_pulling_from_the_start_is_sent_what_came_over_its_own_link_unde
                 .any(|r| r.record.kind() == PersonKind::Progress),
             "{name}: {daily:?}"
         );
-        // Another patron of the same branch pulls on the link from the
-        // start: it is sent the record the first one brought, once.
+        // A clerk pulling from the start is queued the record. Another
+        // patron of the same branch pulls from the start while the first
+        // one's confirmation of that page is still on its way: the second
+        // replay comes after that page.
+        lib.replay_person_link(&link, l_user).await.unwrap();
+        let seen = lib.person_outbox_page(&link, after).await.unwrap();
+        assert!(
+            seen.records
+                .iter()
+                .any(|r| r.record.kind() == PersonKind::Progress),
+            "{name}: {seen:?}"
+        );
         assert!(
             lib.replay_person_link(&link, l_user).await.unwrap() >= 1,
             "{name}"
         );
-        assert_eq!(
-            lib.replay_person_link(&link, l_user).await.unwrap(),
-            0,
-            "{name}: already queued"
-        );
-        let fresh = lib.person_outbox_page(&link, after).await.unwrap();
+        // The first patron's confirmation lands.
+        lib.person_outbox_page(&link, seen.next).await.unwrap();
+        let fresh = lib.person_outbox_page(&link, 0).await.unwrap();
         assert!(
             fresh
                 .records
