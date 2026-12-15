@@ -256,7 +256,7 @@ impl LibraryStore {
     }
 
     /// Records what the lookups of `outcomes` found, in batches of
-    /// [`RECORD_PASSAGES_PER_BATCH`]; each work's record stands on its
+    /// ten works; each work's record stands on its
     /// own, so batches need not be atomic together.
     ///
     /// A work whose lookup found nothing loses the narrative vector it had

@@ -412,9 +412,9 @@ const METADATA_RECORDS_SELECTOR: u8 = 119;
 /// See [`SCAN_PAGE_SELECTOR`].
 const METADATA_CHAPTERS_SELECTOR: u8 = 122;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u8 = 128;
+const COVER_FETCH_PARAMS_SELECTOR: u8 = 132;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u8 = 131;
+const COVER_IMAGES_SELECTOR: u8 = 135;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -856,11 +856,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 208;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 212;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 209;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 213;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 210;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 214;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the

@@ -45,7 +45,7 @@ pub const KIND_MARK: char = '\u{1e}';
 const KIND_WEIGHT: f32 = 1.0;
 
 /// How much a work's plot summary counts in its vector against its own
-/// text, both at length 1 ([`with_narrative`]). Half: the summary says
+/// text, both at length 1 (`with_narrative`). Half: the summary says
 /// what happens in the book, which a store's blurb mostly does too, so it
 /// sharpens the vector without drowning the genres and the blurb. Not yet
 /// measured on the taste evaluation (`docs/internals/taste-evaluation.md`).
