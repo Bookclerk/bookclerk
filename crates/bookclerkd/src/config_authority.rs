@@ -3717,7 +3717,7 @@ pub(crate) mod tests {
         use axum::http::StatusCode;
         use axum::routing::get;
         use serde_json::{json, Value};
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, store, _node, _files) = daemon_state().await;
         let instance = bookclerk_control_plane::create_plugin_instance(
             &store,
@@ -3787,7 +3787,7 @@ pub(crate) mod tests {
         use axum::http::StatusCode;
         use axum::routing::get;
         use serde_json::{json, Value};
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, store, _node, _files) = daemon_state().await;
         let instance = bookclerk_control_plane::create_plugin_instance(
             &store,
@@ -3888,7 +3888,7 @@ pub(crate) mod tests {
         use bookclerk_plugin_abi::{SettingKind, SettingSpec, SettingsSchema};
         use serde_json::{json, Value};
 
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, store, node, _files) = daemon_state().await;
         let key = "path:file:///tmp/guided-setup#guided";
         let schema = SettingsSchema::new(vec![SettingSpec {
@@ -4094,7 +4094,7 @@ pub(crate) mod tests {
         use bookclerk_plugin_abi::{SettingKind, SettingSpec, SettingsSchema};
         use serde_json::{json, Value};
 
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, store, node, files) = daemon_state().await;
         let root = files.path().join("plugins").join("guided");
         std::fs::create_dir_all(&root).unwrap();
@@ -4230,7 +4230,7 @@ type = "string"
         use bookclerk_plugin_abi::{SettingKind, SettingSpec, SettingsSchema};
         use serde_json::{json, Value};
 
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, store, node, _files) = daemon_state().await;
         let key = "path:file:///tmp/typed-bodies#typed";
         let schema = SettingsSchema::new(vec![
@@ -4502,7 +4502,7 @@ type = "string"
         use axum::Json;
         use http_body_util::BodyExt;
 
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (store, _session, config, _files) = enrolled().await;
         let state = std::sync::Arc::new(control_plane_test_state(store, config));
 
@@ -4629,7 +4629,7 @@ type = "string"
         use bookclerk_plugin_host::{discover_plugins, resolve_plugin_ref, PluginGrantStore};
         use serde_json::json;
 
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, _, _, files) = daemon_state().await;
         // The router discovers both adapters, but never needs to spawn either one.
         for id in ["sqlite", "postgres"] {
@@ -4731,7 +4731,7 @@ mode = "deny"
         use axum::http::StatusCode;
         use serde_json::json;
 
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, _, _, files) = daemon_state().await;
         let app = crate::api::router(state.clone(), None);
         let config_path = files.path().join("config.toml");
@@ -4770,7 +4770,7 @@ mode = "deny"
         use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
         use serde_json::json;
 
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, store, _node, files) = daemon_state().await;
         let app = crate::api::router(state.clone(), None);
         let config_path = files.path().join("config.toml");
@@ -4810,7 +4810,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn stale_read_cannot_replace_a_newer_publication() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (store, session, config, _files) = enrolled().await;
         let state = control_plane_test_state(store.clone(), config);
         let stale = load_events_publication(&store).await.unwrap();
@@ -4884,7 +4884,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn database_swap_replaces_authority_and_stale_revisions_do_not() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (store, session, config, _files) = enrolled().await;
         let state = control_plane_test_state(store.clone(), config);
         let original = load_events_publication(&store).await.unwrap();
@@ -4917,7 +4917,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn reload_merge_keeps_the_newer_body_until_a_swap() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (store, session, config, _files) = enrolled().await;
         let state = control_plane_test_state(store.clone(), config);
         let early = load_events_publication(&store).await.unwrap();
@@ -4969,7 +4969,7 @@ mode = "deny"
         };
         use bookclerk_control_plane::{replace_output, OutputReplace};
 
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (store, session, mut config, _files) = enrolled().await;
         bookclerk_control_plane::overlay_core_documents(&mut config, &session);
         let state = control_plane_test_state(store.clone(), config);
@@ -5146,7 +5146,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn daemon_reconcile_registers_a_job_trigger_storage_plugin_as_a_destination() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use std::collections::BTreeMap;
         use std::path::PathBuf;
 
@@ -5322,11 +5322,10 @@ mode = "deny"
             ensure_plugin_deployment, load_observation, undeploy_instance, ConfigActor,
             DeploymentStatus, DesiredState,
         };
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let (state, store) =
-            crate::node_api::tests::test_state_with(&files, "[plugins]\nisolation = \"off\"\n")
-                .await;
+            crate::test_support::test_state_with(&files, "[plugins]\nisolation = \"off\"\n").await;
         let node = bookclerk_control_plane::load_or_create_node_identity(files.path())
             .unwrap()
             .node_id;
@@ -5439,7 +5438,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn daemon_reconcile_installs_and_runs_a_local_archive() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use std::collections::BTreeMap;
         use std::path::PathBuf;
 
@@ -5623,7 +5622,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn daemon_job_lookup_reaches_both_instances_of_one_key() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use std::collections::BTreeMap;
         use std::path::PathBuf;
 
@@ -5764,7 +5763,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn daemon_reload_keeps_deployed_sessions() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use std::path::PathBuf;
 
         use bookclerk_config::Isolation;

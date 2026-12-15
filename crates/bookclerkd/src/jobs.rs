@@ -501,7 +501,7 @@ fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestina
 /// # Errors
 ///
 /// Returns why the copy was not taken.
-pub(crate) async fn take_offered_copy(
+pub async fn take_offered_copy(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     upload_id: &str,
@@ -2035,7 +2035,7 @@ mod tests {
     #[tokio::test]
     async fn no_installed_provider_is_preferred() {
         let files = tempfile::tempdir().unwrap();
-        let (state, _library) = crate::node_api::tests::test_state(&files).await;
+        let (state, _library) = crate::test_support::test_state(&files).await;
         assert!(metadata_provider_keys(&state).await.is_empty());
         // A second admission within the window reuses that discovery.
         assert!(cached_provider_keys(std::time::Instant::now()).is_some());
@@ -2702,7 +2702,7 @@ mod tests {
     #[tokio::test]
     async fn a_due_copy_retry_queues_an_acquire_for_its_edition() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         let book = book_with(
             &store,
             AcquireStatus::Acquired,

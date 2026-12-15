@@ -760,7 +760,7 @@ mod tests {
 
     #[tokio::test]
     async fn plugin_routes_install_activate_approve_and_uninstall() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let files_path = files.path();
         std::fs::write(files_path.join("config.toml"), "").unwrap();

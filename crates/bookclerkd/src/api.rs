@@ -2096,7 +2096,7 @@ pub fn router(state: Arc<AppState>, ui_dist: Option<PathBuf>) -> Router {
         .layer(middleware::from_fn(crate::cross_origin::apply));
     // Test builds compare every response with the OpenAPI document, after
     // the branding so the body compared is the one a client receives.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     let app = app.layer(middleware::from_fn(crate::openapi_contract::check));
     app.layer(NormalizePathLayer::trim_trailing_slash())
         // Outside the trim: a sign-in page sees the path the browser sent.
@@ -2469,7 +2469,7 @@ async fn log_request_outcome(request: Request, next: Next) -> Response {
 /// `/api/avatars/gravatar/…`), so the browser contacts no other site.
 /// `style-src` keeps `'unsafe-inline'` for style attributes in sanitized
 /// store blurbs.
-pub(crate) const SPA_CSP: &str = "default-src 'self'; script-src 'self'; \
+pub const SPA_CSP: &str = "default-src 'self'; script-src 'self'; \
      style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
      font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; \
      manifest-src 'self'; object-src 'none'; frame-src 'none'; \
@@ -7327,7 +7327,7 @@ async fn discover_title_meta(
 /// * `state` - The daemon state, for the library.
 /// * `query` - The query answered.
 /// * `meta` - The answer, whose `cover_url` may be replaced.
-pub(crate) async fn settle_title_meta_cover(
+pub async fn settle_title_meta_cover(
     state: &AppState,
     query: &bookclerk_discover::TitleMetaQuery,
     meta: &mut bookclerk_discover::TitleMeta,
@@ -7892,7 +7892,7 @@ fn hydrate_queue_wishers(
         (status = 500, description = "The queue could not be read.", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),
     ),
 )]
-pub(crate) async fn list_request_queue(
+pub async fn list_request_queue(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<bookclerk_discover::RankedQueueEntry>>, (StatusCode, String)> {
     let library = state.library_snapshot().await;
@@ -9920,7 +9920,7 @@ default_port = 5432
 
         const CALLER: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         let (_state, app, library) =
-            crate::auth::tests::phase2_harness("op-token-portal-trace").await;
+            crate::test_support::phase2_harness("op-token-portal-trace").await;
         let user = library
             .create_user(bookclerk_library::UserRole::Member, Some("Pat"), None)
             .await
@@ -10554,7 +10554,7 @@ default_port = 5432
 
     #[tokio::test]
     async fn mixed_settings_request_does_not_commit_events() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use axum::extract::State;
         use axum::http::StatusCode;
         use axum::Json;
@@ -10644,7 +10644,7 @@ default_port = 5432
     /// update still reaches the file.
     #[tokio::test]
     async fn refused_settings_reload_keeps_the_previous_config() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use axum::extract::State;
         use axum::http::StatusCode;
         use axum::Json;
@@ -10766,7 +10766,7 @@ default_port = 5432
 
     #[tokio::test]
     async fn events_only_settings_patch_commits() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use axum::extract::State;
         use axum::Json;
         use bookclerk_control_plane::{bootstrap_control_plane, load_events, overlay_events};
@@ -10904,7 +10904,7 @@ default_port = 5432
 
     #[tokio::test]
     async fn cache_settings_patch_commits_to_the_database_only() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use axum::extract::State;
         use axum::Json;
         use bookclerk_control_plane::{bootstrap_control_plane, load_cache_settings};
@@ -10996,7 +10996,7 @@ default_port = 5432
     /// applied, next to the revision they came from.
     #[tokio::test]
     async fn effective_output_values_are_the_applied_revision() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use axum::extract::State;
         use bookclerk_config::NamingProfile;
         use bookclerk_control_plane::{
@@ -11068,7 +11068,7 @@ default_port = 5432
 
     #[tokio::test]
     async fn output_settings_patch_commits_and_rejects_mixed_or_invalid_requests() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use axum::extract::State;
         use axum::http::StatusCode;
         use axum::Json;
@@ -11196,7 +11196,7 @@ default_port = 5432
 
     #[tokio::test]
     async fn output_settings_revision_tracks_the_document_not_the_applied_runtime() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use axum::extract::State;
         use axum::Json;
         use bookclerk_control_plane::{
@@ -11278,7 +11278,7 @@ default_port = 5432
 
     #[tokio::test]
     async fn reload_events_read_failure_keeps_the_previous_runtime() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
 

@@ -3307,9 +3307,9 @@ mod tests {
         use http_body_util::BodyExt;
         use tower::ServiceExt;
 
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (_state, app, _library) =
-            crate::auth::tests::phase2_harness_unseeded("op-token-openapi").await;
+            crate::test_support::phase2_harness_unseeded("op-token-openapi").await;
         let response = app
             .clone()
             .oneshot(

@@ -15,6 +15,10 @@ path = "src/bin/bookclerkd.rs"
 [features]
 # External guests only. Production hosts never link storefront crates.
 default = []
+# The OpenAPI contract check on the router (`openapi_contract`) outside
+# this crate's unit tests: the `router` test target turns it on through
+# the dev-dependency on this crate below. Never part of a release build.
+test-support = ["dep:jsonschema"]
 
 [dependencies]
 anyhow.workspace = true
@@ -106,6 +110,9 @@ webpki-roots = "1"
 # Self-signed node API certificate; already in the tree via rustls-acme.
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 futures.workspace = true
+# Checks every example in the OpenAPI document against its schema; no
+# remote references, so no resolver features. Only with `test-support`.
+jsonschema = { version = "0.65.0", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = [
@@ -118,6 +125,9 @@ windows-sys = { version = "0.101", features = [
 libc = "0.2"
 
 [dev-dependencies]
+# This crate with `test-support`, for the `router` test target (and the
+# unit tests, which the feature leaves unchanged).
+bookclerkd = { path = ".", features = ["test-support"] }
 bookclerkd-core = { workspace = true, features = ["test-support"] }
 bookclerkd-auth = { workspace = true, features = ["test-support"] }
 bookclerkd-link = { workspace = true, features = ["test-support"] }
@@ -155,9 +165,6 @@ wiremock.workspace = true
 # Software authenticator for the passkey ceremony tests; same release line
 # as webauthn-rs.
 webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
-# Checks every example in the OpenAPI document against its schema; no
-# remote references, so no resolver features.
-jsonschema = { version = "0.65.0", default-features = false }
 
 [lints]
 workspace = true
