@@ -1067,9 +1067,10 @@ struct Candidate {
     weights: Vec<f64>,
     /// The weight of the works carrying it in all.
     total: f64,
-    /// The lowercase keys of the genre rungs above it in any work's
-    /// ladder; empty for a series or a phrase.
-    ancestors: Vec<String>,
+    /// For each genre rung above it in some work's ladder (by lowercase
+    /// key), the weight by group of the works that carry it under that
+    /// rung; empty for a series or a phrase.
+    under: HashMap<String, Vec<f64>>,
     /// Its lowercase key.
     key: String,
 }
@@ -1153,15 +1154,16 @@ pub fn name_axes(groups: &[Vec<usize>], books: &[AxisBook]) -> Vec<String> {
                         works: vec![0; groups.len()],
                         weights: vec![0.0; groups.len()],
                         total: 0.0,
-                        ancestors: Vec::new(),
+                        under: HashMap::new(),
                         key,
                     });
                     candidates.len() - 1
                 });
                 for parent in above {
-                    if !candidates[at].ancestors.contains(&parent) {
-                        candidates[at].ancestors.push(parent);
-                    }
+                    candidates[at]
+                        .under
+                        .entry(parent)
+                        .or_insert_with(|| vec![0.0; groups.len()])[group] += book.weight.max(0.0);
                 }
                 candidates[at].works[group] += 1;
                 candidates[at].weights[group] += book.weight.max(0.0);
@@ -1250,8 +1252,10 @@ pub fn name_axes(groups: &[Vec<usize>], books: &[AxisBook]) -> Vec<String> {
             qualified.push((score, words, candidate));
         }
         // A genre gives way to a narrower one under it that most of its
-        // weight in the axis also carries: the rung every member shares
-        // because a store files the narrower one under it says less.
+        // weight in the axis also carries, under it: the rung every member
+        // shares because a store files the narrower one under it says
+        // less. Only the works that carry the narrower one beneath the
+        // broader one count, not those that carry each apart.
         let narrowed: Vec<(f64, usize, &str)> = qualified
             .iter()
             .filter(|(_, _, broader)| {
@@ -1264,9 +1268,11 @@ pub fn name_axes(groups: &[Vec<usize>], books: &[AxisBook]) -> Vec<String> {
                     || !shared
                     || !qualified.iter().any(|(_, _, narrower)| {
                         !narrower.phrase
-                            && narrower.ancestors.contains(&broader.key)
                             && at_least(
-                                narrower.weights[group],
+                                narrower
+                                    .under
+                                    .get(&broader.key)
+                                    .map_or(0.0, |weights| weights[group]),
                                 broader.weights[group],
                                 NARROWER_NAME_SHARE,
                             )
@@ -1881,6 +1887,29 @@ mod tests {
                 .iter()
                 .all(|(_, key, _)| key == "westerns")
         );
+    }
+
+    #[test]
+    fn a_broader_genre_gives_way_only_to_works_that_carry_both() {
+        // Three crime novels and three technothrillers filed apart; the
+        // other axis's few technothrillers are filed under crime fiction.
+        let mut books: Vec<AxisBook> = (0..3)
+            .map(|at| book(&format!("Crime {at}"), "Crime Fiction", &[], ""))
+            .collect();
+        books.extend((0..3).map(|at| book(&format!("Techno {at}"), "Technothrillers", &[], "")));
+        books.extend((0..3).map(|at| {
+            book(
+                &format!("Filed {at}"),
+                "Crime Fiction > Technothrillers",
+                &[],
+                "",
+            )
+        }));
+        books.extend((0..40).map(|at| book(&format!("Romance {at}"), "Romance", &[], "")));
+        let names = name_axes(&[(0..6).collect(), (6..49).collect()], &books);
+        // No work of the first axis carries technothrillers under crime
+        // fiction, so the broader genre is not given up for it.
+        assert_eq!(names[0], "Crime Fiction");
     }
 
     #[test]

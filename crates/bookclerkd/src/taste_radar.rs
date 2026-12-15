@@ -85,7 +85,10 @@ pub(crate) enum RadarState {
     /// The library, or this work, is still being embedded with the model.
     Embedding,
     /// No taste is stored for the caller yet, or their books and wishes
-    /// make no axis: too few of them, or none that sit together.
+    /// make no axis: too few of them, or none that sit together. Also
+    /// when every interest is named after a work they have not finished
+    /// or rated and the book ranks by none of them and names no genre:
+    /// nothing is left to draw.
     NoTaste,
     /// A taste is stored, but its profile is not one this book can be
     /// measured against: it was built for another model, is being
@@ -205,7 +208,11 @@ pub(crate) struct RadarAxis {
     /// no broad groups), so even the heaviest interest of a taste of
     /// several groups may be below 1. It grows with the spoke's books, where `strength` is how much each weighs on average;
     /// the radar draws and words the taste's shape from it. A property of
-    /// the taste, not of the book.
+    /// the taste, not of the book, except on a genre spoke (`picked`
+    /// `genre`): there it is the weight of the caller's works that carry
+    /// the genre, leaving out the book itself, so the book shown can
+    /// change it, and it is capped at 1 where those works outweigh the
+    /// heaviest group.
     #[schema(example = 0.71)]
     pub(crate) share: f32,
     /// How far the axis can be trusted as a lasting interest, 0 to below
@@ -247,7 +254,8 @@ pub(crate) struct TasteRadar {
     /// its genres; up to two of its genres no interest carries (`picked`
     /// `genre`); then interests where its `position` is above 0. An
     /// interest named after one work is a spoke only while the caller
-    /// finished or rated that work. Spokes of one broad group sit
+    /// finished or rated that work, or when it is the one the book ranks
+    /// by (`ranked_by` always names a spoke). Spokes of one broad group sit
     /// together, the heaviest group's first, genre spokes last. Empty
     /// unless `state` is `ready`.
     pub(crate) axes: Vec<RadarAxis>,
@@ -1051,8 +1059,10 @@ fn spokes(
     let heaviest = masses.iter().copied().fold(0.0_f64, f64::max);
     let share = |weight: f64| {
         if heaviest > 0.0 {
+            // A genre's works may lie in several groups and outweigh the
+            // heaviest one: its share is capped at the whole of it.
             #[allow(clippy::cast_possible_truncation)] // A share is 0 to 1.
-            let share = (weight.max(0.0) / heaviest).sqrt() as f32;
+            let share = (weight.max(0.0) / heaviest).sqrt().min(1.0) as f32;
             share
         } else {
             0.0
@@ -1277,9 +1287,14 @@ pub(crate) async fn taste_radar(
             limit: 1,
             ..WorkPageQuery::default()
         };
-        refused = require_visible_work(&library, &filters, id, ROUTE)
-            .await
-            .err();
+        refused = match require_visible_work(&library, &filters, id, ROUTE).await {
+            Ok(()) => None,
+            // Only a work the caller cannot see waits for the wish and
+            // title exceptions: a library that could not be read fails
+            // the request.
+            Err(err) if err.0 == StatusCode::NOT_FOUND => Some(err),
+            Err(err) => return Err(err.into_response()),
+        };
     }
     let (subject_key, _) = crate::auth::prefs_subject_for_caller(&state, &headers)
         .await
@@ -1371,11 +1386,17 @@ pub(crate) async fn taste_radar(
         None => None,
     };
     // What the work was embedded from: its own fields, and what an open
-    // wish for it knows where it has none.
+    // wish for it knows where it has none, its genres included (a work
+    // with a description but no genres takes its wish's, as the taste's
+    // naming and genre counts read it).
     let known = match (&record, work_id) {
         (Some(work), Some(id)) => {
             let plain = bookclerk_discover::AxisBook::of(work);
-            if plain.says_something() {
+            let has_genres = plain
+                .genres
+                .as_deref()
+                .is_some_and(|genres| !genres.trim().is_empty());
+            if plain.says_something() && has_genres {
                 Some(plain)
             } else {
                 let wished = wish_texts(&library).await?;
@@ -1400,13 +1421,36 @@ pub(crate) async fn taste_radar(
         .unwrap_or_default();
     let (book, fit): (Arc<Vec<f32>>, _) = match work_id {
         // Known by its title alone: the listing's text says more.
-        Some(_) if bare && request.fallback_title().is_some() => {
+        // It is still found in the profile by its id and its own vector,
+        // so a member whose vector changed waits for the rebuild and its
+        // own share of its axis is taken out.
+        Some(id) if bare && request.fallback_title().is_some() => {
+            let own = matrix.vector_of(id).zip(matrix.stamp_of(id));
             match title_vector(&state, &library, &standing, &standing.reading, &request).await? {
                 Ok(vector) => {
-                    let fit = kept.profile.fit(&standing.reading, &vector);
+                    let fit = match own {
+                        Some((built, stamp)) => kept.profile.fit_known_by_listing(
+                            &standing.reading,
+                            &vector,
+                            id,
+                            built,
+                            stamp,
+                        ),
+                        None => kept.profile.fit(&standing.reading, &vector),
+                    };
                     (vector, fit)
                 }
-                Err(state) => return Ok(TasteRadar::empty(state)),
+                // The listing's text cannot be read here (no model to
+                // embed it with on this node): the work's own vector
+                // still places it.
+                Err(state) => match own {
+                    Some((vector, stamp)) => (
+                        Arc::new(vector.to_vec()),
+                        kept.profile
+                            .fit_known_stamped(&standing.reading, vector, id, stamp),
+                    ),
+                    None => return Ok(TasteRadar::empty(state)),
+                },
             }
         }
         // A library work is measured by its own vector and found in the
@@ -1499,6 +1543,9 @@ pub(crate) async fn taste_radar(
     // axis adds there; the scores stay the raw fit.
     let weighed = kept.profile.clone().weighing_choices(&choices);
     let interests = placed(&kept, &fit, &candidates, &hidden, &names, &weighed);
+    // Chosen in the profile's order, as the shelves choose it, before the
+    // spokes are ordered for drawing; `spokes` always shows it.
+    let ranked = ranked_by(&interests);
     let axes = spokes(
         &kept.profile,
         interests,
@@ -1508,10 +1555,16 @@ pub(crate) async fn taste_radar(
             own: work_id,
         },
     );
+    // A taste whose every interest is named after a work the caller has
+    // not finished or rated, for a book that ranks by none and names no
+    // genre, has nothing to draw.
+    if axes.is_empty() {
+        return Ok(TasteRadar::empty(RadarState::NoTaste));
+    }
     Ok(Json(TasteRadar {
         state: RadarState::Ready,
         profile_revision: Some(kept.profile.revision.clone()),
-        ranked_by: ranked_by(&axes),
+        ranked_by: ranked,
         axes,
     }))
 }

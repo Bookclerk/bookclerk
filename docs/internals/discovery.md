@@ -1728,8 +1728,14 @@ the book's own genres. Up to six are picked for the book (`picked`):
 
 An interest named after one work ("Like *title*", when its works share
 no genre or words) is a spoke only while that work is one the caller
-finished or rated: otherwise nothing says what the spoke is about.
-Every spoke's share is of the heaviest group's weight. The web app
+finished or rated: otherwise nothing says what the spoke is about. The
+interest the book ranks by is the exception: it is always a spoke, so
+`ranked_by` always names one. When no spoke is left (every interest is
+named after a work the caller has not finished or rated, and the book
+ranks by none and names no genre) the answer is `no_taste`.
+Every spoke's share is of the heaviest group's weight, at most 1; a
+genre spoke's leaves the book itself out, so it can differ between
+books of one genre. The web app
 draws three or more axes as a radar and one or two as a row each, and
 marks a spoke shown because the book is near it and a spoke that is a
 genre of the book.
@@ -1737,12 +1743,21 @@ genre of the book.
 A library work the library knows only the title of (no genres,
 description or series) is measured by the store listing's text when the
 request sends one, as its own vector, embedded from the title alone,
-says nothing; it is still left out of its own examples.
+says nothing. It is still found in the taste by its id and its own
+vector: a work of the taste's own embedded again since the build
+answers `rebuilding`, the share its own vector has of its axis is taken
+out before the listing is measured, and it is left out of its own
+examples. Where the listing's text cannot be embedded on the node, the
+work's own vector is measured instead. So the same work sent by id
+alone and with its listing's text can have two fits at one
+`profile_revision`; every other work has one.
 
 **Score.** A book's score on an axis is its fit on
 [the axis's scale](#the-scale-of-an-axis), before the axis's strength.
 It is read from the profile, so it is the fit a ranking gives the same
-book for the same `profile_revision`, which the answer carries.
+book for the same `profile_revision`, which the answer carries, except
+for a title-only work measured by its listing's text (above), which a
+ranking measures by its own vector.
 
 **Position.** `position` is the same point on the axis's scale before
 the score clamps it to 0 to 1 (`AxisScale::position`): 0 where a fit
@@ -1807,6 +1822,8 @@ node's index of work vectors; a work outside the caller's
 `404`. When `work_id` is sent, the work's own vector is measured and
 whatever else the request says of the book is not read, so one work has
 one fit however it was reached; a card that carries a work id sends it.
+The one exception is a work the library knows only the title of, which
+is measured by the listing's text the request sends (above).
 A work that is one of the taste's own is measured against its
 axis without itself, and one embedded again since the profile was built
 answers `rebuilding`

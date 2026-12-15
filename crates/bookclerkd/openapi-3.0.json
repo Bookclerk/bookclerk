@@ -83001,7 +83001,7 @@
           "share": {
             "type": "number",
             "format": "float",
-            "description": "How much of the caller's taste the spoke carries, 0 to 1: the square\nroot of its weight (all its works' weights together) over the\nheaviest broad group's (the heaviest interest's when the taste has\nno broad groups), so even the heaviest interest of a taste of\nseveral groups may be below 1. It grows with the spoke's books, where `strength` is how much each weighs on average;\nthe radar draws and words the taste's shape from it. A property of\nthe taste, not of the book.",
+            "description": "How much of the caller's taste the spoke carries, 0 to 1: the square\nroot of its weight (all its works' weights together) over the\nheaviest broad group's (the heaviest interest's when the taste has\nno broad groups), so even the heaviest interest of a taste of\nseveral groups may be below 1. It grows with the spoke's books, where `strength` is how much each weighs on average;\nthe radar draws and words the taste's shape from it. A property of\nthe taste, not of the book, except on a genre spoke (`picked`\n`genre`): there it is the weight of the caller's works that carry\nthe genre, leaving out the book itself, so the book shown can\nchange it, and it is capped at 1 where those works outweigh the\nheaviest group.",
             "example": 0.71
           },
           "confidence": {
@@ -87352,7 +87352,7 @@
             "items": {
               "$ref": "#/components/schemas/RadarAxis"
             },
-            "description": "One to six spokes, each one interest or one of the book's genres.\nFour show the parts that weigh most in the caller's taste\n(`picked` `taste`): its broad groups shared out by weight, each\ngroup's spokes its interests that carry the book's genres first,\nthen its heaviest. Then what the book is that those leave out\n(`picked` `book`): the interest it ranks by, interests that carry\nits genres; up to two of its genres no interest carries (`picked`\n`genre`); then interests where its `position` is above 0. An\ninterest named after one work is a spoke only while the caller\nfinished or rated that work. Spokes of one broad group sit\ntogether, the heaviest group's first, genre spokes last. Empty\nunless `state` is `ready`."
+            "description": "One to six spokes, each one interest or one of the book's genres.\nFour show the parts that weigh most in the caller's taste\n(`picked` `taste`): its broad groups shared out by weight, each\ngroup's spokes its interests that carry the book's genres first,\nthen its heaviest. Then what the book is that those leave out\n(`picked` `book`): the interest it ranks by, interests that carry\nits genres; up to two of its genres no interest carries (`picked`\n`genre`); then interests where its `position` is above 0. An\ninterest named after one work is a spoke only while the caller\nfinished or rated that work, or when it is the one the book ranks\nby (`ranked_by` always names a spoke). Spokes of one broad group sit\ntogether, the heaviest group's first, genre spokes last. Empty\nunless `state` is `ready`."
           },
           "ranked_by": {
             "type": "string",

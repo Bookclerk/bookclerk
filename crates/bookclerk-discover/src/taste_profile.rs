@@ -1526,7 +1526,7 @@ impl SemanticProfile {
         vector: &[f32],
         work_id: &str,
     ) -> std::result::Result<BookFit, FitUnavailable> {
-        self.fit_of(space, vector, Some((work_id, vector_stamp(vector))))
+        self.fit_of(space, vector, Some((work_id, vector_stamp(vector), vector)))
     }
 
     /// [`Self::fit_known`] for a caller that holds the work's vector in
@@ -1545,16 +1545,47 @@ impl SemanticProfile {
         work_id: &str,
         stamp: &str,
     ) -> std::result::Result<BookFit, FitUnavailable> {
-        self.fit_of(space, vector, Some((work_id, stamp.to_string())))
+        self.fit_of(space, vector, Some((work_id, stamp.to_string(), vector)))
     }
 
-    /// The fit of `vector`, measured without the share of the axis it is
-    /// on that `known` (a work id and the stamp of its stored vector) has.
+    /// The fit of a library work the library knows by little more than
+    /// its title, read from a store listing's text instead: `listing` is
+    /// what is measured, while the work is found in the profile by its id
+    /// and its own vector (`built`, stored with `stamp`), as
+    /// [`Self::fit_known_stamped`] finds it.
+    ///
+    /// The share a member has of its axis is that of `built`, so `built`
+    /// is what is taken out of the axis before `listing` is measured
+    /// against the rest: taking `listing` out would move the axis where
+    /// no work put it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::fit_known`]: a work on an axis whose vector was
+    /// embedded again since the build has no fit until the profile is
+    /// built again.
+    pub fn fit_known_by_listing(
+        &self,
+        space: &VectorSpace,
+        listing: &[f32],
+        work_id: &str,
+        built: &[f32],
+        stamp: &str,
+    ) -> std::result::Result<BookFit, FitUnavailable> {
+        if built.len() != listing.len() {
+            return Err(FitUnavailable::OtherLength);
+        }
+        self.fit_of(space, listing, Some((work_id, stamp.to_string(), built)))
+    }
+
+    /// The fit of `vector`, measured without the share of the axis that
+    /// `known` (a work id, the stamp of its stored vector and that vector)
+    /// has.
     fn fit_of(
         &self,
         space: &VectorSpace,
         vector: &[f32],
-        known: Option<(&str, String)>,
+        known: Option<(&str, String, &[f32])>,
     ) -> std::result::Result<BookFit, FitUnavailable> {
         if !self.serves(space) {
             return Err(FitUnavailable::OtherSpace);
@@ -1567,9 +1598,9 @@ impl SemanticProfile {
             return Err(FitUnavailable::OtherLength);
         }
         let book = unit(vector);
-        let (known, stamp) = match known {
-            Some((id, stamp)) => (Some(id), Some(stamp)),
-            None => (None, None),
+        let (known, stamp, built) = match known {
+            Some((id, stamp, built)) => (Some(id), Some(stamp), unit(built)),
+            None => (None, None, None),
         };
         let changed = known.is_some_and(|id| {
             self.axes
@@ -1595,12 +1626,12 @@ impl SemanticProfile {
                         .filter(|member| member.built_with.is_none() || member.built_with == stamp)
                         .map(|member| member.weight.max(0.0))
                 });
-                let closeness = match (weight, &book) {
-                    (Some(weight), Some(book)) if axis.mass - weight > 1e-9 => {
+                let closeness = match (weight, &book, &built) {
+                    (Some(weight), Some(book), Some(built)) if axis.mass - weight > 1e-9 => {
                         let rest: Vec<f64> = axis
                             .centroid
                             .iter()
-                            .zip(book)
+                            .zip(built)
                             .map(|(mean, x)| f64::from(*mean) * axis.mass - weight * x)
                             .collect();
                         narrow(cosine(&rest, book))
@@ -2922,6 +2953,28 @@ mod tests {
         // A vector that cannot be compared says so before anything else.
         assert_eq!(
             stamped.fit_known(&space(), &moved[..2], id),
+            Err(FitUnavailable::OtherLength)
+        );
+        // Read from a listing's text, the work is still found by its own
+        // vector: that is what is taken out of its axis, the listing is
+        // what is measured, and a changed vector still waits.
+        let listing = vectors[4].1;
+        let by_listing = stamped
+            .fit_known_by_listing(&space(), &listing, id, &vector, &vector_stamp(&vector))
+            .unwrap();
+        // The listing is the companion's own text: with the work taken
+        // out, the axis is that companion alone.
+        assert!((by_listing.axes[1].closeness - 1.0).abs() < 1e-4);
+        assert_eq!(
+            by_listing.axes[0],
+            stamped.fit(&space(), &listing).unwrap().axes[0]
+        );
+        assert_eq!(
+            stamped.fit_known_by_listing(&space(), &listing, id, &moved, &vector_stamp(&moved)),
+            Err(FitUnavailable::KnownWorkChanged)
+        );
+        assert_eq!(
+            stamped.fit_known_by_listing(&space(), &listing, id, &moved[..2], "x"),
             Err(FitUnavailable::OtherLength)
         );
         // The scale's upper end is where the works sit with themselves

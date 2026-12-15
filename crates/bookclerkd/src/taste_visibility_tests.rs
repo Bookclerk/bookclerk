@@ -422,11 +422,15 @@ async fn patrons_of_one_library_see_by_their_own_scopes_and_tastes() {
     assert_eq!(names(&page(&state, &bo).await), ["Beta starships"]);
     assert_eq!(names(&page(&state, &ada).await), ["Alpha dragons"]);
     let radar = radar_of(&state, &library, &bo, "Dragon Song").await;
-    assert!(radar
-        .axes
-        .iter()
-        .filter(|axis| axis.picked != RadarPick::Genre)
-        .all(|axis| axis.name == "Beta starships"));
+    assert_eq!(
+        radar
+            .axes
+            .iter()
+            .filter(|axis| axis.picked != RadarPick::Genre)
+            .map(|axis| axis.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Beta starships"]
+    );
     // A name one gives is theirs alone.
     let axis = page(&state, &ada).await.axes[0].id.clone();
     let Json(renamed) = patch_taste_axis(
