@@ -33,14 +33,25 @@ export interface ClerkCallbackPageProps {
  * sign-in, so a refusal starts over from Settings.
  */
 export function ClerkCallbackPage({ onOpenLibrary }: ClerkCallbackPageProps) {
-  const [phase, setPhase] = useState<Phase>({ kind: "working" });
+  // Read once, before the effect below takes it out of the address bar,
+  // and kept in memory only, for Try again.
+  const [pending] = useState<ClerkCallback | null>(() =>
+    parseClerkCallback(window.location.search),
+  );
+  const [phase, setPhase] = useState<Phase>(() =>
+    pending
+      ? { kind: "working" }
+      : {
+          kind: "failed",
+          message:
+            "This page has nothing to finish. Start Sign in with a library card in Settings → Library again.",
+          retry: false,
+        },
+  );
   // One redeem per page load (StrictMode runs effects twice).
   const sent = useRef(false);
-  // The callback, kept for Try again.
-  const pending = useRef<ClerkCallback | null>(null);
 
   const redeem = useCallback((callback: ClerkCallback) => {
-    setPhase({ kind: "working" });
     void finishClerkSignIn(callback)
       .then(({ card, left_branch }) =>
         setPhase({
@@ -65,20 +76,9 @@ export function ClerkCallbackPage({ onOpenLibrary }: ClerkCallbackPageProps) {
   useEffect(() => {
     if (sent.current) return;
     sent.current = true;
-    const callback = parseClerkCallback(window.location.search);
     window.history.replaceState(null, "", window.location.pathname);
-    if (!callback) {
-      setPhase({
-        kind: "failed",
-        message:
-          "This page has nothing to finish. Start Sign in with a library card in Settings → Library again.",
-        retry: false,
-      });
-      return;
-    }
-    pending.current = callback;
-    redeem(callback);
-  }, [redeem]);
+    if (pending) redeem(pending);
+  }, [pending, redeem]);
 
   if (phase.kind === "working") {
     return (
@@ -92,11 +92,14 @@ export function ClerkCallbackPage({ onOpenLibrary }: ClerkCallbackPageProps) {
     return (
       <JoinShell title="Could not sign in" lead={phase.message}>
         <div className="flex gap-2">
-          {phase.retry && pending.current ? (
+          {phase.retry && pending ? (
             <Button
               type="button"
               onClick={() => {
-                if (pending.current) redeem(pending.current);
+                if (pending) {
+                  setPhase({ kind: "working" });
+                  redeem(pending);
+                }
               }}
             >
               Try again

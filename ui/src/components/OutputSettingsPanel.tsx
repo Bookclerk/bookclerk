@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useMemo, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { fetchSettings, isApiError, patchSettings, type SettingsResponse } from "@/lib/api";
+import { useLoad } from "@/lib/hooks";
 
 /** One editable `output.*` key of the `core.output` document. */
 type OutputField =
@@ -138,9 +139,7 @@ export function OutputSettingsPanel({ onSessionExpired }: { onSessionExpired: ()
     setRevision(next.output_revision ?? null);
   }, []);
 
-  /** Reloads the panel; resolves `true` when the settings were applied. */
-  const load = useCallback(async (): Promise<boolean> => {
-    setError(null);
+  const read = useCallback(async (): Promise<boolean> => {
     try {
       apply(await fetchSettings());
       return true;
@@ -154,9 +153,13 @@ export function OutputSettingsPanel({ onSessionExpired }: { onSessionExpired: ()
     }
   }, [apply, onSessionExpired]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  /** Reloads the panel; resolves `true` when the settings were applied. */
+  const load = useCallback(() => {
+    setError(null);
+    return read();
+  }, [read]);
+
+  useLoad(read);
 
   const changed = useMemo(
     () => (baseline ? FIELDS.filter((field) => values[field.key] !== baseline[field.key]) : []),

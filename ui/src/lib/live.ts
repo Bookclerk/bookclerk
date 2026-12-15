@@ -12,7 +12,7 @@
  * `desktopLive.ts`).
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { isDesktopWindow } from "@/lib/desktop";
 import { openDesktopLive, tauriBridge } from "@/lib/desktopLive";
 
@@ -344,25 +344,23 @@ export function useLiveRefresh(
   useEffect(() => {
     latest.current = refresh;
   }, [refresh]);
-  const [state, setState] = useState<LiveState>("idle");
   const enabled = options.enabled ?? true;
+  // The shared client's state, read straight from it (idle while disabled).
+  const subscribeState = useCallback(
+    (onChange: () => void) => (enabled ? liveClient().onState(onChange) : () => {}),
+    [enabled],
+  );
+  const state = useSyncExternalStore(subscribeState, () => (enabled ? liveClient().state : "idle"));
   const key = [...topics].sort().join(",");
   const { pollMs, openPollMs } = options;
   useEffect(() => {
     if (!enabled) return;
-    const client = liveClient();
-    const stopState = client.onState(setState);
-    setState(client.state);
-    const stop = watchLive(
-      client,
+    return watchLive(
+      liveClient(),
       key.split(",").filter(Boolean) as LiveTopic[],
       () => void latest.current(),
       { pollMs, openPollMs },
     );
-    return () => {
-      stopState();
-      stop();
-    };
   }, [enabled, key, pollMs, openPollMs]);
   return state;
 }

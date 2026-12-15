@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   getDefaultAdminControls,
   getUserAdminControls,
@@ -15,6 +15,7 @@ import {
   adminOverrideChoice,
   type AdminOverrideChoice,
 } from "@/lib/adminControls";
+import { useKeyChanged, useLoad } from "@/lib/hooks";
 
 const selectClassName =
   "h-8 rounded-md border border-ink/15 bg-card-strong px-2 text-sm text-ink outline-none focus:border-teal";
@@ -44,9 +45,14 @@ export function AdminControlsEditor({ target, disabled = false }: AdminControlsE
   const [error, setError] = useState<string | null>(null);
   const userId = target.kind === "user" ? target.userId : null;
 
-  const load = useCallback(async () => {
+  // Another user's switches: hide the last ones until these are read.
+  const userIdChanged = useKeyChanged(userId);
+  if (userIdChanged) {
     setLoaded(false);
     setError(null);
+  }
+
+  const read = useCallback(async () => {
     try {
       if (userId === null) {
         setDefaults((await getDefaultAdminControls()).controls);
@@ -61,9 +67,7 @@ export function AdminControlsEditor({ target, disabled = false }: AdminControlsE
     }
   }, [userId]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useLoad(read);
 
   async function saveDefault(control: AdminControl, value: boolean) {
     setSaving(true);

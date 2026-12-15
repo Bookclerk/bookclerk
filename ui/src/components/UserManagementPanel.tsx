@@ -18,7 +18,8 @@ import { AdminControlsEditor } from "@/components/AdminControlsEditor";
 import { MemberControlsEditor } from "@/components/MemberControlsEditor";
 import { PatronScopeEditor } from "@/components/PatronScopeEditor";
 import { CollectionsEditor } from "@/components/CollectionsEditor";
-import { UserAvatar, userDisplayLabel } from "@/components/UserAvatar";
+import { UserAvatar } from "@/components/UserAvatar";
+import { userDisplayLabel } from "@/lib/userLabel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -44,6 +45,7 @@ import { cn } from "@/lib/utils";
 import { isOptionalEmailValid } from "@/lib/email";
 import { WaveformThrobber } from "@/components/WaveformThrobber";
 import { PendingRecoveriesCard, RecoveryPolicyCard } from "@/components/RecoveryCards";
+import { useKeyChanged } from "@/lib/hooks";
 
 const EMPTY_USER_FORM = {
   role: "member",
@@ -291,12 +293,10 @@ function ActionsOverflowMenu({
     setPos({ top, left });
   }, []);
 
+  // A closed menu forgets where it was; an open one is measured before paint.
+  if (!open && pos !== null) setPos(null);
   useLayoutEffect(() => {
-    if (!open) {
-      setPos(null);
-      return;
-    }
-    updatePosition();
+    if (open) updatePosition();
   }, [open, updatePosition, children]);
 
   useEffect(() => {
@@ -469,9 +469,9 @@ export function UserManagementPanel({
     openPollMs: PRESENCE_POLL_MS,
   });
 
-  useEffect(() => {
-    setInviteCopied(false);
-  }, [claimTicket?.ticket, claimTicket?.inviteUrl]);
+  // A new invite starts uncopied.
+  const inviteChanged = useKeyChanged(`${claimTicket?.ticket}|${claimTicket?.inviteUrl}`);
+  if (inviteChanged) setInviteCopied(false);
 
   useEffect(() => {
     if (!inviteCopied) return;

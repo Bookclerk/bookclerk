@@ -2,7 +2,7 @@ import type { ButtonHTMLAttributes, SVGProps } from "react";
 import { KeyRound } from "lucide-react";
 import googleMark from "@/assets/sso/google.svg";
 import { Button } from "@/components/ui/button";
-import { useResolvedDark } from "@/components/ThemeProvider";
+import { useResolvedDark } from "@/components/useTheme";
 import { cn } from "@/lib/utils";
 
 const BRAND_NAMES: Record<string, string> = {
@@ -81,7 +81,7 @@ const BUTTON_CLASS_DARK: Record<string, string> = {
 };
 
 /** Canonical social preset id, or `null` for a generic OpenID issuer. */
-export function socialPresetId(preset: string | null | undefined): string | null {
+function socialPresetId(preset: string | null | undefined): string | null {
   const key = (preset ?? "").trim().toLowerCase();
   return key in BRAND_NAMES ? key : null;
 }
@@ -92,7 +92,7 @@ export function socialPresetId(preset: string | null | undefined): string | null
  * @param preset - Built-in social preset, if any.
  * @param name - Operator-facing display name used for custom issuers.
  */
-export function continueWithLabel(preset: string | null | undefined, name: string): string {
+function continueWithLabel(preset: string | null | undefined, name: string): string {
   const brand = socialPresetId(preset);
   return `Continue with ${brand ? BRAND_NAMES[brand] : name}`;
 }

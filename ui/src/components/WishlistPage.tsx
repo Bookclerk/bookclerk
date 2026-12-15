@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Trash2 } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -33,6 +33,7 @@ import { formatDuration } from "@/lib/libraryFilters";
 import { queueDiscoverSearch } from "@/lib/routes";
 import { myWishFor } from "@/lib/myWish";
 import { languagesDiffer, notableRecording } from "@/lib/recording";
+import { useLoadOn } from "@/lib/hooks";
 
 /**
  * Wishlist view — personal wishes and the global request queue.
@@ -53,7 +54,8 @@ export function WishlistPage({
   const [queue, setQueue] = useState<GlobalQueueEntry[]>([]);
   const [queueTitles, setQueueTitles] = useState<CatalogTitle[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  // The first read starts as the panel mounts.
+  const [busy, setBusy] = useState(true);
   // False until the first load answers, so the lists say they are loading
   // instead of showing their empty messages.
   const [loaded, setLoaded] = useState(false);
@@ -86,9 +88,7 @@ export function WishlistPage({
     }
   }
 
-  async function refresh() {
-    setError(null);
-    setBusy(true);
+  async function read() {
     try {
       const [w, q] = await Promise.all([fetchWishlist(), fetchRequestQueue()]);
       setMine(w);
@@ -131,9 +131,14 @@ export function WishlistPage({
     }
   }
 
-  useEffect(() => {
-    void refresh();
-  }, []);
+  /** Reads again, showing the read in progress. */
+  function refresh() {
+    setError(null);
+    setBusy(true);
+    return read();
+  }
+
+  useLoadOn(null, read);
 
   async function onRemove(uuid: string) {
     setBusy(true);
