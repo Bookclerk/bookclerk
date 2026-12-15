@@ -1919,6 +1919,16 @@ export interface ObservabilityDestination {
    * @returns {@link ObservabilityHotReply}
    */
   hotRows(request: ObservabilityHotRequest): Promise<ObservabilityHotReply>;
+  /**
+   * Keep one batch of plugins' custom data points as written
+   * (`signal = dataPoints`), for a local store: the body is an OTLP logs
+   * request in which every log record is one point, an event named
+   * `bookclerk.data_point`. Other destinations answer `unsupported`.
+   *
+   * @param batch - The points and their attempt.
+   * @returns {@link ObservabilityReply}
+   */
+  dataPoints(batch: ObservabilityBatch): Promise<ObservabilityReply>;
 }
 
 /**

@@ -272,7 +272,13 @@ pub fn checked_query_rows(
 }
 
 /// The tables a local store keeps, as `hotRows` names them.
-pub const OBSERVABILITY_STORE_TABLES: [&str; 3] = ["logs", "spans", "metrics"];
+pub const OBSERVABILITY_STORE_TABLES: [&str; 4] = ["logs", "spans", "metrics", "data_points"];
+
+/// The event name of every log record in a `dataPoints` batch: one record
+/// is one custom data point, its time the point's, its attributes
+/// `bookclerk.plugin`, `bookclerk.dataset`, `index1`, `blob1` onwards,
+/// `double1` onwards and `_sample_interval`.
+pub const DATA_POINT_EVENT: &str = crate::plugin_capnp::OBSERVABILITY_DATA_POINT_EVENT;
 
 /// How a store's `invalid_params` message starts when it cannot read the
 /// `extraRows` another replica handed over. The host then asks again

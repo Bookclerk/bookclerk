@@ -351,7 +351,7 @@ export type {
 // source of truth — projected with TSDoc by `scripts/gen-plugin-abi.py`.
 // Star-exported so new ABI types appear automatically.
 export * from "./generated.js";
-export { MAX_CHECKPOINT_BYTES } from "./abi.js";
+export { MAX_CHECKPOINT_BYTES, OBSERVABILITY_DATA_POINT_EVENT } from "./abi.js";
 export type {
   BookclerkEnv,
   EventPublisherBinding,

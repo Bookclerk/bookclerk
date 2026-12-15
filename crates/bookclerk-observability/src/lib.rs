@@ -25,6 +25,7 @@ pub mod encode;
 pub mod metrics;
 pub mod pipeline;
 pub mod plan;
+pub mod query_tables;
 pub mod record;
 pub mod sampling;
 pub mod settings;
