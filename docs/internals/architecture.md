@@ -101,6 +101,7 @@ or PostgreSQL 16+
 | Storage backends | `bookclerk-storage` (local); the `s3`, `r2` and `b2` plugins are TypeScript workerd guests on the SDK's storage helpers, so no build links an AWS SDK |
 | TLS provider and HTTP client | `bookclerk-tls` (one rustls provider, aws-lc-rs; see [tls.md](tls.md)) |
 | OS keychain | `bookclerk-keystore` (the item that holds the library key on a keychain install; see [Master key store](../adr/master-key-store.md)) |
+| Keys and sealing | `bookclerk-secrets` (`master.key` and the process DEK, `sealed-v1` sealing and the unseal cache, password and token hashing, recovery codes, the database credential; no database: the `encrypted_secrets` table and the operator token stay in `bookclerk-library`, which re-exports these modules at their old paths) |
 | Public Audible catalog | `bookclerk-audible-catalog` (unauthenticated search, genres, ratings and reviews; linked by the Audible guest and `bookclerk-enrich`) |
 | Catalog enrichment | `bookclerk-enrich` (matches other stores' titles to an ASIN; re-exports `bookclerk-audible-catalog`) |
 | Integrations framework + portal | `bookclerk-integrations` (traits / registry / portal; ABS lives in its plugin) |

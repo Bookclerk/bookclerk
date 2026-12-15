@@ -46,6 +46,7 @@ members = [
     "crates/bookclerk-sandbox",
     "crates/bookclerk-scan-delta",
     "crates/bookclerk-search",
+    "crates/bookclerk-secrets",
     "crates/bookclerk-source",
     "crates/bookclerk-storefront",
     "crates/bookclerk-storage",
@@ -159,6 +160,7 @@ bookclerk-node-proto = { path = "crates/bookclerk-node-proto" }
 bookclerk-window-policy = { path = "crates/bookclerk-window-policy" }
 bookclerk-migrate = { path = "crates/bookclerk-migrate" }
 bookclerk-search = { path = "crates/bookclerk-search" }
+bookclerk-secrets = { path = "crates/bookclerk-secrets" }
 bookclerk-integrations = { path = "crates/bookclerk-integrations" }
 bookclerk-discover = { path = "crates/bookclerk-discover" }
 bookclerk-tray = { path = "crates/bookclerk-tray" }

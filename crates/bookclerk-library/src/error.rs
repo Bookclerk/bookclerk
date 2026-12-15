@@ -384,6 +384,19 @@ impl LibraryError {
     }
 }
 
+impl From<bookclerk_secrets::KeyError> for LibraryError {
+    /// Carries a key or sealing failure over variant for variant, so it reads
+    /// and classifies exactly as it did before that code left this crate.
+    fn from(err: bookclerk_secrets::KeyError) -> Self {
+        match err {
+            bookclerk_secrets::KeyError::Config(err) => Self::Config(err),
+            bookclerk_secrets::KeyError::Io(err) => Self::Io(err),
+            bookclerk_secrets::KeyError::Invalid(message) => Self::Invalid(message),
+            bookclerk_secrets::KeyError::Other(err) => Self::Other(err),
+        }
+    }
+}
+
 impl From<LibraryError> for bookclerk_storefront::SourceError {
     /// Wraps a store failure so content-source code can use `?` on library calls.
     fn from(err: LibraryError) -> Self {
