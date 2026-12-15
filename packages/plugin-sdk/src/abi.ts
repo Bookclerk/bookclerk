@@ -998,7 +998,7 @@ export type ObservabilitySignal = (typeof OBSERVABILITY_SIGNALS)[number];
  *
  * Ordinal-ordered `ObservabilityEncoding` wire names (index = Cap'n Proto ordinal).
  */
-export const OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf"] as const;
+export const OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf", "records"] as const;
 
 /** Union of `OBSERVABILITY_ENCODINGS` wire names. */
 export type ObservabilityEncoding = (typeof OBSERVABILITY_ENCODINGS)[number];

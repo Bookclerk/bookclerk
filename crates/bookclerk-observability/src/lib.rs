@@ -27,6 +27,7 @@ pub mod pipeline;
 pub mod plan;
 pub mod query_tables;
 pub mod record;
+pub mod records;
 pub mod sampling;
 pub mod settings;
 

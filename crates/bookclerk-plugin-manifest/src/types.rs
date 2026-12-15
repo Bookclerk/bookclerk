@@ -452,6 +452,10 @@ pub enum ObservabilityEncodingKind {
     OtlpJson,
     /// OTLP/HTTP binary protobuf.
     OtlpProtobuf,
+    /// Bookclerk's records document: logs as plain JSON records mirroring
+    /// the OTLP log data model, for destinations that speak another
+    /// protocol (Loki, Splunk HEC, syslog, GELF). Logs only.
+    Records,
 }
 
 impl ObservabilityEncodingKind {
@@ -461,6 +465,7 @@ impl ObservabilityEncodingKind {
         match self {
             Self::OtlpJson => "otlp-json",
             Self::OtlpProtobuf => "otlp-protobuf",
+            Self::Records => "records",
         }
     }
 }
@@ -3286,6 +3291,13 @@ impl PluginManifest {
                 "plugin.toml: `[observability].signals` names a signal twice",
             ));
         }
+        if table.encoding == ObservabilityEncodingKind::Records
+            && (table.store || table.signals != [ObservabilitySignalKind::Logs])
+        {
+            return Err(Error::message(
+                "plugin.toml: `encoding = \"records\"` carries only `logs`, and not to a store",
+            ));
+        }
         let cap = bookclerk_plugin_abi::MAX_OBSERVABILITY_BATCH_BYTES;
         if !(MIN_OBSERVABILITY_BATCH_BYTES..=cap).contains(&table.max_batch_bytes) {
             return Err(Error::message(format!(
@@ -3703,16 +3715,21 @@ impl PluginManifest {
                  (native guests use capabilities.network.tcp for mediated connect(); omit domains)",
             ));
         }
-        // A workerd guest reaches the network through `fetch` (`domains`) or
-        // a host-held `tls://` stream (`tcp`); outbound needs one of them.
+        // A workerd guest reaches the network through `fetch` (`domains`), a
+        // host-held `tls://` stream (`tcp`) or the server a network setting
+        // names; outbound needs one of them.
         if self.runtime == PluginRuntimeKind::Workerd
             && self.capabilities.network.mode == NetworkMode::Outbound
             && self.capabilities.network.domains.is_empty()
             && self.capabilities.network.tcp.is_empty()
+            && !self
+                .settings
+                .iter()
+                .any(|setting| setting.network.is_some())
         {
             return Err(Error::message(
-                "plugin.toml: capabilities.network.domains or tcp is required when \
-                 runtime = \"workerd\" and mode = \"outbound\"",
+                "plugin.toml: capabilities.network.domains, tcp or a network setting is \
+                 required when runtime = \"workerd\" and mode = \"outbound\"",
             ));
         }
         for domain in &self.capabilities.network.domains {
@@ -5216,8 +5233,12 @@ main_module = "index.js"
 mode = "outbound"
 "#,
         )
-        .expect_err("domains or tcp required for workerd outbound");
-        assert!(err.to_string().contains("domains or tcp"), "{err}");
+        .expect_err("domains, tcp or a network setting required for workerd outbound");
+        assert!(
+            err.to_string()
+                .contains("domains, tcp or a network setting"),
+            "{err}"
+        );
     }
 
     #[test]

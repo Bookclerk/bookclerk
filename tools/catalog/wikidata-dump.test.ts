@@ -119,4 +119,15 @@ describe("Wikidata dump lines", () => {
       { scheme: "olid", value: "OL2W" },
     ]);
   });
+
+  it("keeps an edition's format and page count when they agree", () => {
+    const parsed = parseEntityLine(seed("wikidata_line", "edition.txt"));
+    assert.ok(parsed.ok);
+    assert.equal(parsed.entity.format, "print");
+    assert.equal(parsed.entity.pages, 612);
+    const mixed = seed("wikidata_line", "edition.txt").replace('"Q11396303"', '"Q128093"');
+    const other = parseEntityLine(mixed);
+    assert.ok(other.ok);
+    assert.equal(other.entity.format, undefined, "print and ebook disagree");
+  });
 });

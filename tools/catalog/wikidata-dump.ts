@@ -14,6 +14,7 @@
 // found by entityIdHint without parsing either.
 
 import { normalize, type Identifier } from "./identifiers.ts";
+import type { MediaKind } from "./ol-dump.ts";
 import { list, MAX_ITEMS, text } from "./ol-dump.ts";
 
 /** Longest line the parser reads, in UTF-16 code units. */
@@ -56,7 +57,46 @@ export interface WikidataEntity {
   readonly viaf: readonly string[];
   /** ISNIs (P213), as 16 characters without spaces. */
   readonly isni: readonly string[];
+  /**
+   * How an edition is published (P437 `distribution format`), when every
+   * format it names that FORMATS knows agrees.
+   */
+  readonly format?: MediaKind;
+  /** Page count (P1104), when it has one positive count under 100,000. */
+  readonly pages?: number;
 }
+
+/**
+ * Wikidata's distribution formats (P437) that say how an edition is
+ * published; the others (a DVD, "digital distribution") say nothing the
+ * catalog uses.
+ */
+export const FORMATS: ReadonlyMap<string, MediaKind> = new Map([
+  ["Q193934", "print"], // paperback
+  ["Q193955", "print"], // hardcover
+  ["Q11396303", "print"], // printed book
+  ["Q990683", "print"], // softcover
+  ["Q1261026", "print"], // printed matter
+  ["Q1009641", "print"], // bunkobon
+  ["Q241996", "print"], // tankobon
+  ["Q11502500", "print"], // shinsho
+  ["Q17994250", "print"], // pocket edition
+  ["Q571", "print"], // book
+  ["Q128093", "ebook"], // ebook
+  ["Q139660346", "ebook"], // ebook download
+  ["Q139660326", "ebook"], // ebook streaming
+  ["Q42332", "ebook"], // PDF
+  ["Q27996279", "ebook"], // MOBI
+  ["Q5715270", "ebook"], // Kindle File Format
+  ["Q81986407", "ebook"], // e-book file format
+  ["Q106833", "audio"], // audiobook
+  ["Q136785430", "audio"], // eAudiobook
+  ["Q139660428", "audio"], // audiobook streaming
+  ["Q139660410", "audio"], // audiobook download
+  ["Q1121020", "audio"], // Compact Disc Digital Audio
+  ["Q34467", "audio"], // compact disc
+  ["Q11294186", "audio"], // cassette
+]);
 
 /** Why a line was skipped. */
 export type WikidataSkip = "bracket" | "too_long" | "json" | "type" | "id";
@@ -174,6 +214,20 @@ function dateValue(value: unknown): string | undefined {
 }
 
 /**
+ * A whole positive quantity under 100,000, as a page count is written
+ * (`{"amount": "+612", "unit": "1"}`).
+ *
+ * @param value - Untrusted data value.
+ * @returns The number, or undefined.
+ */
+function quantityValue(value: unknown): number | undefined {
+  if (!isObject(value)) return undefined;
+  const { amount } = value;
+  if (typeof amount !== "string" || !/^\+?[1-9]\d{0,4}$/.test(amount)) return undefined;
+  return Number(amount);
+}
+
+/**
  * A VIAF id: up to 22 digits.
  *
  * @param value - Untrusted data value.
@@ -267,6 +321,19 @@ export function parseEntityLine(line: string): WikidataParse {
     .filter((d): d is string => d !== undefined)
     .sort()[0];
 
+  const formats = new Set(
+    list(values("P437"), itemId)
+      .map((id) => FORMATS.get(id))
+      .filter((f): f is MediaKind => f !== undefined),
+  );
+  const format = formats.size === 1 ? [...formats][0] : undefined;
+  const pageCounts = new Set(
+    values("P1104")
+      .map(quantityValue)
+      .filter((n) => n !== undefined),
+  );
+  const pages = pageCounts.size === 1 ? [...pageCounts][0] : undefined;
+
   const entity: WikidataEntity = {
     qid,
     ...(name === undefined ? {} : { label: name }),
@@ -280,6 +347,8 @@ export function parseEntityLine(line: string): WikidataParse {
     ...(published === undefined ? {} : { published }),
     viaf: list(values("P214"), viafValue),
     isni: list(values("P213"), isniValue),
+    ...(format === undefined ? {} : { format }),
+    ...(pages === undefined ? {} : { pages }),
   };
   return { ok: true, entity };
 }
