@@ -171,6 +171,12 @@ pub async fn search_catalog(
 /// How many similar titles to ask Audible for per seed.
 const SIMILAR_TITLES: usize = 20;
 
+/// Share of an expansion's answer the seed's author may fill, as a
+/// divisor of the limit: 2 is half. The rest stays for the titles
+/// Audible's listeners also enjoyed, so a prolific author's catalog does
+/// not crowd out books by other people that are like the seed.
+const AUTHOR_SHARE: usize = 2;
+
 /// Expansion hits in the order they were found, one per ASIN.
 #[derive(Default)]
 struct OrderedHits {
@@ -194,6 +200,24 @@ impl OrderedHits {
         }
         if self.seen.insert(p.asin.to_ascii_uppercase()) {
             self.hits.push(product_to_hit(p, origin()));
+        }
+    }
+
+    /// [`Self::push`] each of `products` while fewer than `room` of them
+    /// were kept by this call: one source of an expansion leaves the rest
+    /// of the answer to the others.
+    fn push_upto(
+        &mut self,
+        products: impl IntoIterator<Item = CatalogProduct>,
+        room: usize,
+        origin: impl Fn() -> String,
+    ) {
+        let start = self.len();
+        for p in products {
+            if self.len() - start >= room {
+                break;
+            }
+            self.push(p, &origin);
         }
     }
 
@@ -285,6 +309,10 @@ fn similar_origin(seed_title: &str) -> String {
 
 /// Expand author / series / narrator / series-ASIN candidates from a taste seed.
 ///
+/// The seed's series comes first, then its author's books (at most
+/// [`AUTHOR_SHARE`] of `limit`), the titles Audible's listeners also
+/// enjoyed, and its narrator's books.
+///
 /// Soft-fails individual HTTP calls; budgets returned hits by `limit`.
 ///
 /// # Errors
@@ -348,12 +376,18 @@ pub async fn expand_candidates(
         if let Some(author) = primary_person(seed.authors.as_deref()) {
             match search_catalog_products(&http, &region, "", Some(author), None).await {
                 Ok(products) => {
-                    for mut p in products {
+                    let room = limit
+                        .div_ceil(AUTHOR_SHARE)
+                        .min(limit.saturating_sub(by_asin.len()));
+                    let products = products.into_iter().map(|mut p| {
                         if p.authors.is_none() {
                             p.authors = Some(author.to_string());
                         }
-                        push(&mut by_asin, p, format!("audible author search ({author})"));
-                    }
+                        p
+                    });
+                    by_asin.push_upto(products, room, || {
+                        format!("audible author search ({author})")
+                    });
                 }
                 Err(err) => {
                     tracing::debug!(author, error = %err, "audible author search failed");
@@ -392,6 +426,27 @@ pub async fn expand_candidates(
         }
     }
 
+    // When the seed is an Audible ASIN (or product_id looks like one) and we
+    // still have room, add the titles Audible's listeners also enjoyed,
+    // before the narrator's: they are the books most like the seed, and
+    // most of them are by someone else. A
+    // keyword search on the seed's title matched words, not books (*The Great
+    // Hunt* brought *Turkey Hunting for Kids*).
+    if by_asin.len() < limit {
+        if let Some(seed_asin) = seed_audible_asin(seed) {
+            match search_similar_products(&http, &region, seed_asin, SIMILAR_TITLES).await {
+                Ok(products) => {
+                    for p in products {
+                        by_asin.push(p, || similar_origin(&seed.title));
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!(error = %err, "audible similar titles lookup failed");
+                }
+            }
+        }
+    }
+
     // More read by the same narrator, in the seed's genres only.
     if by_asin.len() < limit {
         if let Some(narrator) = primary_person(seed.narrators.as_deref()) {
@@ -413,27 +468,8 @@ pub async fn expand_candidates(
         }
     }
 
-    // When the seed is an Audible ASIN (or product_id looks like one) and we
-    // still have room, add the titles Audible's listeners also enjoyed. A
-    // keyword search on the seed's title matched words, not books (*The Great
-    // Hunt* brought *Turkey Hunting for Kids*).
-    if by_asin.len() < limit {
-        if let Some(seed_asin) = seed_audible_asin(seed) {
-            match search_similar_products(&http, &region, seed_asin, SIMILAR_TITLES).await {
-                Ok(products) => {
-                    for p in products {
-                        by_asin.push(p, || similar_origin(&seed.title));
-                    }
-                }
-                Err(err) => {
-                    tracing::debug!(error = %err, "audible similar titles lookup failed");
-                }
-            }
-        }
-    }
-
-    // Keep the order the sources were asked in (series, author, narrator,
-    // similar titles), so the cut drops the weakest signals first.
+    // Keep the order the sources were asked in (series, author, similar
+    // titles, narrator), so the cut drops the weakest signals first.
     Ok(by_asin.into_hits(limit))
 }
 
