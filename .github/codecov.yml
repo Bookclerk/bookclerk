@@ -102,6 +102,15 @@ component_management:
     - component_id: daemon
       name: daemon
       paths: [crates/bookclerkd/]
+    - component_id: daemon-crates
+      name: daemon crates
+      paths:
+        - crates/bookclerkd-core/
+        - crates/bookclerkd-auth/
+        - crates/bookclerkd-works/
+        - crates/bookclerkd-media/
+        - crates/bookclerkd-node/
+        - crates/bookclerkd-link/
     - component_id: cli
       name: CLI
       paths: [crates/bookclerk-cli/]

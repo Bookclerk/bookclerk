@@ -27,7 +27,7 @@ ok() {
   echo "ok: $*"
 }
 
-for toml in crates/bookclerk-cli/Cargo.toml crates/bookclerkd/Cargo.toml crates/bookclerk-plugin-host/Cargo.toml; do
+for toml in crates/bookclerk-cli/Cargo.toml crates/bookclerkd/Cargo.toml crates/bookclerkd-*/Cargo.toml crates/bookclerk-plugin-host/Cargo.toml; do
   if grep -n 'bundled-plugins' "$toml" >/dev/null; then
     fail "$toml still declares bundled-plugins (in-process product path)"
   else
@@ -49,7 +49,7 @@ for host in bookclerk-cli bookclerkd bookclerk-plugin-host; do
 done
 
 if grep -RIn --include='*.rs' 'DirectNativeDiagnostic\|direct_native_diagnostic' \
-  crates/bookclerk-cli/src crates/bookclerkd/src >/dev/null 2>&1; then
+  crates/bookclerk-cli/src crates/bookclerkd/src crates/bookclerkd-*/src >/dev/null 2>&1; then
   fail "product binaries mention DirectNativeDiagnostic"
 else
   ok "bookclerk / bookclerkd do not select DirectNativeDiagnostic"
@@ -112,7 +112,7 @@ else
 fi
 
 if grep -RIn --include='*.rs' 'register_builtin_sources\|register_builtin_integrations' \
-  crates/bookclerk-plugin-host crates/bookclerk-cli crates/bookclerkd >/dev/null 2>&1; then
+  crates/bookclerk-plugin-host crates/bookclerk-cli crates/bookclerkd crates/bookclerkd-* >/dev/null 2>&1; then
   fail "register_builtin_* in-process registration reappeared"
 else
   ok "no in-process register_builtin_* on hosts"

@@ -1,0 +1,114 @@
+//! The taste profiles a node keeps for the subjects asked about lately
+//! ([`ProfileCache`], held by [`crate::work_vectors::WorkVectors`]). The
+//! taste radar that reads and fills it lives in the daemon.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+
+use bookclerk_discover::SemanticProfile;
+use bookclerk_library::VectorSpace;
+use tokio::sync::Mutex;
+
+use crate::work_vectors::WorkMatrix;
+
+/// Subjects whose profiles are kept with the titles of their works.
+const PROFILE_CACHE_ENTRIES: usize = 32;
+
+/// One subject's profile as this node reads it: with the matrix its
+/// works' vectors are looked up in and the titles of those works.
+#[doc(hidden)]
+pub struct KeptProfile {
+    /// The subject's key.
+    pub subject: String,
+    /// The importance the profile's axes were weighed by
+    /// ([`weighing_key`]), or `None` for the profile as stored: the radar
+    /// shows raw fit, a search orders by the weighed one.
+    pub weighing: Option<String>,
+    /// The matrix the works were read against. A rebuilt matrix (new
+    /// vectors, another space, another library store) is another `Arc`.
+    pub matrix: Arc<WorkMatrix>,
+    /// The profile.
+    pub profile: SemanticProfile,
+    /// The title of each work on an axis that has a vector in `matrix`.
+    pub titles: HashMap<String, String>,
+}
+
+impl KeptProfile {
+    /// How well a vector of `space` fits the taste as a whole
+    /// ([`bookclerk_discover::BookFit::aggregate`]).
+    ///
+    /// # Returns
+    ///
+    /// `None` when the vector cannot be measured against the profile
+    /// (another space, another length) or the profile has no axes: the
+    /// fit is then unknown, not zero.
+    pub fn fit(&self, space: &VectorSpace, vector: &[f32]) -> Option<f32> {
+        if self.profile.axes.is_empty() {
+            return None;
+        }
+        self.profile
+            .fit(space, vector)
+            .ok()
+            .map(|fit| fit.aggregate)
+    }
+
+    /// The space the profile's vectors belong to, as a library space.
+    pub fn space(&self) -> VectorSpace {
+        VectorSpace {
+            model: self.profile.space.model.clone(),
+            revision: self.profile.space.revision.clone(),
+            packs: self.profile.space.packs.clone(),
+        }
+    }
+}
+
+/// The profiles of the subjects asked about lately, oldest first.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct ProfileCache {
+    /// The kept profiles.
+    kept: Mutex<VecDeque<Arc<KeptProfile>>>,
+}
+
+impl ProfileCache {
+    /// Forgets every subject's profile.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) async fn clear(&self) {
+        self.kept.lock().await.clear();
+    }
+
+    /// The profile kept for `subject`, when it is `revision` read
+    /// against `matrix`.
+    pub async fn get(
+        &self,
+        subject: &str,
+        weighing: Option<&str>,
+        revision: &str,
+        matrix: &Arc<WorkMatrix>,
+    ) -> Option<Arc<KeptProfile>> {
+        self.kept
+            .lock()
+            .await
+            .iter()
+            .find(|kept| {
+                kept.subject == subject
+                    && kept.weighing.as_deref() == weighing
+                    && kept.profile.revision == revision
+                    && Arc::ptr_eq(&kept.matrix, matrix)
+            })
+            .cloned()
+    }
+
+    /// Keeps `profile` in place of the subject's earlier one of the same
+    /// weighing, forgetting the oldest beyond [`PROFILE_CACHE_ENTRIES`].
+    pub async fn put(&self, profile: Arc<KeptProfile>) {
+        let mut kept = self.kept.lock().await;
+        kept.retain(|earlier| {
+            earlier.subject != profile.subject || earlier.weighing != profile.weighing
+        });
+        while kept.len() >= PROFILE_CACHE_ENTRIES {
+            kept.pop_front();
+        }
+        kept.push_back(profile);
+    }
+}

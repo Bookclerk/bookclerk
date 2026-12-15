@@ -38,9 +38,7 @@ use tracing::{debug, warn};
 
 use crate::api::AppState;
 
-/// Longest a query waits for the other nodes' answers. A replica that has
-/// to page out writes to its bucket first, so this allows for a slow one.
-pub(crate) const FAN_OUT_DEADLINE: Duration = Duration::from_secs(8);
+pub(crate) use bookclerkd_core::route_budgets::FAN_OUT_DEADLINE;
 /// Most other replicas one query asks (three tables each fill
 /// `maxObservabilityQueryExtraTables`); the rest are named partial.
 pub(crate) const MAX_REPLICAS: usize = 32;

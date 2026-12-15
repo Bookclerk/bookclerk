@@ -34,7 +34,7 @@ paths = [
 e2e = "workerd-runtime"
 
 [[embed]]
-package = "bookclerkd"
+package = "bookclerkd-core"
 paths = ["assets/brand/svg/bookclerk-logo.svg"]
 
 # The schemas stay beside bookclerk-plugin-abi, where the SDK generators and
@@ -898,6 +898,7 @@ paths = [
     "crates/bookclerk-desktop/**",
     "crates/bookclerk-window-policy/**",
     "crates/bookclerkd/src/embedded.rs",
+    "crates/bookclerkd-core/src/embedded.rs",
     "crates/bookclerkd/src/lib.rs",
     "crates/bookclerkd/Cargo.toml",
 ]

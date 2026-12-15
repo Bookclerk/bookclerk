@@ -248,22 +248,7 @@ pub(crate) async fn files_dir(state: &AppState) -> Option<PathBuf> {
     cfg.paths.as_ref().map(|p| p.files_dir.clone())
 }
 
-/// SHA-256 Gravatar digest when `email` is non-empty.
-pub(crate) fn gravatar_hash_for(email: Option<&str>) -> Option<String> {
-    email
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(bookclerk_library::gravatar_hash)
-}
-
-/// Wire `avatar_source` (`auto` when the column is unset).
-pub(crate) fn avatar_source_wire(source: Option<&str>) -> String {
-    source
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| String::from("auto"))
-}
+pub(crate) use bookclerkd_core::avatars::{avatar_source_wire, gravatar_hash_for};
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// JSON body after `PATCH /api/auth/profile`.

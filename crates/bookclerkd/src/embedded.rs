@@ -571,13 +571,7 @@ impl OwnedCredential {
     }
 }
 
-/// Marks a request the window handed to the router. The window refuses
-/// pages from other origins itself, before routing, so the cookie CSRF
-/// check (`csrf::require_csrf_for_cookie_api`), which compares `Origin` with
-/// `integrations.public_origin`, does not apply. Only the embedded host can
-/// set it: it is a request extension, not a header.
-#[derive(Debug, Clone, Copy)]
-pub struct WindowRequest;
+pub use bookclerkd_core::embedded::WindowRequest;
 
 /// Routes one request through `app` under the embedded policy.
 ///
