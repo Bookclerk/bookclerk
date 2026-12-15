@@ -142,6 +142,7 @@ pub struct TailException {
 }
 
 #[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
 mod tests {
     use super::*;
 
