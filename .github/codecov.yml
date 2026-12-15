@@ -27,7 +27,7 @@ coverage:
 # Generated files, the same list as `generated` in
 # scripts/coverage_areas.toml (a test keeps them equal).
 ignore:
-  - crates/bookclerk-plugin-abi/src/generated.rs
+  - crates/bookclerk-plugin-abi-wire/src/generated.rs
   - crates/bookclerk-workerd/src/pin.rs
   - packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_abi.py
   - packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_wire.py
@@ -93,6 +93,8 @@ component_management:
         - crates/bookclerk-workerd/
         - crates/bookclerk-plugin-host/
         - crates/bookclerk-plugin-abi/
+        - crates/bookclerk-plugin-abi-sql/
+        - crates/bookclerk-plugin-abi-wire/
         - crates/bookclerk-db-exec/
         - crates/bookclerk-media-worker/
         - crates/bookclerk-mp4/

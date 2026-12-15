@@ -5,7 +5,7 @@
 //! A host that writes the library asks the adapter, per request, to publish
 //! a [`SubscriptionChannel`] when the request's transaction commits and one
 //! of the listed statements changed a row ([`DbCommitNotice`]). Every other
-//! host on the same database that [`subscribe`](crate::AdapterDatabaseSession::subscribe)d
+//! host on the same database that subscribed (`AdapterDatabaseSession.subscribe`)
 //! to that channel hears it on its next `awaitNotifications`
 //! ([`DbNotifications`]). PostgreSQL realizes this with `LISTEN`/`NOTIFY`.
 //!
