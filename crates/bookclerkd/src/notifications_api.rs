@@ -37,6 +37,8 @@ use serde::{Deserialize, Serialize};
 use crate::api::AppState;
 use crate::auth::UserCaller;
 use crate::http_error::ErrorMessage;
+#[cfg(test)]
+use bookclerkd_core::route_budgets::is_deliverability_path;
 
 /// An error answer: a status and a JSON body, or the session-check refusal.
 type ApiError = axum::response::ErrorResponse;
@@ -754,28 +756,11 @@ pub(crate) async fn post_channel_test(
 
 /// Longest the deliverability route waits for the notifier, queueing
 /// included: the ABI's `deliverabilityCheckDeadlineMs` plus a margin, inside
-/// the route's own limit ([`DELIVERABILITY_ROUTE_BUDGET`]).
+/// the route's own limit
+/// ([`bookclerkd_core::route_budgets::DELIVERABILITY_ROUTE_BUDGET`]).
 const DELIVERABILITY_DEADLINE: std::time::Duration = std::time::Duration::from_millis(
     bookclerk_plugin_abi::DELIVERABILITY_CHECK_DEADLINE_MS as u64 + 5_000,
 );
-
-/// The request limit of the deliverability route, for `api_timeout_for_path`.
-pub(crate) const DELIVERABILITY_ROUTE_BUDGET: std::time::Duration =
-    std::time::Duration::from_millis(
-        bookclerk_plugin_abi::DELIVERABILITY_CHECK_DEADLINE_MS as u64 + 10_000,
-    );
-
-/// Whether `path` is the deliverability route
-/// (`/api/notifications/notifiers/{id}/deliverability`).
-///
-/// # Arguments
-///
-/// * `path` - A request path.
-pub(crate) fn is_deliverability_path(path: &str) -> bool {
-    path.strip_prefix("/api/notifications/notifiers/")
-        .and_then(|rest| rest.strip_suffix("/deliverability"))
-        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
-}
 
 /// How a deliverability check or piece of advice came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]

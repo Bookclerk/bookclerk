@@ -3489,98 +3489,18 @@ fn conflict(current_revision: i64) -> Response {
         .into_response()
 }
 
-/// HTTP status for a library error, by its variant.
-pub(crate) fn library_status(err: &bookclerk_library::LibraryError) -> StatusCode {
-    use bookclerk_library::LibraryError;
-    match err {
-        LibraryError::Conflict(_) => StatusCode::CONFLICT,
-        LibraryError::Forbidden(_) => StatusCode::FORBIDDEN,
-        LibraryError::Invalid(_) | LibraryError::InvalidEmail => StatusCode::BAD_REQUEST,
-        LibraryError::NotFound(_) => StatusCode::NOT_FOUND,
-        LibraryError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-        LibraryError::LimitExceeded(_) => StatusCode::UNPROCESSABLE_ENTITY,
-        _ => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-}
+pub use bookclerkd_core::config_authority::events_error;
 
-/// Maps a library configuration error onto an HTTP status.
-pub(crate) fn events_error(err: bookclerk_library::LibraryError) -> Response {
-    (library_status(&err), Json(ErrorMessage::new(err))).into_response()
-}
-
-#[cfg(test)]
-mod library_status_tests {
-    #![allow(clippy::missing_docs_in_private_items)]
-
-    use super::library_status;
-    use axum::http::StatusCode;
-    use bookclerk_library::LibraryError;
-
-    /// A negotiated cap the client can narrow its request under is a client
-    /// condition, not an outage the SPA should retry.
-    #[test]
-    fn limit_exceeded_is_unprocessable_not_unavailable() {
-        let limit = bookclerk_plugin_abi::LimitExceeded::new("maxResultBytes", 262_144, 300_000);
-        assert_eq!(
-            library_status(&LibraryError::LimitExceeded(limit)),
-            StatusCode::UNPROCESSABLE_ENTITY
-        );
-        assert_eq!(
-            library_status(&LibraryError::Unavailable("busy".into())),
-            StatusCode::SERVICE_UNAVAILABLE
-        );
-    }
-}
-
-/// In-memory daemon state for control-plane publication tests.
+/// In-memory daemon state for control-plane publication tests, with this
+/// daemon's hooks ([`bookclerkd_core::test_support::control_plane_test_state`]).
 #[cfg(test)]
 pub(crate) fn control_plane_test_state(
     store: LibraryStore,
     config: bookclerk_config::Config,
 ) -> AppState {
-    use std::sync::OnceLock;
-
-    use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
-
-    AppState {
-        config: Arc::new(RwLock::new(config)),
-        library: Arc::new(RwLock::new(store)),
-        database_registry: Arc::new(RwLock::new(
-            bookclerk_plugin_host::DatabaseRegistry::default(),
-        )),
-        job_notify: Arc::new(Notify::new()),
-        capacity: Arc::new(crate::library_link::capacity::CapacityShares::new()),
-        job_runtime: Arc::new(RwLock::new(())),
-        work_lock: Mutex::new(()),
-        discover_gate: Arc::new(Semaphore::new(1)),
-        work_vectors: Arc::default(),
-        integrations: Arc::new(RwLock::new(
-            bookclerk_integrations::IntegrationRegistry::new(),
-        )),
-        sources: Arc::new(RwLock::new(bookclerk_source::SourceRegistry::new())),
-        destinations: Arc::new(RwLock::new(
-            bookclerk_plugin_host::DestinationRegistry::default(),
-        )),
-        auth: Arc::new(RwLock::new(Arc::new(crate::auth::OperatorAuthState::new(
-            "test-token".into(),
-            1,
-            false,
-            1,
-            1,
-        )))),
-        reload_lock: Mutex::new(()),
-        listen_reload: Arc::new(Notify::new()),
-        last_bound_listen: RwLock::new(None),
-        tray: RwLock::new(None),
-        tray_handoff: Mutex::new(None),
-        deployment_runtime: OnceLock::new(),
-        node_api_tls_bound: std::sync::OnceLock::new(),
-        in_window: std::sync::OnceLock::new(),
-        catalog_lease: Default::default(),
-        library_swaps: tokio::sync::watch::Sender::new(0),
-        covers: Arc::new(crate::covers::CoverService::detached()),
-        samples: Arc::new(crate::samples::SampleService::detached()),
-    }
+    let state = bookclerkd_core::test_support::control_plane_test_state(store, config);
+    crate::daemon_hooks::install(&state);
+    state
 }
 
 #[cfg(test)]

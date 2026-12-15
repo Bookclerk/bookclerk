@@ -913,7 +913,7 @@ class FullSuiteTests(unittest.TestCase):
         for path, package in (
             ("fuzz/corpus/mp4_parse/regression_x.m4b", "bookclerk-mp4"),
             ("fuzz/corpus/sql_lower/regression_x.sql", "bookclerk-db-exec"),
-            ("fuzz/corpus/sql_parse/x.sql", "bookclerk-plugin-abi"),
+            ("fuzz/corpus/sql_parse/x.sql", "bookclerk-plugin-abi-sql"),
             ("fuzz/corpus/granted_http/x.http", "bookclerk-workerd"),
             ("fuzz/corpus/egress_policy/x.bin", "bookclerk-plugin-manifest"),
         ):
@@ -2174,7 +2174,7 @@ class EnvelopeTests(unittest.TestCase):
     def test_compiled_envelope_packages_select_the_job_without_a_full_suite(self) -> None:
         sources = [
             "crates/bookclerk-db-exec/src/lower.rs",
-            "crates/bookclerk-plugin-abi/src/sql_types.rs",
+            "crates/bookclerk-plugin-abi-sql/src/sql_types.rs",
             "crates/bookclerk-library/src/store.rs",
             "crates/bookclerk-library/src/store/lock_retry.rs",
             "crates/bookclerk-plugins/platform/database-sqlite/src/sqlite.rs",

@@ -786,7 +786,7 @@ pub(crate) async fn post_ingress(
             // next pass; a slow guest start must not hold the request.
             let reconcile = Arc::clone(&state);
             bookclerk_config::task::spawn(async move {
-                if let Err(err) = crate::config_authority::reconcile_deployments(&reconcile).await {
+                if let Err(err) = crate::hooks::reconcile_deployments(&reconcile).await {
                     tracing::warn!(error = %err, "deployment reconcile after an ingress change failed");
                 }
             });

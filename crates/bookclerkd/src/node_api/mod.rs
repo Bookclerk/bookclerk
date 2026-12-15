@@ -48,7 +48,7 @@ mod host_results;
 mod host_window;
 pub(crate) mod offers;
 pub mod tls;
-pub mod transport;
+pub use bookclerkd_core::node_transport as transport;
 pub(crate) mod uploads;
 mod wakes;
 mod work;
@@ -56,13 +56,10 @@ pub mod ws;
 #[cfg(test)]
 mod ws_tests;
 
-use std::net::SocketAddr;
 use std::sync::Arc;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
@@ -75,10 +72,7 @@ use bookclerk_control_plane::{
 use bookclerk_library::LibraryError;
 use serde::{Deserialize, Serialize};
 
-use self::transport::{
-    classify_transport, refused_response, ConnInfo, ListenerKind, LocalAddr, TransportConfig,
-    TransportDecision,
-};
+pub(crate) use bookclerkd_core::node_gate::check_transport;
 
 use crate::api::AppState;
 use crate::auth::UserCaller;
@@ -438,28 +432,6 @@ pub async fn delete_node_invite(
     }))
 }
 
-/// What the server recorded about the connection a request arrived on.
-async fn connection_info(state: &Arc<AppState>, parts: &mut Parts) -> ConnInfo {
-    // The extractor (not a bare extension read) so a missing peer stays
-    // `None` and tests' `MockConnectInfo` is honored.
-    let peer = <ConnectInfo<SocketAddr> as axum::extract::FromRequestParts<Arc<AppState>>>::from_request_parts(parts, state)
-        .await
-        .ok()
-        .map(|ConnectInfo(addr)| addr);
-    ConnInfo {
-        peer,
-        local: parts
-            .extensions
-            .get::<LocalAddr>()
-            .map(|LocalAddr(addr)| *addr),
-        listener: parts
-            .extensions
-            .get::<ListenerKind>()
-            .copied()
-            .unwrap_or(ListenerKind::Plain),
-    }
-}
-
 /// The node API routes, before state and layers: each request carries its
 /// own credential (a link secret, a node signature or an upload token), so
 /// they sit outside the cookie and operator auth layers.
@@ -513,48 +485,6 @@ where
             crate::api::api_timeout_middleware,
         ))
         .with_state(state)
-}
-
-/// Checks that the node API is mounted ([`tls::node_api_mounted`], and the
-/// owner origin is still the one the TLS listener started for), then
-/// runs [`classify_transport`]. Answers 404 `node_api_unmounted` while a
-/// TLS mode has no certificate, or 403 `transport_insecure` when the
-/// connection is refused.
-pub(crate) async fn check_transport(
-    state: &Arc<AppState>,
-    parts: &mut Parts,
-    what: &'static str,
-) -> Result<(), Response> {
-    let conn = connection_info(state, parts).await;
-    let decision = {
-        let cfg = state.config.read().await;
-        let gate = parts.extensions.get::<tls::NodeApiGate>();
-        let live_origin = bookclerk_node_proto::canonical_origin(
-            &crate::origin::effective_origin_from_config(&cfg, None),
-        );
-        if !tls::node_api_mounted(cfg.daemon.node_api.mode, gate)
-            || gate.is_some_and(|gate| !gate.origin_matches(live_origin.as_deref()))
-        {
-            return Err((
-                StatusCode::NOT_FOUND,
-                Json(crate::http_error::ErrorMessage::new("node_api_unmounted")),
-            )
-                .into_response());
-        }
-        classify_transport(&conn, &parts.headers, &TransportConfig::from_config(&cfg))
-    };
-    match decision {
-        TransportDecision::Allowed(_) => Ok(()),
-        TransportDecision::Refused(reason) => {
-            tracing::warn!(
-                peer = ?conn.peer,
-                reason = reason.as_str(),
-                what,
-                "node API request refused: insecure transport"
-            );
-            Err(refused_response(reason))
-        }
-    }
 }
 
 /// JSON for one host credential; public keys only.
@@ -859,8 +789,6 @@ pub(crate) mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use axum::routing::{delete, get};
-    use bookclerk_config::Config;
-    use bookclerk_control_plane::bootstrap_control_plane;
     use http_body_util::BodyExt;
     use serde_json::{json, Value};
     use tower::ServiceExt;
@@ -1009,7 +937,8 @@ pub(crate) mod tests {
             .with_state(Arc::clone(state))
     }
 
-    /// A bootstrapped single-node library and its daemon state.
+    /// A bootstrapped single-node library and its daemon state, with this
+    /// daemon's hooks ([`bookclerkd_core::test_support::test_state`]).
     pub(crate) async fn test_state(
         files: &tempfile::TempDir,
     ) -> (Arc<crate::api::AppState>, bookclerk_library::LibraryStore) {
@@ -1021,31 +950,9 @@ pub(crate) mod tests {
         files: &tempfile::TempDir,
         config_toml: &str,
     ) -> (Arc<crate::api::AppState>, bookclerk_library::LibraryStore) {
-        let files_path = files.path();
-        std::fs::write(files_path.join("config.toml"), config_toml).unwrap();
-        let db = bookclerk_plugin_database_sqlite::open(&files_path.join("library.db"))
-            .await
-            .unwrap();
-        bookclerk_library::apply_host_schema(&db).await.unwrap();
-        let store = bookclerk_library::LibraryStore::from_connection(db);
-        bootstrap_control_plane(
-            &store,
-            files_path,
-            &files_path.join("cache"),
-            None,
-            &Config::default(),
-        )
-        .await
-        .unwrap();
-        let config = Config::load(
-            Some(files_path.to_path_buf()),
-            Some(files_path.join("config.toml")),
-        )
-        .unwrap();
-        let state = Arc::new(crate::config_authority::control_plane_test_state(
-            store.clone(),
-            config,
-        ));
+        let (state, store) =
+            bookclerkd_core::test_support::test_state_with(files, config_toml).await;
+        crate::daemon_hooks::install(&state);
         (state, store)
     }
 

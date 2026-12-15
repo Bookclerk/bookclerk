@@ -1350,7 +1350,7 @@ These run outside `CI Gate`:
   `node-domexception`, which reaches them only through wrangler's
   Cloudflare SDK, with an `effectiveUntil` review date.
 - **SQL-v1 property** (`.github/workflows/sql-v1-proptest.yml`) runs a
-  longer `proptest` suite (`PROPTEST_CASES=256`) on `bookclerk-plugin-abi`
+  longer `proptest` suite (`PROPTEST_CASES=256`) on `bookclerk-plugin-abi-sql`
   and `bookclerk-db-exec`: grammar-aware sqlite admission, plus a
   PostgreSQL 16 differential (normalized `DbValue` / `DbErrorClass`). It
   runs on `workflow_dispatch` and weekly. Pull-request CI keeps the modest

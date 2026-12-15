@@ -295,7 +295,7 @@ async fn take(
     } else {
         crate::jobs::TakeFor::Job(&session.job_id)
     };
-    let taken = crate::jobs::take_offered_copy(
+    let taken = crate::hooks::take_offered_copy(
         state,
         library,
         &session.upload_id,

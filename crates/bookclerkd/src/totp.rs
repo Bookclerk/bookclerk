@@ -252,65 +252,9 @@ async fn require_user(
         .ok_or(StatusCode::UNAUTHORIZED)?)
 }
 
-/// Whether this host requires a passkey or TOTP for password login.
-pub(crate) async fn require_second_factor(state: &AppState) -> bool {
-    state.config.read().await.daemon.auth.require_second_factor
-}
-
-/// True for the routes a user who still has to enroll a second factor may
-/// use: signing out, reading and editing their own account, and the
-/// enrollment routes themselves. [`enrollment_blocks`] never refuses them,
-/// and the OpenAPI document leaves the `mfa_enrollment_required` refusal
-/// off them.
-///
-/// # Arguments
-///
-/// * `path` - The request path, as the router matched it.
-pub(crate) fn enrollment_exempt(path: &str) -> bool {
-    path == "/api/auth/logout"
-        || path == "/api/portal/logout"
-        || path == "/api/auth/me"
-        || path == "/api/auth/password"
-        || path == "/api/preferences"
-        || path.starts_with("/api/auth/totp")
-        || path.starts_with("/api/auth/passkeys")
-        || path == "/api/auth/recovery-codes"
-        || path.starts_with("/api/auth/sessions")
-        || path.starts_with("/api/auth/profile")
-}
-
-/// True when a portal caller must enroll TOTP or a passkey before using the library.
-///
-/// # Arguments
-///
-/// * `state` - Reads `daemon.auth.require_second_factor`.
-/// * `library` - Counts passkeys / TOTP flag.
-/// * `user_id` - First-party user on the portal session.
-/// * `path` - Request path; enroll/logout routes are allowed.
-pub(crate) async fn enrollment_blocks(
-    state: &AppState,
-    library: &LibraryStore,
-    user_id: i64,
-    path: &str,
-) -> bool {
-    if !require_second_factor(state).await {
-        return false;
-    }
-    if enrollment_exempt(path) {
-        return false;
-    }
-    let Ok(Some(user)) = library.get_user(user_id).await else {
-        return false;
-    };
-    if user.totp_enabled {
-        return false;
-    }
-    library
-        .count_webauthn_credentials(user_id)
-        .await
-        .unwrap_or(0)
-        == 0
-}
+pub(crate) use bookclerkd_core::second_factor::{
+    enrollment_blocks, enrollment_exempt, require_second_factor,
+};
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// Password accepted, but an authenticator-app code is needed before a session is issued.

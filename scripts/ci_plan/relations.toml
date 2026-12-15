@@ -34,8 +34,17 @@ paths = [
 e2e = "workerd-runtime"
 
 [[embed]]
-package = "bookclerkd"
+package = "bookclerkd-core"
 paths = ["assets/brand/svg/bookclerk-logo.svg"]
+
+# The schemas stay beside bookclerk-plugin-abi, where the SDK generators and
+# docs name them; the wire crate's build script compiles them with capnpc.
+[[embed]]
+package = "bookclerk-plugin-abi-wire"
+paths = [
+    "crates/bookclerk-plugin-abi/schema/plugin.capnp",
+    "crates/bookclerk-plugin-abi/schema/plugin_host.capnp",
+]
 
 # The vendored tokenizer sources the crate's build script compiles.
 [[embed]]
@@ -122,9 +131,12 @@ paths = ["scripts/check-db-plugin-isolation.py"]
 # (docs/adr/untrusted-input-fuzzing.md). A corpus directory with no entry
 # here is unclassified and runs the full suite.
 [[test_input]]
+package = "bookclerk-plugin-abi-sql"
+paths = ["fuzz/corpus/sql_parse/**"]
+
+[[test_input]]
 package = "bookclerk-plugin-abi"
 paths = [
-    "fuzz/corpus/sql_parse/**",
     "fuzz/corpus/abi_decode/**",
     "fuzz/oracles/commit_reply.rs",
     "fuzz/corpus/abi_roundtrip/**",
@@ -894,6 +906,7 @@ paths = [
     "crates/bookclerk-desktop/**",
     "crates/bookclerk-window-policy/**",
     "crates/bookclerkd/src/embedded.rs",
+    "crates/bookclerkd-core/src/embedded.rs",
     "crates/bookclerkd/src/lib.rs",
     "crates/bookclerkd/Cargo.toml",
 ]

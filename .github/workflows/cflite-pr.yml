@@ -18,6 +18,8 @@ on:
       - "fuzz/**"
       - "crates/bookclerk-mp4/**"
       - "crates/bookclerk-plugin-abi/**"
+      - "crates/bookclerk-plugin-abi-sql/**"
+      - "crates/bookclerk-plugin-abi-wire/**"
       - "crates/bookclerk-db-exec/**"
       - "crates/bookclerk-plugin-manifest/**"
       - "crates/bookclerk-workerd/**"
