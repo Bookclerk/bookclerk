@@ -81,7 +81,8 @@ impl DownloadOptions {
     }
 }
 
-/// The title a scan record describes: its scan fields and its listing.
+/// The title a scan record describes: its scan fields, its listing and the
+/// store's synopsis.
 ///
 /// The listing is `None` when the record fails listing validation (the
 /// library then derives the title's listing from its scan fields); see
@@ -108,11 +109,13 @@ pub fn scanned_title(plugin_id: &str, book: abi::ScanBook) -> Option<ScannedTitl
         }
     };
     let is_explicit = bookclerk_storefront::abi::explicitness_to_flag(book.explicitness);
+    let description = book.description.clone();
     let book = scan_book_to_new(plugin_id, book)?;
     Some(ScannedTitle {
         book,
         listing,
         is_explicit,
+        description,
     })
 }
 
@@ -231,6 +234,22 @@ mod tests {
             };
             assert!(scan_book_to_new("echo", book).is_none());
         }
+    }
+
+    #[test]
+    fn scanned_title_carries_the_stores_synopsis() {
+        let book = abi::ScanBook {
+            account_id: "a".into(),
+            product_id: "p".into(),
+            title: "T".into(),
+            description: Some("<p>Darrow is a Red.</p>".into()),
+            ..audio_book()
+        };
+        let title = scanned_title("echo", book).expect("audiobook title");
+        assert_eq!(
+            title.description.as_deref(),
+            Some("<p>Darrow is a Red.</p>")
+        );
     }
 
     #[test]

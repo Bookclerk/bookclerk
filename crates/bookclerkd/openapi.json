@@ -67729,6 +67729,33 @@
           }
         }
       },
+      "EditionIdentifierJson": {
+        "type": "object",
+        "description": "One identifier of an edition.",
+        "required": [
+          "scheme",
+          "value"
+        ],
+        "properties": {
+          "scheme": {
+            "$ref": "#/components/schemas/IdentifierSchemeJson",
+            "description": "The identifier's scheme."
+          },
+          "value": {
+            "type": "string",
+            "description": "The normalised value: an ISBN-13, an upper-case ASIN, an OpenLibrary id.",
+            "example": "1004032994"
+          },
+          "marketplace": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The marketplace an ASIN belongs to.",
+            "example": "us"
+          }
+        }
+      },
       "EditionJson": {
         "type": "object",
         "description": "One edition of a work.",
@@ -67741,7 +67768,8 @@
           "media_kind",
           "title",
           "acquire_status",
-          "listings"
+          "listings",
+          "identifiers"
         ],
         "properties": {
           "id": {
@@ -67827,6 +67855,13 @@
               "$ref": "#/components/schemas/ListingJson"
             },
             "description": "The edition's store listings."
+          },
+          "identifiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditionIdentifierJson"
+            },
+            "description": "The edition's identifiers. A listing's product id has no scheme of\nits own (an Audible ASIN can be all digits), so a client names an\nedition's ASIN and ISBN from these."
           }
         }
       },
@@ -69163,6 +69198,16 @@
             "example": "2026-11-14T09:30:00.000000Z"
           }
         }
+      },
+      "IdentifierSchemeJson": {
+        "type": "string",
+        "description": "Scheme of an edition identifier (`edition_identifiers.scheme`).",
+        "enum": [
+          "isbn",
+          "asin",
+          "openlibrary_edition",
+          "openlibrary_work"
+        ]
       },
       "ImpersonateRequest": {
         "type": "object",

@@ -42,6 +42,7 @@ function edition(id: string, extra: Partial<Edition> = {}): Edition {
         ],
       },
     ],
+    identifiers: [{ scheme: "asin", value: "B002V1OF70", marketplace: "us" }],
     ...extra,
   };
 }
@@ -90,6 +91,7 @@ describe("titleDetailFromWork", () => {
               holdings: [],
             },
           ],
+          identifiers: [{ scheme: "isbn", value: "9780441013593", marketplace: null }],
         }),
         edition("audio", { acquire_status: "acquired", cover_path: "/api/covers/t" }),
       ]),
@@ -121,6 +123,35 @@ describe("titleDetailFromWork", () => {
         { source: "libro", product_id: "9780441013593" },
       ],
     });
+  });
+
+  it("names ASIN and ISBN from the stored identifiers, not the product id's shape", () => {
+    // Audible sells some editions under an all-digit ASIN, the shape of an
+    // ISBN-10: it is an ASIN only.
+    const numericAsin = edition("audio", {
+      listings: [
+        {
+          id: "l",
+          plugin_key: "audible",
+          marketplace: "us",
+          product_id: "1004032994",
+          url: null,
+          holdings: [],
+        },
+      ],
+      identifiers: [{ scheme: "asin", value: "1004032994", marketplace: "us" }],
+    });
+    const detail = titleDetailFromWork(work([numericAsin]), "not_acquired");
+    expect(detail.asin).toBe("1004032994");
+    expect(detail.isbn).toBeNull();
+    expect(detail.product_id).toBe("1004032994");
+    // An older server sends no identifiers: nothing is guessed.
+    const older = titleDetailFromWork(
+      work([edition("audio", { identifiers: undefined })]),
+      "not_acquired",
+    );
+    expect(older.asin).toBeNull();
+    expect(older.isbn).toBeNull();
   });
 
   it("names each store edition once, and at most sixteen", () => {
@@ -159,7 +190,7 @@ describe("titleDetailFromWork", () => {
   it("leaves unknown fields empty", () => {
     const detail = titleDetailFromWork(
       {
-        ...work([edition("e", { abridgement: "unknown", listings: [] })]),
+        ...work([edition("e", { abridgement: "unknown", listings: [], identifiers: [] })]),
         authors: [],
         state: null,
       },

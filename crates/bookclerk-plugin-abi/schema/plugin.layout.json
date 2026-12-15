@@ -19272,7 +19272,7 @@
       "name": "ScanBook",
       "file": "plugin.capnp",
       "dataWords": 3,
-      "pointerCount": 14,
+      "pointerCount": 15,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -19476,6 +19476,15 @@
             "name": "Explicitness"
           },
           "offset": 8
+        },
+        {
+          "name": "description",
+          "codeOrder": 20,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 14
         }
       ]
     },

@@ -3219,6 +3219,13 @@ export interface ScanBook {
   genres: GenreLabel[];
   /** Whether the storefront marks the edition explicit (adult) content. */
   explicitness: Explicitness;
+  /**
+   * The store's synopsis of the title (its publisher summary), as the store
+   * gives it (it may hold simple HTML), when known. The host keeps it on the
+   * listing and fills the work's description with it when the work has none.
+   * Omitted when absent (wire zero value).
+   */
+  description?: string;
 }
 
 /**
