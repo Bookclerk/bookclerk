@@ -29,4 +29,6 @@ pub use live::{
     exec_bumped_via, live_revisions, read_topic_counter, sea_exec, sea_probe, Bump, LiveRevision,
     LiveRevisions, LiveTopic,
 };
-pub use paging::{read_paged, read_shrinking, read_shrinking_with_tail, result_page};
+pub use paging::{
+    identifiers_of, read_paged, read_shrinking, read_shrinking_with_tail, result_page,
+};

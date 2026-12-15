@@ -2,9 +2,11 @@
   "name": "@bookclerk/bucket-store",
   "version": "0.1.0",
   "private": true,
-  "description": "Build-time S3 bucket library for Bookclerk's R2 and S3 destination plugins: the SigV4 signer, the object store and the S3 XML readers",
+  "description": "Build-time AWS library for Bookclerk's R2, S3 and CloudWatch plugins: the SigV4 signer, the AWS credential chain, the object store and the S3 XML readers",
   "type": "module",
   "exports": {
+    "./aws-config": "./src/aws-config.ts",
+    "./aws-credentials": "./src/aws-credentials.ts",
     "./body": "./src/body.ts",
     "./hash": "./src/hash.ts",
     "./s3-xml": "./src/s3-xml.ts",

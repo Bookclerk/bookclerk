@@ -14,11 +14,12 @@ use crate::generated::{
     LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaDownloadParams,
     MetadataChapters, MetadataChaptersParams, MetadataEditions, MetadataEditionsParams,
     MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
-    MetadataLookupParams, MetadataRecord, MetadataSearchParams, NotifyRaiseParams, NotifyRaised,
-    NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch,
-    ObservabilityHotReply, ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery,
-    ObservabilityRows, OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk,
-    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
+    MetadataLookupParams, MetadataPassages, MetadataPassagesParams, MetadataRecord,
+    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
+    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
+    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
+    OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
+    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
     QualityOffersResult, ReadFeedParams, RefreshCredentialsParams, RefreshCredentialsResult,
     RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
     SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame, SocketInfo,
@@ -1151,6 +1152,18 @@ pub trait MetadataProvider {
     /// as knowing no editions.
     async fn editions(&self, _params: MetadataEditionsParams) -> Result<MetadataEditions> {
         Err(PluginError::unsupported("editions"))
+    }
+
+    /// Free-licensed text about the work `params.identifiers` name, such as
+    /// an encyclopedia article's plot summary, in the asked languages. The
+    /// host embeds it into the work's narrative vector and keeps only the
+    /// vector, the source URL and the revision.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`; the host then asks no further.
+    async fn passages(&self, _params: MetadataPassagesParams) -> Result<MetadataPassages> {
+        Err(PluginError::unsupported("passages"))
     }
 }
 

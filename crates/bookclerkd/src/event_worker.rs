@@ -47,7 +47,9 @@ const WAKE_PENDING_PAGE: u64 = 32;
 
 #[cfg(test)]
 use bookclerkd_core::event_worker::CatalogLease;
-pub use bookclerkd_core::event_worker::{delivery_span, note_batched_delivery, MEMBERSHIP_CHANGED};
+pub use bookclerkd_core::event_worker::MEMBERSHIP_CHANGED;
+#[cfg(test)]
+use bookclerkd_core::event_worker::{delivery_span, note_batched_delivery};
 
 /// Recovers committed changes whose best-effort wake was lost. The deployment
 /// backstop already read these inputs. An unchanged pass performs no catalog

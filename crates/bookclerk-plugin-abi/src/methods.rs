@@ -60,6 +60,7 @@ pub const METHOD_NAMES: &[&str] = &[
     search::NAME,
     chapters::NAME,
     editions::NAME,
+    passages::NAME,
     download_media::NAME,
     parse::NAME,
     render::NAME,
@@ -245,6 +246,15 @@ pub mod chapters {
 pub mod editions {
     /// Wire method name `"editions"`.
     pub const NAME: &str = "editions";
+}
+
+/// Free-licensed text about one work, such as an encyclopedia plot summary
+/// (Cap'n Proto `MetadataProvider.passages`).
+///
+/// Params: [`crate::MetadataPassagesParams`]. Result: [`crate::MetadataPassages`].
+pub mod passages {
+    /// Wire method name `"passages"`.
+    pub const NAME: &str = "passages";
 }
 
 /// Cover image bodies streamed into a host sink (Cap'n Proto

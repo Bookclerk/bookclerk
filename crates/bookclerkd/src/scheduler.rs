@@ -1,6 +1,6 @@
 //! Periodic scan / auto-acquire / listening-sync / copy-retry /
-//! destination-sync / quality-upgrade / intake-sweep / edition-lookup-sweep
-//! scheduler (queue producers).
+//! destination-sync / quality-upgrade / intake-sweep / edition-lookup-sweep /
+//! passage-lookup-sweep scheduler (queue producers).
 
 use bookclerk_config::task::{fail_pass, pass_span};
 use std::sync::Arc;
@@ -25,6 +25,7 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
     crate::webhooks::spawn_origin_publisher(state.clone());
     spawn_intake_sweep_loop(state.clone());
     spawn_edition_lookup_sweep_loop(state.clone());
+    spawn_passage_lookup_sweep_loop(state.clone());
     crate::catalog_fill::spawn_fill_loop(state.clone());
     spawn_discover_refresh_loop(state);
 }
@@ -85,6 +86,29 @@ fn spawn_edition_lookup_sweep_loop(state: Arc<AppState>) {
                 }
             }
             .instrument(pass_span("scheduler.edition_lookup_sweep"))
+            .await;
+        }
+    });
+}
+
+/// Every half hour, admits a passage lookup on this node when works are
+/// due for their plot summaries, a metadata provider is deployed and this
+/// node serves a text embedding model.
+fn spawn_passage_lookup_sweep_loop(state: Arc<AppState>) {
+    bookclerk_config::task::spawn_service("scheduler.passage_lookup_sweep", async move {
+        loop {
+            tokio::time::sleep(jittered_delay(crate::passage_lookup::PASSAGE_SWEEP)).await;
+            async {
+                match crate::passage_lookup::sweep_passage_lookups(&state).await {
+                    Ok(false) => {}
+                    Ok(true) => info!("passage lookup enqueued by the sweep"),
+                    Err(err) => {
+                        fail_pass();
+                        warn!(error = %err, "passage lookup sweep failed");
+                    }
+                }
+            }
+            .instrument(pass_span("scheduler.passage_lookup_sweep"))
             .await;
         }
     });

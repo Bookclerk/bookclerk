@@ -945,8 +945,9 @@ def _workerd_guest_commands(ctx: "Context") -> list[Command]:
     """Type-check, rebuild and test every first-party workerd guest.
 
     The guests type-check against the TypeScript SDK, so it is built first.
-    The shared bucket library (``packages/bucket-store``) gets its own link
-    to the SDK before the tests run.
+    The shared bucket and cloud telemetry libraries
+    (``packages/bucket-store``, ``packages/cloud-telemetry``) get their own
+    links to the SDK before the tests run.
     Each guest's shipped ``modules/`` is emitted from ``src/`` by its build;
     a committed tree that differs from a fresh build is drift. The unit tests
     of all guests run in one ``node --test`` from the repository root, so one
@@ -979,15 +980,16 @@ def _workerd_guest_commands(ctx: "Context") -> list[Command]:
         ]
     if not dirs:
         return cmds
-    # The shared bucket library links the SDK itself, so the guests' tests,
-    # which load it from its own folder, find the same SDK.
-    cmds.append(
-        Command(
-            "npm ci (bucket-store)",
-            ["npm", "ci"],
-            cwd=str(ctx.workspace / "packages" / "bucket-store"),
+    # The shared libraries link the SDK themselves, so the guests' tests,
+    # which load them from their own folders, find the same SDK.
+    for library in ("bucket-store", "cloud-telemetry"):
+        cmds.append(
+            Command(
+                f"npm ci ({library})",
+                ["npm", "ci"],
+                cwd=str(ctx.workspace / "packages" / library),
+            )
         )
-    )
     kit_env: dict[str, str] = {}
     if any(_declares_database(guest) for guest in dirs):
         kit_build, kit_env = _db_testkit(ctx)
@@ -1013,6 +1015,7 @@ def _workerd_guest_commands(ctx: "Context") -> list[Command]:
                 "--test-coverage-include=crates/bookclerk-plugins/*/*/src/**",
                 "--test-coverage-include=packages/email/src/**",
                 "--test-coverage-include=packages/bucket-store/src/**",
+                "--test-coverage-include=packages/cloud-telemetry/src/**",
                 *reporters,
                 *tests,
             ],

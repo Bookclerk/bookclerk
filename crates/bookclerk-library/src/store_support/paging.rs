@@ -6,8 +6,12 @@
 //! plugin refuses for its bytes. The store and the control plane both use
 //! them.
 
-use sea_orm::{EntityTrait, QueryOrder, QuerySelect};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use bookclerk_node_proto::{LookupIdentifier, LookupScheme, MAX_LOOKUP_IDENTIFIERS};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+
+use crate::entities::{edition_identifiers, editions, expressions, work_identifiers};
 use crate::error::{LibraryError, Result};
 use crate::store::LibraryStore;
 
@@ -170,4 +174,135 @@ where
             Err(err) => return Err(err),
         }
     }
+}
+
+/// Binds a [`read_chunked_all`] statement may carry besides its `ids`: the
+/// query's other filters and the page's limit and offset.
+pub const PAGED_FIXED_BINDS: usize = 8;
+
+/// `read_chunked` for a key that can match several rows (a work's
+/// expressions, an edition's identifiers, a product's listings): each chunk
+/// is read a database result page at a time, so one key with more rows
+/// than `maxResultRows` is still read in full.
+///
+/// # Errors
+///
+/// Returns the read error.
+pub async fn read_chunked_all<E, F>(
+    store: &LibraryStore,
+    ids: &[String],
+    query: F,
+) -> Result<Vec<E::Model>>
+where
+    E: EntityTrait,
+    F: Fn(Vec<String>) -> sea_orm::Select<E>,
+{
+    let fits = |part: &[String]| {
+        crate::store_support::sea_exec(&query(part.to_vec()))
+            .map(|statement| store.admits_read(&statement))
+            .unwrap_or(true)
+    };
+    let mut out = Vec::new();
+    let mut rest = ids;
+    while !rest.is_empty() {
+        let mut width = in_chunk(store, PAGED_FIXED_BINDS).min(rest.len());
+        while width > 1 && !fits(&rest[..width]) {
+            width /= 2;
+        }
+        let (part, tail) = rest.split_at(width);
+        out.extend(read_paged(store, query(part.to_vec()), None).await?);
+        rest = tail;
+    }
+    Ok(out)
+}
+
+/// The identifiers each of `work_ids` is asked about by: its editions'
+/// ASINs, ISBNs and OpenLibrary edition ids and its OpenLibrary work id,
+/// strong ones first, at most [`MAX_LOOKUP_IDENTIFIERS`] per work.
+pub async fn identifiers_of(
+    store: &LibraryStore,
+    work_ids: &[String],
+) -> Result<BTreeMap<String, Vec<LookupIdentifier>>> {
+    let expressions = read_chunked_all(store, work_ids, |part| {
+        expressions::Entity::find().filter(expressions::Column::WorkId.is_in(part))
+    })
+    .await?;
+    let work_of_expression: HashMap<String, String> =
+        expressions.into_iter().map(|x| (x.id, x.work_id)).collect();
+    let expression_ids: Vec<String> = work_of_expression.keys().cloned().collect();
+    let editions = read_chunked_all(store, &expression_ids, |part| {
+        editions::Entity::find().filter(editions::Column::ExpressionId.is_in(part))
+    })
+    .await?;
+    let work_of_edition: HashMap<String, String> = editions
+        .into_iter()
+        .filter_map(|e| {
+            work_of_expression
+                .get(&e.expression_id)
+                .map(|w| (e.id, w.clone()))
+        })
+        .collect();
+    let edition_ids: Vec<String> = work_of_edition.keys().cloned().collect();
+    let mut found: BTreeMap<String, BTreeSet<(u8, LookupIdentifier)>> = BTreeMap::new();
+    for row in read_chunked_all(store, &edition_ids, |part| {
+        edition_identifiers::Entity::find()
+            .filter(edition_identifiers::Column::EditionId.is_in(part))
+    })
+    .await?
+    {
+        let Some(scheme) = LookupScheme::parse(&row.scheme) else {
+            continue;
+        };
+        let Some(work) = work_of_edition.get(&row.edition_id) else {
+            continue;
+        };
+        let identifier = LookupIdentifier {
+            scheme,
+            value: row.value,
+            marketplace: if scheme.is_scoped() {
+                row.marketplace
+            } else {
+                String::new()
+            },
+        };
+        let rank = u8::from(row.strength != "strong");
+        found
+            .entry(work.clone())
+            .or_default()
+            .insert((rank, identifier));
+    }
+    for row in read_chunked_all(store, work_ids, |part| {
+        work_identifiers::Entity::find().filter(work_identifiers::Column::WorkId.is_in(part))
+    })
+    .await?
+    {
+        let Some(scheme) = LookupScheme::parse(&row.scheme) else {
+            continue;
+        };
+        if scheme != LookupScheme::OpenlibraryWork {
+            continue;
+        }
+        let identifier = LookupIdentifier {
+            scheme,
+            value: row.value,
+            marketplace: String::new(),
+        };
+        found
+            .entry(row.work_id)
+            .or_default()
+            .insert((0, identifier));
+    }
+    Ok(found
+        .into_iter()
+        .map(|(work, ids)| {
+            let ids: Vec<LookupIdentifier> = ids
+                .into_iter()
+                .map(|(_, id)| id)
+                .filter(LookupIdentifier::is_well_formed)
+                .take(MAX_LOOKUP_IDENTIFIERS)
+                .collect();
+            (work, ids)
+        })
+        .filter(|(_, ids)| !ids.is_empty())
+        .collect())
 }

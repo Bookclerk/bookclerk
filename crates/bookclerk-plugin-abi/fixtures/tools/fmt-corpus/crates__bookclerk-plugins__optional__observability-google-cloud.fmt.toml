@@ -1,0 +1,73 @@
+api_version = 3
+id = "google_cloud"
+name = "Google Cloud Observability"
+version = "0.1.0"
+logo = "https://www.google.com/s2/favicons?domain=cloud.google.com&sz=128"
+runtime = "workerd"
+entrypoints = ["observabilityDestination"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 5000
+subrequests = 3
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[vars]
+
+[[settings]]
+key = "credentials"
+label = "Service account key"
+type = "secret"
+description = "The service account's JSON key file, pasted whole. It needs the Cloud Telemetry Writer role (roles/telemetry.writer) on the project. Leave empty on Compute Engine, GKE or Cloud Run to use the instance's service account."
+
+[[settings]]
+key = "project_id"
+label = "Project ID"
+type = "string"
+description = "The Google Cloud project to write to. Defaults to the key's project; required without a key."
+
+[[settings]]
+key = "quota_project"
+label = "Quota project"
+type = "string"
+description = "The project billed for the API calls (sent as X-Goog-User-Project). Defaults to the project ID. The account needs the Service Usage Consumer role on it."
+
+[[settings]]
+key = "region"
+label = "Region"
+type = "string"
+description = "Sends to the Telemetry API's regional endpoint for this region (such as europe-west1) instead of the global one, and labels metrics with it."
+
+[secrets]
+
+[observability]
+signals = [
+    "logs",
+    "traces",
+    "metrics",
+]
+encoding = "otlp-protobuf"
+temporality = "cumulative"
+max_batch_bytes = 491520
+max_batch_records = 200
+max_record_bytes = 262144
+flush_interval = 10
+
+[capabilities.network]
+mode = "outbound"
+domains = [
+    "telemetry.googleapis.com",
+    "*.rep.googleapis.com",
+    "oauth2.googleapis.com",
+    "169.254.169.254:80",
+]
+address_cidrs = ["169.254.169.254/32"]

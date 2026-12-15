@@ -32,6 +32,16 @@ pub enum IntegrationError {
     /// Operator-facing error text with no structured code.
     #[error("{0}")]
     Message(String),
+
+    /// The plugin's service asked to be called less often (ABI
+    /// `rate_limited`).
+    #[error("rate limited: {message}")]
+    RateLimited {
+        /// Operator-facing explanation from the plugin.
+        message: String,
+        /// How long the service asked to be left alone, when it said.
+        retry_after: Option<std::time::Duration>,
+    },
 }
 
 impl IntegrationError {

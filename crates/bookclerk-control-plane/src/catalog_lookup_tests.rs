@@ -4,7 +4,9 @@
 //! library keeps only answers that land on a stored edition of the asked
 //! work, as `branch:<node>` listings that later answers can expire.
 
-use bookclerk_node_proto::{Availability, CatalogMetadata, LookupAnswer, LookupEdition};
+use bookclerk_node_proto::{
+    Availability, CatalogMetadata, LookupAnswer, LookupEdition, LookupIdentifier,
+};
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, PaginatorTrait};
 
 use super::*;

@@ -8036,7 +8036,14 @@ pub use taste_request::{
     AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
 };
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
-pub use vectors::{NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_TEXT, VECTOR_KIND_WORK};
+pub use vectors::{
+    NewVector, SpaceCoverage, StampedVector, VectorSpace, VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT,
+    VECTOR_KIND_WORK,
+};
+pub use work_passages::{
+    passage_backoff, PassageSource, PassageWork, WorkPassageOutcome, PASSAGE_BASE_BACKOFF,
+    PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
+};
 pub(crate) mod job_queue;
 
 mod lock_retry;
@@ -8058,6 +8065,7 @@ mod recovery_codes_tests;
 mod recovery_requests_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod work_passages;
 
 /// The `portal_sessions.kind` a clerk sign-in of `scope` is stored as.
 fn card_session_kind(scope: bookclerk_node_proto::ClerkScope) -> crate::models::PortalSessionKind {

@@ -156,6 +156,8 @@ paths = [
     "fuzz/oracles/feed_reply.rs",
     "fuzz/corpus/metadata_editions_reply/**",
     "fuzz/oracles/metadata_editions_reply.rs",
+    "fuzz/corpus/metadata_passages_reply/**",
+    "fuzz/oracles/metadata_passages_reply.rs",
     "fuzz/corpus/fetch_format/**",
     "fuzz/oracles/fetch_format.rs",
     "fuzz/corpus/fetch_resume/**",
@@ -769,8 +771,15 @@ checks = ["workerd_guests"]
 
 [[check_input]]
 # The shared bucket library (`@bookclerk/bucket-store`) is bundled into the
-# R2 and S3 guests and tested by the R2 guest's suite.
+# R2, S3 and CloudWatch guests and tested by the R2 and S3 guests' suites.
 paths = ["packages/bucket-store/**"]
+checks = ["workerd_guests"]
+
+[[check_input]]
+# The shared cloud telemetry library (`@bookclerk/cloud-telemetry`) is
+# bundled into the CloudWatch, Google Cloud and Azure Monitor guests and
+# tested by the Google Cloud guest's suite.
+paths = ["packages/cloud-telemetry/**"]
 checks = ["workerd_guests"]
 
 [[check_input]]
@@ -939,9 +948,9 @@ paths = [
     "crates/bookclerk-library/tests/envelope_seed.rs",
     "crates/bookclerk-library/src/store/library_index.rs",
     "crates/bookclerkd/src/api.rs",
-    "crates/bookclerkd/src/library_works.rs",
-    "crates/bookclerkd/src/library_index.rs",
-    "crates/bookclerkd/src/search_index.rs",
+    "crates/bookclerkd-works/src/library_works.rs",
+    "crates/bookclerkd-works/src/library_index.rs",
+    "crates/bookclerkd-works/src/search_index.rs",
     "crates/bookclerk-search/src/index_dir.rs",
     "crates/bookclerk-search/src/works.rs",
 ]

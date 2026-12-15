@@ -338,6 +338,17 @@ pub async fn queue_limits(state: &AppState) -> (i64, i64) {
     )
 }
 
+/// The queue limits a notification send job is admitted under: the live
+/// `[jobs]` ones ([`queue_limits`]).
+#[doc(hidden)]
+pub async fn notify_queue_limits(state: &AppState) -> bookclerk_library::NotifyQueueLimits {
+    let (max_pending, max_attempts) = queue_limits(state).await;
+    bookclerk_library::NotifyQueueLimits {
+        max_pending,
+        max_attempts,
+    }
+}
+
 /// Admit a library scan through the scan planner. Does not spawn a
 /// per-request task.
 ///

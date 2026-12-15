@@ -19,6 +19,11 @@ default = []
 [dependencies]
 anyhow.workspace = true
 bookclerkd-core.workspace = true
+bookclerkd-auth.workspace = true
+bookclerkd-link.workspace = true
+bookclerkd-media.workspace = true
+bookclerkd-node.workspace = true
+bookclerkd-works.workspace = true
 # `ws`: the branch-node socket at /api/node/v1/connect.
 axum = { workspace = true, features = ["ws"] }
 matchit.workspace = true
@@ -82,13 +87,8 @@ async-trait.workspace = true
 bytes.workspace = true
 rand.workspace = true
 zeroize.workspace = true
-reqwest.workspace = true
 url.workspace = true
-webauthn-rs.workspace = true
 totp-rs.workspace = true
-qrcode.workspace = true
-jsonwebtoken.workspace = true
-openidconnect.workspace = true
 svg-hush.workspace = true
 # Node API TLS listener (`[daemon.node_api] mode = "acme" | "self_signed"`):
 # TLS-ALPN-01 certificates from Let's Encrypt, served with rustls on aws-lc
@@ -119,6 +119,11 @@ libc = "0.2"
 
 [dev-dependencies]
 bookclerkd-core = { workspace = true, features = ["test-support"] }
+bookclerkd-auth = { workspace = true, features = ["test-support"] }
+bookclerkd-link = { workspace = true, features = ["test-support"] }
+bookclerkd-media = { workspace = true, features = ["test-support"] }
+bookclerkd-node = { workspace = true, features = ["test-support"] }
+bookclerkd-works = { workspace = true, features = ["test-support"] }
 async-trait.workspace = true
 bookclerk-keystore.workspace = true
 bytes.workspace = true
@@ -139,6 +144,9 @@ tokio = { workspace = true, features = ["test-util"] }
 # Same version axum's `ws` feature uses: a host-side client for socket tests.
 tokio-tungstenite = "0.30"
 tower = { version = "0.5", features = ["util"] }
+openidconnect.workspace = true
+qrcode.workspace = true
+webauthn-rs.workspace = true
 # Capture log output (tracing events and bridged `log` records, as the
 # daemon's subscriber does) in the node socket's no-secrets-in-logs test.
 tracing-log = "0.2"
@@ -149,7 +157,7 @@ wiremock.workspace = true
 webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
 # Checks every example in the OpenAPI document against its schema; no
 # remote references, so no resolver features.
-jsonschema = { version = "0.64.0", default-features = false }
+jsonschema = { version = "0.65.0", default-features = false }
 
 [lints]
 workspace = true

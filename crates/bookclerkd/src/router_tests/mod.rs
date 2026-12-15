@@ -3,6 +3,39 @@
 //! sends requests through it stays in `bookclerkd` while the code it covers
 //! moves down; each area's folder names the module it tests.
 
+pub(crate) mod account_mail;
+pub(crate) mod admin_controls;
+pub(crate) mod auth;
+pub(crate) mod branch_requests;
+pub(crate) mod clerk_link;
+mod collections;
+mod discover_jobs;
+pub(crate) mod download_requests;
+mod entity_pages;
+mod follows;
+pub(crate) mod ingress;
+mod library_chapters;
+pub(crate) mod library_link;
+mod library_overrides;
+mod library_works;
 mod live;
+pub(crate) mod local_wake;
+pub(crate) mod master_key_recovery;
+pub(crate) mod node_api;
+pub(crate) mod notifications_api;
+pub(crate) mod oidc;
+pub(crate) mod oidc_rp;
+pub(crate) mod passkeys;
+pub(crate) mod password_reset;
 mod patron_scopes;
+mod playback;
+mod player;
+pub(crate) mod profile;
+pub(crate) mod recovery;
+pub(crate) mod recovery_codes;
 mod request_queue;
+mod samples;
+pub(crate) mod totp;
+pub(crate) mod unsubscribe;
+mod uploads;
+mod work_tags;
