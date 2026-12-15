@@ -74,6 +74,7 @@ boundary extends it.
 | `observability_attribute` | The JSON text and key a query hands a local observability store's `attribute(attributes, key)` SQL function: the value it reads out of the object | `bookclerk-plugin-observability-store::functions::attribute_value` |
 | `observability_query_tables` | The SQL an operator sends to `POST /api/observability/query`, read to choose which store tables the other replicas send their unwritten rows of | `bookclerk-observability::query_tables::store_tables_read` |
 | `observability_settings` | The library's `observability` settings document an operator sends to `PUT /api/config/domains/core.observability`: its tables, options, rates, levels, destination names and routes | `bookclerk-observability::parse_settings` |
+| `content_coding` | A compressed answer an origin sends a native plugin over the socket proxy: the `Content-Encoding` and the gzip, zlib or brotli body, decoded chunk by chunk as it streams in | `bookclerk-plugin-sdk::http::content_coding::Decoder` |
 | `otlp_response` | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers | `bookclerk-plugin-sdk::otlp::otlp_outcome` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
@@ -798,6 +799,15 @@ only that. The others check:
   instance that carries the signal. The shared oracle is
   `fuzz/oracles/observability_settings.rs`, replayed from
   `bookclerk-observability`.
+- **`content_coding`**: a byte choosing the coding (`gzip`, `deflate`,
+  `br` or `X-Gzip`), a byte of chunk size, then the encoded body. The
+  decoder must give the same answer, bytes or failure, whether the body
+  arrives whole or in chunks of that size, and must decode exactly what
+  `flate2`'s or `brotli-decompressor`'s whole-buffer reader decodes when
+  that reader used the whole gzip or zlib body (for `br`, whenever both
+  decode). Bodies that expand past 8 MiB are not compared. The shared
+  oracle is `fuzz/oracles/content_coding.rs`, replayed from
+  `bookclerk-plugin-sdk`.
 - **`otlp_response`**: two bytes of status (little endian, modulo 600),
   a byte choosing the content type, a byte of `Retry-After` length (`0xFF`
   for none) and that header, then the body. The outcome equals a
