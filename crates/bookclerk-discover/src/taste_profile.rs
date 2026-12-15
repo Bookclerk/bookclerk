@@ -48,8 +48,9 @@ pub const MAX_PROFILE_SEEDS: usize = 10_000;
 /// digest, so a release that groups another way builds every profile
 /// again. 2: fine interests by k-means started from the stored ones,
 /// joined into broad groups, where 1 split the 400 heaviest works into at
-/// most six axes.
-const PROFILE_GROUPING: u32 = 3;
+/// most six axes. 4: a broad group lighter than one in twenty of the
+/// taste's weight joins the group it is most like.
+const PROFILE_GROUPING: u32 = 4;
 
 /// Format of the stored profile this release writes and reads. A profile
 /// of another format does not decode and the taste is built again.
@@ -1115,7 +1116,8 @@ impl SemanticProfile {
         self.groups = Vec::new();
         if self.axes.len() > MAX_TASTE_AXES {
             let centres: Vec<Vec<f32>> = self.axes.iter().map(|a| a.centroid.clone()).collect();
-            let labels = broad_split(&centres);
+            let masses: Vec<f64> = self.axes.iter().map(|a| a.mass).collect();
+            let labels = broad_split(&centres, &masses);
             let count = labels.iter().copied().max().map_or(0, |most| most + 1);
             let mut members: Vec<Vec<usize>> = vec![Vec::new(); count];
             for (at, label) in labels.iter().enumerate() {

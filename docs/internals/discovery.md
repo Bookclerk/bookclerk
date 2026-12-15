@@ -1035,9 +1035,15 @@ six.
    the new interest like any other, so it stays.
 6. **Broad groups.** A taste of more than six interests has them joined
    into three to six broad groups by the merge step on where they point.
-   The split kept is the one that holds together best, with an interest
-   alone in its group counting 0. A taste of six interests or fewer is
-   drawn one interest per spoke.
+   In each split, a group holding less than one in twenty of the taste's
+   weight joins the group its interests are most like on average, so a
+   handful of books far from everything else (a few politics books in a
+   library of fiction) does not take a spoke of its own while every other
+   interest shares one. The split kept is the one of at least three groups
+   that holds together best, with an interest alone in its group counting
+   0; when no split keeps three groups of that weight, the splits are
+   compared unjoined. A taste of six interests or fewer is drawn one
+   interest per spoke.
 
 The number of interests so follows from the books and grows with them. A
 small taste with one clear leaning has two, the leaning and the rest,
