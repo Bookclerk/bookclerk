@@ -85,6 +85,20 @@ type = "integer"
 default = 256
 description = "Local disk kept for copies of recent files, so most queries do not wait on the bucket (0 to 3072). It counts toward the plugin's disk grant (512 MiB unless you approved more), so keep it well below that. 0 turns the cache off."
 
+[[settings]]
+key = "query_memory_mib"
+label = "Query memory (MiB)"
+type = "integer"
+default = 256
+description = "Most memory one query may hold for the records it reads (8 to 1024); its sorts and totals may hold half as much again. A query past it is refused and asked to narrow its range. Lower it on a small machine."
+
+[[settings]]
+key = "memory_only"
+label = "Keep records in memory only"
+type = "bool"
+default = false
+description = "Write nothing to the FILES bucket, which then need not be granted: records stay in memory, up to the memory per signal, and the oldest are dropped past it. For a short-lived machine whose files would be thrown away anyway."
+
 [[buckets]]
 binding = "FILES"
 

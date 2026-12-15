@@ -40,6 +40,13 @@ pub struct StoreSettings {
     /// disk grant, so the default leaves room under the host's default
     /// grant of 512 MiB, and it never passes [`MAX_CACHE_MIB`].
     pub cache_mib: u64,
+    /// Most decoded rows one query may hold, in MiB; its operators (sorts,
+    /// joins, aggregates) may hold half as much again.
+    pub query_memory_mib: u64,
+    /// Keep records in memory only: nothing is written to the `FILES`
+    /// bucket (none need be granted), and past `memory_mib` per table the
+    /// oldest records are dropped.
+    pub memory_only: bool,
 }
 
 impl Default for StoreSettings {
@@ -56,6 +63,8 @@ impl Default for StoreSettings {
             metrics_max_mib: 1_024,
             data_points_max_mib: 1_024,
             cache_mib: 256,
+            query_memory_mib: 256,
+            memory_only: false,
         }
     }
 }
@@ -97,6 +106,11 @@ impl StoreSettings {
                 MAX_CAP_MIB,
             ),
             cache_mib: read("cache_mib", defaults.cache_mib, 0, MAX_CACHE_MIB),
+            query_memory_mib: read("query_memory_mib", defaults.query_memory_mib, 8, 1_024),
+            memory_only: document
+                .get("memory_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.memory_only),
         }
     }
 
@@ -127,6 +141,18 @@ impl StoreSettings {
     #[must_use]
     pub fn cache_bytes(&self) -> u64 {
         self.cache_mib.saturating_mul(1024 * 1024)
+    }
+
+    /// Decoded bytes of rows one query may hold.
+    #[must_use]
+    pub fn query_decoded_bytes(&self) -> usize {
+        usize::try_from(self.query_memory_mib.saturating_mul(1024 * 1024)).unwrap_or(usize::MAX)
+    }
+
+    /// Memory one query's operators may hold: half its rows' budget.
+    #[must_use]
+    pub fn query_operator_bytes(&self) -> usize {
+        self.query_decoded_bytes() / 2
     }
 
     /// Memory each table may hold, in bytes.
@@ -162,5 +188,13 @@ mod tests {
         assert_eq!(off.max_bytes(Table::Metrics), Some(2 << 20));
         assert_eq!(off.max_bytes(Table::Logs), Some(MAX_CAP_MIB << 20));
         assert_eq!(off.cache_bytes(), 0);
+        assert_eq!(off.query_decoded_bytes(), 256 << 20);
+        assert!(!off.memory_only);
+        let small = StoreSettings::from_config(br#"{"query_memory_mib":2,"memory_only":true}"#);
+        assert_eq!(small.query_memory_mib, 8);
+        assert_eq!(small.query_operator_bytes(), 4 << 20);
+        assert!(small.memory_only);
+        let not_bool = StoreSettings::from_config(br#"{"memory_only":"yes"}"#);
+        assert!(!not_bool.memory_only);
     }
 }

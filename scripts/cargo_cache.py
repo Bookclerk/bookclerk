@@ -73,6 +73,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Bumped when the cached layout or what a key covers changes meaning.
 KEY_VERSION = "v1"
+# Bumped when what a recording run reports changes (which commands report
+# their units), so caches saved under the old reporting miss exactly and
+# the next build-only run restores one, records what it lacked and saves.
+# Hashed into the contents digest, so the restore prefix still matches.
+RECORDING_REVISION = "2"
 # Environment variables whose values are hashed into every key: Cargo's and
 # rustc's own, and the C toolchain's that build scripts read. The cache
 # step's `env-vars` input names more (CI build plan digests).
@@ -99,6 +104,15 @@ KEY_FILE_PATHSPECS = (
 )
 # Cargo subcommands that take `--message-format`.
 MESSAGE_SUBCOMMANDS = frozenset({"bench", "build", "check", "clippy", "doc", "run", "rustc", "rustdoc", "test"})
+# `cargo nextest` subcommands that build, and the flag that hands them
+# Cargo's message format (nextest's own `--message-format` is its test
+# output's).
+NEXTEST_BUILDING = frozenset({"archive", "bench", "list", "run"})
+NEXTEST_FLAG = "--cargo-message-format"
+# nextest arguments that make `run`, `list` or `bench` use prebuilt tests
+# instead of building (it refuses the Cargo flag beside them); for
+# `archive`, `--archive-file` names the output.
+NEXTEST_PREBUILT = ("--archive-file", "--binaries-metadata")
 # Messages that name a unit's files.
 UNIT_REASONS = frozenset({"compiler-artifact", "build-script-executed"})
 # A unit's directory under `<profile>/build/<package>/`.
@@ -144,6 +158,9 @@ def env_digest(environ: Mapping[str, str], toolchain: str) -> str:
 def contents_digest(files: Mapping[str, bytes], values: Mapping[str, str]) -> str:
     """16-hex digest of what the cache should hold: the key files and listed values.
 
+    ``RECORDING_REVISION`` is hashed in too, so a change to which commands
+    report their units retires caches saved without them.
+
     A change here leaves most cached units valid, so it is only in the full
     key: a run restores the newest cache with the same prefix and Cargo
     rebuilds what changed.
@@ -156,7 +173,7 @@ def contents_digest(files: Mapping[str, bytes], values: Mapping[str, str]) -> st
     Returns:
         The digest.
     """
-    hasher = hashlib.sha256()
+    hasher = hashlib.sha256(f"recording-{RECORDING_REVISION}".encode())
     for name in sorted(files):
         hasher.update(json.dumps(name).encode())
         hasher.update(hashlib.sha256(files[name]).digest())
@@ -438,6 +455,8 @@ def reporting_argv(argv: Sequence[str], aliases: Mapping[str, Sequence[str]]) ->
         if not expansion:
             return None
         sub, rest = expansion[0], expansion[1:] + rest
+    if sub == "nextest":
+        return _nextest_reporting(argv[0], rest)
     if sub not in MESSAGE_SUBCOMMANDS:
         return None
     own = rest[: rest.index("--")] if "--" in rest else rest
@@ -450,6 +469,31 @@ def reporting_argv(argv: Sequence[str], aliases: Mapping[str, Sequence[str]]) ->
     else:
         rest.append(flag)
     return [argv[0], sub, *rest]
+
+
+def _nextest_reporting(cargo: str, rest: list[str]) -> list[str] | None:
+    """A ``cargo nextest`` command with Cargo's JSON messages forwarded.
+
+    nextest builds the tests with Cargo for ``archive``, ``run``, ``list``
+    and ``bench``, and forwards Cargo's JSON messages to stdout when given
+    ``--cargo-message-format``. A run of a prebuilt archive builds nothing.
+
+    Args:
+        cargo: The cargo executable.
+        rest: The arguments after ``nextest``.
+
+    Returns:
+        The command to run, or ``None`` to run it unchanged.
+    """
+    if not rest or rest[0] not in NEXTEST_BUILDING:
+        return None
+    own = rest[: rest.index("--")] if "--" in rest else rest
+    for arg in own:
+        if arg == NEXTEST_FLAG or arg.startswith(f"{NEXTEST_FLAG}="):
+            return None
+        if rest[0] != "archive" and any(arg == p or arg.startswith(f"{p}=") for p in NEXTEST_PREBUILT):
+            return None
+    return [cargo, "nextest", rest[0], f"{NEXTEST_FLAG}={MESSAGE_FORMAT}", *rest[1:]]
 
 
 def run_reporting(argv: Sequence[str], cwd: str | Path, env: Mapping[str, str], workspace: Path = ROOT) -> int:

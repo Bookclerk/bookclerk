@@ -33,6 +33,7 @@ ureq.workspace = true
 
 [dev-dependencies]
 bookclerk-plugin-database-sqlite.workspace = true
+bookclerk-plugin-manifest.workspace = true
 rand.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

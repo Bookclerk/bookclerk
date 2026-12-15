@@ -31,20 +31,26 @@ use datafusion::prelude::{SessionConfig, SessionContext};
 
 use crate::schema::Table;
 
-/// Most memory one query's operators may hold (sorts, joins, aggregates).
-pub const QUERY_MEMORY_BYTES: usize = 128 * 1024 * 1024;
+/// Memory a query's operators may hold under [`run`]: half the default
+/// `query_memory_mib`.
+pub const DEFAULT_OPERATOR_BYTES: usize = 128 * 1024 * 1024;
 
 /// Room left in the reply for the closing bracket.
 const REPLY_SLACK: usize = 16;
 
 /// A session that refuses anything but reads, with the memory cap and
 /// the store's own functions.
-fn session() -> Result<SessionContext, PluginError> {
+///
+/// # Arguments
+///
+/// * `operator_bytes` - Most memory the query's operators (sorts, joins,
+///   aggregates) may hold.
+fn session(operator_bytes: usize) -> Result<SessionContext, PluginError> {
     let config = SessionConfig::new()
         .with_target_partitions(1)
         .with_information_schema(false);
     let runtime = RuntimeEnvBuilder::new()
-        .with_memory_limit(QUERY_MEMORY_BYTES, 1.0)
+        .with_memory_limit(operator_bytes, 1.0)
         .build_arc()
         .map_err(|err| PluginError::internal(format!("query engine: {err}")))?;
     let ctx = SessionContext::new_with_config_rt(config, runtime);
@@ -78,7 +84,8 @@ fn is_dataset_name(name: &str) -> bool {
 /// statement, or names a table that is neither one the store keeps nor a
 /// dataset name.
 fn references(sql: &str) -> Result<(BTreeSet<Table>, BTreeSet<String>), PluginError> {
-    let ctx = session()?;
+    // Only parses: no operator runs.
+    let ctx = session(0)?;
     let state = ctx.state();
     let dialect = state.config().options().sql_parser.dialect;
     let statement = state
@@ -142,7 +149,23 @@ pub async fn run(
     tables: BTreeMap<Table, Vec<RecordBatch>>,
     max_rows: usize,
 ) -> Result<ObservabilityRows, PluginError> {
-    let ctx = session()?;
+    run_within(sql, tables, max_rows, DEFAULT_OPERATOR_BYTES).await
+}
+
+/// [`run`] with its operators (sorts, joins, aggregates) held to at most
+/// `operator_bytes` of memory: the store passes half its
+/// `query_memory_mib` setting.
+///
+/// # Errors
+///
+/// As [`run`]; a query whose operators need more memory is refused.
+pub async fn run_within(
+    sql: &str,
+    tables: BTreeMap<Table, Vec<RecordBatch>>,
+    max_rows: usize,
+    operator_bytes: usize,
+) -> Result<ObservabilityRows, PluginError> {
+    let ctx = session(operator_bytes)?;
     for table in Table::ALL {
         let batches = tables.get(&table).cloned().unwrap_or_default();
         let provider = MemTable::try_new(table.schema(), vec![batches])
