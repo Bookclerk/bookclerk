@@ -97,15 +97,22 @@ async function read(title: string): Promise<ReturnType<typeof plotFact> | null |
       continue;
     }
     if (response.status === 429 || response.status === 503) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => undefined);
       await sleep(retryAfter(response.headers.get("retry-after")));
       continue;
     }
     if (!response.ok) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => undefined);
       return undefined;
     }
-    const text = await bodyOf(response);
+    let text: string | undefined;
+    try {
+      text = await bodyOf(response);
+    } catch {
+      // The body stalled past the timeout or the connection dropped: ask again.
+      await sleep(DEFAULT_WAIT);
+      continue;
+    }
     if (text === undefined) return undefined;
     const reply = parseArticleReply(text);
     if (reply.kind === "retry") {
