@@ -48,6 +48,9 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "webhook",
     "email",
     "otlp",
+    "cloudwatch",
+    "google_cloud",
+    "azure_monitor",
     "store",
 ];
 
