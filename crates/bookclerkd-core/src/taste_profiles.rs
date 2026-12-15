@@ -31,8 +31,8 @@ pub struct KeptProfile {
     pub profile: SemanticProfile,
     /// The title of each work on an axis that has a vector in `matrix`.
     pub titles: HashMap<String, String>,
-    /// Every genre key each of those works carries
-    /// ([`bookclerk_discover::genre_keys`]): what a radar matches the
+    /// Every genre path each of those works carries
+    /// ([`bookclerk_discover::genre_paths`]): what a radar matches the
     /// book's genres against.
     pub genres: HashMap<String, Vec<String>>,
 }

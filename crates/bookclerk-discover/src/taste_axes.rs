@@ -905,39 +905,98 @@ pub fn genre_rungs(genres: &str) -> Vec<GenreRung> {
         .collect()
 }
 
-/// The narrowest of a work's genre labels: those no other label of it
-/// sits under, in the order the line names them.
+/// A work's genre line as ladders of kept rungs, broadest first: each
+/// rung (label as shown, lowercase key), without the empty ones and those
+/// [`names_genre`] refuses. A line without `;` or `>` is one ladder of one
+/// rung per comma-separated label.
+fn genre_ladders(genres: &str) -> Vec<Vec<(String, String)>> {
+    let ladders: Vec<Vec<&str>> = if genres.contains([';', '>']) {
+        genres
+            .split(';')
+            .map(|ladder| ladder.split('>').map(str::trim).collect())
+            .collect()
+    } else {
+        genres.split(',').map(|label| vec![label.trim()]).collect()
+    };
+    ladders
+        .into_iter()
+        .map(|ladder| {
+            ladder
+                .into_iter()
+                .filter_map(|label| {
+                    let key = label.to_lowercase();
+                    (!key.is_empty() && names_genre(&key)).then(|| (phrase_display(label), key))
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|ladder| !ladder.is_empty())
+        .collect()
+}
+
+/// A rung's place in its ladder, as genres are matched: the key of the
+/// kept rung above it, " > ", then its own key; its key alone at the top.
+/// "Adventure" under Science Fiction is not "Adventure" under Westerns.
+fn genre_path(parent: Option<&str>, key: &str) -> String {
+    match parent {
+        Some(parent) => format!("{parent} > {key}"),
+        None => key.to_string(),
+    }
+}
+
+/// The narrowest of a work's genre labels: the last kept rung of each of
+/// its ladders, each once, in the order the line names them, with
+/// `above` the rungs over it in that ladder.
 ///
 /// # Arguments
 ///
 /// * `genres` - As [`genre_rungs`] takes it.
 #[must_use]
 pub fn narrowest_genres(genres: &str) -> Vec<GenreRung> {
-    let rungs = genre_rungs(genres);
+    let mut rungs: Vec<GenreRung> = Vec::new();
+    for mut ladder in genre_ladders(genres) {
+        let Some((label, key)) = ladder.pop() else {
+            continue;
+        };
+        let above: Vec<String> = ladder.into_iter().map(|(_, key)| key).collect();
+        let rung = GenreRung { label, key, above };
+        if !rungs.iter().any(|seen| seen.path() == rung.path()) {
+            rungs.push(rung);
+        }
+    }
     rungs
-        .iter()
-        .filter(|rung| !rungs.iter().any(|other| other.above.contains(&rung.key)))
-        .cloned()
-        .collect()
 }
 
-/// Every genre key a work carries, each rung of each ladder once, without
-/// those that say only that it is a book or fiction.
+impl GenreRung {
+    /// Where the rung sits, as genres are matched: the rung above it, " >
+    /// ", and its key ([`genre_paths`]).
+    #[must_use]
+    pub fn path(&self) -> String {
+        genre_path(self.above.last().map(String::as_str), &self.key)
+    }
+}
+
+/// Every rung of every ladder of a work's genre line as a path (the
+/// rung above it, " > ", its key; its key alone at the top), each once,
+/// without the rungs that say only that it is a book or fiction. What
+/// a radar matches a book's [`narrowest_genres`] against.
 ///
 /// # Arguments
 ///
 /// * `genres` - As [`genre_rungs`] takes it.
 #[must_use]
-pub fn genre_keys(genres: &str) -> Vec<String> {
-    let mut keys: Vec<String> = Vec::new();
-    for rung in genre_rungs(genres) {
-        for key in rung.above.into_iter().chain(std::iter::once(rung.key)) {
-            if !keys.contains(&key) {
-                keys.push(key);
+pub fn genre_paths(genres: &str) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for ladder in genre_ladders(genres) {
+        let mut parent: Option<&str> = None;
+        for (_, key) in &ladder {
+            let path = genre_path(parent, key);
+            if !paths.contains(&path) {
+                paths.push(path);
             }
+            parent = Some(key);
         }
     }
-    keys
+    paths
 }
 
 /// Whether a lowercase genre key says what a book is about: not one of
@@ -1038,11 +1097,14 @@ pub(crate) fn count(count: usize) -> f64 {
 /// winning over a phrase unless the phrase is clearly more distinctive
 /// (`PHRASE_HANDICAP`), and among names about as distinctive as the best
 /// the one with the most words, so a longer phrase wins over the shorter
-/// one inside it. A genre that qualifies gives way to a narrower genre
-/// under it in a store's ladder that qualifies too and carries at least
-/// [`NARROWER_NAME_SHARE`] of its weight in the group, so an axis of
-/// technothrillers is "Technothrillers" and not the "Thriller &
-/// Suspense" a store files them under. A group with nothing distinctive enough is named after its first
+/// one inside it. A genre that qualifies, and that the person's other
+/// works carry at least as much as the group's do, gives way to a
+/// narrower genre under it in a store's ladder that qualifies too and
+/// carries at least [`NARROWER_NAME_SHARE`] of its weight in the group,
+/// so an axis of technothrillers is "Technothrillers" and not the
+/// "Thriller & Suspense" a store files every thriller under, while an
+/// axis of most of the person's mysteries keeps "Mystery, Thriller &
+/// Suspense". A group with nothing distinctive enough is named after its first
 /// work, "Like *title*". No two groups share a name.
 ///
 /// # Arguments
@@ -1191,7 +1253,13 @@ pub fn name_axes(groups: &[Vec<usize>], books: &[AxisBook]) -> Vec<String> {
         let narrowed: Vec<(f64, usize, &str)> = qualified
             .iter()
             .filter(|(_, _, broader)| {
+                // Only a rung as common outside the axis as in it gives
+                // way: one that mostly holds this axis's works already
+                // says what they share ("Mystery, Thriller & Suspense"
+                // for the mysteries, not the "Suspense" most also carry).
+                let shared = broader.total - broader.weights[group] >= broader.weights[group];
                 broader.phrase
+                    || !shared
                     || !qualified.iter().any(|(_, _, narrower)| {
                         !narrower.phrase
                             && narrower.ancestors.contains(&broader.key)
@@ -1720,6 +1788,29 @@ mod tests {
     }
 
     #[test]
+    fn genres_are_matched_by_their_place_in_a_ladder() {
+        let line = "Science Fiction & Fantasy > Science Fiction > Adventure; \
+                    Literature & Fiction > Westerns > Adventure; Fiction";
+        let narrowest: Vec<String> = narrowest_genres(line).iter().map(GenreRung::path).collect();
+        assert_eq!(
+            narrowest,
+            ["science fiction > adventure", "westerns > adventure"]
+        );
+        assert_eq!(
+            genre_paths(line),
+            [
+                "science fiction & fantasy",
+                "science fiction & fantasy > science fiction",
+                "science fiction > adventure",
+                "westerns",
+                "westerns > adventure",
+            ]
+        );
+        // A comma list is a ladder of one rung per label.
+        assert_eq!(genre_paths("Fantasy, Epic, Fiction"), ["fantasy", "epic"]);
+    }
+
+    #[test]
     fn a_narrower_rung_most_of_an_axis_carries_names_it() {
         let ladder = |leaf: &str| {
             format!(
@@ -1735,22 +1826,40 @@ mod tests {
         // Science fiction mysteries of the other axis: science fiction
         // tells the two apart no more than the top rung does.
         for at in 0..4 {
+            let leaf = if at == 0 { "Noir" } else { "Cozy" };
             books.push(book(
                 &format!("Mystery {at}"),
-                "Mystery, Thriller & Suspense > Mystery > Cozy; \
-                 Science Fiction & Fantasy > Science Fiction; \
-                 Literature & Fiction > Literary Fiction",
+                &format!(
+                    "Mystery, Thriller & Suspense > Mystery > {leaf}; \
+                     Science Fiction & Fantasy > Science Fiction; \
+                     Literature & Fiction > Literary Fiction"
+                ),
+                &[],
+                "",
+            ));
+        }
+        // Plain thrillers: the middle rung is as common outside the
+        // technothrillers as in them.
+        for at in 0..8 {
+            books.push(book(
+                &format!("Thriller {at}"),
+                "Mystery, Thriller & Suspense > Thriller & Suspense > Suspense",
                 &[],
                 "",
             ));
         }
         // Six of eight carry the leaf: it names the axis over the rung
-        // every one of them carries.
-        let names = name_axes(&[(0..8).collect(), (8..12).collect()], &books);
+        // every one of them carries and as many others do.
+        let names = name_axes(
+            &[(0..8).collect(), (8..12).collect(), (12..20).collect()],
+            &books,
+        );
         assert_eq!(names[0], "Technothrillers");
-        // A catch-all rung never names an axis, though all of its works
-        // carry it and no other.
-        assert_eq!(names[1], "Cozy");
+        // A rung only this axis's works carry keeps naming it, though a
+        // narrower one under it is carried by all of them; a catch-all
+        // rung never names an axis.
+        assert_eq!(names[1], "Mystery");
+        assert_eq!(names[2], "Suspense");
         let keys: Vec<(String, Vec<String>)> = axis_labels(&ladder("Technothrillers"))
             .into_iter()
             .map(|(_, key, above)| (key, above))

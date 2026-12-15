@@ -1042,17 +1042,7 @@ six.
    interest shares one. The split kept is the one of at least three groups
    that holds together best, with an interest alone in its group counting
    0; when no split keeps three groups of that weight, the splits are
-   compared unjoined. Then each interest moves to the group it is most
-   like by direction and genres together (`regroup_by_labels`): its mean
-   cosine to the group's other interests, by their weight, plus the
-   cosine of its genre profile to theirs. A genre profile counts every
-   rung of every ladder its works carry, by their weight, each rung
-   weighed by how rare it is in the taste (the log of the taste's weight
-   over the weight carrying it), so the rung every book is filed under
-   says nothing. Science-fiction technothrillers point a little nearer
-   mysteries than space opera, but every one of them is shelved under
-   Science Fiction, and they join the science fiction. An interest alone
-   in its group stays. A taste of six interests or fewer is drawn one
+   compared unjoined. A taste of six interests or fewer is drawn one
    interest per spoke.
 
 The number of interests so follows from the books and grows with them. A
@@ -1132,7 +1122,7 @@ read with the genres, series and description its wish holds.
 | Works that count | Only works that carry a name of that kind at all: a work with no genre or series has no say in a genre, one with no description none in a phrase. They must make up half of the axis's weight for that kind of name to be used |
 | Names within 0.05 of the most distinctive | The one with more words, then the more distinctive, then by name |
 | Genre labels | The parts of a work's genre line, split on `;` or `>` when it has either (so "Mystery, Thriller & Suspense" stays one label), else on commas; broad labels such as "Fiction" and catch-alls such as "Literary Fiction" and "Genre Fiction" are left out |
-| A narrower genre | A genre that qualifies gives way to a narrower one under it in a store's ladder (`A > B`) that qualifies too and carries at least two thirds of its weight in the axis: an axis of technothrillers is "Technothrillers", not the "Thriller & Suspense" every one of them is also filed under |
+| A narrower genre | A genre that qualifies, and that the person's other works carry at least as much as the axis's do, gives way to a narrower one under it in a store's ladder (`A > B`) that qualifies too and carries at least two thirds of its weight in the axis: an axis of technothrillers is "Technothrillers", not the "Thriller & Suspense" every thriller is filed under, while an axis holding most of the person's mysteries keeps "Mystery, Thriller & Suspense" |
 | Nothing qualifies | "Like" and the title of the work nearest the axis's centroid |
 
 No two axes of a taste share a name.
@@ -1711,13 +1701,18 @@ the book's own genres. Up to six are picked for the book (`picked`):
    it has interests. A taste of six interests or fewer is a group per
    interest. The book's narrowest genres pick which of a group's
    interests fill its spokes: first those whose works carry one of them
-   (at least a third of the interest's weight), the closest match
-   first, then the heaviest. A taste of science fiction twice as heavy
+   where the book's `position` is above 0, the closest match first,
+   then the heaviest. A genre is matched by its place in the store's
+   ladder (the rung above it and its own, so "Adventure" under Science
+   Fiction is not "Adventure" under Westerns), and an interest carries
+   it when at least a third of its weight does and twice the genre's
+   share of the whole taste, so "Science Fiction" in a reader of science
+   fiction picks nothing. A taste of science fiction twice as heavy
    as its thrillers shows its technothrillers for a technothriller and
    its heaviest thriller interest for anything else.
 2. The other spokes (`book`) are what the book is that those leave out:
    the interest it ranks by on the shelves, then interests that carry
-   its genres.
+   its genres where it sits inside their fit.
 3. Then up to two of the book's narrowest genres that no interest
    carries are spokes of their own (`genre`, id `genre:` and the genre
    in lower case). The book sits on such a spoke in full (`position` and

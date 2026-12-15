@@ -36,7 +36,7 @@ use crate::error::Result;
 use crate::taste_axes::{
     name_axes, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS, MAX_TASTE_AXES, MIN_TASTE_AXES,
 };
-use crate::taste_interests::{broad_split, interests, recency, regroup_by_labels, NEW_SIGNALS};
+use crate::taste_interests::{broad_split, interests, recency, NEW_SIGNALS};
 
 /// The most seed works a profile is built from: the heaviest. Every work
 /// of a taste counts up to it; past it, the lightest are left out.
@@ -51,10 +51,9 @@ pub const MAX_PROFILE_SEEDS: usize = 10_000;
 /// radar and My Taste queue that fetch when they read one. 2: fine interests by k-means started from the stored ones,
 /// joined into broad groups, where 1 split the 400 heaviest works into at
 /// most six axes. 4: a broad group lighter than one in twenty of the
-/// taste's weight joins the group it is most like. 5: an interest moves to
-/// the broad group its genres and direction together are most like
-/// (`regroup_by_labels`), names prefer a narrower genre most of an
-/// interest carries, and catch-all genres name nothing.
+/// taste's weight joins the group it is most like. 5: names prefer a
+/// narrower genre most of an interest carries over a rung as common
+/// outside it, and catch-all genres name nothing.
 const PROFILE_GROUPING: u32 = 5;
 
 /// Format of the stored profile this release writes and reads. A profile
@@ -1167,21 +1166,16 @@ impl SemanticProfile {
     }
 
     /// The profile with its axes joined into broad groups when it has
-    /// more than a radar draws ([`broad_split`] on where they point, then
-    /// [`regroup_by_labels`] with their genres), each group named by
-    /// `name` from its axes' positions.
+    /// more than a radar draws ([`broad_split`] on where they point),
+    /// each group named by `name` from its axes' positions.
     ///
     /// # Arguments
     ///
-    /// * `labels` - Each axis's genre profile, in the order of
-    ///   [`Self::axes`] ([`regroup_by_labels`]); empty to group by where
-    ///   they point alone.
     /// * `name` - The name of each group and the work it is named after,
     ///   given each group's axes as positions in [`Self::axes`], heaviest
     ///   first.
     fn grouped(
         mut self,
-        labels: &[HashMap<String, f64>],
         name: impl FnOnce(&[Vec<usize>]) -> Vec<(String, Option<String>)>,
     ) -> Self {
         self.groups = Vec::new();
@@ -1189,7 +1183,6 @@ impl SemanticProfile {
             let centres: Vec<Vec<f32>> = self.axes.iter().map(|a| a.centroid.clone()).collect();
             let masses: Vec<f64> = self.axes.iter().map(|a| a.mass).collect();
             let split = broad_split(&centres, &masses);
-            let split = regroup_by_labels(&split, &centres, &masses, labels);
             let count = split.iter().copied().max().map_or(0, |most| most + 1);
             let mut members: Vec<Vec<usize>> = vec![Vec::new(); count];
             for (at, label) in split.iter().enumerate() {
@@ -2239,54 +2232,7 @@ pub(crate) fn profile_of_floored(
                 .collect()
         })
         .collect();
-    // Each axis's genres, every rung of every ladder its works carry,
-    // weighed by how rare the label is in the whole taste: the rung every
-    // book is filed under says nothing of which group an axis is like.
-    let carried: Vec<Vec<String>> = books
-        .iter()
-        .map(|book| {
-            book.genres
-                .as_deref()
-                .map(crate::taste_axes::genre_keys)
-                .unwrap_or_default()
-        })
-        .collect();
-    let taste_weight: f64 = books.iter().map(|book| book.weight.max(0.0)).sum();
-    let mut label_weight: HashMap<&str, f64> = HashMap::new();
-    for (keys, book) in carried.iter().zip(&books) {
-        for key in keys {
-            *label_weight.entry(key.as_str()).or_insert(0.0) += book.weight.max(0.0);
-        }
-    }
-    let labels: Vec<HashMap<String, f64>> = works_of
-        .iter()
-        .map(|works| {
-            let total: f64 = works
-                .iter()
-                .filter_map(|at| books.get(*at))
-                .map(|book| book.weight.max(0.0))
-                .sum();
-            let mut profile: HashMap<String, f64> = HashMap::new();
-            if total <= 0.0 {
-                return profile;
-            }
-            for at in works {
-                let (Some(keys), Some(book)) = (carried.get(*at), books.get(*at)) else {
-                    continue;
-                };
-                for key in keys {
-                    let rare = label_weight
-                        .get(key.as_str())
-                        .filter(|carrying| **carrying > 0.0)
-                        .map_or(0.0, |carrying| (taste_weight / carrying).ln().max(0.0));
-                    *profile.entry(key.clone()).or_insert(0.0) +=
-                        book.weight.max(0.0) / total * rare;
-                }
-            }
-            profile
-        })
-        .collect();
-    profile.grouped(&labels, |groups| {
+    profile.grouped(|groups| {
         let works: Vec<Vec<usize>> = groups
             .iter()
             .map(|axes| axes.iter().flat_map(|at| works_of[*at].clone()).collect())
@@ -3212,7 +3158,7 @@ mod tests {
 
     #[test]
     fn many_interests_are_joined_into_broad_groups_by_where_they_point() {
-        let profile = eight_interests().grouped(&[], |groups| {
+        let profile = eight_interests().grouped(|groups| {
             groups
                 .iter()
                 .map(|axes| (format!("Group of {}", axes.len()), None))
@@ -3251,9 +3197,7 @@ mod tests {
             .map(|way| (way.as_slice(), 0.9, 0.5, 1.0))
             .collect();
         let plain = SemanticProfile::measured(&space(), &axes);
-        let profile = plain
-            .clone()
-            .grouped(&[], |_| unreachable!("no group is named"));
+        let profile = plain.clone().grouped(|_| unreachable!("no group is named"));
         assert!(profile.groups.is_empty());
         // A profile without groups is written as it was before groups.
         assert_eq!(profile.revision, plain.revision);
@@ -3272,14 +3216,14 @@ mod tests {
         let name = |groups: &[Vec<usize>]| -> Vec<(String, Option<String>)> {
             groups.iter().map(|_| ("G".to_string(), None)).collect()
         };
-        let earlier = eight_interests().grouped(&[], name);
+        let earlier = eight_interests().grouped(name);
         let mut renamed = eight_interests();
         for axis in &mut renamed.axes {
             axis.id = format!("{}_new", axis.id);
         }
         // Without members nothing continues: the ids stay new, and each
         // group's id follows its heaviest interest's.
-        let built = renamed.grouped(&[], name).continuing(&earlier);
+        let built = renamed.grouped(name).continuing(&earlier);
         for group in &built.groups {
             assert_eq!(group.id, group_id(&built.axes[group.axes[0]].id));
         }

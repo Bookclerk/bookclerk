@@ -98,7 +98,10 @@ const FAR_FROM_ALL =
  * @returns `true` when every score is under the "some overlap" mark.
  */
 function isFarFromAll(axes: TasteRadarAxis[]): boolean {
-  return axes.length > 0 && axes.every((axis) => axis.score < 0.25);
+  // A genre spoke has the book on it in full by definition: it says what
+  // the book is, not how alike it is to the viewer's books.
+  const measured = axes.filter((axis) => axis.picked !== "genre");
+  return measured.length > 0 && measured.every((axis) => axis.score < 0.25);
 }
 
 /**

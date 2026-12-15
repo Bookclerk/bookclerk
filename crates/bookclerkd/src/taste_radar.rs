@@ -305,7 +305,7 @@ async fn kept_profile(
     let mut genres = HashMap::with_capacity(works.len());
     for (id, work) in works {
         let keys = genres_of(&work)
-            .map(bookclerk_discover::genre_keys)
+            .map(bookclerk_discover::genre_paths)
             .unwrap_or_default();
         if !keys.is_empty() {
             genres.insert(id.clone(), keys);
@@ -886,6 +886,10 @@ fn taste_slots(masses: &[f64], caps: &[usize], slots: usize) -> Vec<usize> {
 /// the interest to stand for it on a radar, as (numerator, denominator).
 const CARRIES_GENRE: (f64, f64) = (1.0, 3.0);
 
+/// How many times its share of the whole taste a genre's share of an
+/// interest must be for the interest to stand for it.
+const GENRE_LIFT: f64 = 2.0;
+
 /// Most spokes a radar gives to genres of the book that no interest of
 /// the caller's stands for.
 const GENRE_SPOKES: usize = 2;
@@ -894,7 +898,8 @@ const GENRE_SPOKES: usize = 2;
 pub(crate) struct SpokeGenres<'a> {
     /// The book's narrowest genres ([`bookclerk_discover::narrowest_genres`]).
     pub(crate) book: Vec<bookclerk_discover::GenreRung>,
-    /// Every genre key of each of the caller's works, by work id.
+    /// Every genre path of each of the caller's works, by work id
+    /// ([`bookclerk_discover::genre_paths`]).
     pub(crate) works: &'a HashMap<String, Vec<String>>,
     /// The book's own work, when it is a library work: not counted among
     /// the caller's works that carry one of its genres.
@@ -902,7 +907,7 @@ pub(crate) struct SpokeGenres<'a> {
 }
 
 impl SpokeGenres<'_> {
-    /// The share of `axis`'s weight whose works carry the genre `key`.
+    /// The share of `axis`'s weight whose works carry the genre path `key`.
     fn carried(&self, axis: &ProfileAxis, key: &str) -> f64 {
         let total: f64 = axis.members.iter().map(|m| m.weight.max(0.0)).sum();
         if total <= 0.0 {
@@ -920,13 +925,51 @@ impl SpokeGenres<'_> {
             / total
     }
 
+    /// The share of the whole taste's weight (each work once) whose works
+    /// carry the genre path `key`.
+    fn in_taste(&self, profile: &SemanticProfile, key: &str) -> f64 {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let (mut carrying, mut total) = (0.0_f64, 0.0_f64);
+        for member in profile.axes.iter().flat_map(|axis| axis.members.iter()) {
+            if !seen.insert(member.work_id.as_str()) {
+                continue;
+            }
+            let weight = member.weight.max(0.0);
+            total += weight;
+            if self
+                .works
+                .get(&member.work_id)
+                .is_some_and(|keys| keys.iter().any(|carried| carried == key))
+            {
+                carrying += weight;
+            }
+        }
+        if total > 0.0 {
+            carrying / total
+        } else {
+            0.0
+        }
+    }
+
     /// How much `axis` stands for the book's own genres: the largest share
-    /// of its weight carrying one of them, 0 below [`CARRIES_GENRE`].
-    fn matches(&self, axis: &ProfileAxis) -> f64 {
+    /// of its weight carrying one of them, where that share is at least
+    /// [`CARRIES_GENRE`] and [`GENRE_LIFT`] times the genre's share of the
+    /// whole taste; 0 when none is. A genre most of the taste carries
+    /// ("Science Fiction" in a reader of science fiction) says nothing of
+    /// which of its interests the book belongs to.
+    fn matches(&self, profile: &SemanticProfile, axis: &ProfileAxis) -> f64 {
         self.book
             .iter()
-            .map(|rung| self.carried(axis, &rung.key))
-            .filter(|share| *share * CARRIES_GENRE.1 >= CARRIES_GENRE.0)
+            .map(|rung| {
+                let path = rung.path();
+                let share = self.carried(axis, &path);
+                let common = self.in_taste(profile, &path);
+                if share * CARRIES_GENRE.1 >= CARRIES_GENRE.0 && share >= common * GENRE_LIFT {
+                    share
+                } else {
+                    0.0
+                }
+            })
             .fold(0.0, f64::max)
     }
 }
@@ -954,10 +997,13 @@ fn may_be_spoke(axis: &ProfileAxis) -> bool {
 /// [`TASTE_SPOKES`] are shared out among the broad groups by weight
 /// ([`taste_slots`]; a taste of no more interests than a radar draws is
 /// one interest a group). Each group's spokes are its interests that
-/// carry the book's narrowest genres ([`CARRIES_GENRE`]), the closest
+/// carry the book's narrowest genres, matched by their place in the
+/// store's ladder ([`CARRIES_GENRE`], and [`GENRE_LIFT`] times as much as
+/// the whole taste does) and where the book's position is above 0, the closest
 /// match first, then its heaviest. A spoke is always one interest, never
 /// a whole group, and an interest named after one work only where
-/// [`may_be_spoke`] allows it. The rest, up to
+/// [`may_be_spoke`] allows it (the interest the book ranks by is shown
+/// whatever it is). The rest, up to
 /// [`bookclerk_discover::MAX_TASTE_AXES`], go to the book: the interest
 /// it ranks by, other interests that carry its genres, up to
 /// [`GENRE_SPOKES`] of its genres no interest carries (a spoke of the
@@ -994,10 +1040,20 @@ fn spokes(
         }
     };
     let allowed = |at: &usize| profile.axes.get(*at).is_some_and(may_be_spoke);
+    // An interest stands for the book's genres only where the book is
+    // inside its fit too: one a stray label links it to while the book
+    // sits far below says nothing of the book.
     let matches: Vec<f64> = profile
         .axes
         .iter()
-        .map(|axis| genres.matches(axis))
+        .zip(&interests)
+        .map(|(axis, placed)| {
+            if placed.position > 0.0 {
+                genres.matches(profile, axis)
+            } else {
+                0.0
+            }
+        })
         .collect();
     let caps: Vec<usize> = groups
         .iter()
@@ -1050,9 +1106,10 @@ fn spokes(
         chosen.push((at, rank, axis));
         shown.insert(interest);
     };
-    // The interest the book ranks by.
+    // The interest the book ranks by, even one named after a work the
+    // caller did not finish or rate: it is what places the book on their
+    // shelves, and `ranked_by` names it.
     let ranks_by = (0..interests.len())
-        .filter(allowed)
         .filter(|at| interests[*at].contribution > 0.0)
         .max_by(|a, b| {
             interests[*a]
@@ -1085,9 +1142,9 @@ fn spokes(
         if genre_axes.len() == GENRE_SPOKES || room(&chosen, genre_axes.len()) == 0 {
             break;
         }
+        let path = rung.path();
         let stood_for = profile.axes.iter().any(|axis| {
-            may_be_spoke(axis)
-                && genres.carried(axis, &rung.key) * CARRIES_GENRE.1 >= CARRIES_GENRE.0
+            may_be_spoke(axis) && genres.carried(axis, &path) * CARRIES_GENRE.1 >= CARRIES_GENRE.0
         });
         if stood_for {
             continue;
@@ -1099,7 +1156,7 @@ fn spokes(
             let carries = genres
                 .works
                 .get(&member.work_id)
-                .is_some_and(|keys| keys.contains(&rung.key));
+                .is_some_and(|keys| keys.contains(&path));
             let own = genres.own == Some(member.work_id.as_str());
             if carries && !own && seen.insert(member.work_id.as_str()) {
                 weight += member.weight.max(0.0);
@@ -1932,10 +1989,9 @@ pub(crate) mod tests {
             .map(|work| {
                 (
                     work.to_string(),
-                    vec![
-                        "thriller & suspense".to_string(),
-                        "technothrillers".to_string(),
-                    ],
+                    bookclerk_discover::genre_paths(
+                        "Mystery, Thriller & Suspense > Thriller & Suspense > Technothrillers",
+                    ),
                 )
             })
             .collect();
