@@ -20,7 +20,7 @@ key = "memory_mib"
 label = "Memory per signal (MiB)"
 type = "integer"
 default = 32
-description = "Memory logs, spans and metrics may each hold before they are written early (1 to 1024). If files cannot be written, the oldest records past this are dropped."
+description = "Memory logs, spans, metrics and custom data points may each hold before they are written early (1 to 1024). If files cannot be written, the oldest records past this are dropped."
 
 [[settings]]
 key = "logs_retention_days"
@@ -44,6 +44,13 @@ default = 90
 description = "Days metric data points are kept before their files are deleted."
 
 [[settings]]
+key = "data_points_retention_days"
+label = "Keep custom data points (days)"
+type = "integer"
+default = 90
+description = "Days plugins' custom data points are kept as written (the data_points table and one table per dataset) before their files are deleted."
+
+[[settings]]
 key = "logs_max_mib"
 label = "Most log files (MiB)"
 type = "integer"
@@ -63,6 +70,13 @@ label = "Most metric files (MiB)"
 type = "integer"
 default = 1024
 description = "Space metric files may take in the bucket; past it the oldest hours are deleted first. 0 for no limit."
+
+[[settings]]
+key = "data_points_max_mib"
+label = "Most custom data point files (MiB)"
+type = "integer"
+default = 1024
+description = "Space custom data point files may take in the bucket; past it the oldest hours are deleted first. 0 for no limit."
 
 [[settings]]
 key = "cache_mib"
@@ -93,6 +107,7 @@ signals = [
     "logs",
     "traces",
     "metrics",
+    "data_points",
 ]
 encoding = "otlp-protobuf"
 temporality = "cumulative"

@@ -171,6 +171,7 @@ fn data_points_reach_only_a_sink_that_wants_them() {
         time_unix_nano: 1,
         blobs: Vec::new(),
         doubles: vec![1.0],
+        index: None,
         sample_interval: 1,
     };
     install_sink(None);

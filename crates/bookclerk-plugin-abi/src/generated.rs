@@ -2123,6 +2123,9 @@ pub enum ObservabilitySignal {
     Traces,
     /// Metric data points: built-in metrics and custom metrics.
     Metrics,
+    /// Plugins' custom data points as written (`\[\[metrics.datasets\]\]`),
+    /// unaggregated, for a local store (`\[observability\] store = true`).
+    DataPoints,
 }
 
 impl ObservabilitySignal {
@@ -2133,6 +2136,7 @@ impl ObservabilitySignal {
             Self::Logs => "logs",
             Self::Traces => "traces",
             Self::Metrics => "metrics",
+            Self::DataPoints => "dataPoints",
         }
     }
 
@@ -2143,6 +2147,7 @@ impl ObservabilitySignal {
             "logs" => Some(Self::Logs),
             "traces" => Some(Self::Traces),
             "metrics" => Some(Self::Metrics),
+            "dataPoints" => Some(Self::DataPoints),
             _ => None,
         }
     }
@@ -2154,6 +2159,7 @@ impl From<ObservabilitySignal> for plugin_capnp::ObservabilitySignal {
             ObservabilitySignal::Logs => Self::Logs,
             ObservabilitySignal::Traces => Self::Traces,
             ObservabilitySignal::Metrics => Self::Metrics,
+            ObservabilitySignal::DataPoints => Self::DataPoints,
         }
     }
 }
@@ -2164,6 +2170,7 @@ impl From<plugin_capnp::ObservabilitySignal> for ObservabilitySignal {
             plugin_capnp::ObservabilitySignal::Logs => Self::Logs,
             plugin_capnp::ObservabilitySignal::Traces => Self::Traces,
             plugin_capnp::ObservabilitySignal::Metrics => Self::Metrics,
+            plugin_capnp::ObservabilitySignal::DataPoints => Self::DataPoints,
         }
     }
 }

@@ -142,8 +142,13 @@ The plan lands in six pull requests:
 3. Custom metrics (`[[metrics.datasets]]`). The binding in the ABI and
    all three SDKs, its consent grant, host sampling per index, and the
    aggregation into OTLP metrics with a cap on attribute sets are
-   **done**. Raw per-dataset tables in the local store and a `downloads`
-   dataset from the first-party storefronts follow.
+   **done**. Raw points in the local store are **done**: they travel as
+   a fourth signal, `data_points` (OTLP log records named
+   `bookclerk.data_point`, sent only to stores), and the store keeps them
+   in one `data_points` table that a query can also read per dataset by
+   the dataset's name, as Analytics Engine does. A `downloads` dataset
+   from the first-party storefronts is not done: most storefronts hand
+   the transfer to the host, so they never see a download finish.
 4. Cloud plugins: `cloudwatch`, `google-cloud`, `azure-monitor`.
 5. Other plugins: `loki`, `splunk-hec`, `syslog`, `gelf`.
 6. Tail consumers.

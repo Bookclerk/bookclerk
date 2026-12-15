@@ -69,6 +69,16 @@ impl destination_capnp::Server for ObservabilityDestinationServer {
         write_observability_reply(results.get().init_result(), &outcome)
     }
 
+    async fn data_points(
+        self: Rc<Self>,
+        params: destination_capnp::DataPointsParams,
+        mut results: destination_capnp::DataPointsResults,
+    ) -> capnp::Result<()> {
+        let batch = read_observability_batch(params.get()?.get_batch()?)?;
+        let outcome = self.inner.data_points(batch).await;
+        write_observability_reply(results.get().init_result(), &outcome)
+    }
+
     async fn query(
         self: Rc<Self>,
         params: destination_capnp::QueryParams,
@@ -190,6 +200,25 @@ impl ObservabilityDestination for ObservabilityDestinationClient {
         .map_err(from_capnp)?
     }
 
+    /// Hands one batch of plugins' custom data points to a local store.
+    ///
+    /// # Errors
+    ///
+    /// The plugin's error or the RPC error.
+    async fn data_points(&self, batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+        let mut call = self.client.data_points_request();
+        write_observability_batch(call.get().init_batch(), &batch).map_err(from_capnp)?;
+        let reply = call.send().promise.await.map_err(from_capnp)?;
+        read_observability_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+        .map_err(from_capnp)?
+    }
+
     /// Runs one read-only query on a local store. The rows are the
     /// plugin's: the host checks them with
     /// [`crate::observability::checked_query_rows`] before using them.
@@ -274,6 +303,11 @@ mod tests {
             })
         }
 
+        async fn data_points(&self, batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+            assert_eq!(batch.signal, ObservabilitySignal::DataPoints);
+            Ok(ObservabilityOutcome::Ok)
+        }
+
         async fn hot_rows(
             &self,
             request: ObservabilityHotRequest,
@@ -350,6 +384,18 @@ mod tests {
                     .await
                     .expect_err("no metrics handler");
                 assert_eq!(unsupported.code, PluginErrorCode::Unsupported);
+                assert_eq!(
+                    client
+                        .data_points(batch(ObservabilitySignal::DataPoints, b"points"))
+                        .await
+                        .expect("kept"),
+                    ObservabilityOutcome::Ok
+                );
+                let not_a_store = client_for(Arc::new(Defaults))
+                    .data_points(batch(ObservabilitySignal::DataPoints, b"points"))
+                    .await
+                    .expect_err("not a store");
+                assert_eq!(not_a_store.code, PluginErrorCode::Unsupported);
 
                 let rows = client
                     .query(ObservabilityQuery {
