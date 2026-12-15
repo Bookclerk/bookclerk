@@ -16,14 +16,24 @@ type Phase =
  * so it is not kept in history.
  */
 export function VerifyEmailPage() {
-  const [phase, setPhase] = useState<Phase>({ kind: "working" });
+  // Read once, before the effect below takes it out of the address bar,
+  // and kept in memory only, for Try again.
+  const [token] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get("token"),
+  );
+  const [phase, setPhase] = useState<Phase>(() =>
+    token
+      ? { kind: "working" }
+      : {
+          kind: "failed",
+          message: "This page needs the link from the email. Open it from the message again.",
+          retry: false,
+        },
+  );
   // One request per page load (StrictMode runs effects twice).
   const sent = useRef(false);
-  // The token, kept in memory only for Try again.
-  const token = useRef<string | null>(null);
 
   function send(value: string) {
-    setPhase({ kind: "working" });
     void verifyEmail(value)
       .then(() => setPhase({ kind: "verified" }))
       .catch((err: unknown) => {
@@ -47,19 +57,9 @@ export function VerifyEmailPage() {
   useEffect(() => {
     if (sent.current) return;
     sent.current = true;
-    const value = new URLSearchParams(window.location.search).get("token");
     window.history.replaceState(null, "", window.location.pathname);
-    if (!value) {
-      setPhase({
-        kind: "failed",
-        message: "This page needs the link from the email. Open it from the message again.",
-        retry: false,
-      });
-      return;
-    }
-    token.current = value;
-    send(value);
-  }, []);
+    if (token) send(token);
+  }, [token]);
 
   const toApp = (
     <Button
@@ -83,11 +83,14 @@ export function VerifyEmailPage() {
     return (
       <JoinShell title="Could not verify your email" lead={phase.message}>
         <div className="flex gap-2">
-          {phase.retry && token.current ? (
+          {phase.retry && token ? (
             <Button
               type="button"
               onClick={() => {
-                if (token.current) send(token.current);
+                if (token) {
+                  setPhase({ kind: "working" });
+                  send(token);
+                }
               }}
             >
               Try again

@@ -13,6 +13,7 @@ import {
   type BranchInviteView,
 } from "@/lib/join";
 import { cn } from "@/lib/utils";
+import { useKeyChanged, useLoad } from "@/lib/hooks";
 
 /** Props for {@link AddBranchDialog}. */
 export interface AddBranchDialogProps {
@@ -76,20 +77,28 @@ export function AddBranchDialog({ open, onClose, userId, userLabel }: AddBranchD
     }
   }, [userId]);
 
-  useEffect(() => {
-    lifetime.current += 1;
-    // A request of the earlier lifetime no longer clears this, and nothing
-    // of the last user (their invites, or one just made) shows under the
-    // next one; a closed dialog drops the shown invite at once.
+  // Nothing of the last user (their invites, or one just made) shows under
+  // the next one, and a closed dialog drops the shown invite at once. This
+  // runs while rendering, so the old invite is never painted.
+  const lifetimeChanged = useKeyChanged(`${open}|${userId}`);
+  if (lifetimeChanged) {
     setBusy(false);
     setInvites([]);
     setMinted(null);
     setCopied(false);
     setLabel("");
     setError(null);
-    if (!open) return;
-    void reload();
+  }
+
+  // A request of the earlier lifetime no longer sets anything. Declared
+  // before the read below, so it runs first.
+  useEffect(() => {
+    lifetime.current += 1;
   }, [open, reload]);
+  const readWhenOpen = useCallback(async () => {
+    if (open) await reload();
+  }, [open, reload]);
+  useLoad(readWhenOpen);
 
   useEffect(() => {
     if (!open) return;

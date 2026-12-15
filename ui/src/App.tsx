@@ -3,7 +3,7 @@ import { LoginPage } from "@/components/LoginPage";
 import { NotFoundPage } from "@/components/NotFoundPage";
 import { PlayerBar } from "@/components/PlayerBar";
 import { PreferencesProvider } from "@/components/PreferencesDialog";
-import { useTheme } from "@/components/ThemeProvider";
+import { useTheme } from "@/components/useTheme";
 import { Button } from "@/components/ui/button";
 import {
   authMe,
@@ -280,9 +280,7 @@ export default function App() {
 
   // Back/forward and other view changes leave Settings on its default
   // section next time.
-  useEffect(() => {
-    if (view !== "settings") setSettingsTab(undefined);
-  }, [view]);
+  if (view !== "settings" && settingsTab !== undefined) setSettingsTab(undefined);
 
   function navigate(next: AppView, tab?: SettingsTab) {
     // A requested Settings section applies only to the navigation that

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -21,6 +21,7 @@ import {
   scopeProblem,
   scopeSummary,
 } from "@/lib/patronScope";
+import { useKeyChanged, useLoad } from "@/lib/hooks";
 
 const selectClassName =
   "h-9 rounded-md border border-ink/15 bg-card-strong px-2 text-sm text-ink outline-none focus:border-teal";
@@ -56,9 +57,14 @@ export function PatronScopeEditor({ target, disabled = false }: PatronScopeEdito
   const [version, setVersion] = useState("");
   const userId = target.kind === "user" ? target.userId : null;
 
-  const load = useCallback(async () => {
+  // Another user's scope: hide the last one until it is read.
+  const userIdChanged = useKeyChanged(userId);
+  if (userIdChanged) {
     setLoaded(false);
     setError(null);
+  }
+
+  const read = useCallback(async () => {
     try {
       if (userId === null) {
         const res = await getDefaultScope();
@@ -79,9 +85,13 @@ export function PatronScopeEditor({ target, disabled = false }: PatronScopeEdito
     }
   }, [userId]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const load = useCallback(() => {
+    setLoaded(false);
+    setError(null);
+    return read();
+  }, [read]);
+
+  useLoad(read);
 
   function edit(rules: ScopeRule[], explicit: PatronScope["explicit"] = draft.explicit) {
     setDraft({ rules, explicit });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   getDefaultControls,
   getUserControls,
@@ -15,6 +15,7 @@ import {
   overrideChoice,
   type OverrideChoice,
 } from "@/lib/memberControls";
+import { useKeyChanged, useLoad } from "@/lib/hooks";
 
 const selectClassName =
   "h-8 rounded-md border border-ink/15 bg-card-strong px-2 text-sm text-ink outline-none focus:border-teal";
@@ -45,9 +46,14 @@ export function MemberControlsEditor({ target, disabled = false }: MemberControl
   const [error, setError] = useState<string | null>(null);
   const userId = target.kind === "user" ? target.userId : null;
 
-  const load = useCallback(async () => {
+  // Another user's controls: hide the last ones until these are read.
+  const userIdChanged = useKeyChanged(userId);
+  if (userIdChanged) {
     setLoaded(false);
     setError(null);
+  }
+
+  const read = useCallback(async () => {
     try {
       if (userId === null) {
         setDefaults((await getDefaultControls()).controls);
@@ -64,9 +70,7 @@ export function MemberControlsEditor({ target, disabled = false }: MemberControl
     }
   }, [userId]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useLoad(read);
 
   async function saveDefault(control: MemberControl, value: boolean) {
     setSaving(true);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Link2, RefreshCw, Share2, Unlink } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
@@ -24,6 +24,7 @@ import {
   type BranchLinkView,
 } from "@/lib/join";
 import { cn, pageWidthClass } from "@/lib/utils";
+import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
 /**
  * The host name of a library's origin, for buttons and messages.
@@ -58,7 +59,8 @@ export function AccountsPage({
   const [sources, setSources] = useState<PortalSource[] | null>(null);
   const [connections, setConnections] = useState<PortalConnection[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  // The first read starts as the panel mounts.
+  const [busy, setBusy] = useState(true);
   // Pace saves in flight, so the page is not refreshed under one.
   const [paceSaves, setPaceSaves] = useState(0);
   // Bumped by every pace change this page applies, so a connections read
@@ -77,9 +79,7 @@ export function AccountsPage({
   // (a token, not a user) cannot.
   const canConnect = role === "owner" || role === "administrator" || role === "member";
 
-  async function refresh() {
-    setError(null);
-    setBusy(true);
+  async function read() {
     // The three reads are independent, so they run at once; their results
     // are applied in the old order, and a failed sources read still wins.
     const sourcesRead = portalSources();
@@ -124,11 +124,20 @@ export function AccountsPage({
     }
   }
 
-  useEffect(() => {
-    void refresh();
-    // Re-run when effective role changes (e.g. start/stop impersonation).
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional
-  }, [role]);
+  /** Reads again, showing the read in progress. */
+  function refresh() {
+    setError(null);
+    setBusy(true);
+    return read();
+  }
+
+  // A change of effective role (impersonation starting or stopping) reads again.
+  const roleChanged = useKeyChanged(role);
+  if (roleChanged) {
+    setError(null);
+    setBusy(true);
+  }
+  useLoadOn(role, read);
 
   async function onPasswordLogin(e: FormEvent, sourceId: string) {
     e.preventDefault();

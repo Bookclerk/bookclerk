@@ -56,6 +56,7 @@ import { playWork } from "@/lib/webPlayer";
 import { cn, titleDetailDialogClass } from "@/lib/utils";
 import { useOpenEntity } from "@/lib/entityNav";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
+import { useKeyChanged } from "@/lib/hooks";
 
 const FALLBACK_COVER = "/bookclerk-mark.svg";
 
@@ -665,13 +666,14 @@ export function TitleDetailModal({
   const [libraryBusy, setLibraryBusy] = useState(false);
   const [libraryNote, setLibraryNote] = useState<string | null>(null);
   const [hints, setHints] = useState<PurchaseHint[]>(initial.purchase_hints ?? []);
-  const [hintsBusy, setHintsBusy] = useState(false);
+  // Store links are read as the modal opens (unless it shows no commerce).
+  const [hintsBusy, setHintsBusy] = useState(initial.showCommerce !== false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [reviews, setReviews] = useState<TitleReview[]>([]);
   const [reviewsPage, setReviewsPage] = useState(0);
   const [reviewsSort, setReviewsSort] = useState<TitleReviewsSort>("MostHelpful");
   const [reviewsHasMore, setReviewsHasMore] = useState(false);
-  const [reviewsLoading, setReviewsLoading] = useState(false);
+  const [reviewsLoading, setReviewsLoading] = useState(() => Boolean(initial.asin?.trim()));
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const reviewsSentinelRef = useRef<HTMLDivElement | null>(null);
   const reviewsLoadingRef = useRef(false);
@@ -724,7 +726,12 @@ export function TitleDetailModal({
   const identityKey = detailIdentityKey(initial);
   const reviewAsin = (detail.asin ?? initial.asin)?.trim() || "";
 
-  useEffect(() => {
+  // Another title starts from its own seed. Parents often recreate the detail
+  // object each render; identityKey is the stable open-title gate (and pages
+  // also remount via `key`). The reset runs while rendering, so the last
+  // title is never painted under the new one.
+  const identityChanged = useKeyChanged(identityKey);
+  if (identityChanged) {
     setDetail(initial);
     setLibraryWork(null);
     setLibraryNote(null);
@@ -736,12 +743,9 @@ export function TitleDetailModal({
     setReviews([]);
     setReviewsPage(0);
     setReviewsSort("MostHelpful");
-    reviewsSortRef.current = "MostHelpful";
     setReviewsHasMore(false);
     setReviewsLoading(false);
-    // Parents often recreate the detail object each render; identityKey is the
-    // stable open-title gate (and pages also remount via `key`).
-  }, [identityKey]); // eslint-disable-line react-hooks/exhaustive-deps -- intentional
+  }
 
   // Wishlist add/remove (and household wisher stacks) update the parent prop
   // without changing identityKey. Fingerprint avoids re-copying on every
@@ -751,14 +755,15 @@ export function TitleDetailModal({
   )
     .map((wisher) => wisher.user_id ?? wisher.identity_id ?? "")
     .join(",")}`;
-  useEffect(() => {
+  const wishlistChanged = useKeyChanged(wishlistSyncKey);
+  if (wishlistChanged) {
     setDetail((d) => ({
       ...d,
       wishlist_uuid: initial.wishlist_uuid ?? null,
       wishers: initial.wishers,
       wish_count: initial.wish_count,
     }));
-  }, [wishlistSyncKey]); // eslint-disable-line react-hooks/exhaustive-deps -- fingerprint is the gate
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -930,18 +935,20 @@ export function TitleDetailModal({
 
   // Paginated Audible reviews: seed MostHelpful, then continue MostRecent
   // (Roger Baer / guided questionnaire reviews only appear in MostRecent).
+  // A new title or ASIN starts again while rendering; the effect reads.
+  const reviewsChanged = useKeyChanged(`${identityKey}|${reviewAsin}`);
+  if (reviewsChanged) {
+    setReviews([]);
+    setReviewsPage(0);
+    setReviewsHasMore(false);
+    setReviewsSort("MostHelpful");
+    setReviewsLoading(Boolean(reviewAsin));
+  }
   useEffect(() => {
-    if (!reviewAsin) {
-      setReviews([]);
-      setReviewsPage(0);
-      setReviewsHasMore(false);
-      return;
-    }
+    if (!reviewAsin) return;
     let cancelled = false;
     reviewsLoadingRef.current = true;
     reviewsSortRef.current = "MostHelpful";
-    setReviewsSort("MostHelpful");
-    setReviewsLoading(true);
     void (async () => {
       try {
         const page = await fetchTitleReviews({
@@ -998,14 +1005,12 @@ export function TitleDetailModal({
                 prev.map((r) => r.id?.trim() || `${r.author_name}|${r.title}|${r.body}`),
               );
               const merged = [...prev];
-              let added = 0;
               for (const review of page.reviews) {
                 const key =
                   review.id?.trim() || `${review.author_name}|${review.title}|${review.body}`;
                 if (seen.has(key)) continue;
                 seen.add(key);
                 merged.push(review);
-                added += 1;
               }
               // Keep paging while Audible reports more, even if this chunk was
               // all duplicates of the MostHelpful seed.
@@ -1034,13 +1039,27 @@ export function TitleDetailModal({
   const commerceEditionsKey = JSON.stringify(commerceEditions ?? []);
   const commerceSourcesKey = JSON.stringify(detail.sources ?? []);
 
-  // Live store links + pricing for Discover / Wishlist.
+  // Live store links + pricing for Discover / Wishlist. What the read below
+  // depends on changing shows it as in progress again.
+  const hintsChanged = useKeyChanged(
+    JSON.stringify([
+      identityKey,
+      showCommerce,
+      initial.title,
+      initial.authors,
+      detail.authors,
+      commerceAsin,
+      commerceIsbn,
+      commerceEditionsKey,
+      commerceSourcesKey,
+    ]),
+  );
+  if (hintsChanged && showCommerce) setHintsBusy(true);
   useEffect(() => {
     if (!showCommerce) return;
     const editions = JSON.parse(commerceEditionsKey) as StoreEdition[];
     const sources = JSON.parse(commerceSourcesKey) as string[];
     let cancelled = false;
-    setHintsBusy(true);
     void (async () => {
       try {
         const primaryEdition =
