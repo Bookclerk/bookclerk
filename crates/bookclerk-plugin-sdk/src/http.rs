@@ -1790,6 +1790,101 @@ mod tests {
         std::env::remove_var(SOCKET_PROXY_ENV);
     }
 
+    /// Sends one request through a fresh fake proxy answering `answer`.
+    async fn proxied_once(path: &std::path::Path, method: Method, answer: &[u8]) -> Response {
+        let _ = std::fs::remove_file(path);
+        let server = serve_one(
+            tokio::net::UnixListener::bind(path).unwrap(),
+            answer.to_vec(),
+        );
+        let resp = Client::builder()
+            .build()
+            .unwrap()
+            .request(method, "http://example.test/x")
+            .send()
+            .await
+            .unwrap();
+        // The fake proxy is done once it has written the answer.
+        let _ = server.await;
+        resp
+    }
+
+    #[tokio::test]
+    async fn proxied_decoding_streams_and_reports_every_ending() {
+        use futures::StreamExt as _;
+        use std::io::Write as _;
+        let _guard = SOCKET_PROXY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("http.sock");
+        std::env::set_var(SOCKET_PROXY_ENV, &path);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&b"stream me ".repeat(300)).unwrap();
+        let gz = gz.finish().unwrap();
+        let framed = |body: &[u8], length: usize| {
+            let mut answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {length}\r\n\r\n"
+            )
+            .into_bytes();
+            answer.extend_from_slice(body);
+            answer
+        };
+
+        // A decoded body read as a stream.
+        let resp = proxied_once(&path, Method::GET, &framed(&gz, gz.len())).await;
+        let mut stream = resp.bytes_stream();
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            body.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(body, b"stream me ".repeat(300));
+
+        // Whole framing, half a gzip stream: the end is the error.
+        let half = &gz[..gz.len() / 2];
+        let mut resp = proxied_once(&path, Method::GET, &framed(half, half.len())).await;
+        let mut ended_in_error = false;
+        loop {
+            match resp.chunk().await {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(err) => {
+                    assert!(err.to_string().contains("does not decode"), "{err}");
+                    ended_in_error = true;
+                    break;
+                }
+            }
+        }
+        assert!(ended_in_error);
+        assert!(
+            resp.chunk().await.unwrap().is_none(),
+            "nothing after the end"
+        );
+
+        // The connection drops before the declared length: the transport's error.
+        let resp = proxied_once(&path, Method::GET, &framed(half, gz.len())).await;
+        assert!(resp.bytes().await.is_err());
+
+        // HEAD and 204 answers keep their coding and are not decoded.
+        let resp = proxied_once(&path, Method::HEAD, &framed(&[], gz.len())).await;
+        assert_eq!(
+            resp.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        let resp = proxied_once(
+            &path,
+            Method::GET,
+            b"HTTP/1.1 204 No Content\r\nContent-Encoding: gzip\r\n\r\n",
+        )
+        .await;
+        assert_eq!(
+            resp.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        assert!(resp.bytes().await.unwrap().is_empty());
+        std::env::remove_var(SOCKET_PROXY_ENV);
+    }
+
     #[tokio::test]
     async fn a_proxied_body_that_does_not_decode_is_an_error() {
         let _guard = SOCKET_PROXY_ENV_LOCK
