@@ -1042,11 +1042,12 @@ pub fn parse_catalog_products(body: &[u8], list: CatalogList) -> Result<Vec<Cata
     let Some(products) = body.get(list.key()).and_then(Value::as_array) else {
         return Ok(Vec::new());
     };
-    // Podcasts are out of Bookclerk v1 (search + Discover expand). Filter at the
-    // shared parse choke so every catalog path drops them.
+    // Podcasts are out of Bookclerk v1 (search + Discover expand), and series
+    // placeholders are not titles. Filter at the shared parse choke so every
+    // catalog path drops them.
     Ok(products
         .iter()
-        .filter(|p| !is_audible_podcast_product(p))
+        .filter(|p| !is_audible_podcast_product(p) && !is_series_placeholder_product(p))
         .filter_map(parse_catalog_product)
         .collect())
 }
@@ -1181,6 +1182,29 @@ pub async fn fetch_products_by_asins(
         ("response_groups", DETAIL_RESPONSE_GROUPS),
     ]);
     catalog_products_from_response(req).await
+}
+
+/// True for a placeholder product Audible files under a series ahead of a
+/// real edition: its publisher reads `ZZZ – Series Advisor Placeholder`
+/// (and it carries no cover and a 2199-12-31 release date). It is no title
+/// anyone can buy or hold, so catalog answers leave it out.
+///
+/// # Arguments
+///
+/// * `p` - One product object of a catalog or library answer.
+///
+/// # Returns
+///
+/// `true` when the product is a series placeholder.
+#[must_use]
+pub fn is_series_placeholder_product(p: &Value) -> bool {
+    p.get("publisher_name")
+        .and_then(Value::as_str)
+        .is_some_and(|publisher| {
+            publisher
+                .to_ascii_lowercase()
+                .contains("series advisor placeholder")
+        })
 }
 
 /// True for Audible podcast shows / episodes (`content_type` / delivery type).
@@ -2188,6 +2212,27 @@ fn saturating_i64(n: f64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn series_placeholders_are_not_catalog_titles() {
+        let body = serde_json::json!({ "products": [
+            {
+                "asin": "B073FFWWWS",
+                "title": "The Hero of Ages",
+                "publisher_name": "ZZZ \u{2013} Series Advisor Placeholder",
+                "release_date": "2199-12-31",
+            },
+            { "asin": "B002UZMLXM", "title": "The Hero of Ages", "publisher_name": "Macmillan Audio" },
+            { "asin": "B000000003", "title": "No Publisher" },
+        ]});
+        let titles =
+            parse_catalog_products(body.to_string().as_bytes(), CatalogList::Products).unwrap();
+        let asins: Vec<_> = titles.iter().map(|t| t.asin.as_str()).collect();
+        assert_eq!(asins, ["B002UZMLXM", "B000000003"]);
+        assert!(is_series_placeholder_product(&serde_json::json!({
+            "publisher_name": "zzz - series advisor placeholder"
+        })));
+    }
 
     /// Author ASINs come with their names, upper-cased, skipping an author
     /// without a valid one.

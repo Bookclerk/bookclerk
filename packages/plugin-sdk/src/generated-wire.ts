@@ -6888,13 +6888,13 @@ export const SeriesEntryCodec: StructCodec<T.SeriesEntry> = {
 };
 
 /**
- * Wire codec for `ScanBook` (3 data words, 14 pointers).
+ * Wire codec for `ScanBook` (3 data words, 15 pointers).
  *
  * @internal
  */
 export const ScanBookCodec: StructCodec<T.ScanBook> = {
   dataWords: 3,
-  pointerCount: 14,
+  pointerCount: 15,
   write(s, v, caps) {
     s.setText(0, v.accountId ?? "");
     s.setText(1, v.productId ?? "");
@@ -6956,6 +6956,9 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
       }
     }
     s.setUint16(8, ord(A.EXPLICITNESSS, v.explicitness ?? A.EXPLICITNESSS[0]!, "Explicitness"));
+    if (v.description !== undefined) {
+      s.setText(14, v.description ?? "");
+    }
   },
   read(s, caps) {
     const out: T.ScanBook = {
@@ -7004,6 +7007,10 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
     if (!(purchasedAtValue === "")) {
       out.purchasedAt = purchasedAtValue;
     }
+    const descriptionValue = s.getText(14);
+    if (!(descriptionValue === "")) {
+      out.description = descriptionValue;
+    }
     return out;
   },
 };
@@ -7019,7 +7026,7 @@ export const ScanPageCodec: StructCodec<T.ScanPage> = {
   write(s, v, caps) {
     {
       const list = v.books ?? [];
-      const items = s.initStructList(0, list.length, 3, 14);
+      const items = s.initStructList(0, list.length, 3, 15);
       for (let i = 0; i < items.length; i++) {
         ScanBookCodec.write(items[i]!, list[i]!, caps);
       }
@@ -7035,7 +7042,7 @@ export const ScanPageCodec: StructCodec<T.ScanPage> = {
   },
   read(s, caps) {
     const out: T.ScanPage = {
-      books: s.getStructList(0, 3, 14).map((item) => ScanBookCodec.read(item, caps)),
+      books: s.getStructList(0, 3, 15).map((item) => ScanBookCodec.read(item, caps)),
       removed: s.getTextList(1),
       nextCursor: s.getText(2),
       syncToken: s.getText(3),

@@ -392,3 +392,54 @@ async fn a_resumed_page_sends_its_continuation_token() {
     assert!(rows.removed.is_empty());
     assert!(rows.next_continuation.is_none());
 }
+
+#[tokio::test]
+async fn library_rows_carry_the_titles_summary() {
+    use bookclerk_plugin_source_audible::{fetch_library_page, LibraryPageRequest};
+
+    let mut with_publisher_summary = library_item("B00SUM1", "Red Rising");
+    with_publisher_summary["publisher_summary"] = "<p>Darrow is a Red.</p>".into();
+    with_publisher_summary["merchandising_summary"] = "Short pitch.".into();
+    let mut merchandising_only = library_item("B00SUM2", "Golden Son");
+    merchandising_only["publisher_summary"] = "  ".into();
+    merchandising_only["merchandising_summary"] = "<p>Darrow rises.</p>".into();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/library"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "items": [
+                with_publisher_summary,
+                merchandising_only,
+                library_item("B00SUM3", "Morning Star"),
+            ],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = synthetic_client(&server);
+    let rows = fetch_library_page(
+        &client,
+        "acct",
+        "us",
+        &LibraryPageRequest {
+            page_size: 50,
+            ..LibraryPageRequest::default()
+        },
+    )
+    .await
+    .unwrap();
+    let descriptions: Vec<_> = rows
+        .books
+        .iter()
+        .map(|book| book.description.as_deref())
+        .collect();
+    assert_eq!(
+        descriptions,
+        [
+            Some("<p>Darrow is a Red.</p>"),
+            Some("<p>Darrow rises.</p>"),
+            None
+        ]
+    );
+}

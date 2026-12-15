@@ -3107,6 +3107,10 @@ struct ScanBook {
   genres @18 :List(GenreLabel);
   # Whether the storefront marks the edition explicit (adult) content.
   explicitness @19 :Explicitness;
+  # The store's synopsis of the title (its publisher summary), as the store
+  # gives it (it may hold simple HTML), when known. The host keeps it on the
+  # listing and fills the work's description with it when the work has none.
+  description @20 :Text $optional;
 }
 
 # One page of an account's scan pass, the result of `ContentSource.scan`.

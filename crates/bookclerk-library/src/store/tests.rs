@@ -10429,6 +10429,101 @@ async fn a_scan_keeps_the_stores_explicit_flag_on_the_listing_under_every_profil
 }
 
 #[tokio::test]
+async fn a_scan_keeps_the_stores_synopsis_on_the_listing_and_its_work_under_every_profile() {
+    for profile in crate::test_support::Profile::ALL {
+        let name = profile.name();
+        let kit = crate::test_support::sqlite::memory(profile).await;
+        let store = kit.store();
+        store
+            .upsert_account("audible", "acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let title = |asin: &str, description: Option<&str>| ScannedTitle {
+            description: description.map(str::to_string),
+            ..ScannedTitle::from(NewBook::minimal(asin, "acct", "us", asin))
+        };
+        let listing = |asin: &'static str| async move {
+            crate::entities::store_listings::Entity::find()
+                .filter(crate::entities::store_listings::Column::ProductId.eq(asin))
+                .one(store.db())
+                .await
+                .unwrap()
+                .expect("listing")
+        };
+        let work_description = |asin: &'static str| async move {
+            let edition_id = listing(asin).await.edition_id;
+            let work_id = store
+                .work_of_edition(&edition_id)
+                .await
+                .unwrap()
+                .expect("work");
+            crate::entities::works::Entity::find_by_id(work_id)
+                .one(store.db())
+                .await
+                .unwrap()
+                .expect("work row")
+                .description
+        };
+        store
+            .upsert_scanned_titles(&[
+                title("B0BLURB01", Some("  <p>Darrow is a Red.</p>  ")),
+                title("B0BLANK01", Some("   ")),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(
+            listing("B0BLURB01").await.description.as_deref(),
+            Some("<p>Darrow is a Red.</p>"),
+            "{name}"
+        );
+        assert_eq!(
+            work_description("B0BLURB01").await.as_deref(),
+            Some("<p>Darrow is a Red.</p>"),
+            "{name}"
+        );
+        assert_eq!(listing("B0BLANK01").await.description, None, "{name}");
+        assert_eq!(work_description("B0BLANK01").await, None, "{name}");
+
+        // A later scan without a synopsis keeps the stored one, and the
+        // work keeps its description when the store changes its text.
+        store
+            .upsert_scanned_titles(&[title("B0BLURB01", None)])
+            .await
+            .unwrap();
+        assert_eq!(
+            listing("B0BLURB01").await.description.as_deref(),
+            Some("<p>Darrow is a Red.</p>"),
+            "{name}"
+        );
+        store
+            .upsert_scanned_titles(&[title("B0BLURB01", Some("Changed."))])
+            .await
+            .unwrap();
+        assert_eq!(
+            listing("B0BLURB01").await.description.as_deref(),
+            Some("Changed."),
+            "{name}"
+        );
+        assert_eq!(
+            work_description("B0BLURB01").await.as_deref(),
+            Some("<p>Darrow is a Red.</p>"),
+            "{name}"
+        );
+
+        // One title at a time stores it too.
+        store
+            .upsert_scanned_title(&title("B0BLURB02", Some("Golden Son.")))
+            .await
+            .unwrap();
+        assert_eq!(
+            work_description("B0BLURB02").await.as_deref(),
+            Some("Golden Son."),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_scanned_page_writes_store_text_only_when_it_changes_under_every_profile() {
     for profile in crate::test_support::Profile::ALL {
         let kit = crate::test_support::sqlite::memory(profile).await;

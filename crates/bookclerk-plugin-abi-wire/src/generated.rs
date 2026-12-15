@@ -3095,6 +3095,12 @@ pub struct ScanBook {
     /// Whether the storefront marks the edition explicit (adult) content.
     #[serde(default)]
     pub explicitness: Explicitness,
+    /// The store's synopsis of the title (its publisher summary), as the store
+    /// gives it (it may hold simple HTML), when known. The host keeps it on the
+    /// listing and fills the work's description with it when the work has none.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// One page of an account's scan pass, the result of `ContentSource.scan`.
@@ -7458,6 +7464,9 @@ pub fn write_scan_book(
         }
     }
     b.set_explicitness(v.explicitness.into());
+    if let Some(value) = &v.description {
+        b.set_description(value);
+    }
     Ok(())
 }
 
@@ -7504,6 +7513,7 @@ pub fn read_scan_book(r: plugin_capnp::scan_book::Reader<'_>) -> capnp::Result<S
             .map(|item| read_genre_label(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         explicitness: r.get_explicitness()?.into(),
+        description: opt_text(r.get_description()?)?,
     })
 }
 

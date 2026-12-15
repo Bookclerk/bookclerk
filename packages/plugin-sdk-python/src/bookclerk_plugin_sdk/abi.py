@@ -4819,6 +4819,10 @@ class ScanBook(TypedDict):
             known. Omitted when absent (wire zero value).
         genres: Genre labels as the source gives them, ladders whole.
         explicitness: Whether the storefront marks the edition explicit (adult) content.
+        description: The store's synopsis of the title (its publisher summary), as the
+            store gives it (it may hold simple HTML), when known. The host keeps it on
+            the listing and fills the work's description with it when the work has none.
+            Omitted when absent (wire zero value).
     """
 
     accountId: str
@@ -4841,6 +4845,7 @@ class ScanBook(TypedDict):
     purchasedAt: NotRequired[str]
     genres: list[GenreLabel]
     explicitness: Explicitness
+    description: NotRequired[str]
 
 
 class ScanPage(TypedDict):
