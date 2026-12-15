@@ -4,12 +4,15 @@ A `metadata` plugin (id `wikipedia`) that answers `passages`: the plot
 section of a book's Wikipedia article, as plain text. Discover embeds it
 into the work's narrative vector, so books that read alike sit near each
 other even when their store descriptions are thin. It runs in `workerd`
-and reaches only `www.wikidata.org` and `*.wikipedia.org`.
+and reaches only `www.wikidata.org`, `query.wikidata.org` and
+`*.wikipedia.org`.
 
 - The work is found by its identifiers, never by its title: one Wikidata
   search for items whose Open Library id (P648) is one of the work's Open
-  Library work or edition ids, or, when that finds nothing, one search per
-  ISBN-13 (P212, up to three) in every hyphenation Wikidata may store.
+  Library work or edition ids, or, when that finds nothing, one Wikidata
+  Query Service query for items whose ISBN-13 (P212) or ISBN-10 (P957) is
+  one of up to three of its ISBNs, in every hyphenation Wikidata may store
+  (the API's search caps a query at 300 characters, too short for them).
 - An item that is an edition leads to the work it is an edition of
   (P629); the work's Wikipedia sitelinks in the library's languages (up to
   three) name the articles.

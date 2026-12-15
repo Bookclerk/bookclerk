@@ -31,6 +31,11 @@ pub struct ProviderFailure {
     pub provider: String,
     /// Error text from the plugin call.
     pub message: String,
+    /// Set when the provider asked to be called less often, or is still
+    /// inside such a pause: how long until it may be asked again. A
+    /// caller working through a queue stops asking until then rather
+    /// than move on to the next item.
+    pub retry_after: Option<std::time::Duration>,
 }
 
 /// What every deployed provider answered for one lookup or search.

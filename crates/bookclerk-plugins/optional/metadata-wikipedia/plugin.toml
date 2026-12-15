@@ -19,8 +19,8 @@ entrypoint = "default"
 
 [workerd.limits]
 cpu_ms = 10000
-# Up to 3 item searches, 2 item reads and 3 article reads per call.
-subrequests = 10
+# Up to 1 item search, 1 ISBN query, 2 item reads and 3 article reads per call.
+subrequests = 8
 
 # Emitted from `src/` by `npm run build`; CI fails when they drift.
 [[modules]]
@@ -45,12 +45,12 @@ type = "js"
 
 [capabilities.network]
 mode = "outbound"
-# Wikidata finds the work by its ids; each language's Wikipedia holds its
-# article.
-domains = ["www.wikidata.org", "*.wikipedia.org"]
+# Wikidata finds the work by its ids (its Query Service by ISBN); each
+# language's Wikipedia holds its article.
+domains = ["www.wikidata.org", "query.wikidata.org", "*.wikipedia.org"]
 
 [capabilities.network.own_user_agent]
-hosts = ["www.wikidata.org", "*.wikipedia.org"]
+hosts = ["www.wikidata.org", "query.wikidata.org", "*.wikipedia.org"]
 reason = "Wikimedia's API policy asks every client to name itself and a contact in the User-Agent, and limits clients that do not, so the plugin sends its own with the contact email setting."
 
 [vars]

@@ -871,8 +871,11 @@ into the work's vector:
 5. A clean answer with no passage removes the work's `narrative` rows.
    A failed answer keeps a summary already found with the same model.
 6. A job runs at most 15 batches, 2 seconds apart, and stops early when
-   a whole batch fails. When it found or dropped a summary, it admits the
-   node's `discover_embed`.
+   a whole batch fails. A provider that asks to be called less often ends
+   the batch at that work: the works it did not answer stay due, no further
+   batch runs, and the provider registry keeps the provider paused for its
+   wait, so a later sweep asks nothing of it until then. When it found or
+   dropped a summary, it admits the node's `discover_embed`.
 
 The embedding job then folds each work's narrative vector into its
 vector: the work's text vector and the narrative vector, each at length

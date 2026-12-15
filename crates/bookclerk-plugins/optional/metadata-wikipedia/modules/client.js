@@ -6,7 +6,7 @@
  * the global `fetch`, which the host's egress gate limits to the hosts
  * `plugin.toml` declares.
  */
-import { MAX_ITEMS, ProviderFailure, articleFromQuery, articleUrl, entitiesUrl, factsFromEntities, isbnSearchUrl, itemsFromSearch, openLibrarySearchUrl, passageOf, pickArticles, planItems, retryAfterMs, userAgent, workItems, } from "./wikipedia.js";
+import { MAX_ITEMS, ProviderFailure, articleFromQuery, articleUrl, entitiesUrl, factsFromEntities, isbnQueryUrl, itemsFromIsbnQuery, itemsFromSearch, openLibrarySearchUrl, passageOf, pickArticles, planItems, retryAfterMs, userAgent, workItems, } from "./wikipedia.js";
 /** Longest a request may take before it is abandoned, in milliseconds. */
 export const REQUEST_TIMEOUT_MS = 15_000;
 /** Largest response body read, in bytes; a long article's plain text is far smaller. */
@@ -130,8 +130,8 @@ class Session {
 }
 /**
  * Finds the Wikidata items for the plan's ids: one search for the Open
- * Library ids, then, when that finds nothing, one search per ISBN until one
- * finds an item.
+ * Library ids, then, when that finds nothing, one Query Service query for
+ * the ISBNs.
  *
  * @param session - The call's session.
  * @param plan - The call's plan.
@@ -145,13 +145,11 @@ async function findItems(session, plan) {
         if (found.length > 0)
             return found;
     }
-    for (const isbn of plan.isbns) {
-        const body = await session.getJson(isbnSearchUrl(isbn));
-        const found = body === undefined ? [] : itemsFromSearch(body);
-        if (found.length > 0)
-            return found;
-    }
-    return [];
+    const isbnUrl = isbnQueryUrl(plan);
+    if (isbnUrl === undefined)
+        return [];
+    const body = await session.getJson(isbnUrl);
+    return body === undefined ? [] : itemsFromIsbnQuery(body, plan);
 }
 /**
  * Reads the facts of `ids`.

@@ -42,6 +42,10 @@ pub struct PassageBatch {
     pub none: usize,
     /// Works no provider could answer for; asked again after a backoff.
     pub failed: usize,
+    /// Set when a provider asked to be called less often: how long it
+    /// asked for. The batch stopped at that work, the works not answered
+    /// stay due, and the caller asks no further batch until then.
+    pub paused: Option<std::time::Duration>,
 }
 
 /// The languages a work's summary is asked in, most preferred first: the
@@ -140,7 +144,9 @@ fn best<'a>(passages: &'a [ProvidedPassage], languages: &[String]) -> Option<&'a
 ///
 /// Returns the library error of reading or recording, or the embedder's
 /// error (nothing of the batch is recorded then, so it is asked again).
-/// A provider that fails only marks its works failed.
+/// A provider that fails only marks its works failed; one that asks to be
+/// called less often (or is still paused) ends the batch, see
+/// [`PassageBatch::paused`].
 pub async fn look_up_due_passages(
     library: &LibraryStore,
     providers: &dyn MetadataProviders,
@@ -181,6 +187,9 @@ pub async fn look_up_due_passages(
             // provider deployed later is asked.
             return Ok(None);
         }
+        // A provider that asked to slow down is not asked about the next
+        // work: the batch stops here and the rest stay due.
+        let pause = answer.failures.iter().filter_map(|f| f.retry_after).max();
         let outcome = match best(&answer.passages, &languages) {
             Some(chosen) => {
                 let text = embed_text(&EmbedFields {
@@ -199,10 +208,18 @@ pub async fn look_up_due_passages(
                 found.push((work.work_id.clone(), narrative_stamp(&source), text));
                 WorkPassageOutcome::Found(source)
             }
+            None if pause.is_some() => {
+                batch.paused = pause;
+                break;
+            }
             None if !answer.failures.is_empty() => WorkPassageOutcome::Failed,
             None => WorkPassageOutcome::None,
         };
         outcomes.push((work, outcome));
+        if pause.is_some() {
+            batch.paused = pause;
+            break;
+        }
     }
     if !found.is_empty() {
         let texts: Vec<String> = found.iter().map(|(_, _, text)| text.clone()).collect();
@@ -329,6 +346,8 @@ mod tests {
         answered: bool,
         /// Whether a provider failed.
         fail: bool,
+        /// The wait a failed provider asked for, when it asked to slow down.
+        pause: Option<std::time::Duration>,
         /// The languages of every call, in call order.
         asked: Mutex<Vec<Vec<String>>>,
     }
@@ -339,6 +358,7 @@ mod tests {
                 revision: revision.map(str::to_string),
                 answered: true,
                 fail: false,
+                pause: None,
                 asked: Mutex::new(Vec::new()),
             }
         }
@@ -392,6 +412,7 @@ mod tests {
                     vec![ProviderFailure {
                         provider: "wikipedia".into(),
                         message: "rate limited".into(),
+                        retry_after: self.pause,
                     }]
                 } else {
                     Vec::new()
@@ -474,7 +495,8 @@ mod tests {
                 asked: 2,
                 found: 2,
                 none: 0,
-                failed: 0
+                failed: 0,
+                paused: None,
             }
         );
         assert_eq!(
@@ -601,5 +623,49 @@ mod tests {
             .await
             .expect("due")
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_asks_to_slow_down_ends_the_batch() {
+        let store = library().await;
+        let mut model = Model::new();
+        let mut paused = Fixed::new(None);
+        paused.fail = true;
+        paused.pause = Some(std::time::Duration::from_secs(90));
+        let batch = look_up_due_passages(&store, &paused, &mut model, at())
+            .await
+            .expect("lookup")
+            .expect("a batch");
+        assert_eq!(batch.paused, Some(std::time::Duration::from_secs(90)));
+        assert_eq!(batch.asked, 0, "the paused work is not recorded");
+        assert_eq!(paused.asked.lock().expect("lock").len(), 1, "one call only");
+        assert_eq!(
+            store
+                .works_due_for_passages(model.space(), at(), 10)
+                .await
+                .expect("due")
+                .len(),
+            2,
+            "both works stay due"
+        );
+
+        // A summary another provider found is kept, and the batch still stops.
+        let mut partly = Fixed::new(Some("7"));
+        partly.fail = true;
+        partly.pause = Some(std::time::Duration::from_secs(5));
+        let batch = look_up_due_passages(&store, &partly, &mut model, at())
+            .await
+            .expect("lookup")
+            .expect("a batch");
+        assert_eq!((batch.asked, batch.found), (1, 1));
+        assert_eq!(batch.paused, Some(std::time::Duration::from_secs(5)));
+        assert_eq!(
+            store
+                .works_due_for_passages(model.space(), at(), 10)
+                .await
+                .expect("due")
+                .len(),
+            1
+        );
     }
 }

@@ -3211,6 +3211,9 @@ run. An answer with an `error` member may only throw the guest's own
   `crates/bookclerk-plugins/optional/metadata-wikipedia/src/wikipedia.ts`).
   Corpus `fuzz/search_response/`. Oracle: at most `MAX_ITEMS` distinct
   item ids, each `Q` and 1 to 12 digits.
+- **Wikidata Query Service ISBN answers** (`itemsFromIsbnQuery`). Corpus
+  `fuzz/isbn_query_response/`. Oracle: at most `MAX_ITEMS` distinct item
+  ids, each `Q` and 1 to 12 digits.
 - **Wikidata item reads** (`factsFromEntities`). Corpus
   `fuzz/entities_response/`. Oracle: at most `MAX_ITEMS` items, each
   with valid item ids for the works it is an edition of, and sitelinks

@@ -15,7 +15,8 @@ import {
   articleUrl,
   entitiesUrl,
   factsFromEntities,
-  isbnSearchUrl,
+  isbnQueryUrl,
+  itemsFromIsbnQuery,
   itemsFromSearch,
   openLibrarySearchUrl,
   passageOf,
@@ -171,8 +172,8 @@ class Session {
 
 /**
  * Finds the Wikidata items for the plan's ids: one search for the Open
- * Library ids, then, when that finds nothing, one search per ISBN until one
- * finds an item.
+ * Library ids, then, when that finds nothing, one Query Service query for
+ * the ISBNs.
  *
  * @param session - The call's session.
  * @param plan - The call's plan.
@@ -185,12 +186,10 @@ async function findItems(session: Session, plan: ReturnType<typeof planItems>): 
     const found = body === undefined ? [] : itemsFromSearch(body);
     if (found.length > 0) return found;
   }
-  for (const isbn of plan.isbns) {
-    const body = await session.getJson(isbnSearchUrl(isbn));
-    const found = body === undefined ? [] : itemsFromSearch(body);
-    if (found.length > 0) return found;
-  }
-  return [];
+  const isbnUrl = isbnQueryUrl(plan);
+  if (isbnUrl === undefined) return [];
+  const body = await session.getJson(isbnUrl);
+  return body === undefined ? [] : itemsFromIsbnQuery(body, plan);
 }
 
 /**

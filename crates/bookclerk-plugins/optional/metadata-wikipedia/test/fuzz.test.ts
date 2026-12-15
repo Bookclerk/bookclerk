@@ -24,7 +24,9 @@ import {
   ProviderFailure,
   articleFromQuery,
   factsFromEntities,
+  itemsFromIsbnQuery,
   itemsFromSearch,
+  planItems,
   passageOf,
 } from "../src/wikipedia.ts";
 
@@ -228,6 +230,22 @@ test("search answers map to bounded, distinct item ids", () => {
   fuzz("search_response", (input) => {
     const items = allowingApiError(input, () => itemsFromSearch(input));
     if (items === undefined) return;
+    assert.ok(items.length <= MAX_ITEMS);
+    assert.equal(new Set(items).size, items.length);
+    for (const id of items) assert.match(id, /^Q\d{1,12}$/);
+  });
+});
+
+test("ISBN query answers map to bounded, distinct item ids of asked ISBNs", () => {
+  const plan = planItems({
+    identifiers: [
+      { scheme: "isbn", value: "9780441172719" },
+      { scheme: "isbn", value: "9780593135204" },
+    ],
+    languages: [],
+  });
+  fuzz("isbn_query_response", (input) => {
+    const items = itemsFromIsbnQuery(input, plan);
     assert.ok(items.length <= MAX_ITEMS);
     assert.equal(new Set(items).size, items.length);
     for (const id of items) assert.match(id, /^Q\d{1,12}$/);

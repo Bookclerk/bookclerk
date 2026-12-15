@@ -104,7 +104,8 @@ pub(crate) async fn sweep_passage_lookups(state: &AppState) -> anyhow::Result<bo
 ///
 /// Returns the library or embedder error, or a cancellation. Works whose
 /// providers failed are marked failed and asked again after their backoff;
-/// they do not fail the job.
+/// they do not fail the job. A provider asking to slow down ends the job
+/// early, leaving the rest due.
 pub(crate) async fn run_passage_lookup(
     state: &AppState,
     ctx: Option<&JobExecCtx>,
@@ -134,8 +135,17 @@ pub(crate) async fn run_passage_lookup(
         total.found += batch.found;
         total.none += batch.none;
         total.failed += batch.failed;
-        // A batch that only failed is the providers being unavailable:
-        // the rest waits for their backoff.
+        // A provider that asked to slow down is left alone: the registry
+        // keeps its pause and the next sweep asks again. A batch that only
+        // failed is the providers being unavailable: the rest waits for
+        // their backoff.
+        if let Some(wait) = batch.paused {
+            tracing::info!(
+                pause_secs = wait.as_secs(),
+                "passage lookups paused: a provider asked to be called less often"
+            );
+            break;
+        }
         if batch.failed == batch.asked {
             break;
         }

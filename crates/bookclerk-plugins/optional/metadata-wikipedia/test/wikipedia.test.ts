@@ -14,6 +14,10 @@ import {
   articleFromQuery,
   factsFromEntities,
   hyphenations,
+  hyphenations10,
+  isbn10,
+  isbnQueryUrl,
+  itemsFromIsbnQuery,
   isbn13,
   itemsFromSearch,
   passageOf,
@@ -44,6 +48,69 @@ test("every hyphenation keeps the digits and the parts", () => {
     assert.equal(form.replace(/-/g, ""), "9780593135204");
     assert.equal(form.split("-").length, 5);
   }
+});
+
+test("isbn10 gives the ISBN-10 of a 978 ISBN-13 and none for 979", () => {
+  assert.equal(isbn10("9780441172719"), "0441172717");
+  assert.equal(isbn10("9780804429573"), "080442957X");
+  assert.equal(isbn10("9791032305690"), undefined);
+  const forms = hyphenations10("080442957X");
+  assert.equal(forms.length, 25);
+  assert.ok(forms.includes("0-8044-2957-X"));
+  for (const form of forms) assert.equal(form.replace(/-/g, ""), "080442957X");
+});
+
+test("the ISBN query asks both statements in one URL Wikimedia accepts", () => {
+  const plan = planItems({
+    identifiers: [
+      { scheme: "isbn", value: "9780441172719" },
+      { scheme: "isbn", value: "9791032305690" },
+      { scheme: "isbn", value: "080442957X" },
+    ],
+    languages: ["en"],
+  });
+  const url = isbnQueryUrl(plan) ?? "";
+  assert.ok(url.startsWith("https://query.wikidata.org/sparql?"));
+  // Three ISBNs, 25 ISBN-13 forms each and 25 ISBN-10 forms for the two 978s.
+  const sparql = new URL(url).searchParams.get("query") ?? "";
+  assert.equal(sparql.match(/"[\dX-]+"/g)?.length, 125);
+  assert.ok(url.length < 7000, `URL of ${url.length} characters`);
+  assert.equal(isbnQueryUrl(planItems({ identifiers: [], languages: [] })), undefined);
+  const only979 = isbnQueryUrl(
+    planItems({ identifiers: [{ scheme: "isbn", value: "9791032305690" }], languages: [] }),
+  );
+  assert.doesNotMatch(new URL(only979 ?? "").searchParams.get("query") ?? "", /P957/);
+});
+
+test("ISBN query answers are ranked by the plan's ISBN order", () => {
+  const plan = planItems({
+    identifiers: [
+      { scheme: "isbn", value: "9780441172719" },
+      { scheme: "isbn", value: "9780593135204" },
+    ],
+    languages: [],
+  });
+  const row = (item: unknown, isbn: unknown): unknown => ({
+    item: { value: item },
+    isbn: { value: isbn },
+  });
+  const body = {
+    results: {
+      bindings: [
+        row("http://www.wikidata.org/entity/Q2", "978-0-593-13520-4"),
+        row("http://www.wikidata.org/entity/Q1", "0-441-17271-7"),
+        row("http://www.wikidata.org/entity/Q1", "978-0-441-17271-9"),
+        row("http://www.wikidata.org/entity/Q3", "978-1-111-11111-1"),
+        row("http://example.org/Q4", "978-0-441-17271-9"),
+        row("http://www.wikidata.org/entity/L5", "978-0-441-17271-9"),
+        "noise",
+        { item: 1 },
+      ],
+    },
+  };
+  assert.deepEqual(itemsFromIsbnQuery(body, plan), ["Q1", "Q2"]);
+  assert.deepEqual(itemsFromIsbnQuery({ results: { bindings: {} } }, plan), []);
+  assert.deepEqual(itemsFromIsbnQuery(null, plan), []);
 });
 
 test("planItems keeps usable ids and languages, capped", () => {

@@ -7,8 +7,8 @@
  * The route from a work to its plot summary never uses a title:
  *
  * 1. Wikidata items whose Open Library id (P648) is one of the work's Open
- *    Library work or edition ids, or, failing that, whose ISBN-13 (P212) is
- *    one of its ISBNs.
+ *    Library work or edition ids, or, failing that, whose ISBN-13 (P212)
+ *    or ISBN-10 (P957) is one of its ISBNs.
  * 2. When an item is an edition, the work it is an edition of (P629).
  * 3. The work item's Wikipedia sitelinks in the wanted languages.
  * 4. Each article's plot section, as plain text.
@@ -23,10 +23,17 @@ import type {
 /** The Wikidata API every item request goes to. */
 export const WIKIDATA_API = "https://www.wikidata.org/w/api.php";
 
+/**
+ * The Wikidata Query Service, asked once for items by ISBN: the API's
+ * search caps a query at 300 characters, too short for every hyphenation
+ * of even one ISBN, while a SPARQL `VALUES` list holds all of them.
+ */
+export const WIKIDATA_SPARQL = "https://query.wikidata.org/sparql";
+
 /** Open Library ids searched for at most per call (one search). */
 export const MAX_OL_IDS = 8;
 
-/** ISBNs searched for at most per call, one search each, only when no Open Library id matched. */
+/** ISBNs searched for at most per call (one query), only when no Open Library id matched. */
 export const MAX_ISBNS = 3;
 
 /** Items read at most per `wbgetentities` request (the API allows 50). */
@@ -148,7 +155,7 @@ export function userAgent(version: string, contactEmail: unknown): string {
 export interface ItemPlan {
   /** Open Library ids (`OL…W`, `OL…M`), upper-cased, at most {@link MAX_OL_IDS}. */
   openLibrary: string[];
-  /** ISBN-13s, digits only, at most {@link MAX_ISBNS}. */
+  /** ISBN-13s, digits only, at most {@link MAX_ISBNS}, in the host's order. */
   isbns: string[];
   /** Wanted Wikipedia languages (primary subtags, lower-case), most preferred first. */
   languages: string[];
@@ -240,19 +247,56 @@ export function planItems(params: MetadataPassagesParams): ItemPlan {
  * @returns The hyphenated forms.
  */
 export function hyphenations(isbn: string): string[] {
-  const prefix = isbn.slice(0, 3);
-  const middle = isbn.slice(3, 12);
-  const check = isbn.slice(12);
+  return splits(isbn.slice(3, 12)).map(
+    (middle) => `${isbn.slice(0, 3)}-${middle}-${isbn.slice(12)}`,
+  );
+}
+
+/**
+ * Every split of nine digits into group (1 to 5 digits), publisher and
+ * title (at least one digit each), joined by hyphens.
+ *
+ * @param middle - The nine digits between prefix and check digit.
+ * @returns The 25 splits.
+ */
+function splits(middle: string): string[] {
   const out: string[] = [];
   for (let group = 1; group <= 5; group++) {
     for (let publisher = 1; group + publisher < middle.length; publisher++) {
       const a = middle.slice(0, group);
       const b = middle.slice(group, group + publisher);
       const c = middle.slice(group + publisher);
-      out.push(`${prefix}-${a}-${b}-${c}-${check}`);
+      out.push(`${a}-${b}-${c}`);
     }
   }
   return out;
+}
+
+/**
+ * The ISBN-10 of a `978` ISBN-13, which Wikidata may hold instead (P957).
+ *
+ * @param isbn - Thirteen digits.
+ * @returns Ten characters (the last may be `X`), or `undefined` for a
+ *   `979` ISBN, which has no ISBN-10.
+ */
+export function isbn10(isbn: string): string | undefined {
+  if (!isbn.startsWith("978")) return undefined;
+  const body = isbn.slice(3, 12);
+  let sum = 0;
+  for (let i = 0; i < 9; i++) sum += Number(body[i]) * (10 - i);
+  const check = (11 - (sum % 11)) % 11;
+  return `${body}${check === 10 ? "X" : String(check)}`;
+}
+
+/**
+ * Every hyphenation of an ISBN-10 that Wikidata may store, as
+ * {@link hyphenations} does for ISBN-13.
+ *
+ * @param isbn - Ten characters.
+ * @returns The 25 hyphenated forms.
+ */
+export function hyphenations10(isbn: string): string[] {
+  return splits(isbn.slice(0, 9)).map((middle) => `${middle}-${isbn.slice(9)}`);
 }
 
 /**
@@ -289,13 +333,86 @@ export function openLibrarySearchUrl(plan: ItemPlan): string | undefined {
 }
 
 /**
- * The search URL for items whose ISBN-13 is `isbn`, in any hyphenation.
+ * Every stored form of the plan's ISBNs, mapped to the ISBN's place in
+ * the plan: ISBN-13 forms (P212) and ISBN-10 forms (P957).
  *
- * @param isbn - Thirteen digits.
- * @returns The URL.
+ * @param plan - The call's plan.
+ * @returns The forms of each statement, and each form's rank.
  */
-export function isbnSearchUrl(isbn: string): string {
-  return statementSearchUrl(hyphenations(isbn).map((form) => `P212=${form}`));
+export function isbnForms(plan: ItemPlan): {
+  p212: string[];
+  p957: string[];
+  rank: Map<string, number>;
+} {
+  const p212: string[] = [];
+  const p957: string[] = [];
+  const rank = new Map<string, number>();
+  plan.isbns.forEach((isbn, index) => {
+    for (const form of hyphenations(isbn)) {
+      p212.push(form);
+      rank.set(form, index);
+    }
+    const ten = isbn10(isbn);
+    for (const form of ten === undefined ? [] : hyphenations10(ten)) {
+      p957.push(form);
+      rank.set(form, index);
+    }
+  });
+  return { p212, p957, rank };
+}
+
+/**
+ * The Wikidata Query Service URL for items whose ISBN-13 or ISBN-10 is one
+ * of the plan's, in any hyphenation. The forms hold only digits, `X` and
+ * hyphens, so they are quoted as they are.
+ *
+ * @param plan - The call's plan.
+ * @returns The URL, or `undefined` when the plan has no ISBN.
+ */
+export function isbnQueryUrl(plan: ItemPlan): string | undefined {
+  if (plan.isbns.length === 0) return undefined;
+  const { p212, p957 } = isbnForms(plan);
+  const values = (forms: readonly string[]): string => forms.map((f) => `"${f}"`).join(" ");
+  const branches = [`{ VALUES ?isbn { ${values(p212)} } ?item wdt:P212 ?isbn . }`];
+  if (p957.length > 0) branches.push(`{ VALUES ?isbn { ${values(p957)} } ?item wdt:P957 ?isbn . }`);
+  const sparql = `SELECT ?item ?isbn WHERE { ${branches.join(" UNION ")} } LIMIT ${MAX_ITEMS * 4}`;
+  const query = new URLSearchParams({ query: sparql, format: "json" });
+  return `${WIKIDATA_SPARQL}?${query.toString()}`;
+}
+
+/** The prefix of an item's URI in a Query Service answer. */
+const ENTITY_URI = "http://www.wikidata.org/entity/";
+
+/**
+ * The item ids a Query Service answer found, ordered by the plan's ISBN
+ * order (an item found by the first ISBN first).
+ *
+ * @param body - The parsed SPARQL JSON answer (untrusted).
+ * @param plan - The call's plan.
+ * @returns At most {@link MAX_ITEMS} distinct item ids.
+ */
+export function itemsFromIsbnQuery(body: unknown, plan: ItemPlan): string[] {
+  if (!isObject(body) || !isObject(body["results"])) return [];
+  const bindings = body["results"]["bindings"];
+  if (!Array.isArray(bindings)) return [];
+  const { rank } = isbnForms(plan);
+  const hits: { id: string; rank: number; at: number }[] = [];
+  bindings.forEach((binding: unknown, at) => {
+    if (!isObject(binding) || !isObject(binding["item"]) || !isObject(binding["isbn"])) return;
+    const uri = binding["item"]["value"];
+    const form = binding["isbn"]["value"];
+    if (typeof uri !== "string" || !uri.startsWith(ENTITY_URI) || typeof form !== "string") return;
+    const id = uri.slice(ENTITY_URI.length);
+    const place = rank.get(form);
+    if (isItemId(id) && place !== undefined) hits.push({ id, rank: place, at });
+  });
+  hits.sort((a, b) => a.rank - b.rank || a.at - b.at);
+  const out: string[] = [];
+  for (const hit of hits) {
+    if (!out.includes(hit.id)) out.push(hit.id);
+    if (out.length >= MAX_ITEMS) break;
+  }
+  return out;
 }
 
 /** Whether `value` is a Wikidata item id (`Q42`). */

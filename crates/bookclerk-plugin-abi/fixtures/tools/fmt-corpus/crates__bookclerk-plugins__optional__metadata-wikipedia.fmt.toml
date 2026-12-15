@@ -13,7 +13,7 @@ entrypoint = "default"
 
 [workerd.limits]
 cpu_ms = 10000
-subrequests = 10
+subrequests = 8
 
 [[modules]]
 name = "index.js"
@@ -55,12 +55,14 @@ lists = [
 mode = "outbound"
 domains = [
     "www.wikidata.org",
+    "query.wikidata.org",
     "*.wikipedia.org",
 ]
 
 [capabilities.network.own_user_agent]
 hosts = [
     "www.wikidata.org",
+    "query.wikidata.org",
     "*.wikipedia.org",
 ]
 reason = "Wikimedia's API policy asks every client to name itself and a contact in the User-Agent, and limits clients that do not, so the plugin sends its own with the contact email setting."

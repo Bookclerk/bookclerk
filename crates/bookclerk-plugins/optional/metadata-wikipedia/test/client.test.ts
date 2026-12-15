@@ -143,10 +143,26 @@ test("an edition item leads to its work, read in a second request", async () => 
   assert.equal(new URL(seen[2]?.url ?? "").searchParams.get("ids"), "Q104585306");
 });
 
-test("ISBNs are searched one at a time in every hyphenation when no Open Library id matches", async () => {
+test("ISBNs are asked in one Query Service query when no Open Library id matches", async () => {
   const { options, seen } = scripted((url) => {
-    const query = url.searchParams.get("srsearch") ?? "";
-    if (query.includes("P212=978-0-593-13520-4")) return json(fixture("search_ol.json"));
+    if (url.hostname === "query.wikidata.org") {
+      return json(
+        JSON.stringify({
+          results: {
+            bindings: [
+              {
+                item: { type: "uri", value: "http://www.wikidata.org/entity/Q105000001" },
+                isbn: { type: "literal", value: "978-0-593-13520-4" },
+              },
+              {
+                item: { type: "uri", value: "http://www.wikidata.org/entity/Q104585306" },
+                isbn: { type: "literal", value: "0-441-17271-7" },
+              },
+            ],
+          },
+        }),
+      );
+    }
     if (url.searchParams.get("list") === "search") return json(fixture("search_empty.json"));
     if (url.searchParams.get("action") === "wbgetentities") {
       return json(fixture("entities_found.json"));
@@ -163,13 +179,18 @@ test("ISBNs are searched one at a time in every hyphenation when no Open Library
     languages: ["en"],
   });
   assert.deepEqual(answer, { passages: [] }, "an article with no plot section gives nothing");
-  const searches = seen
-    .map((s) => new URL(s.url).searchParams.get("srsearch"))
-    .filter((q) => q !== null);
-  assert.equal(searches.length, 3);
-  assert.equal(searches[0], "haswbstatement:P648=OL1W");
-  assert.match(searches[1] ?? "", /P212=978-0-441-17271-9/);
-  assert.equal(searches[1]?.split("|").length, 25);
+  const urls = seen.map((s) => new URL(s.url));
+  assert.equal(urls[0]?.searchParams.get("srsearch"), "haswbstatement:P648=OL1W");
+  const isbnQueries = urls.filter((u) => u.hostname === "query.wikidata.org");
+  assert.equal(isbnQueries.length, 1, "one query for every ISBN");
+  const sparql = isbnQueries[0]?.searchParams.get("query") ?? "";
+  assert.match(sparql, /"978-0-441-17271-9"/);
+  assert.match(sparql, /wdt:P957/);
+  assert.match(sparql, /"0-441-17271-7"/);
+  assert.match(seen[1]?.headers.get("user-agent") ?? "", /ops@example\.org/);
+  // The item found by the first ISBN is read first.
+  const read = urls.find((u) => u.searchParams.get("action") === "wbgetentities");
+  assert.equal(read?.searchParams.get("ids"), "Q104585306|Q105000001");
 });
 
 test("nothing is asked when no identifier can be looked up", async () => {
