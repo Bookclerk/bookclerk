@@ -8,6 +8,7 @@ import {
 } from "@/lib/join";
 import type { LibraryPlace } from "@/lib/libraryMerge";
 import { useLiveRefresh } from "@/lib/live";
+import { useLoad } from "./hooks";
 
 /**
  * @param previous - A page in the displayed linked view.
@@ -257,9 +258,12 @@ export function useWindowBooks(
     queueMicrotask(() => {
       if (active) void reload();
     });
+    // A request counter, not a DOM node: the cleanup bumps the live count so
+    // an answer still in flight is dropped.
+    const requests = latest;
     return () => {
       active = false;
-      ++latest.current;
+      ++requests.current;
     };
   }, [reload]);
   const linked = Boolean(view?.libraries.length || view?.cards.length);
@@ -294,13 +298,18 @@ export function useWindowBooks(
       if (request === attachmentRequest.current) attachmentPending.current = false;
     }
   }, [linked, visibleIds, attachmentOwner, clearView]);
+  // A new read drops the last one's answer (the counter is not a DOM node,
+  // so the cleanup bumps the live count). Declared before the read, whose
+  // effect it must not outlive.
   useEffect(() => {
-    void readAttachments();
+    const requests = attachmentRequest;
+    const pending = attachmentPending;
     return () => {
-      ++attachmentRequest.current;
-      attachmentPending.current = false;
+      ++requests.current;
+      pending.current = false;
     };
   }, [readAttachments]);
+  useLoad(readAttachments);
   const live = useLiveRefresh(["libraries"], reload, { pollMs: 0, enabled });
   const visibleAttachments =
     attachments && attachments.owner === attachmentOwner && attachments.ids === visibleIds

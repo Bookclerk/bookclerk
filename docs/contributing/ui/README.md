@@ -40,6 +40,27 @@ For development, run Vite with its API proxy in a second terminal:
 
 Override the static dist folder with `BOOKCLERK_UI_DIST`.
 
+## State and effects
+
+`npm run lint` fails on any oxlint warning, including React's
+`set-state-in-effect` and `refs` rules. Effects synchronize with things
+outside React; state that follows a prop or a first read uses the hooks in
+`ui/src/lib/hooks.ts` instead:
+
+| Need | Use |
+| --- | --- |
+| An editable copy of a stored value that resets when the stored value changes | `useStoredDraft(stored)` |
+| Reset some state when a key (an id, an open flag) changes | `if (useKeyChanged(key)) { … }`, while rendering |
+| The latest callback prop, for a timer, socket or listener | `useLatest(value)`; read `.current` in effects and handlers only |
+| A panel's first read, and again when its `useCallback` changes | `useLoad(load)` |
+| A first read written as a plain function, again when a key changes | `useLoadOn(key, load)` |
+
+Give a panel's initial state the "reading" look (`busy`, `loading` set to
+`true`) and set state in a read only after its first `await`. A Retry or
+Refresh button calls a wrapper that shows the read in progress, then reads.
+For a value React does not own, such as the OS color scheme or the live
+socket's state, use `useSyncExternalStore`.
+
 ## Desktop shell path
 
 The product GUI is the authenticated React UI on `bookclerkd`. Native

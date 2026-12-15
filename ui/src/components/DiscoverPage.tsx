@@ -108,6 +108,7 @@ import {
 import { formatDuration } from "@/lib/libraryFilters";
 import { pathForView, takeQueuedDiscoverSearch, type DiscoverSearchHandoff } from "@/lib/routes";
 import { descriptionPlainText } from "@/lib/safeHtml";
+import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
 /**
  * Cards a shelf adds at a time as it scrolls sideways. A shelf on screen
@@ -277,7 +278,8 @@ export function DiscoverPage({
   const [feedFailed, setFeedFailed] = useState(false);
   const [wishlist, setWishlist] = useState<TitleRequest[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  // The first read starts as the page mounts.
+  const [busy, setBusy] = useState(true);
   const [visibleShelves, setVisibleShelvesCount] = useState(SHELVES_INITIAL);
   const shelfSentinelRef = useRef<HTMLDivElement | null>(null);
 
@@ -422,8 +424,6 @@ export function DiscoverPage({
   }, [feed, feedState, pollRetry, liveState]);
 
   async function refresh() {
-    setError(null);
-    setBusy(true);
     try {
       await refreshFeed();
     } catch (err) {
@@ -450,9 +450,7 @@ export function DiscoverPage({
     }
   }
 
-  useEffect(() => {
-    void refresh();
-  }, []);
+  useLoadOn(null, refresh);
 
   useEffect(() => {
     let cancelled = false;
@@ -498,15 +496,21 @@ export function DiscoverPage({
     void refreshFeed();
   });
 
+  // Suggestions follow the typed query once it has two characters, and not
+  // on the results panel. A new query shows as searching (or clears) while
+  // rendering; the effect waits for typing to pause, then asks.
+  const suggestQ = searchQ.trim();
+  const suggesting = panel !== "results" && suggestQ.length >= 2;
+  const suggestChanged = useKeyChanged(suggesting ? suggestQ : null);
+  if (suggestChanged) {
+    if (!suggesting) setSuggestions([]);
+    setSearchBusy(suggesting);
+  }
   useEffect(() => {
-    const q = searchQ.trim();
-    if (panel === "results" || q.length < 2) {
-      setSuggestions([]);
-      setSearchBusy(false);
-      return;
-    }
+    // A newer query (or none) drops an older one's late answer.
     const seq = ++searchSeq.current;
-    setSearchBusy(true);
+    if (!suggesting) return;
+    const q = suggestQ;
     const t = window.setTimeout(() => {
       void (async () => {
         try {
@@ -526,7 +530,7 @@ export function DiscoverPage({
       })();
     }, 280);
     return () => window.clearTimeout(t);
-  }, [searchQ, panel]);
+  }, [suggesting, suggestQ]);
 
   useEffect(() => {
     function onDocClick(e: MouseEvent) {
@@ -1666,9 +1670,9 @@ function ShelfSection({
     [shelf.items],
   );
 
-  useEffect(() => {
-    setVisible(SHELF_CHUNK);
-  }, [shelf.id, orderedItems.length]);
+  // Another shelf, or one that grew or shrank, shows its first chunk again.
+  const chunkReset = useKeyChanged(`${shelf.id}|${orderedItems.length}`);
+  if (chunkReset) setVisible(SHELF_CHUNK);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -1776,7 +1780,8 @@ function ShelfSeeAll({
   const [shelf, setShelf] = useState<DiscoverShelf | null>(null);
   const [items, setItems] = useState<Recommendation[]>([]);
   const [nextOffset, setNextOffset] = useState<number | null>(0);
-  const [loading, setLoading] = useState(false);
+  // Page zero is read as the view opens.
+  const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<"missing" | "error" | "changed" | null>(null);
   // Each start from page zero (opening, a new sort, "Show the new shelf")
   // is a new view; an answer for an older view changes nothing, not even
@@ -1834,10 +1839,8 @@ function ShelfSeeAll({
     void loadPage(0, order, view.current);
   }
 
-  useEffect(() => {
-    startView(sort);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new order starts again
-  }, [sort]);
+  // The opening view; a new order starts again from its select.
+  useLoadOn(null, () => loadPage(0, sort, view.current));
 
   useEffect(() => {
     const el = sentinelRef.current;
@@ -1881,7 +1884,11 @@ function ShelfSeeAll({
           <select
             className={selectClassName}
             value={sort}
-            onChange={(e) => setSort(e.target.value as ShelfSort)}
+            onChange={(e) => {
+              const next = e.target.value as ShelfSort;
+              setSort(next);
+              startView(next);
+            }}
           >
             {SHELF_SORTS.map((o) => (
               <option key={o.value} value={o.value}>
@@ -1962,25 +1969,33 @@ function ShelfCard({
   const [title, setTitle] = useState(() => catalogTitleFromRec(rec, wishlistUuid));
   const [, setHints] = useState<PurchaseHint[]>(rec.purchase_hints);
   const [best, setBest] = useState<PurchaseHint | null>(rec.purchase_hints[0] ?? null);
-  const [pricing, setPricing] = useState<"idle" | "loading" | "done">("idle");
+  // A card already near the screen looks its prices up as it mounts.
+  const [pricing, setPricing] = useState<"idle" | "loading" | "done">(active ? "loading" : "idle");
   // Bumped to ask again when the server answered before every store did;
   // a new `rec` starts again from zero.
   const [retryState, setRetryState] = useState({ rec, n: 0 });
   const pricingAttempt = retryState.rec === rec ? retryState.n : 0;
 
-  useEffect(() => {
-    setTitle(catalogTitleFromRec(rec, wishlistUuid));
-  }, [rec, wishlistUuid]);
-
-  useEffect(() => {
-    if (!active) return;
-    let cancelled = false;
-    let retry: ReturnType<typeof setTimeout> | null = null;
+  // A new recommendation or wishlist entry starts the card again, and each
+  // price lookup the effect below makes shows as loading; both while
+  // rendering, so the last card is never painted under the new one.
+  const recChanged = useKeyChanged(rec);
+  const wishChanged = useKeyChanged(wishlistUuid);
+  const activeChanged = useKeyChanged(active);
+  const attemptChanged = useKeyChanged(pricingAttempt);
+  if (recChanged || wishChanged) setTitle(catalogTitleFromRec(rec, wishlistUuid));
+  if (active && (recChanged || wishChanged || activeChanged || attemptChanged)) {
     if (pricingAttempt === 0) {
       setHints(rec.purchase_hints);
       setBest(rec.purchase_hints[0] ?? null);
     }
     setPricing("loading");
+  }
+
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | null = null;
     void (async () => {
       try {
         const [res, meta] = await Promise.all([

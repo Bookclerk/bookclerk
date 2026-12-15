@@ -1,23 +1,7 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { userAvatarUrl } from "@/lib/api";
 import { resolveAvatar, type SsoPicture } from "@/lib/avatar";
 import { cn } from "@/lib/utils";
-
-/**
- * Best available public label for a user row (never the sequential id).
- *
- * @param user - Display name, login, and/or email fields.
- * @returns Trimmed name, login, email, or "Unnamed user".
- */
-export function userDisplayLabel(user: {
-  display_name?: string | null;
-  login_name?: string | null;
-  email?: string | null;
-}): string {
-  return (
-    user.display_name?.trim() || user.login_name?.trim() || user.email?.trim() || "Unnamed user"
-  );
-}
 
 /**
  * Circular avatar: upload, last-used SSO, Gravatar, or monogram fallback.
@@ -52,19 +36,16 @@ export function UserAvatar({
     gravatar_hash: gravatarHash,
     sso_pictures: ssoPictures,
   });
-  const [broken, setBroken] = useState(false);
-  useEffect(() => {
-    setBroken(false);
-  }, [userId, cacheKey, hasAvatar, avatarSource, gravatarHash, resolved.kind]);
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
   const initial = (label.trim() || "?").charAt(0).toUpperCase();
-  let src: string | null = null;
-  if (!broken) {
-    if (resolved.kind === "upload" && userId != null) {
-      src = userAvatarUrl(userId, cacheKey);
-    } else if (resolved.kind === "gravatar" || resolved.kind === "sso") {
-      src = resolved.src;
-    }
+  let wanted: string | null = null;
+  if (resolved.kind === "upload" && userId != null) {
+    wanted = userAvatarUrl(userId, cacheKey);
+  } else if (resolved.kind === "gravatar" || resolved.kind === "sso") {
+    wanted = resolved.src;
   }
+  // An image that failed shows the monogram until the avatar changes.
+  const src = wanted !== null && wanted !== brokenSrc ? wanted : null;
   return (
     <div className={cn("relative shrink-0", className)}>
       <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-fold font-semibold text-ink">
@@ -74,7 +55,7 @@ export function UserAvatar({
             alt=""
             referrerPolicy="no-referrer"
             className="h-full w-full object-cover"
-            onError={() => setBroken(true)}
+            onError={() => setBrokenSrc(src)}
           />
         ) : (
           <span aria-hidden>{initial}</span>

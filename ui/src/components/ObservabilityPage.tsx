@@ -43,8 +43,10 @@ import {
   type ObservabilitySignal,
   type PanelUnit,
   type RangeKey,
+  type TimeRange,
 } from "@/lib/observability";
 import { cn, pageWidthClass } from "@/lib/utils";
+import { useLoadOn } from "@/lib/hooks";
 
 /** The page's tabs. */
 type Tab = "explore" | "dashboards" | "trace";
@@ -402,82 +404,95 @@ export function ObservabilityPage({
     return failure(err);
   }, []);
 
-  const runExplore = useCallback(async () => {
-    const state = builderRef.current;
-    const now = Date.now();
-    const start = new Date(now - range.ms).toISOString();
-    const additive = state.measure === "count" || state.measure === "sum";
-    const unit: PanelUnit | "value" =
-      state.measure === "count" ? "count" : state.measureField === "duration_ns" ? "ms" : "value";
-    const signal = nextLookup("explore");
-    setBusy(true);
-    setExplore((prev) => ({ ...prev, error: null }));
-    setListError(null);
-    const [chart, rows] = await Promise.allSettled([
-      queryObservability({ sql: chartSql(state, range), start, max_rows: CHART_ROWS }, signal),
-      queryObservability({ sql: listSql(state), start, max_rows: LIST_ROWS }, signal),
-    ]);
-    if (signal.aborted) return;
-    setBusy(false);
-    const missing: ObservabilityPartialNode[] = [];
-    if (chart.status === "fulfilled") {
-      missing.push(...chart.value.partial);
-      setExplore({
-        chart: toChart(chart.value, now - range.ms, now, range.bucketMs, additive),
-        unit,
-        error: null,
-        title: `${SIGNALS.find((s) => s.id === state.signal)?.label ?? "Records"} over time`,
-      });
-    } else {
-      setExplore({ chart: null, unit, error: failed(chart.reason) });
-    }
-    if (rows.status === "fulfilled") {
-      setList(rows.value);
-      for (const node of rows.value.partial)
-        if (!missing.some((m) => m.node === node.node)) missing.push(node);
-    } else {
-      setList(null);
-      setListError(failed(rows.reason));
-    }
-    setPartial("explore", missing);
-  }, [range, failed, nextLookup, setPartial]);
-
-  const runDashboards = useCallback(async () => {
-    const now = Date.now();
-    const start = new Date(now - range.ms).toISOString();
-    const signal = nextLookup("dashboards");
-    setPanels({});
-    const answers = await Promise.allSettled(
-      DASHBOARD_PANELS.map((panel) =>
-        queryObservability(
-          { sql: panelSql(panel, range, start), start, max_rows: CHART_ROWS },
-          signal,
-        ),
-      ),
-    );
-    if (signal.aborted) return;
-    const next: Record<string, ChartResult> = {};
-    const missing: ObservabilityPartialNode[] = [];
-    DASHBOARD_PANELS.forEach((panel, i) => {
-      const answer = answers[i];
-      if (answer?.status === "fulfilled") {
-        for (const node of answer.value.partial)
-          if (!missing.some((m) => m.node === node.node)) missing.push(node);
-        next[panel.id] = {
-          chart: toChart(answer.value, now - range.ms, now, range.bucketMs, panel.unit === "count"),
-          unit: panel.unit,
+  const runExplore = useCallback(
+    async (range: TimeRange) => {
+      const state = builderRef.current;
+      const now = Date.now();
+      const start = new Date(now - range.ms).toISOString();
+      const additive = state.measure === "count" || state.measure === "sum";
+      const unit: PanelUnit | "value" =
+        state.measure === "count" ? "count" : state.measureField === "duration_ns" ? "ms" : "value";
+      const signal = nextLookup("explore");
+      setBusy(true);
+      setExplore((prev) => ({ ...prev, error: null }));
+      setListError(null);
+      const [chart, rows] = await Promise.allSettled([
+        queryObservability({ sql: chartSql(state, range), start, max_rows: CHART_ROWS }, signal),
+        queryObservability({ sql: listSql(state), start, max_rows: LIST_ROWS }, signal),
+      ]);
+      if (signal.aborted) return;
+      setBusy(false);
+      const missing: ObservabilityPartialNode[] = [];
+      if (chart.status === "fulfilled") {
+        missing.push(...chart.value.partial);
+        setExplore({
+          chart: toChart(chart.value, now - range.ms, now, range.bucketMs, additive),
+          unit,
           error: null,
-        };
+          title: `${SIGNALS.find((s) => s.id === state.signal)?.label ?? "Records"} over time`,
+        });
       } else {
-        next[panel.id] = { chart: null, unit: panel.unit, error: failed(answer?.reason) };
+        setExplore({ chart: null, unit, error: failed(chart.reason) });
       }
-    });
-    setPanels(next);
-    setPartial("dashboards", missing);
-  }, [range, failed, nextLookup, setPartial]);
+      if (rows.status === "fulfilled") {
+        setList(rows.value);
+        for (const node of rows.value.partial)
+          if (!missing.some((m) => m.node === node.node)) missing.push(node);
+      } else {
+        setList(null);
+        setListError(failed(rows.reason));
+      }
+      setPartial("explore", missing);
+    },
+    [failed, nextLookup, setPartial],
+  );
+
+  const runDashboards = useCallback(
+    async (range: TimeRange) => {
+      const now = Date.now();
+      const start = new Date(now - range.ms).toISOString();
+      const signal = nextLookup("dashboards");
+      setPanels({});
+      const answers = await Promise.allSettled(
+        DASHBOARD_PANELS.map((panel) =>
+          queryObservability(
+            { sql: panelSql(panel, range, start), start, max_rows: CHART_ROWS },
+            signal,
+          ),
+        ),
+      );
+      if (signal.aborted) return;
+      const next: Record<string, ChartResult> = {};
+      const missing: ObservabilityPartialNode[] = [];
+      DASHBOARD_PANELS.forEach((panel, i) => {
+        const answer = answers[i];
+        if (answer?.status === "fulfilled") {
+          for (const node of answer.value.partial)
+            if (!missing.some((m) => m.node === node.node)) missing.push(node);
+          next[panel.id] = {
+            chart: toChart(
+              answer.value,
+              now - range.ms,
+              now,
+              range.bucketMs,
+              panel.unit === "count",
+            ),
+            unit: panel.unit,
+            error: null,
+          };
+        } else {
+          next[panel.id] = { chart: null, unit: panel.unit, error: failed(answer?.reason) };
+        }
+      });
+      setPanels(next);
+      setPartial("dashboards", missing);
+    },
+    [failed, nextLookup, setPartial],
+  );
 
   const openTrace = useCallback(
-    async (id: string) => {
+    async (id: string, key: RangeKey) => {
+      const range = timeRange(key);
       const wanted = id.trim().toLowerCase();
       setTab("trace");
       setTraceInput(wanted);
@@ -487,7 +502,7 @@ export function ObservabilityPage({
         return;
       }
       setTraceId(wanted);
-      traceRange.current = rangeKey;
+      traceRange.current = key;
       setTrace(null);
       setPartial("trace", []);
       setTraceError(null);
@@ -507,27 +522,47 @@ export function ObservabilityPage({
         setTraceError(failed(err));
       }
     },
-    [range, rangeKey, failed, nextLookup, setPartial],
+    [failed, nextLookup, setPartial],
   );
 
-  useEffect(() => {
-    if (tab === "explore") void runExplore();
-    if (tab === "dashboards") void runDashboards();
-    // The trace tab reads only when a trace is opened, or below.
-  }, [tab, runExplore, runDashboards]);
+  /** Reads what `nextTab` shows over the range `key`. */
+  const readTab = useCallback(
+    (nextTab: Tab, key: RangeKey) => {
+      if (nextTab === "explore") void runExplore(timeRange(key));
+      if (nextTab === "dashboards") void runDashboards(timeRange(key));
+      // A trace read over another range is read again over this one (an
+      // older trace may only now be in range). The trace tab reads
+      // nothing else until a trace is opened.
+      if (
+        nextTab === "trace" &&
+        traceId &&
+        traceRange.current !== null &&
+        traceRange.current !== key
+      ) {
+        void openTrace(traceId, key);
+      }
+    },
+    [runExplore, runDashboards, openTrace, traceId],
+  );
 
-  useEffect(() => {
-    // A trace read over another range is read again over this one, when
-    // its tab is showing (an older trace may only now be in range).
-    if (tab !== "trace" || !traceId || traceRange.current === null) return;
-    if (traceRange.current !== rangeKey) void openTrace(traceId);
-  }, [tab, traceId, rangeKey, openTrace]);
+  function selectTab(next: Tab) {
+    if (next === tab) return;
+    setTab(next);
+    readTab(next, rangeKey);
+  }
 
-  useEffect(() => {
-    if (traceId) void openTrace(traceId);
-    // Opened from the address once.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  function selectRange(next: RangeKey) {
+    if (next === rangeKey) return;
+    setRangeKey(next);
+    readTab(tab, next);
+  }
+
+  // The first tab's read, and a trace opened from the address, as the page
+  // mounts.
+  useLoadOn(null, async () => {
+    readTab(tab, rangeKey);
+    if (traceId) await openTrace(traceId, rangeKey);
+  });
 
   async function runSql(event: FormEvent) {
     event.preventDefault();
@@ -591,7 +626,7 @@ export function ObservabilityPage({
                   key={r.key}
                   type="button"
                   aria-pressed={r.key === rangeKey}
-                  onClick={() => setRangeKey(r.key)}
+                  onClick={() => selectRange(r.key)}
                   className={cn(
                     "rounded px-2.5 py-1 text-xs font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal",
                     r.key === rangeKey ? "bg-ink text-paper" : "text-ink/80 hover:bg-ink/5",
@@ -615,7 +650,7 @@ export function ObservabilityPage({
                 id={`observability-tab-${t.id}`}
                 aria-selected={tab === t.id}
                 aria-controls="observability-panel"
-                onClick={() => setTab(t.id)}
+                onClick={() => selectTab(t.id)}
                 className={cn(
                   "-mb-px border-b-2 px-3 py-2 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal",
                   tab === t.id
@@ -638,7 +673,7 @@ export function ObservabilityPage({
               <>
                 <QueryBuilder state={builder} onChange={setBuilder} />
                 <div className="flex items-center gap-3">
-                  <Button type="button" onClick={() => void runExplore()} disabled={busy}>
+                  <Button type="button" onClick={() => void runExplore(range)} disabled={busy}>
                     {busy ? "Running…" : "Run"}
                   </Button>
                   <span className="text-xs text-ink/70">
@@ -664,7 +699,7 @@ export function ObservabilityPage({
                     <ResultsTable
                       answer={list}
                       caption="Newest records"
-                      onOpenTrace={(id) => void openTrace(id)}
+                      onOpenTrace={(id) => void openTrace(id, rangeKey)}
                     />
                   ) : (
                     <p className="text-sm text-ink/70">Loading…</p>
@@ -700,7 +735,7 @@ export function ObservabilityPage({
                       <ResultsTable
                         answer={custom}
                         caption="Your query's rows"
-                        onOpenTrace={(id) => void openTrace(id)}
+                        onOpenTrace={(id) => void openTrace(id, rangeKey)}
                       />
                     ) : null}
                   </form>
@@ -739,7 +774,7 @@ export function ObservabilityPage({
                   className="flex flex-wrap items-center gap-2"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    void openTrace(traceInput);
+                    void openTrace(traceInput, rangeKey);
                   }}
                 >
                   <Input

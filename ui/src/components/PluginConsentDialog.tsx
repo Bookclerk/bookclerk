@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, ChevronDown, Globe, HardDrive, Layers, Shield, X } from "lucide-react";
 import { CpuCoresSlider } from "@/components/CpuCoresSlider";
 import { Button } from "@/components/ui/button";
@@ -562,7 +562,11 @@ export function PluginConsentDialog({
   const settingRows = useMemo(() => consent.setting_destinations ?? [], [consent]);
   const [settingSelection, setSettingSelection] = useState<Set<string>>(new Set());
 
-  useEffect(() => {
+  // Each consent (a first install, or a new version's request) seeds the
+  // form while rendering, before it is first painted.
+  const [seededFor, setSeededFor] = useState<typeof consent | null>(null);
+  if (seededFor !== consent) {
+    setSeededFor(consent);
     setNetworkMode(existing?.networkMode || request.networkMode || "deny");
     // What a new version adds is shown ticked, as a first install shows the whole request:
     // accepting approves it, unticking denies it. It is listed under "New in this version".
@@ -622,7 +626,7 @@ export function PluginConsentDialog({
     setCidrDraft("");
     setFlagDraft("");
     setOpenSection(null);
-  }, [consent, existing, pending, request, limits, settingRows]);
+  }
 
   const selectedDomains = useMemo(() => uniqueValues(domains), [domains]);
   const suggestedDomains = useMemo(
