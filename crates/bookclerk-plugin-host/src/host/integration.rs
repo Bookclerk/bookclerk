@@ -930,6 +930,26 @@ impl Integration for ExternalIntegration {
             .await?)
     }
 
+    async fn stream_media(
+        &self,
+        params: bookclerk_plugin_sdk::MediaDownloadParams,
+        body: tokio::sync::mpsc::Sender<bookclerk_integrations::MediaBodyEvent>,
+    ) -> bookclerk_integrations::Result<Vec<bookclerk_integrations::FetchedMedia>> {
+        if params.urls.len() != 1 {
+            return Err(bookclerk_integrations::IntegrationError::message(
+                "a streamed media download takes exactly one url",
+            ));
+        }
+        Ok(self
+            .session
+            .media_download(move |fetcher| async move {
+                let sink = super::download_sink::StreamSink::new(params.max_bytes, body);
+                let images = fetcher.download_media(params, sink.destination()).await?;
+                Ok(sink.take_fetched(images))
+            })
+            .await?)
+    }
+
     fn supports_notifier(&self) -> bool {
         self.session.has_entrypoint(crate::Entrypoint::Notifier)
     }

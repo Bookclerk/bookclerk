@@ -28,8 +28,8 @@ pub const VECTOR_KIND_WORK: &str = "work";
 
 /// `embeddings.target_kind` of the vector of a work's plot summary, which
 /// a metadata provider's `passages` answered; the target id is `works.id`
-/// and the text hash names the passage's language and revision, since its
-/// text is not kept. The work's own vector folds it in.
+/// and the text hash names the passage's language and revision (the text
+/// itself lives in `work_passages`). The work's own vector folds it in.
 pub const VECTOR_KIND_NARRATIVE: &str = "narrative";
 
 /// `embeddings.target_kind` of a plain text's vector; the target id is the

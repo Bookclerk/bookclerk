@@ -8026,7 +8026,7 @@ pub use vectors::{
     VECTOR_KIND_WORK,
 };
 pub use work_passages::{
-    passage_backoff, PassageSource, PassageWork, WorkPassageOutcome, PASSAGE_BASE_BACKOFF,
+    passage_backoff, PassageWork, StoredPassage, WorkPassageOutcome, PASSAGE_BASE_BACKOFF,
     PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
 };
 pub(crate) mod job_queue;
