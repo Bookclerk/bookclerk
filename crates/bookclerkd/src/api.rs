@@ -1357,6 +1357,27 @@ fn access_rank(access: Access) -> u8 {
     }
 }
 
+#[cfg(test)]
+mod access_rank_tests {
+    use super::{access_rank, Access};
+
+    #[test]
+    fn every_access_has_its_own_rank_in_declared_order() {
+        let order = [
+            Access::Public,
+            Access::OperatorOrAdministrator,
+            Access::Operator,
+            Access::OperatorOrNodeOwner,
+            Access::OperatorOrUser,
+            Access::OperatorOrPortal,
+            Access::OperatorOrOwner,
+            Access::Player,
+        ];
+        let ranks: Vec<u8> = order.into_iter().map(access_rank).collect();
+        assert_eq!(ranks, (0..8).collect::<Vec<u8>>());
+    }
+}
+
 /// Routes for the operator or an Administrator (jobs, events, queues, legacy aliases).
 ///
 /// Kept out of line so the optimizer works on one group at a time: inlined

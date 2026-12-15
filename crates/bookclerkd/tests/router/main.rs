@@ -37,6 +37,7 @@ mod router_tests;
 
 mod api;
 mod config_authority;
+mod cover_routes;
 mod route_access;
 
 pub(crate) use bookclerkd::{
