@@ -18,6 +18,11 @@ use crate::auth::{PORTAL_SESSION_COOKIE, SESSION_COOKIE};
 /// window routes in-process carry [`crate::embedded::WindowRequest`] and are
 /// exempt: the window refuses other origins itself before routing, and
 /// rewrites `Origin` to its loopback address.
+///
+/// # Errors
+///
+/// Returns `403 Forbidden` when a cookie-authenticated state-changing
+/// request comes from another origin.
 pub async fn require_csrf_for_cookie_api(
     State(state): State<Arc<AppState>>,
     req: Request,

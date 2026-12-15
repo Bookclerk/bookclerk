@@ -303,6 +303,11 @@ impl WorkMatrix {
     }
 
     /// Returns ids above the standing threshold, sharing cached or concurrent rankings.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`RankError`] of a ranking that failed or of a node that
+    /// is stopping.
     pub async fn matches(
         self: &Arc<Self>,
         text: String,

@@ -564,6 +564,10 @@ pub async fn queue_copy_retries_on(
 }
 
 /// Admit a listening-progress sync.
+///
+/// # Errors
+///
+/// Returns the admission error when the job cannot be queued.
 pub async fn enqueue_listen_sync(
     state: Arc<AppState>,
     trigger: JobTrigger,
@@ -585,6 +589,10 @@ pub async fn enqueue_listen_sync(
 }
 
 /// Admit a remote integration library scan.
+///
+/// # Errors
+///
+/// Returns the admission error when the job cannot be queued.
 pub async fn enqueue_integration_scan(
     state: Arc<AppState>,
     integration_id: String,
@@ -612,6 +620,10 @@ pub async fn enqueue_integration_scan(
 }
 
 /// Admit an ABI `JobHandler` stream-copy invocation.
+///
+/// # Errors
+///
+/// Returns the admission error when the job cannot be queued.
 #[allow(dead_code)] // API/CLI enqueue lands with the #118 broker follow-up.
 pub async fn enqueue_plugin_copy(
     state: Arc<AppState>,

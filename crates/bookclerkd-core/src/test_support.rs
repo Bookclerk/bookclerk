@@ -71,6 +71,10 @@ pub async fn test_state(
 }
 
 /// [`test_state`] with `config_toml` as the daemon's `config.toml`.
+///
+/// # Panics
+///
+/// Panics when the test files directory or library cannot be set up.
 pub async fn test_state_with(
     files: &tempfile::TempDir,
     config_toml: &str,

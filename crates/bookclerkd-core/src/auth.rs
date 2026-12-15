@@ -391,6 +391,11 @@ pub struct LoginThrottled {
 }
 
 /// Middleware that admits operator sessions or Bearer tokens; impersonation is forbidden except ending it.
+///
+/// # Errors
+///
+/// Returns the refusal status (`401`, or `403` where the caller is known
+/// but not allowed) when the request is not admitted.
 pub async fn require_operator_auth(
     State(state): State<Arc<AppState>>,
     req: Request,
@@ -427,6 +432,11 @@ pub async fn require_operator_auth(
 /// them needs the operator. Administrators can't see them.
 /// Impersonating an Owner is treated as that Owner; impersonating anyone else
 /// is refused.
+///
+/// # Errors
+///
+/// Returns the refusal status (`401`, or `403` where the caller is known
+/// but not allowed) when the request is not admitted.
 pub async fn require_operator_or_owner_auth(
     State(state): State<Arc<AppState>>,
     req: Request,
@@ -518,6 +528,11 @@ pub async fn user_administers_nodes(
 /// they own. Puts a [`NodeAdminCaller`] in the request extensions; handlers
 /// scope what they read and write by it. Impersonating a user acts as that
 /// user. A Member who owns no node is refused.
+///
+/// # Errors
+///
+/// Returns the refusal status (`401`, or `403` where the caller is known
+/// but not allowed) when the request is not admitted.
 pub async fn require_operator_or_node_owner_auth(
     State(state): State<Arc<AppState>>,
     mut req: Request,
@@ -596,6 +611,11 @@ pub enum UserCaller {
 /// extensions; handlers pass it to the library, which decides from the
 /// stored role what the user may do.
 /// Impersonating a user acts as that user.
+///
+/// # Errors
+///
+/// Returns the refusal status (`401`, or `403` where the caller is known
+/// but not allowed) when the request is not admitted.
 pub async fn require_operator_or_user_auth(
     State(state): State<Arc<AppState>>,
     mut req: Request,
@@ -687,6 +707,11 @@ pub async fn resolve_user_caller(
 /// [`require_operator_auth`] until Phase 2 elevation. Records who asked as a
 /// [`ScanRequester`] request extension for the scan planner; a handler that
 /// finds none refuses.
+///
+/// # Errors
+///
+/// Returns the refusal status (`401`, or `403` where the caller is known
+/// but not allowed) when the request is not admitted.
 pub async fn require_operator_or_administrator_auth(
     State(state): State<Arc<AppState>>,
     mut req: Request,
@@ -750,6 +775,11 @@ pub async fn require_operator_or_administrator_auth(
 }
 
 /// Allow operator sessions **or** portal sessions (Discover / read-only library).
+///
+/// # Errors
+///
+/// Returns the refusal status (`401`, or `403` where the caller is known
+/// but not allowed) when the request is not admitted.
 pub async fn require_operator_or_portal_auth(
     State(state): State<Arc<AppState>>,
     req: Request,
