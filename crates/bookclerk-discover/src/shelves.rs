@@ -160,6 +160,17 @@ impl ShelfTaste {
         self.heading_works.retain(|key, _| shown.contains(key));
     }
 
+    /// The works of the wishes that may head a "Because you wishlisted"
+    /// shelf, newest first: those the ranking measures cards against
+    /// ([`crate::recommend::Recommendation::wish_fits`]).
+    pub(crate) fn wish_works(&self) -> Vec<String> {
+        self.wish_titles
+            .iter()
+            .take(HEADING_POOL)
+            .flat_map(|title| self.works_behind(&heading_key("wish", title)))
+            .collect()
+    }
+
     /// The works recorded behind the heading `key`; empty when none are.
     fn works_behind(&self, key: &str) -> Vec<String> {
         self.heading_works.get(key).cloned().unwrap_or_default()
@@ -200,6 +211,14 @@ pub const SERIES_CAP: usize = 2;
 /// ([`SeriesRule::CapAuthors`]), so one prolific author a taste leans to
 /// cannot be the whole shelf.
 pub const AUTHOR_CAP: usize = 2;
+/// Most titles by one author among the first places of a "Because you
+/// wishlisted" shelf: a few more books by the wish's author belong there,
+/// but the shelf is about books like the wish, so the rest go to other
+/// authors while there are any.
+pub const WISH_AUTHOR_CAP: usize = 3;
+/// Most titles a "Because you wishlisted" shelf takes for being near the
+/// wish by meaning, beside the stores' related titles.
+const WISH_NEAR: usize = ROW_LEN;
 
 /// Shelf kinds Discover can emit (for config / UI ignore lists).
 #[must_use]
@@ -625,14 +644,17 @@ pub fn build_discover_feed_with(
     // last feed showed while they are open, then the newest.
     for wish in sticky_wishes(&taste.wish_titles, &previous) {
         let id = wish_shelf_id(&wish);
-        seeds.insert(id.clone(), taste.works_behind(&heading_key("wish", &wish)));
-        builder.push(
-            &id,
-            &format!("Because you wishlisted {wish}"),
-            Some("Related to a title on your wishlist"),
-            |r| seeded_by_wish(r, &wish),
-            SeriesRule::Cap,
-        );
+        let works = taste.works_behind(&heading_key("wish", &wish));
+        if !shelf_is_disabled(&id, disabled_shelves) {
+            let items = builder.take_wish(&wish, works.first().map(String::as_str));
+            builder.push_items(
+                &id,
+                &format!("Because you wishlisted {wish}"),
+                Some("Related to a title on your wishlist"),
+                items,
+            );
+        }
+        seeds.insert(id, works);
     }
 
     // Discover opens with the shelf that fits the taste best; the CLI's
@@ -1096,6 +1118,82 @@ impl<'a> FeedBuilder<'a> {
         self.fresh_first(ordered)
     }
 
+    /// The titles of the "Because you wishlisted `wish`" shelf, `work`
+    /// being the wish's work when known.
+    ///
+    /// Two lists, one after the other: the titles the stores related to
+    /// the wish (their expansion of it, nearest the wish first, then best
+    /// score), then the [`WISH_NEAR`] titles nearest the wish's work by
+    /// meaning ([`Recommendation::wish_fits`]) that are nearer than the
+    /// middle title is. A store's related titles are often mostly more by
+    /// the same author; the near ones fill the shelf when the stores found
+    /// little else. In that order no author has more than [`WISH_AUTHOR_CAP`] titles and no
+    /// series more than [`SERIES_CAP`] while other titles are left; the
+    /// titles held back for that follow them, so a wish the stores and the
+    /// vectors know only its author's books for still has its shelf.
+    fn take_wish(&mut self, wish: &str, work: Option<&str>) -> Vec<Recommendation> {
+        let open = |r: &Recommendation| {
+            let k = recommendation_map_key(r);
+            !r.from_request
+                && !self.wished.contains(&k)
+                && !self.fills_up(&k)
+                && (work.is_none() || r.work_id.as_deref() != work)
+        };
+        let closeness = |r: &Recommendation| {
+            work.and_then(|work| {
+                r.wish_fits
+                    .iter()
+                    .find(|(w, _)| w == work)
+                    .map(|(_, cosine)| f64::from(*cosine))
+            })
+        };
+        let related = self.sorted(
+            |r| open(r) && seeded_by_wish(r, wish),
+            &|r| closeness(r).unwrap_or(f64::MIN),
+            Ties::ByScore,
+        );
+        let measured = self.sorted(
+            |r| open(r) && closeness(r).is_some(),
+            &|r| closeness(r).unwrap_or(f64::MIN),
+            Ties::ByScore,
+        );
+        // Nearer than the middle title of every title measured: a pool
+        // with little like the wish lends the shelf little.
+        let middle = measured.get(measured.len() / 2).and_then(|r| closeness(r));
+        let near: Vec<&Recommendation> = measured
+            .iter()
+            .copied()
+            .take_while(|r| closeness(r) > middle)
+            .take(WISH_NEAR)
+            .collect();
+        // The wish's own related titles first: the stores found them from
+        // the wish itself. Titles near it by meaning follow; in a pool
+        // gathered for the whole taste the nearest are often only of the
+        // same broad kind. A related title no nearer than the middle (a
+        // store's broad genre list reaches far) waits until after them.
+        let (close, far): (Vec<&Recommendation>, Vec<&Recommendation>) = related
+            .iter()
+            .copied()
+            .partition(|r| middle.is_none() || closeness(r).is_none() || closeness(r) >= middle);
+        let mut turns: Vec<&Recommendation> = Vec::with_capacity(related.len() + near.len());
+        let mut seen: HashSet<String> = HashSet::new();
+        for r in close.iter().chain(&near).chain(&far) {
+            if seen.insert(recommendation_map_key(r)) {
+                turns.push(r);
+            }
+        }
+        let kept = cap_series_authors(&turns, WISH_AUTHOR_CAP);
+        let kept_keys: HashSet<String> = kept.iter().map(recommendation_map_key).collect();
+        let mut ordered = kept;
+        ordered.extend(
+            turns
+                .into_iter()
+                .filter(|r| !kept_keys.contains(&recommendation_map_key(r)))
+                .cloned(),
+        );
+        self.fresh_first(ordered)
+    }
+
     /// The wished titles that satisfy `pred`, ordered by `key`, series
     /// taking turns, at most `layout.depth`. Wishes past that show on no
     /// shelf: every wish stays off the other shelves.
@@ -1246,6 +1344,12 @@ fn series_key(r: &Recommendation) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_lowercase)
+}
+
+/// Every title of `sorted` (best first) that [`cap_series`] keeps with at
+/// most `author_cap` titles by one author.
+fn cap_series_authors(sorted: &[&Recommendation], author_cap: usize) -> Vec<Recommendation> {
+    cap_series(sorted, sorted.len(), Some(author_cap))
 }
 
 /// The first `cap` of `sorted` (best first) with at most [`SERIES_CAP`]
@@ -1951,6 +2055,100 @@ mod tests {
         // The wished title itself and the unrelated card go to the store,
         // highest score first: neither fits the taste.
         assert_eq!(titles(&feed, "from_audible"), vec!["Unrelated", "Dune"]);
+    }
+
+    /// A wish's shelf leads with a few of its author's books, then titles
+    /// like it by meaning, not with every book its author wrote; the
+    /// author's other books follow.
+    #[test]
+    fn a_wish_shelf_mixes_its_author_with_titles_like_it() {
+        let taste = ShelfTaste {
+            wish_titles: vec!["Castle".into()],
+            heading_works: HashMap::from([(
+                heading_key("wish", "Castle"),
+                vec!["w-castle".into()],
+            )]),
+            ..ShelfTaste::default()
+        };
+        let card = |title: &str, author: &str, score: f64, fit: f32| Recommendation {
+            authors: Some(author.into()),
+            series: None,
+            series_index: None,
+            wish_fits: vec![("w-castle".into(), fit)],
+            ..rec(title, score, &["from_store"])
+        };
+        let by_dick = |title: &str, score: f64| Recommendation {
+            seed_title: Some("Castle".into()),
+            ..card(title, "Philip K. Dick", score, 0.8)
+        };
+        let mut recs: Vec<Recommendation> = (1..=6)
+            .map(|n| by_dick(&format!("Dick {n}"), 10.0 - f64::from(n)))
+            .collect();
+        for (title, author, fit) in [
+            ("Near A", "Ann", 0.95),
+            ("Near B", "Bea", 0.9),
+            ("Near C", "Cy", 0.85),
+            ("Near D", "Dee", 0.82),
+            ("Far A", "Eve", 0.1),
+            ("Far B", "Fay", 0.1),
+            ("Far C", "Gus", 0.1),
+            ("Far D", "Hal", 0.1),
+        ] {
+            recs.push(card(title, author, 1.0, fit));
+        }
+        // A store's broad genre list: related, but far from the wish.
+        recs.push(Recommendation {
+            seed_title: Some("Castle".into()),
+            ..card("Staycation", "Ivy", 5.0, 0.1)
+        });
+        let feed = build_discover_feed(&recs, &taste, 20, &[]);
+        assert_eq!(
+            titles(&feed, "wish:castle"),
+            vec![
+                "Dick 1",
+                "Dick 2",
+                "Dick 3",
+                "Near A",
+                "Near B",
+                "Near C",
+                "Near D",
+                "Staycation",
+                "Dick 4",
+                "Dick 5",
+                "Dick 6"
+            ]
+        );
+        assert_eq!(feed.shelves[0].seeds, vec!["w-castle".to_string()]);
+        // The ranking measures cards against the wish's work.
+        assert_eq!(taste.wish_works(), vec!["w-castle".to_string()]);
+        // A hidden wish shelf takes nothing: its titles stay for the
+        // store's shelf.
+        let hidden = build_discover_feed(&recs, &taste, 20, &["wish".into()]);
+        assert!(titles(&hidden, "wish:castle").is_empty());
+        assert!(titles(&hidden, "from_audible").contains(&"Near A"));
+    }
+
+    /// With no vectors to tell what is like a wish, its shelf keeps the
+    /// stores' related titles, even when they are all by one author.
+    #[test]
+    fn a_wish_known_only_by_its_author_keeps_its_shelf() {
+        let taste = ShelfTaste {
+            wish_titles: vec!["Castle".into()],
+            ..ShelfTaste::default()
+        };
+        let recs: Vec<Recommendation> = (1..=5)
+            .map(|n| Recommendation {
+                seed_title: Some("Castle".into()),
+                authors: Some("Philip K. Dick".into()),
+                series: None,
+                ..rec(&format!("Dick {n}"), 10.0 - f64::from(n), &["from_store"])
+            })
+            .collect();
+        let feed = build_discover_feed(&recs, &taste, 20, &[]);
+        assert_eq!(
+            titles(&feed, "wish:castle"),
+            vec!["Dick 1", "Dick 2", "Dick 3", "Dick 4", "Dick 5"]
+        );
     }
 
     #[test]

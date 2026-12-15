@@ -6,7 +6,8 @@ use bookclerk_audible_catalog::{
     catalog_origin, fetch_products_by_asins, fetch_series_listing, is_valid_asin, normalize_region,
     public_http_client, region_tld, search_catalog_by_genre_name, search_catalog_by_narrator,
     search_catalog_by_series_asin, search_catalog_products, search_catalog_products_paged,
-    search_catalog_storefront, search_similar_products, CatalogProduct, GenreRung,
+    search_catalog_storefront, search_category_bestsellers_at, search_similar_products,
+    CatalogProduct, GenreRung,
 };
 use bookclerk_plugin_sdk::{GenreLabel, GenreLabelPiece};
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
@@ -171,6 +172,16 @@ pub async fn search_catalog(
 /// How many similar titles to ask Audible for per seed.
 const SIMILAR_TITLES: usize = 20;
 
+/// Share of an expansion's answer the seed's author may fill, as a
+/// divisor of the limit: 3 is a third. The rest stays for the titles
+/// Audible's listeners also enjoyed, so a prolific author's catalog does
+/// not crowd out books by other people that are like the seed.
+const AUTHOR_SHARE: usize = 3;
+
+/// Share of an expansion's answer the best sellers of the seed's genres
+/// may fill, as a divisor of the limit: 3 is a third.
+const GENRE_SHARE: usize = 3;
+
 /// Expansion hits in the order they were found, one per ASIN.
 #[derive(Default)]
 struct OrderedHits {
@@ -197,6 +208,24 @@ impl OrderedHits {
         }
     }
 
+    /// [`Self::push`] each of `products` while fewer than `room` of them
+    /// were kept by this call: one source of an expansion leaves the rest
+    /// of the answer to the others.
+    fn push_upto(
+        &mut self,
+        products: impl IntoIterator<Item = CatalogProduct>,
+        room: usize,
+        origin: impl Fn() -> String,
+    ) {
+        let start = self.len();
+        for p in products {
+            if self.len() - start >= room {
+                break;
+            }
+            self.push(p, &origin);
+        }
+    }
+
     /// The first `limit` hits, in the order they were found.
     fn into_hits(self, limit: usize) -> Vec<CatalogHit> {
         let mut hits = self.hits;
@@ -218,35 +247,52 @@ fn seed_audible_asin(seed: &ExpandSeed) -> Option<&str> {
         })
 }
 
-/// The seed's top-level genres as Audible files it, looked up by its ASIN
-/// in the catalog at `origin`; empty when it has no ASIN or the lookup
-/// fails.
-async fn seed_genre_roots(
+/// The seed's own entry in the catalog at `origin`, looked up by its
+/// ASIN: its genre ladders tell which narrator titles and genre neighbours
+/// fit it. `None` when it has no ASIN, the catalog does not know it, or
+/// the lookup fails.
+async fn seed_product(
     http: &bookclerk_plugin_sdk::http::Client,
     origin: &str,
     seed: &ExpandSeed,
-) -> Vec<String> {
-    let Some(asin) = seed_audible_asin(seed) else {
-        return Vec::new();
-    };
+) -> Option<CatalogProduct> {
+    let asin = seed_audible_asin(seed)?;
     match fetch_products_by_asins(http, origin, &[asin]).await {
         Ok(products) => products
             .into_iter()
-            .find(|p| p.asin.eq_ignore_ascii_case(asin))
-            .map(|p| p.genre_roots)
-            .unwrap_or_default(),
+            .find(|p| p.asin.eq_ignore_ascii_case(asin)),
         Err(err) => {
-            tracing::debug!(asin, error = %err, "audible seed genre lookup failed");
-            Vec::new()
+            tracing::debug!(asin, error = %err, "audible seed lookup failed");
+            None
         }
     }
 }
 
+/// The seed's catalog entry, looked up at most once per expansion.
+struct SeedLookup<'a> {
+    /// The seed being expanded.
+    seed: &'a ExpandSeed,
+    /// Catalog origin it is looked up at.
+    origin: &'a str,
+    /// The answer once looked up (`Some(None)`: looked up, not known).
+    found: Option<Option<CatalogProduct>>,
+}
+
+impl SeedLookup<'_> {
+    /// The seed's catalog entry, looked up on the first call.
+    async fn get(&mut self, http: &bookclerk_plugin_sdk::http::Client) -> Option<&CatalogProduct> {
+        if self.found.is_none() {
+            self.found = Some(seed_product(http, self.origin, self.seed).await);
+        }
+        self.found.as_ref().and_then(Option::as_ref)
+    }
+}
+
 /// More titles read by `narrator`, kept only when a title shares a
-/// top-level genre with `seed`: narrators also record children's books,
-/// and a voice in common does not make a thriller's listener want *Llama
-/// Llama Red Pajama*. A seed whose genres are unknown (looked up in the
-/// catalog at `origin`) gets none, without searching.
+/// top-level genre with the seed (`seed_roots`): narrators also record
+/// children's books, and a voice in common does not make a thriller's
+/// listener want *Llama Llama Red Pajama*. A seed whose genres are unknown
+/// gets none, without searching.
 ///
 /// # Errors
 ///
@@ -254,19 +300,118 @@ async fn seed_genre_roots(
 async fn narrator_matches(
     http: &bookclerk_plugin_sdk::http::Client,
     region: &str,
-    origin: &str,
-    seed: &ExpandSeed,
+    seed_roots: &[String],
     narrator: &str,
 ) -> bookclerk_audible_catalog::Result<Vec<CatalogProduct>> {
-    let roots = seed_genre_roots(http, origin, seed).await;
-    if roots.is_empty() {
+    if seed_roots.is_empty() {
         return Ok(Vec::new());
     }
     let products = search_catalog_by_narrator(http, region, narrator).await?;
     Ok(products
         .into_iter()
-        .filter(|p| shares_genre_root(&p.genre_roots, &roots))
+        .filter(|p| shares_genre_root(&p.genre_roots, seed_roots))
         .collect())
+}
+
+/// Most genre leaves of a seed whose best sellers an expansion asks for.
+/// Audible files a book under several ladders, the first often a broad
+/// one (*Literary Fiction*), so a few are asked and the host orders what
+/// they bring by how close it is to the seed.
+const GENRE_LEAVES: usize = 3;
+
+/// Extra best sellers asked of each genre beyond those an expansion keeps,
+/// to make up for the seed's own author's books, which are left out.
+const GENRE_SPARE: usize = 10;
+
+/// Whether an Audible category files books by what they are tied to
+/// (*Movie, TV & Video Game Tie-Ins*) rather than what they are about:
+/// its best sellers are franchise books whatever the seed is.
+fn is_tie_in_category(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("tie-in")
+}
+
+/// The narrowest genre of each of `product`'s ladders that has a category
+/// id (*Alternate History* under *Science Fiction*), each once, at most
+/// [`GENRE_LEAVES`], deepest first and in ladder order among equals:
+/// `(id, name)`. A ladder that ends in a tie-in category
+/// ([`is_tie_in_category`]) brings none.
+fn genre_leaves(product: &CatalogProduct) -> Vec<(String, String)> {
+    let mut leaves: Vec<(usize, String, String)> = Vec::new();
+    for ladder in &product.genre_ladders {
+        let Some((depth, id, name)) = ladder.iter().enumerate().rev().find_map(|(at, rung)| {
+            let id = rung.id.as_deref()?.trim();
+            (!id.is_empty()).then_some((at, id, rung.name.as_str()))
+        }) else {
+            continue;
+        };
+        if is_tie_in_category(name) || leaves.iter().any(|(_, known, _)| known == id) {
+            continue;
+        }
+        leaves.push((depth, id.to_string(), name.to_string()));
+    }
+    // Stable: equal depths keep their ladder order.
+    leaves.sort_by_key(|(depth, ..)| std::cmp::Reverse(*depth));
+    leaves
+        .into_iter()
+        .take(GENRE_LEAVES)
+        .map(|(_, id, name)| (id, name))
+        .collect()
+}
+
+/// The best sellers of the seed's narrowest genres ([`genre_leaves`]) that
+/// are not by its first author and are not the seed: books like it by other
+/// people, which neither the author search nor, for an author whose
+/// listeners stay with them, the similar titles give. At most `per_genre`
+/// from each genre, the genres taking turns; each comes with its origin,
+/// and a failed listing is skipped.
+async fn genre_neighbours(
+    http: &bookclerk_plugin_sdk::http::Client,
+    origin: &str,
+    seed: &ExpandSeed,
+    seed_product: &CatalogProduct,
+    per_genre: usize,
+) -> Vec<(CatalogProduct, String)> {
+    let author = primary_person(seed.authors.as_deref()).map(str::to_lowercase);
+    let mut lists: Vec<std::collections::VecDeque<(CatalogProduct, String)>> = Vec::new();
+    for (id, name) in genre_leaves(seed_product) {
+        // The seed's own author often sells best in its genre: ask for
+        // enough that their books can be left out.
+        let ask = per_genre.saturating_add(GENRE_SPARE);
+        match search_category_bestsellers_at(http, origin, &id, ask).await {
+            Ok(products) => {
+                let found = products
+                    .into_iter()
+                    .filter(|p| !p.asin.eq_ignore_ascii_case(&seed_product.asin))
+                    .filter(|p| {
+                        let by_author = author.as_deref().is_some_and(|author| {
+                            p.authors.as_deref().is_some_and(|names| {
+                                names
+                                    .split([',', ';', '&'])
+                                    .any(|n| n.trim().eq_ignore_ascii_case(author))
+                            })
+                        });
+                        !by_author
+                    })
+                    .take(per_genre)
+                    .map(|p| (p, format!("audible related genre ({name})")));
+                lists.push(found.collect());
+            }
+            Err(err) => {
+                tracing::debug!(category = %id, error = %err, "audible genre listing failed");
+            }
+        }
+    }
+    // The genres take turns, so a cut keeps some of each.
+    let mut out = Vec::new();
+    loop {
+        let before = out.len();
+        for list in &mut lists {
+            out.extend(list.pop_front());
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
 }
 
 /// Whether a title filed under `roots` shares a top-level genre with a
@@ -284,6 +429,11 @@ fn similar_origin(seed_title: &str) -> String {
 }
 
 /// Expand author / series / narrator / series-ASIN candidates from a taste seed.
+///
+/// The seed's series comes first, then its author's books (at most a
+/// third of `limit`), the best sellers of its narrowest genres by other
+/// authors (at most a third), the titles Audible's listeners also enjoyed, and
+/// its narrator's books.
 ///
 /// Soft-fails individual HTTP calls; budgets returned hits by `limit`.
 ///
@@ -348,12 +498,18 @@ pub async fn expand_candidates(
         if let Some(author) = primary_person(seed.authors.as_deref()) {
             match search_catalog_products(&http, &region, "", Some(author), None).await {
                 Ok(products) => {
-                    for mut p in products {
+                    let room = limit
+                        .div_ceil(AUTHOR_SHARE)
+                        .min(limit.saturating_sub(by_asin.len()));
+                    let products = products.into_iter().map(|mut p| {
                         if p.authors.is_none() {
                             p.authors = Some(author.to_string());
                         }
-                        push(&mut by_asin, p, format!("audible author search ({author})"));
-                    }
+                        p
+                    });
+                    by_asin.push_upto(products, room, || {
+                        format!("audible author search ({author})")
+                    });
                 }
                 Err(err) => {
                     tracing::debug!(author, error = %err, "audible author search failed");
@@ -392,11 +548,66 @@ pub async fn expand_candidates(
         }
     }
 
+    let origin = catalog_origin(&region);
+    let mut lookup = SeedLookup {
+        seed,
+        origin: &origin,
+        found: None,
+    };
+
+    // Best sellers of the seed's narrowest genres by other authors: books
+    // like it that an author whose listeners stay with them (every title
+    // Audible lists as like *The Man in the High Castle* is by Philip K.
+    // Dick) would otherwise leave out.
+    if by_asin.len() < limit {
+        if let Some(product) = lookup.get(&http).await {
+            let room = limit
+                .div_ceil(GENRE_SHARE)
+                .min(limit.saturating_sub(by_asin.len()));
+            // Each genre may fill the room alone (a seed may have one
+            // useful genre); taking turns keeps some of each when it has
+            // several.
+            let per_genre = room.max(1);
+            let found = genre_neighbours(&http, &origin, seed, product, per_genre).await;
+            let start = by_asin.len();
+            for (p, why) in found {
+                if by_asin.len() - start >= room {
+                    break;
+                }
+                by_asin.push(p, || why);
+            }
+        }
+    }
+
+    // When the seed is an Audible ASIN (or product_id looks like one) and we
+    // still have room, add the titles Audible's listeners also enjoyed,
+    // before the narrator's: they are the books most like the seed, and
+    // often by someone else. A keyword search on the seed's title matched
+    // words, not books (*The Great Hunt* brought *Turkey Hunting for Kids*).
+    if by_asin.len() < limit {
+        if let Some(seed_asin) = seed_audible_asin(seed) {
+            match search_similar_products(&http, &region, seed_asin, SIMILAR_TITLES).await {
+                Ok(products) => {
+                    for p in products {
+                        by_asin.push(p, || similar_origin(&seed.title));
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!(error = %err, "audible similar titles lookup failed");
+                }
+            }
+        }
+    }
+
     // More read by the same narrator, in the seed's genres only.
     if by_asin.len() < limit {
         if let Some(narrator) = primary_person(seed.narrators.as_deref()) {
-            let origin = catalog_origin(&region);
-            match narrator_matches(&http, &region, &origin, seed, narrator).await {
+            let roots = lookup
+                .get(&http)
+                .await
+                .map(|p| p.genre_roots.clone())
+                .unwrap_or_default();
+            match narrator_matches(&http, &region, &roots, narrator).await {
                 Ok(products) => {
                     for p in products {
                         push(
@@ -413,27 +624,9 @@ pub async fn expand_candidates(
         }
     }
 
-    // When the seed is an Audible ASIN (or product_id looks like one) and we
-    // still have room, add the titles Audible's listeners also enjoyed. A
-    // keyword search on the seed's title matched words, not books (*The Great
-    // Hunt* brought *Turkey Hunting for Kids*).
-    if by_asin.len() < limit {
-        if let Some(seed_asin) = seed_audible_asin(seed) {
-            match search_similar_products(&http, &region, seed_asin, SIMILAR_TITLES).await {
-                Ok(products) => {
-                    for p in products {
-                        by_asin.push(p, || similar_origin(&seed.title));
-                    }
-                }
-                Err(err) => {
-                    tracing::debug!(error = %err, "audible similar titles lookup failed");
-                }
-            }
-        }
-    }
-
-    // Keep the order the sources were asked in (series, author, narrator,
-    // similar titles), so the cut drops the weakest signals first.
+    // Keep the order the sources were asked in (series, author, genre
+    // neighbours, similar titles, narrator), so the cut drops the weakest
+    // signals first.
     Ok(by_asin.into_hits(limit))
 }
 
@@ -1429,6 +1622,38 @@ mod tests {
         assert_eq!(ids, vec![Some("B001AUTHOR"), None]);
     }
 
+    /// One source of an expansion keeps at most its room, counted from
+    /// what it adds itself: a title an earlier source found is not
+    /// counted again.
+    #[test]
+    fn one_expansion_source_keeps_at_most_its_room() {
+        let mut hits = OrderedHits::default();
+        hits.push(titled("B0SERIES01", "Series"), || "series".into());
+        hits.push_upto(
+            ["B0SERIES01", "B0AUTHOR01", "B0AUTHOR02", "B0AUTHOR03"]
+                .into_iter()
+                .map(|asin| titled(asin, asin)),
+            2,
+            || "author".into(),
+        );
+        hits.push_upto([titled("B0SIMILAR1", "Like it")], 5, || "similar".into());
+        let kept: Vec<(String, String)> = hits
+            .into_hits(10)
+            .into_iter()
+            .map(|h| (h.product_id, h.origin))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("B0SERIES01", "series"),
+                ("B0AUTHOR01", "author"),
+                ("B0AUTHOR02", "author"),
+                ("B0SIMILAR1", "similar"),
+            ]
+            .map(|(a, o)| (a.to_string(), o.to_string()))
+        );
+    }
+
     /// A catalog product with only an ASIN and a title.
     fn titled(asin: &str, title: &str) -> CatalogProduct {
         CatalogProduct {
@@ -1643,7 +1868,8 @@ mod tests {
         }
     }
 
-    /// The seed's genres come from the catalog's ladders for its ASIN.
+    /// The seed's genres come from the catalog's ladders for its ASIN, and
+    /// it is looked up once however often an expansion asks.
     #[tokio::test]
     async fn seed_genres_come_from_its_catalog_ladders() {
         let server = MockServer::start().await;
@@ -1661,27 +1887,33 @@ mod tests {
             .mount(&server)
             .await;
         let http = public_http_client().unwrap();
-        let roots =
-            seed_genre_roots(&http, &server.uri(), &narrated_seed(Some("B07D8QRT1W"))).await;
+        let seed = narrated_seed(Some("B07D8QRT1W"));
+        let origin = server.uri();
+        let mut lookup = SeedLookup {
+            seed: &seed,
+            origin: &origin,
+            found: None,
+        };
+        let roots = lookup.get(&http).await.unwrap().genre_roots.clone();
         assert_eq!(roots, vec!["Mystery, Thriller & Suspense".to_string()]);
+        assert!(lookup.get(&http).await.is_some());
     }
 
     /// Without known genres the narrator step answers nothing and never
-    /// searches: no ASIN, a failed lookup, or a title filed under none.
+    /// searches; a seed with no ASIN, a failed lookup, or one the catalog
+    /// does not know has no entry.
     #[tokio::test]
     async fn a_seed_without_genres_gets_no_narrator_titles() {
         let http = public_http_client().unwrap();
-        let unused = MockServer::start().await;
-        let none = narrator_matches(
-            &http,
-            "us",
-            &unused.uri(),
-            &narrated_seed(None),
-            "Jack Hawkins",
-        )
-        .await
-        .unwrap();
+        let none = narrator_matches(&http, "us", &[], "Jack Hawkins")
+            .await
+            .unwrap();
         assert!(none.is_empty());
+
+        let unused = MockServer::start().await;
+        assert!(seed_product(&http, &unused.uri(), &narrated_seed(None))
+            .await
+            .is_none());
         assert!(unused.received_requests().await.unwrap().is_empty());
 
         let failing = MockServer::start().await;
@@ -1690,23 +1922,117 @@ mod tests {
             .mount(&failing)
             .await;
         let seed = narrated_seed(Some("B07D8QRT1W"));
-        let failed = narrator_matches(&http, "us", &failing.uri(), &seed, "Jack Hawkins")
-            .await
-            .unwrap();
-        assert!(failed.is_empty());
+        assert!(seed_product(&http, &failing.uri(), &seed).await.is_none());
 
-        let unfiled = MockServer::start().await;
+        let unknown = MockServer::start().await;
         Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_json(json!({ "products": [{ "asin": "B07D8QRT1W" }] })),
-            )
-            .mount(&unfiled)
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "products": [] })))
+            .mount(&unknown)
             .await;
-        let found = narrator_matches(&http, "us", &unfiled.uri(), &seed, "Jack Hawkins")
+        assert!(seed_product(&http, &unknown.uri(), &seed).await.is_none());
+    }
+
+    /// A seed's genre neighbours are the best sellers of the narrowest genre
+    /// of each of its ladders, without the seed and without its author's
+    /// books, at most `per_genre` from each, the genres taking turns.
+    #[tokio::test]
+    async fn genre_neighbours_are_other_authors_best_sellers_of_its_narrowest_genres() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(query_param("category_id", "18580628011"))
+            .and(query_param("products_sort_by", "BestSellers"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "products": [
+                    { "asin": "B0CASTLE01", "authors": [{ "name": "Philip K. Dick" }] },
+                    { "asin": "B0DICK0001", "authors": [{ "name": "Philip K. Dick" }] },
+                    { "asin": "B0OTHER001", "authors": [{ "name": "Robert Harris" }] },
+                    { "asin": "B0OTHER002", "authors": [{ "name": "Philip Roth" }] },
+                    { "asin": "B0OTHER003", "authors": [{ "name": "Kim Stanley Robinson" }] }
+                ]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("category_id", "18580629011"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(query_param("category_id", "18574621011"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "products": [
+                    { "asin": "B0LITFIC01", "authors": [{ "name": "Taylor Jenkins Reid" }] },
+                    { "asin": "B0LITFIC02", "authors": [{ "name": "Ann Patchett" }] },
+                    { "asin": "B0LITFIC03", "authors": [{ "name": "Ann Patchett" }] }
+                ]})),
+            )
+            .mount(&server)
+            .await;
+        let rung = |id: Option<&str>, name: &str| GenreRung {
+            id: id.map(Into::into),
+            name: name.into(),
+        };
+        let mut castle = titled("B0CASTLE01", "The Man in the High Castle");
+        // As Audible files it: two broad ladders first, a tie-in ladder,
+        // the leaf that says what it is about, the same leaf again, and
+        // a leaf with no id under a parent that has one.
+        castle.genre_ladders = vec![
+            vec![
+                rung(Some("18574426011"), "Literature & Fiction"),
+                rung(Some("18574597011"), "Genre Fiction"),
+                rung(Some("18574621011"), "Literary Fiction"),
+            ],
+            vec![
+                rung(Some("18574426011"), "Literature & Fiction"),
+                rung(Some("18574597011"), "Genre Fiction"),
+                rung(Some("18574620011"), "Movie, TV & Video Game Tie-Ins"),
+            ],
+            vec![
+                rung(Some("18580606011"), "Science Fiction & Fantasy"),
+                rung(Some("18580615011"), "Science Fiction"),
+                rung(Some("18580628011"), "Alternate History"),
+                rung(None, "Unnumbered"),
+            ],
+            vec![rung(Some("18580628011"), "Alternate History")],
+            vec![
+                rung(Some("18580606011"), "Science Fiction & Fantasy"),
+                rung(Some("18580629011"), "Classics"),
+            ],
+            vec![rung(Some("18580630011"), "Past the cap")],
+        ];
+        assert_eq!(
+            genre_leaves(&castle),
+            vec![
+                ("18574621011".to_string(), "Literary Fiction".to_string()),
+                ("18580628011".to_string(), "Alternate History".to_string()),
+                ("18580629011".to_string(), "Classics".to_string()),
+            ]
+        );
+        let seed = ExpandSeed {
+            authors: Some("Philip K. Dick".into()),
+            ..narrated_seed(Some("B0CASTLE01"))
+        };
+        let http = public_http_client().unwrap();
+        let found = genre_neighbours(&http, &server.uri(), &seed, &castle, 2).await;
+        let found: Vec<(&str, &str)> = found
+            .iter()
+            .map(|(p, why)| (p.asin.as_str(), why.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("B0LITFIC01", "audible related genre (Literary Fiction)"),
+                ("B0OTHER001", "audible related genre (Alternate History)"),
+                ("B0LITFIC02", "audible related genre (Literary Fiction)"),
+                ("B0OTHER002", "audible related genre (Alternate History)"),
+            ]
+        );
+        // A blank category lists nothing and asks nothing.
+        assert!(search_category_bestsellers_at(&http, &server.uri(), " ", 5)
             .await
-            .unwrap();
-        assert!(found.is_empty());
+            .unwrap()
+            .is_empty());
     }
 
     /// A series page asks for the series, then its window of books by ASIN,

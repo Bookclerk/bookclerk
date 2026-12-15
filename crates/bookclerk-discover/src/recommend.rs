@@ -118,6 +118,16 @@ pub struct Recommendation {
     /// Kept only while a feed is built, not stored or served.
     #[serde(skip)]
     pub taste_axis: Option<usize>,
+    /// How close the card is by meaning to each of the subject's wished
+    /// works the ranking was given: `(work id, cosine)`, in the order of
+    /// those wishes, for the wishes whose work and the card's text both
+    /// have a model vector. A "Because you wishlisted" shelf takes the
+    /// cards nearest its wish from here as well as the stores' related
+    /// titles, so the shelf holds books like the wish and not only books
+    /// by its author. Kept only while a feed is built, not stored or
+    /// served.
+    #[serde(skip)]
+    pub wish_fits: Vec<(String, f32)>,
     /// Display title as shown on the storefront or library card.
     #[schema(example = "The Left Hand of Darkness")]
     pub title: String,
@@ -681,8 +691,11 @@ async fn recommend_all(
         library,
         registry,
         &reader_languages(books),
-        build_taste_scores(books, &TasteWeights::new(), &listening),
-        None,
+        TasteToRank {
+            scores: build_taste_scores(books, &TasteWeights::new(), &listening),
+            semantic: None,
+            wishes: &[],
+        },
         candidates,
         opts,
     )
@@ -740,6 +753,20 @@ pub(crate) fn owned_identity_sets(
     (owned_asins, owned_isbns, owned_product_keys)
 }
 
+/// The taste [`rank_candidates`] ranks against.
+pub(crate) struct TasteToRank<'w> {
+    /// What the taste likes ([`build_taste_scores`] of the subject's
+    /// books, weights and listening).
+    pub scores: TasteScores,
+    /// The taste's stored profile, when it has one: candidates are
+    /// measured against its axes as they stand ([`SemanticProfile::fit`]),
+    /// whatever else is ranked beside them.
+    pub semantic: Option<SemanticProfile>,
+    /// Work ids of the subject's wishes that head shelves; each candidate
+    /// records how close it is to them ([`Recommendation::wish_fits`]).
+    pub wishes: &'w [String],
+}
+
 /// Scores storefront candidates and open wishlist works against one taste.
 ///
 /// # Arguments
@@ -749,11 +776,8 @@ pub(crate) fn owned_identity_sets(
 /// * `languages` - Normalized codes the reader listens in
 ///   ([`reader_languages`] of the taste books); candidates in another
 ///   language are dropped.
-/// * `scores` - What the taste likes ([`build_taste_scores`] of the
-///   subject's books, weights and listening).
-/// * `semantic` - The taste's stored profile, when it has one: candidates
-///   are measured against its axes as they stand
-///   ([`SemanticProfile::fit`]), whatever else is ranked beside them.
+/// * `taste` - The taste ranked against: what it likes, its profile and
+///   its wishes ([`TasteToRank`]).
 /// * `candidates` - Unowned storefront candidates, already merged by identity;
 ///   those for a work the library holds are dropped here
 ///   ([`retain_unowned_works`]).
@@ -770,11 +794,15 @@ pub(crate) async fn rank_candidates(
     library: &LibraryStore,
     registry: &SourceRegistry,
     languages: &HashSet<String>,
-    scores: TasteScores,
-    semantic: Option<SemanticProfile>,
+    taste: TasteToRank<'_>,
     candidates: Vec<crate::candidates::StorefrontCandidate>,
     opts: &RecommendOptions,
 ) -> Result<Vec<Recommendation>> {
+    let TasteToRank {
+        scores,
+        semantic,
+        wishes,
+    } = taste;
     let candidates = retain_reader_languages(candidates, languages);
     let candidates = retain_unowned_works(library, candidates).await?;
     let profile = TasteProfile::from_scores(library, scores, semantic, opts).await?;
@@ -794,7 +822,10 @@ pub(crate) async fn rank_candidates(
         .filter_map(|c| c.work_id.clone())
         .chain(queue.iter().map(|entry| entry.work_id.clone()))
         .collect();
-    let similarity = TasteSimilarity::load(library, &profile, opts, &all_texts, &works).await?;
+    let similarity = TasteSimilarity::load(library, &profile, opts, &all_texts, &works)
+        .await?
+        .with_wishes(library, &opts.vectors.space, wishes)
+        .await?;
     let mut scored: HashMap<String, Recommendation> = HashMap::new();
 
     for (c, text) in candidates.into_iter().zip(&candidate_texts) {
@@ -837,6 +868,7 @@ pub(crate) async fn rank_candidates(
         let mut rec = listed_card(c, &opts.region);
         rec.taste_points = similar.map_or(0.0, |similar| similar.score);
         rec.taste_axis = similar.and_then(|similar| similar.axis);
+        rec.wish_fits = similarity.wish_fits_of(text);
         rec.score = score;
         rec.reasons = reasons;
         rec.categories = categories;
@@ -1377,6 +1409,13 @@ struct TasteSimilarity {
     /// The stand-in's similarity to the seed centroid by [`text_hash`]; a
     /// text without a vector has none. Empty in a model's space.
     similarities: HashMap<String, f32>,
+    /// Every text's model vector by [`text_hash`], kept to measure texts
+    /// against the wishes ([`Self::with_wishes`]); empty for the stand-in,
+    /// whose hash vectors say little about what a book is like.
+    vectors: HashMap<String, Vec<f32>>,
+    /// The model vectors of the wished works cards are measured against,
+    /// `(work id, vector)`, in the order the wishes were given.
+    wishes: Vec<(String, Vec<f32>)>,
 }
 
 impl TasteSimilarity {
@@ -1386,7 +1425,65 @@ impl TasteSimilarity {
             fits: HashMap::new(),
             known: HashMap::new(),
             similarities: HashMap::new(),
+            vectors: HashMap::new(),
+            wishes: Vec::new(),
         }
+    }
+
+    /// Reads the model vectors of the wished works `wishes`, so each text
+    /// can be measured against them ([`Self::wish_fits_of`]). Nothing is
+    /// read when no text has a model vector, and a work with no vector of
+    /// the space is left out.
+    ///
+    /// # Arguments
+    ///
+    /// * `library` - The library store.
+    /// * `space` - The space the texts were measured in.
+    /// * `wishes` - Work ids of the subject's wishes, in shelf order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the library read error.
+    async fn with_wishes(
+        mut self,
+        library: &LibraryStore,
+        space: &bookclerk_library::VectorSpace,
+        wishes: &[String],
+    ) -> Result<Self> {
+        if self.vectors.is_empty() || wishes.is_empty() {
+            return Ok(self);
+        }
+        let stored = library
+            .vectors(bookclerk_library::VECTOR_KIND_WORK, space, wishes)
+            .await?;
+        let mut seen = HashSet::new();
+        self.wishes = wishes
+            .iter()
+            .filter(|work| seen.insert(work.as_str()))
+            .filter_map(|work| {
+                let vector = crate::embed::bytes_to_vector(stored.get(work)?);
+                Some((work.clone(), vector))
+            })
+            .collect();
+        Ok(self)
+    }
+
+    /// How close `text` is by meaning to each wished work read by
+    /// [`Self::with_wishes`]: `(work id, cosine)` in wish order, empty
+    /// when the text has no model vector. A vector of another length is
+    /// not compared.
+    fn wish_fits_of(&self, text: &str) -> Vec<(String, f32)> {
+        if self.wishes.is_empty() {
+            return Vec::new();
+        }
+        let Some(vector) = self.vectors.get(&text_hash(text)) else {
+            return Vec::new();
+        };
+        self.wishes
+            .iter()
+            .filter(|(_, wish)| wish.len() == vector.len())
+            .map(|(work, wish)| (work.clone(), cosine(wish, vector)))
+            .collect()
     }
 
     /// The similarities of `texts` to `profile`'s seed centroid, in the
@@ -1433,13 +1530,13 @@ impl TasteSimilarity {
         let stand_in = is_stand_in(space);
         if let Some(semantic) = profile.semantic.as_ref().filter(|_| !stand_in) {
             let fits = vectors
-                .into_iter()
+                .iter()
                 .filter_map(|(hash, vector)| {
                     // A vector the profile cannot be compared with has no
                     // fit, which is not a fit of nothing.
-                    let fit = semantic.fit(space, &vector).ok()?;
+                    let fit = semantic.fit(space, vector).ok()?;
                     let nearest = fit.nearest()?;
-                    Some((hash, (fit.aggregate, nearest, fit.best_axis())))
+                    Some((hash.clone(), (fit.aggregate, nearest, fit.best_axis())))
                 })
                 .collect();
             let members: Vec<String> = works
@@ -1476,6 +1573,8 @@ impl TasteSimilarity {
                 fits,
                 known,
                 similarities: HashMap::new(),
+                vectors,
+                wishes: Vec::new(),
             });
         }
         // A model's space and no axes: nothing to measure a cosine by.
@@ -1493,6 +1592,8 @@ impl TasteSimilarity {
             fits: HashMap::new(),
             known: HashMap::new(),
             similarities,
+            vectors: HashMap::new(),
+            wishes: Vec::new(),
         })
     }
 
@@ -2992,8 +3093,11 @@ mod tests {
             &store,
             &SourceRegistry::new(),
             &reader_languages(&books),
-            build_taste_scores(&books, &TasteWeights::new(), &[]),
-            None,
+            TasteToRank {
+                scores: build_taste_scores(&books, &TasteWeights::new(), &[]),
+                semantic: None,
+                wishes: &[],
+            },
             vec![
                 candidate("audible", "B0AUDIBLE1", "Audible Pick"),
                 candidate("chirp", "chirp-42", "Chirp Pick"),
@@ -3060,8 +3164,11 @@ mod tests {
                     store,
                     &SourceRegistry::new(),
                     &reader_languages(&books),
-                    build_taste_scores(&books, &TasteWeights::new(), &[]),
-                    None,
+                    TasteToRank {
+                        scores: build_taste_scores(&books, &TasteWeights::new(), &[]),
+                        semantic: None,
+                        wishes: &[],
+                    },
                     pool(),
                     opts,
                 )
@@ -3544,6 +3651,29 @@ mod tests {
             similarity.person_share_of(&text, Some("wished")),
             Some(liked_person_share(radar.aggregate))
         );
+        // Measured against the wishes: the text reads as the wished work
+        // does, and a wish with no vector stored (or named twice) adds
+        // nothing.
+        assert!(similarity.wish_fits_of(&text).is_empty());
+        let similarity = similarity
+            .with_wishes(
+                &library,
+                &space,
+                &["wished".into(), "missing".into(), "wished".into()],
+            )
+            .await
+            .unwrap();
+        let fits = similarity.wish_fits_of(&text);
+        assert_eq!(fits.len(), 1, "{fits:?}");
+        assert_eq!(fits[0].0, "wished");
+        assert!((fits[0].1 - 1.0).abs() < 1e-5, "{fits:?}");
+        assert!(similarity.wish_fits_of("a text never embedded").is_empty());
+        // The stand-in keeps no vectors to measure wishes by.
+        let none = TasteSimilarity::none()
+            .with_wishes(&library, &space, &["wished".into()])
+            .await
+            .unwrap();
+        assert!(none.wish_fits_of(&text).is_empty());
     }
 
     #[tokio::test]
