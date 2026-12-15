@@ -15,24 +15,18 @@
 )]
 
 mod api;
-mod branch_requests;
 mod cache_jobs;
-mod clerk_link;
 mod config_authority;
 mod cron_worker;
 mod daemon_hooks;
 mod destination_sync;
 mod diagnostics_lookup;
-mod download_requests;
 mod event_worker;
 mod heartbeat;
-mod ingress;
 mod job_handler;
 mod job_worker;
 mod jobs;
-mod library_link;
 mod maintenance;
-mod node_api;
 mod observability;
 mod observability_fanout;
 mod observability_query;
@@ -57,7 +51,7 @@ pub mod embedded;
 // Modules that moved to `bookclerkd-core`, under the paths the daemon's
 // files name them by.
 pub(crate) use bookclerkd_core::{
-    cache_policy, clerk_token, covers, cross_origin, csrf, hooks, http_error, idle_wait, live,
+    cache_policy, clerk_token, covers, cross_origin, csrf, http_error, idle_wait, live,
     media_capabilities, node_queue, origin, patron_scopes, registry, request_queue_job, restart,
 };
 
@@ -74,6 +68,19 @@ pub(crate) use bookclerkd_works::{
     entity_pages, follows, library_index, library_meaning, library_overrides, library_works,
     my_taste, search_index, search_rerank, taste_radar, wish_intake, work_tags,
 };
+
+// Modules that moved to `bookclerkd-node` and `bookclerkd-link`. As with
+// the auth modules below, a test build names each one with router-driven
+// tests through its test folder (`router_tests`), which re-exports the
+// moved module and adds its `tests`.
+#[cfg(not(test))]
+pub(crate) use bookclerkd_node::{ingress, node_api};
+#[cfg(test)]
+pub(crate) use router_tests::{ingress, node_api};
+#[cfg(not(test))]
+pub(crate) use bookclerkd_link::{branch_requests, clerk_link, download_requests, library_link};
+#[cfg(test)]
+pub(crate) use router_tests::{branch_requests, clerk_link, download_requests, library_link};
 
 // Modules that moved to `bookclerkd-auth`. Their router-driven tests stay
 // here (`router_tests`), so a test build names each module through its

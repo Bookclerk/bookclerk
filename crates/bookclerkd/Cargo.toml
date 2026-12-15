@@ -20,7 +20,9 @@ default = []
 anyhow.workspace = true
 bookclerkd-core.workspace = true
 bookclerkd-auth.workspace = true
+bookclerkd-link.workspace = true
 bookclerkd-media.workspace = true
+bookclerkd-node.workspace = true
 bookclerkd-works.workspace = true
 # `ws`: the branch-node socket at /api/node/v1/connect.
 axum = { workspace = true, features = ["ws"] }
@@ -117,7 +119,9 @@ libc = "0.2"
 [dev-dependencies]
 bookclerkd-core = { workspace = true, features = ["test-support"] }
 bookclerkd-auth = { workspace = true, features = ["test-support"] }
+bookclerkd-link = { workspace = true, features = ["test-support"] }
 bookclerkd-media = { workspace = true, features = ["test-support"] }
+bookclerkd-node = { workspace = true, features = ["test-support"] }
 bookclerkd-works = { workspace = true, features = ["test-support"] }
 async-trait.workspace = true
 bookclerk-keystore.workspace = true

@@ -1,8 +1,38 @@
-//! `bookclerkd-node`: the daemon's the node API.
+//! `bookclerkd-node`: the daemon's node API and relay ingress.
 //!
-//! What belongs here: the node API that branches, clerks and hosts reach (enrollment, the node socket, offers, copies, uploads) and the relay ingress. The modules arrive from `bookclerkd` in
-//! later steps of the daemon crate split; until then this crate is empty.
+//! What belongs here: the node API that branches, clerks and hosts reach
+//! (enrollment, the node socket, offers, copies, uploads, the node API's
+//! TLS listener) and the relay ingress. The route table that serves these
+//! handlers is built in `bookclerkd`, and the tests that drive it stay
+//! there (`router_tests`). The node API parses node-to-node frames: its
+//! fuzz targets in `fuzz/` follow this crate.
 //!
-//! It may depend on `bookclerkd-core`, `bookclerkd-auth`, `bookclerkd-works` and `bookclerkd-media` (the daemon crates before it in the order
+//! It may depend on `bookclerkd-core`, `bookclerkd-auth`, `bookclerkd-works`
+//! and `bookclerkd-media` (the daemon crates before it in the order
 //! `docs/internals/architecture.md` gives under *Daemon crates*), never on
 //! a crate after it.
+
+// Axum `Response` as handler `Err` exceeds Clippy's 128-byte `result_large_err` cap.
+#![allow(clippy::result_large_err)]
+// Pre-existing sites moved from `bookclerkd`, grandfathered until fixed:
+// https://github.com/Bookclerk/bookclerk/issues/284
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::expect_used
+)]
+
+pub mod ingress;
+pub mod node_api;
+
+// The daemon modules these files name through `crate::`, now in
+// `bookclerkd-core`.
+#[allow(unused_imports)]
+pub(crate) use bookclerkd_core::*;
+
+// The auth modules these files name through `crate::`.
+pub(crate) use bookclerkd_auth::{auth, passkeys, totp};
+
+// The works modules these files name through `crate::`.
+pub(crate) use bookclerkd_works::discover_jobs;

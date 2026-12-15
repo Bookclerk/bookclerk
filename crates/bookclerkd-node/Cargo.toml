@@ -8,7 +8,73 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# The destination stand-ins the daemon's router tests set through the node
+# API's upload paths; never enabled by product builds.
+test-support = ["bookclerkd-media/test-support"]
+
 [dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+# `ws`: the branch-node socket at /api/node/v1/connect.
+axum = { workspace = true, features = ["ws"] }
+base64.workspace = true
+bookclerkd-auth.workspace = true
+bookclerkd-core.workspace = true
+bookclerkd-media.workspace = true
+bookclerkd-works.workspace = true
+bookclerk-acquire.workspace = true
+bookclerk-config.workspace = true
+bookclerk-discover.workspace = true
+bookclerk-library.workspace = true
+bookclerk-node-proto.workspace = true
+bookclerk-plugin-abi.workspace = true
+bookclerk-plugin-host.workspace = true
+bookclerk-source.workspace = true
+bookclerk-storage.workspace = true
+bookclerk-tls.workspace = true
+chrono.workspace = true
+futures.workspace = true
+# A relay ingress's WebSocket upgrades reach the router over an in-memory
+# HTTP/1.1 connection (see `ingress.rs`).
+hyper = { version = "1", default-features = false, features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+rand.workspace = true
+# Self-signed node API certificate; already in the tree via rustls-acme.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+# Node API TLS listener (`[daemon.node_api] mode = "acme" | "self_signed"`):
+# TLS-ALPN-01 certificates from Let's Encrypt, served with rustls on aws-lc
+# (the provider the rest of the tree already uses).
+rustls-acme = { version = "0.15", default-features = false, features = [
+  "aws-lc-rs",
+  "tls12",
+  "webpki-roots",
+] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = [
+  "aws_lc_rs",
+  "tls12",
+] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tokio-util.workspace = true
+tower-service.workspace = true
+tracing.workspace = true
+url.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+uuid.workspace = true
+webpki-roots = "1"
+zeroize.workspace = true
+
+[dev-dependencies]
+bookclerkd-core = { workspace = true, features = ["test-support"] }
+bookclerk-library = { workspace = true, features = ["test-support"] }
+bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
