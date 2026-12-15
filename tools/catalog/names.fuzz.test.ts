@@ -8,12 +8,14 @@
 // The phonetic form keeps the word count and codes ASCII words in a small
 // alphabet. kindName's person and series spellings keep the same charset
 // and length, and a person's spelling leaves no single-letter words side
-// by side (initials are joined).
+// by side (initials are joined). seriesPart's name is a piece of the input
+// that still normalizes, and its place is a plain number the input wrote
+// in digits or as a word.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { kindName, MAX_NAME, normalizeName, phoneticName } from "./names.ts";
+import { kindName, MAX_NAME, normalizeName, phoneticName, seriesPart } from "./names.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /** Fragments the mutator splices in. */
@@ -49,6 +51,7 @@ const FRAGMENTS = [
  * @param label - Name for failure messages.
  */
 function check(raw: string, label: string): void {
+  checkSeries(raw, label);
   const n = normalizeName(raw);
   if (n === undefined) return;
   assert.ok(n.length > 0 && n.length <= MAX_NAME, `${label}: length ${n.length}`);
@@ -76,6 +79,33 @@ function check(raw: string, label: string): void {
     if (kind === "person")
       assert.ok(!/(^| )[a-z] [a-z]( |$)/.test(k), `${label}: initials joined in ${k}`);
   }
+}
+
+/** Places a series statement may write as words, by their number. */
+const WORDS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+
+/**
+ * Checks a series statement's split against independent properties.
+ *
+ * @param raw - Input.
+ * @param label - Name for failure messages.
+ */
+function checkSeries(raw: string, label: string): void {
+  const part = seriesPart(raw);
+  if (part === undefined) return;
+  assert.ok(raw.includes(part.name), `${label}: series name is part of the input`);
+  assert.notEqual(normalizeName(part.name), undefined, `${label}: series name normalizes`);
+  assert.equal(part.name, part.name.trim(), `${label}: series name trimmed`);
+  assert.ok(!/[;,:#(-]$/.test(part.name), `${label}: no separator left on ${part.name}`);
+  if (part.position === undefined) return;
+  assert.match(part.position, /^\d{1,6}(\.\d{1,3})?[a-z]?$/, `${label}: place is a number`);
+  const word = WORDS[Number(part.position) - 1];
+  assert.ok(
+    raw.toLowerCase().includes(part.position) ||
+      (word !== undefined && raw.toLowerCase().includes(word)) ||
+      Number(part.position) > 10,
+    `${label}: place ${part.position} comes from the input`,
+  );
 }
 
 describe("normalizeName fuzz", () => {
