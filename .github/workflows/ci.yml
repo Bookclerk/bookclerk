@@ -992,6 +992,15 @@ jobs:
         if: runner.os == 'macOS' && env.CI_SAVED_CACHE_CURRENT != 'true'
         run: brew install capnp
 
+      # Two compiles at a time on the 7 GB macOS runner: bookclerkd's and
+      # bookclerk-library's test builds each need 5 to 7 GB, and running
+      # them side by side swaps. Set after the cache step, so the key
+      # doesn't change (docs/contributing/ci.md#full-suite-on-windows-and-macos).
+      - name: Limit parallel compiles (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: echo "CARGO_BUILD_JOBS=2" >> "$GITHUB_ENV"
+
       # Where parts run from this build (`os_archive_matrix`), the build
       # ends in the archive they download. Otherwise (a build-only push, or
       # a run with no package to archive) it builds and runs everything the
