@@ -9,14 +9,6 @@
  * two is in use: starting a sample pauses the book, and starting the book
  * stops the sample.
  *
- * A sample not yet kept by the daemon streams as it is cut, with no
- * length (the element reports an infinite duration). The engine then asks
- * for the sample once more through {@link SampleDeps.probeLength}: that
- * request waits until the daemon has kept the whole sample, so it answers
- * with a length, which the bar's timeline uses until the element learns
- * its own. A seek the streaming element cannot make (a browser that seeks
- * a length-less stream only within what it holds) moves to that kept copy.
- *
  * The engine knows nothing of React; tests drive it with a fake audio
  * element.
  *
@@ -32,8 +24,6 @@ export interface SampleAudio {
   currentTime: number;
   /** The sample's length in seconds; `NaN` or `Infinity` until known. */
   readonly duration: number;
-  /** The time ranges the element can seek to now. */
-  readonly seekable: SeekableRanges;
   /** Set once the element failed to load or decode its source. */
   readonly error: unknown;
   /** True once playback reached the end of the sample. */
@@ -50,26 +40,6 @@ export interface SampleAudio {
   addEventListener(type: string, listener: () => void): void;
 }
 
-/** The part of `TimeRanges` the engine reads. */
-export interface SeekableRanges {
-  /** How many ranges there are. */
-  readonly length: number;
-  /**
-   * Where a range starts.
-   *
-   * @param index - The range, from 0.
-   * @returns Seconds.
-   */
-  start(index: number): number;
-  /**
-   * Where a range ends.
-   *
-   * @param index - The range, from 0.
-   * @returns Seconds.
-   */
-  end(index: number): number;
-}
-
 /** What the engine uses of the page. */
 export interface SampleDeps {
   /**
@@ -80,43 +50,6 @@ export interface SampleDeps {
   audio(): SampleAudio;
   /** Pauses the book player, so a sample never plays over a book. */
   pauseBook(): void;
-  /**
-   * Asks for the sample at `url` once more and reads its length, for a
-   * sample the element plays without one (still being cut). The request
-   * waits until the daemon has kept the sample.
-   *
-   * @param url - The {@link keptUrl} of the sample.
-   * @returns Its length in seconds, or `null` when none could be read.
-   */
-  probeLength(url: string): Promise<number | null>;
-}
-
-/**
- * The URL that asks for a sample again, as a request of its own: the
- * browser shares a media request between elements that load the same URL,
- * and the playing one has no length while the sample is being cut. The
- * daemon ignores the query and answers the sample it kept, whole, with its
- * length and byte ranges.
- *
- * @param url - The sample's same-origin URL.
- * @returns The same sample under a URL of its own.
- */
-export function keptUrl(url: string): string {
-  return `${url}${url.includes("?") ? "&" : "?"}kept=1`;
-}
-
-/**
- * Whether `ranges` holds the time `seconds`.
- *
- * @param ranges - The element's seekable ranges.
- * @param seconds - The time to seek to.
- * @returns True when a seek there can be made now.
- */
-function covers(ranges: SeekableRanges, seconds: number): boolean {
-  for (let index = 0; index < ranges.length; index += 1) {
-    if (seconds >= ranges.start(index) && seconds <= ranges.end(index)) return true;
-  }
-  return false;
 }
 
 /** A sample to play, and the title it previews. */
@@ -207,18 +140,6 @@ export class SamplePlayer {
   private wantPlay = false;
   /** Counts loads, so a fallback answered after a later choice is dropped. */
   private generation = 0;
-  /**
-   * The loaded sample's length in milliseconds as the kept copy reported
-   * it, while the element knows none; `null` before that answer.
-   */
-  private probedMs: number | null = null;
-  /** True once the loaded sample's length was asked for. */
-  private probing = false;
-  /**
-   * Where to go once the kept copy is loaded, in milliseconds: set while
-   * the element moves from the stream to the kept copy for a seek.
-   */
-  private pendingSeekMs: number | null = null;
 
   /**
    * @param deps - The page's facilities.
@@ -256,7 +177,7 @@ export class SamplePlayer {
   private element(): SampleAudio {
     if (this.audio) return this.audio;
     const audio = this.deps.audio();
-    audio.addEventListener("loadedmetadata", () => this.onMetadata());
+    audio.addEventListener("loadedmetadata", () => this.onLength());
     audio.addEventListener("durationchange", () => this.onLength());
     audio.addEventListener("timeupdate", () => this.onTime());
     audio.addEventListener("playing", () => this.onPlaying());
@@ -293,9 +214,6 @@ export class SamplePlayer {
     this.current = sample;
     this.failedWhilePlaying = false;
     this.starved = false;
-    this.probedMs = null;
-    this.probing = false;
-    this.pendingSeekMs = null;
     const play = this.wantPlay;
     this.set({
       status: play ? "loading" : "paused",
@@ -367,25 +285,11 @@ export class SamplePlayer {
    */
   seek(positionMs: number): void {
     const audio = this.audio;
-    const current = this.current;
-    if (!audio || !current || !this.state.target) return;
+    if (!audio || !this.state.target) return;
     const length = this.state.durationMs;
     const clamped = Math.max(0, length === null ? positionMs : Math.min(positionMs, length));
-    this.set({ positionMs: clamped });
-    if (this.pendingSeekMs !== null) {
-      // Still moving to the kept copy: it goes here once loaded.
-      this.pendingSeekMs = clamped;
-      return;
-    }
-    if (this.probedMs !== null && !covers(audio.seekable, clamped / 1000)) {
-      // The stream cannot get there, and the daemon has kept the whole
-      // sample: play on from the kept copy, which seeks anywhere.
-      this.pendingSeekMs = clamped;
-      audio.src = keptUrl(current.url);
-      if (this.wantPlay) this.start();
-      return;
-    }
     audio.currentTime = clamped / 1000;
+    this.set({ positionMs: clamped });
   }
 
   /**
@@ -414,51 +318,15 @@ export class SamplePlayer {
     this.set(IDLE);
   }
 
-  /**
-   * The element learned (or changed) the sample's length. With none (the
-   * sample is still being cut) the kept copy's length is asked for once.
-   */
+  /** The element learned (or changed) the sample's length. */
   private onLength(): void {
-    const audio = this.audio;
-    if (!this.state.target || !audio) return;
-    const own = lengthMs(audio.duration);
-    this.set({ durationMs: own ?? this.probedMs });
-    if (own === null) this.probeLength();
-  }
-
-  /** The element loaded a source: after a move to the kept copy, it goes where the listener asked. */
-  private onMetadata(): void {
-    if (this.audio && this.pendingSeekMs !== null) {
-      this.audio.currentTime = this.pendingSeekMs / 1000;
-      this.pendingSeekMs = null;
-    }
-    this.onLength();
-  }
-
-  /** Asks once for the length of the sample loaded now. */
-  private probeLength(): void {
-    const sample = this.current;
-    if (this.probing || !sample) return;
-    this.probing = true;
-    const generation = this.generation;
-    this.deps
-      .probeLength(keptUrl(sample.url))
-      .catch(() => null)
-      .then((seconds) => {
-        // A later sample, or a fallback to the store's, owns the bar now.
-        if (generation !== this.generation || sample !== this.current) return;
-        const probed = seconds === null ? null : lengthMs(seconds);
-        if (probed === null) return;
-        this.probedMs = probed;
-        if (this.state.durationMs === null) this.set({ durationMs: probed });
-      });
+    if (!this.state.target || !this.audio) return;
+    this.set({ durationMs: lengthMs(this.audio.duration) });
   }
 
   /** The element moved on. */
   private onTime(): void {
-    // Moving to the kept copy restarts the element at zero first; the
-    // position the listener asked for stays shown meanwhile.
-    if (!this.state.target || !this.audio || this.pendingSeekMs !== null) return;
+    if (!this.state.target || !this.audio) return;
     this.set({ positionMs: this.audio.currentTime * 1000 });
   }
 

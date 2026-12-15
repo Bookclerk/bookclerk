@@ -1,11 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  SAMPLE_ERROR,
-  SamplePlayer,
-  keptUrl,
-  type SampleAudio,
-  type SampleTarget,
-} from "./samplePlayer";
+import { SAMPLE_ERROR, SamplePlayer, type SampleAudio, type SampleTarget } from "./samplePlayer";
 
 // An audio element stand-in: events are fired by hand.
 function fakeAudio() {
@@ -14,16 +8,6 @@ function fakeAudio() {
     src: "",
     currentTime: 0,
     duration: Number.NaN,
-    // What the element can seek to: [start, end] pairs in seconds.
-    ranges: [] as [number, number][],
-    get seekable() {
-      const ranges = audio.ranges;
-      return {
-        length: ranges.length,
-        start: (index: number) => ranges[index][0],
-        end: (index: number) => ranges[index][1],
-      };
-    },
     error: null as unknown,
     ended: false,
     paused: true,
@@ -44,16 +28,11 @@ function fakeAudio() {
   return audio;
 }
 
-function setup(probe: (url: string) => Promise<number | null> = () => Promise.resolve(null)) {
+function setup() {
   const audio = fakeAudio();
   const pauseBook = vi.fn();
-  const probeLength = vi.fn(probe);
-  const player = new SamplePlayer({
-    audio: () => audio as unknown as SampleAudio,
-    pauseBook,
-    probeLength,
-  });
-  return { audio, pauseBook, player, probeLength };
+  const player = new SamplePlayer({ audio: () => audio as unknown as SampleAudio, pauseBook });
+  return { audio, pauseBook, player };
 }
 
 const target: SampleTarget = {
@@ -88,114 +67,6 @@ describe("SamplePlayer", () => {
     audio.duration = Number.POSITIVE_INFINITY;
     audio.fire("loadedmetadata");
     expect(player.state.durationMs).toBeNull();
-  });
-
-  it("takes a streamed sample's length from its kept copy, asked for once", async () => {
-    let answer: (seconds: number | null) => void = () => {};
-    const { audio, player, probeLength } = setup(
-      () => new Promise((resolve) => (answer = resolve)),
-    );
-    player.play(target);
-    audio.duration = Number.POSITIVE_INFINITY;
-    audio.fire("durationchange");
-    audio.fire("loadedmetadata");
-    expect(probeLength).toHaveBeenCalledTimes(1);
-    expect(probeLength).toHaveBeenCalledWith(keptUrl(target.sample.url));
-    answer(180);
-    await flush();
-    expect(player.state.durationMs).toBe(180_000);
-    // Further length-less reports keep the kept copy's length.
-    audio.fire("durationchange");
-    expect(player.state.durationMs).toBe(180_000);
-    expect(probeLength).toHaveBeenCalledTimes(1);
-    // The position is plotted against it.
-    audio.fire("playing");
-    audio.currentTime = 42;
-    audio.fire("timeupdate");
-    expect(player.state.positionMs).toBe(42_000);
-    // The element's own length, once it knows one, wins.
-    audio.duration = 179.5;
-    audio.fire("durationchange");
-    expect(player.state.durationMs).toBe(179_500);
-  });
-
-  it("drops a length answered for a sample no longer loaded", async () => {
-    let answer: (seconds: number | null) => void = () => {};
-    const { audio, player } = setup(() => new Promise((resolve) => (answer = resolve)));
-    player.play(target);
-    audio.duration = Number.POSITIVE_INFINITY;
-    audio.fire("loadedmetadata");
-    player.stop();
-    answer(180);
-    await flush();
-    expect(player.state.durationMs).toBeNull();
-  });
-
-  it("keeps the length unknown when the kept copy has none", async () => {
-    const { audio, player } = setup(() => Promise.reject(new Error("offline")));
-    player.play(target);
-    audio.duration = Number.POSITIVE_INFINITY;
-    audio.fire("loadedmetadata");
-    await flush();
-    expect(player.state.durationMs).toBeNull();
-  });
-
-  it("seeks within a stream the element can seek", async () => {
-    const { audio, player } = setup(() => Promise.resolve(180));
-    player.play(target);
-    audio.duration = Number.POSITIVE_INFINITY;
-    audio.ranges = [[0, Number.POSITIVE_INFINITY]];
-    audio.fire("loadedmetadata");
-    await flush();
-    audio.fire("playing");
-    player.seek(120_000);
-    expect(audio.currentTime).toBe(120);
-    expect(audio.src).toBe(target.sample.url);
-    expect(player.state.positionMs).toBe(120_000);
-  });
-
-  it("moves to the kept copy for a seek the stream cannot make", async () => {
-    const { audio, player } = setup(() => Promise.resolve(180));
-    player.play(target);
-    audio.duration = Number.POSITIVE_INFINITY;
-    audio.ranges = [[0, 6]];
-    audio.fire("loadedmetadata");
-    await flush();
-    audio.fire("playing");
-    audio.currentTime = 3;
-    player.seek(120_000);
-    expect(audio.src).toBe(keptUrl(target.sample.url));
-    expect(audio.play).toHaveBeenCalledTimes(2);
-    expect(player.state.positionMs).toBe(120_000);
-    // The new source starts at zero; the asked position stays shown, and a
-    // second seek meanwhile replaces it.
-    audio.currentTime = 0;
-    audio.fire("timeupdate");
-    expect(player.state.positionMs).toBe(120_000);
-    player.seek(90_000);
-    audio.duration = 180;
-    audio.ranges = [[0, 180]];
-    audio.fire("loadedmetadata");
-    expect(audio.currentTime).toBe(90);
-    expect(player.state.durationMs).toBe(180_000);
-    audio.currentTime = 91;
-    audio.fire("timeupdate");
-    expect(player.state.positionMs).toBe(91_000);
-    // From now on the kept copy seeks by itself.
-    player.seek(10_000);
-    expect(audio.currentTime).toBe(10);
-  });
-
-  it("moves to the kept copy paused when the listener paused", async () => {
-    const { audio, player } = setup(() => Promise.resolve(180));
-    player.play(target);
-    audio.duration = Number.POSITIVE_INFINITY;
-    audio.fire("loadedmetadata");
-    await flush();
-    player.pause();
-    player.seek(60_000);
-    expect(audio.src).toBe(keptUrl(target.sample.url));
-    expect(audio.play).toHaveBeenCalledTimes(1);
   });
 
   it("keeps playing what arrived when a streamed sample's connection fails", () => {

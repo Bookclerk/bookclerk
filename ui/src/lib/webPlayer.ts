@@ -168,7 +168,6 @@ export function webPlayer(): Player {
       return audio;
     },
     pauseBook: () => pauseBookFor(player),
-    probeLength: probeAudioLength,
   });
   // The bar holds one recording at a time: starting the book (its button,
   // a media key, Continue listening) puts the sample away.
@@ -205,41 +204,6 @@ export function webPlayer(): Player {
   shared = player;
   sharedSample = sample;
   return player;
-}
-
-/** How long a length probe waits for the daemon to keep a sample. */
-const PROBE_TIMEOUT_MS = 120_000;
-
-/**
- * Reads the length of the audio at `url` with an element of its own that
- * loads only the metadata, then unloads it.
- *
- * @param url - Same-origin URL of the audio.
- * @returns The length in seconds, or `null` when the element reported
- *   none (an error, a length-less answer, or no answer in time).
- */
-export function probeAudioLength(url: string): Promise<number | null> {
-  return new Promise((resolve) => {
-    const probe = new Audio();
-    probe.preload = "metadata";
-    let done = false;
-    const finish = (seconds: number | null) => {
-      if (done) return;
-      done = true;
-      window.clearTimeout(timer);
-      probe.removeAttribute("src");
-      probe.load();
-      resolve(seconds);
-    };
-    const timer = window.setTimeout(() => finish(null), PROBE_TIMEOUT_MS);
-    probe.addEventListener(
-      "loadedmetadata",
-      () => finish(Number.isFinite(probe.duration) && probe.duration > 0 ? probe.duration : null),
-      { once: true },
-    );
-    probe.addEventListener("error", () => finish(null), { once: true });
-    probe.src = url;
-  });
 }
 
 /**

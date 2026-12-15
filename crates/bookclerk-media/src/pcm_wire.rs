@@ -12,18 +12,18 @@
 //! | --- | --- | --- |
 //! | host → worker | `Open` (0) | `size: u64`, `start_ms: u64` |
 //! | host → worker | `Data` (1) | `offset: u64`, then the span's bytes |
-//! | host → worker | `Sample` (2) | `size: u64`, `start_ms: u64`, `length_ms: u64` |
+//! | host → worker | `Sample` (2) | `size: u64`, `start_ms: u64`, `length_ms: u64`, `codec: u8` ([`SampleCodec::wire`]) |
 //! | worker → host | `Need` (0) | `offset: u64`, `len: u32` |
 //! | worker → host | `Format` (1) | `sample_rate: u32`, `channels: u8`, `start_ms: u64`, `duration_ms: u64` |
 //! | worker → host | `Pcm` (2) | interleaved signed 16-bit samples, little-endian |
 //! | worker → host | `End` (3) | nothing |
 //! | worker → host | `Failed` (4) | a UTF-8 message of at most [`MAX_ERROR_BYTES`] |
-//! | worker → host | `Encoded` (5) | 1 to [`MAX_ENCODED_BYTES`] bytes of MP3 |
+//! | worker → host | `Encoded` (5) | 1 to [`MAX_ENCODED_BYTES`] bytes of the encoded sample |
 //!
 //! The first request is `Open` or `Sample`, and only once. After `Open` the
-//! worker streams `Pcm` frames; after `Sample` it streams `Encoded` frames,
-//! whose `Format` states the encoded layout (mono, at most
-//! [`MAX_SAMPLE_OUTPUT_HZ`]).
+//! worker streams `Pcm` frames; after `Sample` it streams `Encoded` frames
+//! in the codec the request names, whose `Format` states the encoded rate
+//! (at most [`MAX_SAMPLE_OUTPUT_HZ`]) and channels.
 //!
 //! Integers in headers are big-endian; samples are little-endian, the
 //! byte order every platform the worker ships on uses natively. A
@@ -37,6 +37,7 @@
 //! host still checks each `Need` against the file it is reading.
 
 use crate::decode::MAX_SAMPLE_RATE_HZ;
+use crate::sample_enc::SampleCodec;
 
 /// First worker argument that selects the PCM decoder.
 pub const PCM_WORKER_ARG: &str = "pcm";
@@ -113,6 +114,9 @@ pub enum PcmWireError {
     /// The tag byte is not one this direction uses.
     #[error("unknown frame tag {0}")]
     UnknownTag(u8),
+    /// A `Sample` request names no codec a sample is encoded in.
+    #[error("unknown sample codec {0}")]
+    UnknownCodec(u8),
     /// A `Need` for no bytes, more than [`MAX_NEED_BYTES`], or a span that
     /// overflows.
     #[error("bad span")]
@@ -154,7 +158,8 @@ pub enum PcmRequest {
         bytes: Vec<u8>,
     },
     /// Cut `length_ms` of a file of `size` bytes from `start_ms` and encode
-    /// it as MP3. The first frame on the worker's stdin, instead of `Open`.
+    /// it in `codec`. The first frame on the worker's stdin, instead of
+    /// `Open`.
     Sample {
         /// The file's size in bytes.
         size: u64,
@@ -164,6 +169,8 @@ pub enum PcmRequest {
         /// How long it runs, in milliseconds; at most [`MAX_SAMPLE_MS`] is
         /// cut, and less when the file ends first.
         length_ms: u64,
+        /// The format to encode it in.
+        codec: SampleCodec,
     },
 }
 
@@ -258,11 +265,13 @@ pub fn encode_request(request: &PcmRequest) -> Result<Vec<u8>, PcmWireError> {
             size,
             start_ms,
             length_ms,
+            codec,
         } => {
             body.push(SAMPLE);
             body.extend_from_slice(&size.to_be_bytes());
             body.extend_from_slice(&start_ms.to_be_bytes());
             body.extend_from_slice(&length_ms.to_be_bytes());
+            body.push(codec.wire());
         }
     }
     framed(body)
@@ -292,6 +301,10 @@ pub fn decode_request(body: &[u8]) -> Result<PcmRequest, PcmWireError> {
             size: reader.u64()?,
             start_ms: reader.u64()?,
             length_ms: reader.u64()?,
+            codec: {
+                let byte = reader.u8()?;
+                SampleCodec::from_wire(byte).ok_or(PcmWireError::UnknownCodec(byte))?
+            },
         },
         tag => return Err(PcmWireError::UnknownTag(tag)),
     };
@@ -505,7 +518,7 @@ pub enum ReplyOrder {
     OpeningSample,
     /// Streaming samples in the stated layout.
     Streaming(PcmHeader),
-    /// Streaming a sample's MP3 bytes, encoded in the stated layout.
+    /// Streaming a sample's encoded bytes, in the stated layout.
     Encoding(PcmHeader),
     /// `End` or `Failed` came; nothing more may.
     Done,
@@ -531,7 +544,7 @@ impl ReplyOrder {
     /// [`PcmWireError::OutOfOrder`] for `Pcm`, `Encoded` or `End` before
     /// `Format`, a second `Format`, samples that are not a whole number of
     /// frames, `Encoded` in a PCM stream or `Pcm` in a sample's, a sample
-    /// format that is not mono or over [`MAX_SAMPLE_OUTPUT_HZ`], or any
+    /// format over [`MAX_SAMPLE_OUTPUT_HZ`], or any
     /// frame after `End` or `Failed`. The order is then
     /// [`ReplyOrder::Done`].
     pub fn check(&mut self, reply: &PcmReply) -> Result<(), PcmWireError> {
@@ -545,10 +558,10 @@ impl ReplyOrder {
             }
             (Self::OpeningSample, PcmReply::Need { .. }) => Ok(Self::OpeningSample),
             (Self::OpeningSample, PcmReply::Format(header)) => {
-                if header.channels == 1 && header.sample_rate <= MAX_SAMPLE_OUTPUT_HZ {
+                if header.sample_rate <= MAX_SAMPLE_OUTPUT_HZ {
                     Ok(Self::Encoding(*header))
                 } else {
-                    Err("a sample format that is not mono or is too fast")
+                    Err("a sample format that is too fast")
                 }
             }
             (Self::OpeningSample, PcmReply::Pcm(_) | PcmReply::Encoded(_) | PcmReply::End) => {
@@ -672,6 +685,7 @@ mod tests {
                 size: 9,
                 start_ms: 7,
                 length_ms: 300_000,
+                codec: SampleCodec::Opus,
             },
         ] {
             let frame = encode_request(&request).unwrap();
@@ -738,6 +752,12 @@ mod tests {
         assert_eq!(decode_reply(&[PCM, 1]), Err(PcmWireError::BadSamples));
         assert_eq!(decode_reply(&[END, 0]), Err(PcmWireError::Trailing));
         assert_eq!(decode_reply(&[9]), Err(PcmWireError::UnknownTag(9)));
+        let mut sample = vec![SAMPLE];
+        sample.extend_from_slice(&[0; 24]);
+        sample.push(7);
+        assert_eq!(decode_request(&sample), Err(PcmWireError::UnknownCodec(7)));
+        sample.truncate(25);
+        assert_eq!(decode_request(&sample), Err(PcmWireError::Truncated));
         assert_eq!(decode_reply(&[]), Err(PcmWireError::Truncated));
         assert_eq!(decode_reply(&[FAILED, 0xff]), Err(PcmWireError::BadMessage));
         assert_eq!(
@@ -817,7 +837,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sample_stream_admits_only_mono_mp3_after_its_format() {
+    fn a_sample_stream_admits_only_encoded_bytes_after_its_format() {
         let open = PcmRequest::Open {
             size: 1,
             start_ms: 0,
@@ -826,6 +846,7 @@ mod tests {
             size: 1,
             start_ms: 0,
             length_ms: 1,
+            codec: SampleCodec::Mp3,
         };
         assert_eq!(ReplyOrder::for_request(&open), ReplyOrder::Opening);
         assert_eq!(ReplyOrder::for_request(&sample), ReplyOrder::OpeningSample);
@@ -837,10 +858,7 @@ mod tests {
         let mut pcm = ReplyOrder::default();
         pcm.check(&PcmReply::Format(header())).unwrap();
         assert!(pcm.check(&PcmReply::Encoded(vec![1])).is_err());
-        // A sample refuses a stereo or too fast format, and bytes before it.
-        assert!(ReplyOrder::OpeningSample
-            .check(&PcmReply::Format(header()))
-            .is_err());
+        // A sample refuses a too fast format, and bytes before it.
         assert!(ReplyOrder::OpeningSample
             .check(&PcmReply::Format(PcmHeader {
                 sample_rate: MAX_SAMPLE_OUTPUT_HZ + 1,

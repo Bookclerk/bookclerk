@@ -390,6 +390,28 @@ pub trait Integration: Send + Sync {
         )))
     }
 
+    /// Downloads the single URL in `params` like [`Self::download_media`],
+    /// but hands its body to `body` as it arrives instead of keeping it:
+    /// a [`MediaBodyEvent::Begin`] when the plugin starts storing it, then
+    /// its bytes. The channel is bounded, so a slow reader slows the
+    /// download. The body is still refused past `params.max_bytes`.
+    ///
+    /// Returns the one [`FetchedMedia`] answer once the plugin's call ends;
+    /// its `body` is `None` (the bytes went to `body`), and a body that was
+    /// cut off or refused carries `error`.
+    ///
+    /// Default: unsupported.
+    async fn stream_media(
+        &self,
+        _params: bookclerk_plugin_abi::MediaDownloadParams,
+        _body: tokio::sync::mpsc::Sender<crate::MediaBodyEvent>,
+    ) -> Result<Vec<FetchedMedia>> {
+        Err(IntegrationError::message(format!(
+            "integration `{}` does not download media",
+            self.id()
+        )))
+    }
+
     /// Whether this integration exports the `ai` entrypoint (serves models).
     ///
     /// Default: `false`.

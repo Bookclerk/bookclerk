@@ -75,7 +75,6 @@ describe("followBarInSession", () => {
           src: "",
           currentTime: 0,
           duration: Number.NaN,
-          seekable: { length: 0, start: () => 0, end: () => 0 },
           error: null,
           ended: false,
           play: () => Promise.resolve(),
@@ -85,7 +84,6 @@ describe("followBarInSession", () => {
           addEventListener: () => {},
         }) as SampleAudio,
       pauseBook: () => {},
-      probeLength: () => Promise.resolve(null),
     });
     const book = { state: { status: "idle", target: null, positionMs: 0, durationMs: null } };
     const bound: { source: unknown; title: string }[] = [];

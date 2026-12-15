@@ -38496,9 +38496,19 @@
             }
           },
           {
+            "name": "format",
+            "in": "query",
+            "description": "`opus`, `aac` or `mp3` (the default): one of the `formats` the\ntitle-sample route offers.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "opus"
+          },
+          {
             "name": "Range",
             "in": "header",
-            "description": "One byte range (`bytes=A-B`, `bytes=A-` or `bytes=-N`) of a sample already kept; anything else, or a sample still being cut, reads the whole sample.",
+            "description": "One byte range (`bytes=A-B`, `bytes=A-` or `bytes=-N`) of the sample; anything else reads the whole sample. A range of a sample still being cut is answered as soon as its bytes are encoded; one whose source states no duration has no size yet and is always read whole.",
             "required": false,
             "schema": {
               "type": [
@@ -38510,8 +38520,18 @@
         ],
         "responses": {
           "200": {
-            "description": "The sample: mono MP3, five minutes or the rest of the first file. A sample not kept yet streams as the media worker encodes it, without `Content-Length`.",
+            "description": "The sample in the format asked for, at the source's channels and about its bit rate: five minutes or the rest of the first file. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one when the source states none).",
             "content": {
+              "audio/ogg": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/aac": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
               "audio/mpeg": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
@@ -38522,9 +38542,32 @@
           "206": {
             "description": "The requested byte range, with `Content-Range`.",
             "content": {
+              "audio/ogg": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/aac": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
               "audio/mpeg": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`format` names no format a sample is encoded in (`unknown_format`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "unknown_format"
                 }
               }
             }
@@ -38747,9 +38790,19 @@
             }
           },
           {
+            "name": "format",
+            "in": "query",
+            "description": "`opus`, `aac` or `mp3` (the default): one of the `formats` the\ntitle-sample route offers.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "opus"
+          },
+          {
             "name": "Range",
             "in": "header",
-            "description": "One byte range (`bytes=A-B`, `bytes=A-` or `bytes=-N`) of a sample already kept; anything else, or a sample still being cut, reads the whole sample.",
+            "description": "One byte range (`bytes=A-B`, `bytes=A-` or `bytes=-N`) of the sample; anything else reads the whole sample. A range of a sample still being cut is answered as soon as its bytes are encoded; one whose source states no duration has no size yet and is always read whole.",
             "required": false,
             "schema": {
               "type": [
@@ -38761,8 +38814,18 @@
         ],
         "responses": {
           "200": {
-            "description": "The sample, re-encoded: mono MP3. A sample not kept yet streams as the media worker encodes it, without `Content-Length`.",
+            "description": "The sample, re-encoded in the format asked for at the source's channels and about its bit rate. A sample not kept yet streams as the media worker encodes it, with the `Content-Length` its source's duration states (without one when the source states none).",
             "content": {
+              "audio/ogg": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/aac": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
               "audio/mpeg": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
@@ -38773,9 +38836,32 @@
           "206": {
             "description": "The requested byte range, with `Content-Range`.",
             "content": {
+              "audio/ogg": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
+              "audio/aac": {
+                "schema": {
+                  "$ref": "#/components/schemas/BinaryBody"
+                }
+              },
               "audio/mpeg": {
                 "schema": {
                   "$ref": "#/components/schemas/BinaryBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`format` names no format a sample is encoded in (`unknown_format`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorMessage"
+                },
+                "example": {
+                  "error": "unknown_format"
                 }
               }
             }
@@ -38961,7 +39047,7 @@
         },
         "responses": {
           "200": {
-            "description": "The path of the sample to play: the held edition's, else a store's; neither when no sample can be played here (no confined media worker, or no source offers one).",
+            "description": "The path of the sample to play (the held edition's, else a store's; neither when no sample can be played here: no confined media worker, or no source offers one) and the formats it plays in, best first.",
             "content": {
               "application/json": {
                 "schema": {
@@ -82596,6 +82682,26 @@
           "exclude"
         ]
       },
+      "SampleFormatJson": {
+        "type": "object",
+        "description": "One format a sample is offered in.",
+        "required": [
+          "format",
+          "content_type"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "description": "The `format` to add to the sample path.",
+            "example": "opus"
+          },
+          "content_type": {
+            "type": "string",
+            "description": "The `Content-Type` it is served with, to test with `canPlayType`.",
+            "example": "audio/ogg; codecs=opus"
+          }
+        }
+      },
       "ScanPlanResponse": {
         "type": "object",
         "description": "Result of a planned scan or acquire: [`ActionResponse`] plus every job id.",
@@ -86072,6 +86178,13 @@
             ],
             "description": "Same-origin path of a storefront's sample of the title, to play\nwith `GET`; absent when an edition sample is offered instead, or no\nstore that lists the title offers one.",
             "example": "/api/samples/aHR0cHM6Ly9zYW1wbGVzLmV4YW1wbGUvYS5tcDM.q2fW1n4bJm0Rg9xV3kTzPA"
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SampleFormatJson"
+            },
+            "description": "The formats either path plays in, best first: a player takes the\nfirst its `canPlayType` accepts and adds `?format=` to the path.\nThe last plays everywhere. Absent when no path is given."
           }
         }
       },
