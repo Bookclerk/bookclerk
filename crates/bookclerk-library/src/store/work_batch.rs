@@ -5,7 +5,7 @@
 //! derived from its editions, listings, holdings, acquire rows, credits and
 //! series. Reading those one work at a time costs about twenty round trips
 //! to the database plugin per work, which made a rebuild of a 10,000-work
-//! library take minutes (#1001). [`LibraryStore::work_models`] reads them for
+//! library take minutes (#1001). `LibraryStore::work_models` reads them for
 //! a whole set of works in a fixed number of chunked lookups, so a page of
 //! works costs about as many round trips as one work did.
 

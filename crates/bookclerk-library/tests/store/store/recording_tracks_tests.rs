@@ -1,4 +1,3 @@
-
 use super::*;
 
 /// A track of `kind`, unabridged unless `abridged`, in `language`.

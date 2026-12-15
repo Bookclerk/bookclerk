@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::apply_binding_bootstrap;
 use bookclerk_plugin_abi::{GuestSqlPolicy, MAX_PLUGIN_MIGRATION_OPS};

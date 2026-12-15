@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::migrations::unreleased_checksum;
 use bookclerk_plugin_abi::DbCapabilities;

@@ -1,4 +1,3 @@
-
 use super::*;
 use bookclerk_plugin_abi::DbCapabilities;
 use sea_orm::PaginatorTrait as _;

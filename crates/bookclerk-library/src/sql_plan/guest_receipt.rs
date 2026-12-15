@@ -291,7 +291,7 @@ pub fn unwrap_guest_typed_reply(
 /// Returns [`PluginError::conflict`] for a prior receipt with another hash,
 /// and [`PluginError::internal`] when the reply does not have the wrap's
 /// shape.
-fn unwrap_read_only_reply(
+pub fn unwrap_read_only_reply(
     mut reply: ExecuteReply,
     guest_len: usize,
     guest_hash: &str,

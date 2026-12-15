@@ -1,4 +1,3 @@
-
 use sea_orm::EntityTrait;
 
 use super::*;

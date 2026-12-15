@@ -1,4 +1,3 @@
-
 //! [`GuestReadRelay`] against the inline path: for every reply, relaying
 //! its frames accepts exactly what validating and unwrapping it whole
 //! accepts, and hands out the same guest reply.

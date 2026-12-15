@@ -50,7 +50,7 @@ pub const WIDE_LOOKUP_CHUNK: usize = 900;
 
 /// Ids bound per `IN (...)` lookup by a reader that sizes each statement
 /// to the backend: as many as `max_binds` allows after
-/// [`LOOKUP_RESERVED_BINDS`], up to [`WIDE_LOOKUP_CHUNK`]. Every lookup
+/// `LOOKUP_RESERVED_BINDS`, up to [`WIDE_LOOKUP_CHUNK`]. Every lookup
 /// probes its statements against the backend's byte limits and narrows
 /// until they fit, so no reader keeps the D1-era fixed width of 90 ids.
 pub fn wide_lookup_chunk(max_binds: u32) -> usize {

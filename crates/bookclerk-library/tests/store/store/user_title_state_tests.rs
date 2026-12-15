@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::models::UserRole;
 use crate::test_support::{sqlite, Profile};

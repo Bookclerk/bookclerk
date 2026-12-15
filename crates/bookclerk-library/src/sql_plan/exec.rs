@@ -2,7 +2,7 @@
 //!
 //! This is the **in-process adapter** entry: the adapter SDK infers the
 //! physical engine from the opened connection. Host RPC/proxy paths must not
-//! call these helpers — they stamp [`AdapterExecuteRequest`] and send it to
+//! call these helpers — they stamp `AdapterExecuteRequest` and send it to
 //! [`crate::TypedAtomicExec`].
 
 use bookclerk_db_exec::{db_value_from_sea, ExecCaps};

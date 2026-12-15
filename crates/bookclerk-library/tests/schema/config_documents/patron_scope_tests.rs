@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn rule(field: ScopeField, value: &str, effect: RuleEffect) -> ScopeRule {

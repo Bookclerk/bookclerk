@@ -1,4 +1,3 @@
-
 use super::{
     validate_execute_request, validate_plan, AtomicSelection, CompiledAtomic, DbCapabilities,
     DbPlanStatementKind, ExecuteRequest,
