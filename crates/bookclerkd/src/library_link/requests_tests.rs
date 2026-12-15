@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     ask_branches, books_requested_by_link, load_library_link_keys, plan_branch_request,
     set_library_link_keep_copies, set_library_link_listing, LibraryLink, OwnerShareFilter,
     REQUEST_ACCEPTED, REQUEST_NOT_LISTED,

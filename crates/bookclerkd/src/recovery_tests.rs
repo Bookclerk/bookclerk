@@ -442,10 +442,10 @@ async fn administrators_approve_and_refuse_under_the_provisioning_rules() {
     let second = patron(&library, UserRole::Member, "lou@example.com").await;
     let (status, _) = start(&app, &library, second, "lou@example.com").await;
     assert_eq!(status, StatusCode::ACCEPTED);
-    bookclerk_library::control_plane::set_admin_control_overrides(
+    bookclerk_control_plane::set_admin_control_overrides(
         &library,
         admin,
-        bookclerk_library::control_plane::AdminControlOverrides {
+        bookclerk_control_plane::AdminControlOverrides {
             manage_members: Some(false),
             ..Default::default()
         },

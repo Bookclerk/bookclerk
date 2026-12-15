@@ -852,9 +852,7 @@ async fn check_followed(
     };
     let subject = DiscoverSubject::parse(&row.subject_key);
     let scope = match subject.as_ref() {
-        Some(subject) => {
-            bookclerk_library::control_plane::work_scope_for_subject(library, subject).await?
-        }
+        Some(subject) => bookclerk_control_plane::work_scope_for_subject(library, subject).await?,
         // A key no subject parses from sees nothing new.
         None => {
             library.mark_follow_seen(&row, started).await?;

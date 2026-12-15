@@ -16,7 +16,7 @@
 //! left unset (kept as stored), never read as `false`. A refused one is
 //! `Invalid`, never another error.
 
-use bookclerk_library::control_plane::{parse_sharing_request, LibraryLinkSettings};
+use bookclerk_control_plane::{parse_sharing_request, LibraryLinkSettings};
 use bookclerk_library::LibraryError;
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::{Map, Value};

@@ -23,7 +23,7 @@
 //! repeats within a collection dropped, in the order sent; a refused one is
 //! `Invalid`, never another error.
 
-use bookclerk_library::control_plane::{parse_collections_request, LibraryCollection};
+use bookclerk_library::config_documents::{parse_collections_request, LibraryCollection};
 use bookclerk_library::LibraryError;
 use serde::de::{Deserializer as _, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;

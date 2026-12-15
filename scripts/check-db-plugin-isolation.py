@@ -253,7 +253,10 @@ def check_file(path: Path) -> list[str]:
 
 
 # Host domain/planner crates must not read bootstrap-only engine identity.
-LIBRARY_BOOTSTRAP_GLOBS = ("crates/bookclerk-library/src/**/*.rs",)
+LIBRARY_BOOTSTRAP_GLOBS = (
+    "crates/bookclerk-library/src/**/*.rs",
+    "crates/bookclerk-control-plane/src/**/*.rs",
+)
 
 FORBIDDEN_BOOTSTRAP_READS = (
     re.compile(r"\bfamily_from_connect\b"),
@@ -278,6 +281,7 @@ FORBIDDEN_UNPREFIXED_BOOKKEEPING = (
 )
 UNPREFIXED_BOOKKEEPING_GLOBS = (
     "crates/bookclerk-library/src/**/*.rs",
+    "crates/bookclerk-control-plane/src/**/*.rs",
     "crates/bookclerk-db-exec/src/**/*.rs",
     "crates/bookclerk-db-guest/src/**/*.rs",
     "crates/bookclerk-plugin-abi/src/**/*.rs",
@@ -331,6 +335,13 @@ FORBIDDEN_LIBRARY_DIALECT_SQL = (
 )
 
 
+def is_test_helper(path: Path) -> bool:
+    """Whether `path` is a crate's test-helper module (`test_support.rs` or a
+    file under `test_support/`), compiled only for tests or behind the
+    crate's `test-support` feature, never into a release build."""
+    return path.name == "test_support.rs" or "test_support" in path.parts
+
+
 def iter_library_sources() -> list[Path]:
     files: list[Path] = []
     for glob in LIBRARY_BOOTSTRAP_GLOBS:
@@ -340,7 +351,7 @@ def iter_library_sources() -> list[Path]:
         {
             p.resolve()
             for p in files
-            if p.is_file() and p.name not in skip_names
+            if p.is_file() and p.name not in skip_names and not is_test_helper(p)
         }
     )
 
@@ -404,6 +415,7 @@ SCHEMA_SPLIT_GLOBS = (
     "crates/bookclerk-plugins/optional/database-*/src/**/*.rs",
     "crates/bookclerk-plugin-sdk/src/database_adapter/**/*.rs",
     "crates/bookclerk-library/src/**/*.rs",
+    "crates/bookclerk-control-plane/src/**/*.rs",
     "crates/bookclerk-db-exec/src/**/*.rs",
     "crates/bookclerk-db-guest/src/**/*.rs",
     "crates/bookclerk-plugin-host/src/**/*.rs",
@@ -414,6 +426,7 @@ SPLIT_SEMI = re.compile(r"""\.split\(\s*(['"]);\1\s*\)""")
 
 SQLITE_FALLBACK_GLOBS = (
     "crates/bookclerk-library/src/**/*.rs",
+    "crates/bookclerk-control-plane/src/**/*.rs",
     "crates/bookclerk-plugin-host/src/**/*.rs",
     "crates/bookclerk-db-guest/src/**/*.rs",
     "crates/bookclerk-db-exec/src/**/*.rs",
@@ -461,7 +474,7 @@ def iter_glob_sources(globs: tuple[str, ...], skip_names: set[str] | None = None
         {
             p.resolve()
             for p in files
-            if p.is_file() and p.name not in skip
+            if p.is_file() and p.name not in skip and not is_test_helper(p)
         }
     )
 

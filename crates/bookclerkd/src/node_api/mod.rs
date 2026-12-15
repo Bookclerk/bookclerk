@@ -66,7 +66,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_enrollment_links, load_branch_enrollment, mint_enrollment_link, redeem_enrollment_link,
     revoke_enrollment_link, revoke_node_credential, set_branch_enrollment_enabled,
     verify_library_owner, ConfigActor, EnrollmentActor, EnrollmentLink, EnrollmentSecret,
@@ -322,10 +322,10 @@ pub async fn post_node_invite(
     // An Owner can turn off inviting branches for one Administrator; their
     // nodes keep running. The switch is read for the caller, who mints.
     if let UserCaller::User { user_id } = caller {
-        match bookclerk_library::control_plane::administrator_switch_allows(
+        match bookclerk_control_plane::administrator_switch_allows(
             &library,
             user_id,
-            bookclerk_library::control_plane::AdminControl::InviteBranches,
+            bookclerk_control_plane::AdminControl::InviteBranches,
         )
         .await
         {
@@ -812,7 +812,7 @@ pub async fn post_enroll(State(state): State<Arc<AppState>>, request: Request) -
 /// node_id}`, one generic 403 `enrollment_refused` for anything that does
 /// not redeem, 400 for malformed keys.
 fn redeem_answer(
-    result: bookclerk_library::Result<bookclerk_library::control_plane::EnrolledNode>,
+    result: bookclerk_library::Result<bookclerk_control_plane::EnrolledNode>,
 ) -> Response {
     match result {
         Ok(enrolled) => Json(EnrolledNodeView {
@@ -857,7 +857,7 @@ pub(crate) mod tests {
     use axum::http::{Request, StatusCode};
     use axum::routing::{delete, get};
     use bookclerk_config::Config;
-    use bookclerk_library::control_plane::bootstrap_control_plane;
+    use bookclerk_control_plane::bootstrap_control_plane;
     use http_body_util::BodyExt;
     use serde_json::{json, Value};
     use tower::ServiceExt;
@@ -902,9 +902,9 @@ pub(crate) mod tests {
             .create_user(bookclerk_library::UserRole::Member, Some("Riley"), None)
             .await
             .unwrap();
-        let minted = bookclerk_library::control_plane::mint_enrollment_link(
+        let minted = bookclerk_control_plane::mint_enrollment_link(
             &store,
-            &bookclerk_library::control_plane::EnrollmentActor::User { user_id: member.id },
+            &bookclerk_control_plane::EnrollmentActor::User { user_id: member.id },
             member.id,
             "",
             None,
@@ -941,13 +941,10 @@ pub(crate) mod tests {
         let (status, enrolled) = send(&local, "POST", "/api/node/v1/enroll", body.clone()).await;
         assert_eq!(status, StatusCode::OK, "{enrolled}");
         let node_id = enrolled["node_id"].as_str().unwrap();
-        let node = bookclerk_library::control_plane::load_node(&store, node_id)
+        let node = bookclerk_control_plane::load_node(&store, node_id)
             .await
             .unwrap();
-        assert_eq!(
-            node.kind,
-            bookclerk_library::control_plane::NodeKind::Branch
-        );
+        assert_eq!(node.kind, bookclerk_control_plane::NodeKind::Branch);
         assert_eq!(node.owner_user_id, Some(member.id));
 
         // Single use: different keys are refused with one generic answer.
@@ -1211,9 +1208,9 @@ pub(crate) mod tests {
             .create_user(bookclerk_library::UserRole::Member, Some("Sam"), None)
             .await
             .unwrap();
-        let minted = bookclerk_library::control_plane::mint_enrollment_link(
+        let minted = bookclerk_control_plane::mint_enrollment_link(
             &store,
-            &bookclerk_library::control_plane::EnrollmentActor::User { user_id: member.id },
+            &bookclerk_control_plane::EnrollmentActor::User { user_id: member.id },
             member.id,
             "",
             None,

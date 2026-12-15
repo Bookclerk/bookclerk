@@ -1725,26 +1725,32 @@ pub fn unseal_with_dek(ciphertext: &[u8], nonce: &[u8], dek: &MasterKey) -> Resu
 ///
 /// Uses `tokio::sync::RwLock` so guards may span `.await` without tripping
 /// `clippy::await_holding_lock`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 struct SharedTestDek {
+    /// The directory holding the shared test `master.key`; kept alive for
+    /// the process so every reinstall reads the same DEK.
     dir: tempfile::TempDir,
 }
 
-#[cfg(test)]
+/// The process's one [`SharedTestDek`], minted on first use.
+#[cfg(any(test, feature = "test-support"))]
 fn shared_test_dek_slot() -> &'static OnceLock<SharedTestDek> {
     static SHARED: OnceLock<SharedTestDek> = OnceLock::new();
     &SHARED
 }
 
-#[cfg(test)]
+/// The lock that orders tests sharing the DEK (read) against tests that
+/// reconfigure it (write).
+#[cfg(any(test, feature = "test-support"))]
 fn master_key_test_rwlock() -> &'static tokio::sync::RwLock<()> {
     static LOCK: OnceLock<tokio::sync::RwLock<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::RwLock::new(()))
 }
 
 /// Install (or reinstall) the shared process DEK used by sealed-v1 tests.
-#[cfg(test)]
-pub(crate) fn ensure_shared_test_dek() {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn ensure_shared_test_dek() {
     let shared = shared_test_dek_slot().get_or_init(|| {
         let dir = tempfile::tempdir().expect("shared test DEK tempdir");
         configure_master_key(dir.path()).expect("mint shared test DEK");
@@ -1753,7 +1759,9 @@ pub(crate) fn ensure_shared_test_dek() {
     configure_master_key(shared.dir.path()).expect("reinstall shared test DEK");
 }
 
-#[cfg(test)]
+/// Reinstall the shared test DEK, if one was minted, after a test that
+/// reconfigured the process DEK.
+#[cfg(any(test, feature = "test-support"))]
 fn restore_shared_test_dek() {
     if let Some(shared) = shared_test_dek_slot().get() {
         let _ = configure_master_key(shared.dir.path());
@@ -1761,12 +1769,14 @@ fn restore_shared_test_dek() {
 }
 
 /// Write-lock guard: exclusive DEK / auth-password mutation; restores shared DEK.
-#[cfg(test)]
-pub(crate) struct MasterKeyWriteGuard {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub struct MasterKeyWriteGuard {
+    /// The held write lock; released when the guard drops.
     _guard: tokio::sync::RwLockWriteGuard<'static, ()>,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for MasterKeyWriteGuard {
     fn drop(&mut self) {
         restore_shared_test_dek();
@@ -1774,24 +1784,27 @@ impl Drop for MasterKeyWriteGuard {
 }
 
 /// Sync write lock for tests that reconfigure the process DEK or auth env.
-#[cfg(test)]
-pub(crate) fn master_key_test_lock() -> MasterKeyWriteGuard {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn master_key_test_lock() -> MasterKeyWriteGuard {
     MasterKeyWriteGuard {
         _guard: master_key_test_rwlock().blocking_write(),
     }
 }
 
 /// Async write lock for tests that reconfigure the DEK across `.await`.
-#[cfg(test)]
-pub(crate) async fn master_key_test_lock_async() -> MasterKeyWriteGuard {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn master_key_test_lock_async() -> MasterKeyWriteGuard {
     MasterKeyWriteGuard {
         _guard: master_key_test_rwlock().write().await,
     }
 }
 
 /// Async read lock — shared sealed-v1 tests hold this across `.await`.
-#[cfg(test)]
-pub(crate) async fn master_key_test_read_lock_async() -> tokio::sync::RwLockReadGuard<'static, ()> {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn master_key_test_read_lock_async() -> tokio::sync::RwLockReadGuard<'static, ()> {
     master_key_test_rwlock().read().await
 }
 

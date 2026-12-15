@@ -886,7 +886,7 @@ mod tests {
         assert_eq!(hello["type"], "hello");
         assert_eq!(
             hello["topics"].as_array().map(Vec::len),
-            Some(bookclerk_library::control_plane::LiveTopic::ALL.len())
+            Some(bookclerk_control_plane::LiveTopic::ALL.len())
         );
     }
 }

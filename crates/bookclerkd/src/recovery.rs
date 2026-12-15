@@ -20,7 +20,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::AdminControl;
+use bookclerk_control_plane::AdminControl;
 use bookclerk_library::notifications::{
     AccountMailKind, RecoveryCancelLink, RecoveryPolicy, RecoveryPolicyRequest, RecoveryRequest,
     MAX_RECOVERY_DELAY_DAYS,

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::http::{header, StatusCode};
 use axum::routing::{get, post};
 use base64::Engine as _;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     authorized_enrollment_link, load_node, load_node_credential, record_authorized_enrollment_link,
     NodeKind,
 };

@@ -100,7 +100,8 @@ where
 /// # Errors
 ///
 /// Returns when typecheck, lowering, or execute fails.
-pub(crate) async fn query_sql_on<C>(
+#[doc(hidden)]
+pub async fn query_sql_on<C>(
     in_process: bool,
     conn: &C,
     sql: &str,

@@ -182,9 +182,7 @@ pub fn remote_request_changes(reviewed: &PluginGrant, requested: &PluginGrant) -
 /// the request stays within the approval, or when either grant does not
 /// parse (the row's state already says `invalid_grant`).
 #[must_use]
-pub fn remote_row_changes(
-    row: &bookclerk_library::control_plane::RemotePluginConsent,
-) -> Vec<String> {
+pub fn remote_row_changes(row: &bookclerk_control_plane::RemotePluginConsent) -> Vec<String> {
     let Some(reviewed) = row.approved_request_json.as_deref() else {
         return Vec::new();
     };
@@ -541,7 +539,7 @@ pub fn remote_consent_state(
 /// * `row` - The consent row as stored.
 #[must_use]
 pub fn remote_row_consent_state(
-    row: &bookclerk_library::control_plane::RemotePluginConsent,
+    row: &bookclerk_control_plane::RemotePluginConsent,
 ) -> RemoteConsentState {
     let state = remote_consent_state(
         &row.plugin_key,
@@ -568,7 +566,7 @@ pub fn remote_row_consent_state(
 /// A stored grant that does not parse shows as `null`.
 #[must_use]
 pub fn remote_consent_view(
-    row: &bookclerk_library::control_plane::RemotePluginConsent,
+    row: &bookclerk_control_plane::RemotePluginConsent,
 ) -> serde_json::Value {
     let parse = |raw: Option<&str>| {
         raw.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
@@ -674,7 +672,7 @@ impl From<bookclerk_library::LibraryError> for RemoteApprovalError {
 /// Approves the request recorded from `library_id` for `plugin_key`,
 /// exactly as it was reviewed: `reviewed_digest` must be the recorded
 /// request's digest
-/// ([`bookclerk_library::control_plane::RemotePluginConsent::request_digest`],
+/// ([`bookclerk_control_plane::RemotePluginConsent::request_digest`],
 /// shown with the request), and the consent is that request minus
 /// `narrowing` ([`remote_consent`]). The write is a compare-and-swap on the
 /// recorded request, so a request that changed after it was read is
@@ -705,10 +703,9 @@ pub async fn approve_remote_request(
     plugin_key: &str,
     reviewed_digest: &str,
     narrowing: &RemoteNarrowing,
-    approver: bookclerk_library::control_plane::RemoteApprover<'_>,
-) -> std::result::Result<bookclerk_library::control_plane::RemotePluginConsent, RemoteApprovalError>
-{
-    use bookclerk_library::control_plane::{
+    approver: bookclerk_control_plane::RemoteApprover<'_>,
+) -> std::result::Result<bookclerk_control_plane::RemotePluginConsent, RemoteApprovalError> {
+    use bookclerk_control_plane::{
         approve_remote_plugin, load_remote_plugin_consent, RemoteApproval,
     };
     let row = load_remote_plugin_consent(store, library_id, plugin_key)
@@ -1210,8 +1207,8 @@ mod tests {
     }
 
     /// The archive the owner deploys in these tests.
-    const ARTIFACT: bookclerk_library::control_plane::RemoteArtifactRef<'static> =
-        bookclerk_library::control_plane::RemoteArtifactRef {
+    const ARTIFACT: bookclerk_control_plane::RemoteArtifactRef<'static> =
+        bookclerk_control_plane::RemoteArtifactRef {
             url: "https://registry.example/store-1.0.0.tar.gz",
             archive_sha256: "ab",
             payload_root_sha256: "ef",
@@ -1227,7 +1224,7 @@ mod tests {
 
     #[tokio::test]
     async fn another_archive_needs_approval_again() {
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             record_remote_plugin_request, RemoteApprover, RemoteArtifactRef,
         };
         let store = memory_store().await;
@@ -1293,7 +1290,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_approval_names_the_exact_request_it_reviewed() {
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             load_remote_plugin_consent, record_remote_plugin_request, revoke_remote_plugin,
             RemoteApprover,
         };

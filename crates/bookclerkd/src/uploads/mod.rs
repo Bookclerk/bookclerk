@@ -27,7 +27,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     batch_exists, batch_members, cancel_batch, create_upload_batch, delete_finished_before,
     final_batches_on, first_active_owner, idle_upload_batches, load_batch,
     load_or_create_node_identity, mark_committed, parse_upload_manifest, parse_upload_offset,
@@ -282,7 +282,7 @@ pub(crate) struct UploadList {
 #[utoipa::path(
     post,
     path = "/api/uploads",
-    request_body(content = bookclerk_library::control_plane::UploadManifest, content_type = "application/json"),
+    request_body(content = bookclerk_control_plane::UploadManifest, content_type = "application/json"),
     responses(
         (status = 201, description = "The upload is open for bytes.", body = UploadJson),
         (status = 400, description = "The manifest is malformed, names no file or too many, or a path is refused or clashes.", body = ErrorMessage, example = json!({"error": "file 1 has the same path as an earlier file"})),
@@ -510,7 +510,7 @@ pub(crate) async fn patch_upload_file(
     }
     let no_file = || refused(StatusCode::NOT_FOUND, "no such file in the upload");
     let member_no: u32 = member_no.parse().map_err(|_| no_file())?;
-    let member = bookclerk_library::control_plane::load_member(&library, &batch.id, member_no)
+    let member = bookclerk_control_plane::load_member(&library, &batch.id, member_no)
         .await
         .map_err(|err| failed("load member", &err))?
         .filter(|member| member.parent_no.is_none())
@@ -714,7 +714,7 @@ pub(crate) enum IntakeError {
 /// * `user_id` - the patron who holds the books.
 /// * `instance` - the storage plugin instance id the objects live in.
 /// * `specs` - one member per object: relative path, size, optional
-///   SHA-256 and its [`bookclerk_library::control_plane::IntakeRef`].
+///   SHA-256 and its [`bookclerk_control_plane::IntakeRef`].
 ///
 /// # Errors
 ///
@@ -725,14 +725,14 @@ pub(crate) async fn queue_intake_batch(
     id: &IngestBatchId,
     user_id: i64,
     instance: &str,
-    specs: &[bookclerk_library::control_plane::MemberSpec],
+    specs: &[bookclerk_control_plane::MemberSpec],
 ) -> Result<(), IntakeError> {
     let library = state.library_snapshot().await;
     let files_dir = state.config.read().await.paths().files_dir.clone();
     let node_id = load_or_create_node_identity(&files_dir)
         .map_err(|err| IntakeError::Queue(QueueRefusal::Failed(err.into())))?
         .node_id;
-    let batch = bookclerk_library::control_plane::create_intake_batch(
+    let batch = bookclerk_control_plane::create_intake_batch(
         &library, id, user_id, &node_id, instance, specs,
     )
     .await

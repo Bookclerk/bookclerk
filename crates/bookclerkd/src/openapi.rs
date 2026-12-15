@@ -763,7 +763,7 @@ fn add_middleware_error_examples(doc: &mut OpenApi) {
 
 /// Schemas nested in `OutputSettingsV1` whose unknown keys the daemon
 /// rejects: its deserializer checks `lame` and each `replacement_characters`
-/// rule itself (`reject_unknown_keys` in `bookclerk_library::control_plane::output`),
+/// rule itself (`reject_unknown_keys` in `bookclerk_control_plane::output`),
 /// while the same `bookclerk_config` types parsed from `config.toml` keep
 /// ignoring unknown keys, so the `additionalProperties: false` the published
 /// contract needs cannot come from a serde attribute on the types.
@@ -1669,7 +1669,7 @@ pub struct BinaryBody(
 );
 
 /// The schema of a placement's `replicas`: a replica count (0 stops every
-/// replica) or `"all"`, as [`bookclerk_library::control_plane::Replicas`]
+/// replica) or `"all"`, as [`bookclerk_control_plane::Replicas`]
 /// serializes.
 ///
 /// # Returns

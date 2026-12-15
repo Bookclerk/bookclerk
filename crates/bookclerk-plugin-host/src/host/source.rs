@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use bookclerk_config::Config;
+use bookclerk_control_plane::SourceScopeKeeper;
 use bookclerk_library::{RefreshKeeping, SourceScope};
 use bookclerk_plugin_sdk::{ExtensibleConfig, PRODUCT_API_VERSION};
 use bookclerk_source::abi::{
@@ -3029,9 +3030,9 @@ mod tests {
         };
         single(br#"{"token":"v4"}"#).await.unwrap();
         assert_eq!(stored(&scope).await, serde_json::json!({"token": "v4"}));
-        bookclerk_library::control_plane::record_accounts_sent_to(
+        bookclerk_control_plane::record_accounts_sent_to(
             &store,
-            &bookclerk_library::control_plane::node_peer("branch"),
+            &bookclerk_control_plane::node_peer("branch"),
             &[bookclerk_node_proto::CarriedAccount {
                 plugin_key: "path:file:///plugins/echo".into(),
                 account_id: "a1".into(),
@@ -3063,7 +3064,7 @@ mod tests {
             account_credential_revisions::ActiveModel {
                 plugin_key: Set("path:file:///plugins/echo".into()),
                 account_id: Set("a1".into()),
-                peer: Set(bookclerk_library::control_plane::node_peer("branch")),
+                peer: Set(bookclerk_control_plane::node_peer("branch")),
                 revision: Set(1),
                 observed: Set(0),
                 refresh_wanted_at: Set(None),
@@ -3119,7 +3120,7 @@ mod tests {
             matches!(err, bookclerk_source::SourceError::Auth(_)),
             "{err}"
         );
-        let wanted = bookclerk_library::control_plane::refreshes_wanted_from(&store, "branch")
+        let wanted = bookclerk_control_plane::refreshes_wanted_from(&store, "branch")
             .await
             .unwrap();
         assert_eq!(wanted.len(), 1);

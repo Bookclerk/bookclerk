@@ -927,21 +927,21 @@ async fn remap_account_moves_books() {
         .await
         .unwrap();
 
-    let library = |revisions: &crate::control_plane::LiveRevisions| {
+    let library = |revisions: &crate::store_support::LiveRevisions| {
         revisions
             .iter()
-            .find(|(topic, _)| *topic == crate::control_plane::LiveTopic::Library)
+            .find(|(topic, _)| *topic == crate::store_support::LiveTopic::Library)
             .map(|(_, revision)| revision.0)
             .unwrap()
     };
-    let before = crate::control_plane::live_revisions(&store).await.unwrap();
+    let before = crate::store_support::live_revisions(&store).await.unwrap();
     store
         .remap_account_id("audible", "email@example.com", "amzn1.account.CID")
         .await
         .unwrap();
     // The holding's move bumps once; the leftover delete finds nothing and
     // does not bump.
-    let after = crate::control_plane::live_revisions(&store).await.unwrap();
+    let after = crate::store_support::live_revisions(&store).await.unwrap();
     assert_eq!(library(&after), library(&before) + 1);
 
     assert!(store
@@ -5026,14 +5026,14 @@ async fn stale_node_observability_messages_expire_and_lose_their_payload() {
             .await
             .unwrap();
     }
-    let deliveries_revision = |revisions: &crate::control_plane::LiveRevisions| {
+    let deliveries_revision = |revisions: &crate::store_support::LiveRevisions| {
         revisions
             .iter()
-            .find(|(topic, _)| *topic == crate::control_plane::LiveTopic::Deliveries)
+            .find(|(topic, _)| *topic == crate::store_support::LiveTopic::Deliveries)
             .map(|(_, revision)| revision.0)
             .unwrap()
     };
-    let before = crate::control_plane::live_revisions(&store).await.unwrap();
+    let before = crate::store_support::live_revisions(&store).await.unwrap();
     let changed = store
         .prune_event_step(crate::EventPruneStep::StaleNodeObservability, 7, 30)
         .await
@@ -5042,7 +5042,7 @@ async fn stale_node_observability_messages_expire_and_lose_their_payload() {
         changed, 4,
         "two deliveries expired and two payloads cleared"
     );
-    let swept = crate::control_plane::live_revisions(&store).await.unwrap();
+    let swept = crate::store_support::live_revisions(&store).await.unwrap();
     assert_eq!(
         deliveries_revision(&swept),
         deliveries_revision(&before) + 1,
@@ -5084,7 +5084,7 @@ async fn stale_node_observability_messages_expire_and_lose_their_payload() {
         0
     );
     assert_eq!(
-        deliveries_revision(&crate::control_plane::live_revisions(&store).await.unwrap()),
+        deliveries_revision(&crate::store_support::live_revisions(&store).await.unwrap()),
         deliveries_revision(&swept),
         "an empty sweep does not move the counter"
     );
@@ -9731,11 +9731,27 @@ async fn the_event_stream_returns_matching_events_in_order_under_every_profile()
 
 #[tokio::test]
 async fn the_event_stream_reports_missed_events_and_the_retention_window() {
-    use crate::control_plane::{create_plugin_instance, ConfigActor};
+    // The rows `bookclerk_control_plane::create_plugin_instance` writes for
+    // the operator (that crate sits above this one): a minted id, the key,
+    // the display name and the operator as creator.
+    async fn create_plugin_instance(store: &LibraryStore, key: &str, display: &str) -> String {
+        use crate::entities::plugin_instances;
+        use sea_orm::{ActiveValue::Set, EntityTrait as _};
+        let id = uuid::Uuid::new_v4().hyphenated().to_string();
+        plugin_instances::Entity::insert(plugin_instances::ActiveModel {
+            plugin_instance_id: Set(id.clone()),
+            plugin_key: Set(key.to_string()),
+            display_name: Set(display.to_string()),
+            created_at: Set(chrono::Utc::now().to_rfc3339()),
+            created_by: Set("operator".to_string()),
+            owner_node_id: Set(None),
+        })
+        .exec(store.db())
+        .await
+        .unwrap();
+        id
+    }
     const KEY: &str = "platform:bookclerk/echo";
-    let operator = ConfigActor::Operator {
-        id: "operator".into(),
-    };
     for profile in crate::test_support::Profile::ALL {
         let kit = crate::test_support::sqlite::memory(profile).await;
         let store = kit.store();
@@ -9744,14 +9760,10 @@ async fn the_event_stream_reports_missed_events_and_the_retention_window() {
         // under the smallest result cap.
         let mut subscribers = vec![EventSubscriber::plugin(KEY)];
         for display in ["one", "two"] {
-            let instance = create_plugin_instance(store, &operator, KEY, display)
-                .await
-                .unwrap();
-            subscribers.push(EventSubscriber::plugin(instance.id.to_string()));
+            let instance = create_plugin_instance(store, KEY, display).await;
+            subscribers.push(EventSubscriber::plugin(instance));
         }
-        let other = create_plugin_instance(store, &operator, "platform:bookclerk/other", "")
-            .await
-            .unwrap();
+        let other = create_plugin_instance(store, "platform:bookclerk/other", "").await;
         let first = expect_created(
             persist_outbox_event(store, outbox_spec("book_acquired", "gap:1", "{}"))
                 .await
@@ -9779,11 +9791,7 @@ async fn the_event_stream_reports_missed_events_and_the_retention_window() {
             .unwrap();
         // Another plugin's expired delivery is not this reader's gap.
         store
-            .dispatch_event_deliveries(
-                &kept,
-                &[EventSubscriber::plugin(other.id.to_string())],
-                "op-gap-3",
-            )
+            .dispatch_event_deliveries(&kept, &[EventSubscriber::plugin(other)], "op-gap-3")
             .await
             .unwrap();
         // No live catalog row, so expiry uses the whole window.

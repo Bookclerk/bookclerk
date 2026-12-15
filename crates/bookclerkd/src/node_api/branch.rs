@@ -60,7 +60,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use bookclerk_config::DatabasePluginKind;
 use bookclerk_config::NodeApiMode;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     accounts_to_carry_where, authorized_enrollment_link, branch_title_counts, check_redeem_request,
     enrollment_link_brings_accounts, library_ancestry, list_nodes, load_branch_enrollment,
     load_library_row, load_node_credential, member_accounts, record_accounts_sent,
@@ -422,10 +422,10 @@ pub(crate) async fn credential_sharing(
             return BTreeMap::new();
         }
     }
-    match bookclerk_library::control_plane::list_installs(library).await {
+    match bookclerk_control_plane::list_installs(library).await {
         Ok(installs) => {
             for install in installs {
-                let version = match bookclerk_library::control_plane::load_active_version(
+                let version = match bookclerk_control_plane::load_active_version(
                     library,
                     &install.plugin_key,
                 )
@@ -478,7 +478,7 @@ pub(crate) async fn credential_sharing(
 /// travel to the branch `node_id` (`None` before the branch exists): every
 /// account of a shareable storefront installed here, and a single-keeper account unless
 /// another branch already keeps it for this library (one keeper per
-/// account; [`bookclerk_library::control_plane::keeping_branch`]). A read
+/// account; [`bookclerk_control_plane::keeping_branch`]). A read
 /// failure leaves that account here.
 pub(crate) async fn travelling_accounts(
     state: &Arc<AppState>,
@@ -500,22 +500,20 @@ pub(crate) async fn travelling_accounts(
             Some(CredentialSharing::Shareable) => true,
             // Not installed here: nothing to keep it fresh with.
             None => false,
-            Some(CredentialSharing::SingleKeeper) => {
-                match bookclerk_library::control_plane::keeping_branch(
-                    library,
-                    &account.plugin_key,
-                    &account.account_id,
-                )
-                .await
-                {
-                    Ok(None) => true,
-                    Ok(Some(keeper)) => node_id == Some(keeper.as_str()),
-                    Err(err) => {
-                        tracing::warn!(error = %err, "could not read who keeps a store connection; it stays here");
-                        false
-                    }
+            Some(CredentialSharing::SingleKeeper) => match bookclerk_control_plane::keeping_branch(
+                library,
+                &account.plugin_key,
+                &account.account_id,
+            )
+            .await
+            {
+                Ok(None) => true,
+                Ok(Some(keeper)) => node_id == Some(keeper.as_str()),
+                Err(err) => {
+                    tracing::warn!(error = %err, "could not read who keeps a store connection; it stays here");
+                    false
                 }
-            }
+            },
         };
         if travels {
             travelling.insert((account.plugin_key, account.account_id));
@@ -1238,7 +1236,7 @@ pub struct BranchView {
     #[schema(example = false)]
     pub acquire_members_books: bool,
     /// Counts of the titles it shared.
-    pub titles: bookclerk_library::control_plane::BranchTitleCounts,
+    pub titles: bookclerk_control_plane::BranchTitleCounts,
 }
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -2066,7 +2064,7 @@ fn admin_audit_actor(actor: &ConfigActor) -> String {
 #[utoipa::path(
     put,
     path = "/api/config/branches/members-books",
-    request_body = bookclerk_library::control_plane::MembersBooksBody,
+    request_body = bookclerk_control_plane::MembersBooksBody,
     responses(
         (status = 200, description = "The setting after the change.", body = BranchMembersBooks),
         (status = 400, description = "The node id is malformed.", body = crate::http_error::ErrorMessage, example = json!({"error": "invalid node_id"})),
@@ -2084,7 +2082,7 @@ fn admin_audit_actor(actor: &ConfigActor) -> String {
 pub async fn put_branch_members_books(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
-    Json(body): Json<bookclerk_library::control_plane::MembersBooksBody>,
+    Json(body): Json<bookclerk_control_plane::MembersBooksBody>,
 ) -> Response {
     let actor = match require_branch_admin(&state, caller).await {
         Ok(actor) => actor,

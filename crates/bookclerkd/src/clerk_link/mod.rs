@@ -4,7 +4,7 @@
 //! A clerk signs in to a library as a person ([`api`]: Settings → Library
 //! → Library cards) and is not a node of it: it claims no work, runs none
 //! of that library's plugins, and holds a card instead of node keys
-//! (`bookclerk_library::control_plane::record_clerk_link`).
+//! (`bookclerk_control_plane::record_clerk_link`).
 //!
 //! For every active clerk link, one [`ClerkReader`] keeps the library's
 //! clerk socket (`GET /api/clerk/v1/connect`) open with the card:
@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     discard_window_read, finish_window_read, list_clerk_links, load_clerk_card, load_clerk_link,
     record_window_page, sign_out_clerk_link, window_read_stamp, LiveTopic,
 };

@@ -25,7 +25,7 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
-use bookclerk_library::control_plane::{clerk_card_person_link, load_clerk_link, ClerkLink};
+use bookclerk_control_plane::{clerk_card_person_link, load_clerk_link, ClerkLink};
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{ClerkFrame, PersonRecord, MAX_CLERK_PERSON_BYTES};
 

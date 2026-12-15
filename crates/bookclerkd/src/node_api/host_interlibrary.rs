@@ -9,9 +9,7 @@
 //! The branch is this connection's authenticated node, and only requests
 //! pinned to it are claimed or settled.
 
-use bookclerk_library::control_plane::{
-    claim_branch_requests, finish_branch_request, RequestFinished,
-};
+use bookclerk_control_plane::{claim_branch_requests, finish_branch_request, RequestFinished};
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{finish_problem, Body, Frame, RequestOutcome, ITEM_REQUEST};
 

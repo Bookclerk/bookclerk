@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::{header, StatusCode};
 use axum::routing::{get, post};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_library_link, load_node, load_node_credential, mint_enrollment_link, EnrollmentActor,
 };
 use bookclerk_library::{LibraryStore, UserRole};
@@ -778,10 +778,7 @@ async fn an_empty_install_joins_as_a_shared_branch_and_takes_the_librarys_bootst
 
     // The library recorded a shared node; the joiner holds its bootstrap.
     let node = load_node(&owner_store, &node_id).await.unwrap();
-    assert_eq!(
-        node.kind,
-        bookclerk_library::control_plane::NodeKind::Shared
-    );
+    assert_eq!(node.kind, bookclerk_control_plane::NodeKind::Shared);
     assert!(load_node_credential(&owner_store, &node_id)
         .await
         .unwrap()
@@ -1055,7 +1052,7 @@ async fn a_branch_adds_a_connection_to_its_library_and_disconnects_it_everywhere
     let (status, _, joined) =
         call(&host, "POST", "/api/config/join/callback", Some(callback)).await;
     assert_eq!(status, StatusCode::OK, "{joined}");
-    let library_id = bookclerk_library::control_plane::list_library_links(&host_store)
+    let library_id = bookclerk_control_plane::list_library_links(&host_store)
         .await
         .unwrap()[0]
         .parent_library_id
@@ -1161,7 +1158,7 @@ async fn a_branch_adds_a_connection_to_its_library_and_disconnects_it_everywhere
 
     // The join bound the link to Riley, so a second Owner may not act
     // through it: their add is refused and their disconnect stays here.
-    let link = bookclerk_library::control_plane::load_library_link(&host_store, &library_id)
+    let link = bookclerk_control_plane::load_library_link(&host_store, &library_id)
         .await
         .unwrap()
         .unwrap();
@@ -1200,7 +1197,7 @@ async fn a_branch_adds_a_connection_to_its_library_and_disconnects_it_everywhere
 async fn a_keeping_branch_pushes_its_newer_sign_ins_up_the_link() {
     use super::super::host_jobs::{DaemonKeeper, KeptHere, LocalKeeper as _};
     use super::super::keeper::{PushPass, SignInPusher};
-    use bookclerk_library::control_plane::keeping_branch;
+    use bookclerk_control_plane::keeping_branch;
     use bookclerk_library::secrets::{get_secret, secret_account_type, secret_kind, unseal_secret};
     let _dek = crate::auth::tests::process_dek_lock().await;
     let owner_files = tempfile::tempdir().unwrap();
@@ -1228,7 +1225,7 @@ async fn a_keeping_branch_pushes_its_newer_sign_ins_up_the_link() {
     let (status, _, joined) =
         call(&host, "POST", "/api/config/join/callback", Some(callback)).await;
     assert_eq!(status, StatusCode::OK, "{joined}");
-    let link = bookclerk_library::control_plane::list_library_links(&host_store)
+    let link = bookclerk_control_plane::list_library_links(&host_store)
         .await
         .unwrap()
         .remove(0);
@@ -1318,13 +1315,11 @@ async fn a_keeping_branch_pushes_its_newer_sign_ins_up_the_link() {
     // The library found the kept sign-in expired: the branch hears it over
     // the link, and nothing else is asked of it.
     assert!(pusher.refreshes_wanted().await.is_empty());
-    assert!(bookclerk_library::control_plane::request_keeper_refresh(
-        &owner_store,
-        &plugin_key,
-        account
-    )
-    .await
-    .unwrap());
+    assert!(
+        bookclerk_control_plane::request_keeper_refresh(&owner_store, &plugin_key, account)
+            .await
+            .unwrap()
+    );
     let wanted = pusher.refreshes_wanted().await;
     assert_eq!(
         wanted.into_iter().collect::<Vec<_>>(),
@@ -1373,9 +1368,9 @@ async fn a_keeping_branch_pushes_its_newer_sign_ins_up_the_link() {
     // from this branch yet, and the next pass sends it again.
     let later = "later@example.com";
     connect_account(&host_store, me.id, &plugin_key, later, b"later").await;
-    bookclerk_library::control_plane::record_accounts_sent_to(
+    bookclerk_control_plane::record_accounts_sent_to(
         &host_store,
-        &bookclerk_library::control_plane::link_peer(&library_id),
+        &bookclerk_control_plane::link_peer(&library_id),
         &[bookclerk_node_proto::CarriedAccount {
             plugin_key: plugin_key.clone(),
             account_id: later.into(),
@@ -1406,7 +1401,7 @@ async fn a_keeping_branch_pushes_its_newer_sign_ins_up_the_link() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_first_push_takes_the_librarys_newer_refresh() {
-    use bookclerk_library::control_plane::confirmed_keeping_branch;
+    use bookclerk_control_plane::confirmed_keeping_branch;
     use bookclerk_library::secrets::{
         build_sealed_record, get_secret, secret_account_type, secret_kind, unseal_secret,
         upsert_secret,

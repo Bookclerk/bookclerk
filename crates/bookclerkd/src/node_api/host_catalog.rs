@@ -15,7 +15,7 @@
 //! job's copy offer, are kept aside there, and the commit runs this
 //! library's own acquire on them (`docs/adr/copy-sources.md`).
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     accept_catalog_batch, begin_catalog, grant_catalog_offer, library_ancestry, CatalogAccept,
     CatalogBegin, UploadGrant,
 };
@@ -225,8 +225,7 @@ pub(super) async fn offer(
                     },
                 ),
                 Err(_) => {
-                    let _ =
-                        bookclerk_library::control_plane::abort_upload(library, &upload_id).await;
+                    let _ = bookclerk_control_plane::abort_upload(library, &upload_id).await;
                     error(id, "unavailable", "the upload token could not be sealed")
                 }
             }

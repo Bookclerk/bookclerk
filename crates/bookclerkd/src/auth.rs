@@ -16,8 +16,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Json;
 use bookclerk_config::{register_secret, session_cookie_flags};
+use bookclerk_control_plane::{AdminControl, ScanRequester};
 use bookclerk_integrations::{identity_from_session, session_for_identity};
-use bookclerk_library::control_plane::{AdminControl, ScanRequester};
 use bookclerk_library::{
     classify_session_client, hash_password, hash_token, portal_prefs_key, user_prefs_key,
     verify_password, LibraryError, PortalIdentity, SessionClientInfo, UserRole, UserStatus,
@@ -1443,7 +1443,7 @@ async fn sees_prices(state: &AppState, headers: &HeaderMap) -> bool {
     crate::patron_scopes::caller_may(
         state,
         headers,
-        bookclerk_library::control_plane::MemberControl::SeePrices,
+        bookclerk_control_plane::MemberControl::SeePrices,
     )
     .await
 }
@@ -1762,7 +1762,7 @@ async fn user_administers_nodes(
     matches!(
         timeout(
             AUTH_DB_TIMEOUT,
-            bookclerk_library::control_plane::nodes_owned_by(library, user_id),
+            bookclerk_control_plane::nodes_owned_by(library, user_id),
         )
         .await,
         Ok(Ok(nodes)) if !nodes.is_empty()
@@ -3562,7 +3562,7 @@ pub async fn list_users(
         .list_user_presence_extras(USER_LIST_LISTENING_WITHIN)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let default_controls = bookclerk_library::control_plane::default_member_controls(&library)
+    let default_controls = bookclerk_control_plane::default_member_controls(&library)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let mut rows = Vec::new();
@@ -3576,11 +3576,10 @@ pub async fn list_users(
             .await
             .unwrap_or_default();
         let extra = extras.get(&u.id);
-        let overrides = bookclerk_library::control_plane::member_control_overrides(&library, u.id)
+        let overrides = bookclerk_control_plane::member_control_overrides(&library, u.id)
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let controls =
-            bookclerk_library::control_plane::effective_controls(&u, default_controls, overrides);
+        let controls = bookclerk_control_plane::effective_controls(&u, default_controls, overrides);
         rows.push(UserListEntry {
             summary: UserSummary::from_record(&u),
             online: extra.map(|e| e.online).unwrap_or(false),
@@ -4681,12 +4680,12 @@ pub(crate) async fn authorize_provisioner(
 pub(crate) async fn require_admin_control(
     library: &bookclerk_library::LibraryStore,
     actor: Provisioner,
-    control: bookclerk_library::control_plane::AdminControl,
+    control: bookclerk_control_plane::AdminControl,
 ) -> Result<(), StatusCode> {
     let Provisioner::Administrator { user_id } = actor else {
         return Ok(());
     };
-    match bookclerk_library::control_plane::admin_may(library, user_id, control).await {
+    match bookclerk_control_plane::admin_may(library, user_id, control).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(StatusCode::FORBIDDEN),
         Err(err) => {
@@ -4719,7 +4718,7 @@ pub(crate) async fn require_requester_control(
         None => return Err(StatusCode::FORBIDDEN),
     };
     let library = state.library_snapshot().await;
-    match bookclerk_library::control_plane::admin_may(&library, user_id, control).await {
+    match bookclerk_control_plane::admin_may(&library, user_id, control).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(StatusCode::FORBIDDEN),
         Err(err) => {
@@ -4952,7 +4951,7 @@ pub struct UserListEntry {
     pub integrations: Vec<bookclerk_library::UserIntegrationHint>,
     /// What the user may do here (the member controls that apply to them;
     /// see `GET /api/users/{id}/controls` for the default and overrides).
-    pub controls: bookclerk_library::control_plane::MemberControls,
+    pub controls: bookclerk_control_plane::MemberControls,
     /// External sign-in identities linked to the user.
     pub identities: Vec<UserIdentitySummary>,
 }
@@ -9155,7 +9154,7 @@ pub(crate) mod tests {
             .await
             .unwrap();
         let files = tempfile::tempdir().unwrap();
-        let node_id = bookclerk_library::control_plane::bootstrap_control_plane(
+        let node_id = bookclerk_control_plane::bootstrap_control_plane(
             &library,
             files.path(),
             &files.path().join("cache"),
@@ -9166,9 +9165,9 @@ pub(crate) mod tests {
         .unwrap()
         .node
         .node_id;
-        bookclerk_library::control_plane::set_node_owner(
+        bookclerk_control_plane::set_node_owner(
             &library,
-            &bookclerk_library::control_plane::ConfigActor::Operator {
+            &bookclerk_control_plane::ConfigActor::Operator {
                 id: "operator".into(),
             },
             &node_id,

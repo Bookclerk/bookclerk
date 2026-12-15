@@ -7,9 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
-    load_library_link_keys, set_library_link_person, LibraryLink,
-};
+use bookclerk_control_plane::{load_library_link_keys, set_library_link_person, LibraryLink};
 use bookclerk_library::{DiscoverSubject, LibraryStore, UserRole};
 use bookclerk_node_client::{HostClient, HostClientConfig, HostClientHandle};
 use bookclerk_node_proto::{CatalogMetadata, LinkedCard, LinkedEdition, LinkedPrice};

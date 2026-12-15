@@ -76,7 +76,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_config::{DestinationFilter, PlacementFacts};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     abort_job_uploads, abort_upload, authorize_upload, destination_filters,
     load_or_create_node_identity, load_upload, mark_discarded, record_upload_file,
     upload_fence_live, uploads_to_sweep, UploadSession,

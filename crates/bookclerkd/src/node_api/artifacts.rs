@@ -19,7 +19,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     artifact_served_to_node, load_artifact_blob, load_library_row, load_node_credential,
 };
 use bookclerk_node_proto::{

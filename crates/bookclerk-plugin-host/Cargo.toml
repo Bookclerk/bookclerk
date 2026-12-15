@@ -23,6 +23,7 @@ bookclerk-db-exec.workspace = true
 bookclerk-sandbox.workspace = true
 bookclerk-integrations.workspace = true
 bookclerk-library.workspace = true
+bookclerk-control-plane.workspace = true
 bookclerk-media.workspace = true
 bookclerk-plugin-manifest.workspace = true
 bookclerk-plugin-catalog.workspace = true

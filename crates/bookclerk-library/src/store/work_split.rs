@@ -20,9 +20,9 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use super::{now_str, LibraryStore};
-use crate::control_plane::batch;
 use crate::entities::{editions, expressions, store_listings, works};
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 
 /// Most expressions one split moves: the batch's widest statement binds
 /// each id twice plus a few fixed binds, which stays inside the
@@ -68,8 +68,10 @@ impl<'de> Deserialize<'de> for WorkSplitBody {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let fields: WorkSplitFields =
-            crate::control_plane::from_object(deserializer, "a JSON object with expression_ids")?;
+        let fields: WorkSplitFields = crate::store_support::json::from_object(
+            deserializer,
+            "a JSON object with expression_ids",
+        )?;
         Ok(Self {
             expression_ids: fields.expression_ids,
         })

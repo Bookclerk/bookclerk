@@ -9,8 +9,8 @@ use sea_orm::Value;
 use super::{
     int_col, orm, text_col, wire_text, AfterWrite, ImportedWrite, LibraryStore, PersonKind,
 };
-use crate::control_plane::batch;
 use crate::error::Result;
+use crate::store_support::batch;
 use bookclerk_node_proto::{MAX_WISH_AUTHOR_BYTES, MAX_WISH_TITLE_BYTES};
 
 /// Open wishes of `user_id`'s identities for one work: any status but a

@@ -831,12 +831,10 @@ async fn start_source_oauth_session(
             Ok(account) => {
                 // The operator may have stopped this member while the
                 // browser sign-in ran.
-                let allowed = bookclerk_library::control_plane::identity_may_connect_accounts(
-                    &library,
-                    identity_id,
-                )
-                .await
-                .unwrap_or(false);
+                let allowed =
+                    bookclerk_control_plane::identity_may_connect_accounts(&library, identity_id)
+                        .await
+                        .unwrap_or(false);
                 if !allowed {
                     warn!(
                         source = %source_id,
@@ -1285,7 +1283,7 @@ async fn revoke_connection(
         // sealed credentials deleted and the link removed together, so a
         // failure leaves the link (and the retry) in place and a
         // concurrent reconnect can never leave live credentials unlinked.
-        match bookclerk_library::control_plane::revoke_account_link(
+        match bookclerk_control_plane::revoke_account_link(
             &library,
             identity.id,
             &plugin_key,
@@ -1294,8 +1292,8 @@ async fn revoke_connection(
         .await
         .map_err(cleanup_failed)?
         {
-            bookclerk_library::control_plane::LinkRevoked::Revoked => Ok(()),
-            bookclerk_library::control_plane::LinkRevoked::NotLinked => {
+            bookclerk_control_plane::LinkRevoked::Revoked => Ok(()),
+            bookclerk_control_plane::LinkRevoked::NotLinked => {
                 Err(PortalError::bad("account not linked to this identity"))
             }
         }
@@ -1313,7 +1311,7 @@ const SIGN_IN_TAKEN_BACK: &str =
 
 /// Links the account a login signed in to, as one atomic batch serialized
 /// with a refused login's cleanup and with revokes of the same store
-/// account ([`bookclerk_library::control_plane::link_signed_in_account`]).
+/// account ([`bookclerk_control_plane::link_signed_in_account`]).
 ///
 /// # Errors
 ///
@@ -1327,8 +1325,8 @@ async fn link_after_login(
     account_id: &str,
     source: &str,
 ) -> Result<(), PortalError> {
-    use bookclerk_library::control_plane::SignInLink;
-    match bookclerk_library::control_plane::link_signed_in_account(
+    use bookclerk_control_plane::SignInLink;
+    match bookclerk_control_plane::link_signed_in_account(
         library,
         identity_id,
         plugin_key,
@@ -1381,9 +1379,7 @@ async fn require_source_enabled(state: &PortalState, id: &str) -> Result<(), Por
 /// store accounts for the user behind `identity_id`.
 async fn require_may_connect(state: &PortalState, identity_id: i64) -> Result<(), PortalError> {
     let library = state.library_snapshot().await;
-    if bookclerk_library::control_plane::identity_may_connect_accounts(&library, identity_id)
-        .await?
-    {
+    if bookclerk_control_plane::identity_may_connect_accounts(&library, identity_id).await? {
         Ok(())
     } else {
         Err(PortalError::forbidden(ACCOUNTS_NOT_ALLOWED))
@@ -1429,10 +1425,8 @@ async fn undo_refused_login(
         return;
     }
     for attempt in 1..=UNDO_ATTEMPTS {
-        match bookclerk_library::control_plane::revoke_unlinked_account(
-            library, plugin_key, account_id,
-        )
-        .await
+        match bookclerk_control_plane::revoke_unlinked_account(library, plugin_key, account_id)
+            .await
         {
             Ok(()) => return,
             Err(err) if attempt == UNDO_ATTEMPTS => {

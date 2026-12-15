@@ -15,7 +15,7 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
-use bookclerk_library::control_plane::{answer_questions, load_library_link};
+use bookclerk_control_plane::{answer_questions, load_library_link};
 use bookclerk_library::LibraryStore;
 use bookclerk_node_client::HostClientHandle;
 use bookclerk_node_proto::{LookupAnswer, MAX_FRAME_BYTES};

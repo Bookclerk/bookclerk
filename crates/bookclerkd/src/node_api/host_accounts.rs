@@ -19,13 +19,13 @@
 //! may connect any.
 //!
 //! `accounts.update` is the branch keeping a single-keeper account's login
-//! fresh for the person ([`bookclerk_library::control_plane::apply_keeper_update`]):
+//! fresh for the person ([`bookclerk_control_plane::apply_keeper_update`]):
 //! it replaces this library's copy only for an account of a storefront
 //! that is not shareable, linked to the branch's owner, shared with this
 //! branch, and only above the last revision applied from it. The branch's
 //! first push is answered `reconcile`, with this library's own sign-in
 //! sealed to the branch, when this library refreshed the account after it
-//! sent it there ([`bookclerk_library::control_plane::keeper_reconcile`]),
+//! sent it there ([`bookclerk_control_plane::keeper_reconcile`]),
 //! unless the branch says it keeps its own (`keeps_own`).
 //!
 //! Both frames run one at a time on this shared node ([`ACCOUNTS_GATE`]),
@@ -36,7 +36,7 @@
 //! first and the removal takes it back, or the offer finds its connection
 //! superseded.
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     apply_keeper_update, import_offered_accounts, keeper_reconcile, keeping_branch,
     load_library_row, load_node, refreshes_wanted_from, withdraw_person_account, KeeperUpdate,
 };
@@ -216,7 +216,7 @@ pub(super) async fn remove(
 
 /// `accounts.refresh_requests`: the accounts this branch keeps here whose
 /// sign-in one of this library's own guest calls found expired and asked
-/// the keeper to refresh ([`bookclerk_library::control_plane::request_keeper_refresh`]),
+/// the keeper to refresh ([`bookclerk_control_plane::request_keeper_refresh`]),
 /// oldest first. Refused for a node with no active owner, since only a
 /// branch that keeps its owner's accounts is asked.
 ///

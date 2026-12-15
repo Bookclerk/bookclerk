@@ -252,7 +252,7 @@ fn confirm_fingerprint(library: &InspectedLibrary, given: Option<&str>) -> anyho
 #[derive(Debug)]
 pub enum Joined {
     /// A branch: the link is recorded and a running daemon dials it.
-    Branch(bookclerk_library::control_plane::LibraryLink),
+    Branch(bookclerk_control_plane::LibraryLink),
     /// A shared branch: the library's bootstrap is written; `bookclerkd` starts on
     /// it as a shared node at its next start.
     SharedBranch {
@@ -280,12 +280,12 @@ async fn refuse_while_daemon_runs(
     config: &bookclerk_config::Config,
 ) -> anyhow::Result<()> {
     let files_dir = &config.paths().files_dir;
-    if !bookclerk_library::control_plane::node_identity_path(files_dir).is_file() {
+    if !bookclerk_control_plane::node_identity_path(files_dir).is_file() {
         return Ok(());
     }
-    let node = bookclerk_library::control_plane::load_or_create_node_identity(files_dir)?;
+    let node = bookclerk_control_plane::load_or_create_node_identity(files_dir)?;
     let now_ms = chrono::Utc::now().timestamp_millis();
-    if bookclerk_library::control_plane::load_node_status(store, &node.node_id)
+    if bookclerk_control_plane::load_node_status(store, &node.node_id)
         .await?
         .is_some_and(|status| status.is_live(now_ms))
     {
@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn the_brought_connections_line_says_what_was_kept() {
-        use bookclerk_library::control_plane::CarriedImport;
+        use bookclerk_control_plane::CarriedImport;
         let key = || ("p".to_owned(), "a".to_owned());
         let kept = CarriedImport {
             imported: vec![key(), key()],

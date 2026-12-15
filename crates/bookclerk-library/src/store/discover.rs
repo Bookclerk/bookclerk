@@ -29,7 +29,6 @@ use super::catalog_listings::CatalogListingRecord;
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::column_read::SelectColumnExt;
-use crate::control_plane::{batch, sea_probe, Bump, LiveTopic};
 use crate::entities::{
     discover_candidates, discover_feed_parts, discover_feeds, discover_fetches,
     discover_store_call_hits, discover_store_calls, discover_taste_generations,
@@ -37,6 +36,7 @@ use crate::entities::{
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{portal_prefs_key, user_prefs_key, OPERATOR_PREFS_KEY};
+use crate::store_support::{batch, sea_probe, Bump, LiveTopic};
 
 /// Rows read per query when a Discover listing walks a table, so no single
 /// statement returns an unbounded result set.
@@ -1174,7 +1174,7 @@ impl LibraryStore {
     ) -> Result<StagedTaste> {
         let subject_key = subject.key();
         let generation = uuid::Uuid::new_v4().simple().to_string();
-        let width = crate::control_plane::chunk_bytes(self.db_capabilities());
+        let width = crate::store_support::chunk_bytes(self.db_capabilities());
         let (inline, pieces) = match publication.profile_json {
             None => ("", None),
             // Inline only when it and the taste cell together fit one
@@ -1184,7 +1184,7 @@ impl LibraryStore {
             {
                 (profile, None)
             }
-            Some(profile) => ("", Some(crate::control_plane::cut_text(profile, width))),
+            Some(profile) => ("", Some(crate::store_support::json::cut(profile, width))),
         };
         let parts = pieces
             .as_ref()
@@ -1651,7 +1651,7 @@ impl LibraryStore {
         parts: i64,
     ) -> Result<Option<String>> {
         let caps = self.db_capabilities();
-        let width = crate::control_plane::chunk_bytes(caps).saturating_add(FEED_PART_ROW_OVERHEAD);
+        let width = crate::store_support::chunk_bytes(caps).saturating_add(FEED_PART_ROW_OVERHEAD);
         let by_bytes = match caps.max_result_bytes {
             0 => u64::MAX,
             bytes => u64::from(bytes) / u64::try_from(width).unwrap_or(u64::MAX),
@@ -2061,12 +2061,12 @@ impl LibraryStore {
         key: &str,
         feed_json: &str,
     ) -> Result<(String, Option<String>, Option<i64>)> {
-        let width = crate::control_plane::chunk_bytes(self.db_capabilities());
+        let width = crate::store_support::chunk_bytes(self.db_capabilities());
         if feed_json.len() <= width {
             return Ok((feed_json.to_string(), None, None));
         }
         let version = uuid::Uuid::new_v4().simple().to_string();
-        let pieces = crate::control_plane::cut_text(feed_json, width);
+        let pieces = crate::store_support::json::cut(feed_json, width);
         let mut batches = WriteBatches::new(self.db_capabilities(), "discover feed piece");
         let mut full = Vec::new();
         let mut count = 0_i64;
@@ -2184,7 +2184,7 @@ impl LibraryStore {
             ),
         ];
         if announce {
-            statements.push(crate::control_plane::bump(LiveTopic::Discover));
+            statements.push(crate::store_support::bump(LiveTopic::Discover));
         }
         let reply = self
             .execute_host_batch(batch::request(
@@ -2295,7 +2295,7 @@ impl LibraryStore {
         parts: i64,
     ) -> Result<Option<String>> {
         let caps = self.db_capabilities();
-        let width = crate::control_plane::chunk_bytes(caps).saturating_add(FEED_PART_ROW_OVERHEAD);
+        let width = crate::store_support::chunk_bytes(caps).saturating_add(FEED_PART_ROW_OVERHEAD);
         let by_bytes = match caps.max_result_bytes {
             0 => u64::MAX,
             bytes => u64::from(bytes) / u64::try_from(width).unwrap_or(u64::MAX),
@@ -2782,7 +2782,7 @@ mod tests {
             .with_db_capabilities(caps);
         assert_eq!(super::super::keyset::result_page(&store), 256);
         let alice = DiscoverSubject::User(1);
-        let wide = "w".repeat(3 * crate::control_plane::chunk_bytes(store.db_capabilities()));
+        let wide = "w".repeat(3 * crate::store_support::chunk_bytes(store.db_capabilities()));
         store
             .put_discover_feed(&alice, &wide, SeedScope::Own, None)
             .await

@@ -72,7 +72,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use axum::Json;
 use bookclerk_config::DatabasePluginKind;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     create_pending_join, finish_pending_join, list_library_links, open_pending_join, LiveTopic,
     NewPendingJoin, WindowSearch, WindowSnapshot,
 };
@@ -602,7 +602,7 @@ pub async fn get_join_status(State(state): State<Arc<AppState>>) -> Response {
         Ok(links) => links,
         Err(err) => return crate::config_authority::events_error(err),
     };
-    let cards = match bookclerk_library::control_plane::list_clerk_links(&library).await {
+    let cards = match bookclerk_control_plane::list_clerk_links(&library).await {
         Ok(cards) => cards,
         Err(err) => return crate::config_authority::events_error(err),
     };
@@ -876,7 +876,7 @@ pub async fn post_join_start(
             library: library_json(&library),
             branch_name,
             shared_branch_offered: body.shared_branch,
-            expires_in_secs: bookclerk_library::control_plane::PENDING_JOIN_TTL.as_secs(),
+            expires_in_secs: bookclerk_control_plane::PENDING_JOIN_TTL.as_secs(),
         })
         .into_response(),
     )
@@ -886,9 +886,9 @@ pub async fn post_join_start(
 async fn card_to_replace(
     state: &Arc<AppState>,
     library_id: &str,
-) -> Result<bookclerk_library::control_plane::ClerkLink, Response> {
+) -> Result<bookclerk_control_plane::ClerkLink, Response> {
     let store = state.library_snapshot().await;
-    match bookclerk_library::control_plane::load_clerk_link(&store, library_id).await {
+    match bookclerk_control_plane::load_clerk_link(&store, library_id).await {
         Ok(Some(card)) if card.is_active() => Ok(card),
         Ok(_) => Err(join_error(
             StatusCode::NOT_FOUND,
@@ -1180,7 +1180,7 @@ async fn join_as_shared_branch(
     state: &Arc<AppState>,
     store: &bookclerk_library::LibraryStore,
     sign_in: &str,
-    taken: bookclerk_library::control_plane::TakenJoin,
+    taken: bookclerk_control_plane::TakenJoin,
     code: &str,
 ) -> Response {
     if !taken.join.allow_shared_branch {
@@ -1513,8 +1513,8 @@ pub async fn post_join_leave(
 }
 
 /// The audit identity of a caller [`require_branch_admin`] let through.
-fn branch_actor(actor: &bookclerk_library::control_plane::ConfigActor) -> String {
-    use bookclerk_library::control_plane::ConfigActor;
+fn branch_actor(actor: &bookclerk_control_plane::ConfigActor) -> String {
+    use bookclerk_control_plane::ConfigActor;
     match actor {
         ConfigActor::LibraryOwner(owner) => format!("user:{}", owner.user_id()),
         ConfigActor::NodeOwner(owner) => format!("user:{}", owner.user_id()),
@@ -1535,7 +1535,7 @@ fn branch_actor(actor: &bookclerk_library::control_plane::ConfigActor) -> String
 #[utoipa::path(
     post,
     path = "/api/config/join/capacity",
-    request_body = bookclerk_library::control_plane::CapacityBody,
+    request_body = bookclerk_control_plane::CapacityBody,
     responses(
         (status = 200, description = "The link after the change, with its share of the machine now.", body = SharingChanged),
         (status = 400, description = "`max_jobs` is missing or above 16 jobs (`invalid`).", body = crate::http_error::ErrorDetail, example = json!({"error": "invalid", "detail": "a library's job cap is 0 to 16 jobs"})),
@@ -1552,14 +1552,14 @@ fn branch_actor(actor: &bookclerk_library::control_plane::ConfigActor) -> String
 pub async fn post_join_capacity(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
-    Json(body): Json<bookclerk_library::control_plane::CapacityBody>,
+    Json(body): Json<bookclerk_control_plane::CapacityBody>,
 ) -> Response {
     let actor = match require_branch_admin(&state, caller).await {
         Ok(actor) => actor,
         Err(refused) => return refused,
     };
     let actor = branch_actor(&actor);
-    let bookclerk_library::control_plane::JobCapRequest {
+    let bookclerk_control_plane::JobCapRequest {
         library_id,
         max_jobs: cap,
     } = match body.validate() {
@@ -1571,8 +1571,7 @@ pub async fn post_join_capacity(
     // Stored and applied under one guard, so racing changes reach the
     // running link in the order they were stored.
     let cap_write = state.capacity.lock_cap_writes().await;
-    match bookclerk_library::control_plane::set_library_link_job_cap(&store, library_id, cap).await
-    {
+    match bookclerk_control_plane::set_library_link_job_cap(&store, library_id, cap).await {
         Ok(true) => {}
         Ok(false) => {
             return join_error(
@@ -1585,7 +1584,7 @@ pub async fn post_join_capacity(
     }
     state.capacity.set_cap(library_id, cap);
     drop(cap_write);
-    let max_jobs = cap.map(bookclerk_library::control_plane::LinkJobCap::jobs);
+    let max_jobs = cap.map(bookclerk_control_plane::LinkJobCap::jobs);
     tracing::info!(%library_id, %actor, max_jobs = ?max_jobs, "branch job cap changed");
     let detail = json!({ "library_id": library_id, "max_jobs": max_jobs }).to_string();
     if let Err(err) = store
@@ -1599,7 +1598,7 @@ pub async fn post_join_capacity(
             "could not record the branch job cap change in the security audit log"
         );
     }
-    match bookclerk_library::control_plane::load_library_link(&store, library_id).await {
+    match bookclerk_control_plane::load_library_link(&store, library_id).await {
         Ok(Some(link)) => Json(SharingChanged {
             library: shared_link_json(&state, &link),
         })
@@ -1654,7 +1653,7 @@ pub async fn get_join_sharing(
 #[utoipa::path(
     post,
     path = "/api/config/join/sharing",
-    request_body = bookclerk_library::control_plane::SharingBody,
+    request_body = bookclerk_control_plane::SharingBody,
     responses(
         (status = 200, description = "The sharing settings after the change.", body = SharingChanged),
         (status = 401, description = "The caller is not signed in."),
@@ -1670,20 +1669,20 @@ pub async fn get_join_sharing(
 pub async fn post_join_sharing(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
-    Json(body): Json<bookclerk_library::control_plane::SharingBody>,
+    Json(body): Json<bookclerk_control_plane::SharingBody>,
 ) -> Response {
     let actor = match require_branch_admin(&state, caller).await {
         Ok(actor) => actor,
         Err(refused) => return refused,
     };
     let actor = match &actor {
-        bookclerk_library::control_plane::ConfigActor::LibraryOwner(owner) => {
+        bookclerk_control_plane::ConfigActor::LibraryOwner(owner) => {
             format!("user:{}", owner.user_id())
         }
         _ => "operator".to_string(),
     };
     let store = state.library_snapshot().await;
-    let bookclerk_library::control_plane::SharingRequest {
+    let bookclerk_control_plane::SharingRequest {
         library_id,
         settings,
     } = body.into_request();
@@ -1692,9 +1691,7 @@ pub async fn post_join_sharing(
     // them and nothing changes unaudited. A setting the body leaves out is
     // not written at all, so it keeps whatever is stored when the statement
     // runs, including a concurrent change.
-    match bookclerk_library::control_plane::set_library_link_settings(&store, library_id, settings)
-        .await
-    {
+    match bookclerk_control_plane::set_library_link_settings(&store, library_id, settings).await {
         Ok(true) => {}
         Ok(false) => {
             return join_error(
@@ -1741,7 +1738,7 @@ pub async fn post_join_sharing(
     // The link's client claims under the new scope from its next consent
     // check; this runs one now.
     super::consent::notify_consent_changed();
-    match bookclerk_library::control_plane::load_library_link(&store, library_id).await {
+    match bookclerk_control_plane::load_library_link(&store, library_id).await {
         Ok(Some(link)) => Json(SharingChanged {
             library: shared_link_json(&state, &link),
         })
@@ -1953,7 +1950,7 @@ pub async fn get_join_window(
         Ok(links) => links,
         Err(err) => return crate::config_authority::events_error(err),
     };
-    let cards = match bookclerk_library::control_plane::list_clerk_links(&store).await {
+    let cards = match bookclerk_control_plane::list_clerk_links(&store).await {
         Ok(cards) => cards,
         Err(err) => return crate::config_authority::events_error(err),
     };
@@ -1965,7 +1962,7 @@ pub async fn get_join_window(
     {
         Vec::new()
     } else if bounded {
-        let snapshot = match bookclerk_library::control_plane::window_snapshot_for_links(
+        let snapshot = match bookclerk_control_plane::window_snapshot_for_links(
             &store, &links, &cards,
         )
         .await
@@ -1982,7 +1979,7 @@ pub async fn get_join_window(
             }
         } else {
             let search = WindowSearch::parse(query.q.as_deref().unwrap_or_default());
-            let matches = |entry: &bookclerk_library::control_plane::WindowEntry| {
+            let matches = |entry: &bookclerk_control_plane::WindowEntry| {
                 search.matches(entry)
                     && entry.editions.iter().any(|edition| {
                         query
@@ -2014,7 +2011,7 @@ pub async fn get_join_window(
             }
         }
     } else {
-        match bookclerk_library::control_plane::window_view(&store).await {
+        match bookclerk_control_plane::window_view(&store).await {
             Ok(entries) => entries,
             Err(err) => return crate::config_authority::events_error(err),
         }

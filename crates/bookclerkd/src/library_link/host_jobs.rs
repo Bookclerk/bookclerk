@@ -61,7 +61,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use bookclerk_config::DestinationId;
-use bookclerk_library::control_plane::{self, LinkImportOutcome};
+use bookclerk_control_plane::{self as control_plane, LinkImportOutcome};
 use bookclerk_library::{AcquireTitle, JobKind, LibraryStore, NewBook};
 use bookclerk_node_client::{
     AcquirePlan, HostJobCtx, LocalFileSource, OfferCommit, OwnerCallError,
@@ -318,7 +318,7 @@ pub trait HostGuests: Send + Sync + 'static {
 
 /// Where a host records the copies it keeps on this install's own
 /// destinations: this install's own library
-/// ([`bookclerk_library::control_plane::claim_link_copy`]), for the library
+/// ([`bookclerk_control_plane::claim_link_copy`]), for the library
 /// the job is for, by this node.
 #[derive(Clone)]
 pub struct CopyLedger {
@@ -337,10 +337,10 @@ pub struct CopyAttempt {
     /// The ledger.
     ledger: CopyLedger,
     /// The title the keys are claimed for
-    /// ([`bookclerk_library::control_plane::link_copy_title_ref`]).
+    /// ([`bookclerk_control_plane::link_copy_title_ref`]).
     title_ref: String,
     /// The attempt's writer
-    /// ([`bookclerk_library::control_plane::link_copy_writer`]).
+    /// ([`bookclerk_control_plane::link_copy_writer`]).
     writer: String,
 }
 
@@ -570,7 +570,7 @@ impl LocalKeeper for DaemonKeeper {
         {
             return None;
         }
-        match bookclerk_library::control_plane::keeps_for_link(
+        match bookclerk_control_plane::keeps_for_link(
             &library,
             plugin_key,
             account_id,
@@ -732,7 +732,7 @@ impl HostGuests for GuestHost {
             .iter()
             .map(|(destination, key)| (destination.as_str(), key.as_str()))
             .collect();
-        let import = bookclerk_library::control_plane::LinkImport {
+        let import = bookclerk_control_plane::LinkImport {
             library_id: &self.library_id,
             book: copy.book,
             primary_key: &copy.acquired.primary_key,
@@ -740,7 +740,7 @@ impl HostGuests for GuestHost {
             files: &files,
         };
         let owner_holding_id = copy.holding_id;
-        match bookclerk_library::control_plane::import_link_title(&library, import).await {
+        match bookclerk_control_plane::import_link_title(&library, import).await {
             Ok(LinkImportOutcome::Imported(title)) => tracing::info!(
                 library_id = %self.library_id,
                 owner_holding_id,
@@ -773,8 +773,7 @@ impl HostGuests for GuestHost {
 
     async fn keeps_member_copies(&self) -> bool {
         let library = self.state.library_snapshot().await;
-        match bookclerk_library::control_plane::load_library_link(&library, &self.library_id).await
-        {
+        match bookclerk_control_plane::load_library_link(&library, &self.library_id).await {
             Ok(link) => link.is_some_and(|link| link.keep_member_copies),
             Err(err) => {
                 tracing::warn!(library_id = %self.library_id, error = %err, "could not read the link's copy setting; keeping no copy of another member's title");

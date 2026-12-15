@@ -25,7 +25,7 @@ use std::time::Duration;
 use tracing::Instrument as _;
 
 use bookclerk_config::MissingFileAction;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     acquire_lease, load_or_create_node_identity, release_lease, renew_lease, LibraryLease,
 };
 use bookclerk_library::{DestinationFeed, FeedState, LibraryStore, SeenObject};

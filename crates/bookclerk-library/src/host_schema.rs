@@ -18,10 +18,6 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, QueryResult};
 use sea_orm::{DbBackend, Statement};
 
 use crate::backup::{backup_library, BackupReason, BackupRequest, SchemaBackupOpts};
-use crate::control_plane::{
-    acquire_lease_on, load_lease_on, release_lease_on, renew_lease_on, LibraryLease,
-    MIGRATION_LEASE,
-};
 use crate::error::{LibraryError, Result};
 #[cfg(test)]
 use crate::migrations::MigrationOp;
@@ -33,6 +29,10 @@ use crate::migrations::{
 use crate::schema_state::{SchemaState, SCHEMA_STATE_FROZEN, SCHEMA_STATE_UNRELEASED};
 use crate::schema_walk::SchemaWalk;
 use crate::sql_plan::execute_typed_on;
+use crate::store_support::leases::{
+    acquire_lease_on, load_lease_on, release_lease_on, renew_lease_on, LibraryLease,
+    MIGRATION_LEASE,
+};
 
 /// Canonical schema apply batch: already-separate host statements plus marker.
 ///

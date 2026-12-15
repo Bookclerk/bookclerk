@@ -25,7 +25,7 @@
 //! the upload's token is sealed to the host's box key and bound to the
 //! node, job, fence and upload, so it is never frame text.
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     accept_scan_pass_end, accept_scan_removed, accept_scan_rows, grant_copy_offer, job_titles,
     live_remote_job, HandedPassEnd, ScanAccept, ScanSighting, UploadGrant,
 };
@@ -461,8 +461,7 @@ async fn granted_frame(
                     },
                 ),
                 Err(_) => {
-                    let _ =
-                        bookclerk_library::control_plane::abort_upload(library, &upload_id).await;
+                    let _ = bookclerk_control_plane::abort_upload(library, &upload_id).await;
                     error(id, "unavailable", "the upload token could not be sealed")
                 }
             }
@@ -501,7 +500,7 @@ pub(super) async fn copy_offer(
 ) -> bookclerk_library::Result<Frame> {
     // Nothing about the title is answered before the job and the title's
     // scope are checked, so a branch learns no other title's state.
-    if let Some(refusal) = bookclerk_library::control_plane::copy_offer_scope(
+    if let Some(refusal) = bookclerk_control_plane::copy_offer_scope(
         library,
         &host.node_id,
         &job_id,

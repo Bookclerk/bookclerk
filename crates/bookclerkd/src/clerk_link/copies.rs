@@ -33,7 +33,7 @@ use bookclerk_acquire::{
     from_store, LibraryCopies, LibraryCopy, LibraryCopyError, LibraryCopyFile, LibraryCopyListing,
     LibraryCopySource,
 };
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_clerk_links, record_copy_taken_from_link, ClerkLink, TakenCopy,
 };
 use bookclerk_library::{FileProbe, LibraryStore};

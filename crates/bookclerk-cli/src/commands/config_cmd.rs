@@ -5,7 +5,7 @@ use bookclerk_config::{
     apply_setting_overrides, classic_key_aliases, resolve_replacement_characters, Config,
     KeyStoreKind, NamingProfile,
 };
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     bootstrap_control_plane, is_cache_setting_key, is_output_setting_key, load_branch_enrollment,
     load_cache_settings, load_events, load_output, portable_output_seed, replace_events,
     replace_output, set_branch_enrollment_enabled, update_cache_settings, ConfigActor,
@@ -792,10 +792,7 @@ fn cli_operation_id() -> String {
 /// Opens the library and enrolls this files directory.
 async fn open_control_plane(
     config: &Config,
-) -> anyhow::Result<(
-    LibraryStore,
-    bookclerk_library::control_plane::ControlPlaneSession,
-)> {
+) -> anyhow::Result<(LibraryStore, bookclerk_control_plane::ControlPlaneSession)> {
     let store = crate::registry::open_library(config).await?;
     let scratch_dir = config.download_cache_dir();
     let session = bootstrap_control_plane(
@@ -967,7 +964,7 @@ async fn get_cache_setting(
         "value": value,
         "authority": "database",
         "revision": revision,
-        "namespace": bookclerk_library::control_plane::CACHE_NAMESPACE,
+        "namespace": bookclerk_control_plane::CACHE_NAMESPACE,
     });
     emit(format, &payload, || {
         println!("{value}");
@@ -1112,7 +1109,7 @@ fn redact_credential_urls(input: &str) -> String {
 /// Loads `core.events` without importing a missing document.
 async fn load_events_for_show(
     config: &Config,
-) -> anyhow::Result<bookclerk_library::control_plane::ConfigurationDocument<EventsSettingsV1>> {
+) -> anyhow::Result<bookclerk_control_plane::ConfigurationDocument<EventsSettingsV1>> {
     let store = crate::registry::open_library(config).await?;
     Ok(load_events(&store).await?)
 }
@@ -1120,7 +1117,7 @@ async fn load_events_for_show(
 /// Loads `core.output` without importing a missing document.
 async fn load_output_for_show(
     config: &Config,
-) -> anyhow::Result<bookclerk_library::control_plane::ConfigurationDocument<OutputSettingsV1>> {
+) -> anyhow::Result<bookclerk_control_plane::ConfigurationDocument<OutputSettingsV1>> {
     let store = crate::registry::open_library(config).await?;
     Ok(load_output(&store).await?)
 }
@@ -1135,9 +1132,7 @@ async fn load_output_for_show(
 /// Returns an error when the document could not be loaded for any other
 /// reason, or when it is missing and the seed is invalid.
 fn bare_output_body(
-    loaded: anyhow::Result<
-        bookclerk_library::control_plane::ConfigurationDocument<OutputSettingsV1>,
-    >,
+    loaded: anyhow::Result<bookclerk_control_plane::ConfigurationDocument<OutputSettingsV1>>,
     seed: &bookclerk_config::OutputConfig,
 ) -> anyhow::Result<OutputSettingsV1> {
     match loaded {

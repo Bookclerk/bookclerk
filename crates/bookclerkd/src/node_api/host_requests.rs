@@ -15,7 +15,7 @@
 //! reports only jobs the node would be trusted to claim, so a host learns
 //! nothing about other users' work.
 
-use bookclerk_library::control_plane::{remote_node_may_view_job, remote_node_requester};
+use bookclerk_control_plane::{remote_node_may_view_job, remote_node_requester};
 use bookclerk_library::{JobTrigger, LibraryError, LibraryStore};
 use bookclerk_node_proto::{Body, Frame, JobStatusEntry, MAX_STATUS_JOBS};
 

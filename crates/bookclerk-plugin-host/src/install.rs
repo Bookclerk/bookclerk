@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     activate_version, add_plugin_version, approve_version_grant, list_installs, list_versions,
     load_active_version, load_artifact_blob, load_version, put_artifact_blob, ConfigActor,
     PluginArtifact, PluginInstall, PluginInstance, PluginVersion, ARTIFACT_BLOB_SCHEME,
@@ -337,7 +337,7 @@ pub async fn add_package_version(
         // for the newer schema. An explicit activation (`update`,
         // `rollback`) may.
         if let Some(pinned) =
-            bookclerk_library::control_plane::load_plugin_schema(store, &request.plugin_key)
+            bookclerk_control_plane::load_plugin_schema(store, &request.plugin_key)
                 .await
                 .map_err(lib)?
         {
@@ -368,10 +368,7 @@ pub async fn add_package_version(
         installed_by: String::new(),
     };
     let outcome = add_plugin_version(store, actor, row).await.map_err(lib)?;
-    let created = matches!(
-        outcome,
-        bookclerk_library::control_plane::AddVersion::Created(_)
-    );
+    let created = matches!(outcome, bookclerk_control_plane::AddVersion::Created(_));
     let row = outcome.version().clone();
     let activate = match request.activate {
         Activate::Always => true,
@@ -755,17 +752,17 @@ pub async fn enroll_version(
     store: &LibraryStore,
     actor: &ConfigActor,
     version: &PluginVersion,
-) -> Result<bookclerk_library::control_plane::PluginInstance> {
+) -> Result<bookclerk_control_plane::PluginInstance> {
     let instance =
-        bookclerk_library::control_plane::ensure_plugin_instance(store, actor, &version.plugin_key)
+        bookclerk_control_plane::ensure_plugin_instance(store, actor, &version.plugin_key)
             .await
             .map_err(lib)?;
-    bookclerk_library::control_plane::import_instance_config_if_absent(
+    bookclerk_control_plane::import_instance_config_if_absent(
         store,
         actor,
         &instance.id,
         &version.settings,
-        &bookclerk_library::control_plane::PluginInstanceConfigV1::empty(),
+        &bookclerk_control_plane::PluginInstanceConfigV1::empty(),
         &format!("seed-instance-config-{}", instance.id),
     )
     .await

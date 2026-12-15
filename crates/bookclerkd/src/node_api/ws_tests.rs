@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::body::Body as HttpBody;
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_node_credential, load_node_status, mint_enrollment_link, node_queue_name,
     publish_node_message, redeem_enrollment_link, revoke_node_credential, EnrollmentActor,
     NodeMessage, RedeemRequest,
@@ -976,9 +976,9 @@ async fn host_context(
         incarnation: "inc-1".into(),
         box_public_key: box_public_key(&BOX_SECRET).to_vec(),
         owner_box_secret: zeroize::Zeroizing::new([3; 32]),
-        settings: bookclerk_library::control_plane::RemoteClaimSettings {
+        settings: bookclerk_control_plane::RemoteClaimSettings {
             lease_secs: cfg.jobs.lease_seconds,
-            limits: bookclerk_library::control_plane::JobClaimLimits {
+            limits: bookclerk_control_plane::JobClaimLimits {
                 class: cfg.jobs.concurrency.network.max(1),
                 plugin_instance: cfg.jobs.concurrency.plugin_instance.max(1),
             },
@@ -1327,7 +1327,7 @@ async fn a_job_whose_secrets_cannot_be_sealed_is_failed_not_handed_out() {
     let job = store.get_job(&job_id).await.unwrap().unwrap();
     assert_eq!(
         job.error_kind.as_deref(),
-        Some(bookclerk_library::control_plane::SECRETS_UNAVAILABLE)
+        Some(bookclerk_control_plane::SECRETS_UNAVAILABLE)
     );
     assert_eq!(
         job.error_message.as_deref(),

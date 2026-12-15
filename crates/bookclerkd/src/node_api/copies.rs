@@ -40,7 +40,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     authorize_copy, load_or_create_node_identity, open_copy, plan_copy, CopyHolder, CopyListing,
     CopyPlanFile, CopyPlanned, OpenedCopy,
 };

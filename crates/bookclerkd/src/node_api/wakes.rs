@@ -28,9 +28,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::Message;
-use bookclerk_library::control_plane::{
-    is_valid_node_id, node_consumer_id, node_queue_name, NodeMessage,
-};
+use bookclerk_control_plane::{is_valid_node_id, node_consumer_id, node_queue_name, NodeMessage};
 use bookclerk_library::{EventCatalogSubscription, EventDeliveryFence, LibraryStore};
 use bookclerk_node_proto::{Body, Frame, SEND_QUEUE_FRAMES};
 use tokio::sync::mpsc;
@@ -216,8 +214,8 @@ impl WakeForwarder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bookclerk_control_plane::publish_node_message;
     use bookclerk_library::catalog_subscribers_for_event;
-    use bookclerk_library::control_plane::publish_node_message;
 
     const OWNER: &str = "shared-node";
     const HOST: &str = "3f2b8c1e-7a4d-4e5f-9b0a-1c2d3e4f5a6b";

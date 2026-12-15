@@ -2,10 +2,10 @@
 //!
 //! [`LibraryStore::record_listing`] reads the [`resolve::Snapshot`] the
 //! resolver needs, runs [`resolve::resolve`] and writes its plan as one
-//! guarded batch ([`DbAtomicParams::LinkListing`]). When another writer
+//! guarded batch (`DbAtomicParams::LinkListing`). When another writer
 //! got there first the batch answers `retry` and the listing is resolved
 //! again against the new rows. Credits and series follow in idempotent
-//! batches ([`DbAtomicParams::WriteCredits`]); a crash between the two only
+//! batches (`DbAtomicParams::WriteCredits`); a crash between the two only
 //! leaves them for the next scan to write.
 
 use crate::EntityKind;
@@ -69,7 +69,8 @@ fn wide_lookup_chunk(max_binds: u32) -> usize {
 /// # Errors
 ///
 /// Returns [`LibraryError::Orm`] when a read fails.
-pub(crate) async fn find_chunked<E, F>(
+#[doc(hidden)]
+pub async fn find_chunked<E, F>(
     store: &LibraryStore,
     ids: &[String],
     query: F,
@@ -99,7 +100,7 @@ where
     F: Fn(&[K]) -> sea_orm::Select<E>,
 {
     let fits = |part: &[K]| {
-        crate::control_plane::sea_exec(&query(part))
+        crate::store_support::sea_exec(&query(part))
             .map(|stmt| store.admits_read(&stmt))
             .unwrap_or(true)
     };
@@ -144,7 +145,8 @@ const PAGED_LOOKUP_PAGE: u64 = 1_000;
 ///
 /// Returns [`LibraryError::Orm`] when a read fails for another reason, or a
 /// single row is still over a limit.
-pub(crate) async fn find_chunked_paged<E, F>(
+#[doc(hidden)]
+pub async fn find_chunked_paged<E, F>(
     store: &LibraryStore,
     ids: &[String],
     key: &[E::Column],
@@ -181,7 +183,7 @@ where
         .collect();
     let fits = |part: &[K]| {
         let probe = query(part).filter(super::keyset::after_key(key, &probe_after));
-        crate::control_plane::sea_exec(&probe)
+        crate::store_support::sea_exec(&probe)
             .map(|stmt| store.admits_read(&stmt))
             .unwrap_or(true)
     };
@@ -1433,7 +1435,7 @@ fn catalog_statements(
     ids: &CatalogIds,
     now: &str,
 ) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
-    use crate::control_plane::batch::{exec, int_opt, text, text_opt};
+    use crate::store_support::batch::{exec, int_opt, text, text_opt};
     let mut statements = vec![exec(
         "INSERT OR IGNORE INTO works (id, kind, title, match_key, created_at, updated_at) \
          VALUES (?, ?, ?, ?, ?, ?)",
@@ -1561,7 +1563,8 @@ impl LibraryStore {
     /// Ids bound per `IN (...)` lookup by a reader that probes each
     /// statement against this backend's limits and narrows it until it
     /// fits ([`find_chunked`], [`find_chunked_paged`]).
-    pub(crate) fn wide_lookup_chunk(&self) -> usize {
+    #[doc(hidden)]
+    pub fn wide_lookup_chunk(&self) -> usize {
         wide_lookup_chunk(self.max_binds)
     }
 
@@ -1722,7 +1725,7 @@ impl LibraryStore {
         plan: &resolve::Plan,
         work_id: &str,
     ) -> Result<()> {
-        use crate::control_plane::batch::{exec, text};
+        use crate::store_support::batch::{exec, text};
         let now = now_str();
         let statements: Vec<_> = plan
             .work_identifiers
@@ -1745,7 +1748,7 @@ impl LibraryStore {
             return Ok(());
         }
         let operation_id = format!("work-identifiers-{}", Uuid::new_v4());
-        self.execute_host_batch(crate::control_plane::batch::request(
+        self.execute_host_batch(crate::store_support::batch::request(
             &operation_id,
             statements,
         ))
@@ -1803,7 +1806,7 @@ impl LibraryStore {
         let ids = CatalogIds::new(&plan, &work_id);
         let statements = catalog_statements(&plan, planned, &ids, &now_str());
         let operation_id = format!("catalog-work-{}", Uuid::new_v4());
-        self.execute_host_batch(crate::control_plane::batch::request(
+        self.execute_host_batch(crate::store_support::batch::request(
             &operation_id,
             statements,
         ))
@@ -2203,7 +2206,7 @@ impl LibraryStore {
         let mut linked = Vec::with_capacity(writing.len());
         for (statements, outcomes) in cut.finish() {
             let reply = self
-                .execute_host_batch(crate::control_plane::batch::request(
+                .execute_host_batch(crate::store_support::batch::request(
                     &format!("catalog-links-{}", Uuid::new_v4()),
                     statements,
                 ))
@@ -2264,7 +2267,7 @@ impl LibraryStore {
         &self,
         statements: Vec<bookclerk_plugin_abi::TypedDbStatement>,
     ) -> Result<()> {
-        self.execute_host_batch(crate::control_plane::batch::request(
+        self.execute_host_batch(crate::store_support::batch::request(
             &format!("catalog-credits-{}", Uuid::new_v4()),
             statements,
         ))
@@ -5445,8 +5448,8 @@ mod store_tests {
             store_listings::Entity::find()
                 .filter(store_listings::Column::ProductId.is_in(part.iter().cloned()))
         };
-        let stmt = crate::control_plane::sea_exec(&query(&ids)).unwrap();
-        let short = crate::control_plane::batch::request("live.admit", vec![stmt.clone()]);
+        let stmt = crate::store_support::sea_exec(&query(&ids)).unwrap();
+        let short = crate::store_support::batch::request("live.admit", vec![stmt.clone()]);
         let short_bytes = bookclerk_plugin_abi::encoded_execute_request_bytes(&short)
             .unwrap()
             .len();
@@ -5457,7 +5460,7 @@ mod store_tests {
         assert!(store.admits_statement(&stmt));
         assert!(!store.admits_read(&stmt));
         let admits = |part: &[String]| {
-            store.admits_read(&crate::control_plane::sea_exec(&query(part)).unwrap())
+            store.admits_read(&crate::store_support::sea_exec(&query(part)).unwrap())
         };
         assert!(admits(&ids[..1]), "one id fits the read");
         // Every call starting at the same id is a probe until the last,
@@ -5555,7 +5558,7 @@ mod store_tests {
                     .filter(store_listings::Column::ProductId.is_in(part.iter().cloned()))
             };
             let admits = |part: &[String]| {
-                store.admits_read(&crate::control_plane::sea_exec(&query(part)).unwrap())
+                store.admits_read(&crate::store_support::sea_exec(&query(part)).unwrap())
             };
             // Every call starting at the same id is a probe until the last,
             // which is the statement sent.

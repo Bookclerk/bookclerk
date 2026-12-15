@@ -105,6 +105,23 @@ class DbPluginIsolationTests(unittest.TestCase):
         self.assertNotIn("fn t()", stripped)
         self.assertIn("fn live()", stripped)
 
+    def test_test_helper_modules_are_not_production(self) -> None:
+        mod = _load_isolation_module()
+        for helper in (
+            "crates/bookclerk-library/src/test_support.rs",
+            "crates/bookclerk-library/src/test_support/postgres.rs",
+            "crates/bookclerk-control-plane/src/test_support.rs",
+        ):
+            self.assertTrue(mod.is_test_helper(Path(helper)), helper)
+        for production in (
+            "crates/bookclerk-library/src/store_support/live.rs",
+            "crates/bookclerk-control-plane/src/support.rs",
+        ):
+            self.assertFalse(mod.is_test_helper(Path(production)), production)
+        scanned = {p.relative_to(ROOT).as_posix() for p in mod.iter_library_sources()}
+        self.assertIn("crates/bookclerk-control-plane/src/identity.rs", scanned)
+        self.assertNotIn("crates/bookclerk-library/src/test_support/postgres.rs", scanned)
+
     def test_store_transaction_bodies_run_sql_only(self) -> None:
         mod = _load_isolation_module()
         rel = "crates/bookclerk-library/src/store/jobs.rs"

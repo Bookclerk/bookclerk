@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicI64, Ordering};
 
-use bookclerk_library::control_plane::{ask_branches, works_of_interest};
+use bookclerk_control_plane::{ask_branches, works_of_interest};
 use bookclerk_library::LibraryStore;
 use chrono::Utc;
 

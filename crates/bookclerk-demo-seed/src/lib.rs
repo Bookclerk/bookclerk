@@ -39,7 +39,7 @@
 pub mod covers;
 
 use anyhow::{bail, Context};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     accept_catalog_batch, begin_catalog, default_instance_for_key, ensure_hand_managed,
     ensure_plugin_deployment, load_deployment_for_node, load_instance_config,
     load_observability_settings, parse_setting_text, replace_instance_config,

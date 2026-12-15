@@ -663,9 +663,9 @@ pub(crate) mod tests {
         name: &str,
         reply: Result<CheckedQueryRows, PluginError>,
     ) -> Arc<FakeStore> {
-        let instance = bookclerk_library::control_plane::create_plugin_instance(
+        let instance = bookclerk_control_plane::create_plugin_instance(
             library,
-            &bookclerk_library::control_plane::ConfigActor::Bootstrap,
+            &bookclerk_control_plane::ConfigActor::Bootstrap,
             "platform:bookclerk/store",
             name,
         )

@@ -1,7 +1,7 @@
 //! Work frames on the branch-node socket (H-4 design, sections 3 and 5).
 //!
 //! Each request frame maps onto the library's remote-work calls
-//! (`bookclerk_library::control_plane::claim_remote_job` and friends), which
+//! (`bookclerk_control_plane::claim_remote_job` and friends), which
 //! run the existing routed claim, fenced heartbeat, and fenced
 //! finalization as a `Claimant::Remote`:
 //!
@@ -39,7 +39,7 @@
 
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     claim_remote_job, finish_remote_job, record_node_heartbeat, record_remote_observation,
     release_remote_job, remote_deployments_for_node, remote_instance_for_node, renew_remote_job,
     resolve_instance_bindings, write_back_job_secret, BudgetShare, DeploymentStatus,
@@ -372,7 +372,7 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
                     None
                 };
             if secret_ref.kind == bookclerk_library::secrets::secret_kind::SOURCE_AUTH {
-                match bookclerk_library::control_plane::confirmed_keeping_branch(
+                match bookclerk_control_plane::confirmed_keeping_branch(
                     library,
                     &secret_ref.provider,
                     &secret_ref.account_id,
@@ -492,7 +492,7 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
                     plugin_key: &plugin_key,
                     account_id: &account_id,
                     report: super::host_results::PassReport::End(
-                        bookclerk_library::control_plane::HandedPassEnd {
+                        bookclerk_control_plane::HandedPassEnd {
                             account_id: &account_id,
                             sync_token: &sync_token,
                             complete,
@@ -656,7 +656,7 @@ pub(crate) async fn answer(library: &LibraryStore, host: &HostContext, frame: Fr
                 library,
                 host,
                 id.clone(),
-                bookclerk_library::control_plane::CopyListing {
+                bookclerk_control_plane::CopyListing {
                     store: &store,
                     marketplace: &marketplace,
                     product_id: &product_id,
@@ -710,7 +710,7 @@ async fn scan_import(host: &HostContext, kind: bookclerk_library::JobKind) -> Op
 
 /// For a scan job, the sync token this owner holds for each store account
 /// whose credentials go with it (see
-/// [`bookclerk_library::control_plane::handed_sync_token`]); accounts
+/// [`bookclerk_control_plane::handed_sync_token`]); accounts
 /// without one are left out, so the host runs a full pass for them.
 ///
 /// # Errors
@@ -720,7 +720,7 @@ async fn scan_tokens(
     library: &LibraryStore,
     kind: bookclerk_library::JobKind,
     source_plugin_key: Option<&str>,
-    secrets: &[bookclerk_library::control_plane::JobSecret],
+    secrets: &[bookclerk_control_plane::JobSecret],
 ) -> bookclerk_library::Result<Vec<ScanToken>> {
     let (bookclerk_library::JobKind::Scan, Some(plugin_key)) = (kind, source_plugin_key) else {
         return Ok(Vec::new());
@@ -738,8 +738,7 @@ async fn scan_tokens(
     let mut tokens = Vec::new();
     for account_id in accounts.into_iter().take(MAX_SCAN_TOKENS) {
         let sync_token =
-            bookclerk_library::control_plane::handed_sync_token(library, plugin_key, account_id)
-                .await?;
+            bookclerk_control_plane::handed_sync_token(library, plugin_key, account_id).await?;
         if !sync_token.is_empty() && sync_token.len() <= MAX_SCAN_SYNC_TOKEN_BYTES {
             tokens.push(ScanToken {
                 account_id: account_id.to_string(),
@@ -782,7 +781,7 @@ pub(super) async fn kept_elsewhere<'a>(
         {
             continue;
         }
-        match bookclerk_library::control_plane::confirmed_keeping_branch(
+        match bookclerk_control_plane::confirmed_keeping_branch(
             library,
             &secret_ref.provider,
             &secret_ref.account_id,
@@ -948,14 +947,7 @@ async fn handed_accounts(
     job_id: &str,
     fence: i64,
 ) -> Vec<JobSecretRef> {
-    match bookclerk_library::control_plane::handed_secret_refs(
-        library,
-        &host.node_id,
-        job_id,
-        fence,
-    )
-    .await
-    {
+    match bookclerk_control_plane::handed_secret_refs(library, &host.node_id, job_id, fence).await {
         Ok(handed) => handed,
         Err(err) => {
             tracing::warn!(node_id = %host.node_id, job_id, error = %err, "could not read the accounts handed with a job");
@@ -966,7 +958,7 @@ async fn handed_accounts(
 
 /// Asks the keeping branch of each account among `handed` that a branch
 /// other than `node_id` keeps ([`kept_elsewhere`]) to refresh it now
-/// ([`bookclerk_library::control_plane::request_keeper_refresh`]). Failures
+/// ([`bookclerk_control_plane::request_keeper_refresh`]). Failures
 /// are logged; the keeper refreshes ahead of expiry on its own anyway.
 pub(super) async fn ask_keepers_for(
     library: &LibraryStore,
@@ -975,7 +967,7 @@ pub(super) async fn ask_keepers_for(
     handed: &[JobSecretRef],
 ) {
     for secret_ref in kept_elsewhere(library, state, node_id, handed).await {
-        let asked = bookclerk_library::control_plane::request_keeper_refresh(
+        let asked = bookclerk_control_plane::request_keeper_refresh(
             library,
             &secret_ref.provider,
             &secret_ref.account_id,

@@ -1,5 +1,5 @@
 //! Coverage-guided checks of a collections body
-//! (`bookclerk-library::control_plane::parse_collections_request`): the body of
+//! (`bookclerk-library::config_documents::parse_collections_request`): the body of
 //! `PUT /api/library/collections`. The oracle in
 //! `fuzz/oracles/collections_request.rs` is shared with the replay test.
 

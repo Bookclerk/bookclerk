@@ -40,7 +40,11 @@ use crate::sql_plan::{
 };
 use crate::store::LibraryStore;
 
+pub mod capped;
+
+pub use crate::backend_migrate::migrate_isolated_fixture;
 pub mod paging;
+pub mod postgres;
 
 pub use bookclerk_db_exec::begin_gate::{ReadTally, INTERACTIVE_TRANSACTIONS_REFUSED};
 
@@ -589,6 +593,16 @@ pub(crate) mod sqlite {
     /// The store tests' default: the shipped adapters' advertisement.
     pub(crate) async fn store() -> crate::LibraryStore {
         memory(Profile::FirstParty).await.into_store()
+    }
+
+    /// A library on `dir/library.db` behind reply, cell and bind caps a
+    /// test sets ([`super::capped::capped_store_over`]).
+    pub(crate) async fn capped_store(
+        dir: &std::path::Path,
+    ) -> (crate::LibraryStore, super::capped::Caps) {
+        let conn = rusqlite::Connection::open(dir.join("library.db")).unwrap();
+        let inner = SqliteProxy::new(conn).unwrap();
+        super::capped::capped_store_over(dir, Box::new(inner)).await
     }
 }
 

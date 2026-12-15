@@ -875,10 +875,10 @@ async fn the_pace_route_sets_each_mode_and_refuses_what_it_should() {
 
 /// Overrides the "Link store accounts" member control of `user_id`.
 async fn allow_linking(library: &bookclerk_library::LibraryStore, user_id: i64, allowed: bool) {
-    bookclerk_library::control_plane::set_member_control_overrides(
+    bookclerk_control_plane::set_member_control_overrides(
         library,
         user_id,
-        bookclerk_library::control_plane::ControlOverrides {
+        bookclerk_control_plane::ControlOverrides {
             link_accounts: Some(allowed),
             ..Default::default()
         },

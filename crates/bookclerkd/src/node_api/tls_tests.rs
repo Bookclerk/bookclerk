@@ -410,7 +410,7 @@ async fn self_signed_serves_the_node_api_and_pins_links() {
     assert_eq!(status, StatusCode::OK, "{minted}");
     let url = minted["url"].as_str().unwrap();
     assert!(url.ends_with(&format!(".{pin}")), "{url}");
-    let token = bookclerk_library::control_plane::parse_enrollment_token(url).unwrap();
+    let token = bookclerk_control_plane::parse_enrollment_token(url).unwrap();
     assert_eq!(token.spki_pin.as_deref(), Some(pin.as_str()));
 }
 

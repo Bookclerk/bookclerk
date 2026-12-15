@@ -4,7 +4,7 @@ use std::net::Ipv4Addr;
 
 use axum::extract::Request as AxumRequest;
 use axum::routing::{get, post};
-use bookclerk_library::control_plane::{activate_ingress, set_ingress_exposure};
+use bookclerk_control_plane::{activate_ingress, set_ingress_exposure};
 use bookclerk_library::UserRole;
 use tokio::io::AsyncReadExt as _;
 
@@ -589,14 +589,10 @@ async fn the_operator_turns_ingress_on_only_once_an_owner_exists() {
     let files = tempfile::tempdir().unwrap();
     let (state, store) = test_state(&files).await;
     *state.auth.write().await = Arc::new(OperatorAuthState::new("op-token".into(), 1, true, 1, 1));
-    let instance = bookclerk_library::control_plane::create_plugin_instance(
-        &store,
-        &ingress_actor(),
-        "relay",
-        "",
-    )
-    .await
-    .unwrap();
+    let instance =
+        bookclerk_control_plane::create_plugin_instance(&store, &ingress_actor(), "relay", "")
+            .await
+            .unwrap();
     let activate = |target: &str| IngressChange {
         activate: Some(target.into()),
         ..IngressChange::default()

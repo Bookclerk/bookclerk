@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     default_instance_for_key, list_all_plugin_instances, live_node_ids, load_plugin_instance,
     plan_acquire, plan_scan, PluginInstanceId, ScanRequester,
 };
@@ -118,10 +118,9 @@ pub(crate) async fn admit(
         } else {
             BTreeSet::new()
         };
-        payload.requires = bookclerk_library::control_plane::resolve_job_requirements(
-            store, kind, &payload, &bound,
-        )
-        .await?;
+        payload.requires =
+            bookclerk_control_plane::resolve_job_requirements(store, kind, &payload, &bound)
+                .await?;
         let outcome = store
             .enqueue_job(EnqueueJobSpec {
                 kind,

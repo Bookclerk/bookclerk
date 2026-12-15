@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     leave_library_link, load_library_link_keys, set_library_link_keep_copies, window_view,
     LibraryLink,
 };

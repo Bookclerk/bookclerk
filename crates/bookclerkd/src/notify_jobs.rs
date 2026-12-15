@@ -440,11 +440,10 @@ async fn fail_stalled_sends(
                 let up = match running.get(notifier) {
                     Some(up) => *up,
                     None => {
-                        let up =
-                            bookclerk_library::control_plane::instance_running_on_database_node(
-                                library, notifier, now_ms,
-                            )
-                            .await?;
+                        let up = bookclerk_control_plane::instance_running_on_database_node(
+                            library, notifier, now_ms,
+                        )
+                        .await?;
                         running.insert(notifier.to_string(), up);
                         up
                     }
@@ -825,9 +824,9 @@ mod tests {
         let library = state.library_snapshot().await;
         // A notifier that runs on a live node: its send can still be
         // claimed, however long it has waited.
-        let instance = bookclerk_library::control_plane::create_plugin_instance(
+        let instance = bookclerk_control_plane::create_plugin_instance(
             &library,
-            &bookclerk_library::control_plane::ConfigActor::Operator {
+            &bookclerk_control_plane::ConfigActor::Operator {
                 id: "operator".into(),
             },
             "path:file:///tmp/notifier#notifier",
@@ -835,22 +834,22 @@ mod tests {
         )
         .await
         .expect("instance");
-        let deployment = bookclerk_library::control_plane::ensure_plugin_deployment(
+        let deployment = bookclerk_control_plane::ensure_plugin_deployment(
             &library,
-            &bookclerk_library::control_plane::ConfigActor::Bootstrap,
+            &bookclerk_control_plane::ConfigActor::Bootstrap,
             &instance.id,
             "node-a",
-            bookclerk_library::control_plane::DesiredState::Present,
+            bookclerk_control_plane::DesiredState::Present,
         )
         .await
         .expect("deployment");
-        bookclerk_library::control_plane::upsert_observation(
+        bookclerk_control_plane::upsert_observation(
             &library,
-            &bookclerk_library::control_plane::DeploymentObservation {
+            &bookclerk_control_plane::DeploymentObservation {
                 deployment_id: deployment.deployment_id,
                 node_id: "node-a".into(),
                 incarnation: "test".into(),
-                status: bookclerk_library::control_plane::DeploymentStatus::Running,
+                status: bookclerk_control_plane::DeploymentStatus::Running,
                 detail: String::new(),
                 applied_config_revision: None,
                 observed_at: chrono::Utc::now().to_rfc3339(),
@@ -859,10 +858,10 @@ mod tests {
         .await
         .expect("observation");
         bookclerk_library::test_support::register_test_node(&library, "node-a").await;
-        bookclerk_library::control_plane::record_node_heartbeat(
+        bookclerk_control_plane::record_node_heartbeat(
             &library,
             "node-a",
-            &bookclerk_library::control_plane::NodeHeartbeat {
+            &bookclerk_control_plane::NodeHeartbeat {
                 incarnation: "test".into(),
                 started_at: chrono::Utc::now().to_rfc3339(),
                 interval: std::time::Duration::from_secs(15),

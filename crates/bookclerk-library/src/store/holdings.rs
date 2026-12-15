@@ -29,9 +29,9 @@ use uuid::Uuid;
 
 use super::write_batches::WriteBatches;
 use super::LibraryStore;
-use crate::control_plane::{batch, LiveTopic};
 use crate::entities::{holdings, store_listings};
 use crate::error::{LibraryError, Result};
+use crate::store_support::{batch, LiveTopic};
 
 /// Event type published when a holding is removed.
 pub const HOLDING_REMOVED: &str = "holding_removed";
@@ -57,7 +57,8 @@ fn stored_ids(product_ids: &[String]) -> Vec<String> {
 /// Splits `ids` into chunks of at most `width`, halving a chunk until
 /// `fits` admits its statement, so long ids or wide rows stay under the
 /// backend's `maxPayloadBytes` where a bind count alone would not.
-pub(crate) fn fitting_chunks<T>(ids: &[T], width: usize, fits: impl Fn(&[T]) -> bool) -> Vec<&[T]> {
+#[doc(hidden)]
+pub fn fitting_chunks<T>(ids: &[T], width: usize, fits: impl Fn(&[T]) -> bool) -> Vec<&[T]> {
     let mut out = Vec::new();
     let mut width = width.max(1);
     let mut rest = ids;
@@ -147,7 +148,8 @@ enum DeleteGuard<'a> {
 /// `NULL`): a branch's shared title may be larger than one cell a database
 /// plugin may return (`maxCellBytes`), so it is read only on its own, in
 /// pieces ([`share_title_of`]).
-pub(crate) fn find_holdings() -> sea_orm::Select<holdings::Entity> {
+#[doc(hidden)]
+pub fn find_holdings() -> sea_orm::Select<holdings::Entity> {
     use sea_orm::sea_query::Expr;
     use sea_orm::Iterable as _;
     let mut select = holdings::Entity::find().select_only();
@@ -181,7 +183,8 @@ struct SharePiece {
 /// # Errors
 ///
 /// Returns the read error.
-pub(crate) async fn share_title_of(
+#[doc(hidden)]
+pub async fn share_title_of(
     store: &LibraryStore,
     holding_id: &str,
     digest: &str,
@@ -394,7 +397,7 @@ impl LibraryStore {
                     account_id,
                 };
                 let fits = |part: &[String]| {
-                    crate::control_plane::sea_exec(&self.selected_page(
+                    crate::store_support::sea_exec(&self.selected_page(
                         scope,
                         "",
                         of_products(part),
@@ -485,7 +488,7 @@ impl LibraryStore {
                     Condition::all().add(holdings::Column::Id.is_in(part.iter().cloned()))
                 };
                 let fits = |part: &[String]| {
-                    crate::control_plane::sea_exec(&self.selected_page(
+                    crate::store_support::sea_exec(&self.selected_page(
                         Scope::Node(node_id),
                         "",
                         of_ids(part),
@@ -561,7 +564,7 @@ impl LibraryStore {
                         .filter(store_listings::Column::Id.is_in(part.iter().cloned()))
                 };
                 let fits = |part: &[String]| {
-                    crate::control_plane::sea_exec(&query(part))
+                    crate::store_support::sea_exec(&query(part))
                         .map(|stmt| self.admits_read(&stmt))
                         .unwrap_or(true)
                 };
@@ -632,7 +635,7 @@ impl LibraryStore {
     ) -> Result<()> {
         let now = super::now_str();
         let mut batches = WriteBatches::new(self.db_capabilities(), "holding removal")
-            .with_trailer(crate::control_plane::bump(LiveTopic::Library))?;
+            .with_trailer(crate::store_support::bump(LiveTopic::Library))?;
         for holding in doomed {
             let (guard, guard_binds) = match (guard, scope) {
                 (
@@ -720,7 +723,7 @@ impl LibraryStore {
             total += page.len();
             let now = super::now_str();
             let mut batches = WriteBatches::new(self.db_capabilities(), "holding move")
-                .with_trailer(crate::control_plane::bump(LiveTopic::Library))?;
+                .with_trailer(crate::store_support::bump(LiveTopic::Library))?;
             for old in page {
                 let doomed = Doomed {
                     id: old.id.clone(),

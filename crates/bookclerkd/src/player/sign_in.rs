@@ -214,7 +214,7 @@ pub(crate) async fn user_wire(
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     // The patron's apps learn only of the books their scope shows them.
-    let scope = bookclerk_library::control_plane::work_scope_for_user(library, user)
+    let scope = bookclerk_control_plane::work_scope_for_user(library, user)
         .await
         .map_err(|err| PlayerError::failed(ROUTE, &err))?;
     let shown = super::listening::editions_in_scope(
@@ -228,10 +228,10 @@ pub(crate) async fn user_wire(
     )
     .await
     .map_err(|err| PlayerError::failed(ROUTE, &err))?;
-    let download = bookclerk_library::control_plane::user_may(
+    let download = bookclerk_control_plane::user_may(
         library,
         user.id,
-        bookclerk_library::control_plane::MemberControl::Download,
+        bookclerk_control_plane::MemberControl::Download,
     )
     .await
     .unwrap_or(false);

@@ -175,18 +175,16 @@ async fn deployed_instances_of(
     library: &bookclerk_library::LibraryStore,
     keys: &std::collections::BTreeSet<String>,
 ) -> anyhow::Result<Vec<DeployedStorefront>> {
-    let instances = bookclerk_library::control_plane::list_all_plugin_instances(library).await?;
+    let instances = bookclerk_control_plane::list_all_plugin_instances(library).await?;
     let mut out = Vec::new();
     for instance in instances {
         if !keys.contains(&instance.plugin_key) {
             continue;
         }
         let id = instance.id.as_str().to_string();
-        let deployed = bookclerk_library::control_plane::common_deployment_nodes(
-            library,
-            std::slice::from_ref(&id),
-        )
-        .await?;
+        let deployed =
+            bookclerk_control_plane::common_deployment_nodes(library, std::slice::from_ref(&id))
+                .await?;
         if !deployed.is_empty() {
             out.push(DeployedStorefront {
                 instance_id: id,
@@ -868,7 +866,7 @@ pub async fn run_discover_feed(
             warm_feed_covers(state, &library, &subject).await;
             // Open Discover pages on this node re-read at once; other nodes
             // see the live topic's bump on their next revision read.
-            crate::live::poke(bookclerk_library::control_plane::LiveTopic::Discover);
+            crate::live::poke(bookclerk_control_plane::LiveTopic::Discover);
         }
         if passes >= MAX_RANK_PASSES
             || library.newest_discover_candidate_fetch(&subject).await? == read
@@ -1477,7 +1475,7 @@ mod tests {
     /// pinned fetch skips a store this node does not serve.
     #[tokio::test]
     async fn a_subject_fetch_fans_out_to_stores_on_other_nodes() {
-        use bookclerk_library::control_plane as cp;
+        use bookclerk_control_plane as cp;
         const STORE_KEY: &str = "path:file:///tmp/far-store#farstore";
         let files = tempfile::tempdir().unwrap();
         let (state, library) = crate::node_api::tests::test_state_with(
@@ -2164,14 +2162,14 @@ mod tests {
             .create_user(bookclerk_library::UserRole::Member, Some("Patron"), None)
             .await
             .unwrap();
-        bookclerk_library::control_plane::set_patron_scope(
+        bookclerk_control_plane::set_patron_scope(
             &library,
             patron.id,
-            Some(bookclerk_library::control_plane::PatronScope {
-                rules: vec![bookclerk_library::control_plane::ScopeRule {
-                    field: bookclerk_library::control_plane::ScopeField::Genre,
+            Some(bookclerk_control_plane::PatronScope {
+                rules: vec![bookclerk_control_plane::ScopeRule {
+                    field: bookclerk_control_plane::ScopeField::Genre,
                     value: "Fantasy".into(),
-                    effect: bookclerk_library::control_plane::RuleEffect::Exclude,
+                    effect: bookclerk_control_plane::RuleEffect::Exclude,
                 }],
                 explicit: Default::default(),
             }),

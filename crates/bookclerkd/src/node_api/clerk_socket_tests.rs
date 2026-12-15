@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::HeaderValue;
-use bookclerk_library::control_plane::LiveTopic;
+use bookclerk_control_plane::LiveTopic;
 use bookclerk_library::{hash_token, AcquireStatus, LibraryStore, NewBook, UserRole};
 use bookclerk_node_proto::{
     parse_library_frame, ClerkFrame, ClerkSocketError, ClerkTopic, LibraryFrame,

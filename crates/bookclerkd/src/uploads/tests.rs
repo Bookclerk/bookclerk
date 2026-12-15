@@ -262,7 +262,7 @@ async fn an_upload_is_staged_committed_and_ingested() {
 
 #[tokio::test]
 async fn an_intake_batch_is_queued_ingested_and_announced() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         batch_members, first_active_owner, load_batch, CreateRefusal, IntakeRef, MemberOutcome,
         MemberSpec,
     };
@@ -572,7 +572,7 @@ async fn an_uploaded_files_chapters_and_running_time_are_recorded() {
 #[tokio::test]
 async fn a_drop_folder_item_is_ingested_and_moved_to_imported() {
     use bookclerk_config::IntakeSettings;
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         create_plugin_instance, first_active_owner, load_batch, load_intake_items, ConfigActor,
     };
     let (state, _app, library) = phase2_harness(TOKEN).await;
@@ -632,7 +632,7 @@ async fn a_drop_folder_item_is_ingested_and_moved_to_imported() {
     );
     let batch = load_batch(
         &library,
-        &bookclerk_library::control_plane::IngestBatchId::parse(&batch_id).unwrap(),
+        &bookclerk_control_plane::IngestBatchId::parse(&batch_id).unwrap(),
     )
     .await
     .unwrap()
@@ -662,7 +662,7 @@ async fn a_drop_folder_item_is_ingested_and_moved_to_imported() {
 
 #[tokio::test]
 async fn an_intake_file_that_grew_after_settling_fails() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         batch_members, first_active_owner, load_batch, IntakeRef, MemberOutcome, MemberSpec,
     };
     let (state, _app, library) = phase2_harness(TOKEN).await;

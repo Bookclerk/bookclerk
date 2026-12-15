@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 
 use bookclerk_config::{Config, DatabasePluginKind};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     encode_node_identity_file, library_contents, node_identity_path, LibraryContents,
     LibraryLinkKeys,
 };
@@ -1206,8 +1206,7 @@ mod tests {
         // master.key is the DEK wrapped with this install's password.
         let raw = std::fs::read(files.path().join("master.key")).unwrap();
         assert_eq!(&raw[..4], b"BCK2");
-        let identity =
-            bookclerk_library::control_plane::load_or_create_node_identity(files.path()).unwrap();
+        let identity = bookclerk_control_plane::load_or_create_node_identity(files.path()).unwrap();
         assert_eq!(identity.node_id, "0b5c3d52-6f1e-4f39-9a3c-1b7f0a2c9e11");
         assert_eq!(identity.library_id.as_deref(), Some("library-1"));
         // The join is recorded as pending, which is not an interrupted one;

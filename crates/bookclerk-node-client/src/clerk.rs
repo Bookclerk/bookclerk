@@ -12,13 +12,13 @@
 //!    ([`bookclerk_node_proto::parse_clerk_token_answer`]) is for the
 //!    library that was inspected.
 //! 4. [`ExchangedCard::record`] seals the card into a clerk link
-//!    (`bookclerk_library::control_plane::record_clerk_link`). A sign-in
+//!    (`bookclerk_control_plane::record_clerk_link`). A sign-in
 //!    that replaces a branch leaves the branch between the two steps.
 //!
 //! The daemon then dials the library's clerk socket with the card
 //! ([`crate::OwnerEndpoint::connect_clerk_socket`]).
 
-use bookclerk_library::control_plane::{record_clerk_link, ClerkLink, LibraryCard, NewClerkLink};
+use bookclerk_control_plane::{record_clerk_link, ClerkLink, LibraryCard, NewClerkLink};
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{
     is_branch_redirect_uri, is_clerk_name, parse_clerk_token_answer, pkce_challenge,
@@ -145,7 +145,7 @@ impl ExchangedCard {
     }
 
     /// Seals the card into a clerk link
-    /// (`bookclerk_library::control_plane::record_clerk_link`).
+    /// (`bookclerk_control_plane::record_clerk_link`).
     ///
     /// # Errors
     ///

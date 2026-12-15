@@ -1585,7 +1585,7 @@ async fn a_scope_of_the_most_rules_fits_every_bind_budget() {
 }
 
 /// [`a_scope_of_the_most_rules_fits_every_bind_budget`] under one profile:
-/// a scope of [`crate::control_plane::MAX_SCOPE_RULES`] values still reads
+/// a scope of [`crate::config_documents::MAX_SCOPE_RULES`] values still reads
 /// through every Library path, because its values are joined from
 /// `patron_scope_keys` rather than bound one by one.
 async fn a_scope_of_the_most_rules_fits_every_bind_budget_under(profile: Profile) {
@@ -1608,7 +1608,7 @@ async fn a_scope_of_the_most_rules_fits_every_bind_budget_under(profile: Profile
         .await
         .unwrap();
 
-    let half = crate::control_plane::MAX_SCOPE_RULES / 2;
+    let half = crate::config_documents::MAX_SCOPE_RULES / 2;
     let mut include = vec![(WorkFacet::Author, facet_key("J. R. R. Tolkien"))];
     include.extend((1..half).map(|n| (WorkFacet::Genre, format!("genre {n}"))));
     let mut exclude = vec![(WorkFacet::Author, facet_key("Frank Herbert"))];
@@ -1620,7 +1620,7 @@ async fn a_scope_of_the_most_rules_fits_every_bind_budget_under(profile: Profile
     };
     assert_eq!(
         scope.include.len() + scope.exclude.len(),
-        crate::control_plane::MAX_SCOPE_RULES
+        crate::config_documents::MAX_SCOPE_RULES
     );
     let query = WorkPageQuery {
         limit: 1,
@@ -1663,7 +1663,7 @@ async fn a_scope_of_the_most_rules_fits_every_bind_budget_under(profile: Profile
     let written = rows().await;
     assert_eq!(
         written,
-        u64::try_from(crate::control_plane::MAX_SCOPE_RULES).unwrap(),
+        u64::try_from(crate::config_documents::MAX_SCOPE_RULES).unwrap(),
         "{profile:?}"
     );
     let mut reordered = scope.clone();
@@ -2022,6 +2022,17 @@ async fn stale_row_and_facet_batches_preserve_the_last_committed_browse_change()
     }
 }
 
+/// A split facet write and its browse counter stay fenced against a later
+/// refresh on a second PostgreSQL connection.
+#[tokio::test]
+#[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
+async fn postgres_split_library_facet_cannot_outlive_its_browse_counter() {
+    if crate::test_support::postgres::postgres_tests_enabled() {
+        let (old, winner) = crate::test_support::postgres::postgres_stores().await;
+        verify_postgres_facet_continuation(old, winner).await;
+    }
+}
+
 /// Exercises the planned continuation in an open transaction so a second
 /// PostgreSQL connection can try to supersede it before its counter trailer.
 ///
@@ -2035,7 +2046,7 @@ async fn stale_row_and_facet_batches_preserve_the_last_committed_browse_change()
 /// Panics if the winner passes the row fence or an obsolete facet remains.
 #[cfg(test)]
 pub(crate) async fn verify_postgres_facet_continuation(old: LibraryStore, winner: LibraryStore) {
-    use crate::control_plane::batch;
+    use crate::store_support::batch;
     use sea_orm::{
         ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter, Statement,
         TransactionTrait,

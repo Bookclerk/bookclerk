@@ -344,7 +344,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.linked_works_page]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "The q search grammar and matching, after cursor, filtered keyset pages, and exact work_ids attachment selection of GET /api/config/join/window"
 input_from = "signed-in operator or owner"
 side = "host"
@@ -695,28 +695,28 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.instance_config]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A plugin instance's settings, including table rows, from PUT /api/config/plugin-instances/{id}/config and bookclerk plugins config set"
 input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.job_cap_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A branch's job cap for one library, from POST /api/config/join/capacity"
 input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.sharing_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A branch's sharing and work settings for one library, from POST /api/config/join/sharing"
 input_from = "operator"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.branch_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A user's request for a book a branch listed, from POST /api/branch-requests"
 input_from = "signed-in user"
 side = "host"
@@ -751,21 +751,21 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.members_books_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A library operator's \"Acquire all of this branch's members' books\" choice, from PUT /api/config/branches/members-books"
 input_from = "Owner or operator"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.upload_manifest]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "What a patron sends to start and fill an upload: the POST /api/uploads manifest and each PATCH's Upload-Offset header"
 input_from = "signed-in user"
 side = "host"
 artifacts = ["bookclerk"]
 
 [targets.member_controls_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "Member controls an Owner or Administrator changes, from PATCH /api/users/default-controls and PATCH /api/users/{id}/controls"
 input_from = "Owner, Administrator or operator"
 side = "host"
@@ -828,7 +828,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.connections_request]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "A branch Owner's store connections to add to one library, or one to disconnect, from POST /api/config/join/connections and POST /api/config/join/connections/disconnect"
 input_from = "signed-in user"
 side = "host"
@@ -961,7 +961,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.plan_authz]
-crate = "bookclerk-library"
+crate = "bookclerk-control-plane"
 boundary = "Scan and acquire requests a Member sends (over HTTP or through their Host), authorized against the store accounts linked to them"
 input_from = "signed-in user"
 side = "host"

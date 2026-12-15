@@ -3,7 +3,7 @@
 //!
 //! One [`PersonSync`] runs beside each link's client, for the person the
 //! link is bound to (the Owner who ran the join,
-//! [`LibraryLink::person_user_id`](bookclerk_library::control_plane::LibraryLink::person_user_id)).
+//! [`LibraryLink::person_user_id`](bookclerk_control_plane::LibraryLink::person_user_id)).
 //! On every welcomed connection, when this install commits a change to a
 //! person's state or a record waiting to go out (the `person` commit
 //! topic, local or heard from another node of this library), on each
@@ -23,8 +23,8 @@
 use std::time::Duration;
 
 use anyhow::Context as _;
+use bookclerk_control_plane::load_library_link;
 use bookclerk_library::commit_signal::{self, CommitTopic};
-use bookclerk_library::control_plane::load_library_link;
 use bookclerk_library::LibraryStore;
 use bookclerk_node_client::HostClientHandle;
 use tokio::sync::{broadcast, watch};

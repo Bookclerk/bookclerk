@@ -12,7 +12,7 @@
 //! present. An accepted body yields the trimmed `library_id` and that cap;
 //! a refused one is `Invalid`, never another error.
 
-use bookclerk_library::control_plane::parse_job_cap_request;
+use bookclerk_control_plane::parse_job_cap_request;
 use bookclerk_library::LibraryError;
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;

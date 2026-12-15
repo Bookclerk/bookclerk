@@ -19,9 +19,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
-    list_clerk_links, list_library_links, trusted_branch_owner,
-};
+use bookclerk_control_plane::{list_clerk_links, list_library_links, trusted_branch_owner};
 use bookclerk_library::{DiscoverSubject, JobTrigger, LibraryStore};
 use bookclerk_node_proto::{
     linked_cards_problem, Body, ClerkSocketError, Frame, LibraryFrame, LinkedCard,

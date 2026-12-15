@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use bookclerk_acquire::{acquire_book_indexed, AcquireRequest, MatchStorageOptions};
 use bookclerk_config::BadBookAction;
-use bookclerk_library::control_plane::ScanRequester;
+use bookclerk_control_plane::ScanRequester;
 use bookclerk_library::pacing::{decide, AcquirePace, PaceVerdict, WaitReason};
 use bookclerk_library::{
     is_downloadable, AcquireStatus, AcquireTitle, EnqueueJobSpec, EnqueueOutcome, JobKind,
@@ -155,7 +155,7 @@ async fn admit_into(
         } else {
             std::collections::BTreeSet::new()
         };
-        spec.payload.requires = bookclerk_library::control_plane::resolve_job_requirements(
+        spec.payload.requires = bookclerk_control_plane::resolve_job_requirements(
             library,
             spec.kind,
             &spec.payload,
@@ -166,7 +166,7 @@ async fn admit_into(
         if spec.kind == JobKind::Acquire {
             // Preferred only: a provider that fits nowhere is left out.
             let providers = metadata_provider_keys(state).await;
-            spec.payload.requires = bookclerk_library::control_plane::prefer_metadata_providers(
+            spec.payload.requires = bookclerk_control_plane::prefer_metadata_providers(
                 library,
                 std::mem::take(&mut spec.payload.requires),
                 &providers,
@@ -205,7 +205,7 @@ async fn admit_into(
 pub(crate) async fn node_bound_output_keys(
     library: &bookclerk_library::LibraryStore,
 ) -> anyhow::Result<std::collections::BTreeSet<String>> {
-    let instances = bookclerk_library::control_plane::list_all_plugin_instances(library).await?;
+    let instances = bookclerk_control_plane::list_all_plugin_instances(library).await?;
     Ok(instances
         .into_iter()
         .map(|instance| instance.plugin_key)
@@ -215,7 +215,7 @@ pub(crate) async fn node_bound_output_keys(
 
 /// Plugin keys of the installed metadata providers (plugins that export
 /// the `metadata` entrypoint), which an acquire prefers to run beside
-/// (`bookclerk_library::control_plane::prefer_metadata_providers`).
+/// (`bookclerk_control_plane::prefer_metadata_providers`).
 ///
 /// Unlike [`node_bound_output_keys`], this reads this node's installed
 /// plugins: the instance list does not say which plugins export the
@@ -297,7 +297,7 @@ fn metadata_provider_keys_from(
 /// first-party local destination): what [`node_bound_output_keys`] keeps,
 /// handed to claims so they check a job's requirements against the
 /// deployments committed now
-/// (`bookclerk_library::control_plane::JobClaimRequest::node_bound`).
+/// (`bookclerk_control_plane::JobClaimRequest::node_bound`).
 pub(crate) fn is_node_bound_key(key: &str) -> bool {
     bookclerk_plugin_catalog::PluginKey::parse(key)
         .is_ok_and(|key| bookclerk_plugin_host::is_first_party_local_output_key(&key))
@@ -359,7 +359,7 @@ pub async fn enqueue_scan(
     // into the new one.
     let _permit = admission_permit(&state).await?;
     let library = state.library_snapshot().await;
-    let plan = bookclerk_library::control_plane::plan_scan(
+    let plan = bookclerk_control_plane::plan_scan(
         &library,
         requester,
         account.as_deref(),
@@ -437,7 +437,7 @@ pub async fn enqueue_acquire(
     // Plan and admit against one store under one permit, as scans do.
     let _permit = admission_permit(&state).await?;
     let library = state.library_snapshot().await;
-    let plan = bookclerk_library::control_plane::plan_acquire(
+    let plan = bookclerk_control_plane::plan_acquire(
         &library,
         requester,
         ask.account.as_deref(),
@@ -1217,7 +1217,7 @@ pub(crate) async fn take_offered_copy(
     if title.status == bookclerk_library::AcquireStatus::Acquired {
         return Err(TakeRefused::EditionAcquired);
     }
-    let Some(session) = bookclerk_library::control_plane::load_upload(library, upload_id)
+    let Some(session) = bookclerk_control_plane::load_upload(library, upload_id)
         .await
         .map_err(|err| fail("could not read the offer's upload", &err))?
         .filter(|session| session.state == "open")
@@ -1235,7 +1235,7 @@ pub(crate) async fn take_offered_copy(
     }
     // The fence checked at the commit may have lapsed while this take
     // waited: nothing is written under a lost fence.
-    let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
+    let live = bookclerk_control_plane::upload_fence_live(library, &session)
         .await
         .map_err(|err| fail("could not check the offer's fence", &err))?;
     if !live {
@@ -1269,12 +1269,10 @@ pub(crate) async fn take_offered_copy(
         .iter()
         .map(|dest| dest.id.as_str().to_string())
         .collect();
-    let filters = bookclerk_library::control_plane::destination_filters(
-        library,
-        ids.iter().map(String::as_str),
-    )
-    .await
-    .map_err(|err| fail("could not read the destination filters", &err))?;
+    let filters =
+        bookclerk_control_plane::destination_filters(library, ids.iter().map(String::as_str))
+            .await
+            .map_err(|err| fail("could not read the destination filters", &err))?;
     destinations.set_filters(&filters);
     if !offered_pdf {
         for item in &mut destinations.items {
@@ -1288,7 +1286,7 @@ pub(crate) async fn take_offered_copy(
     // Checked again after the reads above, just before the acquire writes.
     // A fence lost after this check leaves the copy written, as one lost
     // mid-acquire does: the library keeps it and the commit answers lost.
-    let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
+    let live = bookclerk_control_plane::upload_fence_live(library, &session)
         .await
         .map_err(|err| fail("could not check the offer's fence", &err))?;
     if !live {
@@ -1499,7 +1497,7 @@ pub async fn run_acquire(
     let lacking = if mode.force || mode.pdf_only {
         None
     } else {
-        let filters = bookclerk_library::control_plane::destination_filters(
+        let filters = bookclerk_control_plane::destination_filters(
             &library,
             destination_ids.iter().map(String::as_str),
         )
@@ -1682,7 +1680,7 @@ pub async fn run_acquire(
         // and the set stays fixed through this title's retries. A stored
         // filter that cannot be read fails the job rather than writing where
         // it said not to.
-        let filters = bookclerk_library::control_plane::destination_filters(
+        let filters = bookclerk_control_plane::destination_filters(
             &library,
             destination_ids.iter().map(String::as_str),
         )
@@ -2004,7 +2002,7 @@ pub async fn run_convert(
         .iter()
         .map(|dest| dest.id.as_str().to_string())
         .collect();
-    let filters = bookclerk_library::control_plane::destination_filters(
+    let filters = bookclerk_control_plane::destination_filters(
         &library,
         destination_ids.iter().map(String::as_str),
     )
@@ -2636,8 +2634,7 @@ async fn record_unreachable_copies(
     }
     let mut filters = std::collections::BTreeMap::new();
     for (id, _) in unreachable {
-        let one =
-            bookclerk_library::control_plane::destination_filters(library, [id.as_str()]).await?;
+        let one = bookclerk_control_plane::destination_filters(library, [id.as_str()]).await?;
         filters.extend(one);
     }
     let copies = library
@@ -3824,7 +3821,7 @@ mod tests {
     /// counts as node-bound.
     #[tokio::test]
     async fn acquire_routes_to_local_outputs_from_the_instance_list() {
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             create_plugin_instance, ensure_plugin_deployment, resolve_job_requirements,
             ConfigActor, DesiredState,
         };

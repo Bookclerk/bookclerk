@@ -10,10 +10,10 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::recovery_codes;
 use crate::error::{LibraryError, Result};
 use crate::recovery_code::RecoveryCode;
+use crate::store_support::batch;
 
 /// SQL true while user `?` has a second factor: an authenticator app or at
 /// least one passkey. Recovery codes exist only alongside one.

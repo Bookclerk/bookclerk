@@ -29,8 +29,8 @@
 
 use std::sync::Arc;
 
+use bookclerk_control_plane::{load_library_row, trusted_branch_owner};
 use bookclerk_library::commit_signal::{self, CommitTopic};
-use bookclerk_library::control_plane::{load_library_row, trusted_branch_owner};
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{
     person_records_problem, Body, ClerkSocketError, Frame, LibraryFrame, PersonRecord,

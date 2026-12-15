@@ -26,14 +26,14 @@ use async_trait::async_trait;
 use bookclerk_config::{
     AfterIngest, IntakeAttribution, IntakeSettings, FAILED_FOLDER, IMPORTED_FOLDER,
 };
-use bookclerk_intake::{
-    signature_of, step, ItemGrouper, ItemMember, ListedObject, ObservedItem, Step,
-};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     apply_intake_writes, batch_members, cancel_batch, finish_intake_item, intake_settings_cached,
     load_batch, load_intake_items, CleanupAction, CleanupOutcome, CleanupPlan, IngestBatchId,
     IngestMember, IngestState, IntakeFinish, IntakeItemRecord, IntakeRef, IntakeWrite,
     MemberOutcome, MemberSpec,
+};
+use bookclerk_intake::{
+    signature_of, step, ItemGrouper, ItemMember, ListedObject, ObservedItem, Step,
 };
 use bookclerk_library::LibraryStore;
 use bookclerk_storage::{
@@ -1735,8 +1735,8 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bookclerk_control_plane::{create_plugin_instance, ConfigActor};
     use bookclerk_intake::TrackedState;
-    use bookclerk_library::control_plane::{create_plugin_instance, ConfigActor};
     use bookclerk_storage::{
         ByteRange, ConditionalPutResult, HintedListPage, ListPage, LocalFsBackend, MoveResult,
         ObjectMeta, ObjectProbe, PutStreamResult, Result as StorageResult, StorageCapabilities,
@@ -2868,7 +2868,7 @@ mod tests {
                     }),
                 })
                 .collect();
-            bookclerk_library::control_plane::create_intake_batch(
+            bookclerk_control_plane::create_intake_batch(
                 self.0,
                 &submission.batch_id,
                 self.1,
@@ -2921,24 +2921,15 @@ mod tests {
             let id = submission.batch_id.clone();
             let _ = self.0.submit(submission).await;
             let store = self.0 .0;
-            assert!(
-                bookclerk_library::control_plane::mark_committed(store, &id, "job-1")
-                    .await
-                    .unwrap()
-            );
-            assert!(
-                bookclerk_library::control_plane::start_batch(store, &id, "job-1")
-                    .await
-                    .unwrap()
-            );
-            bookclerk_library::control_plane::finish_batch(
-                store,
-                &id,
-                IngestState::Failed,
-                Some("broken"),
-            )
-            .await
-            .unwrap();
+            assert!(bookclerk_control_plane::mark_committed(store, &id, "job-1")
+                .await
+                .unwrap());
+            assert!(bookclerk_control_plane::start_batch(store, &id, "job-1")
+                .await
+                .unwrap());
+            bookclerk_control_plane::finish_batch(store, &id, IngestState::Failed, Some("broken"))
+                .await
+                .unwrap();
             Ok(())
         }
     }

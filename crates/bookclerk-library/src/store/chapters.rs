@@ -24,12 +24,12 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use sha2::{Digest as _, Sha256};
 
 use super::{now_str, LibraryStore};
-use crate::control_plane::{batch, read_paged};
 use crate::entities::{
     chapter_list_entries, chapter_lists, edition_chapters, edition_identifiers, metadata_claims,
 };
 use crate::error::{EntityKind, LibraryError, Result};
 use crate::store::write_batches::WriteBatches;
+use crate::store_support::{batch, read_paged};
 
 /// Most chapters one list holds, the same cap as a metadata file's
 /// (`maxMetadataFileChapters` in `plugin.capnp`).

@@ -189,7 +189,7 @@ impl LibraryStore {
             .wide_lookup_chunk()
             .min(usize::try_from(super::keyset::result_page(self)).unwrap_or(usize::MAX));
         let fits = |part: &[String]| {
-            crate::control_plane::sea_exec(&query(part))
+            crate::store_support::sea_exec(&query(part))
                 .map_or(true, |stmt| self.admits_read(&stmt))
         };
         for chunk in super::holdings::fitting_chunks(target_ids, width, fits) {
@@ -444,7 +444,7 @@ impl LibraryStore {
                 .filter(embeddings::Column::UpdatedAt.lt(stale.clone()))
         };
         let fits = |part: &[String]| {
-            crate::control_plane::sea_exec(&touch(part))
+            crate::store_support::sea_exec(&touch(part))
                 .map_or(true, |stmt| self.admits_read(&stmt))
         };
         for chunk in super::holdings::fitting_chunks(target_ids, self.wide_lookup_chunk(), fits) {

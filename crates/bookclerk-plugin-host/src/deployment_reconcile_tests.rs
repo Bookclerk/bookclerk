@@ -24,10 +24,8 @@ use crate::{
 };
 use async_trait::async_trait;
 use bookclerk_config::{Config, Isolation};
-use bookclerk_library::control_plane::{
-    activate_version, load_active_version, ARTIFACT_BLOB_SCHEME,
-};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{activate_version, load_active_version, ARTIFACT_BLOB_SCHEME};
+use bookclerk_control_plane::{
     create_plugin_instance, ensure_plugin_deployment, import_instance_config_if_absent,
     load_deployment, load_instance_config, load_observation, replace_instance_config,
     replace_plugin_deployment, seal_instance_secret, ConfigActor, DeploymentReplace,
@@ -159,7 +157,7 @@ struct World {
     key: String,
     archive: PathBuf,
     manifest: bookclerk_plugin_catalog::BookclerkPackageManifest,
-    instance_id: bookclerk_library::control_plane::PluginInstanceId,
+    instance_id: bookclerk_control_plane::PluginInstanceId,
     deployment_id: String,
 }
 
@@ -328,7 +326,7 @@ async fn open_world(secrets: bool) -> World {
         Config::load(Some(files.clone()), Some(files.join("config.toml"))).expect("config");
     let store = file_store(&files.join("library.db")).await;
     let scratch = files.join("cache");
-    let session = bookclerk_library::control_plane::bootstrap_control_plane(
+    let session = bookclerk_control_plane::bootstrap_control_plane(
         &store,
         &files,
         &scratch,
@@ -410,7 +408,7 @@ fn secret_value(spawn: &DeploymentSpawn) -> String {
         .to_string()
 }
 
-async fn observation(world: &World) -> bookclerk_library::control_plane::DeploymentObservation {
+async fn observation(world: &World) -> bookclerk_control_plane::DeploymentObservation {
     load_observation(&world.store, &world.deployment_id, &world.node_id)
         .await
         .expect("observation read")
@@ -684,7 +682,7 @@ async fn a_version_installed_on_one_node_is_materialized_and_spawned_on_another(
     let config_b =
         Config::load(Some(files_b.clone()), Some(files_b.join("config.toml"))).expect("config b");
     let store_b = file_store(&world.files.join("library.db")).await;
-    let session_b = bookclerk_library::control_plane::bootstrap_control_plane(
+    let session_b = bookclerk_control_plane::bootstrap_control_plane(
         &store_b,
         &files_b,
         &files_b.join("cache"),
@@ -1192,7 +1190,7 @@ async fn prepare_open_for_instance_resolves_each_document() {
     let files = dir.path();
     let store = file_store(&files.join("library.db")).await;
     let scratch = files.join("cache");
-    bookclerk_library::control_plane::bootstrap_control_plane(
+    bookclerk_control_plane::bootstrap_control_plane(
         &store,
         files,
         &scratch,
@@ -1391,7 +1389,7 @@ async fn live_two_instances_same_key_route_to_the_default() {
     config.plugins.isolation = Isolation::Off;
     let store = file_store(&files.join("library.db")).await;
     let scratch = files.join("cache");
-    let session = bookclerk_library::control_plane::bootstrap_control_plane(
+    let session = bookclerk_control_plane::bootstrap_control_plane(
         &store,
         files,
         &scratch,
@@ -1535,7 +1533,7 @@ async fn a_killed_storefront_guest_is_replaced_on_its_next_call() {
     config.plugins.isolation = Isolation::Off;
     let store = file_store(&files.join("library.db")).await;
     let scratch = files.join("cache");
-    let session = bookclerk_library::control_plane::bootstrap_control_plane(
+    let session = bookclerk_control_plane::bootstrap_control_plane(
         &store,
         files,
         &scratch,
@@ -1755,7 +1753,7 @@ fn duplicate_authorized_packages_reject_both() {
 
 #[tokio::test]
 async fn a_host_local_tree_older_than_the_pinned_schema_is_retired_and_not_spawned() {
-    use bookclerk_library::control_plane::{pin_plugin_schema, SchemaPin, SchemaPinChange};
+    use bookclerk_control_plane::{pin_plugin_schema, SchemaPin, SchemaPinChange};
     let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
     let world = open_world(false).await;
     preinstall_host_local(&world);
@@ -1838,7 +1836,7 @@ fn preinstall_host_local(world: &World) {
 
 #[tokio::test]
 async fn an_operator_package_older_than_the_pin_is_not_activated() {
-    use bookclerk_library::control_plane::{pin_plugin_schema, SchemaPin};
+    use bookclerk_control_plane::{pin_plugin_schema, SchemaPin};
     let _guard = TEST_LOCK.lock().await;
     let world = open_world(false).await;
     pin_plugin_schema(
@@ -1888,7 +1886,7 @@ async fn a_verified_platform_guest_without_a_grant_file_persists_its_grant_and_s
     let config =
         Config::load(Some(files.clone()), Some(files.join("config.toml"))).expect("config");
     let store = file_store(&files.join("library.db")).await;
-    let session = bookclerk_library::control_plane::bootstrap_control_plane(
+    let session = bookclerk_control_plane::bootstrap_control_plane(
         &store,
         &files,
         &files.join("cache"),
@@ -1980,7 +1978,7 @@ async fn a_verified_platform_guest_without_a_grant_file_persists_its_grant_and_s
     // The running guest's jail ceilings are the host's reservation: the
     // grant defaults here (512 MiB, 80% of a core).
     let (reserved, running) =
-        bookclerk_library::control_plane::node_reservations(&store, &session.node.node_id)
+        bookclerk_control_plane::node_reservations(&store, &session.node.node_id)
             .await
             .unwrap();
     assert_eq!(running, 1);
@@ -2004,14 +2002,14 @@ async fn a_non_canonical_digest_never_names_a_cache_path() {
         std::fs::create_dir_all(tree).unwrap();
         std::fs::write(tree.join("plugin.toml"), "id = \"unrelated\"\n").unwrap();
     }
-    let version = |archive_sha256: &str, payload_root_sha256: &str| {
-        bookclerk_library::control_plane::PluginVersion {
+    let version =
+        |archive_sha256: &str, payload_root_sha256: &str| bookclerk_control_plane::PluginVersion {
             plugin_key: "path:file:///tmp/store#store".into(),
             version: "1.0.0".into(),
             manifest_id: "store".into(),
             manifest_toml: String::new(),
             settings: Default::default(),
-            artifacts: vec![bookclerk_library::control_plane::PluginArtifact {
+            artifacts: vec![bookclerk_control_plane::PluginArtifact {
                 target: crate::host_bookclerk_target().to_string(),
                 url: "https://registry.example/store.tar.gz".into(),
                 format: "tar.gz".into(),
@@ -2025,8 +2023,7 @@ async fn a_non_canonical_digest_never_names_a_cache_path() {
             coordinate: String::new(),
             installed_at: String::new(),
             installed_by: String::new(),
-        }
-    };
+        };
     let good = "ab".repeat(32);
     let absolute_digest = absolute.to_string_lossy().into_owned();
     for (archive, payload) in [
@@ -2128,7 +2125,7 @@ async fn live_event_only_integration_sleeps_when_idle_and_wakes_on_delivery() {
     config.plugins.isolation = Isolation::Off;
     let store = file_store(&files.join("library.db")).await;
     let scratch = files.join("cache");
-    let session = bookclerk_library::control_plane::bootstrap_control_plane(
+    let session = bookclerk_control_plane::bootstrap_control_plane(
         &store,
         files,
         &scratch,
@@ -2285,7 +2282,7 @@ async fn the_local_destination_sleeps_when_idle_and_wakes_on_its_next_call() {
         Config::load(Some(files.to_path_buf()), Some(files.join("config.toml"))).unwrap();
     config.plugins.isolation = Isolation::Off;
     let store = file_store(&files.join("library.db")).await;
-    let session = bookclerk_library::control_plane::bootstrap_control_plane(
+    let session = bookclerk_control_plane::bootstrap_control_plane(
         &store,
         files,
         &files.join("cache"),
@@ -2618,7 +2615,7 @@ async fn a_storefront_that_consumes_events_serves_both_registries_from_one_guest
     config.plugins.isolation = Isolation::Off;
     let store = file_store(&files.join("library.db")).await;
     let scratch = files.join("cache");
-    let session = bookclerk_library::control_plane::bootstrap_control_plane(
+    let session = bookclerk_control_plane::bootstrap_control_plane(
         &store,
         files,
         &scratch,

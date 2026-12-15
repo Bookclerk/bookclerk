@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use super::library_index::facet_key;
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{work_tags, works};
 use crate::error::{EntityKind, LibraryError, Result};
+use crate::store_support::batch;
 
 /// Most tags an Administrator may set on one work. With the delete this
 /// fits one batch of the smallest statement count a database plugin may
@@ -124,7 +124,7 @@ impl<'de> Deserialize<'de> for WorkTagsBody {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let fields: WorkTagsFields =
-            crate::control_plane::from_object(deserializer, "a JSON object with tags")?;
+            crate::store_support::json::from_object(deserializer, "a JSON object with tags")?;
         Ok(Self { tags: fields.tags })
     }
 }

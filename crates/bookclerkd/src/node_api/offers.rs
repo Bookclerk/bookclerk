@@ -36,7 +36,7 @@ use axum::response::Response;
 use bookclerk_acquire::{
     LibraryCopies, LibraryCopy, LibraryCopyError, LibraryCopyFile, LibraryCopyListing,
 };
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     commit_copy_offer, load_upload, record_offer_download, refuse_catalog_title, upload_fence_live,
     UploadCommit, UploadSession,
 };

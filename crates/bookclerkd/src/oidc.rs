@@ -1316,7 +1316,7 @@ async fn origin_from_instance_document(
     library: &bookclerk_library::LibraryStore,
     key: &str,
 ) -> String {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         default_instance_for_key, list_plugin_schemas, load_instance_config, SettingValue,
     };
     let Some((alias, field)) = integration_origin_field(key) else {
@@ -2175,7 +2175,7 @@ mod tests {
     /// document, pinning a minimal schema first: that document is where the
     /// OIDC sync reads the server origin from.
     async fn set_abs_base_url(library: &bookclerk_library::LibraryStore, base_url: &str) {
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             ensure_plugin_instance, import_instance_config_if_absent, load_instance_config,
             pin_plugin_schema, replace_instance_config, set_setting, ConfigActor,
             PluginInstanceConfigV1, SchemaPin, SettingValue,

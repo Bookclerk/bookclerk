@@ -57,7 +57,7 @@ use axum::extract::{FromRequestParts as _, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{changed_topics, live_revisions, LiveRevisions, LiveTopic};
+use bookclerk_control_plane::{changed_topics, live_revisions, LiveRevisions, LiveTopic};
 use bookclerk_library::{LibraryStore, UserRole};
 use futures::{SinkExt as _, StreamExt as _};
 use serde_json::json;

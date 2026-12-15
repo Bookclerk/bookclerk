@@ -23,7 +23,8 @@ use crate::store::LibraryStore;
 
 /// Which way a keyset read walks its key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum KeyOrder {
+#[doc(hidden)]
+pub enum KeyOrder {
     /// Smallest key first.
     Ascending,
     /// Largest key first.
@@ -130,7 +131,8 @@ where
 /// # Errors
 ///
 /// Returns the read error, as [`read_keyset_pages`] does.
-pub(crate) async fn read_keyset_limit<E>(
+#[doc(hidden)]
+pub async fn read_keyset_limit<E>(
     store: &LibraryStore,
     select: Select<E>,
     key: &[E::Column],
@@ -229,7 +231,8 @@ pub(crate) async fn read_result_page<E: EntityTrait>(
 /// # Errors
 ///
 /// Returns the read error, as [`read_keyset_pages`] does.
-pub(crate) async fn read_keyset<E>(
+#[doc(hidden)]
+pub async fn read_keyset<E>(
     store: &LibraryStore,
     select: Select<E>,
     key: &[E::Column],
@@ -297,7 +300,8 @@ const MAX_PAGE: u64 = 256;
 
 /// Rows per keyset page on `store`: its database plugin's `maxResultRows`,
 /// at most [`MAX_PAGE`] (and that when it sets none).
-pub(crate) fn result_page(store: &LibraryStore) -> u64 {
+#[doc(hidden)]
+pub fn result_page(store: &LibraryStore) -> u64 {
     match store.db_capabilities().max_result_rows {
         0 => MAX_PAGE,
         rows => u64::from(rows).clamp(1, MAX_PAGE),
@@ -452,7 +456,7 @@ mod tests {
     async fn a_refused_page_is_read_again_at_half_the_rows() {
         let _lock = crate::master_key::master_key_test_lock_async().await;
         let dir = tempfile::tempdir().unwrap();
-        let (store, caps) = crate::control_plane::capped_store(dir.path()).await;
+        let (store, caps) = crate::test_support::sqlite::capped_store(dir.path()).await;
         let value = "v".repeat(100);
         for key in ["1", "2", "3", "4", "5"] {
             put_value(&store, "a", "x", key, &value).await;
@@ -534,7 +538,7 @@ mod tests {
     async fn a_refused_column_page_is_read_again_at_half_the_rows() {
         let _lock = crate::master_key::master_key_test_lock_async().await;
         let dir = tempfile::tempdir().unwrap();
-        let (store, caps) = crate::control_plane::capped_store(dir.path()).await;
+        let (store, caps) = crate::test_support::sqlite::capped_store(dir.path()).await;
         let keys: Vec<String> = ["1", "2", "3"]
             .map(|n| format!("{n}{}", "k".repeat(99)))
             .into();

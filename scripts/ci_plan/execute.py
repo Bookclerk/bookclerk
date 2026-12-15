@@ -168,6 +168,10 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
         "Postgres job-queue tests",
         ["cargo", "test", "-p", "bookclerk-library", "--lib", "postgres_", "--", "--ignored", "--nocapture"],
     ),
+    "control_plane_queue": (
+        "Postgres control-plane tests",
+        ["cargo", "test", "-p", "bookclerk-control-plane", "--lib", "postgres_", "--", "--ignored", "--nocapture"],
+    ),
     "library_totp": (
         "Postgres TOTP atomic tests",
         ["cargo", "test", "-p", "bookclerk-library", "--lib", "postgres_totp", "--", "--nocapture"],
@@ -296,7 +300,7 @@ QUEUE_ONLY_CHECKS = frozenset({"windows_cluster"})
 # Checks whose own job never saves a cache, compiled on a build-only push by
 # another job's leg on the same runner OS, which saves them into its cache.
 # `windows_cluster` runs only in the queue, on Windows: without this its
-# `bookclerk-cli` and `bookclerk-library` test builds, whose dependency
+# `bookclerk-cli` and `bookclerk-control-plane` test builds, whose dependency
 # features no other Windows command unifies to, compiled about 250
 # dependencies (about 13 of its 17 minutes) on every queue run
 # (docs/contributing/ci.md#build-only-main-pushes).
@@ -1803,7 +1807,7 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
         return cmds
     if check == "windows_cluster":
         # Guests are prerequisites. The CLI target keeps isolation = "required"
-        # and its own assertions; identity filters are the existing library tests.
+        # and its own assertions; identity filters are the existing control-plane tests.
         guest_env = {**runtime_env, "BOOKCLERK_REQUIRE_TEST_GUESTS": "1"}
         identity = (
             ("node identity create", "node_identity_is_stable_and_distinct"),
@@ -1813,7 +1817,7 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
         cmds = [
             Command(
                 label,
-                ["cargo", "test", "-p", "bookclerk-library", "--lib", filt, "--", "--nocapture"],
+                ["cargo", "test", "-p", "bookclerk-control-plane", "--lib", filt, "--", "--nocapture"],
             )
             for label, filt in identity
         ]

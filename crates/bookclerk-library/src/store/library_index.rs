@@ -38,7 +38,6 @@ use super::library_model::find_chunked_paged;
 use super::work_search::WorkNames;
 use super::write_batches::{CountedBatches, WriteBatches};
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{
     account_links, contributors, credits, edition_acquisitions, editions, expressions, holdings,
     library_index_builds, library_work_facets, library_work_rows, patron_scope_keys,
@@ -47,6 +46,7 @@ use crate::entities::{
 };
 use crate::error::{LibraryError, Result};
 use crate::models::AcquireStatus;
+use crate::store_support::batch;
 
 /// Layout of `library_work_rows` this binary writes. A library with no
 /// finished build of this layout is rebuilt; bump it when a change to how
@@ -160,13 +160,13 @@ impl BrowseHistory {
 pub(crate) fn browse_bump(
     probe: Option<bookclerk_plugin_abi::TypedDbStatement>,
 ) -> [bookclerk_plugin_abi::TypedDbStatement; 2] {
-    let topic = crate::control_plane::LiveTopic::Library;
+    let topic = crate::store_support::LiveTopic::Library;
     [
         match probe {
-            Some(probe) => crate::control_plane::bump_if_any(topic, probe),
-            None => crate::control_plane::bump(topic),
+            Some(probe) => crate::store_support::bump_if_any(topic, probe),
+            None => crate::store_support::bump(topic),
         },
-        crate::control_plane::read_topic_counter(topic),
+        crate::store_support::read_topic_counter(topic),
     ]
 }
 
@@ -594,7 +594,7 @@ impl UnheldItem<'_> {
         if self.is_explicit == Some(true) {
             keys.push((
                 WorkFacet::Explicit,
-                crate::control_plane::EXPLICIT_FACET_KEY.to_string(),
+                crate::config_documents::EXPLICIT_FACET_KEY.to_string(),
             ));
         }
         keys
@@ -1073,7 +1073,7 @@ fn work_row_trailer(
     writes: &[&WorkRowWrite],
     refreshed_at: &str,
 ) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
-    let topic = crate::control_plane::LiveTopic::Library;
+    let topic = crate::store_support::LiveTopic::Library;
     let predicate = |ids: &[&str]| {
         let sql = format!(
             "refreshed_at = ? AND work_id IN ({})",
@@ -1085,7 +1085,7 @@ fn work_row_trailer(
     };
     let ids: Vec<_> = writes.iter().map(|(id, _, _)| id.as_str()).collect();
     let (sql, params) = predicate(&ids);
-    let mut trailer = vec![crate::control_plane::bump_if_any(
+    let mut trailer = vec![crate::store_support::bump_if_any(
         topic,
         batch::query(
             &format!("SELECT 1 FROM library_work_rows WHERE {sql}"),
@@ -1105,7 +1105,7 @@ fn work_row_trailer(
             params,
         ));
     }
-    trailer.push(crate::control_plane::read_topic_counter(topic));
+    trailer.push(crate::store_support::read_topic_counter(topic));
     trailer
 }
 
@@ -1246,7 +1246,7 @@ pub(crate) fn build_work_facets(
         if listing.is_explicit == Some(1) {
             values.push((
                 WorkFacet::Explicit,
-                crate::control_plane::EXPLICIT_FACET_KEY,
+                crate::config_documents::EXPLICIT_FACET_KEY,
             ));
         }
     }
@@ -1465,7 +1465,7 @@ impl LibraryStore {
     ///
     /// Returns the database read error.
     pub async fn browse_revision(&self) -> Result<i64> {
-        self.topic_counter(crate::control_plane::LiveTopic::Library)
+        self.topic_counter(crate::store_support::LiveTopic::Library)
             .await
     }
 
@@ -1544,11 +1544,11 @@ impl LibraryStore {
         bump_index: usize,
         work_id: &str,
     ) {
-        if crate::control_plane::batch::rows_affected(reply, bump_index) == 0 {
+        if crate::store_support::batch::rows_affected(reply, bump_index) == 0 {
             return;
         }
         let Some(bookclerk_plugin_abi::DbValue::Int64(revision)) =
-            crate::control_plane::batch::rows(reply, bump_index + 1)
+            crate::store_support::batch::rows(reply, bump_index + 1)
                 .first()
                 .and_then(|row| row.values.first())
         else {
@@ -1637,7 +1637,7 @@ impl LibraryStore {
                     }
                 }
             }
-            let revision = crate::control_plane::committed_topic_counter(&reply)?;
+            let revision = crate::store_support::committed_topic_counter(&reply)?;
             self.browse_changes
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2539,8 +2539,8 @@ impl LibraryStore {
         for (column, order) in columns {
             select = select.order_by(*column, (*order).clone());
         }
-        let page = u64::try_from(crate::control_plane::result_page(self)).unwrap_or(1);
-        let models = crate::control_plane::read_shrinking(page, Some(limit), |at, n| {
+        let page = u64::try_from(crate::store_support::paging::result_page(self)).unwrap_or(1);
+        let models = crate::store_support::paging::read_shrinking(page, Some(limit), |at, n| {
             let select = select.clone();
             async move {
                 select
@@ -3385,6 +3385,3 @@ mod tests {
 #[cfg(test)]
 #[path = "library_index_tests.rs"]
 mod store_tests;
-
-#[cfg(test)]
-pub(crate) use store_tests::verify_postgres_facet_continuation;

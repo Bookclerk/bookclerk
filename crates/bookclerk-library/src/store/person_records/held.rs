@@ -12,9 +12,9 @@ use bookclerk_plugin_abi::TypedDbStatement;
 use sea_orm::Value;
 
 use super::{orm, text_col, LibraryStore, PersonKind};
-use crate::control_plane::batch;
 use crate::error::Result;
 use crate::store::taste_inputs::{taste_input_bump, TasteInputKey};
+use crate::store_support::batch;
 
 #[cfg(doc)]
 use bookclerk_node_proto::PersonState;

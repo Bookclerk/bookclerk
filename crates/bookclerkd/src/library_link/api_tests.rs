@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_remote_plugin_consent, record_remote_plugin_request, RemoteArtifactRef,
 };
 use bookclerk_library::LibraryStore;
@@ -327,7 +327,7 @@ async fn the_consent_view_matches_the_shared_view() {
     let files = tempfile::tempdir().unwrap();
     let (_state, store, app) = daemon(&files).await;
     let bearer = format!("Bearer {TOKEN}");
-    let same_view = |row: &bookclerk_library::control_plane::RemotePluginConsent| {
+    let same_view = |row: &bookclerk_control_plane::RemotePluginConsent| {
         let ours = serde_json::to_value(super::consent_json(row)).unwrap();
         let shared = bookclerk_plugin_host::remote_consent_view(row);
         assert_eq!(ours, shared);
@@ -385,7 +385,7 @@ async fn the_consent_view_matches_the_shared_view() {
     assert!(view["revoked_at"].is_string(), "{view}");
 
     // A stored grant that does not parse shows as `null` in both views.
-    let malformed = bookclerk_library::control_plane::RemotePluginConsent {
+    let malformed = bookclerk_control_plane::RemotePluginConsent {
         requested_grant_json: "{not json".into(),
         grant_json: Some("[".into()),
         ..row

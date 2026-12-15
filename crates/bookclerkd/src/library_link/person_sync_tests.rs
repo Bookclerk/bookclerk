@@ -6,9 +6,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
-    load_library_link_keys, set_library_link_person, LibraryLink,
-};
+use bookclerk_control_plane::{load_library_link_keys, set_library_link_person, LibraryLink};
 use bookclerk_library::{LibraryStore, NewBook, PlaybackMs, PlaybackProgressEdit, UserRole};
 use bookclerk_node_client::{HostClient, HostClientConfig, HostClientHandle};
 use tokio::sync::watch;

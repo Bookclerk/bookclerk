@@ -1,6 +1,6 @@
 //! A branch keeping its person's single-keeper store accounts fresh in the
 //! libraries it shares them with ("one refresh keeper" in the library
-//! catalog network ADR; [`bookclerk_library::control_plane::apply_keeper_update`]
+//! catalog network ADR; [`bookclerk_control_plane::apply_keeper_update`]
 //! is the library's side).
 //!
 //! Each link runs one [`SignInPusher`]. A pass reads the accounts this
@@ -8,7 +8,7 @@
 //! `link:<library>`), keeps those whose storefront is not shareable, and
 //! for each whose sign-in here differs from the one last pushed there
 //! sends it up the link (`accounts.update`) with a revision above the last
-//! one sent ([`bookclerk_library::control_plane::KeptShare::next_revision`]). The library applies it
+//! one sent ([`bookclerk_control_plane::KeptShare::next_revision`]). The library applies it
 //! only when it is newer than the last one it applied, so a push that is
 //! retried, or overtaken by a newer one, changes nothing there. A push the
 //! library does not take from this branch yet (`not_shared`, such as one
@@ -27,7 +27,7 @@
 //! sign-ins newer than the last.
 //!
 //! A sign-in is told apart by a fingerprint of the account's secrets here
-//! ([`bookclerk_library::control_plane::SignIn`]): a sign-in in Accounts, a
+//! ([`bookclerk_control_plane::SignIn`]): a sign-in in Accounts, a
 //! refresh a storefront handed back, or a sign-in that arrived from the
 //! library at join all change it, even two writes in one millisecond or
 //! one whose clock went back. A push the library answers `stale` (it
@@ -37,7 +37,7 @@
 //! The first push of an account can meet a refresh the library saved after
 //! it sent the account here: the library then answers `reconcile` with its
 //! own sign-in instead of applying the push
-//! ([`bookclerk_library::control_plane::keeper_reconcile`]). When this
+//! ([`bookclerk_control_plane::keeper_reconcile`]). When this
 //! install's copy is still the one the library sent, it takes the
 //! library's sign-in and pushes that back, which the library applies;
 //! otherwise its own sign-in is newer, and it pushes it again with
@@ -47,7 +47,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     accounts_to_carry_where, adopt_library_sign_in, kept_shares, load_library_link,
     record_pushed_revision, sign_in_revision, still_as_received, KeptShare,
 };

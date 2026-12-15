@@ -80,7 +80,7 @@ boundary extends it.
 | `metrics_data_point` | A plugin's `[[metrics.datasets]]` writes: the `/metrics/write` JSON body, its blobs, doubles, index and base64 bytes, and the points a native guest's `writeDataPoints` call carries, against the per-point and per-invocation limits | `bookclerk-workerd::granted_metrics`, `bookclerk-plugin-abi::metrics_datasets` |
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
-| `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
+| `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
 | `unsubscribe_token` | The token in the unsigned `/unsubscribe/{token}` routes and the one-click `POST` body: which patron, address and notification type one click turns off | `bookclerk-library::unsubscribe::open` and `is_one_click_body` |
 | `local_wake_request` | The body of the daemon's local wake route, `POST /api/local/wake`: which topics' workers a local CLI command wakes | `bookclerk-library::commit_signal::parse_wake_request` |
 | `entity_browse_cursor` | The `cursor` query parameter of the Library's series, authors and narrators lists: a token the caller sends back | `bookclerk-library::EntityBrowseCursor::decode` |
@@ -121,7 +121,7 @@ boundary extends it.
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `html_parse` | A store's HTML page as a storefront guest reads it: the tree the reader builds (implied ends, void and raw text elements, references, the depth cap) and the elements a selector picks | `bookclerk-plugin-sdk::html` |
 | `throttle_reason` | A store's refusal text, which the `audible` guest reads from a refused license request to tell throttling (which pauses the whole account) from a plain refusal | `bookclerk-storefront::is_throttle_reason` |
-| `plan_authz` | Scan and acquire requests a Member sends (over HTTP or through their branch), authorized against the store accounts linked to them | `bookclerk-library::control_plane::plan_scan` / `plan_acquire` |
+| `plan_authz` | Scan and acquire requests a Member sends (over HTTP or through their branch), authorized against the store accounts linked to them | `bookclerk-control-plane::plan_scan` / `plan_acquire` |
 | `clerk_authorization` | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person | `bookclerk-node-proto::parse_clerk_authorization` |
 | `clerk_authorize` | A clerk's authorization request, the `/oidc/authorize` query that decides whether the library shows its library card consent page and where it sends the code | `bookclerk-node-proto::parse_clerk_query`, `clerk_request_problem` |
 | `clerk_token_request` | A library card's token exchange, the body of `POST /api/clerk/v1/token` and its match against the code the library stored | `bookclerk-node-proto::parse_clerk_token_request`, `clerk_exchange_matches` |
@@ -131,14 +131,14 @@ boundary extends it.
 | `tunnel_policy` | Paths of requests a relay ingress plugin carries from the public internet on the `tunnel` transport, which reach the router unless refused as operator-only or outside the exposure the operator chose | `bookclerk-node-proto::normalize_tunnel_path`, `tunnel_refusal` |
 | `copy_answer` | A library's answer to a copy download, read on the branch or clerk that took the copy: where its head ends, how many bytes follow and where in the file they are written | `bookclerk-node-proto::copy_answer_head_end`, `parse_copy_answer` |
 | `clerk_socket_frame` | The clerk socket's frames, `GET /api/clerk/v1/connect`: what a library reads from a clerk, and what a clerk reads back (changed topics, pages of the library's books with the person's marked, the grant of a copy with its download token, and the person's own records both ways) | `bookclerk-node-proto::parse_clerk_frame`, `parse_library_frame` |
-| `instance_config` | A plugin instance's settings, table rows included: the `settings` object of `PUT /api/config/plugin-instances/{id}/config` and the row text of `bookclerk plugins config set` | `bookclerk-library::control_plane::PluginInstanceConfigV1::validate`, `parse_setting_text` |
-| `job_cap_request` | A branch's job cap for one library, the body of `POST /api/config/join/capacity` | `bookclerk-library::control_plane::parse_job_cap_request` |
-| `sharing_request` | A branch's sharing and work settings for one library, the body of `POST /api/config/join/sharing` | `bookclerk-library::control_plane::parse_sharing_request` |
-| `branch_request` | An interlibrary request, the body of `POST /api/branch-requests`, and a request that the library download a book it holds, the body of `POST /api/download-requests` | `bookclerk-library::control_plane::parse_branch_request`, `parse_download_request` |
-| `members_books_request` | A library operator's "Acquire all of this branch's members' books" choice, the body of `PUT /api/config/branches/members-books` | `bookclerk-library::control_plane::parse_members_books_request` |
-| `upload_manifest` | What a patron sends to start and fill an upload: the body of `POST /api/uploads` and the `Upload-Offset` header of each `PATCH /api/uploads/{id}/files/{member_no}` | `bookclerk-library::control_plane::parse_upload_manifest`, `parse_upload_offset` |
-| `member_controls_request` | Member controls an Owner or Administrator changes: the bodies of `PATCH /api/users/default-controls` and `PATCH /api/users/{id}/controls` | `bookclerk-library::control_plane::parse_default_controls_patch`, `parse_user_controls_patch` |
-| `patron_scope_request` | A patron scope an Owner or Administrator sets: the bodies of `PUT /api/users/default-scope` and `PUT /api/users/{id}/scope` | `bookclerk-library::control_plane::parse_default_scope_request`, `parse_user_scope_request` |
+| `instance_config` | A plugin instance's settings, table rows included: the `settings` object of `PUT /api/config/plugin-instances/{id}/config` and the row text of `bookclerk plugins config set` | `bookclerk-control-plane::PluginInstanceConfigV1::validate`, `parse_setting_text` |
+| `job_cap_request` | A branch's job cap for one library, the body of `POST /api/config/join/capacity` | `bookclerk-control-plane::parse_job_cap_request` |
+| `sharing_request` | A branch's sharing and work settings for one library, the body of `POST /api/config/join/sharing` | `bookclerk-control-plane::parse_sharing_request` |
+| `branch_request` | An interlibrary request, the body of `POST /api/branch-requests`, and a request that the library download a book it holds, the body of `POST /api/download-requests` | `bookclerk-control-plane::parse_branch_request`, `parse_download_request` |
+| `members_books_request` | A library operator's "Acquire all of this branch's members' books" choice, the body of `PUT /api/config/branches/members-books` | `bookclerk-control-plane::parse_members_books_request` |
+| `upload_manifest` | What a patron sends to start and fill an upload: the body of `POST /api/uploads` and the `Upload-Offset` header of each `PATCH /api/uploads/{id}/files/{member_no}` | `bookclerk-control-plane::parse_upload_manifest`, `parse_upload_offset` |
+| `member_controls_request` | Member controls an Owner or Administrator changes: the bodies of `PATCH /api/users/default-controls` and `PATCH /api/users/{id}/controls` | `bookclerk-control-plane::parse_default_controls_patch`, `parse_user_controls_patch` |
+| `patron_scope_request` | A patron scope an Owner or Administrator sets: the bodies of `PUT /api/users/default-scope` and `PUT /api/users/{id}/scope` | `bookclerk-library::config_documents::parse_default_scope_request`, `parse_user_scope_request` |
 | `chapter_request` | An Administrator's chapter list for an edition or the claim to pin, the bodies of `PUT /api/library/editions/{id}/chapters` and `PUT /api/library/editions/{id}/chapters/pin` | `bookclerk-library::parse_chapter_edit_request`, `parse_chapter_pin_request` |
 | `work_split_request` | An Administrator's choice of expressions to move out of a wrongly merged work, the body of `POST /api/library/works/{id}/split` | `bookclerk-library::parse_work_split_request` |
 | `playback_request` | What a player sends the playback routes: the bodies of `POST /api/playback/sessions`, `.../{id}/sync` and `.../close`, `PUT /api/playback/progress/{edition_id}`, `POST /api/library/editions/{id}/bookmarks` and `PUT /api/playback/bookmarks/{id}`, the `cursor` of `GET /api/playback/progress`, and the path of `GET /api/playback/sessions/{id}/tracks/{n}` | `bookclerk-library::parse_playback_sync_request`, `parse_progress_cursor`, `parse_open_session_request`, `parse_progress_edit_request`, `parse_new_bookmark_request`, `parse_bookmark_edit_request`, `parse_track_path` |
@@ -148,8 +148,8 @@ boundary extends it.
 | `preferences_request` | What a signed-in caller sends `PATCH /api/preferences`: the views, sorts, language, theme, shelf and store lists and My Taste chart | `bookclerk-library::parse_preferences_patch` (the route reads the same type with the JSON extractor) |
 | `follow_request` | What a patron sends the follow routes: the bodies of `PUT /api/follows/{kind}/{id}` and `POST /api/series/{id}/wish`, and the id in their paths (also of `DELETE /api/follows/{kind}/{id}`) | `bookclerk-library::parse_follow_request`, `parse_series_wish_request`, `FollowEntityId::parse` (the routes read the same request types with the JSON extractor) |
 | `work_tags_request` | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags` | `bookclerk-library::parse_work_tags_request` |
-| `collections_request` | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document | `bookclerk-library::control_plane::parse_collections_request` |
-| `connections_request` | A branch Owner's store connections to add to one library, or one to disconnect: the bodies of `POST /api/config/join/connections` and `POST /api/config/join/connections/disconnect` | `bookclerk-library::control_plane::parse_add_connections_request`, `parse_disconnect_request` |
+| `collections_request` | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document | `bookclerk-library::config_documents::parse_collections_request` |
+| `connections_request` | A branch Owner's store connections to add to one library, or one to disconnect: the bodies of `POST /api/config/join/connections` and `POST /api/config/join/connections/disconnect` | `bookclerk-control-plane::parse_add_connections_request`, `parse_disconnect_request` |
 | `account_mail_request` | Account mail's notifier, the body of `PUT /api/notifications/account-mail`, and the token of a verification link, the body of `POST /api/auth/verify-email` | `bookclerk-library::notifications::parse_account_mail_settings`, `parse_verify_email_request` (the routes read the same request types with the JSON extractor) |
 | `password_reset_request` | Self-service password reset and recovery: the address from `POST /api/auth/password-reset`, a link's token from `/check` and `/passkey`, the finish body from `/finish`, the recovery body from `/recovery`, a cancel link's token from `POST /api/auth/recovery/cancel`, and the Owner's waits from `PUT /api/auth/recovery-policy` | `bookclerk-library::notifications::parse_password_reset_ask`, `parse_password_reset_link`, `parse_password_reset_finish`, `parse_password_reset_recovery`, `parse_recovery_cancel`, `parse_recovery_policy` (the routes read the same request types with the JSON extractor) |
 | `pace_request` | A person's pace for one of their store accounts, the body of `POST /api/portal/sources/{source}/connections/{account_id}/pace` | `bookclerk-library::pacing::parse_pace_request` |
@@ -876,7 +876,7 @@ only that. The others check:
   series and product ID fields. The search oracle uses the browser's
   expression with ECMAScript whitespace. It compares matching works and
   one-result pages against an independent scan of the fixture columns.
-  The Library replays the same target and verifies the expected work sets
+  The control plane replays the same target and verifies the expected work sets
   recorded in the named search seeds.
 - **`local_wake_request`**: the input is the request body, which any
   direct loopback caller can send (the route's JSON extractor reads it
@@ -1186,7 +1186,7 @@ only that. The others check:
   instance's plugin) is linked to that
   Member, checked against the oracle's own model rather than the planner's
   queries. A refusal is `Forbidden` or `Invalid`. The shared oracle is
-  `fuzz/oracles/plan_authz.rs`, replayed from `bookclerk-library`.
+  `fuzz/oracles/plan_authz.rs`, replayed from `bookclerk-control-plane`.
 - **`clerk_authorization`**: reads the header value byte by byte. It
   yields a token exactly when it is the scheme `Bookclerk-Clerk` in any
   ASCII case, one space, and 43 characters from `A-Z`, `a-z`, `0-9`, `-`
@@ -1323,13 +1323,13 @@ only that. The others check:
   oracle's own reading of `|`, `\|` and `\\` and accepted exactly when its
   cells fit their columns and name `library`, giving one row of exactly
   those cells. The shared oracle is `fuzz/oracles/instance_config.rs`,
-  replayed from `bookclerk-library`.
+  replayed from `bookclerk-control-plane`.
 - **`job_cap_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with no repeated keys and no keys
   besides `library_id` (a string) and `max_jobs` (`null` or a whole number
   from 0 to 16), both present; the parser then returns the trimmed id and
   that cap, and otherwise refuses it as `Invalid`. The shared oracle is
-  `fuzz/oracles/job_cap_request.rs`, replayed from `bookclerk-library`.
+  `fuzz/oracles/job_cap_request.rs`, replayed from `bookclerk-control-plane`.
 - **`branch_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with no repeated keys and no keys
   besides `work_id` (a string, required) and `node_id` (absent, `null` or
@@ -1340,7 +1340,7 @@ only that. The others check:
   the same bytes: it accepts exactly the bodies the branch request parser
   accepts that have no `node_id` key at all, with the same trimmed work
   id, and refuses the rest as `Invalid`. The shared oracle is
-  `fuzz/oracles/branch_request.rs`, replayed from `bookclerk-library`.
+  `fuzz/oracles/branch_request.rs`, replayed from `bookclerk-control-plane`.
 - **`title_meta_fill`**: the first byte declares `detailByProductId` and
   `detailByIsbn` for four fake stores; the rest is the query body, read as
   untyped JSON. An object body is served exactly when its known fields
@@ -1370,7 +1370,7 @@ only that. The others check:
   `_` and `-`. The parser then returns that trimmed id and the boolean,
   and otherwise refuses it as `Invalid`. The shared oracle is
   `fuzz/oracles/members_books_request.rs`, replayed from
-  `bookclerk-library`.
+  `bookclerk-control-plane`.
 - **`upload_manifest`**: the first byte picks the input (`m` for a
   manifest, `o` for an `Upload-Offset` value). A manifest is accepted
   exactly when it is JSON with no repeated keys holding `files` (an object
@@ -1383,7 +1383,7 @@ only that. The others check:
   `.`, `..` or empty component, a backslash or a NUL. An offset is
   accepted exactly when it is 1 to 19 ASCII digits that fit `i64`. The
   shared oracle is `fuzz/oracles/upload_manifest.rs`, replayed from
-  `bookclerk-library`.
+  `bookclerk-control-plane`.
 - **`member_controls_request`**: the first byte picks the body (`d` for
   the default, `u` for a patron's overrides) and the oracle reads the rest
   as an untyped JSON value. Each body is accepted exactly when it is one
@@ -1394,7 +1394,7 @@ only that. The others check:
   string `on`, `off` or `default`, or `null`. A control left out or `null`
   is not changed. The parser then returns exactly those changes, and
   otherwise refuses the body as `Invalid`. The shared oracle is `fuzz/oracles/member_controls_request.rs`,
-  replayed from `bookclerk-library`.
+  replayed from `bookclerk-control-plane`.
 - **`patron_scope_request`**: the first byte picks the body (`d` for the
   default scope, `u` for a user's) and the oracle reads the rest as an
   untyped JSON value. A scope is accepted exactly when it is one object
@@ -1574,7 +1574,7 @@ only that. The others check:
   boolean. The parser then returns the trimmed id and those values, with
   an absent or `null` setting left unset (kept as stored) rather than read
   as `false`, and otherwise refuses it as `Invalid`. The shared oracle is
-  `fuzz/oracles/sharing_request.rs`, replayed from `bookclerk-library`.
+  `fuzz/oracles/sharing_request.rs`, replayed from `bookclerk-control-plane`.
 - **`connections_request`**: feeds each input to both parsers and reads it
   as an untyped JSON value. An add body is accepted exactly when it is one
   object with no repeated keys anywhere and only `library_id` (a string)
@@ -1585,7 +1585,7 @@ only that. The others check:
   `plugin_key` and `account_id`, and `everywhere` absent (read as `false`)
   or a boolean, and nothing else. Anything else is refused as `Invalid`.
   The shared oracle is `fuzz/oracles/connections_request.rs`, replayed
-  from `bookclerk-library`.
+  from `bookclerk-control-plane`.
 - **`pace_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with no repeated keys and no keys
   besides `mode`, `downloads_per_day`, `min_gap_seconds` and

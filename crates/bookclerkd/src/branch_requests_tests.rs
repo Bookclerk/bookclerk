@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::Request;
 use axum::routing::post;
-use bookclerk_library::control_plane::{ask_branches, pending_questions, record_answers};
+use bookclerk_control_plane::{ask_branches, pending_questions, record_answers};
 use bookclerk_library::entities::{node_credentials, nodes};
 use bookclerk_library::{JobKind, JobState, NewBook, UserRole};
 use bookclerk_node_proto::{Availability, CatalogMetadata, LookupAnswer, LookupEdition};

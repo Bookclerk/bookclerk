@@ -51,12 +51,12 @@ use super::library_model::{find_chunked, find_chunked_paged};
 use super::taste_inputs::{taste_input_bump_when, TasteInputKey};
 use super::write_batches::WriteBatches;
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{
     editions, expressions, store_listings, taste_row_marks, taste_work_row_parts, taste_work_rows,
 };
 use crate::error::Result;
 use crate::models::TasteTitle;
+use crate::store_support::batch;
 
 /// Layout of `taste_work_rows` this binary writes. A library whose rows
 /// have no finished build of this layout reads its titles from the model
@@ -211,7 +211,7 @@ pub(crate) struct ReadRows {
 impl LibraryStore {
     /// Bytes per piece of a stored title on this store's database plugin.
     fn taste_row_piece_bytes(&self) -> usize {
-        crate::control_plane::chunk_bytes(self.db_capabilities())
+        crate::store_support::chunk_bytes(self.db_capabilities())
             .saturating_sub(PIECE_HEADROOM)
             .max(PIECE_FLOOR)
     }
@@ -426,7 +426,7 @@ impl LibraryStore {
                     }
                 }
                 Some((body, digest)) => {
-                    let cut = crate::control_plane::cut_text(body, width);
+                    let cut = crate::store_support::json::cut(body, width);
                     group.extend(taste_input_bump_when(
                         TasteInputKey::Held,
                         "EXISTS (SELECT 1 FROM taste_work_rows \

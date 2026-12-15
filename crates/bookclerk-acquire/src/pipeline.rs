@@ -2101,7 +2101,7 @@ async fn stored_companions(
     };
     let mut held = Vec::with_capacity(present.len());
     for (id, _) in present {
-        let files = bookclerk_library::control_plane::stored_copy_files(
+        let files = bookclerk_control_plane::stored_copy_files(
             library,
             owner.id(),
             id.as_str(),

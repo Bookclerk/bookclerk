@@ -39,7 +39,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     forwardable_branch_title, forwardable_branch_title_keys_page, load_library_link,
     set_library_link_ancestry, ForwardableBranchKey, ForwardableBranchTitle, OwnerShareFilter,
     FORWARDABLE_KEYS_MAX_PAGE,
@@ -1029,7 +1029,7 @@ impl<S: BranchShelf> CatalogSync<S> {
             return Ok(());
         }
         let edition_id = edition_id.context("the title's edition is not recorded here")?;
-        let stored = bookclerk_library::control_plane::stored_copy_files(
+        let stored = bookclerk_control_plane::stored_copy_files(
             &self.library,
             edition_id,
             shelf_id,

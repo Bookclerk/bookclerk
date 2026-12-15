@@ -513,7 +513,7 @@ they are read from the caller's own `user_work_tags` and
 | QueueFull | 429 | `pending + running >= jobs.max_pending` |
 | Unroutable | 409 | `error: "unroutable"`: the job's required instances share no node (see job routing below); no row is written |
 
-A scan goes through the scan planner first (`control_plane::plan_scan`).
+A scan goes through the scan planner first (`bookclerk_control_plane::plan_scan`).
 An operator, an Owner, an Administrator, or the scheduler scanning every
 account gets one `scan` job per scan-enabled account id, so the response
 also carries `job_ids` (200 when any was accepted, 409 when all were
@@ -553,7 +553,7 @@ an unknown `resource_class`, or an unsupported envelope version as
 
 Every scan and acquire is admitted through a planner, whoever asks:
 
-- **Scan** (`control_plane::plan_scan`): operator authority, an Owner or an
+- **Scan** (`bookclerk_control_plane::plan_scan`): operator authority, an Owner or an
   Administrator scanning every account gets one job per scan-enabled
   account; anyone else only the accounts they own (see the control-plane
   ADR, *Per-item trust and the scan planner*). A scan-all job names its
@@ -564,7 +564,7 @@ Every scan and acquire is admitted through a planner, whoever asks:
   the same exact way. An id that
   exists on two plugins gets one job when every row is scan-enabled, and
   otherwise one job pinned to each enabled row's default instance.
-- **Acquire** (`control_plane::plan_acquire`): each named title id
+- **Acquire** (`bookclerk_control_plane::plan_acquire`): each named title id
   (`titles`, UUID, ASIN, ISBN or product id) becomes its own job, so each
   can go to any node trusted with it. Operator authority, an Owner or an
   Administrator acquiring everything gets one unsplit job; a title they name
@@ -852,7 +852,7 @@ holds across plugin instances and every node of the cluster.
   counted, nor is a title no destination takes or one the
   store refused with `rateLimited`. A title a Host downloaded for a
   hand-started acquire is recorded in the same batch that commits its
-  upload on the owner (`control_plane::commit_upload`), so the two never
+  upload on the owner (`bookclerk_control_plane::commit_upload`), so the two never
   part, and once per upload however often the commit is repeated. A ledger write that fails is retried, and a paced
   run that still cannot record a download holds that account rather than
   download past a budget it cannot count; the job fails if rows are still
@@ -861,7 +861,7 @@ holds across plugin instances and every node of the cluster.
   older than two days are pruned when the account records its next
   download.
 - **Where it runs.** A paced acquire is claimed only by a node that holds
-  the library database (`control_plane::claimant_may_run`), like a forced
+  the library database (`bookclerk_control_plane::claimant_may_run`), like a forced
   or PDF-only one: a Host runs handed acquires without the library, so it
   could not check the pace.
 - **Changing the pace.** Setting an account's pace or clearing its pause
@@ -893,7 +893,7 @@ its dedup key.
 Every daemon sharing the database runs workers, so a job must say what the
 node that runs it needs. At admission the daemon records
 `JobPayload.requires`: the plugin instance ids the claiming node must run
-(`control_plane::resolve_job_requirements`).
+(`bookclerk_control_plane::resolve_job_requirements`).
 
 - A job pinned to an instance (`plugin_instance_id`) requires it, when some
   node has a deployment of it that should run. A pin to an instance deployed
@@ -910,7 +910,7 @@ node that runs it needs. At admission the daemon records
 - An acquire also prefers the metadata providers (plugins whose manifest
   exports the `metadata` entrypoint, such as `audnexus`), because its
   plain-audio overlay asks only the providers on the node that runs it
-  (`control_plane::prefer_metadata_providers`). Each deployed provider
+  (`bookclerk_control_plane::prefer_metadata_providers`). Each deployed provider
   instance is added when some node runs it, with the guest up, together
   with everything already required. One that fits on no such node (it is
   down, or deployed only where the outputs are not) is left out, and the
@@ -925,12 +925,12 @@ node that runs it needs. At admission the daemon records
   `plugin_copy`) has no requirements and is claimable on any node.
 
 The required instances must share a node where all of them are deployed to
-run (`control_plane::common_deployment_nodes`); otherwise admission refuses
+run (`bookclerk_control_plane::common_deployment_nodes`); otherwise admission refuses
 the job with a conflict (HTTP 409 `unroutable`) instead of leaving a row no
 node can ever claim.
 Required instances are never dropped to make a node fit.
 
-The daemon's worker claims through `control_plane::claim_routed_job`: it
+The daemon's worker claims through `bookclerk_control_plane::claim_routed_job`: it
 pages through the ready pending jobs of its class, best first (16 per page,
 keyset-ordered by priority, `created_at`, id, until it claims one or the rows
 run out, so jobs this node cannot run never hide runnable ones behind them),
@@ -951,7 +951,7 @@ sweep below.
 Deployments keep moving after a job is queued: a `local` output is deployed
 or retired, or the scheduler moves a replica. Each daemon runs a sweep loop
 (`bookclerkd` `requirements_sweep`, rules in
-`control_plane::sweep_job_requirements`), but only the holder of the
+`bookclerk_control_plane::sweep_job_requirements`), but only the holder of the
 `jobs:requirements-sweep` library lease (90 s, renewed every pass) sweeps.
 A pass runs every 30 s, on a deployment or install wakeup on this node, and
 after a scheduler pass that moved replicas. A wakeup waits until wakeups have
@@ -1010,12 +1010,12 @@ instance, and only for a job that got past the trust, filter and
 requirement checks.
 
 Before requirements and permits, the routed claim filters candidates
-through the trust predicate (`control_plane::trust`). The daemon's own
+through the trust predicate (`bookclerk_control_plane::trust`). The daemon's own
 worker holds the database and is trusted with every job. A Branch node
 (H-4) owned by a user who is not an Owner or Administrator may claim only
 a scan or acquire of a named account linked to that user; a scan-all, any
 pinned or instance-bound job, listen sync, integration scans, and plugin
-copies are refused to it. `control_plane::handoff_routed_job` repeats the
+copies are refused to it. `bookclerk_control_plane::handoff_routed_job` repeats the
 check before a job's secrets would be handed over and, if the node lost
 that trust, returns the job to `pending` without spending an attempt. It
 also hands nothing over unless the claim still owns the job's running,
@@ -1037,7 +1037,7 @@ things are counted library-wide. A semaphore `name` with limit `N` is the
 `library_leases` rows `sem:<name>#0` … `sem:<name>#<N-1>`; a permit is one
 of those slot leases (holder, fencing token, expiry), taken with the same
 fenced compare-and-swap as the scheduler lease
-(`control_plane::semaphore`). Only slots below the limit are taken, so no
+(`bookclerk_control_plane::semaphore`). Only slots below the limit are taken, so no
 more than `N` permits are live at once. A routed claim takes, all or none,
 one permit of:
 

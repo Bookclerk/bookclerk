@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument as _;
 
-use bookclerk_library::control_plane::ScanRequester;
+use bookclerk_control_plane::ScanRequester;
 use bookclerk_library::JobTrigger;
 use tracing::{info, warn};
 

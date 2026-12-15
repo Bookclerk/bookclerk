@@ -509,7 +509,7 @@ pub(crate) async fn run_search_index_rebuild(
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
     let files_dir = state.config.read().await.paths().files_dir.clone();
-    let this_node = bookclerk_library::control_plane::load_or_create_node_identity(&files_dir)
+    let this_node = bookclerk_control_plane::load_or_create_node_identity(&files_dir)
         .context("node identity")?
         .node_id;
     match payload.node_id.as_deref() {
@@ -590,7 +590,7 @@ mod tests {
         assert!(!is_search_consumer_id(
             crate::discover_events::DISCOVER_CONSUMER_ID
         ));
-        assert!(!bookclerk_library::control_plane::is_node_consumer_id(&a));
+        assert!(!bookclerk_control_plane::is_node_consumer_id(&a));
         assert!(bookclerk_plugin_catalog::PluginKey::parse(&a).is_err());
         let subs = catalog_subscriptions();
         let types: Vec<&str> = subs.iter().map(|s| s.event_type.as_str()).collect();
@@ -814,7 +814,7 @@ mod tests {
         let files = tempfile::tempdir().expect("tempdir");
         let (state, library) = crate::node_api::tests::test_state(&files).await;
         let files_dir = state.config.read().await.paths().files_dir.clone();
-        let node = bookclerk_library::control_plane::load_or_create_node_identity(&files_dir)
+        let node = bookclerk_control_plane::load_or_create_node_identity(&files_dir)
             .expect("identity")
             .node_id;
         library

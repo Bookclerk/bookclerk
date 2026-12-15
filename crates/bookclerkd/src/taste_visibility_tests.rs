@@ -3,8 +3,8 @@
 //! profile only when every work in it is one the patron may see.
 
 use axum::http::header;
+use bookclerk_control_plane::{set_patron_scope, PatronScope, RuleEffect, ScopeField};
 use bookclerk_discover::{AxisDraft, Evidence, ProfileMember, SeedCoverage, SemanticProfile};
-use bookclerk_library::control_plane::{set_patron_scope, PatronScope, RuleEffect, ScopeField};
 use bookclerk_library::{UserRole, VectorSpace};
 
 use super::*;
@@ -104,7 +104,7 @@ async fn work_id(library: &LibraryStore, title: &str) -> String {
 /// `None` returns them to seeing everything.
 async fn hide_genre(library: &LibraryStore, patron: &Patron, genre: Option<&str>) {
     let scope = genre.map(|genre| PatronScope {
-        rules: vec![bookclerk_library::control_plane::ScopeRule {
+        rules: vec![bookclerk_control_plane::ScopeRule {
             field: ScopeField::Genre,
             value: genre.into(),
             effect: RuleEffect::Exclude,

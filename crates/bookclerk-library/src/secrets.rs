@@ -109,7 +109,7 @@ pub mod secret_account_type {
     pub const OPERATOR: &str = "operator";
     /// First-party user secrets (TOTP), purged when that user is deleted.
     pub const USER: &str = "user";
-    /// Secrets owned by one [`crate::control_plane::PluginInstanceId`].
+    /// Secrets owned by one `bookclerk_control_plane::PluginInstanceId`.
     ///
     /// Not purged with store accounts. `account_id` is the instance id.
     pub const PLUGIN_INSTANCE: &str = "plugin_instance";
@@ -234,7 +234,8 @@ fn cache_invalidate_key(key: &SecretCacheKey) {
 }
 
 /// Drops every cached plaintext belonging to an integration account id.
-pub(crate) fn cache_invalidate_account(account_id: &str) {
+#[doc(hidden)]
+pub fn cache_invalidate_account(account_id: &str) {
     if let Ok(mut guard) = plaintext_cache().lock() {
         guard.retain(|k, _| k.account_id != account_id);
     }
@@ -726,7 +727,8 @@ pub async fn upsert_secret_on<C: ConnectionTrait>(
 
 /// Drops the cached plaintext of `record`'s row, for a caller that rewrote
 /// the row without [`upsert_secret_on`] (for example in a host batch).
-pub(crate) fn forget_cached_secret(record: &EncryptedSecretRecord) {
+#[doc(hidden)]
+pub fn forget_cached_secret(record: &EncryptedSecretRecord) {
     cache_invalidate_key(&cache_key_parts(
         &record.kind,
         record.provider.as_deref(),

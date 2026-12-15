@@ -479,7 +479,7 @@ impl LibraryStore {
         survivor: &crate::TitleRequestRecord,
         refine_to: Option<&str>,
     ) -> Result<Fold> {
-        use crate::control_plane::batch;
+        use crate::store_support::batch;
         let open = RequestStatus::Open.as_str();
         let cancelled = RequestStatus::Cancelled.as_str();
         // The cancel's own stamp ties the later statements to it, so a

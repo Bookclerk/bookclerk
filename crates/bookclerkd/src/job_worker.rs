@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::Instrument as _;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     claim_routed_job, release_permits, renew_permits, Claimant, JobClaimLimits, JobClaimRequest,
     RoutedJobClaim, SemaphorePermit,
 };

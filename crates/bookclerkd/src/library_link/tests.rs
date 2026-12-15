@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     ensure_plugin_deployment, load_instance_config, load_library_link, load_library_link_keys,
     load_node_status, load_observation, load_or_create_node_identity, load_remote_plugin_consent,
     mint_enrollment_link, node_queue_name, publish_node_message, replace_instance_config,
@@ -558,9 +558,7 @@ async fn set_store_mode(
     .await
     .unwrap()
     {
-        bookclerk_library::control_plane::InstanceConfigReplace::Applied(document) => {
-            document.revision
-        }
+        bookclerk_control_plane::InstanceConfigReplace::Applied(document) => document.revision,
         other => panic!("config not replaced: {other:?}"),
     }
 }
@@ -613,7 +611,7 @@ async fn observed(
     owner: &LibraryStore,
     deployed: &Deployed,
     node_id: &str,
-) -> Option<bookclerk_library::control_plane::DeploymentObservation> {
+) -> Option<bookclerk_control_plane::DeploymentObservation> {
     load_observation(owner, &deployed.deployment_id, node_id)
         .await
         .unwrap()
@@ -977,7 +975,7 @@ async fn a_wrong_spki_pin_is_refused() {
         matches!(refused, Err(JoinError::Dial(DialError::Tls(_)))),
         "{refused:?}"
     );
-    let links = bookclerk_library::control_plane::list_enrollment_links(
+    let links = bookclerk_control_plane::list_enrollment_links(
         &owner,
         &EnrollmentActor::Operator { id: "test".into() },
     )
@@ -1044,7 +1042,7 @@ async fn an_owner_plugin_runs_only_after_host_consent() {
     let library_id = link.parent_library_id.clone();
     let owner_origin = link.owner_origin.clone();
     let deployed = deploy_store(&owner, owner_files.path(), &node_id).await;
-    let archive_sha = bookclerk_library::control_plane::load_active_version(&owner, PLUGIN)
+    let archive_sha = bookclerk_control_plane::load_active_version(&owner, PLUGIN)
         .await
         .unwrap()
         .unwrap()
@@ -1080,7 +1078,7 @@ async fn an_owner_plugin_runs_only_after_host_consent() {
     assert!(!request.is_approved());
     assert!(handle.consented_plugins().is_empty());
     assert!(
-        bookclerk_library::control_plane::load_artifact_blob(&host, &archive_sha)
+        bookclerk_control_plane::load_artifact_blob(&host, &archive_sha)
             .await
             .unwrap()
             .is_none(),
@@ -1124,7 +1122,7 @@ async fn an_owner_plugin_runs_only_after_host_consent() {
     assert_eq!(secrets["token"], INSTANCE_SECRET);
     assert_eq!(runs[0].credential_accounts, vec!["riley-acct".to_string()]);
     assert!(
-        bookclerk_library::control_plane::load_artifact_blob(&host, &archive_sha)
+        bookclerk_control_plane::load_artifact_blob(&host, &archive_sha)
             .await
             .unwrap()
             .is_some(),
@@ -1206,14 +1204,14 @@ async fn a_transient_fetch_failure_is_retried() {
     let node_id = link.remote_node_id.clone();
     let library_id = link.parent_library_id.clone();
     let deployed = deploy_store(&owner, owner_files.path(), &node_id).await;
-    let archive_sha = bookclerk_library::control_plane::load_active_version(&owner, PLUGIN)
+    let archive_sha = bookclerk_control_plane::load_active_version(&owner, PLUGIN)
         .await
         .unwrap()
         .unwrap()
         .artifacts[0]
         .archive_sha256
         .clone();
-    let archive = bookclerk_library::control_plane::load_artifact_blob(&owner, &archive_sha)
+    let archive = bookclerk_control_plane::load_artifact_blob(&owner, &archive_sha)
         .await
         .unwrap()
         .unwrap();
@@ -1244,7 +1242,7 @@ async fn a_transient_fetch_failure_is_retried() {
     .await;
     assert!(handle.consented_plugins().is_empty());
 
-    bookclerk_library::control_plane::put_artifact_blob(&owner, &archive)
+    bookclerk_control_plane::put_artifact_blob(&owner, &archive)
         .await
         .unwrap();
     eventually("the retried fetch to make the plugin claimable", || async {
@@ -1378,7 +1376,7 @@ async fn an_operator_cancel_is_never_reported_as_success() {
 mod results_and_uploads {
     use std::path::{Path, PathBuf};
 
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         authorize_upload, claim_remote_job, grant_copy_offer, JobClaimLimits, RemoteClaimSettings,
         UploadGrant,
     };
@@ -3013,7 +3011,7 @@ mod results_and_uploads {
         let imported = Arc::clone(&guests.imported);
         // The branch's operator turns on "Download for other members"; the
         // link's consent check tells the running client.
-        bookclerk_library::control_plane::set_library_link_work(
+        bookclerk_control_plane::set_library_link_work(
             &world.host,
             &world.link.parent_library_id,
             true,
@@ -3417,9 +3415,9 @@ mod results_and_uploads {
     async fn exclude_account(store: &LibraryStore, instance: &str, account: &str) {
         use bookclerk_config::{DestinationFilter, FilterEffect, FilterField, FilterRule};
 
-        bookclerk_library::control_plane::set_destination_filter(
+        bookclerk_control_plane::set_destination_filter(
             store,
-            &bookclerk_library::control_plane::ConfigActor::Operator {
+            &bookclerk_control_plane::ConfigActor::Operator {
                 id: "operator:test".into(),
             },
             instance,
@@ -3849,11 +3847,10 @@ mod results_and_uploads {
         assert_eq!(claim.job.id, job_id);
         let payload = vec![7u8; 4 << 20];
         let file = local_file("Author/Title t1/t1.m4b", &payload);
-        let owner_node = bookclerk_library::control_plane::load_or_create_node_identity(
-            world.owner_files.path(),
-        )
-        .unwrap()
-        .node_id;
+        let owner_node =
+            bookclerk_control_plane::load_or_create_node_identity(world.owner_files.path())
+                .unwrap()
+                .node_id;
         let UploadGrant::Granted {
             upload_id, token, ..
         } = grant_copy_offer(
@@ -4109,7 +4106,7 @@ mod results_and_uploads {
 
     /// The owner's own node id.
     fn shared_node_id(world: &Linked) -> String {
-        bookclerk_library::control_plane::load_or_create_node_identity(world.owner_files.path())
+        bookclerk_control_plane::load_or_create_node_identity(world.owner_files.path())
             .unwrap()
             .node_id
     }
@@ -4345,7 +4342,7 @@ mod results_and_uploads {
             "the swept upload's file is deleted: {:?}",
             files_under(&staging_root(&world))
         );
-        let session = bookclerk_library::control_plane::load_upload(&world.owner, &upload_id)
+        let session = bookclerk_control_plane::load_upload(&world.owner, &upload_id)
             .await
             .unwrap()
             .unwrap();
@@ -4375,7 +4372,7 @@ mod results_and_uploads {
         let (upload_id, token) = granted_t1(&world, owner_out.path(), &files, 60).await;
         let first = put_raw(world.addr, &upload_id, &token, 0, b"audio").await;
         assert!(first.starts_with("HTTP/1.1 200"), "{first}");
-        let aborted = bookclerk_library::control_plane::abort_upload(&world.owner, &upload_id)
+        let aborted = bookclerk_control_plane::abort_upload(&world.owner, &upload_id)
             .await
             .unwrap()
             .unwrap();
@@ -4392,7 +4389,7 @@ mod results_and_uploads {
             "the receiving node deleted its copy: {:?}",
             files_under(&staging_root(&world))
         );
-        let session = bookclerk_library::control_plane::load_upload(&world.owner, &upload_id)
+        let session = bookclerk_control_plane::load_upload(&world.owner, &upload_id)
             .await
             .unwrap()
             .unwrap();
@@ -4547,11 +4544,7 @@ mod results_and_uploads {
         fence: i64,
         book_uuid: &str,
         files: &[OfferedFile],
-    ) -> (
-        String,
-        String,
-        Vec<bookclerk_library::control_plane::UploadSession>,
-    ) {
+    ) -> (String, String, Vec<bookclerk_control_plane::UploadSession>) {
         match grant_copy_offer(
             &world.owner,
             &world.link.remote_node_id,
@@ -5181,9 +5174,7 @@ mod results_and_uploads {
     #[tokio::test]
     async fn an_acquire_is_offered_the_librarys_copy_only_while_the_link_keeps_copies() {
         use bookclerk_acquire::{LibraryCopies as _, LibraryCopyListing};
-        use bookclerk_library::control_plane::{
-            books_imported_from_link, set_library_link_keep_copies,
-        };
+        use bookclerk_control_plane::{books_imported_from_link, set_library_link_keep_copies};
         use sea_orm::ConnectionTrait as _;
 
         use super::super::library_copies::LinkCopies;
@@ -5707,15 +5698,15 @@ async fn leaving_stops_the_running_client() {
     let _owner = crate::node_api::tests::test_state(&owner_files).await;
     let host_files = tempfile::tempdir().unwrap();
     let host = host_store(host_files.path()).await;
-    bookclerk_library::control_plane::record_library_link(
+    bookclerk_control_plane::record_library_link(
         &host,
-        &bookclerk_library::control_plane::NewLibraryLink {
+        &bookclerk_control_plane::NewLibraryLink {
             parent_library_id: "library-leave".into(),
             owner_origin: "https://owner.example".into(),
             remote_node_id: "node-leave".into(),
             spki_pin: None,
         },
-        &bookclerk_library::control_plane::LibraryLinkKeys::generate(),
+        &bookclerk_control_plane::LibraryLinkKeys::generate(),
     )
     .await
     .unwrap();
@@ -5758,7 +5749,7 @@ async fn leaving_stops_the_running_client() {
             .is_err(),
         "an active link keeps its client"
     );
-    bookclerk_library::control_plane::leave_library_link(&host, "library-leave", None)
+    bookclerk_control_plane::leave_library_link(&host, "library-leave", None)
         .await
         .unwrap()
         .expect("the link");
@@ -5779,14 +5770,14 @@ async fn a_rejoin_as_another_node_stops_the_previous_client() {
     let _owner = crate::node_api::tests::test_state(&owner_files).await;
     let host_files = tempfile::tempdir().unwrap();
     let host = host_store(host_files.path()).await;
-    let enroll = |node: &str| bookclerk_library::control_plane::NewLibraryLink {
+    let enroll = |node: &str| bookclerk_control_plane::NewLibraryLink {
         parent_library_id: "library-rejoin".into(),
         owner_origin: "https://owner.example".into(),
         remote_node_id: node.into(),
         spki_pin: None,
     };
-    let keys = bookclerk_library::control_plane::LibraryLinkKeys::generate;
-    bookclerk_library::control_plane::record_library_link(&host, &enroll("node-old"), &keys())
+    let keys = bookclerk_control_plane::LibraryLinkKeys::generate;
+    bookclerk_control_plane::record_library_link(&host, &enroll("node-old"), &keys())
         .await
         .unwrap();
 
@@ -5806,7 +5797,7 @@ async fn a_rejoin_as_another_node_stops_the_previous_client() {
             .is_err(),
         "the link as enrolled keeps its client"
     );
-    bookclerk_library::control_plane::record_library_link(&host, &enroll("node-new"), &keys())
+    bookclerk_control_plane::record_library_link(&host, &enroll("node-new"), &keys())
         .await
         .unwrap();
     tokio::time::timeout(super::consent::CONSENT_POLL * 3, stopped.changed())
@@ -5821,21 +5812,21 @@ async fn a_rejoin_as_another_node_stops_the_previous_client() {
 /// client, so the two never dial the parent as the same node at once.
 #[tokio::test]
 async fn a_lost_dial_lease_stops_the_client() {
-    use bookclerk_library::control_plane::{acquire_lease, release_lease};
+    use bookclerk_control_plane::{acquire_lease, release_lease};
     let _dek = crate::auth::tests::process_dek_lock().await;
     let owner_files = tempfile::tempdir().unwrap();
     let _owner = crate::node_api::tests::test_state(&owner_files).await;
     let host_files = tempfile::tempdir().unwrap();
     let host = host_store(host_files.path()).await;
-    bookclerk_library::control_plane::record_library_link(
+    bookclerk_control_plane::record_library_link(
         &host,
-        &bookclerk_library::control_plane::NewLibraryLink {
+        &bookclerk_control_plane::NewLibraryLink {
             parent_library_id: "library-lease".into(),
             owner_origin: "https://owner.example".into(),
             remote_node_id: "node-lease".into(),
             spki_pin: None,
         },
-        &bookclerk_library::control_plane::LibraryLinkKeys::generate(),
+        &bookclerk_control_plane::LibraryLinkKeys::generate(),
     )
     .await
     .unwrap();
@@ -5881,7 +5872,7 @@ async fn a_lost_dial_lease_stops_the_client() {
 /// install holds is not dialed, and is dialed once that lease is free.
 #[tokio::test]
 async fn a_link_a_sibling_dials_is_not_dialed_twice() {
-    use bookclerk_library::control_plane::{acquire_lease, release_lease};
+    use bookclerk_control_plane::{acquire_lease, release_lease};
     let _dek = crate::auth::tests::process_dek_lock().await;
     let owner_files = tempfile::tempdir().unwrap();
     let host_files = tempfile::tempdir().unwrap();
@@ -6023,7 +6014,7 @@ fn a_deferred_purge_is_cancelled_when_its_store_stops() {
 /// swapped out deletes nothing.
 #[tokio::test]
 async fn departed_libraries_lose_their_plugin_state() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         leave_library_link, list_library_links, record_library_link, LibraryLinkKeys,
         NewLibraryLink,
     };
@@ -6142,7 +6133,7 @@ async fn a_branch_that_keeps_no_copies_still_runs_its_librarys_work() {
     .await;
 
     assert!(
-        bookclerk_library::control_plane::set_library_link_keep_copies(&host, &library_id, false)
+        bookclerk_control_plane::set_library_link_keep_copies(&host, &library_id, false)
             .await
             .unwrap()
     );
