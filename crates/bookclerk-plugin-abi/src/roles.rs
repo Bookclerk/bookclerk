@@ -1156,8 +1156,8 @@ pub trait MetadataProvider {
 
     /// Free-licensed text about the work `params.identifiers` name, such as
     /// an encyclopedia article's plot summary, in the asked languages. The
-    /// host embeds it into the work's narrative vector and keeps only the
-    /// vector, the source URL and the revision.
+    /// host embeds it into the work's narrative vector and keeps the text
+    /// with its title, source URL, revision and licence.
     ///
     /// # Errors
     ///

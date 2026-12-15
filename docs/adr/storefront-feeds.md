@@ -73,9 +73,10 @@ Constraints:
    asks by the work's identifiers and the library's languages, never by
    title, through a queue (`work_passages` and the `passage_lookup`
    job). It embeds the text into the work's narrative vector, folds that
-   into the work's vector, and keeps only the source: provider,
-   language, page, revision and licence. The text itself is never
-   stored. A changed revision is embedded again at the next refresh.
+   into the work's vector, and keeps the text with its source: provider,
+   language, page, revision and licence, which a share-alike licence asks
+   to be shown wherever the text is. A changed revision is embedded and
+   stored again at the next refresh.
 
 ## Consequences
 
@@ -100,5 +101,5 @@ Constraints:
   in a first-party plugin is a setting the operator turns on.
 - Plot summaries reach a work as far as Wikidata links its ISBNs or
   Open Library ids to an article. Their text is CC BY-SA, so the host
-  keeps the page and revision it came from for the credit line, and
-  stores no copy of the text.
+  keeps it only together with its title, page, revision and licence,
+  which any place that shows it must credit.
