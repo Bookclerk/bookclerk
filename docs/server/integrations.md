@@ -216,18 +216,20 @@ like when it last sent it, in its own `LISTENING_STATE` database:
 API coverage notes:
 [`crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md`](../../crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md).
 
-## Open Library and Audnexus
+## Open Library, Audnexus and Hardcover
 
-Two optional **metadata providers** ship as plugins: `openlibrary`
-(book records from [Open Library](https://openlibrary.org)) and `audnexus`
-(audiobook records and chapter layouts from [Audnexus](https://audnex.us)).
-They describe what those public catalogs say about a book; they never
-change your library on their own.
+Three optional **metadata providers** ship as plugins: `openlibrary`
+(book records from [Open Library](https://openlibrary.org)), `audnexus`
+(audiobook records and chapter layouts from [Audnexus](https://audnex.us))
+and `hardcover` (book, ebook and audiobook records from
+[Hardcover](https://hardcover.app)). They describe what those catalogs say
+about a book; they never change your library on their own.
 
 | Plugin | Answers | Reaches |
 | --- | --- | --- |
 | `openlibrary` | Lookups by Open Library edition id, work id or ISBN; searches by title and author | `openlibrary.org` |
 | `audnexus` | Lookups and chapter layouts by ASIN | `api.audnex.us` |
+| `hardcover` | Lookups by ISBN or ASIN; searches by title and author; a book's other editions | `api.hardcover.app` |
 
 Bookclerk asks every deployed metadata provider, in turn, when it:
 
@@ -276,14 +278,33 @@ To turn one on:
    bookclerk plugins config set openlibrary contact_email you@example.com
    ```
 
-3. Deploy it:
+3. For Hardcover, store an API token. Hardcover's API answers only
+   signed-in requests, and each one runs as the Hardcover account that
+   owns the token. Copy a token from hardcover.app under **Account**, then
+   **API Access**, and seal it (the value is read from standard input):
+
+   ```sh
+   bookclerk plugins config set hardcover api_key --secret
+   ```
+
+   Without a token the plugin still starts, its health check says the key
+   is missing, and every lookup fails as unauthorized.
+
+4. Deploy it:
 
    ```sh
    bookclerk plugins deploy openlibrary
    ```
 
-Each call makes at most one request to Open Library, or one per ASIN (up
-to five) to Audnexus. Their health checks make no request at all.
+Each call makes at most one request to Open Library or Hardcover, or one
+per ASIN (up to five) to Audnexus. Their health checks make no request at
+all. Hardcover limits how many requests each token makes; when it asks
+Bookclerk to slow down, the call fails as rate limited and is tried again
+later.
+
+> [!NOTE]
+> Hardcover's API terms forbid using its data to train large language
+> models that are published or used commercially.
 
 ## Cover images and samples
 

@@ -96,6 +96,7 @@ TYPESCRIPT_DIRS = (
     "crates/bookclerk-plugins/optional/media-download",
     "crates/bookclerk-plugins/optional/metadata-audnexus",
     "crates/bookclerk-plugins/optional/metadata-files",
+    "crates/bookclerk-plugins/optional/metadata-hardcover",
     "crates/bookclerk-plugins/optional/metadata-openlibrary",
     "crates/bookclerk-plugins/optional/notifier-email",
     "crates/bookclerk-plugins/optional/notifier-webhook",
