@@ -403,20 +403,41 @@ async fn record_held(
                 batch::text(&now),
             ],
         ))?,
-        // Last: the row it adds is what the guard reads.
-        guard_it(batch::exec(
-            "INSERT INTO patron_links (\
+        // Last: the row it adds is what the guard reads. It also needs
+        // the token this batch wrote, so a patron disabled and enabled
+        // again between the two statements gets no link without a token.
+        batch::guarded(
+            batch::exec(
+                "INSERT INTO patron_links (\
                 library_id, user_id, remote_user_id, display_name, state, created_at, updated_at\
              ) VALUES (?, ?, ?, ?, 'active', ?, ?)",
-            vec![
-                batch::text(&link.library_id),
-                batch::int(link.user_id),
-                batch::int(link.remote_user_id),
-                batch::text_opt(link.display_name.as_deref()),
-                batch::text(&now),
-                batch::text(&now),
-            ],
-        ))?,
+                vec![
+                    batch::text(&link.library_id),
+                    batch::int(link.user_id),
+                    batch::int(link.remote_user_id),
+                    batch::text_opt(link.display_name.as_deref()),
+                    batch::text(&now),
+                    batch::text(&now),
+                ],
+            ),
+            &format!(
+                "{guard} AND EXISTS (SELECT 1 FROM encrypted_secrets \
+                 WHERE kind = ? AND provider = ? AND account_type = ? \
+                 AND account_id = ? AND name = ? AND cipher_nonce = ?)"
+            ),
+            &[
+                guard_params.as_slice(),
+                &[
+                    batch::text(&record.kind),
+                    batch::text_opt(record.provider.as_deref()),
+                    batch::text(&record.account_type),
+                    batch::text_opt(record.account_id.as_deref()),
+                    batch::text(&record.name),
+                    batch::blob_opt(record.cipher_nonce.as_deref()),
+                ],
+            ]
+            .concat(),
+        )?,
         // Each statement reads the guard afresh, so a patron disabled
         // between the token and the row leaves a token with no link:
         // take it back in the same batch. A link that is active keeps
