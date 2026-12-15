@@ -7,7 +7,7 @@
 //! fills the tuple with `a` first (#854). Every adapter returns its columns in
 //! order; the order is lost when the host builds the proxy row.
 //!
-//! `crates/bookclerk-library/clippy.toml` disallows the positional readers
+//! `crates/bookclerk-library-schema/clippy.toml` disallows the positional readers
 //! (`Select::into_tuple`, `QueryResult::try_get_by_index`,
 //! `QueryResult::try_get_many_by_index` and their trait forms), so host code
 //! reads by name instead:

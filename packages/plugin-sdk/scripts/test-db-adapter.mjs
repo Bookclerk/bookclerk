@@ -1,6 +1,6 @@
 // Isolate adapter batch runner (`db-adapter.ts`) against a real SQLite
 // engine (`node:sqlite`) and the host's receipt-wrap vector
-// (`crates/bookclerk-library/fixtures/guest_receipt/isolate_adapter.json`).
+// (`crates/bookclerk-library-schema/fixtures/guest_receipt/isolate_adapter.json`).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -11,7 +11,7 @@ const root = dirname(fileURLToPath(import.meta.url));
 const dist = join(root, "../dist");
 const fixture = JSON.parse(
   readFileSync(
-    join(root, "../../../crates/bookclerk-library/fixtures/guest_receipt/isolate_adapter.json"),
+    join(root, "../../../crates/bookclerk-library-schema/fixtures/guest_receipt/isolate_adapter.json"),
     "utf8",
   ),
 );

@@ -12,9 +12,9 @@ use bookclerk_plugin_abi::{
 use sea_orm::DbErr;
 use serde_json::Value as JsonValue;
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 use crate::atomic_ops::DbAtomicResult;
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 use serde_json::json;
 
 use super::{AtomicSelection, CompiledAtomic};
@@ -2924,7 +2924,7 @@ fn plan_lease_next_event_delivery(
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 #[derive(Debug, Clone)]
 /// Rows returned by one statement of an atomic batch reply.
 pub struct BatchStmtResult {
@@ -2932,7 +2932,7 @@ pub struct BatchStmtResult {
     pub rows: Vec<JsonValue>,
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 /// Maps batch rows onto a [`DbAtomicResult`], preferring a prior or final receipt when present.
 pub fn interpret_atomic(plan: &AtomicPlan, results: &[BatchStmtResult]) -> DbAtomicResult {
     if let Some(idx) = plan.prior_receipt_index {
@@ -2973,7 +2973,7 @@ pub fn interpret_atomic(plan: &AtomicPlan, results: &[BatchStmtResult]) -> DbAto
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 /// Decodes a receipt row, flagging an idempotency conflict when `request_hash` differs.
 fn interpret_receipt(
     row: Option<&JsonValue>,
@@ -3008,9 +3008,9 @@ fn interpret_receipt(
     result
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 /// Parses a receipt `payload` cell, accepting JSON objects or a JSON-encoded string.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 fn decode_receipt_payload(value: Option<&JsonValue>) -> Option<JsonValue> {
     match value {
         None | Some(JsonValue::Null) => None,
@@ -3022,7 +3022,7 @@ fn decode_receipt_payload(value: Option<&JsonValue>) -> Option<JsonValue> {
 }
 
 /// Interprets a consume-once `RETURNING` row as empty when missing or already expired.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 fn interpret_consume_once(
     kind: ConsumeOnceKind,
     now: &str,
@@ -3046,7 +3046,7 @@ fn interpret_consume_once(
 }
 
 /// Guest user JSON: `has_password` is derived; the hash itself is never returned.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 fn user_payload(row: &JsonValue) -> JsonValue {
     let has_password = match row.get("password_hash") {
         Some(JsonValue::Null) | None => false,
@@ -3070,7 +3070,7 @@ fn user_payload(row: &JsonValue) -> JsonValue {
 }
 
 /// Guest portal-identity JSON after a successful claim redeem.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 fn identity_payload(row: &JsonValue) -> JsonValue {
     json!({
         "id": row.get("id").cloned().unwrap_or(JsonValue::Null),
@@ -3084,7 +3084,7 @@ fn identity_payload(row: &JsonValue) -> JsonValue {
 }
 
 /// Guest OIDC RP-state JSON (provider, PKCE verifier, nonce, purpose, user).
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 fn oidc_rp_state_payload(row: &JsonValue) -> JsonValue {
     json!({
         "provider_id": row.get("provider_id").cloned().unwrap_or(JsonValue::Null),
@@ -3096,7 +3096,7 @@ fn oidc_rp_state_payload(row: &JsonValue) -> JsonValue {
 }
 
 /// Guest WebAuthn challenge JSON (`user_id` plus opaque `state_json`).
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(feature = "test-support")]
 fn webauthn_challenge_payload(row: &JsonValue) -> JsonValue {
     json!({
         "user_id": row.get("user_id").cloned().unwrap_or(JsonValue::Null),

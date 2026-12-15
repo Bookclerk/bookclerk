@@ -1099,7 +1099,7 @@ mod isolate_adapter_fixture {
         let committed = std::fs::read_to_string(&path).unwrap_or_default();
         assert!(
             committed == text,
-            "{FIXTURE} is stale; regenerate with UPDATE_GUEST_RECEIPT_FIXTURE=1 cargo test -p bookclerk-library isolate_adapter_receipt_fixture"
+            "{FIXTURE} is stale; regenerate with UPDATE_GUEST_RECEIPT_FIXTURE=1 cargo test -p bookclerk-library-schema isolate_adapter_receipt_fixture"
         );
     }
 

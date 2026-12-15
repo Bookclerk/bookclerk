@@ -1,7 +1,7 @@
 """Isolate adapter batch runner (``db_value.execute_adapter_batch*``).
 
 Runs against a real SQLite engine (``sqlite3``) and the host's receipt-wrap
-vector (``crates/bookclerk-library/fixtures/guest_receipt/isolate_adapter.json``).
+vector (``crates/bookclerk-library-schema/fixtures/guest_receipt/isolate_adapter.json``).
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ REPO_ROOT = next(
 )
 
 FIXTURE = json.loads(
-    (REPO_ROOT / "crates/bookclerk-library/fixtures/guest_receipt/isolate_adapter.json").read_text(
+    (REPO_ROOT / "crates/bookclerk-library-schema/fixtures/guest_receipt/isolate_adapter.json").read_text(
         encoding="utf-8"
     )
 )
