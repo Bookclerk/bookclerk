@@ -42,7 +42,7 @@ COPY tools/diagnostics-collector/package.json /src/tools/diagnostics-collector/p
 COPY tools/diagnostics-collector/visual/pages.ts /src/tools/diagnostics-collector/visual/pages.ts
 RUN npm run build
 
-FROM rust:1-trixie@sha256:931c2c0531a8b143e044f0f3914dfe802f15bb3d1955f0b657e9359327ac2ffc AS builder
+FROM rust:1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS builder
 # cmake builds the bundled libopus (opusic-sys) for the media worker's Opus
 # encoder. The base image's curl, xz and make fetch and build the pinned
 # FFmpeg decoders (bookclerk-libav) that package-platform turns on.
