@@ -233,6 +233,13 @@ pub(super) async fn clerk_pull(
     let work = async {
         library.bind_person_link(&link, person).await?;
         library.touch_person_link(&link, chrono::Utc::now()).await?;
+        // A clerk pulling from the start holds nothing yet: it may be a
+        // new patron link on the link an earlier patron of its branch
+        // used, who took what was queued then. Queued here, at its own
+        // first pull, so only it can confirm them.
+        if cursor == 0 {
+            library.replay_person_link(&link, person).await?;
+        }
         if let Err(err) = library.apply_pending_person_records(Some(person)).await {
             tracing::warn!(error = %err, "could not apply a clerk's person records yet");
         }

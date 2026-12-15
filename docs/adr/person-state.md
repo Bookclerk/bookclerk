@@ -267,10 +267,10 @@ as their store connections already do.
   again, except the ones that came over it and the ones already queued.
   A record the other side lost reaches it on the next exchange; one it
   already holds is dropped there as not newer.
-- A new link, and a new patron sign-in on a library's link to a branch,
-  is queued every record of the person, including the ones that came
-  over that link: the patron signing in may not be the one who sent
-  them.
+- A new link, and a clerk's first pull on a library's link to its
+  branch (cursor 0), is queued every record of the person, including the
+  ones that came over that link: the patron pulling may not be the one
+  who sent them, and only their own pull confirms what is queued.
 - A removal record (a tombstone) is kept 180 days after its last write,
   then dropped. An install offline for longer may keep a row the person
   removed elsewhere.

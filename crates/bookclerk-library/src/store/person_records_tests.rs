@@ -1517,7 +1517,7 @@ async fn a_daily_reconcile_queues_every_record_again_under_every_profile() {
 }
 
 #[tokio::test]
-async fn a_new_patron_sign_in_is_sent_what_came_over_its_own_link_under_every_profile() {
+async fn a_clerk_pulling_from_the_start_is_sent_what_came_over_its_own_link_under_every_profile() {
     for profile in Profile::ALL {
         let name = profile.name();
         let (branch, b_user, b_edition, _) = library(profile, "B0PERSON36").await;
@@ -1555,14 +1555,16 @@ async fn a_new_patron_sign_in_is_sent_what_came_over_its_own_link_under_every_pr
                 .any(|r| r.record.kind() == PersonKind::Progress),
             "{name}: {daily:?}"
         );
-        // Another patron of the same branch signs in on the link: it is
-        // sent the record the first one brought.
-        assert_eq!(
-            lib.reconcile_person_links_soon(&format!("clerk:{l_user}:"))
-                .await
-                .unwrap(),
-            1,
+        // Another patron of the same branch pulls on the link from the
+        // start: it is sent the record the first one brought, once.
+        assert!(
+            lib.replay_person_link(&link, l_user).await.unwrap() >= 1,
             "{name}"
+        );
+        assert_eq!(
+            lib.replay_person_link(&link, l_user).await.unwrap(),
+            0,
+            "{name}: already queued"
         );
         let fresh = lib.person_outbox_page(&link, after).await.unwrap();
         assert!(

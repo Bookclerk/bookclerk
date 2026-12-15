@@ -2267,6 +2267,47 @@ impl LibraryStore {
         Ok(rows.len())
     }
 
+    /// Queues every record of `user_id` on `link_id` that is not queued
+    /// there yet, including the ones that came over the link itself.
+    ///
+    /// For a clerk that pulls from the start (cursor 0): a new patron link
+    /// of a branch may reuse the link of an earlier patron of the same
+    /// branch, who already took and confirmed what was queued, and who
+    /// may have sent some of the person's records itself.
+    ///
+    /// # Returns
+    ///
+    /// How many records were queued.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn replay_person_link(&self, link_id: &str, user_id: i64) -> Result<u64> {
+        let statements = vec![batch::exec(
+            "INSERT INTO person_outbox (link_id, user_id, kind, record_key, created_at) \
+             SELECT ?, user_id, kind, record_key, ? FROM person_records \
+             WHERE user_id = ? AND NOT EXISTS (\
+             SELECT 1 FROM person_outbox WHERE person_outbox.link_id = ? \
+             AND person_outbox.user_id = person_records.user_id \
+             AND person_outbox.kind = person_records.kind \
+             AND person_outbox.record_key = person_records.record_key) \
+             AND EXISTS (SELECT 1 FROM person_links WHERE link_id = ? AND user_id = ?)",
+            vec![
+                batch::text(link_id),
+                batch::text(&now_str()),
+                batch::int(user_id),
+                batch::text(link_id),
+                batch::text(link_id),
+                batch::int(user_id),
+            ],
+        )];
+        let operation_id = format!("person-link-replay-{}", uuid::Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0))
+    }
+
     /// Makes the links whose ids start with `prefix` due for
     /// [`Self::reconcile_person_links`] on its next pass, so their other
     /// side is sent every record again soon. Nothing is dropped: queued
@@ -2275,9 +2316,7 @@ impl LibraryStore {
     ///
     /// Used when a person signs a new patron link in: the branch forgot
     /// what came over the link before, and the outbox already let go of
-    /// what it confirmed then. The records that came over these links
-    /// themselves, which the daily pass leaves out, are queued at once:
-    /// the new sign-in may be another patron of the same branch.
+    /// what it confirmed then.
     ///
     /// # Arguments
     ///
@@ -2297,34 +2336,14 @@ impl LibraryStore {
             return Ok(0);
         };
         end.push(char::from_u32(u32::from(last) + 1).unwrap_or(char::MAX));
-        let statements = vec![
-            batch::exec(
-                "UPDATE person_links SET reconciled_at = ? WHERE link_id >= ? AND link_id < ?",
-                vec![
-                    batch::text(&stamp(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)),
-                    batch::text(prefix),
-                    batch::text(&end),
-                ],
-            ),
-            // The daily pass leaves out what came over a link itself. A new
-            // sign-in on the link may be another patron of the same branch,
-            // who never held those records: queue them here once.
-            batch::exec(
-                "INSERT INTO person_outbox (link_id, user_id, kind, record_key, created_at) \
-                 SELECT l.link_id, r.user_id, r.kind, r.record_key, ? \
-                 FROM person_links l JOIN person_records r \
-                 ON r.user_id = l.user_id AND r.via_link = l.link_id \
-                 WHERE l.link_id >= ? AND l.link_id < ? AND NOT EXISTS (\
-                 SELECT 1 FROM person_outbox o WHERE o.link_id = l.link_id \
-                 AND o.user_id = r.user_id AND o.kind = r.kind \
-                 AND o.record_key = r.record_key)",
-                vec![
-                    batch::text(&now_str()),
-                    batch::text(prefix),
-                    batch::text(&end),
-                ],
-            ),
-        ];
+        let statements = vec![batch::exec(
+            "UPDATE person_links SET reconciled_at = ? WHERE link_id >= ? AND link_id < ?",
+            vec![
+                batch::text(&stamp(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)),
+                batch::text(prefix),
+                batch::text(&end),
+            ],
+        )];
         let operation_id = format!("person-link-reconcile-soon-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))
