@@ -23,7 +23,8 @@ type TagError = axum::response::ErrorResponse;
 
 /// A work's library tags.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct WorkTagsJson {
+#[doc(hidden)]
+pub struct WorkTagsJson {
     /// The work.
     #[schema(example = "6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b")]
     work_id: String,
@@ -94,7 +95,8 @@ fn store_error(route: &str, err: LibraryError) -> TagError {
         (status = 500, description = "The tags could not be read.", body = ErrorMessage, example = json!({"error": "the library tags could not be read or saved"})),
     ),
 )]
-pub(crate) async fn get_work_tags(
+#[doc(hidden)]
+pub async fn get_work_tags(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -127,7 +129,8 @@ pub(crate) async fn get_work_tags(
         (status = 500, description = "The tags could not be saved.", body = ErrorMessage, example = json!({"error": "the library tags could not be read or saved"})),
     ),
 )]
-pub(crate) async fn put_work_tags(
+#[doc(hidden)]
+pub async fn put_work_tags(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -146,7 +149,3 @@ pub(crate) async fn put_work_tags(
     tracing::info!(work_id = %id, ?user_id, count = tags.len(), "library tags set");
     Ok(Json(WorkTagsJson { work_id: id, tags }))
 }
-
-#[cfg(test)]
-#[path = "work_tags_tests.rs"]
-mod tests;

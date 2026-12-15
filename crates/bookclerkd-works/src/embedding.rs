@@ -1,10 +1,10 @@
 //! Text vectors on this node: the embedder Discover uses, and the job that
 //! embeds the library after a model lands or changes.
 //!
-//! The daemon loads no model. [`ModelEmbedder`] runs the model the library
+//! The daemon loads no model. `ModelEmbedder` runs the model the library
 //! chose for text embeddings in its plugin, through the node's model
 //! router, and the hash stand-in takes its place while no plugin serves
-//! one here ([`node_embedder`]).
+//! one here (`node_embedder`).
 //!
 //! Vectors of two models, or of two revisions of one, are never compared.
 //! A ranking reads the space [`bookclerk_discover::serving_space`] picks,
@@ -544,7 +544,8 @@ pub(crate) async fn embed_if_needed(
 ///
 /// Fails when the job names another node (or none), when it is cancelled,
 /// on a library error, or when the model fails.
-pub(crate) async fn run_discover_embed(
+#[doc(hidden)]
+pub async fn run_discover_embed(
     state: &AppState,
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
@@ -728,7 +729,8 @@ async fn rerank_every_feed(state: &AppState, library: &LibraryStore) -> usize {
 /// # Arguments
 ///
 /// * `state` - The daemon.
-pub(crate) fn spawn_model_watcher(state: Arc<AppState>) {
+#[doc(hidden)]
+pub fn spawn_model_watcher(state: Arc<AppState>) {
     let mut changes = state.deployment_runtime().ai.changes();
     // Look once at start as well: a model that was already on disk may
     // have been listed before this task subscribed, and nothing would

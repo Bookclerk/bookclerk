@@ -29,7 +29,8 @@ const DEFAULT_CONFLICT_LIMIT: u64 = 50;
 /// Body of `PUT /api/library/listings/{id}/pin`.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct PinBody {
+#[doc(hidden)]
+pub struct PinBody {
     /// The edition the listing sells.
     #[schema(example = "6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b")]
     edition_id: String,
@@ -37,7 +38,8 @@ pub(crate) struct PinBody {
 
 /// A listing's pin.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct PinJson {
+#[doc(hidden)]
+pub struct PinJson {
     /// The listing.
     #[schema(example = "2f4e6a8c-1b3d-4e5f-9a7b-8c6d4e2f0a1b")]
     listing_id: String,
@@ -53,7 +55,8 @@ pub(crate) struct PinJson {
 /// Query string of `GET /api/library/conflicts`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(crate) struct ConflictQuery {
+#[doc(hidden)]
+pub struct ConflictQuery {
     /// `next_cursor` of the previous page.
     cursor: Option<String>,
     /// Page size, 1 to 200 (default 50).
@@ -96,7 +99,8 @@ pub(crate) struct ConflictJson {
 
 /// One page of conflicts.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct ConflictPage {
+#[doc(hidden)]
+pub struct ConflictPage {
     /// The conflicts, by listing.
     conflicts: Vec<ConflictJson>,
     /// Pass as `cursor` for the next page; absent on the last page.
@@ -170,7 +174,8 @@ fn not_found(kind: EntityKind, id: &str) -> OverrideError {
         (status = 500, description = "The pin could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-pub(crate) async fn put_listing_pin(
+#[doc(hidden)]
+pub async fn put_listing_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -212,7 +217,8 @@ pub(crate) async fn put_listing_pin(
         (status = 500, description = "The pin could not be removed.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-pub(crate) async fn delete_listing_pin(
+#[doc(hidden)]
+pub async fn delete_listing_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -248,7 +254,8 @@ pub(crate) async fn delete_listing_pin(
         (status = 500, description = "The conflicts could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn list_conflicts(
+#[doc(hidden)]
+pub async fn list_conflicts(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<ConflictQuery>,
@@ -287,7 +294,8 @@ pub(crate) async fn list_conflicts(
 
 /// The result of a split.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct SplitJson {
+#[doc(hidden)]
+pub struct SplitJson {
     /// The new work the expressions moved to.
     #[schema(example = "7d6c5b4a-3928-4f1e-8d7c-6b5a49382716")]
     work_id: String,
@@ -318,7 +326,8 @@ pub(crate) struct SplitJson {
         (status = 500, description = "The split could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-pub(crate) async fn post_work_split(
+#[doc(hidden)]
+pub async fn post_work_split(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -390,7 +399,3 @@ fn conflict_json(c: ResolutionConflict) -> ConflictJson {
         updated_at: c.updated_at,
     }
 }
-
-#[cfg(test)]
-#[path = "library_overrides_tests.rs"]
-mod tests;

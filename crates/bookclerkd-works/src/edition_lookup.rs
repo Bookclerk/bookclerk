@@ -16,7 +16,8 @@ use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
 
 /// How often due lookups are looked for. Discover queues ISBNs as it reads
 /// feeds, so a new list is placed within this long.
-pub(crate) const LOOKUP_SWEEP: Duration = Duration::from_secs(10 * 60);
+#[doc(hidden)]
+pub const LOOKUP_SWEEP: Duration = Duration::from_secs(10 * 60);
 
 /// Most batches one job runs; the rest wait for the next sweep, so a large
 /// backlog never holds a worker for long.
@@ -64,7 +65,8 @@ pub(crate) async fn enqueue_edition_lookup(
 /// # Errors
 ///
 /// Returns the library or admission error.
-pub(crate) async fn sweep_edition_lookups(state: &AppState) -> anyhow::Result<bool> {
+#[doc(hidden)]
+pub async fn sweep_edition_lookups(state: &AppState) -> anyhow::Result<bool> {
     let deployed = {
         let registry = state.integrations.read().await;
         !bookclerk_enrich::MetadataProviders::provider_keys(&*registry).is_empty()
@@ -90,7 +92,8 @@ pub(crate) async fn sweep_edition_lookups(state: &AppState) -> anyhow::Result<bo
 /// Returns the library error of reading or recording the queue, or a
 /// cancellation. ISBNs whose providers failed are marked failed and asked
 /// again after their backoff; they do not fail the job.
-pub(crate) async fn run_edition_lookup(
+#[doc(hidden)]
+pub async fn run_edition_lookup(
     state: &AppState,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {

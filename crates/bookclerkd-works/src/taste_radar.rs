@@ -189,7 +189,8 @@ pub(crate) struct RadarAxis {
 
 /// Answer of `POST /api/discover/taste/radar`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct TasteRadar {
+#[doc(hidden)]
+pub struct TasteRadar {
     /// `ready` when `axes` places the book; otherwise why it is empty.
     pub(crate) state: RadarState,
     /// The revision of the caller's taste profile the book was measured
@@ -273,7 +274,8 @@ async fn kept_profile(
 /// model's vectors serve the library, the profile is of another space
 /// than the library is read in, or anything fails on the way: a search is
 /// then ordered without the taste.
-pub(crate) async fn caller_profile(
+#[doc(hidden)]
+pub async fn caller_profile(
     state: &AppState,
     library: &LibraryStore,
     headers: &HeaderMap,
@@ -859,7 +861,8 @@ fn placed(
         (status = 503, description = "The embedding model did not answer in time.", body = ErrorMessage, example = json!({"error": "the embedding model did not answer; try again shortly"})),
     ),
 )]
-pub(crate) async fn taste_radar(
+#[doc(hidden)]
+pub async fn taste_radar(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(request): Json<RadarRequest>,

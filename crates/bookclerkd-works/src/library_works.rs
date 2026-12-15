@@ -37,10 +37,12 @@ use crate::api::AppState;
 use crate::http_error::ErrorMessage;
 
 /// Default page size of `GET /api/library/works`.
-const DEFAULT_LIMIT: u64 = 40;
+#[doc(hidden)]
+pub const DEFAULT_LIMIT: u64 = 40;
 
 /// Largest page size of `GET /api/library/works`.
-const MAX_LIMIT: u64 = 200;
+#[doc(hidden)]
+pub const MAX_LIMIT: u64 = 200;
 
 /// An error answer of these routes: status and JSON message.
 pub(crate) type WorksError = (StatusCode, Json<ErrorMessage>);
@@ -48,7 +50,8 @@ pub(crate) type WorksError = (StatusCode, Json<ErrorMessage>);
 /// How `q` is matched against the library's works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum SearchModeParam {
+#[doc(hidden)]
+pub enum SearchModeParam {
     /// By the words of `q`: titles, authors, narrators, series and store
     /// ids that contain them.
     #[default]
@@ -61,7 +64,8 @@ pub(crate) enum SearchModeParam {
 /// How a page of works is ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum WorkSortParam {
+#[doc(hidden)]
+pub enum WorkSortParam {
     /// By title, A to Z, ignoring a leading "The", "A" or "An".
     #[default]
     Title,
@@ -96,7 +100,8 @@ impl From<WorkSortParam> for WorkSort {
 /// `GET /api/library/works/facets/{facet}` lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum WorkFacetParam {
+#[doc(hidden)]
+pub enum WorkFacetParam {
     /// An author (a host, for a podcast).
     Author,
     /// A narrator.
@@ -338,7 +343,8 @@ impl From<Entitlement> for EntitlementJson {
 /// Query string of `GET /api/library/works`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(crate) struct WorksQuery {
+#[doc(hidden)]
+pub struct WorksQuery {
     /// Search text (Lucene-style); matches titles, authors, narrators,
     /// series and store ids. Works then come best match first and `sort`
     /// is not used.
@@ -435,7 +441,8 @@ pub(crate) struct WorkSummaryJson {
 
 /// A page of `GET /api/library/works`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct WorksPage {
+#[doc(hidden)]
+pub struct WorksPage {
     /// Revision of the authorized query at the start of this read, when requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "813d4a8f160e93d64e396da7da876bfb932b287224adae8c3aeebe6211ad0d55.12")]
@@ -569,7 +576,8 @@ pub(crate) struct EditionJson {
 
 /// The caller's own state for a work.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct WorkStateJson {
+#[doc(hidden)]
+pub struct WorkStateJson {
     /// Whether the caller finished the work.
     #[schema(example = true)]
     is_finished: bool,
@@ -589,7 +597,8 @@ pub(crate) struct WorkStateJson {
 
 /// `GET /api/library/works/{id}` answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct WorkDetailJson {
+#[doc(hidden)]
+pub struct WorkDetailJson {
     /// Work id.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
     id: String,
@@ -657,7 +666,8 @@ pub(crate) struct StoreGenresJson {
 ///
 /// A 401 when the session ended since it was admitted, and a 500 when the
 /// caller could not be read.
-pub(crate) async fn caller_user_id(
+#[doc(hidden)]
+pub async fn caller_user_id(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<Option<i64>, WorksError> {
@@ -695,7 +705,8 @@ pub(crate) async fn caller_user_id(
 /// A 500 when the caller, the user or their scope cannot be read, and a
 /// 401 when the session ended since it was admitted: the library fails
 /// closed rather than show a patron books outside their scope.
-pub(crate) async fn caller_scope(
+#[doc(hidden)]
+pub async fn caller_scope(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     headers: &HeaderMap,
@@ -741,7 +752,8 @@ pub(crate) async fn caller_scope(
 /// # Errors
 ///
 /// A 404 when the work is outside `scope`, a 500 when it cannot be read.
-pub(crate) async fn require_in_scope(
+#[doc(hidden)]
+pub async fn require_in_scope(
     library: &bookclerk_library::LibraryStore,
     scope: Option<&WorkScope>,
     work_id: &str,
@@ -769,7 +781,8 @@ pub(crate) async fn require_in_scope(
 }
 
 /// Logs a failed read and returns the 500 answer.
-pub(crate) fn read_failed(route: &str, err: &bookclerk_library::LibraryError) -> WorksError {
+#[doc(hidden)]
+pub fn read_failed(route: &str, err: &bookclerk_library::LibraryError) -> WorksError {
     tracing::error!(error = %err, route, "library works read failed");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -1049,7 +1062,8 @@ where
 /// A 400 for a query that does not parse or a cursor of another query or
 /// other filters, a 503 before the node's works index is first built, a
 /// 500 when the index or the library cannot be read.
-pub(crate) async fn search_page(
+#[doc(hidden)]
+pub async fn search_page(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     q: &str,
@@ -1174,7 +1188,8 @@ pub(crate) async fn search_page(
         (status = 503, description = "A search (`q`) arrived before the node's works search index was first built; that answer carries no `Retry-After`.", body = ErrorMessage, headers(("Retry-After" = u64, description = "Seconds to wait before asking again; sent only when the sign-in could not be checked.")), example = json!({"error": "the search index is being built; try again shortly"})),
     ),
 )]
-pub(crate) async fn list_works(
+#[doc(hidden)]
+pub async fn list_works(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<WorksQuery>,
@@ -1219,8 +1234,8 @@ pub(crate) async fn list_works(
         use bookclerk_library::BrowseRevisionDecision;
         use sha2::{Digest, Sha256};
         let current = read_browse_revision(&library).await?;
-        #[cfg(test)]
-        tests::after_browse_revision_read().await;
+        #[cfg(any(test, feature = "test-support"))]
+        crate::test_support::after_browse_revision_read().await;
         let context = hex::encode(Sha256::digest(format!(
             "{}|{:?}|{}|{:?}|{}",
             library.browse_epoch(),
@@ -1376,7 +1391,8 @@ pub(crate) async fn summaries(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn get_work(
+#[doc(hidden)]
+pub async fn get_work(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1442,7 +1458,8 @@ const MAX_TAG_BYTES: usize = 64;
 /// clears a rating or the tags.
 #[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct WorkStateEdit {
+#[doc(hidden)]
+pub struct WorkStateEdit {
     /// Whether the caller finished the work.
     #[serde(default)]
     #[schema(example = true)]
@@ -1560,7 +1577,8 @@ fn tags_edit(
         (status = 500, description = "The state could not be written.", body = ErrorMessage, example = json!({"error": "the state could not be written"})),
     ),
 )]
-pub(crate) async fn put_work_state(
+#[doc(hidden)]
+pub async fn put_work_state(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1624,7 +1642,8 @@ const MAX_FACET_LIMIT: u64 = 500;
 /// Query string of `GET /api/library/works/facets/{facet}`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(crate) struct FacetValuesQuery {
+#[doc(hidden)]
+pub struct FacetValuesQuery {
     /// `next_cursor` of the previous page of the same facet.
     cursor: Option<String>,
     /// Page size, clamped to 1–500 (default 200).
@@ -1679,7 +1698,8 @@ fn facet_value_json(facet: WorkFacetParam, value: bookclerk_library::FacetValue)
 
 /// A page of `GET /api/library/works/facets/{facet}`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct FacetValuesJson {
+#[doc(hidden)]
+pub struct FacetValuesJson {
     /// The values, in order of their lower-cased spelling.
     values: Vec<FacetValueJson>,
     /// Pass as `cursor` for the next page; absent on the last page.
@@ -1718,7 +1738,8 @@ fn facet_cursor_key(token: &str) -> Option<String> {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn list_facet_values(
+#[doc(hidden)]
+pub async fn list_facet_values(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(facet): AxumPath<WorkFacetParam>,
@@ -1780,7 +1801,8 @@ pub(crate) async fn list_facet_values(
         (status = 500, description = "The library or the cover could not be read.", body = ErrorMessage, examples(("library" = (summary = "The library could not be read", value = json!({"error": "the library could not be read"}))), ("cover" = (summary = "The cover is there but could not be read", value = json!({"error": "the cover could not be read"}))))),
     ),
 )]
-pub(crate) async fn get_edition_cover(
+#[doc(hidden)]
+pub async fn get_edition_cover(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1841,7 +1863,8 @@ pub(crate) async fn get_edition_cover(
 
 /// Why [`edition_cover_bytes`] could not answer.
 #[derive(Debug)]
-pub(crate) enum CoverReadError {
+#[doc(hidden)]
+pub enum CoverReadError {
     /// The library could not be read.
     Library(bookclerk_library::LibraryError),
     /// A destination holds the cover but could not read it (logged).
@@ -1860,7 +1883,8 @@ pub(crate) enum CoverReadError {
 ///
 /// [`CoverReadError`] when the library or a destination holding the cover
 /// cannot be read.
-pub(crate) async fn edition_cover_bytes(
+#[doc(hidden)]
+pub async fn edition_cover_bytes(
     state: &AppState,
     library: &bookclerk_library::LibraryStore,
     id: &str,

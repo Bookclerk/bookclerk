@@ -112,7 +112,8 @@ fn intake_payload(mut body: CreateRequestBody, room: usize) -> serde_json::Resul
 ///
 /// 400 for a blank title or one over the listing limits, 401 for a caller
 /// who cannot be identified, 500 when a read or write fails.
-pub(crate) async fn accept_wish(
+#[doc(hidden)]
+pub async fn accept_wish(
     state: &AppState,
     headers: &HeaderMap,
     body: CreateRequestBody,
@@ -267,7 +268,8 @@ pub(crate) async fn enqueue_intake_drain(
 /// How often waiting intake is looked for outside a wish, so an item whose
 /// drain was missed (a daemon stopped mid-drain, a wish saved as a drain
 /// finished) still drains.
-pub(crate) const INTAKE_SWEEP: Duration = Duration::from_secs(5 * 60);
+#[doc(hidden)]
+pub const INTAKE_SWEEP: Duration = Duration::from_secs(5 * 60);
 
 /// Runs an `intake_drain` job: drains waiting intake items, oldest first,
 /// [`DRAIN_PAGE`] at a time, until none is left.
@@ -281,7 +283,8 @@ pub(crate) const INTAKE_SWEEP: Duration = Duration::from_secs(5 * 60);
 /// Returns the library error of reading or removing the items, or a
 /// cancellation; a wish whose stores fail keeps the card's rows and is
 /// removed all the same.
-pub(crate) async fn run_intake_drain(
+#[doc(hidden)]
+pub async fn run_intake_drain(
     state: &AppState,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
@@ -381,7 +384,8 @@ fn one_per_subject(items: Vec<IntakeItem>) -> Vec<(IntakeItem, Vec<String>)> {
 /// # Errors
 ///
 /// Returns the library or admission error.
-pub(crate) async fn sweep_intake(state: &AppState) -> anyhow::Result<bool> {
+#[doc(hidden)]
+pub async fn sweep_intake(state: &AppState) -> anyhow::Result<bool> {
     let library = state.library_snapshot().await;
     if library.catalog_intake_page(1).await?.is_empty() {
         return Ok(false);

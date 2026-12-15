@@ -21,7 +21,8 @@ use crate::jobs::{admit, job_cancelled, queue_limits, AdmitJob};
 
 /// How often due works are looked for. A new work is read within this
 /// long; the providers pace their own requests.
-pub(crate) const PASSAGE_SWEEP: Duration = Duration::from_secs(30 * 60);
+#[doc(hidden)]
+pub const PASSAGE_SWEEP: Duration = Duration::from_secs(30 * 60);
 
 /// Most batches one job runs; the rest wait for the next sweep, so a large
 /// library is read over several sweeps and never holds a worker for long.
@@ -71,7 +72,8 @@ pub(crate) async fn enqueue_passage_lookup(
 /// # Errors
 ///
 /// Returns the library or admission error.
-pub(crate) async fn sweep_passage_lookups(state: &AppState) -> anyhow::Result<bool> {
+#[doc(hidden)]
+pub async fn sweep_passage_lookups(state: &AppState) -> anyhow::Result<bool> {
     let deployed = {
         let registry = state.integrations.read().await;
         !bookclerk_enrich::MetadataProviders::provider_keys(&*registry).is_empty()
@@ -106,7 +108,8 @@ pub(crate) async fn sweep_passage_lookups(state: &AppState) -> anyhow::Result<bo
 /// providers failed are marked failed and asked again after their backoff;
 /// they do not fail the job. A provider asking to slow down ends the job
 /// early, leaving the rest due.
-pub(crate) async fn run_passage_lookup(
+#[doc(hidden)]
+pub async fn run_passage_lookup(
     state: &AppState,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {

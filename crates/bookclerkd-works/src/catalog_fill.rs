@@ -3,12 +3,12 @@
 //! show every book the stores sell and the stores' own text.
 //!
 //! A held or wished book makes a `store_entities` row for each store id of
-//! its series and people ([`want_works`]): when a holding is added or a
-//! wish opens (through Discover's event consumer, [`on_event`]), and in a
+//! its series and people (`want_works`): when a holding is added or a
+//! wish opens (through Discover's event consumer, `on_event`), and in a
 //! weekly pass over the whole library ([`spawn_fill_loop`]), which also
 //! lists every followed series and person again. Each storefront
 //! instance has one `catalog_fill` job at a time, its slow lane
-//! ([`enqueue_catalog_fill`]): the job lists the store's due ids one after
+//! (`enqueue_catalog_fill`): the job lists the store's due ids one after
 //! another, pools every book, records what the store said, and keeps the
 //! store within `discovery.catalog_fill_daily_calls` listing calls a day.
 //! The held and wished listings themselves are due too, at stores that
@@ -352,7 +352,8 @@ async fn event_works(
 ///
 /// Returns a library error or a cancellation; a store's failure on one id
 /// is logged and the next id is tried.
-pub(crate) async fn run_catalog_fill(
+#[doc(hidden)]
+pub async fn run_catalog_fill(
     state: &Arc<AppState>,
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
@@ -483,7 +484,8 @@ pub(crate) async fn run_catalog_fill(
 /// Every [`FILL_CHECK`], queues a fill for each local listing storefront
 /// with due ids, and every [`FULL_PASS`] first wants the series and people
 /// of every held and wished book.
-pub(crate) fn spawn_fill_loop(state: Arc<AppState>) {
+#[doc(hidden)]
+pub fn spawn_fill_loop(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("scheduler.catalog_fill", async move {
         let mut last_pass: Option<tokio::time::Instant> = None;
         // A restart looks back over one check's worth of new holdings.

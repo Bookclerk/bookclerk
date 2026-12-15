@@ -1672,7 +1672,7 @@ for a patron with a [patron scope](../guide/sharing.md#limit-what-a-patron-sees)
    ordered by taste show a patron's profile only when every work in
    it, on an axis or unplaced, is one their scope shows now, or a wish
    of their own for a book nobody holds (`shows_only_visible` in
-   `crates/bookclerkd/src/taste_radar.rs`). Otherwise they show no
+   `crates/bookclerkd-works/src/taste_radar.rs`). Otherwise they show no
    taste at all, with `state` `rebuilding` (a search is ordered without
    it), and queue the patron's taste to be built again. The check reads
    the scope and the library's page index on every request, before any
@@ -1706,7 +1706,7 @@ nothing.
 
 A book's dialog shows how well the book fits each part of the viewer's
 taste, as a radar: `POST /api/discover/taste/radar`
-(`crates/bookclerkd/src/taste_radar.rs`).
+(`crates/bookclerkd-works/src/taste_radar.rs`).
 
 **Axes.** The axes are those of the viewer's stored
 [taste profile](#the-taste-profile): the same ones their shelves are
@@ -1826,7 +1826,7 @@ asked of each axis as their shelves do. The radar writes nothing to the database
 
 A patron's **My taste** page (`/taste`) shows the axes of their stored
 [taste profile](#the-taste-profile) and lets them correct it
-(`crates/bookclerkd/src/my_taste.rs`). What they say is kept apart from
+(`crates/bookclerkd-works/src/my_taste.rs`). What they say is kept apart from
 the derived profile, so a rebuild never loses it
 (`crates/bookclerk-library/src/store/taste_choices.rs`).
 
@@ -2723,7 +2723,7 @@ dedupes rare cross-page `work_key`s. Facet option lists grow from loaded pages
 A store orders its results by its own relevance, which matches words. When
 the answering node has the library's embedding model, a page sorted by
 `relevance` is also ordered by how close each result is to the query in
-meaning (`crates/bookclerkd/src/search_rerank.rs`):
+meaning (`crates/bookclerkd-works/src/search_rerank.rs`):
 
 1. The query is embedded as a query. Its vector is shared with the
    Library's search by meaning, which keeps the last 32.
