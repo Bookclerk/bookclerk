@@ -36,26 +36,33 @@ use super::{answer, gate, refused, tunnel_request, Gate, Shared, TunnelAnswer};
 use crate::node_api::transport::ListenerKind;
 
 /// Bytes the in-memory connection buffers each way.
+#[doc(hidden)]
 pub const DUPLEX_BYTES: usize = 64 * 1024;
 
 /// Messages buffered each way between the WebSocket and the plugin host.
 /// The daemon stops reading the socket while the plugin is behind.
+#[doc(hidden)]
 pub const FRAME_CHANNEL: usize = 16;
 
 /// Longest the router may take to answer the upgrade request.
+#[doc(hidden)]
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Longest a close waits for the library's close reply.
+#[doc(hidden)]
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// WebSocket close code for a message larger than a plugin may receive
 /// (RFC 6455 "Message Too Big").
+#[doc(hidden)]
 pub const CLOSE_TOO_BIG: u16 = 1009;
 
 /// WebSocket close code when the connection dropped without a close.
+#[doc(hidden)]
 pub const CLOSE_ABNORMAL: u16 = 1006;
 
 /// WebSocket close code sent when the plugin instance is gone.
+#[doc(hidden)]
 pub const CLOSE_GOING_AWAY: u16 = 1001;
 
 /// Opens a WebSocket to the library for one checked upgrade request.
@@ -64,6 +71,7 @@ pub const CLOSE_GOING_AWAY: u16 = 1001;
 ///
 /// `unavailable` while the daemon cannot serve or the in-memory connection
 /// fails; `invalid_params` for a head the router could not take.
+#[doc(hidden)]
 pub async fn open(
     shared: &Shared,
     request: CheckedOriginRequest,
@@ -152,12 +160,14 @@ pub async fn open(
 }
 
 /// The plugin's error for a failure of the in-memory connection.
+#[doc(hidden)]
 pub fn unreachable_library(err: hyper::Error) -> PluginError {
     PluginError::unavailable(format!("the library's upgrade connection failed: {err}"))
 }
 
 /// Serves the router on the server end of one in-memory connection, with
 /// the tunnel's peer and listener on every request.
+#[doc(hidden)]
 pub async fn serve_router(router: axum::Router, io: tokio::io::DuplexStream, client: IpAddr) {
     let service = hyper::service::service_fn(move |mut request: Request<hyper::body::Incoming>| {
         let extensions = request.extensions_mut();
@@ -177,6 +187,7 @@ pub async fn serve_router(router: axum::Router, io: tokio::io::DuplexStream, cli
 
 /// The library's answer as a refusal: its head as the tunnel passes it
 /// on, and its body cut to [`MAX_ORIGIN_REFUSAL_BODY_BYTES`].
+#[doc(hidden)]
 pub async fn refusal_of(answer: TunnelAnswer) -> OriginRefusal {
     let mut body = Vec::new();
     if let Some(reader) = answer.body {
@@ -208,6 +219,7 @@ pub async fn refusal_of(answer: TunnelAnswer) -> OriginRefusal {
 /// for waits up to [`CLOSE_TIMEOUT`] for the library's reply. The plugin
 /// host dropping its sender (the instance is gone) closes the socket with
 /// [`CLOSE_GOING_AWAY`] and reports nothing.
+#[doc(hidden)]
 pub async fn pump<S>(
     mut socket: WebSocketStream<S>,
     mut outbound: mpsc::Receiver<LocalOutbound>,
@@ -295,6 +307,7 @@ pub async fn pump<S>(
 /// # Returns
 ///
 /// Whether the close handshake completed within [`CLOSE_TIMEOUT`].
+#[doc(hidden)]
 pub async fn close<S>(socket: &mut WebSocketStream<S>, code: u16, reason: &str) -> bool
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,

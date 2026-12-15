@@ -71,6 +71,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 bookclerkd-core = { workspace = true, features = ["test-support"] }
+bookclerkd-media = { workspace = true, features = ["test-support"] }
 bookclerk-library = { workspace = true, features = ["test-support"] }
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 tempfile.workspace = true

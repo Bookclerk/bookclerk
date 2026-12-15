@@ -243,6 +243,7 @@ impl PersonSync {
 }
 
 /// True for a `person.changed` wake.
+#[doc(hidden)]
 pub fn is_person_changed(message: &serde_json::Value) -> bool {
     message.get("type").and_then(serde_json::Value::as_str) == Some("person.changed")
 }

@@ -26,7 +26,7 @@
 //!
 //! `GET /api/node/v1/connect` is the branch-node WebSocket ([`ws`]); it also
 //! sits outside those layers and authenticates with the node's enrolled
-//! Ed25519 key. `GET /api/node/v1/artifacts/{sha256}` ([`artifacts`])
+//! Ed25519 key. `GET /api/node/v1/artifacts/{sha256}` (`artifacts`)
 //! serves owner plugin archives to nodes on a node-signed request.
 //! `PUT /api/node/v1/uploads/{id}/files/{n}` and `POST .../commit`
 //! ([`uploads`]) receive a host's acquired files as streams under a sealed
@@ -35,22 +35,30 @@
 mod artifacts;
 pub mod branch;
 pub mod clerk;
+#[doc(hidden)]
 pub mod clerk_socket;
+#[doc(hidden)]
 pub mod copies;
+#[doc(hidden)]
 pub mod host_accounts;
 mod host_catalog;
 mod host_interlibrary;
+#[doc(hidden)]
 pub mod host_linked_feed;
 mod host_lookup;
+#[doc(hidden)]
 pub mod host_person;
 mod host_requests;
 mod host_results;
 mod host_window;
+#[doc(hidden)]
 pub mod offers;
 pub mod tls;
 pub use bookclerkd_core::node_transport as transport;
+#[doc(hidden)]
 pub mod uploads;
 mod wakes;
+#[doc(hidden)]
 pub mod work;
 pub mod ws;
 
@@ -215,6 +223,7 @@ pub struct EnrolledNodeView {
 /// `POST /api/config/node-invites` body.
 #[derive(Debug, Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[doc(hidden)]
 pub struct PostNodeInvite {
     /// User who will own the node. Defaults to the caller; the operator
     /// must name one.
@@ -377,6 +386,9 @@ pub struct NodeInvitesQuery {
         (status = 500, description = "The library database could not be read.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
 )]
+// A handler: its doc comment is the OpenAPI description, so the error
+// answers are documented in `responses` rather than an `# Errors` section.
+#[allow(clippy::missing_errors_doc)]
 pub async fn get_node_invites(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
@@ -416,6 +428,9 @@ pub async fn get_node_invites(
         (status = 500, description = "The library database could not be read or written.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
 )]
+// A handler: its doc comment is the OpenAPI description, so the error
+// answers are documented in `responses` rather than an `# Errors` section.
+#[allow(clippy::missing_errors_doc)]
 pub async fn delete_node_invite(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
@@ -437,6 +452,7 @@ pub async fn delete_node_invite(
 /// # Returns
 ///
 /// The routes, which [`node_router`] serves and the OpenAPI document lists.
+#[doc(hidden)]
 pub fn node_routes() -> OpenApiRouter<Arc<AppState>> {
     OpenApiRouter::new()
         // The link secret is the credential; the transport policy runs first.
@@ -548,6 +564,7 @@ pub async fn delete_node_credential(
 /// `PUT /api/config/branch-enrollment` body.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[doc(hidden)]
 pub struct PutBranchEnrollment {
     /// Whether branch nodes may enroll into this library.
     #[schema(example = true)]
@@ -672,11 +689,13 @@ struct EnrollBody {
 }
 
 /// JSON error answer for the enroll endpoint.
+#[doc(hidden)]
 pub fn enroll_error(status: StatusCode, error: &str) -> Response {
     (status, Json(crate::http_error::ErrorMessage::new(error))).into_response()
 }
 
 /// Decodes a base64url public key.
+#[doc(hidden)]
 pub fn decode_key(raw: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -742,6 +761,7 @@ pub async fn post_enroll(State(state): State<Arc<AppState>>, request: Request) -
 /// The answer to a redeem, for links and branch sign-ins alike: `{library_id,
 /// node_id}`, one generic 403 `enrollment_refused` for anything that does
 /// not redeem, 400 for malformed keys.
+#[doc(hidden)]
 pub fn redeem_answer(
     result: bookclerk_library::Result<bookclerk_library::control_plane::EnrolledNode>,
 ) -> Response {
@@ -779,4 +799,3 @@ async fn read_json_body(
         .await
         .map_err(|_| enroll_error(StatusCode::PAYLOAD_TOO_LARGE, "request too large"))
 }
-

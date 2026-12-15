@@ -176,7 +176,7 @@ impl<A: RequestAcquirer> RequestTaker<A> {
     }
 
     /// Claims and answers request batches until none is left (or
-    /// [`MAX_BATCHES_PER_PASS`]).
+    /// `MAX_BATCHES_PER_PASS`).
     ///
     /// # Errors
     ///
@@ -276,6 +276,7 @@ impl<A: RequestAcquirer> RequestTaker<A> {
 }
 
 /// True for a `requests.queued` wake.
+#[doc(hidden)]
 pub fn is_requests_queued(message: &serde_json::Value) -> bool {
     message.get("type").and_then(serde_json::Value::as_str) == Some("requests.queued")
 }

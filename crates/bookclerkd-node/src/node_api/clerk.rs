@@ -79,6 +79,7 @@ const CONSENTED_NAME_MARK: &str = " name:";
 /// What an approved code was consented for: the scope, the clerk name and
 /// the portal identity the card's session belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct Consent {
     /// What the user approved: a library card or a patron link.
     pub scope: ClerkScope,
@@ -92,6 +93,7 @@ pub struct Consent {
 /// The scope stored with an approved code: the OAuth scope approved, the
 /// approving portal identity when there is one, and the consented clerk
 /// name.
+#[doc(hidden)]
 pub fn consented_scope(scope: ClerkScope, clerk_name: &str, identity_id: Option<i64>) -> String {
     let name = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(clerk_name.as_bytes());
     let identity = identity_id
@@ -103,6 +105,7 @@ pub fn consented_scope(scope: ClerkScope, clerk_name: &str, identity_id: Option<
 
 /// What [`consented_scope`] wrote, or `None` when the scope is not a clerk
 /// consent.
+#[doc(hidden)]
 pub fn consented(stored: &str) -> Option<Consent> {
     let (scope, rest) = [ClerkScope::Member, ClerkScope::PersonSync]
         .into_iter()

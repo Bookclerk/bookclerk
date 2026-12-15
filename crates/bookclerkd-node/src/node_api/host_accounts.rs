@@ -28,7 +28,7 @@
 //! sent it there ([`bookclerk_library::control_plane::keeper_reconcile`]),
 //! unless the branch says it keeps its own (`keeps_own`).
 //!
-//! Both frames run one at a time on this shared node ([`ACCOUNTS_GATE`]),
+//! Both frames run one at a time on this shared node (`ACCOUNTS_GATE`),
 //! and each is refused unless the connection it came on is still the
 //! branch's live one. A branch that timed out waiting for an offer and
 //! then disconnected the account over a new connection therefore never
@@ -77,6 +77,7 @@ async fn branch_owner(
 /// # Errors
 ///
 /// Returns a read error from before any account is written.
+#[doc(hidden)]
 pub async fn add(
     library: &LibraryStore,
     host: &HostContext,
@@ -171,6 +172,7 @@ pub async fn add(
 /// # Errors
 ///
 /// Returns a read or write error.
+#[doc(hidden)]
 pub async fn remove(
     library: &LibraryStore,
     host: &HostContext,
@@ -255,6 +257,7 @@ pub(super) async fn refresh_requests(
 /// # Errors
 ///
 /// Returns a read or write error.
+#[doc(hidden)]
 pub async fn update(
     library: &LibraryStore,
     host: &HostContext,

@@ -169,6 +169,7 @@ pub struct SyncReport {
 /// read when the title is sent or delivered ([`CatalogSync::load`]), so a
 /// pass never holds every title's metadata at once.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub enum Source {
     /// A store account's title of an edition acquired on this install.
     Own(AcquiredTitleKey),
@@ -178,6 +179,7 @@ pub enum Source {
 
 /// The full row behind a [`Source`], read just before it is used.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub enum Loaded {
     /// A store account's title of an edition acquired on this install.
     Own(Box<AcquireTitle>),
@@ -204,6 +206,7 @@ impl Loaded {
 
 /// A shareable title and its place in the sync order.
 #[derive(Debug, Clone)]
+#[doc(hidden)]
 pub struct Entry {
     /// Sort key and cursor: last change, kind, id.
     pub order: String,
@@ -237,7 +240,7 @@ pub struct CatalogSync<S> {
     /// ([`CatalogSync::listing_failed`]). Kept for the process's life only:
     /// a restart gives each title its grace again.
     unlisted: std::sync::Mutex<Unlisted>,
-    /// How long a title may keep failing to list ([`UNLISTED_GRACE`]; a
+    /// How long a title may keep failing to list (`UNLISTED_GRACE`; a
     /// test shortens it).
     pub unlisted_grace: Duration,
     /// Titles whose files changed after a pass listed them (a delivery
@@ -259,6 +262,7 @@ pub struct CatalogSync<S> {
 ///
 /// * `by_ref` - this pass's titles by reference.
 /// * `reference` - the reference the library asked for.
+#[doc(hidden)]
 pub fn wanted_entry<'e>(
     by_ref: &BTreeMap<CatalogRef, &'e Entry>,
     reference: &CatalogRef,
@@ -277,6 +281,7 @@ pub fn wanted_entry<'e>(
 }
 
 /// Text for a store id: the book's plugin alias, lowercased.
+#[doc(hidden)]
 pub fn store_id(source: &str) -> String {
     source.trim().to_ascii_lowercase()
 }
@@ -332,6 +337,7 @@ fn own_metadata(book: &AcquireTitle) -> CatalogMetadata {
 /// True when `rest` (a name in the primary's directory) is a file beside
 /// the primary with its stem: `stem.<anything>`, so `b10.m4b` is not a
 /// sibling of `b1.m4b`.
+#[doc(hidden)]
 pub fn is_sibling(rest: &str, stem: &str) -> bool {
     !rest.contains('/')
         && rest
@@ -596,6 +602,10 @@ impl<S: BranchShelf> CatalogSync<S> {
     ///
     /// Reads identity columns only, in keyset pages, so the pass's memory
     /// and every read stay small however large the library is.
+    ///
+    /// # Errors
+    ///
+    /// Returns the store error when a page of titles cannot be read.
     pub async fn entries(
         &self,
         include_branches: bool,
@@ -699,6 +709,10 @@ impl<S: BranchShelf> CatalogSync<S> {
 
     /// The [`CatalogTitle`] of `entry` (its row read as `loaded`), its
     /// files listed on `shelf`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error when the title's files cannot be listed on `shelf`.
     pub async fn title(
         &self,
         shelf: &dyn StorageBackend,
@@ -1162,6 +1176,7 @@ fn call_error(what: &str, err: &OwnerCallError) -> anyhow::Error {
 /// # Returns
 ///
 /// `true` when `key` started a new entry.
+#[doc(hidden)]
 pub fn push_own(
     out: &mut Vec<Entry>,
     own: &mut BTreeMap<CatalogRef, (usize, DateTime<Utc>)>,
@@ -1192,6 +1207,7 @@ pub fn push_own(
 /// The sync order of an own title that changed at `changed`, represented
 /// by holding `holding_id`: change time first, so a pass resumes past the
 /// cursor, then the holding to break ties.
+#[doc(hidden)]
 pub fn own_order(changed: DateTime<Utc>, holding_id: &str) -> String {
     format!(
         "{}|own|{holding_id}",

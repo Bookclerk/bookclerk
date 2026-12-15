@@ -57,6 +57,7 @@ use super::work::{error, HostContext};
 use crate::api::AppState;
 use crate::http_error::ErrorMessage;
 
+#[doc(hidden)]
 pub use bookclerkd_media::stored_files::serve_file;
 
 /// The files of `listed` with the sizes `destination` reports, or `None`

@@ -33,12 +33,15 @@ pub(crate) use crate::node_api::offers::listed;
 
 /// Times one file's download is tried before the copy is given up: a cut
 /// transfer keeps what arrived, so each further try resumes it.
+#[doc(hidden)]
 pub const FETCH_TRIES: u32 = 3;
 
 /// Finds the running client of a link, if it has one.
+#[doc(hidden)]
 pub type HandleOf = dyn Fn(&LibraryLink) -> Option<HostClientHandle> + Send + Sync;
 
 /// Asks the libraries this install joined for their copy of a title.
+#[doc(hidden)]
 pub struct LinkCopies {
     /// This install's own library: its links, and where a taken copy is
     /// recorded.
@@ -69,6 +72,7 @@ impl LinkCopies {
 
 /// True when this install takes copies from the library `link` joins: the
 /// link is active and "Keep copies on this computer" is on.
+#[doc(hidden)]
 pub fn takes_copies(link: &LibraryLink) -> bool {
     link.is_active() && link.keep_copies
 }
@@ -134,6 +138,7 @@ impl LibraryCopies for LinkCopies {
 }
 
 /// One copy a library granted this branch, and the title here it is for.
+#[doc(hidden)]
 pub struct LinkCopy {
     /// The grant: what the copy is and the token of its downloads.
     granted: GrantedCopy,

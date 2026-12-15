@@ -50,7 +50,7 @@
 //! ended, expired or disabled card, or one that now names another person,
 //! closes the socket with [`CLOSE_UNAUTHORIZED`]. The daemon pings every
 //! 20 s; 60 s without a frame from the clerk closes it, and so does a write
-//! the clerk has not taken within [`WRITE_TIMEOUT`]. Binary frames and
+//! the clerk has not taken within `WRITE_TIMEOUT`. Binary frames and
 //! frames over [`MAX_CLERK_FRAME_BYTES`] close it too.
 
 use std::collections::BTreeSet;
@@ -93,6 +93,7 @@ pub const MAX_CLERK_SOCKETS: usize = 512;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Permits for open clerk sockets.
+#[doc(hidden)]
 pub static SOCKETS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(MAX_CLERK_SOCKETS)));
 
@@ -102,6 +103,7 @@ pub static SOCKETS: LazyLock<Arc<Semaphore>> =
 /// # Arguments
 ///
 /// * `topic` - A topic the live revisions or a poke named.
+#[doc(hidden)]
 pub fn clerk_topic(topic: LiveTopic) -> Option<ClerkTopic> {
     match topic {
         LiveTopic::Library => Some(ClerkTopic::Library),
@@ -119,6 +121,7 @@ pub fn clerk_topic(topic: LiveTopic) -> Option<ClerkTopic> {
 }
 
 /// True when the request offers [`CLERK_SUBPROTOCOL`].
+#[doc(hidden)]
 pub fn offers_subprotocol(headers: &HeaderMap) -> bool {
     headers
         .get_all(header::SEC_WEBSOCKET_PROTOCOL)

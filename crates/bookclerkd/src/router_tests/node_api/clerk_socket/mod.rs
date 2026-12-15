@@ -6,10 +6,13 @@
 
 pub(crate) use bookclerkd_node::node_api::clerk_socket::*;
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, LazyLock};
-use std::time::Duration;
-use tracing::Instrument as _;
+use crate::api::AppState;
+use crate::auth::{resolve_card, resolve_card_in, CardLookup};
+use crate::clerk_token::{clerk_token_from_headers, HeldClerkToken};
+use crate::live::{
+    read_revisions, subscribe_pokes, CLOSE_UNAUTHORIZED, IDLE_TIMEOUT, PING_INTERVAL,
+    POLL_INTERVAL, REAUTH_INTERVAL, REAUTH_RETRY_DELAY,
+};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{FromRequestParts as _, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -25,14 +28,11 @@ use bookclerk_node_proto::{
 };
 use futures::{SinkExt as _, StreamExt as _};
 use serde_json::json;
+use std::collections::BTreeSet;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore};
+use tracing::Instrument as _;
 use zeroize::Zeroizing;
-use crate::api::AppState;
-use crate::auth::{resolve_card, resolve_card_in, CardLookup};
-use crate::clerk_token::{clerk_token_from_headers, HeldClerkToken};
-use crate::live::{
-    read_revisions, subscribe_pokes, CLOSE_UNAUTHORIZED, IDLE_TIMEOUT, PING_INTERVAL,
-    POLL_INTERVAL, REAUTH_INTERVAL, REAUTH_RETRY_DELAY,
-};
 
 mod tests;

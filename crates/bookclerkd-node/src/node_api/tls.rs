@@ -88,6 +88,7 @@ pub struct NodeApiTls {
 }
 
 /// The hosts' one crypto provider (aws-lc-rs); see `bookclerk_tls`.
+#[doc(hidden)]
 pub fn provider() -> Arc<CryptoProvider> {
     bookclerk_tls::crypto_provider()
 }
@@ -107,6 +108,7 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 /// a temporary sibling that is synced and then renamed over `path`, so a
 /// crash leaves either the old file or the complete new one, never a
 /// truncated certificate or key that would fail every later start.
+#[doc(hidden)]
 pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut tmp_name = path.file_name().unwrap_or_default().to_os_string();
@@ -340,6 +342,7 @@ fn directory_client_config(ca_file: &Path) -> anyhow::Result<Arc<ClientConfig>> 
 }
 
 /// The self-signed certificate, its key, and its SPKI pin.
+#[doc(hidden)]
 pub struct SelfSigned {
     /// Certificate DER.
     pub cert: CertificateDer<'static>,
@@ -359,6 +362,7 @@ fn spki_pin(key_pair: &rcgen::KeyPair) -> String {
 }
 
 /// Loads the self-signed certificate, generating it on first use.
+#[doc(hidden)]
 pub fn load_or_create_self_signed(
     cfg: &Config,
     files_dir: &Path,
@@ -459,6 +463,7 @@ fn self_signed(
 /// TLS-ALPN-01 challenge handshakes are answered and closed; finished
 /// handshakes go to the HTTP server. At most `max_pending` connections are
 /// handshaking or waiting to be handed over at once; the rest are shed.
+#[doc(hidden)]
 pub async fn accept_loop(
     tcp: TcpListener,
     server_config: Arc<ServerConfig>,
@@ -528,6 +533,7 @@ pub async fn accept_loop(
 /// HTTP server drops it, and fails once it has been idle for
 /// [`CONNECTION_IDLE_SECS`], so an idle or stalled client cannot keep its
 /// slot (and its file descriptor) indefinitely.
+#[doc(hidden)]
 pub struct BoundedStream {
     /// The connection.
     inner: TlsStream<TcpStream>,

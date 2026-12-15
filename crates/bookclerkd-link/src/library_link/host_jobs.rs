@@ -546,6 +546,7 @@ impl GuestHost {
 
 /// [`GuestHost`]'s [`LocalKeeper`]: this install's library, for the link
 /// to `library_id`.
+#[doc(hidden)]
 pub struct DaemonKeeper {
     /// Daemon state, for the current library.
     pub state: Arc<AppState>,
@@ -1050,7 +1051,7 @@ async fn acquire_into(
 }
 
 /// The place, among a title's outboxes, of the store-audio outbox: right
-/// after the destinations' own ([`acquire_into`]).
+/// after the destinations' own (`acquire_into`).
 #[must_use]
 pub fn source_outbox_index(destinations: &[HostDestination]) -> usize {
     destinations.len()
@@ -1063,6 +1064,7 @@ pub fn source_outbox_index(destinations: &[HostDestination]) -> usize {
 /// already (`original`). It keeps no cover, PDF or store record (the
 /// primary's are offered beside it) and its id is one no destination of
 /// the title has.
+#[doc(hidden)]
 pub fn source_destination(destinations: &[HostDestination]) -> Option<HostDestination> {
     let primary = destinations.first()?;
     let main = primary.options.copies_to_make().into_iter().next()?;
@@ -1149,6 +1151,7 @@ fn route_store_audio(
 /// # Errors
 ///
 /// Returns an error when the scratch library cannot be read.
+#[doc(hidden)]
 pub async fn offered_source(
     scratch: &LibraryStore,
     edition_id: &str,
@@ -1380,6 +1383,7 @@ fn keeps_audio(
 /// # Errors
 ///
 /// Returns an error when the scratch library cannot be read.
+#[doc(hidden)]
 pub async fn outbox_copy(
     scratch: &LibraryStore,
     edition_id: &str,
@@ -1425,6 +1429,7 @@ fn outbox_file(file: control_plane::StoredCopyFile, outbox: usize) -> OutboxCopy
 
 /// The role a copy offer gives a file the scratch library recorded as
 /// `role`: the same kind of file, named on the wire.
+#[doc(hidden)]
 pub fn copy_role(role: bookclerk_library::FileRole) -> bookclerk_node_proto::CopyRole {
     use bookclerk_library::FileRole;
     use bookclerk_node_proto::CopyRole;

@@ -51,6 +51,7 @@ fn host_of(origin: &str) -> Option<String> {
 /// # Errors
 ///
 /// Returns the library read error.
+#[doc(hidden)]
 pub async fn link_labels(
     library: &LibraryStore,
     user_id: i64,
@@ -96,6 +97,7 @@ pub async fn link_labels(
 
 /// Queues the ranking of `user_id`'s feed; a failure is logged, since the
 /// next page read or event queues it again.
+#[doc(hidden)]
 pub async fn queue_rank(state: &AppState, user_id: i64) {
     let subject = DiscoverSubject::User(user_id);
     if let Err(err) = crate::discover_jobs::enqueue_discover_feed(

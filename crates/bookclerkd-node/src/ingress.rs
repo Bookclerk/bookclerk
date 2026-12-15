@@ -19,7 +19,7 @@
 //! The router runs on the daemon's runtime; the bodies cross between it and
 //! the plugin's thread through channels. A WebSocket upgrade
 //! (`Origin.connect`) passes the same rules and reaches the router over an
-//! in-memory HTTP/1.1 connection ([`tunnel_socket`]); the plugin host holds
+//! in-memory HTTP/1.1 connection (`tunnel_socket`); the plugin host holds
 //! the socket for the plugin instance.
 
 use std::net::{IpAddr, SocketAddr};
@@ -50,6 +50,7 @@ use crate::node_api::transport::ListenerKind;
 
 /// Response header fields that describe the connection, which the relay
 /// plugin's own server sets; never passed back to it.
+#[doc(hidden)]
 pub const HOP_BY_HOP: &[&str] = &[
     "connection",
     "keep-alive",
@@ -63,9 +64,11 @@ pub const HOP_BY_HOP: &[&str] = &[
 ];
 
 /// Response body chunks buffered between the router and the plugin.
+#[doc(hidden)]
 pub const BODY_CHANNEL_CHUNKS: usize = 4;
 
 /// The actor `core.ingress` writes record for a plugin's report.
+#[doc(hidden)]
 pub fn ingress_actor() -> ConfigActor {
     ConfigActor::Operator {
         id: "ingress".into(),
@@ -73,6 +76,7 @@ pub fn ingress_actor() -> ConfigActor {
 }
 
 /// What [`DaemonIngress`] and every [`TunnelOrigin`] share.
+#[doc(hidden)]
 pub struct Shared {
     /// The daemon; weak so a running guest does not keep it alive.
     state: Weak<AppState>,
@@ -104,6 +108,7 @@ impl Shared {
 }
 
 /// The policy's exposure for the stored one.
+#[doc(hidden)]
 pub fn tunnel_exposure(exposure: IngressExposure) -> TunnelExposure {
     match exposure {
         IngressExposure::Branches => TunnelExposure::Branches,
@@ -112,6 +117,7 @@ pub fn tunnel_exposure(exposure: IngressExposure) -> TunnelExposure {
 }
 
 /// The daemon's side of the library's ingress ([`IngressHost`]).
+#[doc(hidden)]
 pub struct DaemonIngress {
     /// State shared with the `ORIGIN` binding.
     shared: Arc<Shared>,
@@ -137,6 +143,11 @@ impl DaemonIngress {
     }
 
     /// The daemon, while it runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the daemon is shutting down and its state
+    /// is gone.
     pub fn state(&self) -> Result<Arc<AppState>, String> {
         self.shared
             .state
@@ -152,6 +163,7 @@ impl DaemonIngress {
 /// # Errors
 ///
 /// Returns the read error as text.
+#[doc(hidden)]
 pub async fn ingress_blocked(state: &AppState) -> Result<Option<String>, String> {
     if !state.auth_snapshot().await.enabled {
         return Ok(Some(
@@ -248,12 +260,14 @@ impl IngressHost for DaemonIngress {
 }
 
 /// The library as a relay plugin reaches it: the `ORIGIN` binding.
+#[doc(hidden)]
 pub struct TunnelOrigin {
     /// State shared with [`DaemonIngress`].
     shared: Arc<Shared>,
 }
 
 /// One answer before its body crosses to the plugin.
+#[doc(hidden)]
 pub struct TunnelAnswer {
     /// HTTP status.
     pub status: u16,
@@ -311,6 +325,7 @@ impl LibraryOrigin for TunnelOrigin {
 ///
 /// [`PluginError::invalid_params`] when the plugin reported none, or a
 /// loopback or unspecified address: a tunnel request is never local.
+#[doc(hidden)]
 pub fn tunnel_client(client: Option<IpAddr>) -> bookclerk_plugin_abi::Result<IpAddr> {
     let Some(client) = client.map(|ip| ip.to_canonical()) else {
         return Err(PluginError::invalid_params(
@@ -326,6 +341,7 @@ pub fn tunnel_client(client: Option<IpAddr>) -> bookclerk_plugin_abi::Result<IpA
 }
 
 /// Where a tunnel request may go, once the tunnel's own rules ran.
+#[doc(hidden)]
 pub enum Gate {
     /// The path or credential is refused before the router.
     Refused(TunnelRefusal),
@@ -344,6 +360,7 @@ pub enum Gate {
 /// # Errors
 ///
 /// `unavailable` while the daemon has no router, public origin or auth.
+#[doc(hidden)]
 pub async fn gate(
     shared: &Shared,
     request: &CheckedOriginRequest,
@@ -386,6 +403,7 @@ pub async fn gate(
 ///
 /// `unavailable` while the daemon has no router, public origin or auth;
 /// `invalid_params` for a head the router could not take.
+#[doc(hidden)]
 pub async fn serve(
     shared: &Shared,
     request: CheckedOriginRequest,
@@ -405,6 +423,7 @@ pub async fn serve(
 }
 
 /// The `Host` value for `origin`: its host and any explicit port.
+#[doc(hidden)]
 pub fn public_authority(origin: Option<&str>) -> Option<String> {
     let url = url::Url::parse(origin?.trim()).ok()?;
     let host = url.host_str()?;
@@ -416,6 +435,7 @@ pub fn public_authority(origin: Option<&str>) -> Option<String> {
 
 /// True when the request carries the operator token as its bearer, or an
 /// operator session cookie: the operator signs in on this machine only.
+#[doc(hidden)]
 pub fn carries_operator_credential(
     headers: &[OriginHeader],
     token_matches: impl Fn(&str) -> bool,
@@ -440,6 +460,7 @@ pub fn carries_operator_credential(
 
 /// True for forwarding fields a proxy would add; the tunnel's client comes
 /// from the plugin's report, never a header.
+#[doc(hidden)]
 pub fn is_forwarding_header(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name == "via" || name == "forwarded" || name == "x-real-ip" || name.starts_with("x-forwarded-")
@@ -451,6 +472,7 @@ pub fn is_forwarding_header(name: &str) -> bool {
 ///
 /// [`PluginError::invalid_params`] when the method, target or a header is
 /// one the HTTP types refuse.
+#[doc(hidden)]
 pub fn tunnel_request(
     request: CheckedOriginRequest,
     authority: &str,
@@ -489,6 +511,7 @@ pub fn tunnel_request(
 }
 
 /// The answer for a path or credential the tunnel refuses.
+#[doc(hidden)]
 pub fn refused(refusal: TunnelRefusal) -> TunnelAnswer {
     let message = match refusal {
         TunnelRefusal::OperatorOnly => "This is only available on the machine running the library.",
@@ -515,6 +538,7 @@ pub fn refused(refusal: TunnelRefusal) -> TunnelAnswer {
 /// The router's response as the plugin receives it: connection fields and
 /// values that are not visible ASCII are dropped, and the body is pumped on
 /// `runtime` into a channel the plugin reads.
+#[doc(hidden)]
 pub fn answer(runtime: &tokio::runtime::Handle, response: Response<Body>) -> TunnelAnswer {
     let status = response.status().as_u16();
     let mut headers = Vec::with_capacity(response.headers().len());
@@ -570,6 +594,7 @@ pub fn answer(runtime: &tokio::runtime::Handle, response: Response<Body>) -> Tun
 /// `GET /api/config/ingress` and the answer to `POST /api/config/ingress`: the library's
 /// ingress settings and what they mean now.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
+#[doc(hidden)]
 pub struct IngressStatus {
     /// The plugin instance serving the library's public address, as its
     /// UUID; `null` when ingress is off.
@@ -605,6 +630,7 @@ pub struct IngressStatus {
 /// (off or on, then exposure, then accepting a reported origin).
 #[derive(Debug, Default, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[doc(hidden)]
 pub struct IngressChange {
     /// Makes this the library's active ingress: a plugin instance UUID, or a
     /// plugin key for that plugin's default instance.
@@ -626,7 +652,11 @@ pub struct IngressChange {
 }
 
 /// An error answer with its status.
-pub fn ingress_error(status: StatusCode, message: impl std::fmt::Display) -> axum::response::Response {
+#[doc(hidden)]
+pub fn ingress_error(
+    status: StatusCode,
+    message: impl std::fmt::Display,
+) -> axum::response::Response {
     use axum::response::IntoResponse as _;
     (
         status,
@@ -636,6 +666,7 @@ pub fn ingress_error(status: StatusCode, message: impl std::fmt::Display) -> axu
 }
 
 /// The status the operator sees for `settings`.
+#[doc(hidden)]
 pub async fn status_of(
     state: &AppState,
     settings: IngressSettings,
@@ -681,6 +712,7 @@ pub async fn status_of(
         (status = 500, description = "The library could not be read.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
 )]
+#[doc(hidden)]
 pub async fn get_ingress(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
 ) -> Result<axum::Json<IngressStatus>, axum::response::Response> {
@@ -705,6 +737,7 @@ pub async fn get_ingress(
         (status = 500, description = "The library could not be read or written.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
 )]
+#[doc(hidden)]
 pub async fn post_ingress(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     axum::Json(change): axum::Json<IngressChange>,

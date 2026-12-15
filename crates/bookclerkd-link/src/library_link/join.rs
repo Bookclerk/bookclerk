@@ -453,6 +453,7 @@ impl utoipa::ToSchema for JoinConflict {
 /// What a sign-in is about to replace, which picks the refusal's wording in
 /// [`refuse_other_library`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum Replacing {
     /// A library card becoming a branch of the card's library.
     Card,
@@ -473,6 +474,7 @@ pub enum Replacing {
 /// A 409 `origin_mismatch` when the address now answers for another
 /// library, a 409 `fingerprint_unconfirmed` when its certificate pin
 /// changed, or `None` when it may go ahead.
+#[doc(hidden)]
 pub fn refuse_other_library(
     library: &InspectedLibrary,
     library_id: &str,
@@ -579,6 +581,7 @@ pub(crate) fn library_json(library: &InspectedLibrary) -> InspectedLibraryView {
 }
 
 /// This machine's name, as a default branch name.
+#[doc(hidden)]
 pub fn default_branch_name() -> String {
     let from_env = std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
@@ -955,7 +958,8 @@ static CALLBACKS: tokio::sync::Mutex<Option<SaveFailedSignIn>> =
 /// and [`super::START_NOW_TIMEOUT`] it stays under the API deadline for
 /// joins (`api::api_timeout_for_path`), so a slow library is answered as a
 /// retry rather than cut off.
-const REDEEM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+#[doc(hidden)]
+pub const REDEEM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// How long a sign-in callback waits for another one to finish its redeem.
 const CALLBACK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);

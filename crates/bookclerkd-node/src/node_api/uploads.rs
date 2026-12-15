@@ -20,28 +20,28 @@
 //! the grant), 409 `lost` (the job's fence is gone), 422 `refused`.
 //!
 //! No offered file reaches a destination from here. Each is kept aside in
-//! the offer's staging folder on the receiving node ([`stage`]), its size
+//! the offer's staging folder on the receiving node (`stage`), its size
 //! and SHA-256 checked against the offer and the job's fence re-checked
 //! about once a second while it streams; a mismatch, a lost fence or a
 //! broken connection leaves nothing staged. The commit then runs this
-//! library's own acquire on the staged files ([`super::offers::commit`]),
+//! library's own acquire on the staged files (`super::offers::commit`),
 //! which names, records and stores every destination's copy itself, and
 //! answers `taking` until it ends.
 //!
 //! An offer aborted after some of its files arrived (its fence lost, a
 //! re-sent title superseding it, or the job finished without it) has its
-//! staging folder deleted again ([`discard_received`]). An offer received
+//! staging folder deleted again (`discard_received`). An offer received
 //! by another shared node is that node's to clean: this node only logs it.
 //!
 //! The PUTs of one offered file run one at a time on this node
-//! ([`lock_file`]): a host retrying a file whose first attempt is still
+//! (`lock_file`): a host retrying a file whose first attempt is still
 //! streaming waits for it, then is answered from what it recorded.
 //!
 //! A file sent in parts carries `Content-Range: bytes <first>-<last>/<size>`
 //! on each, in order ([`bookclerk_node_proto::parse_upload_range`] accepts
 //! exactly one spelling of a part inside the offered file, else 422
 //! `invalid_range`). The first part opens the file's write in a task of
-//! its own ([`PartStream`]); each part's request feeds it and answers 200
+//! its own (`PartStream`); each part's request feeds it and answers 200
 //! `partial` with the `offset` it needs next, and the last part ends the
 //! stream and answers as a whole file does, so the size, digest and fence
 //! checks above cover the whole file.
@@ -51,7 +51,7 @@
 //! `Content-Range: bytes */<size>` answers 200 `partial` with the offset
 //! the owner needs (0 when no write is open here). A part that does not
 //! start there gets 503 `unavailable`, reason `resume`, with that offset,
-//! and the write is kept. A write left without a part for [`PART_IDLE`] is
+//! and the write is kept. A write left without a part for `PART_IDLE` is
 //! discarded, as is everything when this node restarts; the host then
 //! sends the file again from byte 0. A file sent whole (no range) is not
 //! resumed: it starts again, discarding what an earlier attempt left open.
@@ -114,10 +114,10 @@ const MAX_COMMIT_BODY: usize = 16 * 1024;
 
 // The owner's destinations moved to `bookclerkd-media`, which serves
 // playback and uploads from them; the node routes name them here.
-pub use bookclerkd_media::destinations::{
-    destination_ids, owner_destinations, OwnerDestination,
-};
+#[doc(hidden)]
+pub use bookclerkd_media::destinations::{destination_ids, owner_destinations, OwnerDestination};
 #[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub use bookclerkd_media::destinations::{
     set_test_destination, set_test_destinations, set_test_intake, TestDestination,
 };
@@ -242,6 +242,7 @@ pub(super) async fn abort_and_discard(state: &AppState, library: &LibraryStore, 
 }
 
 /// How often each shared node sweeps the uploads it receives (#292).
+#[doc(hidden)]
 pub const UPLOAD_SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
 
 /// Starts this node's upload sweep: every [`UPLOAD_SWEEP_EVERY`] it aborts
@@ -249,6 +250,7 @@ pub const UPLOAD_SWEEP_EVERY: Duration = Duration::from_secs(5 * 60);
 /// vanished mid-title, so no further file, commit, renewal or finish will
 /// come) and deletes what each received, and deletes the files of uploads
 /// aborted on another node that this node received ([`sweep_uploads_once`]).
+#[doc(hidden)]
 pub fn spawn_upload_sweep(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("node_api.upload_sweep", async move {
         let mut tick = tokio::time::interval_at(
@@ -279,6 +281,7 @@ pub fn spawn_upload_sweep(state: Arc<AppState>) {
 ///
 /// Returns an error when this node's identity or the uploads to sweep
 /// cannot be read.
+#[doc(hidden)]
 pub async fn sweep_uploads_once(state: &AppState) -> anyhow::Result<usize> {
     let library = state.library_snapshot().await;
     let files_dir = state.config.read().await.paths().files_dir.clone();

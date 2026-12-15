@@ -22,6 +22,7 @@ use crate::api::AppState;
 use crate::jobs::{admit, queue_limits, AdmitJob};
 
 /// The refusal a patron whose member controls turn requests off gets.
+#[doc(hidden)]
 pub const REQUESTS_NOT_ALLOWED: &str =
     "this library's administrator hasn't allowed you to ask branches for books";
 
@@ -62,6 +63,7 @@ pub struct BranchRequestQueued {
         (status = 500, description = "The library could not be read or written.", body = String, content_type = "text/plain", example = json!("ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection")),
     ),
 )]
+#[doc(hidden)]
 pub async fn create_branch_request(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

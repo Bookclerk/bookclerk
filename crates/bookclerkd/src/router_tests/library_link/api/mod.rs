@@ -6,8 +6,9 @@
 
 pub(crate) use bookclerkd_link::library_link::api::*;
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use super::consent::notify_consent_changed;
+use crate::api::AppState;
+use crate::config_authority::events_error;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -22,8 +23,7 @@ use bookclerk_plugin_host::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use super::consent::notify_consent_changed;
-use crate::api::AppState;
-use crate::config_authority::events_error;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 mod tests;

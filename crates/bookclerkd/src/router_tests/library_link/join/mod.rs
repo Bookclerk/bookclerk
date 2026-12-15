@@ -6,7 +6,12 @@
 
 pub(crate) use bookclerkd_link::library_link::join::*;
 
-use std::sync::Arc;
+use super::api::{link_json, shared_link_json};
+use crate::api::AppState;
+use crate::auth::UserCaller;
+use crate::clerk_link::requests::ClerkRequestFrom;
+use crate::node_api::branch::no_store;
+use crate::node_api::branch::require_branch_admin;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -25,12 +30,7 @@ use bookclerk_node_client::{
 use bookclerk_node_proto::{is_branch_name, ConnectionType, JOIN_CALLBACK_PATH};
 use serde::Deserialize;
 use serde_json::json;
+use std::sync::Arc;
 use zeroize::Zeroizing;
-use super::api::{link_json, shared_link_json};
-use crate::api::AppState;
-use crate::auth::UserCaller;
-use crate::clerk_link::requests::ClerkRequestFrom;
-use crate::node_api::branch::no_store;
-use crate::node_api::branch::require_branch_admin;
 
 pub(crate) mod tests;

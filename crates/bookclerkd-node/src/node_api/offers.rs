@@ -15,7 +15,7 @@
 //! aside in a staging folder on the receiving node ([`staged_file`]).
 //!
 //! The commit takes them: the receiving node runs its own acquire of the
-//! title ([`crate::jobs::take_offered_copy`]), whose pipeline is handed the
+//! title (`crate::jobs::take_offered_copy`), whose pipeline is handed the
 //! staged files as a library copy ([`StagedCopies`]) and converts, names,
 //! tags, writes and records them exactly as it would a store download. That
 //! acquire can outlast one request, so the first commit starts it and
@@ -55,6 +55,7 @@ pub(crate) fn staging_dir(files_dir: &Path, upload_id: &str) -> PathBuf {
 
 /// Where file `index` of offer `upload_id` is kept aside.
 #[must_use]
+#[doc(hidden)]
 pub fn staged_file(files_dir: &Path, upload_id: &str, index: usize) -> PathBuf {
     staging_dir(files_dir, upload_id).join(index.to_string())
 }
@@ -81,6 +82,7 @@ pub(crate) async fn discard_staged(files_dir: &Path, upload_id: &str) -> bool {
 /// aborted offer leaves no row to sweep, so a folder left behind by a crash,
 /// a failed delete, or an offer another shared node aborted is found here,
 /// from the folder itself.
+#[doc(hidden)]
 pub async fn sweep_orphaned_staging(library: &LibraryStore, files_dir: &Path) -> usize {
     // Before the directory read, so settled takes expire even when no
     // `offers` folder exists.
@@ -117,11 +119,13 @@ pub async fn sweep_orphaned_staging(library: &LibraryStore, files_dir: &Path) ->
 
 /// How long a settled take's outcome waits for the branch's next commit
 /// before it is forgotten; a commit after that reads the session instead.
+#[doc(hidden)]
 pub const TAKE_RETENTION: Duration = Duration::from_secs(60 * 60);
 
 /// Forgets the outcomes of takes settled longer than [`TAKE_RETENTION`]
 /// ago, so a branch that never commits again leaves nothing behind. A
 /// running take is never forgotten.
+#[doc(hidden)]
 pub fn evict_settled_takes() {
     takes().retain(|_, (take, since)| *take == Take::Running || since.elapsed() < TAKE_RETENTION);
 }
@@ -153,6 +157,7 @@ fn takes() -> std::sync::MutexGuard<'static, HashMap<String, (Take, Instant)>> {
 
 /// True while offer `upload_id`'s take runs here: the sweep leaves such an
 /// offer alone even once its token expired, since the take settles it.
+#[doc(hidden)]
 pub fn take_running(upload_id: &str) -> bool {
     matches!(takes().get(upload_id), Some((Take::Running, _)))
 }
@@ -391,6 +396,7 @@ async fn take(
 
 /// The files a branch offered of one title, kept aside on this node, handed
 /// to the library's own acquire of that title as a library copy.
+#[doc(hidden)]
 pub struct StagedCopies {
     /// The offer's staging folder ([`staging_dir`]).
     dir: PathBuf,
@@ -490,6 +496,7 @@ impl LibraryCopy for StagedCopy {
 }
 
 /// A granted file as the acquire pipeline lists it.
+#[doc(hidden)]
 pub fn listed(file: &bookclerk_node_proto::CopyFile) -> LibraryCopyFile {
     LibraryCopyFile {
         name: file.name.clone(),
@@ -584,4 +591,3 @@ mod tests {
         assert!(discard_staged(files_dir, "u-1").await);
     }
 }
-

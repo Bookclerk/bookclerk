@@ -95,7 +95,7 @@ impl CatalogAnswerer {
     }
 
     /// Pulls and answers question batches until none is left (or
-    /// [`MAX_BATCHES_PER_PASS`]).
+    /// `MAX_BATCHES_PER_PASS`).
     ///
     /// # Returns
     ///
@@ -153,6 +153,7 @@ const FOUND_FRAME_BUDGET: usize = MAX_FRAME_BYTES / 2;
 /// within [`FOUND_FRAME_BUDGET`]; `missing` rides the first. An answer is
 /// never split (one answer of [`bookclerk_node_proto::MAX_LOOKUP_EDITIONS`]
 /// editions is far under the budget).
+#[doc(hidden)]
 pub fn found_frames(
     answers: Vec<LookupAnswer>,
     missing: Vec<String>,

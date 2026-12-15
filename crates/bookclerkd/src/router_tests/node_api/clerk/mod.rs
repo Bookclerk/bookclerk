@@ -6,7 +6,13 @@
 
 pub(crate) use bookclerkd_node::node_api::clerk::*;
 
-use std::sync::Arc;
+use super::branch::{
+    consent_error, consenting_user, no_store, owner_info, redirect_with, ConsentRedirect,
+    ConsentingUser,
+};
+use super::check_transport;
+use crate::api::AppState;
+use crate::auth::UserCaller;
 use axum::extract::{Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -20,13 +26,7 @@ use bookclerk_node_proto::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::sync::Arc;
 use zeroize::Zeroizing;
-use super::branch::{
-    consent_error, consenting_user, no_store, owner_info, redirect_with, ConsentRedirect,
-    ConsentingUser,
-};
-use super::check_transport;
-use crate::api::AppState;
-use crate::auth::UserCaller;
 
 mod tests;

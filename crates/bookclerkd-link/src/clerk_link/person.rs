@@ -47,6 +47,7 @@ const MAX_PAGES_PER_PASS: usize = 20;
 
 /// What a person frame sent waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum PersonAsk {
     /// A `person.push`: once stored, the outbox is confirmed up to `next`.
     Push {
@@ -63,6 +64,7 @@ pub enum PersonAsk {
 }
 
 /// What a pass does next.
+#[doc(hidden)]
 pub enum Step {
     /// Send this frame and wait for its answer.
     Send(ClerkFrame, PersonAsk),
@@ -71,6 +73,7 @@ pub enum Step {
 }
 
 /// One pass in flight.
+#[doc(hidden)]
 pub struct PersonPass {
     /// The card's library.
     library_id: String,

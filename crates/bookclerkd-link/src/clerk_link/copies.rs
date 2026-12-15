@@ -45,15 +45,18 @@ use crate::library_link::library_copies::{listed, LinkCopies};
 
 /// Times one file's download is tried before the copy is given up: a cut
 /// transfer keeps what arrived, so each further try resumes it.
+#[doc(hidden)]
 pub const FETCH_TRIES: u32 = 3;
 
 /// How long an acquire waits for a library to answer `copy.grant`.
+#[doc(hidden)]
 pub const GRANT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Grants one reader may have waiting to be sent.
 pub(super) const ASK_QUEUE: usize = 8;
 
 /// One `copy.grant` an acquire asks a reader to send.
+#[doc(hidden)]
 pub struct GrantAsk {
     /// Store id of the edition's listing.
     pub(super) store: String,
@@ -115,6 +118,7 @@ impl Drop for Registered {
 }
 
 /// The connected reader of `library_id`, if there is one.
+#[doc(hidden)]
 pub fn reader_of(library_id: &str) -> Option<mpsc::Sender<GrantAsk>> {
     READERS
         .lock()
@@ -124,6 +128,7 @@ pub fn reader_of(library_id: &str) -> Option<mpsc::Sender<GrantAsk>> {
 
 /// Asks the libraries this install holds a card for for their copy of a
 /// title.
+#[doc(hidden)]
 pub struct CardCopies {
     /// This install's own library: its cards, and where a taken copy is
     /// recorded.
@@ -140,6 +145,7 @@ impl CardCopies {
 /// Asks the libraries this install joined as a branch, then those it holds
 /// a library card for. A copy from the title's own store is preferred;
 /// without one, the first copy from another store is offered.
+#[doc(hidden)]
 pub struct InstallCopies {
     /// The branch links.
     links: LinkCopies,
@@ -169,6 +175,7 @@ impl LibraryCopies for InstallCopies {
 
 /// Who the acquires of `library` ask before a store: its branch links,
 /// then its library cards.
+#[doc(hidden)]
 pub fn install_copies(library: &LibraryStore) -> Arc<dyn LibraryCopies> {
     Arc::new(InstallCopies {
         links: LinkCopies::new(library.clone()),
@@ -178,11 +185,13 @@ pub fn install_copies(library: &LibraryStore) -> Arc<dyn LibraryCopies> {
 
 /// What the acquires of `library` ask before a store
 /// ([`install_copies`]).
+#[doc(hidden)]
 pub fn acquire_copies(library: &LibraryStore) -> LibraryCopySource {
     LibraryCopySource::new(install_copies(library))
 }
 
 /// Sends `ask` to `reader` and waits for the library's answer.
+#[doc(hidden)]
 pub async fn ask_grant(
     reader: &mpsc::Sender<GrantAsk>,
     listing: LibraryCopyListing<'_>,
@@ -265,6 +274,7 @@ impl LibraryCopies for CardCopies {
 
 /// One copy a library granted this install's card, and the title here it
 /// is for.
+#[doc(hidden)]
 pub struct CardCopy {
     /// The grant: what the copy is and the token of its downloads.
     granted: ClerkCopy,

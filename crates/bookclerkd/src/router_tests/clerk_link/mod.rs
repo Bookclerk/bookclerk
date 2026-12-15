@@ -6,9 +6,11 @@
 
 pub(crate) use bookclerkd_link::clerk_link::*;
 
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, LazyLock};
-use std::time::Duration;
+use self::copies::GrantAsk;
+use self::person::{PersonAsk, PersonPass, Step, PERSON_GAP, PERSON_POLL};
+use crate::api::AppState;
+use crate::live::CLOSE_UNAUTHORIZED;
+use bookclerk_library::commit_signal::{self, CommitTopic};
 use bookclerk_library::control_plane::{
     clerk_card_person_link, discard_window_read, finish_signed_out_patron_links,
     finish_window_read, list_clerk_links, list_patron_links, load_clerk_card, load_clerk_link,
@@ -21,12 +23,10 @@ use bookclerk_node_proto::{
     parse_library_frame, ClerkFrame, ClerkTopic, LibraryFrame, WindowCursor, MAX_FRAME_BYTES,
 };
 use futures::{SinkExt as _, StreamExt as _};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use self::copies::GrantAsk;
-use self::person::{PersonAsk, PersonPass, Step, PERSON_GAP, PERSON_POLL};
-use crate::api::AppState;
-use crate::live::CLOSE_UNAUTHORIZED;
-use bookclerk_library::commit_signal::{self, CommitTopic};
 
 mod tests;

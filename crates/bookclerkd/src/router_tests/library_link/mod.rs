@@ -6,9 +6,9 @@
 
 pub(crate) use bookclerkd_link::library_link::*;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use self::remote_bindings::{host_job_bindings, RemoteCatalog};
+use crate::api::AppState;
+use crate::job_handler::{JobCommand, JobExecCtx, JobTransport};
 use bookclerk_library::control_plane::{
     acquire_lease, current_process_incarnation, leave_library_link, list_library_links,
     load_library_link, load_library_link_keys, load_or_create_node_identity,
@@ -21,13 +21,12 @@ use bookclerk_node_client::{
     HostJobError, HostJobRunner,
 };
 use bookclerk_node_proto::Body;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
-use crate::api::AppState;
-use crate::job_handler::{JobCommand, JobExecCtx, JobTransport};
-use self::remote_bindings::{host_job_bindings, RemoteCatalog};
 
-mod tests;
 pub(crate) mod api;
 pub(crate) mod catalog_lookup;
 pub(crate) mod catalog_sync;
@@ -35,4 +34,5 @@ pub(crate) mod join;
 pub(crate) mod linked_feed;
 pub(crate) mod person_sync;
 pub(crate) mod requests;
+mod tests;
 pub(crate) mod window;

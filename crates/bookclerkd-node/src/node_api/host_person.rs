@@ -19,8 +19,8 @@
 //! the link when a revocation or leave finished meanwhile.
 //!
 //! A library card's clerk exchanges the same records on the clerk socket
-//! (`person.push` and `person.pull` there, [`clerk_push`] and
-//! [`clerk_pull`]), for the card's person, over one link per clerk
+//! (`person.push` and `person.pull` there, `clerk_push` and
+//! `clerk_pull`), for the card's person, over one link per clerk
 //! install (`clerk:<user>:<clerk>`), in pages that fit the clerk socket's
 //! frames. A card's link unused for 30 days is let go.
 //!
@@ -41,16 +41,19 @@ use tracing::Instrument as _;
 use super::work::{error, HostContext};
 
 /// The person link a branch node's records go over.
+#[doc(hidden)]
 pub fn node_link(node_id: &str) -> String {
     format!("node:{node_id}")
 }
 
 /// Wall-clock milliseconds since the Unix epoch.
+#[doc(hidden)]
 pub fn now_ms() -> u64 {
     u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0)
 }
 
 /// This library's id, the origin of the versions it writes.
+#[doc(hidden)]
 pub async fn origin(library: &LibraryStore) -> bookclerk_library::Result<String> {
     Ok(load_library_row(library)
         .await?
@@ -159,6 +162,7 @@ pub(super) async fn pull(
 
 /// The person link a library card's clerk exchanges records over: one per
 /// person and clerk install, so each clerk keeps its own queue.
+#[doc(hidden)]
 pub fn clerk_link(user_id: i64, clerk: &str) -> String {
     format!("clerk:{user_id}:{clerk}")
 }
@@ -308,6 +312,7 @@ async fn still_trusted(
 }
 
 /// Between passes of [`spawn_person_changes`], in case a signal was missed.
+#[doc(hidden)]
 pub const PERSON_CHANGES_POLL: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Turns this install's change markers into records whenever a person's
@@ -316,6 +321,7 @@ pub const PERSON_CHANGES_POLL: std::time::Duration = std::time::Duration::from_s
 /// seconds instead of on its next poll. A branch's own link to its library
 /// is kept in step by its person sync; this covers the branches that
 /// joined this install.
+#[doc(hidden)]
 pub fn spawn_person_changes(state: Arc<crate::api::AppState>) {
     bookclerk_config::task::spawn_service("person_changes", async move {
         let mut commits = commit_signal::subscribe(CommitTopic::Person);

@@ -10,7 +10,7 @@
 //! client keeps dialing with the previous store's links and keys. A link
 //! joined while the daemon runs gets a client at once for a join through
 //! this daemon ([`start_link_now`], the SPA's Join wizard and invite tab),
-//! and within [`LINK_POLL`] for one the CLI recorded. A link
+//! and within `LINK_POLL` for one the CLI recorded. A link
 //! that stops being active while its client runs (Leave library or
 //! `bookclerk libraries leave`, which also delete its keys) stops the client
 //! within [`consent::CONSENT_POLL`]; [`leave_link`] tells the owner first
@@ -62,6 +62,7 @@ pub mod consent;
 pub mod host_jobs;
 pub mod join;
 pub mod keeper;
+#[doc(hidden)]
 pub mod library_copies;
 pub mod linked_feed;
 pub mod person_sync;
@@ -175,6 +176,7 @@ fn job_error_kind(cancelled: bool, err: &anyhow::Error) -> &'static str {
 
 /// Why [`stop_when_inactive`] stopped a link's client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[doc(hidden)]
 pub enum LinkStop {
     /// The store's shutdown fired (a database swap or daemon exit).
     Shutdown,
@@ -211,6 +213,7 @@ const LINK_POLL: Duration = Duration::from_secs(30);
 /// How long a link's dial lease lasts unrenewed. The watcher renews it
 /// every [`consent::CONSENT_POLL`], so a dialing install that dies hands
 /// the link to a sibling within this long.
+#[doc(hidden)]
 pub const DIAL_LEASE_TTL: Duration = Duration::from_secs(30);
 
 /// The lease an install holds while it dials the parent library
@@ -220,6 +223,7 @@ pub const DIAL_LEASE_TTL: Duration = Duration::from_secs(30);
 /// `library_links` rows and node keys, so only the holder dials: two
 /// clients as the same node would replace each other's connection, and
 /// each `catalog.begin` would bump the fence and lose the other's batches.
+#[doc(hidden)]
 pub fn dial_lease_name(library_id: &str) -> String {
     format!("library-link.dial:{library_id}")
 }
@@ -227,6 +231,7 @@ pub fn dial_lease_name(library_id: &str) -> String {
 /// The dial lease a running client holds, shared between its watcher
 /// (which renews it) and its task (which releases it once the client and
 /// its helpers have exited).
+#[doc(hidden)]
 pub type HeldDialLease = Arc<Mutex<Option<LibraryLease>>>;
 
 /// Gives up the dial lease in `held`, so a sibling install may dial at
@@ -254,6 +259,7 @@ async fn release_dial_lease(library: &LibraryStore, held: &HeldDialLease) {
 /// [`LinkStop::Inactive`] and [`LinkStop::LeaseLost`] the caller lets the
 /// supervisor start the library's next enrollment (the new node, a later
 /// join, or the link again once the lease is free).
+#[doc(hidden)]
 pub async fn stop_when_inactive(
     library: LibraryStore,
     library_id: String,
@@ -378,6 +384,7 @@ pub fn is_link_running(library_id: &str) -> bool {
 /// `node_id` (the node the link names now), so operator requests
 /// (`POST /api/config/libraries/{id}/scan`) reach the owner over that
 /// enrollment's socket, never one a re-join replaced.
+#[doc(hidden)]
 pub fn link_handle(library_id: &str, node_id: &str) -> Option<HostClientHandle> {
     running()
         .get(library_id)
@@ -423,7 +430,7 @@ pub(super) const START_NOW_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Starts a client for `library_id` now (a join through this daemon), with
 /// no restart: the supervisor started by [`spawn_library_links`] is woken
-/// to start the link, and this waits up to [`START_NOW_TIMEOUT`] for a
+/// to start the link, and this waits up to `START_NOW_TIMEOUT` for a
 /// client running as the link's current node. A client of an enrollment
 /// the join replaced is stopped first (within [`consent::CONSENT_POLL`]),
 /// so a join over a still-active link can take that long.
@@ -545,6 +552,7 @@ const CLIENT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Waits up to [`CLIENT_STOP_TIMEOUT`] for a stopped `task` to exit, then
 /// aborts it.
+#[doc(hidden)]
 pub async fn join_or_abort(task: JoinHandle<()>) {
     // The guard aborts a task that did not stop in time, and also one
     // whose wait is itself dropped (an aborted caller).
@@ -557,6 +565,7 @@ pub async fn join_or_abort(task: JoinHandle<()>) {
 /// A task aborted when its guard drops (a no-op once it finished), so a
 /// task spawned for a link's client goes with that client's task when
 /// [`join_or_abort`] aborts it.
+#[doc(hidden)]
 pub struct AbortOnDrop<T>(pub Option<JoinHandle<T>>);
 
 impl<T> Drop for AbortOnDrop<T> {
@@ -689,6 +698,7 @@ const PURGE_GRACE: Duration = Duration::from_secs(30);
 /// library id only, so a swapped-in store may hold an active link to the
 /// same library, and only that store may decide. Its own startup purge
 /// covers the link if it is departed there too.
+#[doc(hidden)]
 pub async fn purge_after_grace(
     state: Arc<AppState>,
     library: LibraryStore,
@@ -716,6 +726,7 @@ pub async fn purge_after_grace(
 /// Whether a deferred purge must not run because the store it read was
 /// swapped out or the daemon is stopping (`store_stopped` is true, or its
 /// sender is gone).
+#[doc(hidden)]
 pub fn purge_cancelled(store_stopped: &watch::Receiver<bool>) -> bool {
     *store_stopped.borrow() || store_stopped.has_changed().is_err()
 }
@@ -730,6 +741,7 @@ pub fn purge_cancelled(store_stopped: &watch::Receiver<bool>) -> bool {
 /// live store records as not active are purged: a subtree this store does
 /// not know (another database's links) is left alone. A purge that fails
 /// is logged and tried again at the next start.
+#[doc(hidden)]
 pub async fn purge_departed_link_state(
     state: &Arc<AppState>,
     library: &LibraryStore,

@@ -16,8 +16,8 @@
 //! | `deployments.list` | `deployments {items}` |
 //! | `instance.config` | `instance_config {config, sealed_secrets}`, or `error {code: "not_found"}` |
 //! | `observation` | `ok`, or `error {code: "refused"}` |
-//! | `scan.results` / `acquire.plan` / `copy.offer` | see [`super::host_results`] |
-//! | `scan.request` / `job.status` | see [`super::host_requests`] |
+//! | `scan.results` / `acquire.plan` / `copy.offer` | see `super::host_results` |
+//! | `scan.request` / `job.status` | see `super::host_requests` |
 //!
 //! A claim's `filter` is the host's own narrowing (the kinds it runs and
 //! the plugins its operator consented to); the owner applies it before
@@ -72,6 +72,7 @@ const MAX_TEXT_BYTES: usize = 4 * 1024;
 const MAX_FILTER_ENTRIES: usize = 256;
 
 /// One authenticated host connection's fixed facts.
+#[doc(hidden)]
 pub struct HostContext {
     /// Authenticated node id.
     pub node_id: String,
@@ -132,6 +133,7 @@ fn bounded(text: &str) -> &str {
 
 /// The answer to one request frame; `error {code: "unsupported"}` for a
 /// frame this owner does not serve.
+#[doc(hidden)]
 pub async fn answer(library: &LibraryStore, host: &HostContext, frame: Frame) -> Frame {
     let id = frame.id;
     let result = match frame.body {
@@ -756,6 +758,7 @@ async fn scan_tokens(
 /// sign-in here. A write-back of such an account is refused
 /// (`kept_by_branch`), so the host's guest is told not to refresh it at all.
 /// An unreadable keeper is logged and leaves the account unflagged.
+#[doc(hidden)]
 pub async fn kept_elsewhere<'a>(
     library: &LibraryStore,
     state: &std::sync::Arc<crate::api::AppState>,
@@ -968,6 +971,7 @@ async fn handed_accounts(
 /// other than `node_id` keeps ([`kept_elsewhere`]) to refresh it now
 /// ([`bookclerk_library::control_plane::request_keeper_refresh`]). Failures
 /// are logged; the keeper refreshes ahead of expiry on its own anyway.
+#[doc(hidden)]
 pub async fn ask_keepers_for(
     library: &LibraryStore,
     state: &std::sync::Arc<crate::api::AppState>,
@@ -1391,11 +1395,8 @@ pub(crate) async fn release_unsent(library: &LibraryStore, host: &HostContext, a
 /// whose renewal failed with an error (a transient database fault) is
 /// listed as unchecked, not lost: the host keeps the work and its next
 /// `renew` decides, while the lease is still the one it held.
-pub async fn resume(
-    library: &LibraryStore,
-    host: &HostContext,
-    held: Vec<HeldFence>,
-) -> Body {
+#[doc(hidden)]
+pub async fn resume(library: &LibraryStore, host: &HostContext, held: Vec<HeldFence>) -> Body {
     let mut renewed = Vec::new();
     let mut lost = Vec::new();
     let mut unchecked = Vec::new();

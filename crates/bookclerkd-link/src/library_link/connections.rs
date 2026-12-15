@@ -45,7 +45,7 @@ use crate::auth::UserCaller;
 /// Longest one call to a library may take on these routes (the client
 /// otherwise waits up to its 30 s request timeout for a connection); the
 /// routes' API deadline in `api_timeout_for_path` leaves room for one
-/// other connection request ahead of this one ([`CONNECTIONS_LOCK`]) and
+/// other connection request ahead of this one (`CONNECTIONS_LOCK`) and
 /// margin above both.
 pub const LIBRARY_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
 

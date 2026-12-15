@@ -6,8 +6,9 @@
 
 pub(crate) use bookclerkd_node::node_api::branch::*;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use super::{check_transport, decode_key, enroll_error, redeem_answer};
+use crate::api::AppState;
+use crate::auth::{constant_time_eq, UserCaller};
 use axum::extract::{Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -31,13 +32,12 @@ use bookclerk_node_proto::{
     SHARED_BRANCH_BOOTSTRAP_VERSION,
 };
 use bookclerk_plugin_host::CredentialSharing;
+pub(crate) use bookclerkd_auth::branch_authorize::{branch_request_problem, BranchAuthorizeParams};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use zeroize::Zeroizing;
-use super::{check_transport, decode_key, enroll_error, redeem_answer};
-use crate::api::AppState;
-use crate::auth::{constant_time_eq, UserCaller};
-pub(crate) use bookclerkd_auth::branch_authorize::{branch_request_problem, BranchAuthorizeParams};
 
-pub(crate) mod tests;
 pub(crate) mod shared_branch_tests;
+pub(crate) mod tests;

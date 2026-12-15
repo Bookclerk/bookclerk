@@ -31,7 +31,7 @@
 //! Every route is for a signed-in patron, about their own links only; the
 //! operator session has no person and gets 403 `user_required`. When the
 //! branch leaves a library, every patron link to it ends too
-//! ([`retire_patron_links_of`]).
+//! (`retire_patron_links_of`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};

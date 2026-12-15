@@ -86,6 +86,7 @@ use crate::api::AppState;
 use crate::auth::{constant_time_eq, UserCaller};
 
 /// A name to show for this library: the host of its canonical origin.
+#[doc(hidden)]
 pub fn library_name(origin: &str) -> String {
     url::Url::parse(origin)
         .ok()
@@ -101,9 +102,8 @@ pub fn library_name(origin: &str) -> String {
 /// # Errors
 ///
 /// Returns the reason shown on the consent page.
-pub fn shared_database(
-    cfg: &bookclerk_config::Config,
-) -> Result<SharedBranchDatabase, String> {
+#[doc(hidden)]
+pub fn shared_database(cfg: &bookclerk_config::Config) -> Result<SharedBranchDatabase, String> {
     match bookclerk_config::DatabasePluginKind::parse(&cfg.database.plugin) {
         Some(DatabasePluginKind::Postgres) => {
             bookclerk_library::database_credential::resolve_postgres_url(cfg)
@@ -120,6 +120,7 @@ pub fn shared_database(
 }
 
 /// What `info` and Settings → Branches report.
+#[doc(hidden)]
 pub async fn owner_info(state: &Arc<AppState>) -> Result<OwnerInfo, Response> {
     let library = state.library_snapshot().await;
     let library_id = load_library_row(&library)
@@ -368,6 +369,7 @@ pub async fn post_enroll_oauth(State(state): State<Arc<AppState>>, request: Requ
 /// every `plugin.toml` this node knows for it: the plugins discovered on
 /// disk and the active installed versions. Any other plugin counts as a
 /// single keeper, whose accounts have one keeping node.
+#[doc(hidden)]
 pub async fn shareable_plugin_keys(
     state: &Arc<AppState>,
     library: &bookclerk_library::LibraryStore,
@@ -385,6 +387,7 @@ pub async fn shareable_plugin_keys(
 /// single keeper. A plugin missing from the map is not installed here.
 /// When a declaration cannot be read the map is empty, so nothing travels
 /// and nothing is kept.
+#[doc(hidden)]
 pub async fn credential_sharing(
     state: &Arc<AppState>,
     library: &bookclerk_library::LibraryStore,
@@ -480,6 +483,7 @@ pub async fn credential_sharing(
 /// another branch already keeps it for this library (one keeper per
 /// account; [`bookclerk_library::control_plane::keeping_branch`]). A read
 /// failure leaves that account here.
+#[doc(hidden)]
 pub async fn travelling_accounts(
     state: &Arc<AppState>,
     library: &bookclerk_library::LibraryStore,
@@ -909,6 +913,7 @@ mod scope_tests {
 pub(crate) use bookclerkd_auth::branch_authorize::{branch_request_problem, BranchAuthorizeParams};
 
 /// `redirect_uri` with `pairs` appended to its query.
+#[doc(hidden)]
 pub fn redirect_with(redirect_uri: &str, pairs: &[(&str, &str)]) -> Option<String> {
     let mut url = url::Url::parse(redirect_uri).ok()?;
     {
@@ -921,6 +926,7 @@ pub fn redirect_with(redirect_uri: &str, pairs: &[(&str, &str)]) -> Option<Strin
 }
 
 /// A JSON error with `detail`.
+#[doc(hidden)]
 pub fn consent_error(status: StatusCode, error: &str, detail: &str) -> Response {
     (
         status,
@@ -1148,6 +1154,7 @@ pub struct BranchJoinSetting {
 
 /// The signed-in user a consent is for: never the operator, who owns no
 /// node.
+#[doc(hidden)]
 pub async fn consenting_user(
     state: &Arc<AppState>,
     caller: UserCaller,
@@ -1749,6 +1756,7 @@ pub async fn post_branch_consent_step_up(
 }
 
 /// Marks a response `Cache-Control: no-store`.
+#[doc(hidden)]
 pub fn no_store(mut response: Response) -> Response {
     response
         .headers_mut()
@@ -1759,6 +1767,7 @@ pub fn no_store(mut response: Response) -> Response {
 /// Settings → Branches (and Settings → Library's sharing settings), for the
 /// operator or an Owner: a signed-in user's stored role and status are read
 /// ([`verify_library_owner`]); anyone else gets 403.
+#[doc(hidden)]
 pub async fn require_branch_admin(
     state: &Arc<AppState>,
     caller: UserCaller,
@@ -2066,6 +2075,7 @@ pub async fn put_branches(
 }
 
 /// The headers' `Content-Type` is JSON.
+#[doc(hidden)]
 pub fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)

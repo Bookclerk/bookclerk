@@ -6,13 +6,13 @@
 
 pub(crate) use bookclerkd_link::library_link::person_sync::*;
 
-use std::time::Duration;
+use crate::node_api::host_person::{now_ms, origin};
 use anyhow::Context as _;
 use bookclerk_library::commit_signal::{self, CommitTopic};
 use bookclerk_library::control_plane::load_library_link;
 use bookclerk_library::LibraryStore;
 use bookclerk_node_client::HostClientHandle;
+use std::time::Duration;
 use tokio::sync::{broadcast, watch};
-use crate::node_api::host_person::{now_ms, origin};
 
 mod tests;

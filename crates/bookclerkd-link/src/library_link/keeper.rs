@@ -573,7 +573,7 @@ impl SignInPusher {
     /// expires within [`REFRESH_AHEAD`]. The storefront stores what the
     /// store hands back, and the pass then pushes it. A storefront that
     /// cannot refresh on request is skipped; a failure is logged and the
-    /// account is tried again after [`REFRESH_RECHECK`].
+    /// account is tried again after `REFRESH_RECHECK`.
     pub async fn refresh_ahead(&self, key: &(String, String), wanted: bool) {
         let now = Instant::now();
         if self.schedule.still_running(key)

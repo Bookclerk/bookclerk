@@ -133,10 +133,7 @@ pub(super) async fn send(
 }
 
 /// Invite routes for one caller, as the daemon mounts them.
-pub(super) fn invite_routes(
-    state: &Arc<crate::api::AppState>,
-    caller: UserCaller,
-) -> axum::Router {
+pub(super) fn invite_routes(state: &Arc<crate::api::AppState>, caller: UserCaller) -> axum::Router {
     axum::Router::new()
         .route(
             "/api/config/node-invites",
@@ -167,8 +164,7 @@ pub(crate) async fn test_state_with(
     files: &tempfile::TempDir,
     config_toml: &str,
 ) -> (Arc<crate::api::AppState>, bookclerk_library::LibraryStore) {
-    let (state, store) =
-        bookclerkd_core::test_support::test_state_with(files, config_toml).await;
+    let (state, store) = bookclerkd_core::test_support::test_state_with(files, config_toml).await;
     crate::daemon_hooks::install(&state);
     (state, store)
 }

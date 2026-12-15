@@ -42,6 +42,7 @@
 //! out, and restarts the set on the new store after a database swap.
 
 pub mod api;
+#[doc(hidden)]
 pub mod copies;
 pub mod linked_feed;
 pub mod patrons;

@@ -51,6 +51,7 @@ const API_APPROVER: &str = "operator";
 /// [`bookclerk_plugin_host::remote_consent_view`], which the CLI prints
 /// (a test keeps the two equal). A stored grant that does not parse shows
 /// as `null`.
+#[doc(hidden)]
 pub fn consent_json(row: &RemotePluginConsent) -> RemoteConsentView {
     let parse = |raw: Option<&str>| {
         raw.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
@@ -79,6 +80,7 @@ pub fn consent_json(row: &RemotePluginConsent) -> RemoteConsentView {
 }
 
 /// JSON for one library link: ids, origin and state, never key material.
+#[doc(hidden)]
 pub fn link_json(link: &LibraryLink) -> LibraryLinkView {
     LibraryLinkView {
         library_id: link.parent_library_id.clone(),
@@ -100,6 +102,7 @@ pub fn link_json(link: &LibraryLink) -> LibraryLinkView {
 }
 
 /// [`link_json`] with the link's current share of this machine.
+#[doc(hidden)]
 pub fn shared_link_json(state: &AppState, link: &LibraryLink) -> LibraryLinkView {
     let mut view = link_json(link);
     view.job_share = state.capacity.share_of(&link.parent_library_id);
@@ -310,6 +313,9 @@ pub struct LibraryJobsResponse {
         (status = 500, description = "The library database could not be read.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
 )]
+// A handler: its doc comment is the OpenAPI description, so the error
+// answers are documented in `responses` rather than an `# Errors` section.
+#[allow(clippy::missing_errors_doc)]
 pub async fn get_library_consents(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<LibraryConsentsResponse>, Response> {
@@ -375,6 +381,9 @@ pub struct ApproveBody {
         (status = 503, description = "The approval could not be stored; try again (`store_unavailable`).", body = crate::http_error::ErrorDetail, example = json!({"error": "store_unavailable", "detail": "the approval could not be stored; try again"})),
     ),
 )]
+// A handler: its doc comment is the OpenAPI description, so the error
+// answers are documented in `responses` rather than an `# Errors` section.
+#[allow(clippy::missing_errors_doc)]
 pub async fn post_library_consent_approve(
     State(state): State<Arc<AppState>>,
     Json(body): Json<ApproveBody>,
@@ -410,6 +419,7 @@ pub async fn post_library_consent_approve(
 /// when nothing is recorded, `400` for a narrowing or stored request that
 /// is not valid, `409` only when the request is not the reviewed one (or
 /// changed under the write), and `503` for a store fault that may pass.
+#[doc(hidden)]
 pub fn approval_status(err: &RemoteApprovalError) -> (StatusCode, &'static str) {
     match err {
         RemoteApprovalError::NotRequested(_) => (StatusCode::NOT_FOUND, "not_requested"),
@@ -421,6 +431,7 @@ pub fn approval_status(err: &RemoteApprovalError) -> (StatusCode, &'static str) 
 
 /// The response for an approval refusal ([`approval_status`]). A store
 /// fault's detail is logged, not returned.
+#[doc(hidden)]
 pub fn approval_error_response(err: &RemoteApprovalError) -> Response {
     let (status, code) = approval_status(err);
     let detail = if let RemoteApprovalError::Store(detail) = err {
@@ -461,6 +472,9 @@ pub struct RevokeBody {
         (status = 500, description = "The library database could not be read or written.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
 )]
+// A handler: its doc comment is the OpenAPI description, so the error
+// answers are documented in `responses` rather than an `# Errors` section.
+#[allow(clippy::missing_errors_doc)]
 pub async fn post_library_consent_revoke(
     State(state): State<Arc<AppState>>,
     Json(body): Json<RevokeBody>,
@@ -596,6 +610,9 @@ fn owner_refusal(answer: Option<bookclerk_node_proto::Frame>) -> Response {
         (status = 500, description = "The library database could not be read.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
 )]
+// A handler: its doc comment is the OpenAPI description, so the error
+// answers are documented in `responses` rather than an `# Errors` section.
+#[allow(clippy::missing_errors_doc)]
 pub async fn post_library_scan(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(library_id): axum::extract::Path<String>,
@@ -678,6 +695,9 @@ pub async fn post_library_scan(
         (status = 500, description = "The library database could not be read.", body = crate::http_error::ErrorMessage, example = json!({"error": "ORM / database plugin error: Connection Error: pool timed out while waiting for an open connection"})),
     ),
 )]
+// A handler: its doc comment is the OpenAPI description, so the error
+// answers are documented in `responses` rather than an `# Errors` section.
+#[allow(clippy::missing_errors_doc)]
 pub async fn post_library_jobs(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(library_id): axum::extract::Path<String>,

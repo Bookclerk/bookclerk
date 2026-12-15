@@ -12,13 +12,13 @@
 //!    reason [`AUTH_FAILED_REASON`]. A valid signature from a revoked
 //!    credential closes with [`CLOSE_REVOKED`]. Each failure writes a log
 //!    line with the detailed reason and a `security_audit_events` row, at
-//!    most [`AUDIT_ROWS_PER_KEY`] per peer, claimed node and reason, and
-//!    [`AUDIT_ROWS_PER_WINDOW`] in all, per [`AUDIT_WINDOW`], so
+//!    most `AUDIT_ROWS_PER_KEY` per peer, claimed node and reason, and
+//!    `AUDIT_ROWS_PER_WINDOW` in all, per `AUDIT_WINDOW`, so
 //!    unauthenticated peers cannot grow the table without bound.
 //!    The connection is registered for `node.revoked` wakes before its
 //!    credential is stamped, so a revoke during the handshake still closes
 //!    it.
-//! 4. At most [`MAX_PENDING_HANDSHAKES`] upgraded connections may be in the
+//! 4. At most `MAX_PENDING_HANDSHAKES` upgraded connections may be in the
 //!    handshake at once; each holds a permit until `welcome` or refusal,
 //!    and an upgrade beyond that answers 503 `handshakes_busy`.
 //!
@@ -32,7 +32,7 @@
 //!
 //! Request frames are served by [`super::work`] (heartbeat, job claim,
 //! renew, complete, fail, token write-back) and the host's `node.<id>`
-//! queue is forwarded as `wake` frames by [`super::wakes`]. Everything the
+//! queue is forwarded as `wake` frames by `super::wakes`. Everything the
 //! owner sends goes through one bounded queue of [`SEND_QUEUE_FRAMES`]
 //! frames drained by a writer task: wakes are only claimed when the queue
 //! has room, and an answer that cannot be queued within
@@ -157,6 +157,7 @@ const MAX_ID_BYTES: usize = 128;
 /// Close reason sent for every [`CLOSE_AUTH_FAILED`]; the detailed reason
 /// stays in the audit row and the log, so a peer cannot tell an unknown node
 /// id from a bad signature.
+#[doc(hidden)]
 pub const AUTH_FAILED_REASON: &str = "auth_failed";
 
 pub use bookclerkd_core::node_sessions::*;
@@ -166,6 +167,7 @@ pub use bookclerkd_core::node_sessions::*;
 static CATALOG_GATE: AsyncMutex<()> = AsyncMutex::const_new(());
 
 /// A registered connection: its serial, close signal, and wake forwarder.
+#[doc(hidden)]
 pub struct Registered {
     /// Serial of this connection.
     pub serial: u64,
@@ -180,6 +182,7 @@ pub struct Registered {
 /// live one with [`promote`] and enables this shared node's wake catalog row
 /// for it, both under [`CATALOG_GATE`]. `None`, with nothing enabled, when
 /// [`promote`] refuses (the connection was revoked during the handshake).
+#[doc(hidden)]
 pub async fn start_session(
     library: &LibraryStore,
     shared_node_id: &str,
@@ -206,6 +209,7 @@ pub async fn start_session(
 /// forwarder down under [`CATALOG_GATE`]: unacked wakes are released, and
 /// the catalog row is disabled only when no newer connection replaced this
 /// one.
+#[doc(hidden)]
 pub async fn end_session(
     library: &LibraryStore,
     node_id: &str,
@@ -755,6 +759,7 @@ async fn session(
 /// session loop ends it next), and when it cannot be queued, since the
 /// host would never learn of the job. Returns `false` when the host
 /// stopped reading.
+#[doc(hidden)]
 pub async fn deliver(
     library: &LibraryStore,
     outbox: &mpsc::Sender<Message>,

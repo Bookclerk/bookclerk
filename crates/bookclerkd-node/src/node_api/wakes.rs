@@ -42,6 +42,7 @@ pub(crate) const WAKE_LEASE_SECS: u64 = 60;
 const WAKE_ID_PREFIX: &str = "wake:";
 
 /// Forwards one host's queue over one connection.
+#[doc(hidden)]
 pub struct WakeForwarder {
     /// This shared node (the catalog row's node).
     shared_node_id: String,

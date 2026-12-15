@@ -74,13 +74,13 @@ pub(crate) use bookclerkd_works::{
 // tests through its test folder (`router_tests`), which re-exports the
 // moved module and adds its `tests`.
 #[cfg(not(test))]
+pub(crate) use bookclerkd_link::{branch_requests, clerk_link, download_requests, library_link};
+#[cfg(not(test))]
 pub(crate) use bookclerkd_node::{ingress, node_api};
 #[cfg(test)]
-pub(crate) use router_tests::{ingress, node_api};
-#[cfg(not(test))]
-pub(crate) use bookclerkd_link::{branch_requests, clerk_link, download_requests, library_link};
-#[cfg(test)]
 pub(crate) use router_tests::{branch_requests, clerk_link, download_requests, library_link};
+#[cfg(test)]
+pub(crate) use router_tests::{ingress, node_api};
 
 // Modules that moved to `bookclerkd-auth`. Their router-driven tests stay
 // here (`router_tests`), so a test build names each module through its

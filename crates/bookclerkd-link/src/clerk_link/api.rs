@@ -25,7 +25,7 @@
 //!   branch it leaves the branch first (`left_branch` in the answer).
 //!
 //! A branch join of a library this install holds a card for replaces the
-//! card ([`retire_card_for_branch`]): the card is signed out as below, and
+//! card (`retire_card_for_branch`): the card is signed out as below, and
 //! when that fails it stays listed for the person to sign out.
 //! - `POST /api/config/clerk/sign-out` `{library_id}`: ends the card at the
 //!   library (`POST /api/clerk/v1/sign-out` with the card) when it can be
@@ -68,6 +68,7 @@ use crate::node_api::branch::{no_store, require_branch_admin};
 pub const PENDING_CLERK_TTL: Duration = Duration::from_secs(600);
 
 /// Most sign-ins pending at once; starting another drops the oldest.
+#[doc(hidden)]
 pub const MAX_PENDING_CLERKS: usize = 16;
 
 /// A sign-in waiting for the browser to come back. Kept in memory only: a
@@ -691,6 +692,7 @@ fn enrollment_changed() -> Response {
 /// Points every pending branch-to-card sign-in at `node_id`, as if the
 /// install had joined the library again as that node since it started.
 #[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
 pub fn rejoin_pending_branches(node_id: &str) {
     for sign_in in pending().values_mut() {
         if sign_in.replaces_node.is_some() {
