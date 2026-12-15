@@ -242,7 +242,8 @@ pub(crate) struct TasteRadar {
     /// `taste`): its broad groups shared out by weight, a heavy group
     /// shown as its heaviest interests when it earns more than one
     /// spoke. Then up to two interests the book is nearest that those
-    /// leave out (`picked` `book`), the one the book ranks by first.
+    /// leave out (`picked` `book`): the one the book ranks by first, and
+    /// others only where its `position` is above 0.
     /// Spokes of one broad group sit together, the heaviest group's
     /// first. Empty unless `state` is `ready`.
     pub(crate) axes: Vec<RadarAxis>,
@@ -953,7 +954,7 @@ fn taste_slots(masses: &[f64], caps: &[usize], slots: usize) -> Vec<usize> {
 /// group with more shows its heaviest interests one each. The rest of the
 /// spokes, up to [`bookclerk_discover::MAX_TASTE_AXES`], go to the
 /// interests outside those that the book is nearest, the one it ranks by
-/// first. Spokes of one group sit together, the heaviest group's first.
+/// first, and past it only those where the book's position is above 0. Spokes of one group sit together, the heaviest group's first.
 /// Each spoke's share is of the heaviest group's weight, so one interest
 /// and a whole group read on one scale.
 ///
@@ -1030,8 +1031,12 @@ fn spokes(
                 .total_cmp(&interests[*b].contribution)
                 .then(b.cmp(a))
         });
+    // Past the one it ranks by, an interest is added only where the book
+    // sits inside a fit: one it lies below says nothing a taste spoke
+    // does not.
     let mut rest: Vec<usize> = (0..interests.len())
         .filter(|at| !shown.contains(at))
+        .filter(|at| Some(*at) == ranks_by || interests[*at].position > 0.0)
         .collect();
     rest.sort_by(|a, b| {
         (Some(*b) == ranks_by)
@@ -1813,6 +1818,23 @@ pub(crate) mod tests {
         assert!((axes[5].share - (0.05_f32).sqrt()).abs() < 1e-6);
         assert_eq!(axes[4].interest, "ax_4");
         assert_eq!(ranked_by(&axes).as_deref(), Some("ax_6"));
+        // A book below every left-out interest but the one it ranks by
+        // gets that one alone.
+        let mut interests: Vec<RadarAxis> = (0..7)
+            .map(|at| placed_on(&format!("ax_{at}"), 0.1))
+            .collect();
+        for axis in &mut interests {
+            axis.position = -0.3;
+        }
+        interests[6].contribution = 0.9;
+        let axes = spokes(&profile, interests, &HashSet::new(), &HashMap::new());
+        let books: Vec<&str> = axes
+            .iter()
+            .filter(|axis| axis.picked == RadarPick::Book)
+            .map(|axis| axis.id.as_str())
+            .collect();
+        assert_eq!(books, ["ax_6"]);
+        assert_eq!(axes.len(), 5);
     }
 
     #[test]

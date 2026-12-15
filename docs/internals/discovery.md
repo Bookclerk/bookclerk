@@ -1705,7 +1705,8 @@ weighs most first. A larger one draws six spokes picked for the book
    whole.
 2. The other spokes (`book`) are the interests those leave out that the
    book is nearest: first the one it ranks by on the shelves, then the
-   highest `position`. A book of a kind the taste holds little of still
+   highest `position` above 0, so a radar draws five spokes when the book
+   sits inside no other fit. A book of a kind the taste holds little of still
    shows where it belongs.
 3. Spokes of one broad group sit side by side, the heaviest group's
    first.

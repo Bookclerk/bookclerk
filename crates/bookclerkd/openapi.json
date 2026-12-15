@@ -85022,7 +85022,7 @@
             "items": {
               "$ref": "#/components/schemas/RadarAxis"
             },
-            "description": "One to six axes. A taste of no more than six interests draws each.\nA larger one draws four parts that weigh most in it (`picked`\n`taste`): its broad groups shared out by weight, a heavy group\nshown as its heaviest interests when it earns more than one\nspoke. Then up to two interests the book is nearest that those\nleave out (`picked` `book`), the one the book ranks by first.\nSpokes of one broad group sit together, the heaviest group's\nfirst. Empty unless `state` is `ready`."
+            "description": "One to six axes. A taste of no more than six interests draws each.\nA larger one draws four parts that weigh most in it (`picked`\n`taste`): its broad groups shared out by weight, a heavy group\nshown as its heaviest interests when it earns more than one\nspoke. Then up to two interests the book is nearest that those\nleave out (`picked` `book`): the one the book ranks by first, and\nothers only where its `position` is above 0.\nSpokes of one broad group sit together, the heaviest group's\nfirst. Empty unless `state` is `ready`."
           },
           "ranked_by": {
             "type": [
