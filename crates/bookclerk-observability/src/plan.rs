@@ -70,6 +70,9 @@ pub struct Plan {
     pub built_in_metrics: bool,
     /// Whether plugins' custom data points become metrics.
     pub dataset_metrics: bool,
+    /// Whether some destination (a local store) keeps custom data points
+    /// as written, whether or not they also become metrics.
+    pub dataset_points: bool,
     /// The destinations that receive something.
     pub destinations: Vec<DestinationPlan>,
     /// OTel resource facts about this node.
@@ -89,6 +92,7 @@ impl Plan {
             metrics_interval: None,
             built_in_metrics: false,
             dataset_metrics: false,
+            dataset_points: false,
             destinations: Vec::new(),
             resource,
         }
@@ -213,6 +217,7 @@ impl Plan {
             .collect();
         directives.sort_by_key(|d| std::cmp::Reverse(d.prefix.len()));
         let any_metrics = destinations.iter().any(|d| d.metrics.is_some());
+        let dataset_points = destinations.iter().any(|d| d.data_points);
         let plan = Self {
             level: settings.logs.level,
             directives,
@@ -222,6 +227,7 @@ impl Plan {
             metrics_interval: any_metrics.then_some(settings.metrics.interval),
             built_in_metrics: any_metrics && settings.metrics.built_in,
             dataset_metrics: any_metrics && settings.metrics.datasets,
+            dataset_points,
             destinations,
             resource,
         };

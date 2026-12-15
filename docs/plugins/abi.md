@@ -2752,7 +2752,8 @@ OTLP `ExportLogsServiceRequest` with one log record per point:
   (when the point has an index), `blob1` to `blob20` (null blobs left
   out), `double1` to `double20` (as double values) and
   `_sample_interval` (the points this one stands for, as an integer).
-- Blobs and the index are redacted like any other record.
+- Blobs and the index are redacted like any other record; `reports`
+  redaction reads each blob under the name its `blobs` entry declares.
 
 Then the queries:
 

@@ -1118,11 +1118,16 @@ impl TelemetrySink for Pipeline {
     }
 
     fn wants_data_points(&self) -> bool {
-        self.plan().dataset_metrics
+        let plan = self.plan();
+        plan.dataset_metrics || plan.dataset_points
     }
 
     fn data_points(&self, dataset: &Arc<TapDataset>, points: Vec<TapDataPoint>) {
-        if !self.plan().dataset_metrics {
+        let plan = self.plan();
+        // A store keeps points as written even when no destination takes
+        // the aggregated metrics.
+        let dataset_metrics = plan.dataset_metrics;
+        if !dataset_metrics && !plan.dataset_points {
             return;
         }
         for lane in self.lanes_for(ObservabilitySignalKind::DataPoints) {
@@ -1133,6 +1138,9 @@ impl TelemetrySink for Pipeline {
                 let time = record.record.time_unix_nano;
                 lane.push(Item::DataPoint(record), bytes, 1, time);
             }
+        }
+        if !dataset_metrics {
+            return;
         }
         if self.inner.datasets.record(dataset, &points) {
             tracing::warn!(

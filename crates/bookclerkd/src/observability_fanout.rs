@@ -106,6 +106,7 @@ pub(crate) struct FanOut {
 /// any other name as a dataset of `data_points`. Naming one too many only
 /// asks for rows the query then ignores.
 pub(crate) fn tables_named(sql: &str) -> Vec<String> {
+    let sql = &without_comments_or_strings(sql);
     let words: BTreeSet<String> = sql
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .map(str::to_ascii_lowercase)
@@ -116,6 +117,52 @@ pub(crate) fn tables_named(sql: &str) -> Vec<String> {
         .filter(|table| words.contains(*table) || (dataset && *table == "data_points"))
         .map(str::to_string)
         .collect()
+}
+
+/// `sql` with its comments (`-- …` to the end of the line, `/* … */`)
+/// and string literals (`'…'`, `''` inside one) each replaced by a space,
+/// so neither can hide or stand in for a table name. An unterminated one
+/// runs to the end.
+fn without_comments_or_strings(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '-' if chars.peek() == Some(&'-') => {
+                for next in chars.by_ref() {
+                    if next == '\n' {
+                        break;
+                    }
+                }
+                out.push(' ');
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut last = '\0';
+                for next in chars.by_ref() {
+                    if last == '*' && next == '/' {
+                        break;
+                    }
+                    last = next;
+                }
+                out.push(' ');
+            }
+            '\'' => {
+                while let Some(next) = chars.next() {
+                    if next == '\'' {
+                        if chars.peek() == Some(&'\'') {
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                out.push(' ');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 /// Whether `sql` reads from a name that is not one of the store's tables:
@@ -670,6 +717,16 @@ mod tests {
             ["spans"]
         );
         assert_eq!(tables_named("SELECT a, b FROM metrics m"), ["metrics"]);
+        // Comments and strings neither hide a dataset nor name a table.
+        assert_eq!(
+            tables_named("SELECT COUNT(*) FROM /* metrics */ downloads"),
+            ["data_points"]
+        );
+        assert_eq!(
+            tables_named("SELECT 1 FROM -- logs\n downloads WHERE a = 'it''s spans'"),
+            ["data_points"]
+        );
+        assert_eq!(tables_named("SELECT 1 FROM logs /* unterminated"), ["logs"]);
     }
 
     #[tokio::test]

@@ -111,7 +111,10 @@ pub fn data_point_record(
     for (position, blob) in point.blobs.iter().enumerate() {
         if let Some(text) = blob {
             let key = format!("blob{}", position + 1);
-            let value = redact(redaction, &key, text);
+            // Reports redaction reads the name the plugin declared (a
+            // `title` blob is hidden as a title), as the metrics do.
+            let name = dataset.blobs.get(position).unwrap_or(&key);
+            let value = redact(redaction, name, text);
             attributes.push(string_kv(&key, &value));
         }
     }
@@ -318,6 +321,50 @@ mod tests {
             span_id: Some([2; 8]),
             plugin: Some("libro".into()),
         }
+    }
+
+    #[test]
+    fn a_data_point_blob_is_redacted_under_its_declared_name() {
+        let dataset = TapDataset {
+            plugin_id: "libro".into(),
+            plugin_key: "pk-libro".into(),
+            dataset: "downloads".into(),
+            blobs: vec!["title".into()],
+            doubles: Vec::new(),
+        };
+        let point = TapDataPoint {
+            time_unix_nano: 1,
+            blobs: vec![Some("Dune".into()), Some("m4b".into())],
+            doubles: Vec::new(),
+            index: None,
+            sample_interval: 1,
+        };
+        let value = |redaction, key: &str| {
+            let record = data_point_record(&dataset, &point, redaction);
+            record
+                .record
+                .attributes
+                .iter()
+                .find(|kv| kv.key == key)
+                .and_then(|kv| kv.value.as_ref())
+                .and_then(|v| match &v.value {
+                    Some(any_value::Value::StringValue(text)) => Some(text.clone()),
+                    _ => None,
+                })
+        };
+        assert_eq!(value(Redaction::Secrets, "blob1").as_deref(), Some("Dune"));
+        // A `title` blob is hidden as a title, though it is stored as `blob1`.
+        let hidden = value(Redaction::Reports, "blob1").expect("blob1");
+        assert_ne!(hidden, "Dune");
+        assert_eq!(
+            hidden,
+            bookclerk_config::sanitize_for_remote_upload("title", "Dune")
+        );
+        // A blob past the declared names keeps its positional name.
+        assert_eq!(
+            value(Redaction::Reports, "blob2"),
+            Some(bookclerk_config::sanitize_for_remote_upload("blob2", "m4b"))
+        );
     }
 
     #[test]

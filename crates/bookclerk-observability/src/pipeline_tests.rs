@@ -1006,5 +1006,31 @@ async fn dataset_points_reach_a_local_store_as_written() {
         &[store(vec![ObservabilitySignalKind::DataPoints])],
     );
     assert!(plan.destinations.is_empty());
+    // A store that takes data points but not metrics still gets them.
+    let (plan, _) = Plan::resolve(
+        &settings,
+        encode::ResourceBase::default(),
+        |_| None,
+        &[store(vec![ObservabilitySignalKind::DataPoints])],
+    );
+    assert!(plan.dataset_points && !plan.dataset_metrics);
+    pipeline.apply(plan);
+    pipeline.data_points(
+        &dataset,
+        vec![TapDataPoint {
+            time_unix_nano: 8,
+            blobs: Vec::new(),
+            doubles: vec![1.0],
+            index: None,
+            sample_interval: 1,
+        }],
+    );
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    assert_eq!(
+        batches_of(&script, ObservabilitySignal::DataPoints).len(),
+        2
+    );
     pipeline.shutdown().await;
 }
