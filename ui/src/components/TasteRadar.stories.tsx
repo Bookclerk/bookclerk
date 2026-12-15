@@ -33,6 +33,7 @@ function axis(
     contribution: score * (0.5 + 0.5 * strength),
     strength,
     share: strength,
+    picked: "taste",
     confidence: books / (books + 2),
     books,
     provenance,

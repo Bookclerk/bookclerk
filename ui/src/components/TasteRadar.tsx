@@ -137,6 +137,9 @@ function weighs(share: number): string {
   return "A smaller part of your taste";
 }
 
+/** What is said of a spoke shown because the book is near it, not for its weight in the taste. */
+const PICKED_FOR_BOOK = "Shown because this book is near it";
+
 /** One line a screen reader hears for an axis. */
 function spoken(axis: TasteRadarAxis): string {
   const like =
@@ -144,7 +147,8 @@ function spoken(axis: TasteRadarAxis): string {
       ? ` ${nearestHeading(axis)}: ${axis.examples.map((e) => e.title).join(", ")}.`
       : "";
   const closest = axis.interests > 1 ? ` Closest to ${axis.interest_name}.` : "";
-  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}. ${weighs(axis.share)}.${closest}${like}`;
+  const picked = axis.picked === "book" ? ` ${PICKED_FOR_BOOK}.` : "";
+  return `${axis.name}: ${closeness(axis.score).toLowerCase()} ${yourBooks(axis)}. ${weighs(axis.share)}.${picked}${closest}${like}`;
 }
 
 /** Props of {@link TasteRadarChart}. */
@@ -410,6 +414,7 @@ function AxisSummary({ axis }: { axis: TasteRadarAxis }) {
         <span className="text-ink/70"> {yourBooks(axis)}</span>
       </p>
       <p className="text-xs text-ink/70">{weighs(axis.share)}</p>
+      {axis.picked === "book" ? <p className="text-xs text-ink/70">{PICKED_FOR_BOOK}</p> : null}
       {axis.interests > 1 ? (
         <p className="text-xs text-ink/70">Closest to {axis.interest_name}</p>
       ) : null}

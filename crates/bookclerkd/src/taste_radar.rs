@@ -63,6 +63,12 @@ const AXIS_EXAMPLES: usize = 3;
 /// examples: the nearest of them the caller may see are named.
 const EXAMPLE_CANDIDATES: usize = 12;
 
+/// How many spokes of a radar show the caller's taste whatever the book:
+/// the parts that weigh most in it. The rest, up to
+/// [`bookclerk_discover::MAX_TASTE_AXES`], are the interests the book is
+/// nearest that those do not show.
+const TASTE_SPOKES: usize = 4;
+
 /// What an axis is called for a caller who may not see the work it is
 /// named after.
 pub(crate) const UNNAMED_AXIS: &str = "From the library's shelves";
@@ -117,17 +123,29 @@ pub(crate) enum AxisProvenance {
     Mixed,
 }
 
+/// Why a spoke is on a book's radar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RadarPick {
+    /// It is one of the parts that weigh most in the caller's taste,
+    /// shown on every book's radar.
+    Taste,
+    /// It is one of the interests the book is nearest, shown on this
+    /// book's radar beside the taste's own parts.
+    Book,
+}
+
 /// One axis of a radar, with the book placed on it: a broad group of the
 /// caller's fine interests ([`bookclerk_discover::ProfileGroup`]), or one
-/// interest when the taste has no more than a radar draws. The numbers
-/// are those of the group's interest the book adds most to (`interest`).
-#[derive(Debug, Serialize, utoipa::ToSchema)]
+/// interest. The numbers of a group are those of its interest the book
+/// adds most to (`interest`).
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 pub(crate) struct RadarAxis {
     /// What identifies the axis in the caller's profile, and across
     /// revisions of it while the interest it is made of (for a broad
     /// group, its heaviest interest) keeps its id: `gr_` and ten hex
     /// digits for a broad group (any taste of more than six interests,
-    /// even a group of one), an interest's `ax_` id otherwise.
+    /// even a group of one), an interest's `ax_` id for one interest.
     #[schema(example = "ax_3f9c1d2e4a")]
     id: String,
     /// The id of the fine interest of the axis the book adds most to, as
@@ -203,6 +221,10 @@ pub(crate) struct RadarAxis {
     /// The works of `interest` nearest the book asked about that the
     /// caller may see, nearest first, without that book itself.
     examples: Vec<RadarExample>,
+    /// Why the spoke is on this radar: `taste` for the parts that weigh
+    /// most in the caller's taste, on every book's radar; `book` for an
+    /// interest the book is near that those do not show.
+    picked: RadarPick,
 }
 
 /// Answer of `POST /api/discover/taste/radar`.
@@ -215,9 +237,14 @@ pub(crate) struct TasteRadar {
     /// while this stays; absent unless `state` is `ready`.
     #[schema(example = "9f2c4e6a8b0d1f35")]
     profile_revision: Option<String>,
-    /// One to six axes, the one that weighs most in the caller's taste
-    /// first: the broad groups of a taste of more than six interests.
-    /// Empty unless `state` is `ready`.
+    /// One to six axes. A taste of no more than six interests draws each.
+    /// A larger one draws four parts that weigh most in it (`picked`
+    /// `taste`): its broad groups shared out by weight, a heavy group
+    /// shown as its heaviest interests when it earns more than one
+    /// spoke. Then up to two interests the book is nearest that those
+    /// leave out (`picked` `book`), the one the book ranks by first.
+    /// Spokes of one broad group sit together, the heaviest group's
+    /// first. Empty unless `state` is `ready`.
     pub(crate) axes: Vec<RadarAxis>,
     /// The id of the axis the book ranks by on the caller's shelves: the
     /// one of the largest `contribution`, which need not be the one of
@@ -864,9 +891,172 @@ fn placed(
                         })
                     })
                     .collect(),
+                picked: RadarPick::Taste,
             }
         })
         .collect()
+}
+
+/// How many of `slots` spokes each broad group gets, by its weight: each
+/// its whole share rounded down, then one each to the largest remainders
+/// (the heavier of equals), never more than it has interests.
+///
+/// # Arguments
+///
+/// * `masses` - Each group's weight, heaviest first.
+/// * `caps` - How many interests each group has.
+/// * `slots` - How many spokes to share out.
+///
+/// # Returns
+///
+/// The spokes of each group, in the order of `masses`.
+fn taste_slots(masses: &[f64], caps: &[usize], slots: usize) -> Vec<usize> {
+    /// A count as a float; counts here are a handful.
+    fn count(n: usize) -> f64 {
+        f64::from(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+    let mut given = vec![0_usize; masses.len()];
+    let total: f64 = masses.iter().map(|mass| mass.max(0.0)).sum();
+    if total <= 0.0 {
+        return given;
+    }
+    let mut left = slots.min(caps.iter().sum());
+    let quota = |at: usize| masses[at].max(0.0) / total * count(slots);
+    for (at, given) in given.iter_mut().enumerate() {
+        let whole = (0..=slots)
+            .take_while(|k| count(*k) <= quota(at))
+            .last()
+            .unwrap_or(0);
+        *given = whole.min(caps[at]).min(left);
+        left -= *given;
+    }
+    while left > 0 {
+        let next = (0..masses.len())
+            .filter(|at| given[*at] < caps[*at])
+            .max_by(|a, b| {
+                let over = |at: usize| quota(at) - count(given[at]);
+                over(*a).total_cmp(&over(*b)).then(b.cmp(a))
+            });
+        let Some(next) = next else { break };
+        given[next] += 1;
+        left -= 1;
+    }
+    given
+}
+
+/// A book's spokes: the parts that weigh most in the caller's taste, then
+/// the interests the book is nearest that those leave out.
+///
+/// A taste of no more interests than a radar draws shows each
+/// ([`grouped`]). A larger one shares [`TASTE_SPOKES`] out among its broad
+/// groups by weight ([`taste_slots`]): a group with one shows whole, a
+/// group with more shows its heaviest interests one each. The rest of the
+/// spokes, up to [`bookclerk_discover::MAX_TASTE_AXES`], go to the
+/// interests outside those that the book is nearest, the one it ranks by
+/// first. Spokes of one group sit together, the heaviest group's first.
+/// Each spoke's share is of the heaviest group's weight, so one interest
+/// and a whole group read on one scale.
+///
+/// # Arguments
+///
+/// * `profile` - The caller's profile.
+/// * `interests` - The book placed on each of its fine interests, in
+///   the order of [`SemanticProfile::axes`] ([`placed`]).
+/// * `hidden` - The works the caller may not see.
+/// * `names` - The caller's own names, by interest or group id.
+fn spokes(
+    profile: &SemanticProfile,
+    interests: Vec<RadarAxis>,
+    hidden: &HashSet<String>,
+    names: &HashMap<&str, &str>,
+) -> Vec<RadarAxis> {
+    if profile.groups.is_empty() {
+        return grouped(profile, interests, hidden, names);
+    }
+    let groups = profile.broad_groups();
+    let mass = |at: usize| profile.axes.get(at).map_or(0.0, |axis| axis.mass);
+    let masses: Vec<f64> = groups
+        .iter()
+        .map(|group| group.axes.iter().map(|at| mass(*at)).sum())
+        .collect();
+    let heaviest = masses.iter().copied().fold(0.0_f64, f64::max);
+    let share = |weight: f64| {
+        if heaviest > 0.0 {
+            #[allow(clippy::cast_possible_truncation)] // A share is 0 to 1.
+            let share = (weight.max(0.0) / heaviest).sqrt() as f32;
+            share
+        } else {
+            0.0
+        }
+    };
+    let caps: Vec<usize> = groups.iter().map(|group| group.axes.len()).collect();
+    let slots = taste_slots(
+        &masses,
+        &caps,
+        TASTE_SPOKES.min(bookclerk_discover::MAX_TASTE_AXES),
+    );
+    // A whole group is drawn from the same numbers as before.
+    let whole = grouped(profile, interests.clone(), hidden, names);
+    // Each spoke with its group and place in it, to order them.
+    let mut chosen: Vec<(usize, usize, RadarAxis)> = Vec::new();
+    let mut shown: HashSet<usize> = HashSet::new();
+    for (at, group) in groups.iter().enumerate() {
+        match slots[at] {
+            0 => {}
+            1 => {
+                if let Some(axis) = whole.iter().find(|axis| axis.id == group.id) {
+                    chosen.push((at, 0, axis.clone()));
+                    shown.extend(group.axes.iter().copied());
+                }
+            }
+            many => {
+                for (rank, interest) in group.axes.iter().take(many).enumerate() {
+                    if let Some(axis) = interests.get(*interest) {
+                        let mut axis = axis.clone();
+                        axis.share = share(mass(*interest));
+                        chosen.push((at, rank, axis));
+                        shown.insert(*interest);
+                    }
+                }
+            }
+        }
+    }
+    // The interest the book ranks by, then the nearest.
+    let ranks_by = (0..interests.len())
+        .filter(|at| interests[*at].contribution > 0.0)
+        .max_by(|a, b| {
+            interests[*a]
+                .contribution
+                .total_cmp(&interests[*b].contribution)
+                .then(b.cmp(a))
+        });
+    let mut rest: Vec<usize> = (0..interests.len())
+        .filter(|at| !shown.contains(at))
+        .collect();
+    rest.sort_by(|a, b| {
+        (Some(*b) == ranks_by)
+            .cmp(&(Some(*a) == ranks_by))
+            .then(interests[*b].position.total_cmp(&interests[*a].position))
+            .then(a.cmp(b))
+    });
+    let room = bookclerk_discover::MAX_TASTE_AXES.saturating_sub(chosen.len());
+    for interest in rest.into_iter().take(room) {
+        let Some((at, rank)) = groups.iter().enumerate().find_map(|(at, group)| {
+            group
+                .axes
+                .iter()
+                .position(|axis| *axis == interest)
+                .map(|rank| (at, rank))
+        }) else {
+            continue;
+        };
+        let mut axis = interests[interest].clone();
+        axis.share = share(mass(interest));
+        axis.picked = RadarPick::Book;
+        chosen.push((at, rank, axis));
+    }
+    chosen.sort_by_key(|(at, rank, _)| (*at, *rank));
+    chosen.into_iter().map(|(_, _, axis)| axis).collect()
 }
 
 /// Places one book on the caller's taste radar.
@@ -1086,7 +1276,7 @@ pub(crate) async fn taste_radar(
     // axis adds there; the scores stay the raw fit.
     let weighed = kept.profile.clone().weighing_choices(&choices);
     let interests = placed(&kept, &fit, &candidates, &hidden, &names, &weighed);
-    let axes = grouped(&kept.profile, interests, &hidden, &names);
+    let axes = spokes(&kept.profile, interests, &hidden, &names);
     Ok(Json(TasteRadar {
         state: RadarState::Ready,
         profile_revision: Some(kept.profile.revision.clone()),
@@ -1546,7 +1736,89 @@ pub(crate) mod tests {
             books: 2,
             provenance: AxisProvenance::Own,
             examples: Vec::new(),
+            picked: RadarPick::Taste,
         }
+    }
+
+    #[test]
+    fn spokes_share_the_taste_out_by_weight_and_add_what_the_book_is_near() {
+        let space = VectorSpace {
+            model: "@embedder/test".into(),
+            revision: "r0".into(),
+            packs: String::new(),
+        };
+        let mut profile = dragon_profile(&space, "i0", ["w0", "x0"]);
+        for at in 1..7 {
+            let mut more = dragon_profile(&space, &format!("i{at}"), ["w", "x"]).axes;
+            profile.axes.append(&mut more);
+        }
+        for (at, (axis, mass)) in profile
+            .axes
+            .iter_mut()
+            .zip([4.0, 3.0, 2.0, 1.0, 3.0, 2.0, 0.5])
+            .enumerate()
+        {
+            axis.id = format!("ax_{at}");
+            axis.mass = mass;
+        }
+        let group = |id: &str, axes: Vec<usize>| ProfileGroup {
+            id: id.into(),
+            name: id.into(),
+            named_after: None,
+            axes,
+        };
+        profile.groups = vec![
+            group("gr_a", vec![0, 1, 2, 3]),
+            group("gr_b", vec![4, 5]),
+            group("gr_c", vec![6]),
+        ];
+        let mut interests: Vec<RadarAxis> = (0..7)
+            .map(|at| placed_on(&format!("ax_{at}"), 0.1))
+            .collect();
+        // The book ranks by the light group's interest and lies nearer
+        // the fourth of the heavy group than anything else left out.
+        interests[6].contribution = 0.9;
+        interests[3].position = 0.4;
+        interests[4].contribution = 0.3;
+
+        let axes = spokes(&profile, interests, &HashSet::new(), &HashMap::new());
+
+        let shown: Vec<(&str, RadarPick)> = axes
+            .iter()
+            .map(|axis| (axis.id.as_str(), axis.picked))
+            .collect();
+        // Weights 10, 5 and 0.5 share four spokes 3, 1 and 0: the heavy
+        // group shows its three heaviest interests, the next shows
+        // whole, and the book adds two of what is left.
+        assert_eq!(
+            shown,
+            [
+                ("ax_0", RadarPick::Taste),
+                ("ax_1", RadarPick::Taste),
+                ("ax_2", RadarPick::Taste),
+                ("ax_3", RadarPick::Book),
+                ("gr_b", RadarPick::Taste),
+                ("ax_6", RadarPick::Book),
+            ]
+        );
+        // Shares read on one scale: of the heaviest group's weight.
+        assert!((axes[0].share - (0.4_f32).sqrt()).abs() < 1e-6);
+        assert!((axes[4].share - (0.5_f32).sqrt()).abs() < 1e-6);
+        assert!((axes[5].share - (0.05_f32).sqrt()).abs() < 1e-6);
+        assert_eq!(axes[4].interest, "ax_4");
+        assert_eq!(ranked_by(&axes).as_deref(), Some("ax_6"));
+    }
+
+    #[test]
+    fn taste_slots_go_by_weight_within_what_each_group_has() {
+        assert_eq!(taste_slots(&[10.0, 5.0, 0.5], &[4, 2, 1], 4), [3, 1, 0]);
+        // A group of one interest takes one spoke at most; the rest go
+        // to the next largest remainder.
+        assert_eq!(taste_slots(&[10.0, 1.0], &[1, 5], 4), [1, 3]);
+        assert_eq!(taste_slots(&[1.0, 1.0, 1.0], &[1, 1, 1], 4), [1, 1, 1]);
+        assert_eq!(taste_slots(&[1.0, 1.0], &[3, 3], 4), [2, 2]);
+        assert_eq!(taste_slots(&[0.0, 0.0], &[3, 3], 4), [0, 0]);
+        assert!(taste_slots(&[], &[], 4).is_empty());
     }
 
     #[test]

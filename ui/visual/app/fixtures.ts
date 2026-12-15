@@ -1351,6 +1351,7 @@ function signedIn(viewer: "owner" | "operator"): Routes {
           contribution: axis.score * (0.5 + 0.5 * axis.strength) * (i === 1 ? 1.5 : 1),
           strength: axis.strength,
           share: axis.strength,
+          picked: "taste",
           confidence: axis.books / (axis.books + 2),
           books: axis.books,
           provenance: "own",

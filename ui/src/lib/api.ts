@@ -4494,6 +4494,12 @@ export interface TasteRadarAxis {
   provenance: TasteAxisProvenance;
   /** The works of `interest` nearest the book that the viewer may see, nearest first. */
   examples: TasteRadarExample[];
+  /**
+   * Why the spoke is on this radar: `taste` for the parts that weigh most
+   * in the viewer's taste, on every book's radar; `book` for an interest
+   * the book is near that those do not show.
+   */
+  picked: "taste" | "book";
 }
 
 /** What {@link fetchTasteRadar} reports. */

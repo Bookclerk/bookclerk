@@ -80957,7 +80957,7 @@
       },
       "RadarAxis": {
         "type": "object",
-        "description": "One axis of a radar, with the book placed on it: a broad group of the\ncaller's fine interests ([`bookclerk_discover::ProfileGroup`]), or one\ninterest when the taste has no more than a radar draws. The numbers\nare those of the group's interest the book adds most to (`interest`).",
+        "description": "One axis of a radar, with the book placed on it: a broad group of the\ncaller's fine interests ([`bookclerk_discover::ProfileGroup`]), or one\ninterest. The numbers of a group are those of its interest the book\nadds most to (`interest`).",
         "required": [
           "id",
           "interest",
@@ -80973,12 +80973,13 @@
           "confidence",
           "books",
           "provenance",
-          "examples"
+          "examples",
+          "picked"
         ],
         "properties": {
           "id": {
             "type": "string",
-            "description": "What identifies the axis in the caller's profile, and across\nrevisions of it while the interest it is made of (for a broad\ngroup, its heaviest interest) keeps its id: `gr_` and ten hex\ndigits for a broad group (any taste of more than six interests,\neven a group of one), an interest's `ax_` id otherwise.",
+            "description": "What identifies the axis in the caller's profile, and across\nrevisions of it while the interest it is made of (for a broad\ngroup, its heaviest interest) keeps its id: `gr_` and ten hex\ndigits for a broad group (any taste of more than six interests,\neven a group of one), an interest's `ax_` id for one interest.",
             "example": "ax_3f9c1d2e4a"
           },
           "interest": {
@@ -81060,6 +81061,10 @@
               "$ref": "#/components/schemas/RadarExample"
             },
             "description": "The works of `interest` nearest the book asked about that the\ncaller may see, nearest first, without that book itself."
+          },
+          "picked": {
+            "$ref": "#/components/schemas/RadarPick",
+            "description": "Why the spoke is on this radar: `taste` for the parts that weigh\nmost in the caller's taste, on every book's radar; `book` for an\ninterest the book is near that those do not show."
           }
         }
       },
@@ -81090,6 +81095,14 @@
             "description": "Why the work is part of the caller's taste. `household` alone\nmarks a work that is the library's and not the caller's own."
           }
         }
+      },
+      "RadarPick": {
+        "type": "string",
+        "description": "Why a spoke is on a book's radar.",
+        "enum": [
+          "taste",
+          "book"
+        ]
       },
       "RadarRequest": {
         "type": "object",
@@ -85009,7 +85022,7 @@
             "items": {
               "$ref": "#/components/schemas/RadarAxis"
             },
-            "description": "One to six axes, the one that weighs most in the caller's taste\nfirst: the broad groups of a taste of more than six interests.\nEmpty unless `state` is `ready`."
+            "description": "One to six axes. A taste of no more than six interests draws each.\nA larger one draws four parts that weigh most in it (`picked`\n`taste`): its broad groups shared out by weight, a heavy group\nshown as its heaviest interests when it earns more than one\nspoke. Then up to two interests the book is nearest that those\nleave out (`picked` `book`), the one the book ranks by first.\nSpokes of one broad group sit together, the heaviest group's\nfirst. Empty unless `state` is `ready`."
           },
           "ranked_by": {
             "type": [

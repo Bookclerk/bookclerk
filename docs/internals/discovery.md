@@ -1689,17 +1689,38 @@ taste, as a radar: `POST /api/discover/taste/radar`
 **Axes.** The axes are those of the viewer's stored
 [taste profile](#the-taste-profile): the same ones their shelves are
 ranked against, so the chart explains the shelves. They are the
-viewer's books and open wishes grouped by meaning, one to six of them,
-the one that weighs most first. A taste of more than six fine interests
-is drawn by its broad groups ([Grouping](#taste-axes)): such an axis
-carries the id of its group (`gr_` and ten hex digits), and its score,
-contribution and examples are those of the group's interest the book
-adds most to, named in `interest` and `interest_name`. `interests` says
-how many interests it joins, `books` counts the works of all of them,
-its strength and confidence are the highest of theirs, and its share is
-of all their weight together. The web app
-draws three or more axes as a radar and one or two as a row each, and
-says which interest of a group the book is closest to.
+viewer's books and open wishes grouped by meaning, one to six of them.
+A taste of no more than six fine interests draws each, the one that
+weighs most first. A larger one draws six spokes picked for the book
+(`picked`):
+
+1. Four spokes (`taste`) show the parts that weigh most in the taste,
+   the same for every book. They are shared out among the broad groups
+   ([Grouping](#taste-axes)) by weight: each group gets its whole share
+   rounded down, then the largest remainders get one more, and no group
+   gets more spokes than it has interests. A group with one spoke is
+   drawn whole; a group with more is drawn as its heaviest interests,
+   one spoke each. A taste of science fiction twice as heavy as its
+   mysteries draws three science-fiction interests and the mysteries
+   whole.
+2. The other spokes (`book`) are the interests those leave out that the
+   book is nearest: first the one it ranks by on the shelves, then the
+   highest `position`. A book of a kind the taste holds little of still
+   shows where it belongs.
+3. Spokes of one broad group sit side by side, the heaviest group's
+   first.
+
+A whole group carries the id of its group (`gr_` and ten hex digits),
+and its score, contribution and examples are those of the group's
+interest the book adds most to, named in `interest` and
+`interest_name`. `interests` says how many interests it joins, `books`
+counts the works of all of them, and its strength and confidence are
+the highest of theirs. A one-interest spoke carries the interest's `ax_`
+id. Every spoke's share is of the heaviest group's weight, so an
+interest and a whole group read on one scale. The web app draws three
+or more axes as a radar and one or two as a row each, says which
+interest of a group the book is closest to, and marks a spoke shown
+because the book is near it.
 
 **Score.** A book's score on an axis is its fit on
 [the axis's scale](#the-scale-of-an-axis), before the axis's strength.
