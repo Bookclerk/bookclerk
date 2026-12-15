@@ -143,7 +143,7 @@ pub type SampleChunks =
 #[doc(hidden)]
 pub struct SampleCut {
     /// The sample's size in bytes, stated before it is encoded
-    /// ([`SampleStream::len`]); `None` when the source stated no duration.
+    /// ([`SampleStream::byte_len`]); `None` when the source stated no duration.
     pub len: Option<u64>,
     /// The encoded bytes; the stream holds to `len` or ends in an error.
     pub chunks: SampleChunks,

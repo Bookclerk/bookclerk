@@ -392,7 +392,7 @@ pub trait Integration: Send + Sync {
 
     /// Downloads the single URL in `params` like [`Self::download_media`],
     /// but hands its body to `body` as it arrives instead of keeping it:
-    /// a [`MediaBodyEvent::Begin`] when the plugin starts storing it, then
+    /// a [`crate::MediaBodyEvent::Begin`] when the plugin starts storing it, then
     /// its bytes. The channel is bounded, so a slow reader slows the
     /// download. The body is still refused past `params.max_bytes`.
     ///

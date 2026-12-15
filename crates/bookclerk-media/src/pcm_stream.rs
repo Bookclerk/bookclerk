@@ -96,7 +96,7 @@ pub struct EncodedSample {
 /// more than [`MAX_SAMPLE_BYTES`] in all, or misses [`SAMPLE_TIMEOUT`]
 /// (counted from the worker's start) ends the stream with an error. When
 /// the source stated its duration the sample's size is known before it is
-/// encoded ([`Self::len`]), and a worker that sends more or fewer bytes
+/// encoded ([`Self::byte_len`]), and a worker that sends more or fewer bytes
 /// ends it with an error too.
 /// Dropping it stops the worker and frees its sample slot.
 #[derive(Debug)]
