@@ -263,6 +263,18 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
         assert_eq!(headers[header::CONTENT_TYPE], "audio/mpeg");
         assert_eq!(headers[header::CACHE_CONTROL], EDITION_CACHE_CONTROL);
         assert_eq!(body[0], 0xff, "an MPEG audio frame, not the WAV");
+        // Asked again under a query the route ignores (the player bar's
+        // length probe), the sample is the kept copy: the same bytes, whole,
+        // with their length and byte ranges, so a player reads its duration.
+        let kept_uri = format!("{}?kept=1", uri(&held));
+        let (status, kept, again) = send(&world, Method::GET, &kept_uri, riley, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(again, body, "the kept copy is the sample streamed");
+        assert_eq!(
+            kept[header::CONTENT_LENGTH],
+            body.len().to_string().as_str()
+        );
+        assert_eq!(kept[header::ACCEPT_RANGES], "bytes");
     } else {
         assert!(
             std::env::var_os("BOOKCLERK_REQUIRE_TEST_GUESTS").is_none(),

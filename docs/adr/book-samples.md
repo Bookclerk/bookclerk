@@ -113,7 +113,11 @@ next store's.
 - A sample not yet kept is answered as the media worker encodes it, so
   playback starts with the first encoded bytes instead of after the whole
   cut; the cut runs to its end and is kept even when the listener leaves.
-  Until it is kept, the answer has no length and ignores `Range`.
+  Until it is kept, the answer has no length and ignores `Range`. The
+  player bar therefore asks for the sample once more under a URL of its
+  own (a `kept=1` query the routes ignore): that request waits for the
+  kept copy, whose length the bar's timeline shows, and a seek the
+  streaming answer cannot make plays on from that copy.
 - Store samples are downloaded by the `mediaDownload` entrypoint (the
   `media_download` plugin, formerly `covers`), whose audio cap
   (`maxAudioBytes`, 32 MiB) is separate from the image cap
