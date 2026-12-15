@@ -471,12 +471,23 @@ impl LibraryStore {
                 });
         }
         let mut identifiers_by_edition: HashMap<String, Vec<EditionIdentifier>> = HashMap::new();
-        let identifier_rows =
-            find_chunked::<edition_identifiers::Entity, _>(self, &edition_ids, |part| {
+        // Paged by the table's key: one edition may carry more identifiers
+        // than a single read returns.
+        let identifier_rows = find_chunked_paged::<edition_identifiers::Entity, _>(
+            self,
+            &edition_ids,
+            &[
+                edition_identifiers::Column::EditionId,
+                edition_identifiers::Column::Scheme,
+                edition_identifiers::Column::Value,
+                edition_identifiers::Column::Marketplace,
+            ],
+            |part| {
                 edition_identifiers::Entity::find()
                     .filter(edition_identifiers::Column::EditionId.is_in(part.iter().cloned()))
-            })
-            .await?;
+            },
+        )
+        .await?;
         // The table's CHECK admits only known schemes; one this build cannot
         // parse is left out rather than guessed.
         for (scheme, row) in identifier_rows
