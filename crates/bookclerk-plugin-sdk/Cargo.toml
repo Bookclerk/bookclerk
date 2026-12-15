@@ -63,7 +63,7 @@ toml.workspace = true
 tracing.workspace = true
 base64 = { workspace = true, optional = true }
 # Decoders for compressed answers on the socket-proxy path (`http`).
-brotli-decompressor = { version = "5", optional = true }
+brotli-decompressor = { version = "6", optional = true }
 bytes = { workspace = true, optional = true }
 cookie = { version = "0.18", optional = true }
 cookie_store = { version = "0.22", default-features = false, optional = true }
