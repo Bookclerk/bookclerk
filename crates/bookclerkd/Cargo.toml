@@ -18,6 +18,7 @@ default = []
 
 [dependencies]
 anyhow.workspace = true
+bookclerkd-core.workspace = true
 # `ws`: the branch-node socket at /api/node/v1/connect.
 axum = { workspace = true, features = ["ws"] }
 matchit.workspace = true
@@ -116,6 +117,7 @@ windows-sys = { version = "0.101", features = [
 libc = "0.2"
 
 [dev-dependencies]
+bookclerkd-core = { workspace = true, features = ["test-support"] }
 async-trait.workspace = true
 bookclerk-keystore.workspace = true
 bytes.workspace = true

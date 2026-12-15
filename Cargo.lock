@@ -2649,6 +2649,7 @@ dependencies = [
  "bookclerk-tls",
  "bookclerk-tray",
  "bookclerk-window-policy",
+ "bookclerkd-core",
  "bytes",
  "chrono",
  "clap",
@@ -2698,6 +2699,74 @@ dependencies = [
  "wiremock",
  "zeroize",
 ]
+
+[[package]]
+name = "bookclerkd-auth"
+version = "0.1.0"
+
+[[package]]
+name = "bookclerkd-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "bookclerk-acquire",
+ "bookclerk-config",
+ "bookclerk-cover",
+ "bookclerk-discover",
+ "bookclerk-integrations",
+ "bookclerk-library",
+ "bookclerk-media",
+ "bookclerk-node-client",
+ "bookclerk-node-proto",
+ "bookclerk-plugin-abi",
+ "bookclerk-plugin-catalog",
+ "bookclerk-plugin-database-sqlite",
+ "bookclerk-plugin-host",
+ "bookclerk-sandbox",
+ "bookclerk-source",
+ "bookclerk-storage",
+ "bookclerk-tray",
+ "bytes",
+ "chrono",
+ "futures",
+ "hex",
+ "http-body-util",
+ "image",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tower",
+ "tower-service",
+ "tracing",
+ "url",
+ "utoipa",
+ "utoipa-axum",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "bookclerkd-link"
+version = "0.1.0"
+
+[[package]]
+name = "bookclerkd-media"
+version = "0.1.0"
+
+[[package]]
+name = "bookclerkd-node"
+version = "0.1.0"
+
+[[package]]
+name = "bookclerkd-works"
+version = "0.1.0"
 
 [[package]]
 name = "borrow-or-share"

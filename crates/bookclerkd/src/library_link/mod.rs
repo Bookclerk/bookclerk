@@ -54,7 +54,7 @@
 //! held work, and stops that client; the link is not dialed again.
 
 pub mod api;
-pub mod capacity;
+pub use bookclerkd_core::capacity;
 pub mod catalog_lookup;
 pub mod catalog_sync;
 pub mod connections;
@@ -65,7 +65,7 @@ pub mod keeper;
 pub(crate) mod library_copies;
 pub mod linked_feed;
 pub mod person_sync;
-pub mod remote_bindings;
+pub use bookclerkd_core::remote_bindings;
 pub mod requests;
 pub mod window;
 

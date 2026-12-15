@@ -20,18 +20,13 @@ mod api;
 mod auth;
 mod branch_requests;
 mod cache_jobs;
-mod cache_policy;
 mod catalog_fill;
-mod catalog_lookup;
 mod chapter_align;
 mod clerk_link;
-mod clerk_token;
 mod collections;
 mod config_authority;
-mod covers;
 mod cron_worker;
-mod cross_origin;
-mod csrf;
+mod daemon_hooks;
 mod destination_sync;
 mod diagnostics_lookup;
 mod discover_events;
@@ -44,8 +39,6 @@ mod event_worker;
 mod file_probes;
 mod follows;
 mod heartbeat;
-mod http_error;
-mod idle_wait;
 mod ingress;
 mod intake;
 mod job_handler;
@@ -57,14 +50,11 @@ mod library_link;
 mod library_meaning;
 mod library_overrides;
 mod library_works;
-mod live;
 mod local_wake;
 mod maintenance;
 mod master_key_recovery;
-mod media_capabilities;
 mod my_taste;
 mod node_api;
-mod node_queue;
 mod notifications_api;
 mod notify_jobs;
 mod observability;
@@ -76,11 +66,9 @@ mod oidc_verify;
 mod openapi;
 #[cfg(test)]
 mod openapi_contract;
-mod origin;
 mod passage_lookup;
 mod passkeys;
 mod password_reset;
-mod patron_scopes;
 mod placement;
 mod playback;
 mod player;
@@ -90,15 +78,13 @@ mod quality_upgrades;
 mod recovery;
 mod recovery_codes;
 /// Builds the daemon source / integration registry for [`AppState`].
-mod registry;
-mod request_queue_job;
 mod requirements_sweep;
-mod restart;
+#[cfg(test)]
+mod router_tests;
 mod samples;
 mod scheduler;
 mod search_index;
 mod search_rerank;
-mod single_flight;
 #[cfg(test)]
 mod startup_tests;
 mod taste_radar;
@@ -109,9 +95,16 @@ mod uploads;
 mod webhooks;
 mod wish_intake;
 mod work_tags;
-mod work_vectors;
 
 pub mod embedded;
+
+// Modules that moved to `bookclerkd-core`, under the paths the daemon's
+// files name them by.
+pub(crate) use bookclerkd_core::{
+    cache_policy, catalog_lookup, clerk_token, covers, cross_origin, csrf, hooks, http_error,
+    idle_wait, live, media_capabilities, node_queue, origin, patron_scopes, registry,
+    request_queue_job, restart, work_vectors,
+};
 
 use bookclerk_config::task::JoinSetExt as _;
 use std::path::PathBuf;
@@ -758,7 +751,9 @@ async fn assemble_host(
         library_swaps: tokio::sync::watch::Sender::new(0),
         covers: Arc::new(open_cover_service(&paths.cache_dir)),
         samples: Arc::new(open_sample_service(&paths.cache_dir)),
+        hooks: std::sync::OnceLock::new(),
     });
+    daemon_hooks::install(&state);
 
     // Only a listening daemon serves a public address: the ingress host is
     // set before the first reconcile so an active ingress starts with it.

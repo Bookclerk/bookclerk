@@ -2336,6 +2336,7 @@ mod http_tests {
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),
+            hooks: std::sync::OnceLock::new(),
         });
         let app = crate::api::router(state.clone(), None);
         (state, app, library)

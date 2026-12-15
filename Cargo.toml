@@ -57,6 +57,12 @@ members = [
     "crates/bookclerk-window-policy",
     "crates/bookclerk-workerd",
     "crates/bookclerkd",
+    "crates/bookclerkd-auth",
+    "crates/bookclerkd-core",
+    "crates/bookclerkd-link",
+    "crates/bookclerkd-media",
+    "crates/bookclerkd-node",
+    "crates/bookclerkd-works",
     # Auto-pickup: new guests under these trees need only Cargo.toml + plugin.toml.
     "crates/bookclerk-plugins/platform/*",
     "crates/bookclerk-plugins/optional/*",
@@ -151,6 +157,10 @@ bookclerk-search = { path = "crates/bookclerk-search" }
 bookclerk-integrations = { path = "crates/bookclerk-integrations" }
 bookclerk-discover = { path = "crates/bookclerk-discover" }
 bookclerk-tray = { path = "crates/bookclerk-tray" }
+# The daemon's crates (docs/internals/architecture.md, "Daemon crates"); the
+# feature crates join this table when code first moves into them (an unused
+# entry is a Cargo warning).
+bookclerkd-core = { path = "crates/bookclerkd-core" }
 bookclerk-tls = { path = "crates/bookclerk-tls" }
 bookclerk-player-api = { path = "crates/bookclerk-player-api" }
 bookclerk-plugin-abi = { path = "crates/bookclerk-plugin-abi" }
