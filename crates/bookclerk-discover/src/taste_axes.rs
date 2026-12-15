@@ -1642,6 +1642,11 @@ mod tests {
         assert!((between - 0.707).abs() < 0.01, "{between}");
         assert_eq!(scale.fit(-0.5), 0.0, "never below nothing");
         assert_eq!(scale.fit(f32::NAN), 0.0);
+        // The position keeps what the fit clamps.
+        assert_eq!(scale.position(-0.5), -0.5);
+        assert_eq!(scale.position(1.5), 1.5);
+        assert!((scale.position(0.25) - scale.fit(0.25)).abs() < f32::EPSILON);
+        assert_eq!(scale.position(f32::NAN), 0.0);
         assert_eq!(scale.closeness(&[1.0, 0.0, 0.0]), None);
         // Ends that meet still give a band to measure in.
         let flat = AxisScale {
@@ -1652,6 +1657,7 @@ mod tests {
         };
         assert_eq!(flat.fit(0.8), 0.0);
         assert_eq!(flat.fit(0.9), 1.0);
+        assert!((flat.position(0.7) + 5.0).abs() < 1e-4);
     }
 
     #[test]

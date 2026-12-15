@@ -755,16 +755,13 @@ fn grouped(
                 .filter_map(|at| profile.axes.get(*at))
                 .map(ProfileAxis::confidence)
                 .fold(0.0_f32, f32::max);
-            let position = group
+            let mut axis = interests.get_mut(lead)?.take()?;
+            axis.position = group
                 .axes
                 .iter()
                 .filter_map(|at| interests.get(*at)?.as_ref())
-                .map(|axis| axis.position)
-                .fold(f32::NEG_INFINITY, f32::max);
-            let mut axis = interests.get_mut(lead)?.take()?;
-            if position.is_finite() {
-                axis.position = position;
-            }
+                .map(|interest| interest.position)
+                .fold(axis.position, f32::max);
             // A stored group keeps its own id and name, as My Taste lists
             // it, even when it holds one interest.
             if !profile.groups.is_empty() {
