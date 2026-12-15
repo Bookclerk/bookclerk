@@ -250,6 +250,29 @@ describe("relay", () => {
     );
   });
 
+  it("lets the confirm page's form reach the library through redirects", async () => {
+    const policyOf = async (extra: Record<string, string>): Promise<string> => {
+      const session = (await register(extra))["session"] ?? "";
+      const page = await call(`/v1/start/${session}`);
+      assert.equal(page.status, 200);
+      return page.headers.get("Content-Security-Policy") ?? "";
+    };
+    assert.match(
+      await policyOf({ mode: "redirect", returnUrl: RETURN }),
+      /form-action 'self' https:\/\/hardcover\.app https:\/\/books\.example\.org;/,
+    );
+    const lan = "http://192.168.1.20:8787/api/portal/sign-in/0123456789abcdef0123456789abcdef";
+    assert.match(
+      await policyOf({ mode: "redirect", returnUrl: lan }),
+      /form-action 'self' https:\/\/hardcover\.app http:\/\/192\.168\.1\.20:8787;/,
+    );
+    const v6 = "http://[fd00::1]:8787/api/portal/sign-in/0123456789abcdef0123456789abcdef";
+    assert.match(
+      await policyOf({ mode: "redirect", returnUrl: v6 }),
+      /form-action 'self' https:\/\/hardcover\.app http:;/,
+    );
+  });
+
   it("only lets the relay's own page press Continue, once", async () => {
     const session = (await register({ mode: "redirect", returnUrl: RETURN }))["session"] ?? "";
     const forged = await call(`/v1/start/${session}`, {

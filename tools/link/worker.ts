@@ -88,10 +88,19 @@ export interface Env {
   readonly LIMIT_TOTAL: RateLimiter;
 }
 
+/**
+ * The content security policy, with the form targets a page may post to.
+ *
+ * @param formAction - Sources for `form-action`.
+ * @returns The policy.
+ */
+function policy(formAction: string): string {
+  return `default-src 'none'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`;
+}
+
 /** Headers on every answer. */
 const SECURITY_HEADERS: Readonly<Record<string, string>> = {
-  "Content-Security-Policy":
-    "default-src 'none'; form-action 'self' https://hardcover.app; frame-ancestors 'none'; base-uri 'none'",
+  "Content-Security-Policy": policy("'self' https://hardcover.app"),
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "Cache-Control": "no-store",
@@ -308,6 +317,25 @@ async function register(request: Request, env: Env, ip: string): Promise<Respons
 }
 
 /**
+ * The `form-action` sources of a redirect-mode confirm page.
+ *
+ * Browsers check `form-action` against every redirect the Continue
+ * navigation follows, and when Hardcover answers at once the chain ends at
+ * the library, so its origin must be listed too. The return URL was
+ * validated at registration (`parseReturnUrl`): its host is lowercase
+ * letters, digits, dots and hyphens, or a bracketed IPv6 address. CSP has
+ * no syntax for an IPv6 host, so that case lists the scheme instead.
+ *
+ * @param returnUrl - The library's validated return URL.
+ * @returns The sources, space-separated.
+ */
+function confirmFormAction(returnUrl: string): string {
+  const url = new URL(returnUrl);
+  const library = url.hostname.startsWith("[") ? url.protocol : url.origin;
+  return `'self' https://hardcover.app ${library}`;
+}
+
+/**
  * Whether a POST to the confirm screen came from the relay's own page.
  *
  * @param request - The POST.
@@ -338,7 +366,11 @@ async function start(request: Request, env: Env, id: string): Promise<Response> 
       return html(errorPage("This sign-in link has expired or was already used."), 404);
     const mode = session.registration.mode;
     const target = mode.kind === "redirect" ? new URL(mode.returnUrl).host : undefined;
-    return html(confirmPage(target, START_PREFIX + id));
+    const sources =
+      mode.kind === "redirect" ? confirmFormAction(mode.returnUrl) : "'self' https://hardcover.app";
+    return html(confirmPage(target, START_PREFIX + id), 200, {
+      "Content-Security-Policy": policy(sources),
+    });
   }
   if (!fromOwnPage(request, env))
     return html(errorPage("Press Continue on the sign-in page to go on."), 403);
