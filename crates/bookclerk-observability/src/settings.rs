@@ -64,7 +64,10 @@ pub struct ObservabilitySettingsV1 {
     /// Tail consumers, as Wrangler's `tail_consumers`: destinations that
     /// receive every finished unit of work with the logs and exceptions
     /// recorded while it ran. Head sampling does not apply; the logs level
-    /// filter does.
+    /// filter does. Delivery is bounded: an item keeps at most 1,000 lines
+    /// and fits the plugin's `max_record_bytes`, so lines and exceptions
+    /// can be cut (the item is then marked `truncated`), and an item too
+    /// large even without them is dropped.
     #[serde(default)]
     #[schema(example = json!([{"service": "tail"}]))]
     pub tail_consumers: Vec<TailConsumer>,
@@ -830,8 +833,8 @@ pub fn parse_settings(body: &[u8]) -> Result<ObservabilitySettingsV1, InvalidSet
 }
 
 /// Refuses the array spelling serde would otherwise take for a table: the
-/// document, its signal blocks, each destination's options and each
-/// detailed metrics destination are JSON objects.
+/// document, its signal blocks, each destination's options, each
+/// detailed metrics destination and each tail consumer are JSON objects.
 fn require_tables(document: &serde_json::Value) -> Result<(), InvalidSettings> {
     use serde_json::Value;
     let table = |what: &str, value: Option<&Value>| match value {
@@ -858,6 +861,11 @@ fn require_tables(document: &serde_json::Value) -> Result<(), InvalidSettings> {
                     "metrics.destinations entries are names or objects".into(),
                 ));
             }
+        }
+    }
+    if let Some(Value::Array(entries)) = document.get("tail_consumers") {
+        for entry in entries {
+            table("tail_consumers entries", Some(entry))?;
         }
     }
     Ok(())
@@ -1302,6 +1310,7 @@ mod tests {
             br#"{"metrics":{"destinations":[["a"]]}}"#,
             br#"{"tail_consumers":[{"service":"a","environment":"b"}]}"#,
             br#"{"tail_consumers":["a"]}"#,
+            br#"{"tail_consumers":[["otlp"]]}"#,
         ] {
             assert!(
                 parse_settings(body).is_err(),

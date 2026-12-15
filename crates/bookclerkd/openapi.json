@@ -73752,7 +73752,7 @@
             "items": {
               "$ref": "#/components/schemas/TailConsumer"
             },
-            "description": "Tail consumers, as Wrangler's `tail_consumers`: destinations that\nreceive every finished unit of work with the logs and exceptions\nrecorded while it ran. Head sampling does not apply; the logs level\nfilter does.",
+            "description": "Tail consumers, as Wrangler's `tail_consumers`: destinations that\nreceive every finished unit of work with the logs and exceptions\nrecorded while it ran. Head sampling does not apply; the logs level\nfilter does. Delivery is bounded: an item keeps at most 1,000 lines\nand fits the plugin's `max_record_bytes`, so lines and exceptions\ncan be cut (the item is then marked `truncated`), and an item too\nlarge even without them is dropped.",
             "example": [
               {
                 "service": "tail"

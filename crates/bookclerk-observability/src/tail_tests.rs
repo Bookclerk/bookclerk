@@ -343,6 +343,31 @@ fn units_of_a_dropped_trace_are_truncated() {
 }
 
 #[test]
+fn a_nested_unit_emptying_an_overflowed_trace_keeps_the_loss() {
+    let collector = TailCollector::default();
+    collector.log(&log_in(2, Level::INFO, "nested"));
+    // A line refused at the cap may have been the root's.
+    collector
+        .state
+        .lock()
+        .unwrap()
+        .traces
+        .get_mut(&TRACE)
+        .unwrap()
+        .overflowed = true;
+    let call = collector
+        .span(&span("plugin.call", 2, 1, vec![]))
+        .expect("a unit of work");
+    assert_eq!(messages(&call), ["nested"]);
+    assert!(call.truncated);
+    let request = collector
+        .span(&span("http.request", 1, 0, vec![]))
+        .expect("a unit of work");
+    assert!(request.truncated, "the root still reports the loss");
+    assert!(collector.state.lock().unwrap().dropped.is_empty());
+}
+
+#[test]
 fn dropped_traces_are_remembered_up_to_a_cap() {
     let mut state = State::default();
     let now = Instant::now();

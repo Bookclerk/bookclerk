@@ -1214,7 +1214,10 @@ impl TelemetrySink for Pipeline {
                     if let Some(item) =
                         tail_item(&data, &finished, config.redaction, config.max_record_bytes)
                     {
-                        let bytes = item.len().saturating_add(1);
+                        // At most `max_record_bytes`; the array's commas
+                        // fit in the batch envelope, and the body is
+                        // checked against `max_batch_bytes` when built.
+                        let bytes = item.len();
                         lane.push(Item::Tail(item), bytes, 1, record::nanos(data.start_time));
                     } else {
                         // Too large even without its logs: pushed at an

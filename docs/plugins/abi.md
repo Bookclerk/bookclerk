@@ -2851,9 +2851,11 @@ A batch body is a JSON array of items, whatever the declared encoding:
 - `logs` holds at most `MAX_TAIL_ITEM_LOGS` (1,000) lines, at the
   destination's redaction level; `exceptions` holds the lines logged at
   `ERROR` and the error the work ended with. An item fits the declared
-  `max_record_bytes`: later lines are cut first, then the exceptions, and
-  `truncated` is set. An item that does not fit even then is dropped
-  and counted.
+  `max_record_bytes`: when the item with its exceptions but no lines is
+  already too large, the exceptions are left out; then lines are added
+  oldest first while they fit, and `truncated` is set when any are cut.
+  An item that does not fit even with no exceptions and no lines is
+  dropped and counted.
 
 Each SDK reads a body with the same checks (a shared fixture,
 `tail-items.json`, keeps them alike): `parseTailItems` in TypeScript,

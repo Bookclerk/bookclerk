@@ -4762,7 +4762,8 @@ def _tail_item(value: object, index: int) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise bad("item")
     event = value.get("event")
-    if not isinstance(event, dict) or event.get("kind") not in _TAIL_KINDS:
+    kind = event.get("kind") if isinstance(event, dict) else None
+    if not isinstance(event, dict) or not isinstance(kind, str) or kind not in _TAIL_KINDS:
         raise bad("event")
     out_event: dict[str, Any] = {"kind": event["kind"]}
     for name in _TAIL_EVENT_TEXT:
@@ -4778,7 +4779,7 @@ def _tail_item(value: object, index: int) -> dict[str, Any]:
             raise bad("event.status")
         out_event["status"] = status
     outcome = value.get("outcome")
-    if outcome not in _TAIL_OUTCOMES:
+    if not isinstance(outcome, str) or outcome not in _TAIL_OUTCOMES:
         raise bad("outcome")
     logs = value.get("logs", [])
     if not isinstance(logs, list):

@@ -1,7 +1,8 @@
 # ADR: Observability destinations
 
 - **Status:** Accepted (decisions made with the maintainer on 2026-12-08);
-  implemented (see [Status of the work](#status-of-the-work))
+  implemented except the first-party `downloads` dataset (see
+  [Status of the work](#status-of-the-work))
 - **Date:** 2026-12-08
 - **Related:** [Logging and tracing](observability.md),
   [Observability](../server/observability.md),

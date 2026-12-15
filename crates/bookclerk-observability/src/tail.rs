@@ -135,6 +135,12 @@ impl State {
             return;
         };
         self.bytes = self.bytes.saturating_sub(trace.bytes);
+        self.remember_loss(id, now);
+    }
+
+    /// Remembers that trace `id` lost lines, so its units of work that end
+    /// later report `truncated`.
+    fn remember_loss(&mut self, id: [u8; 16], now: Instant) {
         self.dropped
             .retain(|_, at| now.duration_since(*at) < TAIL_TRACE_IDLE);
         if self.dropped.len() >= MAX_DROPPED_TRACES {
@@ -276,6 +282,13 @@ impl TailCollector {
         if done {
             state.traces.remove(&trace_id);
             state.bytes = state.bytes.saturating_sub(freed.saturating_add(held));
+            if parent.is_none() {
+                state.dropped.remove(&trace_id);
+            } else if truncated {
+                // A refused line may be an enclosing unit's: keep the loss
+                // for the units still running.
+                state.remember_loss(trace_id, Instant::now());
+            }
         } else {
             state.bytes = state.bytes.saturating_sub(freed);
         }

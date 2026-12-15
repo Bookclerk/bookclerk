@@ -142,6 +142,23 @@
       ]
     },
     {
+      "name": "kind not a string",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": ["request"]
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored"
+        }
+      ]
+    },
+    {
       "name": "unknown outcome",
       "body": [
         {
@@ -154,6 +171,27 @@
           "eventTimestamp": 1765800001000,
           "wallTimeMs": 3,
           "outcome": "exceededCpu",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored"
+        }
+      ]
+    },
+    {
+      "name": "outcome not a string",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": {
+            "ok": true
+          },
           "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
           "spanId": "00f067aa0ba902b8",
           "extra": "ignored"
