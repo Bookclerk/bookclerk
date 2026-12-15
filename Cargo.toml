@@ -98,7 +98,6 @@ exclude = [
     "crates/bookclerk-plugins/optional/integration-audiobookshelf",
     "crates/bookclerk-plugins/optional/metadata-audnexus",
     "crates/bookclerk-plugins/optional/metadata-files",
-    "crates/bookclerk-plugins/optional/metadata-hardcover",
     "crates/bookclerk-plugins/optional/metadata-openlibrary",
     "crates/bookclerk-plugins/optional/metadata-wikipedia",
     "crates/bookclerk-plugins/optional/notifier-email",

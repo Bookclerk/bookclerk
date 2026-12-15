@@ -1873,7 +1873,6 @@ plugins declare:
 | Libro.fm, Chirp, GraphicAudio | `book` | `audio` | `audio` |
 | OpenLibrary (metadata) | `book` | `print` | none |
 | Audnexus (metadata) | `book` | `audio` | none |
-| Hardcover (metadata) | `book` | `print`, `ebook`, `audio` | none |
 
 #### Book records
 
@@ -2090,7 +2089,7 @@ during scans, Discover title details, the acquire chapter overlay, and
 `bookclerk discover enrich-metadata`. Lookups and searches collect records
 from every provider; `chapters` stops at the first layout with `found`
 set. A provider that fails is logged and skipped
-([integrations](../server/integrations.md#open-library-audnexus-and-hardcover)).
+([integrations](../server/integrations.md#open-library-and-audnexus)).
 
 ### Media downloaders
 

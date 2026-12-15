@@ -602,7 +602,7 @@ itself (cover). It is never a bulk catalog backend.
 Per [Open Library API guidelines](https://openlibrary.org/developers/api):
 
 - The `openlibrary` plugin identifies itself with its `contact_email`
-  setting ([integrations](../server/integrations.md#open-library-audnexus-and-hardcover))
+  setting ([integrations](../server/integrations.md#open-library-and-audnexus))
 - The host spaces editions about 400 ms apart and stops after 25 per run.
   It reads the library a page at a time and stops reading once the run's
   requests are spent
@@ -3173,7 +3173,6 @@ then tried again. The single-title route honors the same pauses.
   (`currentUserRelatedAudiobooks`, …)
 - Multi-region storefront merchandising (US only for now)
 - Bulk Open Library harvest (use dumps)
-- Paid WorldCat / Goodreads providers (Hardcover is an optional metadata
-  plugin, `hardcover`; see [Integrations](../server/integrations.md#open-library-audnexus-and-hardcover))
+- Paid WorldCat / Goodreads / Hardcover providers
 - A long-running vector DB sidecar
 - Audible Spatial/Atmos (L1) merchandising
