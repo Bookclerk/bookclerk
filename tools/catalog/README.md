@@ -53,7 +53,9 @@ plugin. The design is in the
 | `wikidata-job-protocol.ts` | What the Wikidata import object and job say to each other, and the object's steps |
 | `wikidata-import.ts` | The Durable Object that runs the Wikidata import job in its Container |
 | `Dockerfile` | The Wikidata import job's Container image |
-| `scripts/wikidata-job.ts` | The Wikidata import job inside its Container: runs the filter and the pack, serves the files |
+| `scripts/wikidata-job.ts` | The Wikidata import job inside its Container: runs the filter, the plot fetch and the pack, serves the files |
+| `wikipedia-plot.ts` | Sans-IO reader for Wikipedia article replies and the plot sections kept in book facts |
+| `scripts/fetch-plots.ts` | Reads the plot section of each kept book's English Wikipedia article |
 | `scripts/pack-wikidata.ts`   | Packs the filtered Wikidata entities into facts files and their manifest                                  |
 
 ## Develop

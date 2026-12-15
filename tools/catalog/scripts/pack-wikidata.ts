@@ -1,18 +1,18 @@
 // Packs filter-wikidata.ts's output into Wikidata facts files and writes
 // their manifest (docs/adr/global-catalog.md#wikidata-import).
 //
-// Usage: node scripts/pack-wikidata.ts <books.jsonl> <linked.jsonl> <out folder> <generation>
+// Usage: node scripts/pack-wikidata.ts <books.jsonl> <linked.jsonl> <out folder> <generation> [plots.jsonl]
 //
 // Each book is filed under its ISBNs and Open Library edition and work
 // ids, with the labels of its authors, series, genres and awards from
-// linked.jsonl; each linked person with an Open Library author id is
+// linked.jsonl and, when fetch-plots.ts found one, its article's plot; each linked person with an Open Library author id is
 // filed under it. Entries are sorted in runs of RUN_ENTITIES entities,
 // spilled to <out folder>/runs/, then merged into files under
 // <out folder>/wikidata/<generation>/; the manifest goes to
 // <out folder>/wikidata/manifest.json. Copy wikidata/ to the bucket,
 // generation files first and the manifest last.
 
-import { createReadStream, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -26,6 +26,7 @@ import {
   factEntries,
   factFilePath,
 } from "../wikidata-facts.ts";
+import { parsePlotFact, type PlotFact } from "../wikipedia-plot.ts";
 
 /** Entities sorted together before a run is spilled to disk. */
 const RUN_ENTITIES = 200_000;
@@ -33,14 +34,16 @@ const RUN_ENTITIES = 200_000;
 /** Bytes read from a spilled run at a time while merging. */
 const PIECE = 1024 * 1024;
 
-const [books, linkedPath, outFolder, generation] = process.argv.slice(2);
+const [books, linkedPath, outFolder, generation, plotsPath] = process.argv.slice(2);
 if (
   books === undefined ||
   linkedPath === undefined ||
   outFolder === undefined ||
   generation === undefined
 )
-  throw new Error("usage: pack-wikidata.ts <books.jsonl> <linked.jsonl> <out> <generation>");
+  throw new Error(
+    "usage: pack-wikidata.ts <books.jsonl> <linked.jsonl> <out> <generation> [plots.jsonl]",
+  );
 if (!FACTS_GENERATION_PATTERN.test(generation))
   throw new Error("generation must be 1 to 40 lowercase letters, digits and dashes");
 
@@ -57,6 +60,19 @@ async function* entities(path: string): AsyncGenerator<WikidataEntity> {
 
 const linked = new Map<string, WikidataEntity>();
 for await (const entity of entities(linkedPath)) linked.set(entity.qid, entity);
+
+// Plots by sitelink title; a line that does not hold a valid plot is skipped.
+const plots = new Map<string, PlotFact>();
+if (plotsPath !== undefined && existsSync(plotsPath))
+  for await (const line of createInterface({
+    input: createReadStream(plotsPath),
+    crlfDelay: Infinity,
+  })) {
+    if (line.trim() === "") continue;
+    const { title, plot } = JSON.parse(line) as { title?: unknown; plot?: unknown };
+    const fact = parsePlotFact(plot);
+    if (typeof title === "string" && fact !== undefined) plots.set(title, fact);
+  }
 
 const runFolder = join(outFolder, "runs");
 mkdirSync(runFolder, { recursive: true });
@@ -83,7 +99,7 @@ function add(entries: readonly NameEntry[]): void {
   if (++count % RUN_ENTITIES === 0) spill();
 }
 
-for await (const book of entities(books)) add(await factEntries(book, "book", linked));
+for await (const book of entities(books)) add(await factEntries(book, "book", linked, plots));
 for (const entity of linked.values()) add(await factEntries(entity, "person", linked));
 spill();
 
@@ -124,4 +140,4 @@ writeFileSync(
   join(outFolder, FACTS_MANIFEST_KEY),
   JSON.stringify({ version: 1, generation, files }, null, 2) + "\n",
 );
-console.log(`${count} entities, ${files.length} files`);
+console.log(`${count} entities, ${plots.size} plots, ${files.length} files`);
