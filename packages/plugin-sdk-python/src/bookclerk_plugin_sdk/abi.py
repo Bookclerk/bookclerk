@@ -180,6 +180,9 @@ OfferedAacProfile = Literal["unknown", "lc", "he", "heV2", "xhe"]
 InvocationPurpose = Literal["serve", "provision"]
 """Why the host opens a plugin's entrypoints (`Invocation.purpose`)."""
 
+PassageKind = Literal["unspecified", "plot"]
+"""What a passage tells about its work."""
+
 RemoteMedia = Literal["image", "audio"]
 """The kind of public media `MediaDownloader.downloadMedia` downloads."""
 
@@ -243,7 +246,7 @@ ObservabilitySignal = Literal["logs", "traces", "metrics", "dataPoints"]
 Observability separates them.
 """
 
-ObservabilityEncoding = Literal["otlpJson", "otlpProtobuf"]
+ObservabilityEncoding = Literal["otlpJson", "otlpProtobuf", "records"]
 """How `ObservabilityBatch.body` is encoded."""
 
 MetricsTemporality = Literal["cumulative", "delta"]
@@ -3723,6 +3726,21 @@ class MetadataProvider(Protocol):
         """
         ...
 
+    async def passages(self, params: MetadataPassagesParams) -> MetadataPassagesReply:
+        """Free-licensed text about one work, such as an encyclopedia article's
+        plot summary, found by the work's identifiers and never by its title.
+        The host embeds the text into the work's narrative vector and keeps
+        only the vector, the source URL and the revision, not the text. A
+        provider that does not answer it keeps the default `unsupported`.
+
+        Args:
+            params: One work's identifiers and the languages wanted.
+
+        Returns:
+            ``MetadataPassagesReply``
+        """
+        ...
+
 
 class MediaDownloader(Protocol):
     """`mediaDownload` entrypoint: downloads public media (cover images and
@@ -6971,6 +6989,94 @@ MetadataEditionsReply = Union[
 """Result union of `MetadataProvider.editions`."""
 
 
+class MetadataPassagesParams(TypedDict):
+    """Params of `MetadataProvider.passages`.
+
+    Attributes:
+        identifiers: Identifiers of one work: its editions' ISBNs and store ids and the
+            work's own ids (an Open Library work id); at most `maxPassageIds`, never
+            empty. A provider uses the schemes it can resolve and ignores the rest.
+        languages: Language tags the library reads (`en`, `de`), most preferred first;
+            at most `maxPassageLanguages`. Empty means any language.
+    """
+
+    identifiers: list[Identifier]
+    languages: list[str]
+
+
+class MetadataPassage(TypedDict):
+    """One passage of free-licensed text about a work, with what its licence
+    needs to credit it.
+
+    Attributes:
+        kind: What the passage tells; `unspecified` is refused.
+        language: Language tag of the text; one of the asked languages when any were
+            asked.
+        text: Plain text without markup, 1 to `maxPassageBytes` bytes.
+        sourceUrl: `https://` address of the page the text comes from, at most
+            `maxPassageFieldBytes` bytes.
+        revision: The source's id of the page version the text was read from, 1 to
+            `maxPassageFieldBytes` bytes; another value means the text changed.
+        licence: SPDX identifier of the text's licence, such as `CC-BY-SA-4.0`.
+        title: Title of the source page, for the credit line; at most
+            `maxPassageFieldBytes` bytes.
+    """
+
+    kind: PassageKind
+    language: str
+    text: str
+    sourceUrl: str
+    revision: str
+    licence: str
+    title: str
+
+
+class MetadataPassages(TypedDict):
+    """Success payload of `MetadataProvider.passages`.
+
+    Attributes:
+        passages: Passages about the work, at most `maxPassages`, best first; empty when
+            the provider found none.
+    """
+
+    passages: list[MetadataPassage]
+
+
+class MetadataPassagesReplyOk(TypedDict):
+    """``MetadataPassagesReply`` member ``ok``.
+
+    Success: the passages found.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: the passages found.
+    """
+
+    kind: Literal["ok"]
+    value: MetadataPassages
+
+
+class MetadataPassagesReplyErr(TypedDict):
+    """``MetadataPassagesReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+MetadataPassagesReply = Union[
+    MetadataPassagesReplyOk,
+    MetadataPassagesReplyErr,
+]
+"""Result union of `MetadataProvider.passages`."""
+
+
 class MediaDownloadParams(TypedDict):
     """Params of `MediaDownloader.downloadMedia`.
 
@@ -8867,7 +8973,8 @@ class ObservabilityBatch(TypedDict):
         encoding: How the body is encoded: the plugin's `[observability] encoding`.
         body: One OTLP export request (`ExportLogsServiceRequest`,
             `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in `encoding`,
-            already redacted. At most `maxObservabilityBatchBytes`.
+            or a records document for `records`, already redacted. At most
+            `maxObservabilityBatchBytes`.
         recordCount: Log records, spans or metric data points in `body`.
         attempt: Which send of this batch this is: 1 for the first, higher on a retry.
         droppedRecords: Records of this signal the host dropped for this destination
@@ -11198,6 +11305,7 @@ __all__ = [
     "OfferedCodec",
     "OfferedAacProfile",
     "InvocationPurpose",
+    "PassageKind",
     "RemoteMedia",
     "MetadataField",
     "NotificationSeverity",
@@ -11583,6 +11691,12 @@ __all__ = [
     "MetadataEditionsReplyOk",
     "MetadataEditionsReplyErr",
     "MetadataEditionsReply",
+    "MetadataPassagesParams",
+    "MetadataPassage",
+    "MetadataPassages",
+    "MetadataPassagesReplyOk",
+    "MetadataPassagesReplyErr",
+    "MetadataPassagesReply",
     "MediaDownloadParams",
     "DownloadCondition",
     "DownloadResult",

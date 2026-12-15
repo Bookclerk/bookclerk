@@ -301,15 +301,34 @@ $130 per full load for the names alone, an FST must sit whole in memory
 The data behind each id sits in record files that share the autocomplete
 files' layout: one sorted set whose key is the id as 32 hex digits, whose
 name column holds the record as JSON, and whose kind is the record's kind
-(edition, work, person, or a work's link to one of its editions). A work
+(edition, work, person, a work's link to one of its editions, a work's or
+edition's description, or a link between look-alike works). A work
 lists its editions through link entries because imported editions keep
 ids of their own, outside their work's bucket.
 
 - An edition record holds its title and subtitle, publishers, date,
   print, ebook or audio, pages, its work's and authors' catalog ids,
-  series statements, languages, cover ids and identifiers. A work record
-  holds its title, authors and subjects (from the works dump, which is
-  optional), a person record its name and other names.
+  series statements as written and split into series name and place
+  (`inSeries`: `Sun eater -- Book one` is `Sun eater`, place `1`),
+  languages, cover ids and identifiers. A work record holds its title,
+  authors and subjects (from the works dump, which is optional), a
+  person record its name and other names.
+- A work's or edition's description is an entry of its own under the
+  same key, `{"text", "source"}`, kept apart from the record so
+  descriptions can follow their own terms and the description rules
+  (see [Data and licensing](#data-and-licensing)). Open Library's
+  descriptions (often a library catalog's copy of the publisher's blurb)
+  are the first source; a description is kept whole, up to 8,000
+  characters, or not at all. The records route returns it as the
+  answer's `description`.
+- Open Library sometimes splits one book across several works. Work
+  identity comes from strong identifiers, never from titles, so these
+  are not merged on their title. Works with the same authors and the same
+  normalized title meet under one key in the import, and in a group of
+  two to four each work's answer lists the others as `maybeSame`. A
+  shared identifier or a node's contribution (a store item that names
+  both works' ISBNs) confirms a merge later. A larger group (an author's
+  many works titled "Poems") is left alone.
 - Texts are cut to 500 characters and lists to 16 items (32
   identifiers). The whole JSON must also fit in 32 KB; a record whose text
   escapes or encodes longer has its lists halved until it does.
@@ -320,7 +339,7 @@ ids of their own, outside their work's bucket.
 - A node reads records with `POST /catalog/v1/records` and a lookup body
   whose prefixes are the first 20 bits of catalog ids. The Worker answers
   with every record under each prefix, links folded into their works'
-  `editions`, so like a lookup it learns a hundred or so records a node
+  `editions` (and descriptions and look-alike links into theirs), so like a lookup it learns a hundred or so records a node
   may want, not which one. Each prefix reads at most two row groups, a
   budget of its own, so its answer does not depend on the other prefixes
   in the batch. The answer's `truncated` lists any prefix whose read
@@ -451,7 +470,12 @@ editions' runs. It runs in these phases:
    `index/<generation>/`.
 4. **Names and records.** The name and record runs become the
    autocomplete and record files (see [Name index](#name-index) and
-   [Records](#records)).
+   [Records](#records)). Before the records, the works keyed by authors
+   and normalized title are merged and split into 16 parts; each part's
+   step writes the `maybeSame` links for the look-alike works it finds
+   as record runs of at most 20,000 links (so a step's memory stays a few
+   tens of MB), which the records' merge then reads with the decoding
+   steps' runs.
 5. **Publish.** The manifest is rewritten to name the new generation and
    list its files, then the scratch objects are deleted.
 
@@ -503,8 +527,12 @@ or an Open Library edition or work id; an author's Open Library id makes
 a person, not a book. Each entity keeps its English (or multilingual)
 label, English Wikipedia title, instance-of classes, identifiers,
 authors, series with their ordinals, genres, awards, the earliest
-publication date at the precision given, and VIAF ids and ISNIs;
-deprecated statements are dropped. The first pass keeps books, the second
+publication date at the precision given, VIAF ids and ISNIs, and for an
+edition item its format (print, ebook or audio, from P437, when every
+format it names agrees) and page count (P1104); deprecated statements
+are dropped. For an ISBN that both imports describe, a reader takes
+Wikidata's format over the Open Library edition's `media`: Open Library
+sometimes lists an ebook's ISBN on a print edition. The first pass keeps books, the second
 the people, series, genres and awards they link to, which `entityIdHint`
 finds without parsing the line.
 
@@ -610,7 +638,10 @@ node's identity. No IP addresses are stored.
 - Taste signals are opt-in per patron, asked in Discover, and leave the
   node only noised and under one-time tokens.
 - Store descriptions are chosen by fixed rules: language, level,
-  corroborated publisher copy, untruncated, then store rank.
+  corroborated publisher copy, untruncated, then store rank. Open
+  Library's description is the fallback where no store description is
+  corroborated; it is CC0 at its source but is served as a description
+  entry like the others.
 - Transcripts are never shared; they stay on the node. Embeddings and
   fingerprints may be shared later.
 - Covers and samples are links to public media that the node fetches,

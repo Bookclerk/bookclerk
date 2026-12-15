@@ -1,0 +1,13 @@
+{
+  "results": {
+    "bindings": [
+      {
+        "item": { "value": "http://www.wikidata.org/entity/L1" },
+        "isbn": { "value": "978-0-593-13520-4" }
+      },
+      { "item": { "value": "http://www.wikidata.org/entity/Q7" }, "isbn": { "value": "999" } },
+      { "item": "Q8" },
+      null
+    ]
+  }
+}

@@ -396,13 +396,18 @@ describe("import step budget", () => {
   });
 
   it("counts every phase's steps", () => {
-    // 1 claim + 100 decode + 7 merges + 256 partitions + (7 + 1 + 128) +
-    // (3 + 1 + 128) + 1 publish + cleanup of 400 + 7 + 15 + 7 objects.
+    // 1 claim + 100 decode + 7 merges + 256 partitions + names (7 + 1 + 128)
+    // + sounds (3 + 1 + 128) + works (1 + 1 + 16 look-alike parts) +
+    // records (2 + 64 groups for look-alike runs + 1 + 128) + 1 publish +
+    // cleanup of 600 + 7 + 15 + 7 + 3 + 5 + 1,024 look-alike runs + 128
+    // objects.
     assert.equal(
-      stepsNeeded({ decode: 100, indexGroups: 7, nameGroups: [7, 3] }),
-      1 + 100 + 7 + 256 + 136 + 132 + 1 + 2,
+      stepsNeeded({ decode: 100, indexGroups: 7, nameGroups: [7, 3, 1, 2] }),
+      1 + 100 + 7 + 256 + 136 + 132 + 18 + 195 + 1 + 3,
     );
     // An import whose decoding alone fits can still need too many steps.
-    assert.ok(stepsNeeded({ decode: 8500, indexGroups: 532, nameGroups: [532, 532] }) > MAX_STEPS);
+    assert.ok(
+      stepsNeeded({ decode: 8500, indexGroups: 532, nameGroups: [532, 532, 1, 532] }) > MAX_STEPS,
+    );
   });
 });

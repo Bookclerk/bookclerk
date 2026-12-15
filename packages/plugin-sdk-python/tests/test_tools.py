@@ -501,7 +501,7 @@ def test_format_omits_module_path_when_absent():
 
 
 def test_check_outbound_needs_domains_or_tcp():
-    with pytest.raises(ValueError, match="domains or tcp is required"):
+    with pytest.raises(ValueError, match="domains, tcp or a network setting is required"):
         check_plugin(FIXTURES / "invalid-outbound-no-domains")
     check_plugin(FIXTURES / "valid-outbound-tcp-only")
 

@@ -102,6 +102,28 @@ export {
   parseRetryAfter,
 } from "./otlp.js";
 export {
+  SYSLOG_DEFAULT_MAX_BYTES,
+  SYSLOG_DEFAULT_SD_ID,
+  SYSLOG_MIN_MAX_BYTES,
+  bodyText,
+  epochSeconds,
+  gelfFieldName,
+  gelfMessage,
+  hecBody,
+  hecEvents,
+  levelName,
+  lokiLabelName,
+  lokiPush,
+  parseRecords,
+  recordTime,
+  syslogFrame,
+  syslogLine,
+  syslogSdName,
+  syslogSeverity,
+  syslogTimestamp,
+  valueText,
+} from "./records.js";
+export {
   SCAN_DELTA_RETENTION_SECONDS,
   SCAN_STATE_BINDING,
   ScanDelta,
@@ -212,6 +234,19 @@ export type {
 } from "./queue-feed.js";
 export type { FetchStorePage, StorePage } from "./scan-page.js";
 export type { OtlpPartialSuccess } from "./otlp.js";
+export type {
+  GelfMessage,
+  GelfOptions,
+  HecEvent,
+  HecOptions,
+  LogRecordEntry,
+  LokiOptions,
+  LokiPush,
+  LokiValue,
+  RecordValue,
+  RecordsDocument,
+  SyslogOptions,
+} from "./records.js";
 export { decodeDbValue, encodeDbValue, parseDbValue } from "./db-value.js";
 export type { DbType, DbValue } from "./db-value.js";
 export { limitExceededMessage, parseLimitExceeded } from "./errors.js";

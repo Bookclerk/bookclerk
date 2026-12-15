@@ -2000,6 +2000,7 @@ The typed methods on `MetadataProvider` and `MetadataEntrypoint` are:
 | `search` | `{ title, author?, language?, marketplace?, limit? }` → `MetadataRecord[]`, most relevant first |
 | `chapters` | `{ identifiers, marketplace? }` → `MetadataChapters`: `found`, chapters in pre-order with `startMs`, `lengthMs?` and `depth` (0 for top level), `brandIntroMs?`, `brandOutroMs?`, `runtimeMs?`, and `accurate` when the offsets are exact |
 | `editions` | `{ identifiers, mediaKinds }` → `MetadataEditions`: for each identifier you place, one group `{ identifier, workIdentifiers, editions, otherIdentifiers }`, naming the work its edition belongs to (an Open Library work id), the work's other editions of the asked media kinds (empty asks for any) and the identifiers of its other editions. Leave out identifiers you do not know |
+| `passages` | `{ identifiers, languages }` → `MetadataPassages`: free-licensed text about the one work the identifiers name, such as its plot summary, best first. Each passage is `{ kind, language, text, sourceUrl, revision, licence, title }`. Answer `[]` when you know no passage |
 
 A `MetadataRecord` carries the same [book record](#book-records) fields as
 a `CatalogHit` (kinds, identifiers, credits, series, language,
@@ -2020,6 +2021,34 @@ manifest flag for the method: the host calls it and reads `unsupported`
 as no answer. The host's `edition_lookup` job calls it for the ISBNs of
 store feed entries (see
 [Store feed shelves](../internals/discovery.md#store-feed-shelves)).
+
+`passages` answers text the host embeds and then drops. The identifiers
+are one work's: its editions' ISBNs, ASINs and Open Library edition ids
+and its Open Library work id, at most `MAX_PASSAGE_IDS` (64), never
+empty. `languages` lists the library's language tags, most preferred
+first, at most `MAX_PASSAGE_LANGUAGES` (8); empty means any. Find the
+text by identifier, never by title. The host refuses a reply with more
+than `MAX_PASSAGES` (8) passages, or a passage that:
+
+- has kind `unspecified` (today the one kind is `plot`);
+- has a language that is not a tag of 2 to 35 letters, digits and `-`
+  starting with a letter, or whose primary subtag was not asked when
+  languages were asked;
+- has blank text, text over `MAX_PASSAGE_BYTES` (64 KiB), or control
+  characters other than tab and line breaks;
+- has a `sourceUrl` that is not `https://` with a host, or with white
+  space, or over `MAX_PASSAGE_FIELD_BYTES` (2,048 bytes);
+- has a blank `revision`, or one with control characters or over 2,048
+  bytes. The revision names the version of the page the text was read
+  from; another value tells the host the text changed;
+- has a `licence` that is not an SPDX-style identifier (1 to 64 letters,
+  digits, `.`, `+` and `-`), such as `CC-BY-SA-4.0`;
+- has a `title` with control characters or over 2,048 bytes.
+
+The host's `passage_lookup` job calls it for each work and keeps only
+the source of the passage it embeds (see
+[Plot summaries](../internals/discovery.md#plot-summaries)). As with
+`editions`, there is no manifest flag: `unsupported` is no answer.
 
 A provider that serves only some methods leaves the others to the base
 class, which answers typed `unsupported`. Declare the catalog hosts you
@@ -2665,8 +2694,9 @@ The typed methods on `ObservabilityDestination` and
 A handler for a signal the manifest does not list is never called; the
 defaults answer `unsupported`.
 
-An `ObservabilityBatch` carries `signal`, `encoding` (`otlp-json` or
-`otlp-protobuf`, as declared), `body` (the redacted request, at most
+An `ObservabilityBatch` carries `signal`, `encoding` (`otlp-json`,
+`otlp-protobuf` or `records`, as declared; see
+[Records batches](#records-batches)), `body` (the redacted request, at most
 `MAX_OBSERVABILITY_BATCH_BYTES`, 480 KiB, so the call fits a workerd
 guest's 512 KiB call limit, or the declared `max_batch_bytes`), `recordCount`, `attempt` (1 for the first send,
 higher on a retry), `droppedRecords` (records of this signal the host
@@ -2730,6 +2760,57 @@ fuzz target (`observability_reply`), and the SDKs' reading of a
 receiver's answer has one too (`otlp_response`). For a complete destination, see the
 first-party `otlp` plugin under
 `crates/bookclerk-plugins/optional/observability-otlp`.
+
+#### Records batches
+
+A destination for a platform that does not speak OTLP declares
+`encoding = "records"`, which carries logs only (see
+[`[observability]`](manifest.md#observability-observability-destinations)).
+Its `logs` batches then hold one JSON document instead of an OTLP
+request, sized as the same logs in OTLP JSON:
+
+```json
+{
+  "resource": { "service.name": "bookclerkd", "host.name": "node-1" },
+  "records": [
+    {
+      "timeUnixNano": "1700000000000000001",
+      "observedTimeUnixNano": "1700000000000000001",
+      "severityNumber": 9,
+      "severityText": "INFO",
+      "body": "scan finished",
+      "attributes": { "bookclerk.plugin": "audible", "books": 12 },
+      "traceId": "5b8efff798038103d269b633813fc60c",
+      "spanId": "eee19b7ec3c1b174",
+      "scope": "bookclerk::scan",
+      "eventName": "scan.finished"
+    }
+  ]
+}
+```
+
+Times are decimal strings of nanoseconds since the Unix epoch (`"0"`
+when unknown). `body` and attribute values are strings, numbers,
+booleans, `null`, arrays or objects; integers past 2^53 and doubles that
+are not finite arrive as strings and bytes as hex. An attribute key the
+log repeats keeps its last value. `traceId`, `spanId` and `eventName`
+appear only when set.
+
+Each SDK parses the document and formats records for four platforms,
+with the same output in all three (a shared fixture checks it):
+
+| Purpose | TypeScript | Python | Rust (`records`) |
+| --- | --- | --- | --- |
+| Parse a batch body | `parseRecords` | `parse_records` | `parse_records` |
+| Body or value as text, syslog severity, level name, time | `bodyText`, `valueText`, `syslogSeverity`, `levelName`, `recordTime`, `epochSeconds` | `body_text`, `value_text`, `syslog_severity`, `level_name`, `record_time`, `epoch_seconds` | `body_text`, `value_text`, `syslog_severity`, `level_name`, `record_time`, `epoch_seconds` |
+| Loki push API | `lokiPush`, `lokiLabelName` | `loki_push`, `loki_label_name` | `loki_push`, `loki_label_name` |
+| Splunk HTTP Event Collector | `hecEvents`, `hecBody` | `hec_events`, `hec_body` | `hec_events`, `hec_body` |
+| RFC 5424 syslog, octet-counted | `syslogLine`, `syslogFrame`, `syslogSdName`, `syslogTimestamp` | `syslog_line`, `syslog_frame`, `syslog_sd_name`, `syslog_timestamp` | `syslog_line`, `syslog_frame`, `syslog_sd_name`, `syslog_timestamp` |
+| GELF 1.1 | `gelfMessage`, `gelfFieldName` | `gelf_message`, `gelf_field_name` | `gelf_message`, `gelf_field_name` |
+
+The TypeScript helpers are also exported as `@bookclerk/plugin-sdk/records`.
+The first-party `loki`, `splunk_hec`, `syslog` and `gelf` plugins under
+`crates/bookclerk-plugins/optional/` use them.
 
 #### Local stores
 

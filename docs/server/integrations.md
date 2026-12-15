@@ -248,7 +248,9 @@ built-in lookups to fall back to, and skips the Audible catalog searches
 ASIN matching would otherwise make. Discover title details still fill what
 they can from the Libro.fm catalog when a deployed `libro` source finds the
 book's ISBN. A provider that fails, or gives no answer within 30 seconds, is
-logged and skipped, and the next one is asked.
+logged and skipped, and the next one is asked. A provider that asks to be
+called less often is not called again for the wait it names (a minute when
+it names none, an hour at most), and counts as failed until then.
 
 The acquire overlay asks the providers deployed on the node that runs the
 download, so an acquire is routed to a node that runs a provider with the
@@ -305,6 +307,37 @@ later.
 > [!NOTE]
 > Hardcover's API terms forbid using its data to train large language
 > models that are published or used commercially.
+
+## Wikipedia plot summaries
+
+The optional `wikipedia` metadata provider gives Discover each book's
+plot summary, from the plot section of its Wikipedia article. A store's
+blurb sells a book; a summary says what happens in it, so books whose
+blurbs read alike are told apart. It finds the article through
+Wikidata, by the book's ISBNs and Open Library ids, never by its title,
+in the languages of your books and of your embedding model, then
+English. It answers nothing for a book Wikidata does not link to an
+article with a plot section.
+
+Bookclerk embeds the summary with your text embedding model and keeps
+the vector, the article's address and revision, and its licence, but not
+the text. Summaries are read only on a node that serves a text
+embedding model, and asked again every 30 days. Wikipedia text is
+licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+| Plugin | Answers | Reaches |
+| --- | --- | --- |
+| `wikipedia` | Plot summaries by ISBN or Open Library id | `www.wikidata.org`, `query.wikidata.org`, `*.wikipedia.org` |
+
+The plugin makes one request at a time, half a second apart, and waits
+when Wikimedia asks it to slow down. Wikimedia asks API users to name
+themselves, so set a contact address:
+
+```sh
+bookclerk plugins approve wikipedia --yes
+bookclerk plugins config set wikipedia contact_email you@example.com
+bookclerk plugins deploy wikipedia
+```
 
 ## Cover images and samples
 

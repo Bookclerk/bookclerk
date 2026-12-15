@@ -38,6 +38,7 @@ import type {
   OfferedCodec,
   OfferedAacProfile,
   InvocationPurpose,
+  PassageKind,
   RemoteMedia,
   MetadataField,
   NotificationSeverity,
@@ -84,6 +85,7 @@ export type {
   OfferedCodec,
   OfferedAacProfile,
   InvocationPurpose,
+  PassageKind,
   RemoteMedia,
   MetadataField,
   NotificationSeverity,
@@ -2306,6 +2308,17 @@ export interface MetadataProvider {
    * @returns {@link MetadataEditionsReply}
    */
   editions(params: MetadataEditionsParams): Promise<MetadataEditionsReply>;
+  /**
+   * Free-licensed text about one work, such as an encyclopedia article's
+   * plot summary, found by the work's identifiers and never by its title.
+   * The host embeds the text into the work's narrative vector and keeps
+   * only the vector, the source URL and the revision, not the text. A
+   * provider that does not answer it keeps the default `unsupported`.
+   *
+   * @param params - One work's identifiers and the languages wanted.
+   * @returns {@link MetadataPassagesReply}
+   */
+  passages(params: MetadataPassagesParams): Promise<MetadataPassagesReply>;
 }
 
 /**
@@ -4703,6 +4716,68 @@ export type MetadataEditionsReply =
   | { kind: "ok"; value: MetadataEditions } // Success: the groups the provider could place.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
+/** Params of `MetadataProvider.passages`. */
+export interface MetadataPassagesParams {
+  /**
+   * Identifiers of one work: its editions' ISBNs and store ids and the
+   * work's own ids (an Open Library work id); at most `maxPassageIds`, never
+   * empty. A provider uses the schemes it can resolve and ignores the rest.
+   */
+  identifiers: Identifier[];
+  /**
+   * Language tags the library reads (`en`, `de`), most preferred first; at
+   * most `maxPassageLanguages`. Empty means any language.
+   */
+  languages: string[];
+}
+
+/**
+ * One passage of free-licensed text about a work, with what its licence
+ * needs to credit it.
+ */
+export interface MetadataPassage {
+  /** What the passage tells; `unspecified` is refused. */
+  kind: PassageKind;
+  /**
+   * Language tag of the text; one of the asked languages when any were
+   * asked.
+   */
+  language: string;
+  /** Plain text without markup, 1 to `maxPassageBytes` bytes. */
+  text: string;
+  /**
+   * `https://` address of the page the text comes from, at most
+   * `maxPassageFieldBytes` bytes.
+   */
+  sourceUrl: string;
+  /**
+   * The source's id of the page version the text was read from, 1 to
+   * `maxPassageFieldBytes` bytes; another value means the text changed.
+   */
+  revision: string;
+  /** SPDX identifier of the text's licence, such as `CC-BY-SA-4.0`. */
+  licence: string;
+  /**
+   * Title of the source page, for the credit line; at most
+   * `maxPassageFieldBytes` bytes.
+   */
+  title: string;
+}
+
+/** Success payload of `MetadataProvider.passages`. */
+export interface MetadataPassages {
+  /**
+   * Passages about the work, at most `maxPassages`, best first; empty when
+   * the provider found none.
+   */
+  passages: MetadataPassage[];
+}
+
+/** Result union of `MetadataProvider.passages`. */
+export type MetadataPassagesReply =
+  | { kind: "ok"; value: MetadataPassages } // Success: the passages found.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
 /** Params of `MediaDownloader.downloadMedia`. */
 export interface MediaDownloadParams {
   /**
@@ -5864,7 +5939,7 @@ export interface ObservabilityBatch {
   /**
    * One OTLP export request (`ExportLogsServiceRequest`,
    * `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-   * `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+   * `encoding`, or a records document for `records`, already redacted. At most `maxObservabilityBatchBytes`.
    */
   body: Uint8Array;
   /** Log records, spans or metric data points in `body`. */

@@ -12503,6 +12503,168 @@
         }
       ]
     },
+    "MetadataPassage": {
+      "name": "MetadataPassage",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 6,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "kind",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "PassageKind"
+          },
+          "offset": 0
+        },
+        {
+          "name": "language",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "text",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 1
+        },
+        {
+          "name": "sourceUrl",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
+        },
+        {
+          "name": "revision",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "licence",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "title",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
+        }
+      ]
+    },
+    "MetadataPassages": {
+      "name": "MetadataPassages",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "passages",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "MetadataPassage"
+            }
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "MetadataPassagesParams": {
+      "name": "MetadataPassagesParams",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 2,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "identifiers",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 0
+        },
+        {
+          "name": "languages",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "text"
+            }
+          },
+          "offset": 1
+        }
+      ]
+    },
+    "MetadataPassagesReply": {
+      "name": "MetadataPassagesReply",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 1,
+      "discriminantCount": 2,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "ok",
+          "codeOrder": 0,
+          "discriminantValue": 0,
+          "type": {
+            "kind": "struct",
+            "name": "MetadataPassages"
+          },
+          "offset": 0
+        },
+        {
+          "name": "err",
+          "codeOrder": 1,
+          "discriminantValue": 1,
+          "type": {
+            "kind": "struct",
+            "name": "PluginError"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "MetadataProvider.chapters$Params": {
       "name": "MetadataProvider.chapters$Params",
       "file": "plugin.capnp",
@@ -12647,6 +12809,46 @@
           "type": {
             "kind": "struct",
             "name": "MetadataRecordsReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "MetadataProvider.passages$Params": {
+      "name": "MetadataProvider.passages$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "params",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "MetadataPassagesParams"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "MetadataProvider.passages$Results": {
+      "name": "MetadataProvider.passages$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "MetadataPassagesReply"
           },
           "offset": 0
         }
@@ -22180,7 +22382,8 @@
       "file": "plugin.capnp",
       "enumerants": [
         "otlpJson",
-        "otlpProtobuf"
+        "otlpProtobuf",
+        "records"
       ]
     },
     "ObservabilitySignal": {
@@ -22217,6 +22420,14 @@
         "vorbis",
         "eac3",
         "ac4"
+      ]
+    },
+    "PassageKind": {
+      "name": "PassageKind",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "unspecified",
+        "plot"
       ]
     },
     "PluginErrorCode": {
@@ -23014,6 +23225,12 @@
           "ordinal": 4,
           "params": "MetadataProvider.editions$Params",
           "results": "MetadataProvider.editions$Results"
+        },
+        {
+          "name": "passages",
+          "ordinal": 5,
+          "params": "MetadataProvider.passages$Params",
+          "results": "MetadataProvider.passages$Results"
         }
       ]
     },
@@ -23897,6 +24114,31 @@
       "name": "maxOriginTargetBytes",
       "file": "plugin.capnp",
       "value": 8192
+    },
+    "maxPassageBytes": {
+      "name": "maxPassageBytes",
+      "file": "plugin.capnp",
+      "value": 65536
+    },
+    "maxPassageFieldBytes": {
+      "name": "maxPassageFieldBytes",
+      "file": "plugin.capnp",
+      "value": 2048
+    },
+    "maxPassageIds": {
+      "name": "maxPassageIds",
+      "file": "plugin.capnp",
+      "value": 64
+    },
+    "maxPassageLanguages": {
+      "name": "maxPassageLanguages",
+      "file": "plugin.capnp",
+      "value": 8
+    },
+    "maxPassages": {
+      "name": "maxPassages",
+      "file": "plugin.capnp",
+      "value": 8
     },
     "maxPluginMigrationOps": {
       "name": "maxPluginMigrationOps",

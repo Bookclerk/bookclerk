@@ -482,6 +482,23 @@ MAX_METADATA_GROUP_IDENTIFIERS: int = 512
 `otherIdentifiers`.
 """
 
+MAX_PASSAGE_IDS: int = 64
+"""Most identifiers one `MetadataProvider.passages` call sends: the identifiers
+of one work's editions and of the work itself.
+"""
+
+MAX_PASSAGE_LANGUAGES: int = 8
+"""Most language tags one `MetadataProvider.passages` call asks for."""
+
+MAX_PASSAGES: int = 8
+"""Most passages one `MetadataProvider.passages` reply carries."""
+
+MAX_PASSAGE_BYTES: int = 65536
+"""Longest passage text, in UTF-8 bytes."""
+
+MAX_PASSAGE_FIELD_BYTES: int = 2048
+"""Longest `MetadataPassage.sourceUrl`, `title` or `revision`, in UTF-8 bytes."""
+
 MAX_PLUGIN_MIGRATION_OPS: int = 256
 """Maximum already-separated operations in one plugin-owned migration."""
 
@@ -702,6 +719,12 @@ INVOCATION_PURPOSES: tuple[str, ...] = ("serve", "provision")
 Ordinal-ordered ``InvocationPurpose`` wire names (index = Cap'n Proto ordinal).
 """
 
+PASSAGE_KINDS: tuple[str, ...] = ("unspecified", "plot")
+"""What a passage tells about its work.
+
+Ordinal-ordered ``PassageKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
 REMOTE_MEDIAS: tuple[str, ...] = ("image", "audio")
 """The kind of public media `MediaDownloader.downloadMedia` downloads.
 
@@ -775,7 +798,7 @@ Observability separates them.
 Ordinal-ordered ``ObservabilitySignal`` wire names (index = Cap'n Proto ordinal).
 """
 
-OBSERVABILITY_ENCODINGS: tuple[str, ...] = ("otlpJson", "otlpProtobuf")
+OBSERVABILITY_ENCODINGS: tuple[str, ...] = ("otlpJson", "otlpProtobuf", "records")
 """How `ObservabilityBatch.body` is encoded.
 
 Ordinal-ordered ``ObservabilityEncoding`` wire names (index = Cap'n Proto ordinal).
@@ -947,6 +970,11 @@ __all__ = [
     "MAX_METADATA_EDITION_IDS",
     "MAX_METADATA_GROUP_EDITIONS",
     "MAX_METADATA_GROUP_IDENTIFIERS",
+    "MAX_PASSAGE_IDS",
+    "MAX_PASSAGE_LANGUAGES",
+    "MAX_PASSAGES",
+    "MAX_PASSAGE_BYTES",
+    "MAX_PASSAGE_FIELD_BYTES",
     "MAX_PLUGIN_MIGRATION_OPS",
     "MAX_PLUGIN_MIGRATION_TOTAL_OPS",
     "MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES",
@@ -987,6 +1015,7 @@ __all__ = [
     "OFFERED_CODECS",
     "OFFERED_AAC_PROFILES",
     "INVOCATION_PURPOSES",
+    "PASSAGE_KINDS",
     "REMOTE_MEDIAS",
     "METADATA_FIELDS",
     "NOTIFICATION_SEVERITYS",
