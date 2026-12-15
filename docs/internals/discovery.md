@@ -2006,10 +2006,11 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    words such as "Series" or "Sequence", so "The Dune Sequence" matches
    "Dune" but "Midnight World" does not match "Midnight".
    The Audible plugin asks, in order, for the seed's series, more by its
-   author (at most half of the requested size), the best sellers of the
+   author (at most a third of the requested size), the best sellers of the
    narrowest genre of each of the seed's genre ladders (*Alternate
-   History*, at most two genres and a quarter of the requested size,
-   without the seed's author), the titles Audible lists as similar to the
+   History*; at most three genres, deepest first, never a *Tie-Ins*
+   category, and a third of the requested size, without the seed's
+   author), the titles Audible lists as similar to the
    seed (`/1.0/catalog/products/{asin}/sims`, its "listeners also
    enjoyed"), and then more by its narrator, and keeps that order when it
    cuts the list to the requested size. A prolific author's catalog alone

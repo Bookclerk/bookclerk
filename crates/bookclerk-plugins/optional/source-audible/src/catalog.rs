@@ -173,14 +173,14 @@ pub async fn search_catalog(
 const SIMILAR_TITLES: usize = 20;
 
 /// Share of an expansion's answer the seed's author may fill, as a
-/// divisor of the limit: 2 is half. The rest stays for the titles
+/// divisor of the limit: 3 is a third. The rest stays for the titles
 /// Audible's listeners also enjoyed, so a prolific author's catalog does
 /// not crowd out books by other people that are like the seed.
-const AUTHOR_SHARE: usize = 2;
+const AUTHOR_SHARE: usize = 3;
 
 /// Share of an expansion's answer the best sellers of the seed's genres
-/// may fill, as a divisor of the limit: 4 is a quarter.
-const GENRE_SHARE: usize = 4;
+/// may fill, as a divisor of the limit: 3 is a third.
+const GENRE_SHARE: usize = 3;
 
 /// Expansion hits in the order they were found, one per ASIN.
 #[derive(Default)]
@@ -314,27 +314,44 @@ async fn narrator_matches(
 }
 
 /// Most genre leaves of a seed whose best sellers an expansion asks for.
-const GENRE_LEAVES: usize = 2;
+/// Audible files a book under several ladders, the first often a broad
+/// one (*Literary Fiction*), so a few are asked and the host orders what
+/// they bring by how close it is to the seed.
+const GENRE_LEAVES: usize = 3;
+
+/// Whether an Audible category files books by what they are tied to
+/// (*Movie, TV & Video Game Tie-Ins*) rather than what they are about:
+/// its best sellers are franchise books whatever the seed is.
+fn is_tie_in_category(name: &str) -> bool {
+    name.to_ascii_lowercase().contains("tie-in")
+}
 
 /// The narrowest genre of each of `product`'s ladders that has a category
 /// id (*Alternate History* under *Science Fiction*), each once, at most
-/// [`GENRE_LEAVES`]: `(id, name)`.
+/// [`GENRE_LEAVES`], deepest first and in ladder order among equals:
+/// `(id, name)`. A ladder that ends in a tie-in category
+/// ([`is_tie_in_category`]) brings none.
 fn genre_leaves(product: &CatalogProduct) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut leaves: Vec<(usize, String, String)> = Vec::new();
     for ladder in &product.genre_ladders {
-        let Some((id, name)) = ladder
-            .iter()
-            .rev()
-            .find_map(|rung| Some((rung.id.as_deref()?.trim(), rung.name.as_str())))
-            .filter(|(id, _)| !id.is_empty())
-        else {
+        let Some((depth, id, name)) = ladder.iter().enumerate().rev().find_map(|(at, rung)| {
+            let id = rung.id.as_deref()?.trim();
+            (!id.is_empty()).then_some((at, id, rung.name.as_str()))
+        }) else {
             continue;
         };
-        if out.len() < GENRE_LEAVES && !out.iter().any(|(known, _)| known == id) {
-            out.push((id.to_string(), name.to_string()));
+        if is_tie_in_category(name) || leaves.iter().any(|(_, known, _)| known == id) {
+            continue;
         }
+        leaves.push((depth, id.to_string(), name.to_string()));
     }
-    out
+    // Stable: equal depths keep their ladder order.
+    leaves.sort_by_key(|(depth, ..)| std::cmp::Reverse(*depth));
+    leaves
+        .into_iter()
+        .take(GENRE_LEAVES)
+        .map(|(_, id, name)| (id, name))
+        .collect()
 }
 
 /// The best sellers of the seed's narrowest genres ([`genre_leaves`]) that
@@ -395,9 +412,9 @@ fn similar_origin(seed_title: &str) -> String {
 
 /// Expand author / series / narrator / series-ASIN candidates from a taste seed.
 ///
-/// The seed's series comes first, then its author's books (at most half
-/// of `limit`), the best sellers of its narrowest genres by other authors
-/// (at most a quarter), the titles Audible's listeners also enjoyed, and
+/// The seed's series comes first, then its author's books (at most a
+/// third of `limit`), the best sellers of its narrowest genres by other
+/// authors (at most a third), the titles Audible's listeners also enjoyed, and
 /// its narrator's books.
 ///
 /// Soft-fails individual HTTP calls; budgets returned hits by `limit`.
@@ -1920,29 +1937,47 @@ mod tests {
             .respond_with(ResponseTemplate::new(500))
             .mount(&server)
             .await;
+        Mock::given(method("GET"))
+            .and(query_param("category_id", "18574621011"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "products": [] })))
+            .mount(&server)
+            .await;
         let rung = |id: Option<&str>, name: &str| GenreRung {
             id: id.map(Into::into),
             name: name.into(),
         };
         let mut castle = titled("B0CASTLE01", "The Man in the High Castle");
+        // As Audible files it: two broad ladders first, a tie-in ladder,
+        // the leaf that says what it is about, the same leaf again, and
+        // a leaf with no id under a parent that has one.
         castle.genre_ladders = vec![
+            vec![
+                rung(Some("18574426011"), "Literature & Fiction"),
+                rung(Some("18574597011"), "Genre Fiction"),
+                rung(Some("18574621011"), "Literary Fiction"),
+            ],
+            vec![
+                rung(Some("18574426011"), "Literature & Fiction"),
+                rung(Some("18574597011"), "Genre Fiction"),
+                rung(Some("18574620011"), "Movie, TV & Video Game Tie-Ins"),
+            ],
             vec![
                 rung(Some("18580606011"), "Science Fiction & Fantasy"),
                 rung(Some("18580615011"), "Science Fiction"),
                 rung(Some("18580628011"), "Alternate History"),
+                rung(None, "Unnumbered"),
             ],
-            // The same leaf again, a leaf with no id under a parent that
-            // has one, and a third leaf past the cap.
             vec![rung(Some("18580628011"), "Alternate History")],
             vec![
+                rung(Some("18580606011"), "Science Fiction & Fantasy"),
                 rung(Some("18580629011"), "Classics"),
-                rung(None, "Unnumbered"),
             ],
             vec![rung(Some("18580630011"), "Past the cap")],
         ];
         assert_eq!(
             genre_leaves(&castle),
             vec![
+                ("18574621011".to_string(), "Literary Fiction".to_string()),
                 ("18580628011".to_string(), "Alternate History".to_string()),
                 ("18580629011".to_string(), "Classics".to_string()),
             ]
