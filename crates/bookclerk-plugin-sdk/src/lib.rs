@@ -57,6 +57,7 @@ pub mod net;
 pub mod otlp;
 mod pass_fd;
 pub mod protocol;
+pub mod records;
 pub mod resume;
 mod scan_page;
 pub mod sockets;

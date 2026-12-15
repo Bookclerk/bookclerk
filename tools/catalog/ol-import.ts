@@ -56,12 +56,15 @@ import {
   namePartitionStep,
   namePlanStep,
   nameScratchPath,
+  WORK_PARTITIONS,
+  lookalikeStep,
 } from "./name-import.ts";
 import type { NameFile } from "./name-files.ts";
 import { buildNameRun, RUN_SETS, type NameEntry, type NameSet, type RunSet } from "./name-runs.ts";
 import { NAME_KINDS, nameForms, nameKeys, type NameKind } from "./names.ts";
 import { parseDumpLine, type SkipReason } from "./ol-dump.ts";
 import {
+  descriptionJson,
   editionData,
   LINK_NAME,
   personData,
@@ -69,6 +72,7 @@ import {
   recordJson,
   recordKey,
   workData,
+  workSameKey,
 } from "./records.ts";
 import { writeIndexFile, type IndexRow } from "./parquet-index.ts";
 import { indexPath, MANIFEST_KEY } from "./storage.ts";
@@ -111,6 +115,9 @@ export const CLEANUP_BATCH = 1000;
 
 /** Scratch objects each decoding step writes: its run, a run per set and its state. */
 const DECODE_OBJECTS = 2 + RUN_SETS.length;
+
+/** Look-alike record runs the step count allows for (stepsNeeded). */
+export const LOOKALIKE_RUNS = 1024;
 
 /** Most runs merged into one by a merge step. */
 export const MERGE_GROUP = 16;
@@ -195,11 +202,22 @@ export interface StepCounts {
  * @returns The number of steps.
  */
 export function stepsNeeded(counts: StepCounts): number {
-  const names = counts.nameGroups.reduce((n, groups) => n + groups + 1 + NAME_PARTITIONS, 0);
+  // The look-alike works steps add record runs of LOOKALIKE_RUN_LINKS links
+  // each, which the records' merge reads in more groups. Their number is
+  // not known while decoding; LOOKALIKE_RUNS (20 million links) bounds it
+  // well above what the dumps give.
+  const extraGroups = Math.ceil(LOOKALIKE_RUNS / MERGE_GROUP);
+  const names = counts.nameGroups.reduce((n, groups, s) => {
+    const set = RUN_SETS[s];
+    const parts = set === "works" ? WORK_PARTITIONS : NAME_PARTITIONS;
+    return n + groups + (set === "records" ? extraGroups : 0) + 1 + parts;
+  }, 0);
   const objects =
     DECODE_OBJECTS * counts.decode +
     counts.indexGroups +
-    counts.nameGroups.reduce((n, groups) => n + 2 * groups + 1, 0);
+    counts.nameGroups.reduce((n, groups) => n + 2 * groups + 1, 0) +
+    LOOKALIKE_RUNS +
+    2 * extraGroups;
   // The last cleanup step finds nothing left and ends the loop.
   const cleanup = Math.ceil(objects / CLEANUP_BATCH) + 1;
   return 1 + counts.decode + counts.indexGroups + PARTITIONS + names + 1 + cleanup;
@@ -493,6 +511,8 @@ interface LineRows {
   readonly names: NameEntry[];
   /** Its entries for the set sorted by phonetic code. */
   readonly sounds: NameEntry[];
+  /** Its entry for the set that finds look-alike works (records.ts workSameKey). */
+  readonly works: NameEntry[];
   /** Its record entries (records.ts). */
   readonly records: NameEntry[];
 }
@@ -524,6 +544,34 @@ async function pushNames(
 }
 
 /**
+ * Rows of a line that has given none yet.
+ *
+ * @param kind - What the line is.
+ * @returns Empty rows.
+ */
+function emptyRows(kind: LineRows["kind"]): LineRows {
+  return { kind, rows: [], names: [], sounds: [], works: [], records: [] };
+}
+
+/**
+ * Adds a work's or edition's description entry, when it has one.
+ *
+ * @param out - Rows and entries to add to.
+ * @param text - The description.
+ * @param kind - The entry kind: a work's or an edition's description.
+ * @param cid - The id it describes.
+ */
+function pushDescription(
+  out: LineRows,
+  text: string | undefined,
+  kind: (typeof RECORD_KINDS)["workDescription" | "editionDescription"],
+  cid: Uint8Array,
+): void {
+  const json = text === undefined ? undefined : descriptionJson(text);
+  if (json !== undefined) out.records.push({ key: recordKey(cid), name: json, kind, cid });
+}
+
+/**
  * Index rows of one dump line.
  *
  * - An edition gets one row per identifier, pointing at itself, and the
@@ -534,8 +582,9 @@ async function pushNames(
  *   ids only, so a row's scheme alone says what its id names.
  * - An author gets the keys of its name and of up to MAX_ALTERNATE_NAMES
  *   other names, pointing at its person id.
- * - Every edition, work and author also gets its record entry, and an
- *   edition that names a work a link entry under the work (records.ts).
+ * - Every edition, work and author also gets its record entry, a work or
+ *   edition with a description a description entry, and an edition that
+ *   names a work a link entry under the work (records.ts).
  *
  * @param line - The line.
  * @param skipped - Skip counts to add to.
@@ -550,7 +599,7 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
   const record = parsed.record;
   switch (record.type) {
     case "author": {
-      const out: LineRows = { kind: "person", rows: [], names: [], sounds: [], records: [] };
+      const out = emptyRows("person");
       const cid = (await openLibraryPersonId(record.olid)).bytes;
       const json = recordJson(personData(record));
       if (json !== undefined)
@@ -564,12 +613,15 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
       return out;
     }
     case "work": {
-      const out: LineRows = { kind: "work", rows: [], names: [], sounds: [], records: [] };
+      const out = emptyRows("work");
       const cid = (await openLibraryWorkId(record.olid)).bytes;
       const authors = await Promise.all(record.authors.map(openLibraryPersonId));
       const json = recordJson(workData(record, authors));
       if (json !== undefined)
         out.records.push({ key: recordKey(cid), name: json, kind: RECORD_KINDS.work, cid });
+      pushDescription(out, record.description, RECORD_KINDS.workDescription, cid);
+      const same = workSameKey(record);
+      if (same !== undefined) out.works.push({ key: same, name: "", kind: RECORD_KINDS.work, cid });
       return out;
     }
     case "edition":
@@ -578,7 +630,7 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
     case "delete":
       return undefined;
   }
-  const out: LineRows = { kind: "edition", rows: [], names: [], sounds: [], records: [] };
+  const out = emptyRows("edition");
   const edition = await openLibraryEditionId(record.olid);
   const cid = edition.bytes;
   for (const row of await Promise.all(
@@ -595,6 +647,7 @@ async function lineRows(line: string, skipped: SkipCounts): Promise<LineRows | u
   const json = recordJson(editionData(record, workId, authors));
   if (json !== undefined)
     out.records.push({ key: recordKey(cid), name: json, kind: RECORD_KINDS.edition, cid });
+  pushDescription(out, record.description, RECORD_KINDS.editionDescription, cid);
   if (workId === undefined) return out;
   const workCid = workId.bytes;
   // The work lists its editions: imported editions are not in its bucket.
@@ -725,7 +778,7 @@ export async function decodeStep(
   // decoded text as one string.
   const decoder = new TextDecoder();
   const rows: IndexRow[] = [];
-  const entries: Record<RunSet, NameEntry[]> = { names: [], sounds: [], records: [] };
+  const entries: Record<RunSet, NameEntry[]> = { names: [], sounds: [], works: [], records: [] };
   let editions = 0;
   let people = 0;
   let works = 0;
@@ -1066,17 +1119,38 @@ export async function runImport(
     sizes.push(await step.do(`partition ${p}`, () => partitionStep(store, generation, p, merged)));
   }
   const names: Partial<Record<RunSet, NameFile[]>> = {};
+  // Record runs of the look-alike works steps, numbered after the decoding steps'.
+  const workRuns: number[] = [];
   for (const [s, set] of RUN_SETS.entries()) {
+    const sizes = nameSizes.map((n) => n[s] ?? 0);
+    if (set === "records") sizes.push(...workRuns);
     const merged: number[] = [];
-    for (const [g, { first, sizes: group }] of nameGroups(
-      nameSizes.map((n) => n[s] ?? 0),
-    ).entries())
+    for (const [g, { first, sizes: group }] of nameGroups(sizes).entries())
       merged.push(
         await step.do(`merge ${set} ${g}`, () =>
           nameMergeStep(store, generation, set, g, first, group),
         ),
       );
-    const parts = await step.do(`plan ${set}`, () => namePlanStep(store, generation, set, merged));
+    const parts = await step.do(`plan ${set}`, () =>
+      namePlanStep(
+        store,
+        generation,
+        set,
+        merged,
+        set === "works" ? WORK_PARTITIONS : NAME_PARTITIONS,
+      ),
+    );
+    if (set === "works") {
+      for (let p = 0; p < parts; p++) {
+        const first = runs.length + workRuns.length;
+        workRuns.push(
+          ...(await step.do(`look-alike works ${p}`, () =>
+            lookalikeStep(store, generation, p, first),
+          )),
+        );
+      }
+      continue;
+    }
     const files: NameFile[] = [];
     for (let p = 0; p < parts; p++)
       files.push(

@@ -33,7 +33,7 @@ use tokio::time::Instant;
 use tracing::{Instrument as _, Level};
 
 use crate::datasets::{merge_requests, DatasetMetrics, DatasetSnapshot};
-use crate::encode::{self, encode, record_size, resource};
+use crate::encode::{self, encode, log_size, record_size, resource};
 use crate::metrics::{data_points, BuiltInMetrics};
 use crate::plan::{DestinationKey, DestinationPlan, Plan};
 use crate::record::{self, ScopedLog};
@@ -362,6 +362,7 @@ fn abi_encoding(encoding: ObservabilityEncodingKind) -> ObservabilityEncoding {
     match encoding {
         ObservabilityEncodingKind::OtlpJson => ObservabilityEncoding::OtlpJson,
         ObservabilityEncodingKind::OtlpProtobuf => ObservabilityEncoding::OtlpProtobuf,
+        ObservabilityEncodingKind::Records => ObservabilityEncoding::Records,
     }
 }
 
@@ -553,7 +554,7 @@ impl Pipeline {
         for lane in self.lanes_for(ObservabilitySignalKind::Logs) {
             let config = lane.config();
             let log = build(config.redaction);
-            let bytes = record_size(&log.record, config.encoding);
+            let bytes = log_size(&log, config.encoding);
             let time = log.record.time_unix_nano;
             lane.push(Item::Log(log), bytes, 1, time);
         }
@@ -885,10 +886,7 @@ impl Pipeline {
                         Item::Span(_) | Item::Metrics(_) | Item::DataPoint(_) => None,
                     })
                     .collect();
-                encode(
-                    &encode::logs_request(config.resource.clone(), logs),
-                    config.encoding,
-                )
+                encode::logs_body(config.resource.clone(), logs, config.encoding)
             }
             ObservabilitySignalKind::DataPoints => {
                 let points = items
@@ -1134,7 +1132,7 @@ impl TelemetrySink for Pipeline {
             let config = lane.config();
             for point in &points {
                 let record = record::data_point_record(dataset, point, config.redaction);
-                let bytes = record_size(&record.record, config.encoding);
+                let bytes = log_size(&record, config.encoding);
                 let time = record.record.time_unix_nano;
                 lane.push(Item::DataPoint(record), bytes, 1, time);
             }
@@ -1167,7 +1165,7 @@ impl TelemetrySink for Pipeline {
             for lane in self.lanes_for(ObservabilitySignalKind::Logs) {
                 let config = lane.config();
                 if let Some(log) = record::invocation_log(&data, config.redaction) {
-                    let bytes = record_size(&log.record, config.encoding);
+                    let bytes = log_size(&log, config.encoding);
                     let time = log.record.time_unix_nano;
                     lane.push(Item::Log(log), bytes, 1, time);
                 }

@@ -49,8 +49,9 @@ tcp = [{ host = "api.example.com", ports = [443] }]
   too). An entry without a port grants ports 80 and 443 only; name any
   other port explicitly, as in `abs.example.com:13378`. Raw TCP is
   `capabilities.network.tcp` (`host` + `ports`). A workerd plugin with
-  `mode = "outbound"` declares at least one of the two; one that only
-  holds a `tls://` stream needs just `tcp`.
+  `mode = "outbound"` declares at least one of the two, or a
+  [network setting](#network-settings) that names its server; one that
+  only holds a `tls://` stream needs just `tcp`.
 - A bare `*` in `domains` grants **any public website**: every public
   hostname, but never an IP literal. Loopback names such as `localhost`
   and private, loopback, link-local and metadata addresses stay denied,

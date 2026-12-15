@@ -5939,7 +5939,7 @@ export interface ObservabilityBatch {
   /**
    * One OTLP export request (`ExportLogsServiceRequest`,
    * `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-   * `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+   * `encoding`, or a records document for `records`, already redacted. At most `maxObservabilityBatchBytes`.
    */
   body: Uint8Array;
   /** Log records, spans or metric data points in `body`. */

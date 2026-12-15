@@ -499,7 +499,12 @@
     {
       "name": "workerd outbound without domains",
       "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"outbound\"\n",
-      "error": "plugin.toml: capabilities.network.domains or tcp is required when runtime = \"workerd\" and mode = \"outbound\""
+      "error": "plugin.toml: capabilities.network.domains, tcp or a network setting is required when runtime = \"workerd\" and mode = \"outbound\""
+    },
+    {
+      "name": "workerd outbound with only a network setting",
+      "base_tables": "[workerd]\ncompatibility_date = \"2026-08-01\"\nmain_module = \"index.js\"\n\n[capabilities.network]\nmode = \"outbound\"\n\n[vars]\n\n[[settings]]\nkey = \"server_url\"\nlabel = \"Server\"\ntype = \"string\"\nnetwork = \"fetch\"\n",
+      "error": null
     },
     {
       "name": "workerd outbound with only tcp",
@@ -1519,6 +1524,24 @@
       "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
       "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\n[[events.producers]]\ntype = \"thing_done\"\n",
       "error": "plugin.toml: an observability destination takes no events, queues, jobs, crons, webhooks, sockets, notifications or model calls"
+    },
+    {
+      "name": "observability records encoding",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\"]\nencoding = \"records\"\n",
+      "error": null
+    },
+    {
+      "name": "observability records encoding with traces",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\nencoding = \"records\"\n",
+      "error": "plugin.toml: `encoding = \"records\"` carries only `logs`, and not to a store"
+    },
+    {
+      "name": "observability store taking records",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\"]\nencoding = \"records\"\nstore = true\n[[buckets]]\nbinding = \"FILES\"\n",
+      "error": "plugin.toml: `encoding = \"records\"` carries only `logs`, and not to a store"
     },
     {
       "name": "observability store",

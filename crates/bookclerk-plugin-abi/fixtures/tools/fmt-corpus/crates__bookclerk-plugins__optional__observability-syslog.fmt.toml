@@ -1,0 +1,125 @@
+api_version = 3
+id = "syslog"
+name = "Syslog"
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["observabilityDestination"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 5000
+subrequests = 2
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[vars]
+
+[[settings]]
+key = "server"
+label = "Syslog server"
+type = "string"
+required = true
+description = "The receiver, as host or host:port (for example logs.example.com:6514 for rsyslog or syslog-ng over TLS, or :601 for plain TCP). Port 6514 is used when none is given."
+network = "tcp"
+default_port = 6514
+
+[[settings]]
+key = "tls"
+label = "Use TLS"
+type = "bool"
+default = true
+description = "Connect over TLS (RFC 5425), checking the server's certificate. Turn it off only for a receiver on a network you trust (plain TCP, RFC 6587)."
+
+[[settings]]
+key = "facility"
+label = "Facility"
+type = "enum"
+default = "user"
+description = "The facility every message carries; the severity comes from each record's level."
+
+[[settings.values]]
+id = "user"
+label = "user (1)"
+
+[[settings.values]]
+id = "daemon"
+label = "daemon (3)"
+
+[[settings.values]]
+id = "local0"
+label = "local0 (16)"
+
+[[settings.values]]
+id = "local1"
+label = "local1 (17)"
+
+[[settings.values]]
+id = "local2"
+label = "local2 (18)"
+
+[[settings.values]]
+id = "local3"
+label = "local3 (19)"
+
+[[settings.values]]
+id = "local4"
+label = "local4 (20)"
+
+[[settings.values]]
+id = "local5"
+label = "local5 (21)"
+
+[[settings.values]]
+id = "local6"
+label = "local6 (22)"
+
+[[settings.values]]
+id = "local7"
+label = "local7 (23)"
+
+[[settings]]
+key = "hostname"
+label = "Host name"
+type = "string"
+description = "HOSTNAME in each message. Leave it empty to use the node's host name."
+
+[[settings]]
+key = "app_name"
+label = "App name"
+type = "string"
+description = "APP-NAME in each message. Leave it empty to use the service name (bookclerkd)."
+
+[[settings]]
+key = "msgid"
+label = "Message ID"
+type = "string"
+description = "MSGID in each message (at most 32 printable characters). Leave it empty for none."
+
+[[settings]]
+key = "max_bytes"
+label = "Longest message (bytes)"
+type = "integer"
+default = 8192
+description = "Longest message the receiver takes (480 to 65536). A longer message loses the end of its text, then its structured data."
+
+[secrets]
+
+[observability]
+signals = ["logs"]
+encoding = "records"
+temporality = "cumulative"
+max_batch_bytes = 491520
+max_batch_records = 5000
+max_record_bytes = 65536
+flush_interval = 10
+
+[capabilities.network]
+mode = "outbound"

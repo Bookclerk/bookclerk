@@ -62,6 +62,12 @@ paths = ["crates/bookclerk-integrations/src/portal/**"]
 package = "bookclerk-plugin-observability-store"
 paths = ["ui/src/lib/observability-dashboards.json"]
 
+# The Rust SDK's record helpers check the shared records-formats cases the
+# TypeScript and Python SDKs check too.
+[[test_input]]
+package = "bookclerk-plugin-sdk"
+paths = ["crates/bookclerk-plugin-abi/fixtures/observability/records-formats.json"]
+
 # The installed-upgrade test packages two versions of the native echo guest.
 [[test_input]]
 package = "bookclerkd"
@@ -358,6 +364,9 @@ paths = [
   "fuzz/corpus/otlp_response/**",
   "fuzz/oracles/otlp_response.rs",
   "packages/plugin-sdk/scripts/fixtures/otlp-response-vectors.json",
+  # The socket-proxy client's content-coding decoder.
+  "fuzz/corpus/content_coding/**",
+  "fuzz/oracles/content_coding.rs",
 ]
 
 [[test_input]]
@@ -770,8 +779,9 @@ checks = ["workerd_guests"]
 
 [[check_input]]
 # The shared cloud telemetry library (`@bookclerk/cloud-telemetry`) is
-# bundled into the CloudWatch, Google Cloud and Azure Monitor guests and
-# tested by the Google Cloud guest's suite.
+# bundled into the CloudWatch, Google Cloud, Azure Monitor, Loki, Splunk
+# HEC, syslog and GELF guests and tested by the Google Cloud and syslog
+# guests' suites (and the others' entrypoint tests).
 paths = ["packages/cloud-telemetry/**"]
 checks = ["workerd_guests"]
 
