@@ -32,6 +32,8 @@ members = [
     "crates/bookclerk-observability",
     "crates/bookclerk-player-api",
     "crates/bookclerk-plugin-abi",
+    "crates/bookclerk-plugin-abi-sql",
+    "crates/bookclerk-plugin-abi-wire",
     "crates/bookclerk-plugin-catalog",
     "crates/bookclerk-plugin-e2e",
     "crates/bookclerk-plugin-host",
@@ -162,6 +164,8 @@ bookclerkd-works = { path = "crates/bookclerkd-works" }
 bookclerk-tls = { path = "crates/bookclerk-tls" }
 bookclerk-player-api = { path = "crates/bookclerk-player-api" }
 bookclerk-plugin-abi = { path = "crates/bookclerk-plugin-abi" }
+bookclerk-plugin-abi-sql = { path = "crates/bookclerk-plugin-abi-sql" }
+bookclerk-plugin-abi-wire = { path = "crates/bookclerk-plugin-abi-wire" }
 bookclerk-genres = { path = "crates/bookclerk-genres" }
 bookclerk-plugin-manifest = { path = "crates/bookclerk-plugin-manifest" }
 bookclerk-plugin-sdk = { path = "crates/bookclerk-plugin-sdk", default-features = false }

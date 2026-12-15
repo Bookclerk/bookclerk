@@ -73,26 +73,26 @@ pub mod ai;
 pub mod backup_ops;
 pub mod bucket;
 pub mod db;
-pub mod db_execute;
-pub mod db_execute_many;
-pub mod db_handles;
-pub mod db_locks;
-pub mod db_notify;
+pub use bookclerk_plugin_abi_sql::db_execute;
+pub use bookclerk_plugin_abi_sql::db_execute_many;
+pub use bookclerk_plugin_abi_sql::db_handles;
+pub use bookclerk_plugin_abi_sql::db_locks;
+pub use bookclerk_plugin_abi_sql::db_notify;
 mod db_rpc;
 pub mod db_stream;
 pub mod db_stream_pipe;
-pub mod db_value;
+pub use bookclerk_plugin_abi_sql::db_value;
 pub mod entity_listing;
-pub mod error;
+pub use bookclerk_plugin_abi_wire::error;
 pub mod event_read;
 mod features;
 pub mod feed;
 pub mod fetch_format;
 pub mod fetch_resume;
 pub mod fetch_stream;
-pub mod generated;
-pub mod genre_labels;
-pub mod guest_sql;
+pub use bookclerk_plugin_abi_sql::guest_sql;
+pub use bookclerk_plugin_abi_wire::generated;
+pub use bookclerk_plugin_abi_wire::genre_labels;
 pub(crate) mod host_envelope;
 #[cfg(feature = "host")]
 mod host_roles;
@@ -100,7 +100,7 @@ mod host_roles;
 mod host_rpc;
 pub mod host_values;
 mod jobs;
-pub mod json_bytes;
+pub use bookclerk_plugin_abi_wire::json_bytes;
 pub mod kind;
 mod limits;
 pub mod media;
@@ -124,53 +124,21 @@ mod sdk_wire;
 pub mod settings_schema;
 pub mod sign_in;
 pub mod sockets;
-pub mod sql_desugar;
+pub use bookclerk_plugin_abi_sql::sql_desugar;
 #[cfg(feature = "host")]
-mod sql_overflow;
-mod sql_proof;
-mod sql_text;
-pub mod sql_types;
+use bookclerk_plugin_abi_sql::sql_overflow;
+use bookclerk_plugin_abi_sql::sql_proof;
+use bookclerk_plugin_abi_sql::sql_text;
+pub use bookclerk_plugin_abi_sql::sql_types;
 mod storage_ops;
 pub mod webhooks;
 
 /// Generated Cap'n Proto RPC interfaces (`schema/plugin.capnp`).
-///
-/// Included at crate root because `capnpc` emits `crate::plugin_capnp` paths.
-#[allow(
-    dead_code,
-    missing_docs,
-    unused_imports,
-    unused_parens,
-    clippy::all,
-    clippy::pedantic,
-    clippy::restriction,
-    rustdoc::all,
-    clippy::missing_errors_doc,
-    clippy::missing_panics_doc,
-    clippy::missing_docs_in_private_items
-)]
-pub mod plugin_capnp {
-    include!(concat!(env!("OUT_DIR"), "/plugin_capnp.rs"));
-}
+pub use bookclerk_plugin_abi_wire::plugin_capnp;
 
 /// Host-private Cap'n Proto RPC interfaces (`schema/plugin_host.capnp`).
 #[cfg(feature = "host")]
-#[allow(
-    dead_code,
-    missing_docs,
-    unused_imports,
-    unused_parens,
-    clippy::all,
-    clippy::pedantic,
-    clippy::restriction,
-    rustdoc::all,
-    clippy::missing_errors_doc,
-    clippy::missing_panics_doc,
-    clippy::missing_docs_in_private_items
-)]
-pub mod plugin_host_capnp {
-    include!(concat!(env!("OUT_DIR"), "/plugin_host_capnp.rs"));
-}
+pub use bookclerk_plugin_abi_wire::plugin_host_capnp;
 
 pub use backup_ops::{AdapterBackupOps, SharedAdapterBackupOps};
 pub use db::{
@@ -441,6 +409,9 @@ pub use storage_ops::{
 /// Embedded JSON Schema for install `plugin.toml` files (shared with language
 /// SDK author tools and `bookclerk plugins` validation).
 pub const PLUGIN_TOML_SCHEMA_JSON: &str = include_str!("../schema/plugin-toml.json");
+
+#[cfg(test)]
+mod db_execute_codec_tests;
 
 #[cfg(test)]
 #[allow(clippy::missing_panics_doc)]

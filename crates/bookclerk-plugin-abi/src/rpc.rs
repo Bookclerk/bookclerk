@@ -80,7 +80,7 @@ use crate::plugin_capnp::{
     media_downloader as media_downloader_capnp, metadata_files as metadata_files_capnp,
     metadata_provider as metadata_provider_capnp, notification_raiser as notification_raiser_capnp,
     notifier as notifier_capnp, object_metadata, oidc as oidc_capnp, oidc_client_template,
-    oidc_clients_reply, open_reply, plugin_cli as plugin_cli_capnp, plugin_describe, plugin_error,
+    oidc_clients_reply, open_reply, plugin_cli as plugin_cli_capnp, plugin_describe,
     plugin_migration, plugin_migration_op, plugin_migrations_ok, plugin_migrations_reply,
     plugin_worker, progress_sink, pull_reply, put_reply, queue_consumer as queue_consumer_capnp,
     queue_producer as queue_producer_capnp, remote_library as remote_library_capnp,
@@ -132,9 +132,11 @@ pub(super) fn from_capnp(err: impl std::fmt::Display) -> PluginError {
     PluginError::unavailable(err.to_string())
 }
 
-pub(super) fn text_of(r: capnp::text::Reader<'_>) -> String {
-    r.to_string().unwrap_or_default()
-}
+#[cfg(test)]
+use bookclerk_plugin_abi_wire::rpc::read_error_details;
+pub(super) use bookclerk_plugin_abi_wire::rpc::{
+    read_error, read_extensible_config, text_of, write_error, write_extensible_config,
+};
 
 /// Reads a text field that must decode exactly, unlike [`text_of`].
 ///
@@ -151,25 +153,6 @@ pub(crate) fn strict_text(r: capnp::Result<capnp::text::Reader<'_>>) -> Result<S
     r.map_err(from_capnp)?
         .to_string()
         .map_err(|_| PluginError::invalid_params("a text field is not valid UTF-8"))
-}
-
-pub(super) fn read_extensible_config(
-    r: crate::plugin_capnp::extensible_config::Reader<'_>,
-) -> crate::ExtensibleConfig {
-    crate::ExtensibleConfig {
-        schema_version: r.get_schema_version(),
-        media_type: r.get_media_type().ok().map(text_of).unwrap_or_default(),
-        payload: r.get_payload().ok().map(|d| d.to_vec()).unwrap_or_default(),
-    }
-}
-
-pub(super) fn write_extensible_config(
-    mut b: crate::plugin_capnp::extensible_config::Builder<'_>,
-    cfg: &crate::ExtensibleConfig,
-) {
-    b.set_schema_version(cfg.schema_version);
-    b.set_media_type(&cfg.media_type);
-    b.set_payload(&cfg.payload);
 }
 
 /// Writes the `NETWORK` binding, at most `maxNetworkGrantEntries` per list.
@@ -289,28 +272,6 @@ fn read_host_values(
         );
     }
     Ok(bound(out))
-}
-
-pub(super) fn write_error(mut b: plugin_error::Builder<'_>, err: &PluginError) {
-    b.set_code(err.wire_str());
-    b.set_message(&err.message);
-    if let Some(details) = &err.details {
-        b.set_details(serde_json::Value::Object(details.clone()).to_string());
-    }
-}
-
-/// Parses the `details` text of a wire `PluginError`: one JSON object, else
-/// `None` (a guest may send anything; malformed details are dropped, never
-/// fatal).
-#[must_use]
-pub(super) fn read_error_details(text: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
-    if text.is_empty() || text.len() > crate::MAX_SCALAR_BYTES as usize {
-        return None;
-    }
-    match serde_json::from_str::<serde_json::Value>(text).ok()? {
-        serde_json::Value::Object(map) => Some(map),
-        _ => None,
-    }
 }
 
 /// Decodes [`WriteOptions`]; hints read leniently, preconditions strictly.
@@ -442,30 +403,6 @@ pub(crate) fn fill_put_result(
         out.set_signature(sig);
     }
     out.set_condition_checked_first(put.condition_checked_first);
-}
-
-/// Decodes a guest's [`PluginError`] leniently: unreadable text becomes
-/// empty, an unknown code maps through [`PluginError::from_wire`], and
-/// `details` that are not one JSON object within the scalar ceiling are
-/// dropped.
-///
-/// # Arguments
-///
-/// * `r` - The wire error, as the guest sent it.
-///
-/// # Returns
-///
-/// The error the host acts on; decoding never fails.
-pub(super) fn read_error(r: plugin_error::Reader<'_>) -> PluginError {
-    let code = r.get_code().ok().map(text_of).unwrap_or_default();
-    let message = r.get_message().ok().map(text_of).unwrap_or_default();
-    let mut err = PluginError::from_wire(&code, message);
-    err.details = r
-        .get_details()
-        .ok()
-        .map(text_of)
-        .and_then(|text| read_error_details(&text));
-    err
 }
 
 pub(crate) fn fill_metadata(mut b: object_metadata::Builder<'_>, meta: &ObjectMetadata) {

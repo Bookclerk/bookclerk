@@ -46,7 +46,7 @@ jobs:
       - name: Parser / TEXT / pack properties
         env:
           PROPTEST_CASES: "256"
-        run: cargo test -p bookclerk-plugin-abi --features host --lib sql_text -- --test-threads=1
+        run: cargo test -p bookclerk-plugin-abi-sql --features host --lib sql_text -- --test-threads=1
 
       - name: Lowering / proof properties
         env:

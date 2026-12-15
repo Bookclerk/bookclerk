@@ -1,0 +1,35 @@
+[package]
+name = "bookclerk-plugin-abi-wire"
+description = "Generated Cap'n Proto code and wire DTO codecs of the Bookclerk plugin ABI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Plugins link this crate through bookclerk-plugin-abi, so it is permissive
+# like that crate; see docs/contributing/licensing.md.
+license = "MIT OR Apache-2.0"
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+base64.workspace = true
+capnp.workspace = true
+html-escape.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+capnpc.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = []
+# Host-private Cap'n Proto interfaces (`schema/plugin_host.capnp`).
+host = []
+
+[lints]
+workspace = true

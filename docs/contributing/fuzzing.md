@@ -20,7 +20,7 @@ boundary extends it.
 
 | Target | Boundary | Crate |
 | --- | --- | --- |
-| `sql_parse` | SQL-v1 lexer, packer, grammar and TEXT admission | `bookclerk-plugin-abi` |
+| `sql_parse` | SQL-v1 lexer, packer, grammar and TEXT admission | `bookclerk-plugin-abi-sql` |
 | `sql_lower` | Adapter lowering of canonical SQL | `bookclerk-db-exec` |
 | `mp4_parse` | ISO-BMFF parse and remux of store downloads | `bookclerk-mp4` |
 | `granted_http` | The granted reverse channel | `bookclerk-workerd::granted_http` |
@@ -53,7 +53,7 @@ boundary extends it.
 | `media_decode` | Audio the media worker demuxes and decodes before it encodes or repackages it: store downloads, library copies and files on storage, recognised by their bytes, never their names | `bookclerk-media::decode_pcm_bytes` |
 | `media_pcm_wire` | PCM worker frames for the desktop window's player and for book samples: requests the worker reads, and the worker's whole output (byte-range requests, the stream format, samples or encoded MP3, the end) the host reads while the worker decodes untrusted audio | `bookclerk-media::pcm_wire` |
 | `cache_headers` | `If-None-Match` on image requests, which decides a `304` answer, and an image host's caching headers, which decide whether and how long a fetched image is kept | `bookclerk-cover::http_cache` |
-| `abi_roundtrip` | Every generated Cap'n Proto `read_*` / `write_*` codec pair | `bookclerk-plugin-abi` |
+| `abi_roundtrip` | Every generated Cap'n Proto `read_*` / `write_*` codec pair | `bookclerk-plugin-abi-wire` |
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
 | `quality_offers` | A storefront's `qualityOffers` reply: how many titles it answers, the stream bounds of each offer and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_quality_offers` |
 | `entity_listing` | A storefront's `listSeries` / `listContributor` reply: how many books it carries against the page asked for, books for an unknown id, a next page that does not move on, and the profile's byte bounds and `https://` links | `bookclerk-plugin-abi::validate_entity_listing` |
@@ -3718,7 +3718,7 @@ free disk first.
 
 The scheduled **workerd pin bump** job
 (`.github/workflows/workerd-pin-bump.yml`) also compiles
-`bookclerk-workerd` and `bookclerk-plugin-abi`, so it installs `capnproto`
+`bookclerk-workerd` and `bookclerk-plugin-abi-wire`, so it installs `capnproto`
 before `cargo build` when a pin bump is eligible.
 
 ### Run-fuzzers image
