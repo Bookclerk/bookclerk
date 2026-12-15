@@ -258,9 +258,9 @@ impl PointColumns {
     /// Appends one point's values; a missing or mistyped one is null.
     fn push(&mut self, attributes: &[KeyValue]) {
         self.index
-            .append_option(string_attribute(attributes, "index1"));
+            .append_option(string_value_attribute(attributes, "index1"));
         for (builder, key) in self.blobs.iter_mut().zip(&self.blob_keys) {
-            builder.append_option(string_attribute(attributes, key));
+            builder.append_option(string_value_attribute(attributes, key));
         }
         for (builder, key) in self.doubles.iter_mut().zip(&self.double_keys) {
             builder.append_option(number_attribute(attributes, key));
@@ -719,6 +719,22 @@ fn string_attribute(attributes: &[KeyValue], key: &str) -> Option<String> {
         })
 }
 
+/// A string attribute's value as written, empty strings included.
+///
+/// Data point indexes and blobs keep what the plugin wrote, so an empty
+/// blob reads back as `''` rather than null; only a missing or
+/// non-string attribute is null.
+fn string_value_attribute(attributes: &[KeyValue], key: &str) -> Option<String> {
+    attributes
+        .iter()
+        .find(|kv| kv.key == key)
+        .and_then(|kv| kv.value.as_ref())
+        .and_then(|value| match &value.value {
+            Some(any_value::Value::StringValue(text)) => Some(text.clone()),
+            _ => None,
+        })
+}
+
 /// A log body as text: a string as it is, anything else as JSON.
 fn body_text(body: &AnyValue) -> String {
     match &body.value {
@@ -904,15 +920,22 @@ pub(crate) mod tests {
     fn data_points_keep_their_columns_and_leave_other_records_out() {
         let batch = decode(
             Table::DataPoints,
-            &data_points_request(&[(5, "libro", 1024.0, 4), (0, "chirp", 2.0, -3)]),
+            &data_points_request(&[
+                (5, "libro", 1024.0, 4),
+                (0, "chirp", 2.0, -3),
+                (6, "", 1.0, 1),
+            ]),
         )
         .expect("decode");
-        assert_eq!(batch.num_rows(), 2);
+        assert_eq!(batch.num_rows(), 3);
         let column = |name: &str| batch.column_by_name(name).expect(name).clone();
         assert_eq!(column("dataset").as_string::<i32>().value(0), "downloads");
         assert_eq!(column("index1").as_string::<i32>().value(1), "acct-1");
         assert_eq!(column("blob1").as_string::<i32>().value(1), "chirp");
         assert!(column("blob2").is_null(0));
+        // An empty blob stays the empty string the plugin wrote.
+        assert!(!column("blob1").is_null(2));
+        assert_eq!(column("blob1").as_string::<i32>().value(2), "");
         assert_eq!(
             column("double1").as_primitive::<Float64Type>().value(0),
             1024.0

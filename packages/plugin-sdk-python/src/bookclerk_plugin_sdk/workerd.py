@@ -120,6 +120,7 @@ from ._abi import (  # noqa: E402  (re-export)
     MAX_WEBHOOK_NAME_BYTES,
     MAX_WEBHOOK_PULL_BATCH,
     MAX_WEBHOOK_VISIBILITY_MS,
+    OBSERVABILITY_DATA_POINT_EVENT,
     PLUGIN_ERROR_CODES,
     PRODUCT_API_VERSION,
 )
@@ -153,6 +154,7 @@ __all__ = [
     "MAX_WEBHOOK_NAME_BYTES",
     "MAX_WEBHOOK_PULL_BATCH",
     "MAX_WEBHOOK_VISIBILITY_MS",
+    "OBSERVABILITY_DATA_POINT_EVENT",
     "PRODUCT_API_VERSION",
     "AdapterDatabaseSession",
     "BookclerkEntrypoint",

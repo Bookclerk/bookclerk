@@ -518,7 +518,7 @@ unit = "s"
 env.DOWNLOADS.writeDataPoint({
   blobs: ["libro", "m4b"],       // attributes store=libro, format=m4b
   doubles: [52_428_800, 12.5],   // downloads.bytes += 52428800; downloads.seconds observes 12.5
-  indexes: [accountId],          // the sampling key, never an attribute
+  indexes: [accountId],          // sampling key; not a metric attribute, kept as index1 in stores
 });
 ```
 

@@ -45,7 +45,8 @@ fn normalized(ident: &Ident) -> String {
 /// [`OBSERVABILITY_STORE_TABLES`].
 ///
 /// Each relation named by one bare identifier counts: a store table by its
-/// name, any other dataset-shaped name as `data_points`. A common table
+/// name in any case (as the store matches them), any other dataset-shaped
+/// name as `data_points`. A common table
 /// expression's name counts too, which only asks for more than needed.
 /// Qualified names (`a.b`) read nothing the store keeps, and the store
 /// refuses them.
@@ -71,7 +72,7 @@ pub fn store_tables_read(sql: &str) -> Vec<&'static str> {
             let name = normalized(ident);
             if let Some(table) = OBSERVABILITY_STORE_TABLES
                 .iter()
-                .find(|table| **table == name)
+                .find(|table| table.eq_ignore_ascii_case(&name))
             {
                 read.insert(*table);
             } else if is_dataset_name(&name) {
@@ -99,6 +100,12 @@ mod tests {
         assert_eq!(
             store_tables_read("SELECT count(*) FROM \"metrics\""),
             ["metrics"]
+        );
+        // The store matches its own table names in any case, quoted or not.
+        assert_eq!(store_tables_read("SELECT 1 FROM \"LOGS\""), ["logs"]);
+        assert_eq!(
+            store_tables_read("SELECT 1 FROM \"Data_Points\""),
+            ["data_points"]
         );
         // A name only mentioned, not read, asks for nothing.
         assert!(store_tables_read("SELECT logs FROM (SELECT 1 AS logs) x").is_empty());
