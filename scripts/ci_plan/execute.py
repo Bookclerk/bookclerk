@@ -143,7 +143,8 @@ CUSTOM_HARNESS_TESTS: tuple[tuple[str, str], ...] = (("bookclerk-plugin-catalog"
 # `workerd_isolate_egress` spawns a jailed isolate through the same helpers,
 # `workerd_email_notifier` the email notifier's committed bundle, and
 # `workerd_notifier_routes` the webhook notifier and a stalling fixture, and
-# `workerd_otlp_destination` the otlp plugin against a loopback receiver.
+# `workerd_otlp_destination` the otlp plugin against a loopback receiver,
+# and `workerd_tail_consumer` a fixture tail consumer.
 E2E_STAGED_TARGETS = (
     "--lib",
     "--test",
@@ -160,6 +161,8 @@ E2E_STAGED_TARGETS = (
     "workerd_notifier_routes",
     "--test",
     "workerd_otlp_destination",
+    "--test",
+    "workerd_tail_consumer",
 )
 NATIVE_GATEWAY_TESTS = (
     "native_gateway",
@@ -1354,6 +1357,7 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             "test:otlp",
             "test:metrics-datasets",
             "test:records",
+            "test:tail",
             "test:db-adapter",
             "test:plugin-migrations",
             "test:entrypoints",

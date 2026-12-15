@@ -2690,13 +2690,14 @@ The typed methods on `ObservabilityDestination` and
 | `query` | `(request)` → rows. Local stores only (`store = true`); see [Local stores](#local-stores) |
 | `hotRows` | `(request)` → rows not yet written, or paged out. Local stores only; see [Local stores](#local-stores) |
 | `dataPoints` | `(batch)` → outcome. Custom metric points as written, one OTLP `ExportLogsServiceRequest`. Local stores only; see [Local stores](#local-stores) |
+| `tail` | `(batch)` → outcome. A JSON array of tail items, whatever the encoding. Tail consumers only; see [Tail batches](#tail-batches) |
 
 A handler for a signal the manifest does not list is never called; the
 defaults answer `unsupported`.
 
 An `ObservabilityBatch` carries `signal`, `encoding` (`otlp-json`,
-`otlp-protobuf` or `records`, as declared; see
-[Records batches](#records-batches)), `body` (the redacted request, at most
+`otlp-protobuf` or `records`, as declared, and `records` for a `tail`
+batch; see [Records batches](#records-batches)), `body` (the redacted request, at most
 `MAX_OBSERVABILITY_BATCH_BYTES`, 480 KiB, so the call fits a workerd
 guest's 512 KiB call limit, or the declared `max_batch_bytes`), `recordCount`, `attempt` (1 for the first send,
 higher on a retry), `droppedRecords` (records of this signal the host
@@ -2811,6 +2812,57 @@ with the same output in all three (a shared fixture checks it):
 The TypeScript helpers are also exported as `@bookclerk/plugin-sdk/records`.
 The first-party `loki`, `splunk_hec`, `syslog` and `gelf` plugins under
 `crates/bookclerk-plugins/optional/` use them.
+
+#### Tail batches
+
+A destination that lists `tail` in its `signals` is a tail consumer when
+the settings' `tail_consumers` name it (see
+[Tail consumers](../server/observability.md#tail-consumers)). Its `tail`
+handler receives every finished unit of work, unsampled, with the log
+lines and errors recorded while it ran, as Cloudflare's Tail Workers do.
+A batch body is a JSON array of items, whatever the declared encoding:
+
+```json
+[
+  {
+    "scriptName": "bookclerkd",
+    "event": { "kind": "request", "method": "GET", "route": "/api/works/{id}", "status": 500 },
+    "eventTimestamp": 1700000000000,
+    "wallTimeMs": 12,
+    "outcome": "exception",
+    "logs": [
+      { "timestamp": 1700000000003, "level": "ERROR", "message": "lookup failed", "fields": { "error.type": "DbError" } }
+    ],
+    "exceptions": [{ "timestamp": 1700000000003, "name": "DbError", "message": "lookup failed" }],
+    "traceId": "5b8efff798038103d269b633813fc60c",
+    "spanId": "eee19b7ec3c1b174",
+    "truncated": false
+  }
+]
+```
+
+- `scriptName` is `bookclerkd` for the host's work, or the plugin's key
+  for a plugin call.
+- `event.kind` is `request`, `job`, `event`, `scheduled` or `pluginCall`.
+  Its other fields, set by kind: `method`, `route`, `status` (requests),
+  `jobKind`, `eventType`, `service`, `plugin`, and `rpcMethod` (the
+  plugin method a call ran).
+- Times are milliseconds since the Unix epoch. `outcome` is `ok`,
+  `exception`, `exceededDeadline` or `canceled`.
+- `logs` holds at most `MAX_TAIL_ITEM_LOGS` (1,000) lines, at the
+  destination's redaction level; `exceptions` holds the lines logged at
+  `ERROR` and the error the work ended with. An item fits the declared
+  `max_record_bytes`: when the item with its exceptions but no lines is
+  already too large, the exceptions are left out; then lines are added
+  oldest first while they fit, and `truncated` is set when any are cut.
+  An item that does not fit even with no exceptions and no lines is
+  dropped and counted.
+
+Each SDK reads a body with the same checks (a shared fixture,
+`tail-items.json`, keeps them alike): `parseTailItems` in TypeScript,
+`parse_tail_items` in Python and `bookclerk_plugin_sdk::tail::parse_tail_items`
+in Rust. They fill in missing `logs`, `exceptions`, `fields` and
+`truncated`, ignore unknown fields, and refuse anything else.
 
 #### Local stores
 

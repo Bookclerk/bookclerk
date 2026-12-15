@@ -10776,6 +10776,36 @@ _observability_destination_data_points_results_codec = _Codec(0, 1, _write_obser
 """Wire codec for ``ObservabilityDestinationDataPointsResults`` (0 data words, 1 pointers)."""
 
 
+def _write_observability_destination_tail_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("batch") is not None:
+        _observability_batch_codec.write(s.init_struct(0, 5, 1), v["batch"], caps)
+
+
+def _read_observability_destination_tail_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "batch": _observability_batch_codec.read(s.get_struct(0, 5, 1), caps),
+    }
+
+
+_observability_destination_tail_params_codec = _Codec(0, 1, _write_observability_destination_tail_params, _read_observability_destination_tail_params)
+"""Wire codec for ``ObservabilityDestinationTailParams`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_tail_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _observability_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_observability_destination_tail_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _observability_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_observability_destination_tail_results_codec = _Codec(0, 1, _write_observability_destination_tail_results, _read_observability_destination_tail_results)
+"""Wire codec for ``ObservabilityDestinationTailResults`` (0 data words, 1 pointers)."""
+
+
 def _write_webhooks_url_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["name"])
 

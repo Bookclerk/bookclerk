@@ -271,6 +271,8 @@ only that. The others check:
   yields a deny policy. No binding takes the reserved `NETWORK` name, only
   a string setting with `network` carries `default_port`, and a destination
   derived from a network setting's default has a host and a nonzero port.
+  Only an observability store takes `data_points`, and a store never takes
+  `tail`.
 - **`cron_schedule`**: an accepted schedule round-trips through its
   normalized source, and `next_after` / `latest_at_or_before` agree with a
   minute-by-minute scan of `matches`. The shared oracle is
@@ -792,8 +794,8 @@ only that. The others check:
   entries are objects, no object writes a key twice, no unknown key
   appears, rates lie in 0 to 1, levels and redaction modes are known
   words, the metrics interval lies in 10 to 3600 seconds, each signal
-  routes to at most 16 names and the destinations table holds at most 64
-  entries. An accepted document reads the same values the oracle reads,
+  (tail consumers, `{"service": name}` objects, included) routes to at
+  most 16 names and the destinations table holds at most 64 entries. An accepted document reads the same values the oracle reads,
   round-trips through serialisation, and passes the routing check against
   a fixed set of installed destinations exactly when every route names one
   instance that carries the signal. The shared oracle is

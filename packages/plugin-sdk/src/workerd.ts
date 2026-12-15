@@ -487,6 +487,16 @@ export type {
   RecordsDocument,
   SyslogOptions,
 } from "./records.js";
+export { MAX_TAIL_ITEM_LOGS, TAIL_HOST_SCRIPT_NAME, parseTailItems } from "./tail.js";
+export type {
+  TailEvent,
+  TailEventKind,
+  TailException,
+  TailItem,
+  TailLog,
+  TailOutcome,
+  TailValue,
+} from "./tail.js";
 export {
   SCAN_DELTA_RETENTION_SECONDS,
   SCAN_STATE_BINDING,

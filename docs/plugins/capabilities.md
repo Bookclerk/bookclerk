@@ -523,7 +523,9 @@ An [observability destination](abi.md#observability-destinations) asks
 for one grant per signal it lists under
 [`[observability].signals`](manifest.md#observability-observability-destinations):
 `observability:logs`, `observability:traces`,
-`observability:metrics` and, for a local store only,
+`observability:metrics`, `observability:tail` (every finished request,
+job and plugin call with its log lines, for a
+[tail consumer](abi.md#tail-batches)) and, for a local store only,
 `observability:data_points` (plugins' custom metric points as written),
 shown in the consent summary as observability signals. Without the grant
 the host sends that signal nothing.

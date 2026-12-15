@@ -1,0 +1,13 @@
+api_version = 3
+id = "tail"
+name = "Tail consumer"
+version = "0.1.0"
+runtime = "native"
+command = "./tail-consumer"
+entrypoints = ["observabilityDestination"]
+
+[observability]
+signals = ["tail"]
+
+[capabilities.network]
+mode = "deny"
