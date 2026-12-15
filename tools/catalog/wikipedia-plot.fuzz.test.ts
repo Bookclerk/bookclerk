@@ -3,8 +3,9 @@
 // The Wikidata import job reads Wikipedia's replies, bytes the catalog did
 // not produce, so parseArticleReply and plotSection are an untrusted-input
 // boundary (fuzzing ADR decision 6). Every reply must be read without
-// throwing. The oracle re-reads the JSON on its own: an API error is a
-// retry exactly when its code is `maxlag` or `ratelimited`, and an article
+// throwing. The oracle re-reads the JSON on its own: a reply that is not
+// a JSON object is an error, an API error is a retry exactly when its
+// code is `maxlag` or `ratelimited` and an error otherwise, and an article
 // is the first page with a usable title, text and positive whole revision.
 // Every plot kept holds MIN_PLOT_CHARS to MAX_PLOT_BYTES of text with no
 // control characters but line breaks, no heading lines, no blank runs and
@@ -76,17 +77,21 @@ function check(text: string, label: string): void {
   try {
     body = JSON.parse(text);
   } catch {
-    assert.deepEqual(reply, { kind: "none" }, `${label}: not JSON`);
+    assert.deepEqual(reply, { kind: "error" }, `${label}: not JSON`);
     return;
   }
-  if (isObject(body) && body["error"] !== undefined) {
+  if (!isObject(body)) {
+    assert.deepEqual(reply, { kind: "error" }, `${label}: not an object`);
+    return;
+  }
+  if (body["error"] !== undefined) {
     const error = body["error"];
     const code = isObject(error) ? error["code"] : undefined;
     const retry = code === "maxlag" || code === "ratelimited";
-    assert.equal(reply.kind, retry ? "retry" : "none", `${label}: error`);
+    assert.equal(reply.kind, retry ? "retry" : "error", `${label}: error`);
     return;
   }
-  const query = isObject(body) ? body["query"] : undefined;
+  const query = body["query"];
   const pages = isObject(query) && Array.isArray(query["pages"]) ? query["pages"] : [];
   const first = pages.find((p: unknown) => {
     if (!isObject(p) || Object.hasOwn(p, "missing") || Object.hasOwn(p, "invalid")) return false;

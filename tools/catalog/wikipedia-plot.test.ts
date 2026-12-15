@@ -58,9 +58,11 @@ describe("Wikipedia plots", () => {
   it("tells waiting from nothing", () => {
     assert.deepEqual(parseArticleReply(seed("wikipedia_plot", "maxlag.json")), { kind: "retry" });
     assert.deepEqual(parseArticleReply('{"error":{"code":"ratelimited"}}'), { kind: "retry" });
-    for (const name of ["error.json", "missing.json"])
-      assert.deepEqual(parseArticleReply(seed("wikipedia_plot", name)), { kind: "none" });
-    for (const text of ["", "[]", "null", '{"query":{}}', '{"query":{"pages":[1]}}'])
+    assert.deepEqual(parseArticleReply(seed("wikipedia_plot", "error.json")), { kind: "error" });
+    assert.deepEqual(parseArticleReply(seed("wikipedia_plot", "missing.json")), { kind: "none" });
+    for (const text of ["", "[]", "null"])
+      assert.deepEqual(parseArticleReply(text), { kind: "error" }, text);
+    for (const text of ['{"query":{}}', '{"query":{"pages":[1]}}'])
       assert.deepEqual(parseArticleReply(text), { kind: "none" }, text);
     const noPlot = parseArticleReply(seed("wikipedia_plot", "no-plot.json"));
     assert.equal(noPlot.kind, "article");

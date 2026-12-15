@@ -2541,8 +2541,10 @@ The tests and corpora live in `tools/catalog/` (see the
   Wikipedia article in the Wikidata import job, and the plots it writes
   for `scripts/pack-wikidata.ts`.
   - Test and corpus: `wikipedia-plot.fuzz.test.ts`, `corpus/wikipedia_plot/`.
-  - Oracle: a separate reading of the JSON finds a retry exactly when the
-    error code is `maxlag` or `ratelimited`, and the same first page with
+  - Oracle: a separate reading of the JSON finds an error for a reply
+    that is not a JSON object or carries another API error, a retry
+    exactly when the error code is `maxlag` or `ratelimited`, and the same
+    first page with
     a usable title, text and positive whole revision; every plot kept
     holds 200 characters to 24,000 bytes, no control characters but line
     breaks, no heading line, no run of blank lines and only lines of the

@@ -119,6 +119,9 @@ async function read(title: string): Promise<ReturnType<typeof plotFact> | null |
       await sleep(retryAfter(response.headers.get("retry-after")));
       continue;
     }
+    // An API error or a reply that is not JSON counts as a failed article;
+    // a missing page or one without a plot section is read, with no plot.
+    if (reply.kind === "error") return undefined;
     return plotFact(reply) ?? null;
   }
   return undefined;

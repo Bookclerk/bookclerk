@@ -64,7 +64,9 @@ export type ArticleReply =
     }
   /** Wikipedia asked the client to wait (`maxlag` or `ratelimited`). */
   | { readonly kind: "retry" }
-  /** No usable article: missing, invalid, another error, or a malformed reply. */
+  /** Another API error, or a reply that is not the API's JSON. */
+  | { readonly kind: "error" }
+  /** No usable article in a well-formed reply: missing, invalid or malformed pages. */
   | { readonly kind: "none" };
 
 /** A UTF-16 surrogate with no partner. */
@@ -133,20 +135,22 @@ const RETRY_CODES = new Set(["maxlag", "ratelimited"]);
  * Reads an article reply.
  *
  * @param text - The reply body (untrusted).
- * @returns The article, a request to wait, or none.
+ * @returns The article, a request to wait, an error, or none.
  */
 export function parseArticleReply(text: string): ArticleReply {
   let body: unknown;
   try {
     body = JSON.parse(text);
   } catch {
-    return { kind: "none" };
+    return { kind: "error" };
   }
-  if (!isObject(body)) return { kind: "none" };
+  if (!isObject(body)) return { kind: "error" };
   const error = body["error"];
   if (error !== undefined) {
     const code = isObject(error) ? error["code"] : undefined;
-    return typeof code === "string" && RETRY_CODES.has(code) ? { kind: "retry" } : { kind: "none" };
+    return typeof code === "string" && RETRY_CODES.has(code)
+      ? { kind: "retry" }
+      : { kind: "error" };
   }
   const query = body["query"];
   const pages = isObject(query) ? query["pages"] : undefined;
