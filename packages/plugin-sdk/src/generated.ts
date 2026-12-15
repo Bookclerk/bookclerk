@@ -2312,7 +2312,7 @@ export interface MetadataProvider {
    * Free-licensed text about one work, such as an encyclopedia article's
    * plot summary, found by the work's identifiers and never by its title.
    * The host embeds the text into the work's narrative vector and keeps
-   * only the vector, the source URL and the revision, not the text. A
+   * the text with its source URL, revision and licence for its credit. A
    * provider that does not answer it keeps the default `unsupported`.
    *
    * @param params - One work's identifiers and the languages wanted.

@@ -4079,7 +4079,7 @@ class MetadataEntrypoint(NamedEntrypoint):
         ``languages`` (any when empty), as plain text with the page's
         ``https://`` address, its revision id and the text's SPDX licence.
         The host embeds the text into the work's narrative vector and keeps
-        only the vector, the address and the revision
+        the text with its address, revision and licence
         (``MetadataPassagesParams`` → ``MetadataPassages``).
         """
         raise _unsupported("passages")

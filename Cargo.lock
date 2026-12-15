@@ -1837,6 +1837,7 @@ dependencies = [
  "bookclerk-sandbox",
  "bookclerk-tags",
  "fdk-aac",
+ "fdk-aac-sys",
  "id3",
  "lofty",
  "mp3lame-encoder",

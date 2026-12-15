@@ -34,24 +34,39 @@ async fn read(response: Response) -> (StatusCode, HeaderMap, Vec<u8>) {
 #[tokio::test]
 async fn a_sample_is_served_whole_or_by_range() {
     let bytes: Vec<u8> = (0..10u8).collect();
-    let (status, headers, body) =
-        read(mp3_response(bytes.clone(), None, STORE_CACHE_CONTROL)).await;
+    let whole = || SampleBody::Whole(bytes.clone());
+    let (status, headers, body) = read(sample_response(
+        whole(),
+        None,
+        SampleCodec::Opus,
+        STORE_CACHE_CONTROL,
+    ))
+    .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers[header::CONTENT_TYPE], "audio/mpeg");
+    assert_eq!(headers[header::CONTENT_TYPE], "audio/ogg; codecs=opus");
     assert_eq!(headers[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(headers[header::CONTENT_LENGTH], "10");
     assert_eq!(body, bytes);
     let range = HeaderValue::from_static("bytes=2-4");
-    let (status, headers, body) = read(mp3_response(
-        bytes.clone(),
+    let (status, headers, body) = read(sample_response(
+        whole(),
         Some(&range),
+        SampleCodec::Aac,
         STORE_CACHE_CONTROL,
     ))
     .await;
     assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert_eq!(headers[header::CONTENT_TYPE], "audio/aac");
     assert_eq!(headers[header::CONTENT_RANGE], "bytes 2-4/10");
     assert_eq!(body, vec![2, 3, 4]);
     let past = HeaderValue::from_static("bytes=10-");
-    let (status, headers, _) = read(mp3_response(bytes, Some(&past), STORE_CACHE_CONTROL)).await;
+    let (status, headers, _) = read(sample_response(
+        whole(),
+        Some(&past),
+        SampleCodec::Mp3,
+        STORE_CACHE_CONTROL,
+    ))
+    .await;
     assert_eq!(status, StatusCode::RANGE_NOT_SATISFIABLE);
     assert_eq!(headers[header::CONTENT_RANGE], "bytes */10");
 }
@@ -210,9 +225,10 @@ async fn title_sample(world: &World, cookie: Option<&str>, id: &str) -> Value {
     serde_json::from_slice(&body).unwrap()
 }
 
-/// A member hears a sample of an edition this node holds, re-encoded as
-/// MP3; it records no progress and opens no session. What is not theirs to
-/// hear, or not here, is refused.
+/// A member hears a sample of an edition this node holds, re-encoded in
+/// each format offered, with its size known up front and byte ranges while
+/// it is cut; it records no progress and opens no session. What is not
+/// theirs to hear, or not here, is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_member_hears_a_sample_that_is_not_listening() {
     let _dek = crate::auth::tests::process_dek_lock().await;
@@ -244,7 +260,14 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
     assert_eq!(
         title_sample(&world, riley, &held).await,
         if isolated {
-            json!({"edition_sample_path": uri(&held)})
+            json!({
+                "edition_sample_path": uri(&held),
+                "formats": [
+                    {"format": "opus", "content_type": "audio/ogg; codecs=opus"},
+                    {"format": "aac", "content_type": "audio/aac"},
+                    {"format": "mp3", "content_type": "audio/mpeg"},
+                ],
+            })
         } else {
             json!({})
         },
@@ -258,11 +281,63 @@ async fn a_member_hears_a_sample_that_is_not_listening() {
     );
 
     if bookclerk_media::pool().is_isolated() {
-        let (status, headers, body) = send(&world, Method::GET, &uri(&held), riley, None).await;
-        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
-        assert_eq!(headers[header::CONTENT_TYPE], "audio/mpeg");
-        assert_eq!(headers[header::CACHE_CONTROL], EDITION_CACHE_CONTROL);
-        assert_eq!(body[0], 0xff, "an MPEG audio frame, not the WAV");
+        let formats = [
+            ("", "audio/mpeg", &[0xff_u8][..]),
+            ("?format=mp3", "audio/mpeg", &[0xff][..]),
+            ("?format=opus", "audio/ogg; codecs=opus", &b"OggS"[..]),
+            ("?format=aac", "audio/aac", &[0xff][..]),
+        ];
+        for (query, content_type, magic) in formats {
+            let sample_uri = format!("{}{query}", uri(&held));
+            let (status, headers, body) = send(&world, Method::GET, &sample_uri, riley, None).await;
+            assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+            assert_eq!(headers[header::CONTENT_TYPE], content_type);
+            assert_eq!(headers[header::CACHE_CONTROL], EDITION_CACHE_CONTROL);
+            assert!(body.starts_with(magic), "{query}: encoded, not the WAV");
+            // The source states its duration, so the size is known while
+            // the sample is cut, and a range is served from it.
+            assert_eq!(
+                headers[header::CONTENT_LENGTH],
+                body.len().to_string().as_str(),
+                "{query}"
+            );
+            assert_eq!(headers[header::ACCEPT_RANGES], "bytes");
+            let ranged = world
+                .app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(&sample_uri)
+                        .header(header::HOST, "library.test")
+                        .header(header::ORIGIN, "http://library.test")
+                        .header(header::COOKIE, world.riley.as_str())
+                        .header(header::RANGE, "bytes=4-9")
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let (status, headers, part) = read(ranged).await;
+            assert_eq!(status, StatusCode::PARTIAL_CONTENT, "{query}");
+            assert_eq!(part, body[4..10]);
+            assert_eq!(
+                headers[header::CONTENT_RANGE],
+                format!("bytes 4-9/{}", body.len()).as_str()
+            );
+        }
+        let (status, _, body) = send(
+            &world,
+            Method::GET,
+            &format!("{}?format=flac", uri(&held)),
+            riley,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body).unwrap()["error"],
+            "unknown_format"
+        );
     } else {
         assert!(
             std::env::var_os("BOOKCLERK_REQUIRE_TEST_GUESTS").is_none(),
@@ -345,4 +420,114 @@ async fn store_samples_need_a_path_this_node_issued() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// A `mediaDownload` stand-in that streams `body` in two parts, stating
+/// its length or not.
+struct Streamer {
+    /// The bytes it sends.
+    body: Vec<u8>,
+    /// Whether it states their length up front.
+    states_length: bool,
+}
+
+#[async_trait::async_trait]
+impl bookclerk_integrations::Integration for Streamer {
+    fn id(&self) -> &str {
+        "streamer"
+    }
+
+    fn plugin_key(&self) -> &str {
+        "media_download"
+    }
+
+    fn supports_media_download(&self) -> bool {
+        true
+    }
+
+    async fn start(
+        &self,
+        _ctx: bookclerk_integrations::IntegrationContext,
+    ) -> bookclerk_integrations::Result<()> {
+        Ok(())
+    }
+
+    async fn deliver_domain_event(
+        &self,
+        _event: bookclerk_plugin_abi::DomainEvent,
+    ) -> bookclerk_integrations::Result<bookclerk_plugin_abi::EventResult> {
+        Ok(bookclerk_plugin_abi::EventResult::Ack)
+    }
+
+    async fn health(
+        &self,
+    ) -> bookclerk_integrations::Result<bookclerk_integrations::IntegrationHealth> {
+        Ok(bookclerk_integrations::IntegrationHealth {
+            id: "streamer".into(),
+            enabled: true,
+            ok: true,
+            detail: None,
+        })
+    }
+
+    async fn stream_media(
+        &self,
+        params: bookclerk_plugin_abi::MediaDownloadParams,
+        body: tokio::sync::mpsc::Sender<MediaBodyEvent>,
+    ) -> bookclerk_integrations::Result<Vec<bookclerk_integrations::FetchedMedia>> {
+        let content_length = self
+            .states_length
+            .then(|| u64::try_from(self.body.len()).unwrap());
+        body.send(MediaBodyEvent::Begin { content_length })
+            .await
+            .unwrap();
+        let (first, rest) = self.body.split_at(self.body.len() / 2);
+        for part in [first, rest] {
+            body.send(MediaBodyEvent::Bytes(part.to_vec()))
+                .await
+                .unwrap();
+        }
+        Ok(vec![bookclerk_integrations::FetchedMedia {
+            url: params.urls[0].clone(),
+            body: None,
+            content_type: Some("audio/wav".into()),
+            error: None,
+            not_modified: false,
+            missing: false,
+            headers: bookclerk_integrations::CoverHeaders::default(),
+        }])
+    }
+}
+
+/// A store sample's download is handed to the cut as it streams in, sized
+/// by its stated length, or by the whole body when it states none.
+#[tokio::test]
+async fn a_store_download_streams_into_the_cut() {
+    use bookclerk_media::RangeSource as _;
+    for states_length in [true, false] {
+        let mut registry = bookclerk_integrations::IntegrationRegistry::new();
+        registry.register(Arc::new(Streamer {
+            body: wav(),
+            states_length,
+        }));
+        let registry = tokio::sync::RwLock::new(registry);
+        let (body, size) = download(&registry, "https://samples.example/a.wav".into())
+            .await
+            .unwrap();
+        assert_eq!(size, u64::try_from(wav().len()).unwrap());
+        let whole = body
+            .read_range(bookclerk_media::ByteSpan {
+                offset: 0,
+                len: size,
+            })
+            .await
+            .unwrap();
+        assert_eq!(whole, wav());
+        assert_eq!(body.finished_len().await.unwrap(), size);
+    }
+    let none = tokio::sync::RwLock::new(bookclerk_integrations::IntegrationRegistry::new());
+    assert!(matches!(
+        download(&none, "https://samples.example/a.wav".into()).await,
+        Err(SampleFailure::Unavailable(_))
+    ));
 }

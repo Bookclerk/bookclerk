@@ -315,7 +315,7 @@ pub use store::{
     AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
 };
 pub use store::{
-    passage_backoff, NewVector, PassageSource, PassageWork, SpaceCoverage, StampedVector,
+    passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,
     VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
     VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
 };

@@ -13,18 +13,27 @@
 //!
 //! The bytes stay untrusted: callers sniff, decode and re-encode them before
 //! anything stores or serves them.
+//!
+//! [`StreamSink`] is the same narrow destination for a single URL whose body
+//! is not kept: each chunk is handed on to the host as it arrives (a store's
+//! audio sample, which the media worker starts cutting before the download
+//! ends).
 
 use std::cell::RefCell;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use bookclerk_integrations::{CoverHeaders, FetchedMedia};
+use bookclerk_integrations::{CoverHeaders, FetchedMedia, MediaBodyEvent};
 use bookclerk_plugin_abi::download_sink_slot;
 use bookclerk_plugin_sdk::{
     ByteRange, CopyResult, Destination, DownloadResult, ListOptions, ListPage, ObjectMetadata,
     PluginError, PutResult, ReadResult, WriteOptions,
 };
 use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::sync::mpsc;
+
+/// Bytes a [`StreamSink`] reads from the guest's body before handing them on.
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 /// State of one sink slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,38 +99,8 @@ impl DownloadSink {
                         Slot::Empty | Slot::Writing => None,
                     }
                 });
-                // The typed client refuses an answer that is both stored
-                // and not modified.
-                let (body, error, missing) = match (image.stored, body) {
-                    (true, Some(body)) => (Some(body), None, false),
-                    (true, None) => (
-                        None,
-                        Some("plugin reported a body it never sent".into()),
-                        false,
-                    ),
-                    (false, _) if image.not_modified => (None, None, false),
-                    (false, _) => (
-                        None,
-                        Some(image.error.unwrap_or_else(|| "not fetched".into())),
-                        status_means_missing(image.status),
-                    ),
-                };
-                FetchedMedia {
-                    url: image.url,
-                    body,
-                    content_type: image.content_type,
-                    error,
-                    not_modified: !image.stored && image.not_modified,
-                    missing,
-                    headers: CoverHeaders {
-                        etag: image.etag,
-                        last_modified: image.last_modified,
-                        cache_control: image.cache_control,
-                        expires: image.expires,
-                        date: image.date,
-                        age: image.age,
-                    },
-                }
+                let delivered = body.is_some();
+                fetched(image, body, delivered)
             })
             .collect()
     }
@@ -160,6 +139,46 @@ impl DownloadSink {
             index,
             filled: false,
         })
+    }
+}
+
+/// One guest answer as the caller sees it: `body` when it was kept, and
+/// `delivered` when a body arrived under its index at all.
+///
+/// A `stored` answer without a delivered body becomes an error, so a guest
+/// cannot claim success it did not deliver.
+fn fetched(image: DownloadResult, body: Option<Vec<u8>>, delivered: bool) -> FetchedMedia {
+    // The typed client refuses an answer that is both stored and not
+    // modified.
+    let (body, error, missing) = match (image.stored, delivered) {
+        (true, true) => (body, None, false),
+        (true, false) => (
+            None,
+            Some("plugin reported a body it never sent".into()),
+            false,
+        ),
+        (false, _) if image.not_modified => (None, None, false),
+        (false, _) => (
+            None,
+            Some(image.error.unwrap_or_else(|| "not fetched".into())),
+            status_means_missing(image.status),
+        ),
+    };
+    FetchedMedia {
+        url: image.url,
+        body,
+        content_type: image.content_type,
+        error,
+        not_modified: !image.stored && image.not_modified,
+        missing,
+        headers: CoverHeaders {
+            etag: image.etag,
+            last_modified: image.last_modified,
+            cache_control: image.cache_control,
+            expires: image.expires,
+            date: image.date,
+            age: image.age,
+        },
     }
 }
 
@@ -242,6 +261,165 @@ impl Destination for SinkHandle {
         }
         let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         reservation.fill(bytes);
+        Ok(PutResult {
+            key: key.to_string(),
+            bytes_written: size,
+            ..PutResult::default()
+        })
+    }
+
+    async fn copy(&self, _from: &str, _to: &str) -> Result<CopyResult, PluginError> {
+        Err(PluginError::unsupported("copy"))
+    }
+
+    async fn delete(&self, _key: &str) -> Result<(), PluginError> {
+        Err(PluginError::unsupported("delete"))
+    }
+}
+
+/// State of a [`StreamSink`]'s one body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamSlot {
+    /// No put has claimed it yet (or the last claim failed).
+    Empty,
+    /// A put is handing its body on.
+    Writing,
+    /// The whole body was handed on.
+    Delivered,
+}
+
+/// Sink of a `downloadMedia` call for one URL whose body goes to the host
+/// as it arrives ([`bookclerk_integrations::Integration::stream_media`]).
+///
+/// Like [`DownloadSink`] it takes `put` only, for key `0` only and once, and
+/// refuses a body over the call's byte cap while reading it; it keeps none
+/// of the body.
+pub(crate) struct StreamSink {
+    /// Largest body accepted, in bytes.
+    max_bytes: u32,
+    /// Where the body goes.
+    body: mpsc::Sender<MediaBodyEvent>,
+    /// The body's state.
+    slot: RefCell<StreamSlot>,
+}
+
+impl StreamSink {
+    /// A sink for one URL's body of at most `max_bytes`, handed to `body`.
+    pub(crate) fn new(max_bytes: u32, body: mpsc::Sender<MediaBodyEvent>) -> Rc<Self> {
+        Rc::new(Self {
+            max_bytes,
+            body,
+            slot: RefCell::new(StreamSlot::Empty),
+        })
+    }
+
+    /// A boxed `Destination` handle onto this sink for the guest call.
+    pub(crate) fn destination(self: &Rc<Self>) -> Box<dyn Destination> {
+        Box::new(StreamHandle(Rc::clone(self)))
+    }
+
+    /// The guest's answers as the caller sees them: none carries a body
+    /// (it went to the channel), and a `stored` answer whose body did not
+    /// arrive whole carries an error.
+    pub(crate) fn take_fetched(&self, images: Vec<DownloadResult>) -> Vec<FetchedMedia> {
+        let delivered = *self.slot.borrow() == StreamSlot::Delivered;
+        images
+            .into_iter()
+            .enumerate()
+            .map(|(index, image)| fetched(image, None, index == 0 && delivered))
+            .collect()
+    }
+
+    /// Hands `body` on to the host chunk by chunk.
+    ///
+    /// # Errors
+    ///
+    /// `payload_too_large` past the byte cap, `internal` when the body
+    /// cannot be read or the host stopped reading.
+    async fn pass_on(
+        &self,
+        mut body: Pin<Box<dyn AsyncRead + Send>>,
+        content_length: Option<u64>,
+    ) -> Result<u64, PluginError> {
+        let max = u64::from(self.max_bytes);
+        let gone = || PluginError::internal("the host stopped reading the sample");
+        self.body
+            .send(MediaBodyEvent::Begin { content_length })
+            .await
+            .map_err(|_| gone())?;
+        let mut total = 0_u64;
+        loop {
+            let mut chunk = vec![0_u8; STREAM_CHUNK_BYTES];
+            let read = body
+                .read(&mut chunk)
+                .await
+                .map_err(|err| PluginError::internal(format!("reading media body: {err}")))?;
+            if read == 0 {
+                return Ok(total);
+            }
+            total = total.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+            if total > max {
+                return Err(too_large(max));
+            }
+            chunk.truncate(read);
+            self.body
+                .send(MediaBodyEvent::Bytes(chunk))
+                .await
+                .map_err(|_| gone())?;
+        }
+    }
+}
+
+/// `Destination` handle the guest call writes a streamed body through.
+struct StreamHandle(Rc<StreamSink>);
+
+#[async_trait::async_trait(?Send)]
+impl Destination for StreamHandle {
+    async fn head(&self, _key: &str) -> Result<Option<ObjectMetadata>, PluginError> {
+        Err(PluginError::unsupported("head"))
+    }
+
+    async fn list(&self, _options: ListOptions) -> Result<ListPage, PluginError> {
+        Err(PluginError::unsupported("list"))
+    }
+
+    async fn get(&self, _key: &str, _range: Option<ByteRange>) -> Result<ReadResult, PluginError> {
+        Err(PluginError::unsupported("get"))
+    }
+
+    async fn put(
+        &self,
+        key: &str,
+        body: Pin<Box<dyn AsyncRead + Send>>,
+        options: WriteOptions,
+    ) -> Result<PutResult, PluginError> {
+        if options.stage_only {
+            return Err(PluginError::unsupported("staged media writes"));
+        }
+        download_sink_slot(key, 1)
+            .ok_or_else(|| PluginError::invalid_params(format!("media sink has no key {key:?}")))?;
+        {
+            let mut slot = self.0.slot.borrow_mut();
+            if *slot != StreamSlot::Empty {
+                return Err(PluginError::invalid_params(format!(
+                    "media sink key {key:?} was already written"
+                )));
+            }
+            *slot = StreamSlot::Writing;
+        }
+        let max = u64::from(self.0.max_bytes);
+        if options.content_length.is_some_and(|len| len > max) {
+            *self.0.slot.borrow_mut() = StreamSlot::Empty;
+            return Err(too_large(max));
+        }
+        // A failed or cancelled put leaves the body unfinished: the host
+        // saw a beginning with no whole body, and the answer says so.
+        let outcome = self.0.pass_on(body, options.content_length).await;
+        *self.0.slot.borrow_mut() = match outcome {
+            Ok(_) => StreamSlot::Delivered,
+            Err(_) => StreamSlot::Writing,
+        };
+        let size = outcome?;
         Ok(PutResult {
             key: key.to_string(),
             bytes_written: size,
@@ -503,5 +681,105 @@ mod tests {
         assert!(dest.get("0", None).await.is_err());
         assert!(dest.copy("0", "1").await.is_err());
         assert!(dest.delete("0").await.is_err());
+    }
+
+    /// Drains what a stream sink handed on.
+    fn drain(rx: &mut mpsc::Receiver<MediaBodyEvent>) -> Vec<MediaBodyEvent> {
+        let mut seen = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            seen.push(event);
+        }
+        seen
+    }
+
+    #[tokio::test]
+    async fn a_stream_sink_hands_one_body_on_as_it_arrives() {
+        let (tx, mut rx) = mpsc::channel(64);
+        let sink = StreamSink::new(8, tx);
+        let dest = sink.destination();
+        for key in ["1", "01", "a", ""] {
+            dest.put(key, body(b"x"), WriteOptions::default())
+                .await
+                .expect_err("not the one slot");
+        }
+        let put = dest
+            .put(
+                "0",
+                body(b"abcd"),
+                WriteOptions {
+                    content_length: Some(4),
+                    ..WriteOptions::default()
+                },
+            )
+            .await
+            .expect("fits");
+        assert_eq!(put.bytes_written, 4);
+        assert_eq!(
+            drain(&mut rx),
+            vec![
+                MediaBodyEvent::Begin {
+                    content_length: Some(4)
+                },
+                MediaBodyEvent::Bytes(b"abcd".to_vec()),
+            ]
+        );
+        dest.put("0", body(b"x"), WriteOptions::default())
+            .await
+            .expect_err("written once");
+        let fetched = sink.take_fetched(vec![image("https://a", true, None)]);
+        assert_eq!(fetched[0].body, None);
+        assert_eq!(fetched[0].error, None);
+    }
+
+    #[tokio::test]
+    async fn a_stream_sink_refuses_a_body_over_the_cap() {
+        let (tx, mut rx) = mpsc::channel(64);
+        let sink = StreamSink::new(4, tx);
+        let dest = sink.destination();
+        let declared = dest
+            .put(
+                "0",
+                body(b"a"),
+                WriteOptions {
+                    content_length: Some(5),
+                    ..WriteOptions::default()
+                },
+            )
+            .await
+            .expect_err("declared over the cap");
+        assert_eq!(
+            declared.code,
+            bookclerk_plugin_sdk::PluginErrorCode::PayloadTooLarge
+        );
+        assert!(drain(&mut rx).is_empty(), "nothing begins");
+        let big = dest
+            .put("0", body(b"abcde"), WriteOptions::default())
+            .await
+            .expect_err("one byte over");
+        assert_eq!(
+            big.code,
+            bookclerk_plugin_sdk::PluginErrorCode::PayloadTooLarge
+        );
+        // A body cut off is no body, whatever the guest says.
+        let fetched = sink.take_fetched(vec![image("https://a", true, None)]);
+        assert!(fetched[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("never sent")));
+    }
+
+    #[tokio::test]
+    async fn a_stream_sink_stops_when_the_host_stops_reading() {
+        let (tx, rx) = mpsc::channel(64);
+        drop(rx);
+        let sink = StreamSink::new(8, tx);
+        let err = sink
+            .destination()
+            .put("0", body(b"abc"), WriteOptions::default())
+            .await
+            .expect_err("nobody reads");
+        assert!(err.message.contains("stopped reading"));
+        let fetched = sink.take_fetched(vec![image("https://a", false, Some("HTTP 500"))]);
+        assert_eq!(fetched[0].error.as_deref(), Some("HTTP 500"));
     }
 }

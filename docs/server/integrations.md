@@ -299,8 +299,8 @@ English. It answers nothing for a book Wikidata does not link to an
 article with a plot section.
 
 Bookclerk embeds the summary with your text embedding model and keeps
-the vector, the article's address and revision, and its licence, but not
-the text. Summaries are read only on a node that serves a text
+the vector and the summary, with the article's title, address, revision
+and licence, which must be shown wherever the summary is. Summaries are read only on a node that serves a text
 embedding model, and asked again every 30 days. Wikipedia text is
 licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
 

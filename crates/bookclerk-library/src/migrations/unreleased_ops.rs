@@ -1058,8 +1058,9 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // What the metadata providers' `passages` answered for each work: a
     // plot summary is embedded into the work's narrative vector
-    // (`embeddings`, kind `narrative`) and only its source is kept here,
-    // never its text (docs/adr/storefront-feeds.md). `state` is `found`,
+    // (`embeddings`, kind `narrative`) and kept here as `text`, with the
+    // page, revision and licence its credit line needs
+    // (docs/adr/storefront-feeds.md). `state` is `found`,
     // `none` or `failed`; a row is due again from `retry_at` (RFC 3339 in
     // whole UTC seconds), and a `found` row also once the embedder's
     // model (`model`, `model_revision`) changes.
@@ -1075,6 +1076,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         source_url TEXT,
         licence TEXT,
         title TEXT,
+        text TEXT,
         model TEXT,
         model_revision TEXT
     )",
