@@ -199,6 +199,13 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
   (`CARGO_BIN_EXE_*`, the helpers beside it) is where the build left it.
   A build-only `main` push runs `test-os-build` the usual way, compiling
   everything and saving the macOS `debug-tests` cache, and runs no parts.
+  `test-os-build` sets `CARGO_BUILD_JOBS=2` on macOS: one compile of
+  bookclerkd's or bookclerk-library's unit tests peaks at 5 to 7 GB, so
+  three at once swap. Measured on the full test build from a warm cache,
+  two jobs took 29 and 35 minutes against 52 and 55 for three, with peak
+  swap down from about 3 GB to 0.6 GB. It sets the variable after the
+  cache step, so the cache key (which hashes every `CARGO*` variable)
+  stays the same.
   A larger macOS runner (5-core M2 Pro, 14 GB) would avoid the swapping
   but is billed per minute even for public repositories; that was
   declined in December 2026.
