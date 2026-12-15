@@ -20,7 +20,6 @@ mod api;
 mod auth;
 mod branch_requests;
 mod cache_jobs;
-mod chapter_align;
 mod clerk_link;
 mod config_authority;
 mod cron_worker;
@@ -29,14 +28,11 @@ mod destination_sync;
 mod diagnostics_lookup;
 mod download_requests;
 mod event_worker;
-mod file_probes;
 mod heartbeat;
 mod ingress;
-mod intake;
 mod job_handler;
 mod job_worker;
 mod jobs;
-mod library_chapters;
 mod library_link;
 mod local_wake;
 mod maintenance;
@@ -56,8 +52,6 @@ mod openapi_contract;
 mod passkeys;
 mod password_reset;
 mod placement;
-mod playback;
-mod player;
 mod plugin_installs;
 mod profile;
 mod quality_upgrades;
@@ -67,14 +61,12 @@ mod recovery_codes;
 mod requirements_sweep;
 #[cfg(test)]
 mod router_tests;
-mod samples;
 mod scheduler;
 #[cfg(test)]
 mod startup_tests;
 mod totp;
 mod tray_companion;
 mod unsubscribe;
-mod uploads;
 mod webhooks;
 
 pub mod embedded;
@@ -84,6 +76,12 @@ pub mod embedded;
 pub(crate) use bookclerkd_core::{
     cache_policy, clerk_token, covers, cross_origin, csrf, hooks, http_error, idle_wait, live,
     media_capabilities, node_queue, origin, patron_scopes, registry, request_queue_job, restart,
+};
+
+// Modules that moved to `bookclerkd-media`, under the paths the daemon's
+// files name them by.
+pub(crate) use bookclerkd_media::{
+    chapter_align, file_probes, intake, library_chapters, playback, player, samples, uploads,
 };
 
 // Modules that moved to `bookclerkd-works`, under the paths the daemon's

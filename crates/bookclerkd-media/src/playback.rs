@@ -65,7 +65,8 @@ use crate::node_api::uploads::{owner_destinations, OwnerDestination};
 /// Seconds after its last report that a session still streams. A player
 /// reports every few seconds while it plays; one silent for a day opens a
 /// new session to go on.
-pub(crate) const STREAM_IDLE_SECS: i64 = 24 * 60 * 60;
+#[doc(hidden)]
+pub const STREAM_IDLE_SECS: i64 = 24 * 60 * 60;
 
 /// Default page size of `GET /api/playback/progress`.
 const DEFAULT_PROGRESS_LIMIT: u64 = 20;
@@ -83,9 +84,10 @@ type PlaybackError = (StatusCode, Json<ErrorMessage>);
 /// A longer body is answered `413`; everything else is [`Json`]'s own
 /// answer (`415` without the JSON content type, `400` for bytes that are
 /// not JSON, `422` for JSON of another shape).
-pub(crate) struct BoundedJson<T, const MAX: usize>(
+#[doc(hidden)]
+pub struct BoundedJson<T, const MAX: usize>(
     /// The body, read from JSON.
-    pub(crate) T,
+    pub T,
 );
 
 impl<S, T, const MAX: usize> FromRequest<S> for BoundedJson<T, MAX>
@@ -161,7 +163,8 @@ fn write_failed(route: &str, err: &LibraryError) -> PlaybackError {
 ///
 /// A 403 for the operator token, an operator session nobody elevated
 /// from (in the window), or a session linked to no library user.
-pub(crate) async fn listener(state: &AppState, headers: &HeaderMap) -> Result<i64, PlaybackError> {
+#[doc(hidden)]
+pub async fn listener(state: &AppState, headers: &HeaderMap) -> Result<i64, PlaybackError> {
     let no_user = || {
         refuse(
             StatusCode::FORBIDDEN,
@@ -187,7 +190,8 @@ pub(crate) async fn listener(state: &AppState, headers: &HeaderMap) -> Result<i6
 ///
 /// A 404 for an unknown or hidden edition, a 401 when the session ended,
 /// a 500 when the library cannot be read.
-pub(crate) async fn edition_in_scope(
+#[doc(hidden)]
+pub async fn edition_in_scope(
     state: &AppState,
     library: &LibraryStore,
     headers: &HeaderMap,
@@ -214,7 +218,8 @@ pub(crate) async fn edition_in_scope(
 
 /// The first of this node's destinations, in its own order, that `plan`
 /// lists tracks on.
-pub(crate) fn playable_here<'a>(
+#[doc(hidden)]
+pub fn playable_here<'a>(
     plan: &'a PlaybackPlan,
     destinations: &'a [OwnerDestination],
 ) -> Option<(&'a OwnerDestination, &'a [PlaybackTrack])> {
@@ -242,7 +247,8 @@ const TRACK_MEDIA_TYPES: [&str; 7] = [
 /// [`TRACK_MEDIA_TYPES`], else one read from the key's extension, else
 /// `application/octet-stream`. Never a value taken from stored data as
 /// is.
-pub(crate) fn track_content_type(track: &PlaybackTrack) -> HeaderValue {
+#[doc(hidden)]
+pub fn track_content_type(track: &PlaybackTrack) -> HeaderValue {
     let probed = track.content_type.as_deref().and_then(|probed| {
         let essence = probed.split(';').next().unwrap_or_default().trim();
         TRACK_MEDIA_TYPES
@@ -317,7 +323,8 @@ fn progress_json(progress: PlaybackProgress, work_id: Option<String>) -> Progres
 
 /// A place the caller marked in an edition.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct BookmarkJson {
+#[doc(hidden)]
+pub struct BookmarkJson {
     /// Bookmark id.
     #[schema(example = "9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d")]
     id: String,
@@ -388,7 +395,8 @@ fn tracks_json(tracks: &[PlaybackTrack], session_id: Option<&str>) -> Vec<TrackJ
 
 /// `GET /api/library/editions/{id}/playback` answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct PlaybackManifestJson {
+#[doc(hidden)]
+pub struct PlaybackManifestJson {
     /// The edition.
     #[schema(example = "5d2c8e1a-7b3f-4a6e-9c0d-1e2f3a4b5c6d")]
     edition_id: String,
@@ -434,7 +442,8 @@ pub(crate) struct PlaybackManifestJson {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn get_edition_playback(
+#[doc(hidden)]
+pub async fn get_edition_playback(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -506,7 +515,8 @@ pub(crate) async fn get_edition_playback(
 
 /// `POST /api/playback/sessions` answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct SessionJson {
+#[doc(hidden)]
+pub struct SessionJson {
     /// The session's id, for its sync, close and track routes.
     #[schema(example = "7c9e6679-7425-40de-944b-e07fc1f90ae7")]
     session_id: String,
@@ -547,7 +557,8 @@ pub(crate) struct SessionJson {
         (status = 503, description = "This node's storage could not be asked; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-pub(crate) async fn post_session(
+#[doc(hidden)]
+pub async fn post_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     BoundedJson(body): BoundedJson<OpenSessionBody, MAX_PLAYBACK_BODY_BYTES>,
@@ -622,7 +633,8 @@ pub(crate) async fn post_session(
 
 /// `POST /api/playback/sessions/{id}/sync` and `.../close` answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct SyncJson {
+#[doc(hidden)]
+pub struct SyncJson {
     /// The caller's progress after the report.
     progress: ProgressJson,
     /// True when this report is the one that reached the edition's end:
@@ -733,7 +745,8 @@ async fn report(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-pub(crate) async fn post_session_sync(
+#[doc(hidden)]
+pub async fn post_session_sync(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -759,7 +772,8 @@ pub(crate) async fn post_session_sync(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-pub(crate) async fn post_session_close(
+#[doc(hidden)]
+pub async fn post_session_close(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -806,7 +820,8 @@ pub(crate) async fn post_session_close(
         (status = 503, description = "Storage is unavailable; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-pub(crate) async fn get_session_track(
+#[doc(hidden)]
+pub async fn get_session_track(
     State(state): State<Arc<AppState>>,
     AxumPath((id, index)): AxumPath<(String, String)>,
     request: Request,
@@ -871,7 +886,8 @@ pub(crate) async fn get_session_track(
 /// Query string of `GET /api/playback/progress`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(crate) struct ProgressQuery {
+#[doc(hidden)]
+pub struct ProgressQuery {
     /// Rows per page: 1 to 100, default 20.
     #[param(example = 20)]
     limit: Option<u64>,
@@ -885,7 +901,8 @@ pub(crate) struct ProgressQuery {
 
 /// `GET /api/playback/progress` answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct ProgressPage {
+#[doc(hidden)]
+pub struct ProgressPage {
     /// The caller's progress rows, most recently played first. Editions
     /// their patron scope no longer shows are left out, so a page can be
     /// shorter than `limit` with more to come.
@@ -909,7 +926,8 @@ pub(crate) struct ProgressPage {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn list_progress(
+#[doc(hidden)]
+pub async fn list_progress(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<ProgressQuery>,
@@ -989,7 +1007,8 @@ fn checked<T>(checked: Result<T, LibraryError>, route: &str) -> Result<T, Playba
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-pub(crate) async fn put_progress(
+#[doc(hidden)]
+pub async fn put_progress(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(edition_id): AxumPath<String>,
@@ -1052,7 +1071,8 @@ pub(crate) async fn put_progress(
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-pub(crate) async fn delete_progress(
+#[doc(hidden)]
+pub async fn delete_progress(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(edition_id): AxumPath<String>,
@@ -1072,7 +1092,8 @@ pub(crate) async fn delete_progress(
 
 /// `GET /api/library/editions/{id}/bookmarks` answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct BookmarksJson {
+#[doc(hidden)]
+pub struct BookmarksJson {
     /// The caller's bookmarks in the edition, in timeline order.
     bookmarks: Vec<BookmarkJson>,
 }
@@ -1090,7 +1111,8 @@ pub(crate) struct BookmarksJson {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn list_edition_bookmarks(
+#[doc(hidden)]
+pub async fn list_edition_bookmarks(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1125,7 +1147,8 @@ pub(crate) async fn list_edition_bookmarks(
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-pub(crate) async fn post_edition_bookmark(
+#[doc(hidden)]
+pub async fn post_edition_bookmark(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1174,7 +1197,8 @@ fn no_bookmark() -> PlaybackError {
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-pub(crate) async fn put_bookmark(
+#[doc(hidden)]
+pub async fn put_bookmark(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1212,7 +1236,8 @@ pub(crate) async fn put_bookmark(
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the listening state could not be written"})),
     ),
 )]
-pub(crate) async fn delete_bookmark(
+#[doc(hidden)]
+pub async fn delete_bookmark(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1231,7 +1256,3 @@ pub(crate) async fn delete_bookmark(
     crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
     Ok(StatusCode::NO_CONTENT)
 }
-
-#[cfg(test)]
-#[path = "playback_tests.rs"]
-mod tests;

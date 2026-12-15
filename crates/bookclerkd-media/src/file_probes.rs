@@ -9,7 +9,7 @@
 //! parse), have no `probed_at`; comparing two copies of an edition treats
 //! such a row as unknown quality.
 //!
-//! Every other heartbeat (once a minute), at most once per [`PROBE_INTERVAL`], checks whether a
+//! Every other heartbeat (once a minute), at most once per `PROBE_INTERVAL`, checks whether a
 //! destination deployed on this node has such a row and, when one does,
 //! queues a `file_probe` job pinned to this node. The job walks those rows
 //! in `(destination, storage_key)` pages, reads each file's tags through
@@ -112,7 +112,8 @@ pub(crate) async fn enqueue_file_probe(
 ///
 /// * `state` - The daemon.
 /// * `node_id` - This node.
-pub(crate) async fn queue_file_probe_if_due(state: &AppState, node_id: &str) {
+#[doc(hidden)]
+pub async fn queue_file_probe_if_due(state: &AppState, node_id: &str) {
     queue_file_probe_settled(state, node_id, PROBE_SETTLE).await;
 }
 
@@ -240,10 +241,8 @@ async fn probe_one(
 ///
 /// Fails when the job is cancelled or the library cannot be read or
 /// written; the next walk picks up the rows left unprobed.
-pub(crate) async fn run_file_probe(
-    state: &AppState,
-    ctx: Option<&JobExecCtx>,
-) -> anyhow::Result<String> {
+#[doc(hidden)]
+pub async fn run_file_probe(state: &AppState, ctx: Option<&JobExecCtx>) -> anyhow::Result<String> {
     walk_file_probes(state, ctx, PROBE_SETTLE).await
 }
 
