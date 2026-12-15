@@ -2026,9 +2026,10 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "bookclerk-plugin-abi-sql",
+ "bookclerk-plugin-abi-wire",
  "capnp",
  "capnp-rpc",
- "capnpc",
  "chrono",
  "futures",
  "hex",
@@ -2045,6 +2046,32 @@ dependencies = [
  "tokio-util",
  "toml",
  "url",
+]
+
+[[package]]
+name = "bookclerk-plugin-abi-sql"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-plugin-abi-wire",
+ "hex",
+ "proptest",
+ "sea-query",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "bookclerk-plugin-abi-wire"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "capnp",
+ "capnpc",
+ "html-escape",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2622,6 +2649,7 @@ dependencies = [
  "bookclerk-tls",
  "bookclerk-tray",
  "bookclerk-window-policy",
+ "bookclerkd-auth",
  "bookclerkd-core",
  "bookclerkd-media",
  "bookclerkd-works",
@@ -2636,14 +2664,12 @@ dependencies = [
  "image",
  "indexmap 2.14.2",
  "jsonschema",
- "jsonwebtoken",
  "libc",
  "matchit 0.9.2",
  "openidconnect",
  "qrcode",
  "rand 0.10.4",
  "rcgen 0.14.12",
- "reqwest",
  "rustls-acme",
  "sea-orm",
  "serde",
@@ -2678,6 +2704,46 @@ dependencies = [
 [[package]]
 name = "bookclerkd-auth"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "bookclerk-config",
+ "bookclerk-integrations",
+ "bookclerk-library",
+ "bookclerk-node-proto",
+ "bookclerk-player-api",
+ "bookclerk-plugin-abi",
+ "bookclerk-plugin-database-sqlite",
+ "bookclerk-plugin-host",
+ "bookclerk-plugin-manifest",
+ "bookclerk-source",
+ "bookclerkd-core",
+ "chrono",
+ "http-body-util",
+ "jsonwebtoken",
+ "openidconnect",
+ "qrcode",
+ "rand 0.10.4",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "totp-rs",
+ "tower",
+ "tracing",
+ "url",
+ "utoipa",
+ "utoipa-axum",
+ "uuid",
+ "webauthn-authenticator-rs",
+ "webauthn-rs",
+ "windows-sys 0.101.0",
+ "zeroize",
+]
 
 [[package]]
 name = "bookclerkd-core"

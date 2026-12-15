@@ -8,7 +8,62 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# Test-only helpers shared with the daemon's router tests (the signed-in
+# harness state and the mail notifier fixture; `test_support`). Never
+# enabled by product builds.
+test-support = ["bookclerkd-core/test-support", "bookclerk-library/test-support", "dep:tempfile", "dep:bookclerk-plugin-database-sqlite", "dep:bookclerk-source"]
+
 [dependencies]
+anyhow.workspace = true
+axum.workspace = true
+bookclerkd-core.workspace = true
+bookclerk-config.workspace = true
+bookclerk-integrations.workspace = true
+bookclerk-library.workspace = true
+bookclerk-node-proto.workspace = true
+bookclerk-player-api.workspace = true
+bookclerk-plugin-abi.workspace = true
+bookclerk-plugin-host.workspace = true
+bookclerk-plugin-manifest.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+jsonwebtoken.workspace = true
+openidconnect.workspace = true
+qrcode.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+totp-rs.workspace = true
+tracing.workspace = true
+url.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+uuid.workspace = true
+webauthn-rs.workspace = true
+zeroize.workspace = true
+tempfile = { workspace = true, optional = true }
+bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"], optional = true }
+bookclerk-source = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+bookclerkd-core = { workspace = true, features = ["test-support"] }
+bookclerk-library = { workspace = true, features = ["test-support"] }
+bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
+bookclerk-source.workspace = true
+http-body-util = "0.1"
+tempfile.workspace = true
+tower = { version = "0.5", features = ["util"] }
+# Software authenticator for the passkey ceremony tests; same release line
+# as webauthn-rs.
+webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
 
 [lints]
 workspace = true

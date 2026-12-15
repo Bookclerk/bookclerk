@@ -48,6 +48,22 @@ for host in bookclerk-cli bookclerkd bookclerk-plugin-host; do
   fi
 done
 
+# Test-only helpers (signed-in harness state, test signing keys, OIDC
+# failpoints) sit behind each crate's `test-support` feature. Shipped
+# binaries name it only under [dev-dependencies], so their normal and build
+# graphs never enable it.
+for host in bookclerkd bookclerk-cli bookclerk-desktop; do
+  tree="$(cargo tree -p "$host" -e features,normal,build --prefix none)"
+  hits="$(grep -E 'feature "test-support"' <<<"$tree" | sort -u || true)"
+  if [[ -n "$hits" ]]; then
+    echo "FAIL: $host enables test-support outside its dev-dependencies:" >&2
+    sed 's/^/  /' <<<"$hits" >&2
+    status=1
+  else
+    ok "$host builds without any test-support feature"
+  fi
+done
+
 if grep -RIn --include='*.rs' 'DirectNativeDiagnostic\|direct_native_diagnostic' \
   crates/bookclerk-cli/src crates/bookclerkd/src crates/bookclerkd-*/src >/dev/null 2>&1; then
   fail "product binaries mention DirectNativeDiagnostic"
@@ -186,7 +202,7 @@ else
   ok "event catalog keys loaded integrations on PluginKey"
 fi
 
-if grep -n 'plugin_id: plugin.manifest.id.clone()' crates/bookclerkd/src/oidc.rs >/dev/null; then
+if grep -n 'plugin_id: plugin.manifest.id.clone()' crates/bookclerkd-auth/src/oidc.rs >/dev/null; then
   fail "OIDC ownership still keys on the display alias"
 else
   ok "OIDC plugin-owned clients key on PluginKey"

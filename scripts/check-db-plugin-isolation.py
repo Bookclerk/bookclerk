@@ -281,6 +281,8 @@ UNPREFIXED_BOOKKEEPING_GLOBS = (
     "crates/bookclerk-db-exec/src/**/*.rs",
     "crates/bookclerk-db-guest/src/**/*.rs",
     "crates/bookclerk-plugin-abi/src/**/*.rs",
+    "crates/bookclerk-plugin-abi-sql/src/**/*.rs",
+    "crates/bookclerk-plugin-abi-wire/src/**/*.rs",
     "crates/bookclerk-plugin-host/src/**/*.rs",
     "crates/bookclerk-plugins/platform/database-*/src/**/*.rs",
     "crates/bookclerk-plugins/optional/database-*/src/**/*.rs",
@@ -408,6 +410,8 @@ SCHEMA_SPLIT_GLOBS = (
     "crates/bookclerk-db-guest/src/**/*.rs",
     "crates/bookclerk-plugin-host/src/**/*.rs",
     "crates/bookclerk-plugin-abi/src/**/*.rs",
+    "crates/bookclerk-plugin-abi-sql/src/**/*.rs",
+    "crates/bookclerk-plugin-abi-wire/src/**/*.rs",
 )
 
 SPLIT_SEMI = re.compile(r"""\.split\(\s*(['"]);\1\s*\)""")
