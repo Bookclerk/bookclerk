@@ -147,7 +147,7 @@ pub(crate) enum RadarPick {
 pub(crate) struct RadarAxis {
     /// What identifies the spoke: the interest's `ax_` id, stable across
     /// revisions of the caller's profile while the interest keeps it, or
-    /// for a genre spoke `genre:` and the genre in lower case.
+    /// for a genre spoke `genre:` and the genre's path in lower case.
     #[schema(example = "ax_3f9c1d2e4a")]
     id: String,
     /// The same as `id`: the fine interest whose numbers are given.
@@ -1183,8 +1183,8 @@ fn spokes(
             }
         }
         genre_axes.push(RadarAxis {
-            id: format!("genre:{}", rung.key),
-            interest: format!("genre:{}", rung.key),
+            id: format!("genre:{path}"),
+            interest: format!("genre:{path}"),
             interest_name: rung.label.clone(),
             interests: 0,
             name: rung.label.clone(),
@@ -1392,7 +1392,9 @@ pub(crate) async fn taste_radar(
     let book_genres = known
         .as_ref()
         .and_then(|book| book.genres.as_deref())
-        .or(request.genres.as_deref())
+        // The request's own genres only within the size a title sent
+        // alone may have (`fallback_title`).
+        .or(request.fallback_title().and(request.genres.as_deref()))
         .filter(|text| !text.trim().is_empty())
         .map(bookclerk_discover::narrowest_genres)
         .unwrap_or_default();
@@ -2062,7 +2064,7 @@ pub(crate) mod tests {
                 ("ax_2", RadarPick::Taste),
                 ("ax_5", RadarPick::Taste),
                 ("ax_6", RadarPick::Book),
-                ("genre:cyberpunk", RadarPick::Genre),
+                ("genre:science fiction > cyberpunk", RadarPick::Genre),
             ]
         );
         // Shares read on one scale: of the heaviest group's weight.

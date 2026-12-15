@@ -953,13 +953,14 @@ fn genre_path(parent: Option<&str>, key: &str) -> String {
 #[must_use]
 pub fn narrowest_genres(genres: &str) -> Vec<GenreRung> {
     let mut rungs: Vec<GenreRung> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for mut ladder in genre_ladders(genres) {
         let Some((label, key)) = ladder.pop() else {
             continue;
         };
         let above: Vec<String> = ladder.into_iter().map(|(_, key)| key).collect();
         let rung = GenreRung { label, key, above };
-        if !rungs.iter().any(|seen| seen.path() == rung.path()) {
+        if seen.insert(rung.path()) {
             rungs.push(rung);
         }
     }
@@ -986,11 +987,12 @@ impl GenreRung {
 #[must_use]
 pub fn genre_paths(genres: &str) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for ladder in genre_ladders(genres) {
         let mut parent: Option<&str> = None;
         for (_, key) in &ladder {
             let path = genre_path(parent, key);
-            if !paths.contains(&path) {
+            if seen.insert(path.clone()) {
                 paths.push(path);
             }
             parent = Some(key);

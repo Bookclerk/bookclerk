@@ -1714,8 +1714,8 @@ the book's own genres. Up to six are picked for the book (`picked`):
    the interest it ranks by on the shelves, then interests that carry
    its genres where it sits inside their fit.
 3. Then up to two of the book's narrowest genres that no interest
-   carries are spokes of their own (`genre`, id `genre:` and the genre
-   in lower case). The book sits on such a spoke in full (`position` and
+   carries are spokes of their own (`genre`, id `genre:` and the genre's
+   path in lower case, such as `genre:science fiction > cyberpunk`). The book sits on such a spoke in full (`position` and
    `score` 1), and its share is how much of the caller's taste carries
    the genre, other than the book itself, often none, so a book of a
    kind the reader does not hold shows the gap. It has no examples, adds

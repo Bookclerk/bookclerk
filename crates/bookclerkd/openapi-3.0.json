@@ -82944,7 +82944,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "What identifies the spoke: the interest's `ax_` id, stable across\nrevisions of the caller's profile while the interest keeps it, or\nfor a genre spoke `genre:` and the genre in lower case.",
+            "description": "What identifies the spoke: the interest's `ax_` id, stable across\nrevisions of the caller's profile while the interest keeps it, or\nfor a genre spoke `genre:` and the genre's path in lower case.",
             "example": "ax_3f9c1d2e4a"
           },
           "interest": {
