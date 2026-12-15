@@ -34,16 +34,25 @@ export interface LinkCallbackPageProps {
  * got no answer can offer Try again; any answer ends the pending link.
  */
 export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
-  const [phase, setPhase] = useState<Phase>({ kind: "working" });
+  // Read once, before the effect below takes it out of the address bar,
+  // and kept in memory only, for Try again.
+  const [pending] = useState<LinkCallback | null>(() => parseLinkCallback(window.location.search));
+  const [phase, setPhase] = useState<Phase>(() =>
+    pending
+      ? { kind: "working" }
+      : {
+          kind: "failed",
+          message:
+            "This page has nothing to finish. Start again from Linked libraries in Settings → Account.",
+          retry: false,
+        },
+  );
   // One redeem per page load (StrictMode runs effects twice).
   const sent = useRef(false);
-  // The callback, kept for Try again.
-  const pending = useRef<LinkCallback | null>(null);
   // Set once a try got no answer: the daemon may have linked it then.
   const unanswered = useRef(false);
 
   const redeem = useCallback((callback: LinkCallback) => {
-    setPhase({ kind: "working" });
     void finishLibraryLink(callback)
       .then((library) => setPhase({ kind: "linked", library: library.name }))
       .catch((err: unknown) => {
@@ -65,20 +74,9 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
   useEffect(() => {
     if (sent.current) return;
     sent.current = true;
-    const callback = parseLinkCallback(window.location.search);
     window.history.replaceState(null, "", window.location.pathname);
-    if (!callback) {
-      setPhase({
-        kind: "failed",
-        message:
-          "This page has nothing to finish. Start again from Linked libraries in Settings → Account.",
-        retry: false,
-      });
-      return;
-    }
-    pending.current = callback;
-    redeem(callback);
-  }, [redeem]);
+    if (pending) redeem(pending);
+  }, [pending, redeem]);
 
   if (phase.kind === "working") {
     return (
@@ -95,11 +93,14 @@ export function LinkCallbackPage({ onOpenAccount }: LinkCallbackPageProps) {
         lead={phase.message}
       >
         <div className="flex gap-2">
-          {phase.retry && pending.current ? (
+          {phase.retry && pending ? (
             <Button
               type="button"
               onClick={() => {
-                if (pending.current) redeem(pending.current);
+                if (pending) {
+                  setPhase({ kind: "working" });
+                  redeem(pending);
+                }
               }}
             >
               Try again
