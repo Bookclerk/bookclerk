@@ -791,7 +791,7 @@ PROVISION_GRANT_KINDS: tuple[str, ...] = ("none", "apiToken", "oauthAccessToken"
 Ordinal-ordered ``ProvisionGrantKind`` wire names (index = Cap'n Proto ordinal).
 """
 
-OBSERVABILITY_SIGNALS: tuple[str, ...] = ("logs", "traces", "metrics", "dataPoints")
+OBSERVABILITY_SIGNALS: tuple[str, ...] = ("logs", "traces", "metrics", "dataPoints", "tail")
 """One of the three observability signals, as Cloudflare Workers
 Observability separates them.
 

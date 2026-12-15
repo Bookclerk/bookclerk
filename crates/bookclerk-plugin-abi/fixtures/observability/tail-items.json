@@ -1,0 +1,328 @@
+{
+  "_comment": "Tail batch bodies every SDK reads alike: `valid` bodies parse to `items` (missing logs, exceptions and truncated filled in, unknown fields dropped); `invalid` bodies are refused.",
+  "valid": [
+    {
+      "name": "request with logs and an exception",
+      "body": [
+        {
+          "scriptName": "bookclerkd",
+          "event": {
+            "kind": "request",
+            "method": "GET",
+            "route": "/api/library/books/{id}",
+            "status": 500
+          },
+          "eventTimestamp": 1765800000000,
+          "wallTimeMs": 12,
+          "outcome": "exception",
+          "logs": [
+            {
+              "timestamp": 1765800000003,
+              "level": "ERROR",
+              "message": "lookup failed",
+              "fields": {
+                "book": "b1",
+                "attempt": 2
+              }
+            }
+          ],
+          "exceptions": [
+            {
+              "timestamp": 1765800000012,
+              "name": "DbError",
+              "message": "database is locked"
+            }
+          ],
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+          "spanId": "00f067aa0ba902b7",
+          "truncated": true
+        }
+      ],
+      "items": [
+        {
+          "scriptName": "bookclerkd",
+          "event": {
+            "kind": "request",
+            "method": "GET",
+            "route": "/api/library/books/{id}",
+            "status": 500
+          },
+          "eventTimestamp": 1765800000000,
+          "wallTimeMs": 12,
+          "outcome": "exception",
+          "logs": [
+            {
+              "timestamp": 1765800000003,
+              "level": "ERROR",
+              "message": "lookup failed",
+              "fields": {
+                "book": "b1",
+                "attempt": 2
+              }
+            }
+          ],
+          "exceptions": [
+            {
+              "timestamp": 1765800000012,
+              "name": "DbError",
+              "message": "database is locked"
+            }
+          ],
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+          "spanId": "00f067aa0ba902b7",
+          "truncated": true
+        }
+      ]
+    },
+    {
+      "name": "plugin call with defaults",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored"
+        }
+      ],
+      "items": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "logs": [],
+          "exceptions": [],
+          "truncated": false
+        }
+      ]
+    },
+    {
+      "name": "empty batch",
+      "body": [],
+      "items": []
+    }
+  ],
+  "invalid": [
+    {
+      "name": "not an array",
+      "body": {
+        "items": []
+      }
+    },
+    {
+      "name": "unknown kind",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "cron"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored"
+        }
+      ]
+    },
+    {
+      "name": "unknown outcome",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "exceededCpu",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored"
+        }
+      ]
+    },
+    {
+      "name": "missing span id",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "extra": "ignored"
+        }
+      ]
+    },
+    {
+      "name": "negative time",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": -1,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored"
+        }
+      ]
+    },
+    {
+      "name": "fractional wall time",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 1.5,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored"
+        }
+      ]
+    },
+    {
+      "name": "status out of range",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "request",
+            "status": 70000
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored"
+        }
+      ]
+    },
+    {
+      "name": "log without message",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored",
+          "logs": [
+            {
+              "timestamp": 1,
+              "level": "INFO"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "exception without name",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored",
+          "exceptions": [
+            {
+              "timestamp": 1,
+              "message": "x"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "text truncated flag",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored",
+          "truncated": "yes"
+        }
+      ]
+    },
+    {
+      "name": "null logs",
+      "body": [
+        {
+          "scriptName": "loki",
+          "event": {
+            "kind": "pluginCall",
+            "plugin": "loki",
+            "rpcMethod": "logs"
+          },
+          "eventTimestamp": 1765800001000,
+          "wallTimeMs": 3,
+          "outcome": "ok",
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4737",
+          "spanId": "00f067aa0ba902b8",
+          "extra": "ignored",
+          "logs": null
+        }
+      ]
+    }
+  ]
+}

@@ -1034,3 +1034,85 @@ async fn dataset_points_reach_a_local_store_as_written() {
     );
     pipeline.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_tail_consumer_gets_each_unit_of_work_with_its_logs_unsampled() {
+    use opentelemetry::KeyValue;
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    // Head sampling drops every trace; a tail consumer still sees them all.
+    let tail_plan = plan_for(
+        r#"{"enabled":true,"head_sampling_rate":0,"tail_consumers":[{"service":"sink"}]}"#,
+        vec![ObservabilitySignalKind::Tail],
+        64 * 1024,
+        4096,
+    );
+    assert!(tail_plan.sends_tail() && !tail_plan.sends_logs());
+    pipeline.apply(tail_plan);
+    assert!(pipeline.wants_spans());
+    assert!(pipeline.wants_log(&Level::INFO, "bookclerk::test"));
+    assert!(!pipeline.wants_log(&Level::DEBUG, "bookclerk::test"));
+    let job = crate::metrics::tests::finished("job", vec![KeyValue::new("job_kind", "scan")]);
+    let mut logged = line(1, "scanning");
+    logged.trace_id = Some(job.span_context.trace_id().to_bytes());
+    logged.span_id = Some(job.span_context.span_id().to_bytes());
+    pipeline.log(logged);
+    pipeline.span(job);
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    let tail = batches_of(&script, ObservabilitySignal::Tail);
+    assert_eq!(tail.len(), 1);
+    assert_eq!(tail[0].encoding, ObservabilityEncoding::Records);
+    assert_eq!(tail[0].record_count, 1);
+    let items: Vec<bookclerk_plugin_abi::tail::TailItem> =
+        serde_json::from_slice(&tail[0].body).unwrap();
+    assert_eq!(items[0].event.job_kind.as_deref(), Some("scan"));
+    assert_eq!(items[0].logs[0].message, "scanning");
+    // No logs lane: nothing else was sent.
+    assert!(batches_of(&script, ObservabilitySignal::Logs).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn tail_items_batch_as_one_json_array_and_oversized_ones_are_dropped() {
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    pipeline.apply(plan_for(
+        r#"{"enabled":true,"tail_consumers":[{"service":"sink"}]}"#,
+        vec![ObservabilitySignalKind::Tail],
+        64 * 1024,
+        1024,
+    ));
+    pipeline.span(crate::metrics::tests::finished("job", vec![]));
+    pipeline.span(crate::metrics::tests::finished("event.deliver", vec![]));
+    // A route too long for any item of 1 KiB.
+    pipeline.span(crate::metrics::tests::finished(
+        "http.request",
+        vec![opentelemetry::KeyValue::new("route", "r".repeat(2048))],
+    ));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    let tail = batches_of(&script, ObservabilitySignal::Tail);
+    assert_eq!(tail.len(), 1);
+    let items: Vec<serde_json::Value> = serde_json::from_slice(&tail[0].body).unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(dropped_total(&pipeline), 1);
+    // The consumer goes away: what was held is dropped.
+    pipeline.apply(plan(1, ObservabilityEncodingKind::OtlpJson));
+    assert_eq!(pipeline.inner.tail.held_bytes(), 0);
+}
+
+#[test]
+fn the_tail_signal_maps_to_the_abi() {
+    assert_eq!(
+        abi_signal(ObservabilitySignalKind::Tail),
+        ObservabilitySignal::Tail
+    );
+    assert_eq!(
+        abi_signal(ObservabilitySignalKind::DataPoints),
+        ObservabilitySignal::DataPoints
+    );
+}

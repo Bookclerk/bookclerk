@@ -763,6 +763,15 @@ pub trait ObservabilityDestination {
     async fn data_points(&self, _batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
         Err(PluginError::unsupported("dataPoints"))
     }
+
+    /// Receives one batch of tail items: a JSON array in which each item is
+    /// one finished unit of work (a request, job, event delivery, pass or
+    /// plugin call) with the logs and exceptions recorded while it ran
+    /// ([`crate::tail::TailItem`]). Only destinations the library's
+    /// `tail_consumers` name receive it; others keep this default.
+    async fn tail(&self, _batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+        Err(PluginError::unsupported("tail"))
+    }
 }
 
 /// Host-served inbound webhooks granted on [`Bindings::webhooks`].

@@ -2177,6 +2177,9 @@ pub enum ObservabilitySignal {
     /// Plugins' custom data points as written (`\[\[metrics.datasets\]\]`),
     /// unaggregated, for a local store (`\[observability\] store = true`).
     DataPoints,
+    /// Finished units of work with the logs and exceptions recorded while
+    /// they ran, for a tail consumer (Cloudflare's Tail Workers).
+    Tail,
 }
 
 impl ObservabilitySignal {
@@ -2188,6 +2191,7 @@ impl ObservabilitySignal {
             Self::Traces => "traces",
             Self::Metrics => "metrics",
             Self::DataPoints => "dataPoints",
+            Self::Tail => "tail",
         }
     }
 
@@ -2199,6 +2203,7 @@ impl ObservabilitySignal {
             "traces" => Some(Self::Traces),
             "metrics" => Some(Self::Metrics),
             "dataPoints" => Some(Self::DataPoints),
+            "tail" => Some(Self::Tail),
             _ => None,
         }
     }
@@ -2211,6 +2216,7 @@ impl From<ObservabilitySignal> for plugin_capnp::ObservabilitySignal {
             ObservabilitySignal::Traces => Self::Traces,
             ObservabilitySignal::Metrics => Self::Metrics,
             ObservabilitySignal::DataPoints => Self::DataPoints,
+            ObservabilitySignal::Tail => Self::Tail,
         }
     }
 }
@@ -2222,6 +2228,7 @@ impl From<plugin_capnp::ObservabilitySignal> for ObservabilitySignal {
             plugin_capnp::ObservabilitySignal::Traces => Self::Traces,
             plugin_capnp::ObservabilitySignal::Metrics => Self::Metrics,
             plugin_capnp::ObservabilitySignal::DataPoints => Self::DataPoints,
+            plugin_capnp::ObservabilitySignal::Tail => Self::Tail,
         }
     }
 }
@@ -5865,7 +5872,9 @@ pub struct ObservabilityBatch {
     pub encoding: ObservabilityEncoding,
     /// One OTLP export request (`ExportLogsServiceRequest`,
     /// `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-    /// `encoding`, or a records document for `records`, already redacted. At most `maxObservabilityBatchBytes`.
+    /// `encoding`, or a records document for `records`, or for `tail` a JSON
+    /// array of tail items whatever the encoding; already redacted. At most
+    /// `maxObservabilityBatchBytes`.
     #[serde(default, with = "crate::json_bytes::b64")]
     pub body: Vec<u8>,
     /// Log records, spans or metric data points in `body`.

@@ -234,6 +234,16 @@ export type {
 } from "./queue-feed.js";
 export type { FetchStorePage, StorePage } from "./scan-page.js";
 export type { OtlpPartialSuccess } from "./otlp.js";
+export { MAX_TAIL_ITEM_LOGS, TAIL_HOST_SCRIPT_NAME, parseTailItems } from "./tail.js";
+export type {
+  TailEvent,
+  TailEventKind,
+  TailException,
+  TailItem,
+  TailLog,
+  TailOutcome,
+  TailValue,
+} from "./tail.js";
 export type {
   GelfMessage,
   GelfOptions,

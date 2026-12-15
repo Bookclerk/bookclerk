@@ -61,6 +61,13 @@ pub struct ObservabilitySettingsV1 {
     /// The metrics signal.
     #[serde(default)]
     pub metrics: MetricsSettings,
+    /// Tail consumers, as Wrangler's `tail_consumers`: destinations that
+    /// receive every finished unit of work with the logs and exceptions
+    /// recorded while it ran. Head sampling does not apply; the logs level
+    /// filter does.
+    #[serde(default)]
+    #[schema(example = json!([{"service": "tail"}]))]
+    pub tail_consumers: Vec<TailConsumer>,
     /// Per-destination options, keyed by destination name. A destination
     /// with no entry uses [`DestinationOptions::default`].
     #[serde(default, deserialize_with = "unique_keys")]
@@ -76,9 +83,20 @@ impl Default for ObservabilitySettingsV1 {
             logs: LogsSettings::default(),
             traces: TracesSettings::default(),
             metrics: MetricsSettings::default(),
+            tail_consumers: Vec::new(),
             destinations: BTreeMap::new(),
         }
     }
+}
+
+/// One tail consumer (`tail_consumers` entry), shaped as Wrangler's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TailConsumer {
+    /// The destination name of the instance that receives the items; its
+    /// plugin must carry the `tail` signal.
+    #[schema(example = "tail")]
+    pub service: String,
 }
 
 /// The logs signal: invocation logs, custom logs and errors.
@@ -467,6 +485,10 @@ impl ObservabilitySettingsV1 {
                 .iter()
                 .map(MetricsDestination::name),
         )?;
+        check_names(
+            "tail_consumers",
+            self.tail_consumers.iter().map(|c| c.service.as_str()),
+        )?;
         if self.destinations.len() > MAX_DESTINATION_OPTIONS {
             return Err(InvalidSettings(format!(
                 "destinations holds more than {MAX_DESTINATION_OPTIONS} entries"
@@ -520,6 +542,7 @@ impl ObservabilitySettingsV1 {
                     .iter()
                     .map(MetricsDestination::name),
             )
+            .chain(self.tail_consumers.iter().map(|c| c.service.as_str()))
             .collect()
     }
 }
@@ -608,6 +631,12 @@ pub fn check_destinations(
                 .destinations
                 .iter()
                 .map(|d| (d.name(), Signal::Metrics)),
+        )
+        .chain(
+            settings
+                .tail_consumers
+                .iter()
+                .map(|c| (c.service.as_str(), Signal::Tail)),
         );
     for (name, signal) in routes {
         if installed.ambiguous.contains(name) {
@@ -652,6 +681,7 @@ pub const SETTING_KEYS: &[&str] = &[
     "metrics.datasets",
     "metrics.persist",
     "metrics.destinations",
+    "tail_consumers",
 ];
 
 impl ObservabilitySettingsV1 {
@@ -724,6 +754,12 @@ impl ObservabilitySettingsV1 {
                         None => Ok(MetricsDestination::Name(entry)),
                     })
                     .collect::<Result<_, _>>()?;
+            }
+            "tail_consumers" => {
+                self.tail_consumers = list(value)
+                    .into_iter()
+                    .map(|service| TailConsumer { service })
+                    .collect();
             }
             _ => return self.set_destination_key(key, value),
         }
@@ -1093,6 +1129,16 @@ mod tests {
             .unwrap_err()
             .0
             .contains("`datadog`"));
+        let tail: ObservabilitySettingsV1 =
+            serde_json::from_str(r#"{"tail_consumers":[{"service":"loki"}]}"#).unwrap();
+        assert!(check_destinations(&tail, &installed)
+            .unwrap_err()
+            .0
+            .contains("does not carry tail"));
+        let tail: ObservabilitySettingsV1 =
+            serde_json::from_str(r#"{"tail_consumers":[{"service":"otlp"}]}"#).unwrap();
+        check_destinations(&tail, &installed).unwrap();
+        assert!(tail.referenced_destinations().contains("otlp"));
         assert_eq!(destination_name("", "otlp"), "otlp");
         assert_eq!(destination_name("Grafana Cloud", "otlp"), "Grafana Cloud");
     }
@@ -1216,6 +1262,22 @@ mod tests {
             .collect();
         assert!(settings.validate().unwrap_err().0.contains("more than"));
         settings.logs.destinations.clear();
+        settings.set_key("tail_consumers", "tail, tail").unwrap();
+        assert!(settings
+            .validate()
+            .unwrap_err()
+            .0
+            .contains("tail_consumers"));
+        settings.set_key("tail_consumers", "tail").unwrap();
+        assert_eq!(
+            settings.tail_consumers,
+            [TailConsumer {
+                service: "tail".into()
+            }]
+        );
+        settings.validate().unwrap();
+        settings.set_key("tail_consumers", "").unwrap();
+        assert!(settings.tail_consumers.is_empty());
         settings
             .set_key("destinations.x.environment", "a\nb")
             .unwrap();
@@ -1238,6 +1300,8 @@ mod tests {
             br#"{"logs":[]}"#,
             br#"{"destinations":{"a":[]}}"#,
             br#"{"metrics":{"destinations":[["a"]]}}"#,
+            br#"{"tail_consumers":[{"service":"a","environment":"b"}]}"#,
+            br#"{"tail_consumers":["a"]}"#,
         ] {
             assert!(
                 parse_settings(body).is_err(),

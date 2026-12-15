@@ -137,6 +137,7 @@ def test_entrypoint_methods() -> None:
         "query",
         "hotRows",
         "dataPoints",
+        "tail",
     )
 
 

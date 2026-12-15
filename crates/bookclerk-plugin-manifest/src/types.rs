@@ -424,11 +424,20 @@ pub enum ObservabilitySignalKind {
     /// Plugins' custom data points as written (`[[metrics.datasets]]`),
     /// unaggregated; only a local store (`store = true`) carries them.
     DataPoints,
+    /// Finished units of work with their logs and exceptions, for a tail
+    /// consumer (the settings' `tail_consumers`); never a local store.
+    Tail,
 }
 
 impl ObservabilitySignalKind {
     /// Every signal, in the order the settings document lists them.
-    pub const ALL: [Self; 4] = [Self::Logs, Self::Traces, Self::Metrics, Self::DataPoints];
+    pub const ALL: [Self; 5] = [
+        Self::Logs,
+        Self::Traces,
+        Self::Metrics,
+        Self::DataPoints,
+        Self::Tail,
+    ];
 
     /// The `plugin.toml` and settings spelling.
     #[must_use]
@@ -438,6 +447,7 @@ impl ObservabilitySignalKind {
             Self::Traces => "traces",
             Self::Metrics => "metrics",
             Self::DataPoints => "data_points",
+            Self::Tail => "tail",
         }
     }
 }
@@ -3366,6 +3376,11 @@ impl PluginManifest {
         if !table.store && table.sends(ObservabilitySignalKind::DataPoints) {
             return Err(Error::message(
                 "plugin.toml: only an observability store (`store = true`) takes `data_points`",
+            ));
+        }
+        if table.store && table.sends(ObservabilitySignalKind::Tail) {
+            return Err(Error::message(
+                "plugin.toml: an observability store does not take `tail`",
             ));
         }
         Ok(())

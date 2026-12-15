@@ -74565,6 +74565,18 @@
             ],
             "description": "The metrics signal."
           },
+          "tail_consumers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TailConsumer"
+            },
+            "description": "Tail consumers, as Wrangler's `tail_consumers`: destinations that\nreceive every finished unit of work with the logs and exceptions\nrecorded while it ran. Head sampling does not apply; the logs level\nfilter does.",
+            "example": [
+              {
+                "service": "tail"
+              }
+            ]
+          },
           "destinations": {
             "type": "object",
             "description": "Per-destination options, keyed by destination name. A destination\nwith no entry uses [`DestinationOptions::default`].",
@@ -87261,6 +87273,21 @@
             "description": "One outcome per entry, in the order sent."
           }
         }
+      },
+      "TailConsumer": {
+        "type": "object",
+        "description": "One tail consumer (`tail_consumers` entry), shaped as Wrangler's.",
+        "required": [
+          "service"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "description": "The destination name of the instance that receives the items; its\nplugin must carry the `tail` signal.",
+            "example": "tail"
+          }
+        },
+        "additionalProperties": false
       },
       "TasteChart": {
         "type": "string",

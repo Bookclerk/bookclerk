@@ -597,7 +597,7 @@ var NOTIFY_CHECK_OUTCOMES = ["passed", "warning", "failed", "skipped"];
 var AI_TASKS = ["textEmbeddings"];
 var AI_TEXT_ROLES = ["document", "query"];
 var PROVISION_GRANT_KINDS = ["none", "apiToken", "oauthAccessToken"];
-var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints"];
+var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints", "tail"];
 var OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf", "records"];
 var METRICS_TEMPORALITYS = ["cumulative", "delta"];
 var DB_TYPES = ["unspecified", "bool", "int64", "float64", "text", "bytes"];
@@ -11151,6 +11151,34 @@ var ObservabilityDestinationDataPointsResultsCodec = {
     };
   }
 };
+var ObservabilityDestinationTailParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationTailResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var WebhookHandlerDeliveredParamsCodec = {
   dataWords: 0,
   pointerCount: 1,
@@ -16502,6 +16530,7 @@ var METHODS = {
     traces: observabilitySpec("traces", ObservabilityDestinationTracesParamsCodec, ObservabilityDestinationTracesResultsCodec),
     metrics: observabilitySpec("metrics", ObservabilityDestinationMetricsParamsCodec, ObservabilityDestinationMetricsResultsCodec),
     dataPoints: observabilitySpec("dataPoints", ObservabilityDestinationDataPointsParamsCodec, ObservabilityDestinationDataPointsResultsCodec),
+    tail: observabilitySpec("tail", ObservabilityDestinationTailParamsCodec, ObservabilityDestinationTailResultsCodec),
     query: spec({
       params: ObservabilityDestinationQueryParamsCodec,
       results: ObservabilityDestinationQueryResultsCodec,
@@ -19750,7 +19779,8 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
     "metrics",
     "query",
     "hotRows",
-    "dataPoints"
+    "dataPoints",
+    "tail"
   ]);
   /**
    * Reports whether the platform can be reached with the current settings.
@@ -19825,6 +19855,20 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
    */
   dataPoints(_batch) {
     return Promise.reject(unsupported("dataPoints"));
+  }
+  /**
+   * Receives one batch of tail items, for a tail consumer (a destination
+   * the library's `tail_consumers` names): the body is a JSON array in
+   * which each item is one finished request, job, event delivery, pass or
+   * plugin call with its logs and exceptions; read it with
+   * `parseTailItems`. Other destinations keep this default, which answers
+   * `unsupported`.
+   *
+   * @param _batch - The items and their attempt.
+   * @returns What became of the batch.
+   */
+  tail(_batch) {
+    return Promise.reject(unsupported("tail"));
   }
 };
 var observabilityOutcome = Object.freeze({
@@ -22070,6 +22114,120 @@ function cutUtf8(text2, max) {
   return UTF85.decode(bytes.subarray(0, end));
 }
 
+// dist/tail.js
+var TAIL_HOST_SCRIPT_NAME = "bookclerkd";
+var MAX_TAIL_ITEM_LOGS = 1e3;
+var KINDS2 = /* @__PURE__ */ new Set(["request", "job", "event", "scheduled", "pluginCall"]);
+var OUTCOMES = /* @__PURE__ */ new Set(["ok", "exception", "exceededDeadline", "canceled"]);
+var EVENT_TEXT = [
+  "method",
+  "route",
+  "jobKind",
+  "eventType",
+  "service",
+  "plugin",
+  "rpcMethod"
+];
+var UTF86 = new TextDecoder("utf-8", { ignoreBOM: true });
+function isObject2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isCount2(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+function parseTailItems(body) {
+  if (body.length > MAX_OBSERVABILITY_BATCH_BYTES) {
+    throw new Error("tail: the body is larger than a batch may be");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(UTF86.decode(body));
+  } catch {
+    throw new Error("tail: the body is not JSON");
+  }
+  if (!Array.isArray(parsed))
+    throw new Error("tail: the body is not an array");
+  return parsed.map((item, index) => parseItem(item, index));
+}
+function parseItem(value, index) {
+  const bad = (field) => new Error(`tail: item ${index} has a bad \`${field}\``);
+  if (!isObject2(value))
+    throw bad("item");
+  const text2 = (field) => {
+    const got = value[field];
+    if (typeof got !== "string")
+      throw bad(field);
+    return got;
+  };
+  const count = (field) => {
+    const got = value[field];
+    if (!isCount2(got))
+      throw bad(field);
+    return got;
+  };
+  const event = value["event"];
+  if (!isObject2(event) || typeof event["kind"] !== "string" || !KINDS2.has(event["kind"])) {
+    throw bad("event");
+  }
+  const parsedEvent = { kind: event["kind"] };
+  for (const field of EVENT_TEXT) {
+    const got = event[field];
+    if (got === void 0 || got === null)
+      continue;
+    if (typeof got !== "string")
+      throw bad(`event.${field}`);
+    parsedEvent[field] = got;
+  }
+  const status = event["status"];
+  if (status !== void 0 && status !== null) {
+    if (!isCount2(status) || status > 65535)
+      throw bad("event.status");
+    parsedEvent.status = status;
+  }
+  const outcome = value["outcome"];
+  if (typeof outcome !== "string" || !OUTCOMES.has(outcome))
+    throw bad("outcome");
+  const logs = value["logs"] === void 0 ? [] : value["logs"];
+  if (!Array.isArray(logs))
+    throw bad("logs");
+  const exceptions = value["exceptions"] === void 0 ? [] : value["exceptions"];
+  if (!Array.isArray(exceptions))
+    throw bad("exceptions");
+  const truncated = value["truncated"] === void 0 ? false : value["truncated"];
+  if (typeof truncated !== "boolean")
+    throw bad("truncated");
+  return {
+    scriptName: text2("scriptName"),
+    event: parsedEvent,
+    eventTimestamp: count("eventTimestamp"),
+    wallTimeMs: count("wallTimeMs"),
+    outcome,
+    logs: logs.map((line) => {
+      if (!isObject2(line) || !isCount2(line["timestamp"]) || typeof line["level"] !== "string" || typeof line["message"] !== "string") {
+        throw bad("logs");
+      }
+      const fields = line["fields"] === void 0 ? {} : line["fields"];
+      if (!isObject2(fields))
+        throw bad("logs");
+      return {
+        timestamp: line["timestamp"],
+        level: line["level"],
+        message: line["message"],
+        fields
+      };
+    }),
+    exceptions: exceptions.map((error) => {
+      if (!isObject2(error) || !isCount2(error["timestamp"]) || typeof error["name"] !== "string" || typeof error["message"] !== "string") {
+        throw bad("exceptions");
+      }
+      return { timestamp: error["timestamp"], name: error["name"], message: error["message"] };
+    }),
+    traceId: text2("traceId"),
+    spanId: text2("spanId"),
+    truncated
+  };
+}
+
 // dist/scan-delta.js
 var SCAN_STATE_BINDING = "SCAN_STATE";
 var SCAN_DELTA_RETENTION_SECONDS = 21 * 24 * 60 * 60;
@@ -22077,7 +22235,7 @@ var LAYOUT = "hd1";
 var FINGERPRINT_DOMAIN = "bookclerk-scan-delta-fingerprint-v1\0";
 var GENERATION_DOMAIN = "bookclerk-scan-delta-generation-v1\0";
 var KEY_DOMAIN = "bookclerk-scan-delta-key-v1\0";
-var UTF86 = new TextEncoder();
+var UTF87 = new TextEncoder();
 function scanDeltaMigrations() {
   return [
     {
@@ -22124,7 +22282,7 @@ var ScanDelta = class _ScanDelta {
    */
   static async open(db, params) {
     const base = params.syncToken === "" ? void 0 : parseScanDeltaToken(params.syncToken);
-    const delta = new _ScanDelta(db, await scanDeltaKey(UTF86.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
+    const delta = new _ScanDelta(db, await scanDeltaKey(UTF87.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
     if (db === void 0) {
       if (base !== void 0)
         throw staleToken();
@@ -22153,7 +22311,7 @@ var ScanDelta = class _ScanDelta {
     const db = this.db;
     if (db === void 0)
       return { books, removed: [], syncToken: "", complete: last };
-    const pageKey = await scanDeltaKey(UTF86.encode(storeCursor));
+    const pageKey = await scanDeltaKey(UTF87.encode(storeCursor));
     const inserts = [];
     for (const book of books) {
       inserts.push(db.prepare("INSERT OR IGNORE INTO scan_delta_titles (account, generation, page, product_id, fingerprint) VALUES (?, ?, ?, ?, ?)").bind(text(this.account), text(this.generation), text(pageKey), text(book.productId), int(await scanBookFingerprint(book))).asRun());
@@ -22260,15 +22418,15 @@ function parseScanDeltaToken(token) {
   return match[1];
 }
 async function scanDeltaGeneration(accountId, syncToken) {
-  const digest = await sha256(concat(UTF86.encode(GENERATION_DOMAIN), UTF86.encode(accountId), new Uint8Array([0]), UTF86.encode(syncToken)));
+  const digest = await sha256(concat(UTF87.encode(GENERATION_DOMAIN), UTF87.encode(accountId), new Uint8Array([0]), UTF87.encode(syncToken)));
   return hex(digest.subarray(0, 16));
 }
 async function scanDeltaKey(raw) {
-  const digest = await sha256(concat(UTF86.encode(KEY_DOMAIN), raw));
+  const digest = await sha256(concat(UTF87.encode(KEY_DOMAIN), raw));
   return hex(digest.subarray(0, 8));
 }
 async function scanBookFingerprint(book) {
-  const digest = await sha256(concat(UTF86.encode(FINGERPRINT_DOMAIN), UTF86.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
+  const digest = await sha256(concat(UTF87.encode(FINGERPRINT_DOMAIN), UTF87.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
   return new DataView(digest.buffer, digest.byteOffset, 8).getBigInt64(0, false);
 }
 async function sha256(bytes) {
@@ -22344,7 +22502,7 @@ var WS = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u2
 var WS_RUN = new RegExp(`[${WS}]+`, "u");
 var WS_EDGES = new RegExp(`^[${WS}]+|[${WS}]+$`, "gu");
 var WS_OR_CONTROL = new RegExp(`[${WS}\\p{Cc}]`, "u");
-var UTF87 = new TextEncoder();
+var UTF88 = new TextEncoder();
 function decodeHtmlEntities(raw) {
   if (!raw.includes("&"))
     return raw;
@@ -22530,7 +22688,7 @@ function normalizeLanguage(raw) {
   const named2 = LANGUAGE_NAMES.get(primary);
   if (named2 !== void 0)
     return named2;
-  const bytes = UTF87.encode(primary).length;
+  const bytes = UTF88.encode(primary).length;
   return bytes === 2 || bytes === 3 ? primary : void 0;
 }
 var DEFAULT_PREFERRED_LANGUAGE = "en";
@@ -24363,6 +24521,7 @@ export {
   MAX_PLUGIN_MIGRATION_TOTAL_OPS,
   MAX_SCALAR_BYTES,
   MAX_STREAM_WINDOW_BYTES,
+  MAX_TAIL_ITEM_LOGS,
   MAX_TCP_FRAME_PAYLOAD,
   MAX_TLS_FAILURE_REASON_BYTES,
   MAX_WRITE_KEY_BYTES,
@@ -24405,6 +24564,7 @@ export {
   Source,
   StorageEntrypoint,
   StorefrontEntrypoint,
+  TAIL_HOST_SCRIPT_NAME,
   TRIGGER_FAMILIES,
   WriteChunksError,
   abridgementFromFlag,
@@ -24480,6 +24640,7 @@ export {
   parseRecords,
   parseRetryAfter,
   parseSelector,
+  parseTailItems,
   parseTcpAddress,
   provisioned,
   queueBatchResults,

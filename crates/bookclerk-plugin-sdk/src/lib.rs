@@ -61,6 +61,7 @@ pub mod records;
 pub mod resume;
 mod scan_page;
 pub mod sockets;
+pub mod tail;
 pub mod workerd;
 
 pub use bookclerk_plugin_abi::genre_labels;

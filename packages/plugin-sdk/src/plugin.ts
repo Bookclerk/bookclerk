@@ -4159,6 +4159,7 @@ export class ObservabilityDestinationEntrypoint<
     "query",
     "hotRows",
     "dataPoints",
+    "tail",
   ]);
 
   /**
@@ -4234,6 +4235,20 @@ export class ObservabilityDestinationEntrypoint<
    */
   dataPoints(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
     return Promise.reject(unsupported("dataPoints"));
+  }
+  /**
+   * Receives one batch of tail items, for a tail consumer (a destination
+   * the library's `tail_consumers` names): the body is a JSON array in
+   * which each item is one finished request, job, event delivery, pass or
+   * plugin call with its logs and exceptions; read it with
+   * `parseTailItems`. Other destinations keep this default, which answers
+   * `unsupported`.
+   *
+   * @param _batch - The items and their attempt.
+   * @returns What became of the batch.
+   */
+  tail(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
+    return Promise.reject(unsupported("tail"));
   }
 }
 
