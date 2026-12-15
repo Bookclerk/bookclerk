@@ -16,7 +16,7 @@ import {
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
 
-import { credentialChain } from "./credentials.ts";
+import { credentialChain } from "@bookclerk/bucket-store/aws-credentials";
 import { fnv1a64Hex } from "@bookclerk/bucket-store/hash";
 import { parseS3Event } from "./s3-events.ts";
 import { SqsQueue, parseQueueUrl } from "./sqs.ts";
@@ -144,6 +144,7 @@ export function destinationFrom(env: Env, fetcher: Fetcher = isolateFetch): Obje
     hostEnv: env.HOST_ENV ?? {},
     hostFiles: env.HOST_FILES ?? {},
     fetch: fetcher,
+    label: "s3 destination",
   });
   // A custom endpoint is always addressed path style: its network grant
   // is exactly the host the setting names, which `<bucket>.<host>` is not.

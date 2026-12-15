@@ -20,7 +20,7 @@
   "dependencies": {
     "clsx": "^2.1.1",
     "email-validator": "^2.0.4",
-    "lucide-react": "^1.88.0",
+    "lucide-react": "^1.89.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwind-merge": "^3.7.3"
@@ -38,7 +38,7 @@
     "storybook": "11.0.3",
     "tailwindcss": "^4.3.3",
     "typescript": "7.0.2",
-    "vite": "^8.4.1",
+    "vite": "^8.4.2",
     "vitest": "5.1.2"
   },
   "overrides": {

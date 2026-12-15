@@ -1,0 +1,144 @@
+api_version = 3
+id = "cloudwatch"
+name = "Amazon CloudWatch"
+version = "0.1.0"
+logo = "https://www.google.com/s2/favicons?domain=aws.amazon.com&sz=128"
+runtime = "workerd"
+entrypoints = ["observabilityDestination"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 5000
+# One POST per batch, plus up to three calls for instance credentials.
+subrequests = 4
+
+# Bundled from `src/`, `@bookclerk/bucket-store` and
+# `@bookclerk/cloud-telemetry` by `npm run build`; CI fails when it drifts.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+# CloudWatch's OTLP endpoints take protobuf over HTTP only. The strictest
+# limits are 1 MB and 10,000 events a logs request and 1,000 data points a
+# metrics request; the ABI's largest batch, 480 KiB, is under all of them.
+[observability]
+signals = ["logs", "traces", "metrics"]
+encoding = "otlp-protobuf"
+temporality = "cumulative"
+max_batch_bytes = 491520
+max_batch_records = 1000
+max_record_bytes = 262144
+flush_interval = 10
+
+[capabilities.network]
+mode = "outbound"
+domains = [
+    # logs.<region>, xray.<region> and monitoring.<region>.
+    "*.amazonaws.com",
+    "*.amazonaws.com.cn",
+    # Instance credentials when no key is set: EC2 instance metadata
+    # (IMDSv2) and the ECS container credentials endpoint.
+    "169.254.169.254:80",
+    "169.254.170.2:80",
+]
+address_cidrs = ["169.254.169.254/32", "169.254.170.2/32"]
+
+# The AWS default credentials, read by the host and handed over read-only
+# once the operator approves them. Each variable comes from
+# BOOKCLERK_PLUGIN_CLOUDWATCH_<NAME> on the host (never from <NAME> itself).
+[capabilities.host_env]
+names = [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "AWS_EC2_METADATA_DISABLED",
+]
+reason = "AWS credentials and profile for CloudWatch when no access key or API key is set on the destination."
+
+[capabilities.host_files]
+paths = ["~/.aws/credentials", "~/.aws/config"]
+reason = "The AWS shared credentials and config files, for a named profile or static keys."
+
+[vars]
+
+[secrets]
+
+[[settings]]
+key = "region"
+label = "Region"
+type = "string"
+required = true
+description = "The AWS region to send to, such as us-east-1."
+
+[[settings]]
+key = "log_group"
+label = "Log group"
+type = "string"
+description = "The CloudWatch Logs log group logs are written to. It must exist. Needed for logs."
+
+[[settings]]
+key = "log_stream"
+label = "Log stream"
+type = "string"
+default = "bookclerk"
+description = "The log stream in that group. Create it too."
+
+[[settings]]
+key = "traces_log_group"
+label = "Spans log group"
+type = "string"
+description = "A log group of your own for spans (it must exist). Leave empty to use X-Ray's default, aws/spans."
+
+[[settings]]
+key = "traces_log_stream"
+label = "Spans log stream"
+type = "string"
+default = "bookclerk"
+description = "The log stream for spans, when a spans log group is set."
+
+[[settings]]
+key = "access_key_id"
+label = "Access key ID"
+type = "secret"
+description = "An IAM access key. Leave empty to use the AWS credentials the host shares (variables, ~/.aws files, or the instance's role)."
+
+[[settings]]
+key = "secret_access_key"
+label = "Secret access key"
+type = "secret"
+description = "The access key's secret."
+
+[[settings]]
+key = "session_token"
+label = "Session token"
+type = "secret"
+description = "For temporary credentials only."
+
+[[settings]]
+key = "logs_api_key"
+label = "Logs API key"
+type = "secret"
+description = "A CloudWatch Logs API key (bearer token) to send logs with instead of signing. The log group must allow bearer tokens."
+
+[[settings]]
+key = "traces_api_key"
+label = "Traces API key"
+type = "secret"
+description = "An X-Ray API key (bearer token) to send spans with instead of signing."
+
+[[settings]]
+key = "metrics_api_key"
+label = "Metrics API key"
+type = "secret"
+description = "A CloudWatch API key (bearer token) to send metrics with instead of signing."

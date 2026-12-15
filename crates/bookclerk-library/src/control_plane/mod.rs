@@ -23,7 +23,7 @@ mod download_requests;
 mod library_links;
 mod observability;
 pub(crate) use catalog_lookup::{
-    read_paged, read_shrinking, read_shrinking_with_tail, result_page,
+    identifiers_of, read_paged, read_shrinking, read_shrinking_with_tail, result_page,
 };
 pub(crate) use library_links::from_object;
 mod connections_request;

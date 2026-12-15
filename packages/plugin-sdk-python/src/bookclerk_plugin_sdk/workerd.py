@@ -4022,7 +4022,7 @@ class MetadataEntrypoint(NamedEntrypoint):
     Records describe editions; the host decides identity.
     """
 
-    bookclerk_methods = ("health", "lookup", "search", "chapters", "editions")
+    bookclerk_methods = ("health", "lookup", "search", "chapters", "editions", "passages")
 
     async def health(self) -> abi.HealthOk:
         """Liveness / readiness probe (``HealthOk``)."""
@@ -4050,6 +4050,18 @@ class MetadataEntrypoint(NamedEntrypoint):
         (``MetadataEditionsParams`` → ``MetadataEditions``).
         """
         raise _unsupported("editions")
+
+    async def passages(self, _params: abi.MetadataPassagesParams) -> abi.MetadataPassages:
+        """Free-licensed text about one work, such as a plot summary.
+
+        Find the work by its identifiers, never by its title. Answer only in
+        ``languages`` (any when empty), as plain text with the page's
+        ``https://`` address, its revision id and the text's SPDX licence.
+        The host embeds the text into the work's narrative vector and keeps
+        only the vector, the address and the revision
+        (``MetadataPassagesParams`` → ``MetadataPassages``).
+        """
+        raise _unsupported("passages")
 
 
 class MediaDownloadEntrypoint(NamedEntrypoint):

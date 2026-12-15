@@ -177,6 +177,15 @@ impl From<PluginError> for bookclerk_source::SourceError {
 
 impl From<PluginError> for bookclerk_integrations::IntegrationError {
     fn from(err: PluginError) -> Self {
-        bookclerk_integrations::IntegrationError::message(err.to_string())
+        match err {
+            PluginError::RateLimited {
+                message,
+                retry_after,
+            } => bookclerk_integrations::IntegrationError::RateLimited {
+                message,
+                retry_after,
+            },
+            other => bookclerk_integrations::IntegrationError::message(other.to_string()),
+        }
     }
 }

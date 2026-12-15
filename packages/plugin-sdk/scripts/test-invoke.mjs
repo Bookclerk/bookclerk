@@ -578,6 +578,23 @@ class Metadata extends MetadataEntrypoint {
         })),
     };
   }
+  async passages(params) {
+    // The wire envelope's passages must be a list.
+    if (params.identifiers[0]?.value === "wrapped") return { passages: null };
+    return {
+      passages: [
+        {
+          kind: "plot",
+          language: params.languages[0] ?? "en",
+          text: "Ryland Grace wakes alone on a spaceship.",
+          sourceUrl: "https://en.wikipedia.org/w/index.php?title=Project_Hail_Mary&oldid=7",
+          revision: "7",
+          licence: "CC-BY-SA-4.0",
+          title: "Project Hail Mary",
+        },
+      ],
+    };
+  }
 }
 
 class MediaDownload extends MediaDownloadEntrypoint {
@@ -2733,6 +2750,30 @@ const jobParams = (commandType) => ({
   );
   assert.equal(noGroups.kind, "err", "a reply without groups is an error, not an empty answer");
   assert.equal(noGroups.value.code, "internal");
+
+  const passages = decodeReply(
+    await invoke("MetadataProvider", "passages", W.MetadataProviderPassagesParamsCodec, {
+      params: {
+        identifiers: [{ scheme: "openLibraryWork", value: "OL21745884W" }],
+        languages: ["en"],
+      },
+    }),
+    W.MetadataProviderPassagesResultsCodec,
+  );
+  assert.equal(passages.kind, "ok");
+  assert.equal(passages.value.passages.length, 1);
+  assert.equal(passages.value.passages[0].kind, "plot");
+  assert.equal(passages.value.passages[0].revision, "7");
+  assert.equal(passages.value.passages[0].licence, "CC-BY-SA-4.0");
+
+  const noPassages = decodeReply(
+    await invoke("MetadataProvider", "passages", W.MetadataProviderPassagesParamsCodec, {
+      params: { identifiers: [{ scheme: "isbn", value: "wrapped" }], languages: [] },
+    }),
+    W.MetadataProviderPassagesResultsCodec,
+  );
+  assert.equal(noPassages.kind, "err", "a reply without passages is an error, not an empty answer");
+  assert.equal(noPassages.value.code, "internal");
 }
 
 // --- AiModels -------------------------------------------------------------
