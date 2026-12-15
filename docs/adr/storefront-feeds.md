@@ -101,5 +101,5 @@ Constraints:
   in a first-party plugin is a setting the operator turns on.
 - Plot summaries reach a work as far as Wikidata links its ISBNs or
   Open Library ids to an article. Their text is CC BY-SA, so the host
-  keeps the page and revision it came from for the credit line, and
-  stores no copy of the text.
+  keeps it only together with its title, page, revision and licence,
+  which any place that shows it must credit.

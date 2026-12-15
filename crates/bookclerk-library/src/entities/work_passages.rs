@@ -3,8 +3,8 @@
 use sea_orm::entity::prelude::*;
 
 /// What the metadata providers' `passages` answered for one work
-/// (`DeriveEntityModel`): the source of the plot summary embedded into the
-/// work's narrative vector, never its text.
+/// (`DeriveEntityModel`): the plot summary embedded into the work's
+/// narrative vector, kept with its title, address, revision and licence.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
 #[sea_orm(table_name = "work_passages")]
 pub struct Model {

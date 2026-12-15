@@ -7,10 +7,10 @@
 //! store's blurb sells a book; a plot summary says what happens in it, so
 //! folding it into the work's vector ([`crate::NARRATIVE_WEIGHT`]) lets
 //! Discover tell apart books whose blurbs read alike. The text is embedded
-//! once and dropped: the library keeps the narrative vector and the
-//! passage's source (page, revision, licence), and asks again after
-//! [`bookclerk_library::PASSAGE_REFRESH`], when a changed revision is
-//! embedded anew.
+//! once and kept with its credit: the library stores the narrative vector,
+//! the passage and its source (title, page, revision, licence), and asks
+//! again after [`bookclerk_library::PASSAGE_REFRESH`], when a changed
+//! revision is embedded anew.
 
 use bookclerk_enrich::{MetadataProviders, ProvidedPassage};
 use bookclerk_library::{
