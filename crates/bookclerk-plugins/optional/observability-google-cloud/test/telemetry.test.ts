@@ -221,25 +221,39 @@ test("unsupportedEncoding refuses anything but OTLP protobuf", () => {
   assert.equal(unsupportedEncoding({ encoding: "otlpJson" } as never)?.kind, "failed");
 });
 
-test("a 401 drops the token and resends a first attempt once", async () => {
-  let cleared = 0;
+test("a 401 drops the refused token and resends a batch sent with a cached one", () => {
+  const dropped: (string | undefined)[] = [];
   const tokens = new TokenCache(() => Promise.resolve({ value: "t", expiresAtMs: 1e15 }));
-  tokens.clear = () => {
-    cleared += 1;
+  tokens.clear = (value?: string) => {
+    dropped.push(value);
   };
   const refused = { kind: "failed", value: "HTTP 401" } as const;
-  const first = { attempt: 1 } as never;
-  const second = { attempt: 2 } as never;
-  assert.deepEqual(afterTokenRefused(refused, first, tokens), {
+  const cached = { value: "old", fresh: false };
+  const fresh = { value: "new", fresh: true };
+  assert.deepEqual(afterTokenRefused(refused, cached, tokens), {
     kind: "retry",
     value: { message: "HTTP 401; signing in again" },
   });
-  assert.deepEqual(afterTokenRefused(refused, second, tokens), refused);
-  assert.equal(cleared, 2);
+  assert.deepEqual(afterTokenRefused(refused, fresh, tokens), refused);
+  assert.deepEqual(dropped, ["old", "new"]);
   const forbidden = { kind: "failed", value: "HTTP 403" } as const;
-  assert.deepEqual(afterTokenRefused(forbidden, first, tokens), forbidden);
-  assert.deepEqual(afterTokenRefused({ kind: "ok" }, first, tokens), { kind: "ok" });
-  assert.equal(cleared, 2);
+  assert.deepEqual(afterTokenRefused(forbidden, cached, tokens), forbidden);
+  assert.deepEqual(afterTokenRefused({ kind: "ok" }, cached, tokens), { kind: "ok" });
+  assert.equal(dropped.length, 2);
+});
+
+test("TokenCache says whether a token is fresh and keeps a newer one on clear", async () => {
+  let requests = 0;
+  const cache = new TokenCache(() => {
+    requests += 1;
+    return Promise.resolve({ value: `t${requests}`, expiresAtMs: Date.now() + 3_600_000 });
+  });
+  assert.deepEqual(await cache.take(), { value: "t1", fresh: true });
+  assert.deepEqual(await cache.take(), { value: "t1", fresh: false });
+  cache.clear("t0");
+  assert.deepEqual(await cache.take(), { value: "t1", fresh: false }, "a stale value keeps t1");
+  cache.clear("t1");
+  assert.deepEqual(await cache.take(), { value: "t2", fresh: true });
 });
 
 test("cachedSource keeps one source per key, dropping the least recently used", () => {
@@ -254,12 +268,12 @@ test("cachedSource keeps one source per key, dropping the least recently used", 
   assert.ok(!cache.has("b") && !cache.has("a"), "the oldest are dropped");
 });
 
-test("postOtlp judges an oversized answer by its status alone", async () => {
+test("postOtlp judges an oversized answer by its status", async () => {
   const big = "x".repeat(MAX_ANSWER_BYTES + 1);
   const ok = await postOtlp({ url: "u", headers: [], body: new Uint8Array() }, () =>
     Promise.resolve(new Response(big, { status: 200 })),
   );
-  assert.deepEqual(ok, { kind: "ok" });
+  assert.deepEqual(ok, { kind: "ok" }, "a long body that is not protobuf names no count");
   const refused = await postOtlp({ url: "u", headers: [], body: new Uint8Array() }, () =>
     Promise.resolve(new Response(big, { status: 400 })),
   );
@@ -269,4 +283,102 @@ test("postOtlp judges an oversized answer by its status alone", async () => {
     Promise.resolve(new Response(null, { status: 204 })),
   );
   assert.deepEqual(empty, { kind: "ok" });
+});
+
+/**
+ * A protobuf varint.
+ *
+ * @param value - The value.
+ * @returns Its bytes.
+ */
+function varint(value: number): number[] {
+  const out: number[] = [];
+  let rest = value;
+  while (rest >= 0x80) {
+    out.push((rest % 0x80) | 0x80);
+    rest = Math.floor(rest / 0x80);
+  }
+  out.push(rest);
+  return out;
+}
+
+/**
+ * An export answer with a partial success.
+ *
+ * @param rejected - The count.
+ * @param message - The message.
+ * @returns The protobuf bytes.
+ */
+function partialAnswer(rejected: number, message: string): Uint8Array<ArrayBuffer> {
+  const text = new TextEncoder().encode(message);
+  const inner = [0x08, ...varint(rejected), 0x12, ...varint(text.length), ...text];
+  return Uint8Array.from([0x0a, ...varint(inner.length), ...inner]);
+}
+
+test("postOtlp reads the count of a partial success too long to read whole", async () => {
+  const body = partialAnswer(7, "m".repeat(MAX_ANSWER_BYTES * 2));
+  const outcome = await postOtlp({ url: "u", headers: [], body: new Uint8Array() }, () =>
+    Promise.resolve(
+      new Response(body, { status: 200, headers: { "content-type": "application/x-protobuf" } }),
+    ),
+  );
+  assert.deepEqual(outcome, {
+    kind: "partial",
+    value: {
+      rejectedRecords: 7,
+      message: `the receiver's answer was over ${MAX_ANSWER_BYTES} bytes; its message was not read`,
+    },
+  });
+  const json = await postOtlp({ url: "u", headers: [], body: new Uint8Array() }, () =>
+    Promise.resolve(
+      new Response(body, { status: 200, headers: { "content-type": "application/json" } }),
+    ),
+  );
+  assert.deepEqual(json, { kind: "ok" }, "a JSON body is not read as protobuf");
+});
+
+test("postOtlp keeps the status when the answer's body breaks off", async () => {
+  const broken = (status: number): Response =>
+    new Response(
+      new ReadableStream({
+        pull(controller) {
+          controller.error(new Error("reset"));
+        },
+      }),
+      { status },
+    );
+  const refused = await postOtlp({ url: "u", headers: [], body: new Uint8Array() }, () =>
+    Promise.resolve(broken(401)),
+  );
+  assert.deepEqual(refused, { kind: "failed", value: "HTTP 401" });
+  const busy = await postOtlp({ url: "u", headers: [], body: new Uint8Array() }, () =>
+    Promise.resolve(broken(503)),
+  );
+  assert.equal(busy.kind, "retry");
+  const accepted = await postOtlp({ url: "u", headers: [], body: new Uint8Array() }, () =>
+    Promise.resolve(broken(200)),
+  );
+  assert.deepEqual(accepted, { kind: "ok" });
+});
+
+test("postOtlp signs without the user-agent and sends it after", async () => {
+  const seen: RequestInit[] = [];
+  await postOtlp(
+    {
+      url: "u",
+      headers: [["user-agent", "bookclerk-test/1"]],
+      body: new Uint8Array(),
+      sign: (headers) => {
+        assert.equal(headers.get("user-agent"), null, "the signer never sees the user-agent");
+        return Promise.resolve([...headers, ["authorization", "AWS4-HMAC-SHA256 ..."]]);
+      },
+    },
+    (_url, init) => {
+      seen.push(init);
+      return Promise.resolve(new Response(null, { status: 200 }));
+    },
+  );
+  const sent = new Headers(seen[0]?.headers);
+  assert.equal(sent.get("user-agent"), "bookclerk-test/1");
+  assert.equal(sent.get("authorization"), "AWS4-HMAC-SHA256 ...");
 });

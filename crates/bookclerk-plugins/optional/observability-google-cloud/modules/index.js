@@ -165,10 +165,21 @@ var TokenCache = class {
    * @throws {TokenError} When a new token is needed and cannot be had.
    */
   async get() {
+    return (await this.take()).value;
+  }
+  /**
+   * A token that is good for a while yet, and whether it was fetched for
+   * this call (or a concurrent one it joined) rather than taken from the
+   * cache.
+   *
+   * @returns The token's value and whether it is fresh.
+   * @throws {TokenError} When a new token is needed and cannot be had.
+   */
+  async take() {
     const token = this.#token;
     if (token !== null) {
       const margin = Math.min(REFRESH_BEFORE_MS, (token.expiresAtMs - this.#fetchedAtMs) / 2);
-      if (token.expiresAtMs - margin > this.#now()) return token.value;
+      if (token.expiresAtMs - margin > this.#now()) return { value: token.value, fresh: false };
     }
     this.#pending ??= (async () => {
       const startedAt = this.#now();
@@ -181,21 +192,26 @@ var TokenCache = class {
         this.#pending = null;
       }
     })();
-    return (await this.#pending).value;
+    return { value: (await this.#pending).value, fresh: true };
   }
-  /** Forgets the cached token, after a receiver refused it. */
-  clear() {
-    this.#token = null;
+  /**
+   * Forgets the cached token, after a receiver refused it.
+   *
+   * @param value - The refused token; a newer one cached since is kept.
+   *   Omitted, the cached token is dropped whatever it is.
+   */
+  clear(value) {
+    if (value === void 0 || this.#token?.value === value) this.#token = null;
   }
 };
 function tokenOutcome(err) {
   if (!(err instanceof TokenError)) throw err;
   return err.retry ? { kind: "retry", value: { message: err.message } } : { kind: "failed", value: err.message };
 }
-function afterTokenRefused(outcome, batch, tokens) {
+function afterTokenRefused(outcome, lease, tokens) {
   if (outcome.kind !== "failed" || !/^HTTP 401\b/.test(outcome.value)) return outcome;
-  tokens.clear();
-  return batch.attempt <= 1 ? { kind: "retry", value: { message: `${outcome.value}; signing in again` } } : outcome;
+  tokens.clear(lease.value);
+  return lease.fresh ? outcome : { kind: "retry", value: { message: `${outcome.value}; signing in again` } };
 }
 var MAX_CACHED_SOURCES = 8;
 function cachedSource(cache, key, make) {
@@ -231,27 +247,148 @@ async function postOtlp(post, fetcher = (input, init) => fetch(input, init)) {
   headers.set("content-type", PROTOBUF);
   headers.set("content-encoding", "gzip");
   const body = new Uint8Array(await gzip(post.body));
-  if (post.sign !== void 0) headers = new Headers([...await post.sign(headers, body)]);
+  if (post.sign !== void 0) {
+    const agent = headers.get("user-agent");
+    headers.delete("user-agent");
+    headers = new Headers([...await post.sign(headers, body)]);
+    if (agent !== null) headers.set("user-agent", agent);
+  }
+  let response;
   try {
-    const response = await fetcher(post.url, {
+    response = await fetcher(post.url, {
       method: "POST",
       headers,
       body,
       redirect: "manual",
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS)
     });
-    const answer = await readBounded(response, MAX_ANSWER_BYTES);
-    const { status, statusText, headers: answerHeaders } = response;
-    return await outcomeFromOtlpResponse(
-      new Response(answer === null || answer.length === 0 ? null : answer, {
-        status,
-        statusText,
-        headers: answerHeaders
-      })
-    );
   } catch (err) {
     return outcomeFromNetworkError(err);
   }
+  const { status, statusText, headers: answerHeaders } = response;
+  let answer;
+  try {
+    answer = await readPrefix(response, MAX_ANSWER_BYTES);
+  } catch {
+    answer = { bytes: new Uint8Array(), complete: false };
+  }
+  if (!answer.complete && answer.bytes.length > MAX_ANSWER_BYTES && status >= 200 && status < 300) {
+    const rejected = isJson(answerHeaders.get("content-type")) ? null : rejectedInPrefix(answer.bytes);
+    if (rejected !== null && rejected > 0) {
+      return {
+        kind: "partial",
+        value: {
+          rejectedRecords: rejected,
+          message: `the receiver's answer was over ${MAX_ANSWER_BYTES} bytes; its message was not read`
+        }
+      };
+    }
+    return { kind: "ok" };
+  }
+  return await outcomeFromOtlpResponse(
+    new Response(answer.complete && answer.bytes.length > 0 ? answer.bytes : null, {
+      status,
+      statusText,
+      headers: answerHeaders
+    })
+  );
+}
+async function readPrefix(response, limit) {
+  if (response.body === null) return { bytes: new Uint8Array(), complete: true };
+  const reader = response.body.getReader();
+  const chunks = [];
+  let length = 0;
+  let complete = true;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const room = limit + 1 - length;
+    const take = value.length > room ? value.subarray(0, room) : value;
+    chunks.push(take);
+    length += take.length;
+    if (length > limit) {
+      complete = false;
+      await reader.cancel().catch(() => void 0);
+      break;
+    }
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return { bytes, complete };
+}
+function isJson(contentType) {
+  return (contentType ?? "").split(";")[0]?.trim().toLowerCase() === "application/json";
+}
+var MAX_REJECTED = Number.MAX_SAFE_INTEGER;
+function rejectedInPrefix(prefix) {
+  let at = 0;
+  while (at < prefix.length) {
+    const key = varint(prefix, at);
+    if (key === null) return null;
+    const number = key.value >> 3n;
+    const wire = Number(key.value & 7n);
+    if (number === 0n) return null;
+    if (number === 1n && wire === 2) {
+      const length = varint(prefix, key.next);
+      if (length === null) return null;
+      const end = BigInt(length.next) + length.value;
+      const stop = end < BigInt(prefix.length) ? Number(end) : prefix.length;
+      return countIn(prefix.subarray(length.next, stop));
+    }
+    const next = skip(prefix, key.next, wire);
+    if (next === null) return null;
+    at = next;
+  }
+  return null;
+}
+function countIn(inner) {
+  let count = null;
+  let at = 0;
+  while (at < inner.length) {
+    const key = varint(inner, at);
+    if (key === null) break;
+    const number = key.value >> 3n;
+    const wire = Number(key.value & 7n);
+    if (number === 0n) break;
+    if (number === 1n && wire === 0) {
+      const value = varint(inner, key.next);
+      if (value === null) break;
+      count = value.value > BigInt(MAX_REJECTED) ? MAX_REJECTED : Number(value.value);
+      at = value.next;
+      continue;
+    }
+    const next = skip(inner, key.next, wire);
+    if (next === null) break;
+    at = next;
+  }
+  return count;
+}
+function skip(data, at, wire) {
+  if (wire === 0) return varint(data, at)?.next ?? null;
+  if (wire === 1 || wire === 5) {
+    const end = at + (wire === 1 ? 8 : 4);
+    return end <= data.length ? end : null;
+  }
+  if (wire === 2) {
+    const length = varint(data, at);
+    if (length === null || length.value > BigInt(data.length - length.next)) return null;
+    return length.next + Number(length.value);
+  }
+  return null;
+}
+function varint(data, at) {
+  let value = 0n;
+  for (let i = 0; i < 10; i++) {
+    const byte = data[at + i];
+    if (byte === void 0) return null;
+    value |= BigInt(byte & 127) << BigInt(7 * i);
+    if ((byte & 128) === 0) return { value: BigInt.asUintN(64, value), next: at + i + 1 };
+  }
+  return null;
 }
 
 // src/account.ts
@@ -327,6 +464,19 @@ function base64url(bytes) {
   for (const byte of bytes) binary += String.fromCharCode(byte);
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
+async function importSigner(key) {
+  try {
+    return await crypto.subtle.importKey(
+      "pkcs8",
+      key.privateKey,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["sign"]
+    );
+  } catch {
+    throw new KeyError("the key's private_key is not an RSA key");
+  }
+}
 async function signedAssertion(key, nowMs) {
   const encoder = new TextEncoder();
   const iat = Math.floor(nowMs / 1e3);
@@ -341,18 +491,7 @@ async function signedAssertion(key, nowMs) {
   const unsigned = `${base64url(encoder.encode(JSON.stringify(header)))}.${base64url(
     encoder.encode(JSON.stringify(claims))
   )}`;
-  let signer;
-  try {
-    signer = await crypto.subtle.importKey(
-      "pkcs8",
-      key.privateKey,
-      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-      false,
-      ["sign"]
-    );
-  } catch {
-    throw new KeyError("the key's private_key is not an RSA key");
-  }
+  const signer = await importSigner(key);
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", signer, encoder.encode(unsigned));
   return `${unsigned}.${base64url(new Uint8Array(signature))}`;
 }
@@ -427,7 +566,7 @@ function resolveTarget(settings, keyProject, signal, userAgent) {
   };
 }
 
-// src/resource.ts
+// node_modules/@bookclerk/cloud-telemetry/src/resource.ts
 var ProtobufError = class extends Error {
   name = "ProtobufError";
 };
@@ -481,7 +620,7 @@ function fields(bytes) {
   }
   return out;
 }
-function varint(value) {
+function varint2(value) {
   const out = [];
   let rest = value;
   while (rest >= 128) {
@@ -492,7 +631,7 @@ function varint(value) {
   return out;
 }
 function delimited(number, payload) {
-  const head = [...varint(number * 8 + 2), ...varint(payload.length)];
+  const head = [...varint2(number * 8 + 2), ...varint2(payload.length)];
   const out = new Uint8Array(head.length + payload.length);
   out.set(head);
   out.set(payload, head.length);
@@ -597,21 +736,23 @@ var ObservabilityDestination = class extends ObservabilityDestinationEntrypoint 
     };
   }
   /**
-   * Checks the key and settings without a request, so a probe never sends.
+   * Checks the key and settings without a request, so a probe never sends:
+   * the key is parsed and its private key imported for signing.
    *
    * @returns Ready, or the first thing to fix.
    */
-  health() {
+  async health() {
     try {
       const { key } = this.key();
       resolveTarget(this.settings(), key?.projectId, "metrics", "");
-      return Promise.resolve({
+      if (key !== void 0) await importSigner(key);
+      return {
         ok: true,
         detail: key === void 0 ? "uses the instance's service account" : `signs in as ${key.clientEmail}`
-      });
+      };
     } catch (err) {
       if (err instanceof SettingsError || err instanceof KeyError) {
-        return Promise.resolve({ ok: false, detail: err.message });
+        return { ok: false, detail: err.message };
       }
       throw err;
     }
@@ -679,17 +820,17 @@ var ObservabilityDestination = class extends ObservabilityDestinationEntrypoint 
     }
     let token;
     try {
-      token = await tokens.get();
+      token = await tokens.take();
     } catch (err) {
       if (err instanceof KeyError) return { kind: "failed", value: err.message };
       return tokenOutcome(err);
     }
     const outcome = await postOtlp({
       url: target.url,
-      headers: [...target.headers, ["authorization", `Bearer ${token}`]],
+      headers: [...target.headers, ["authorization", `Bearer ${token.value}`]],
       body
     });
-    return afterTokenRefused(outcome, batch, tokens);
+    return afterTokenRefused(outcome, token, tokens);
   }
 };
 var GoogleCloudPlugin = class extends BookclerkEntrypoint {

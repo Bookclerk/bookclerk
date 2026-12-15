@@ -14,6 +14,7 @@ export interface Env extends BookclerkEnv {
     metrics_endpoint: string | undefined;
     dcr_id: string;
     metrics_stream: string;
+    application_id: string | undefined;
     tenant_id: string | undefined;
     client_id: string | undefined;
     [key: string]: unknown;

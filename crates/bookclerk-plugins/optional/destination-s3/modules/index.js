@@ -500,7 +500,13 @@ async function call(fetcher, url, init, what) {
   }
 }
 async function body(reply, what) {
-  const bytes = await readReply(reply, MAX_INSTANCE_REPLY_BYTES);
+  let bytes;
+  try {
+    bytes = await readReply(reply, MAX_INSTANCE_REPLY_BYTES);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw PluginError2.fromWire("unavailable", `${what}: the reply broke off (${reason})`);
+  }
   if (!reply.ok) {
     throw PluginError2.fromWire("unavailable", `${what}: HTTP ${reply.status}`);
   }

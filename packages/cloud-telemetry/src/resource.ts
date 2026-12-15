@@ -2,10 +2,10 @@
  * Adds OTel resource attributes to a host-encoded OTLP protobuf export
  * request, without decoding the rest of it.
  *
- * The Telemetry API files data by resource attributes the host does not
- * send: `gcp.project_id` picks the project, and a metric point needs a
- * `location` (from `cloud.region`) and an `instance` (from
- * `service.instance.id`). Every export request (`ExportLogsServiceRequest`,
+ * Some platforms file data by resource attributes the host does not send:
+ * Google's Telemetry API reads `gcp.project_id`, `cloud.region` and
+ * `service.instance.id`; Azure Monitor's Application Insights reads
+ * `microsoft.applicationId`. Every export request (`ExportLogsServiceRequest`,
  * `ExportTraceServiceRequest`, `ExportMetricsServiceRequest`) holds its
  * `ResourceLogs` / `ResourceSpans` / `ResourceMetrics` in field 1, and each
  * of those holds its `Resource` in field 1, whose attributes are field 1

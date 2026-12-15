@@ -37,6 +37,8 @@ export interface Settings {
   dcrId?: unknown;
   /** `metrics_stream`: the rule's `Custom-Metrics-` stream for metrics; `Custom-Metrics-Otel` when empty. */
   metricsStream?: unknown;
+  /** `application_id`: an Application Insights resource's application ID, a GUID; empty for a rule not made by Application Insights. */
+  applicationId?: unknown;
   /** `tenant_id`: the app registration's Entra tenant, a GUID or verified domain; empty for a managed identity. */
   tenantId?: unknown;
   /** `client_id`: the app registration's client ID, or a user-assigned managed identity's; a GUID. */
@@ -51,7 +53,12 @@ export interface Target {
   url: string;
   /** Request headers other than `content-type`, `content-encoding` and auth. */
   headers: [string, string][];
+  /** Resource attributes to add where a resource lacks them. */
+  attributes: [string, string][];
 }
+
+/** The resource attribute Application Insights files OTLP data by. */
+export const APPLICATION_ID_ATTRIBUTE = "microsoft.applicationId";
 
 /** How the plugin gets a token for `https://monitor.azure.com`. */
 export type SignIn =
@@ -166,8 +173,8 @@ function dcrOf(settings: Settings): string {
  * @param userAgent - The `user-agent` header.
  * @returns The target.
  * @throws {MissingEndpointError} When the signal's endpoint is not set.
- * @throws {SettingsError} When the rule is missing, or the endpoint or the
- *   metrics stream is malformed.
+ * @throws {SettingsError} When the rule is missing, or the endpoint, the
+ *   metrics stream or the application ID is malformed.
  */
 export function resolveTarget(settings: Settings, signal: Signal, userAgent: string): Target {
   const dcr = dcrOf(settings);
@@ -193,9 +200,16 @@ export function resolveTarget(settings: Settings, signal: Signal, userAgent: str
     }
     stream = signal === "logs" ? LOGS_STREAM : TRACES_STREAM;
   }
+  const attributes: [string, string][] = [];
+  const application = text(settings.applicationId, "application_id");
+  if (application !== undefined) {
+    if (!GUID.test(application)) throw new SettingsError("application_id must be a GUID");
+    attributes.push([APPLICATION_ID_ATTRIBUTE, application]);
+  }
   return {
     url: `${origin}/datacollectionRules/${dcr}/streams/${stream}/otlp/v1/${signal}`,
     headers: [["user-agent", userAgent]],
+    attributes,
   };
 }
 

@@ -63,5 +63,7 @@ test("broken settings name the one to fix", () => {
 
 test("the version matches plugin.toml", () => {
   const manifest = readFileSync(new URL("../plugin.toml", import.meta.url), "utf8");
-  assert.ok(manifest.split("\n").includes(`version = "${VERSION}"`));
+  // The package's own table ends at the first [table] header.
+  const top = manifest.split(/^\[/m)[0] ?? "";
+  assert.equal(/^version\s*=\s*"([^"]*)"\s*$/m.exec(top)?.[1], VERSION);
 });

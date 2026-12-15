@@ -147,6 +147,28 @@ function base64url(bytes: Uint8Array): string {
 }
 
 /**
+ * Imports a key's private key for RS256 signing; the health check uses it
+ * too, so a key WebCrypto refuses is found without a request.
+ *
+ * @param key - The service account key.
+ * @returns The signing key.
+ * @throws {KeyError} When WebCrypto refuses the private key.
+ */
+export async function importSigner(key: ServiceAccountKey): Promise<CryptoKey> {
+  try {
+    return await crypto.subtle.importKey(
+      "pkcs8",
+      key.privateKey,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+  } catch {
+    throw new KeyError("the key's private_key is not an RSA key");
+  }
+}
+
+/**
  * Builds and signs the JWT a key exchanges for a token (RFC 7523).
  *
  * @param key - The service account key.
@@ -168,18 +190,7 @@ export async function signedAssertion(key: ServiceAccountKey, nowMs: number): Pr
   const unsigned = `${base64url(encoder.encode(JSON.stringify(header)))}.${base64url(
     encoder.encode(JSON.stringify(claims)),
   )}`;
-  let signer: CryptoKey;
-  try {
-    signer = await crypto.subtle.importKey(
-      "pkcs8",
-      key.privateKey,
-      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-      false,
-      ["sign"],
-    );
-  } catch {
-    throw new KeyError("the key's private_key is not an RSA key");
-  }
+  const signer = await importSigner(key);
   const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", signer, encoder.encode(unsigned));
   return `${unsigned}.${base64url(new Uint8Array(signature))}`;
 }

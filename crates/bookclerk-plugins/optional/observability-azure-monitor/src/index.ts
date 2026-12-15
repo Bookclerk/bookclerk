@@ -22,10 +22,12 @@ import {
 } from "@bookclerk/plugin-sdk/workerd";
 import {
   TokenCache,
+  type TokenLease,
   afterTokenRefused,
   cachedSource,
   tokenOutcome,
 } from "@bookclerk/cloud-telemetry/oauth";
+import { ProtobufError, withResourceAttributes } from "@bookclerk/cloud-telemetry/resource";
 import { postOtlp, unsupportedEncoding, type Fetcher } from "@bookclerk/cloud-telemetry/send";
 import type { Env } from "../bookclerk-configuration.js";
 import {
@@ -77,6 +79,7 @@ export class ObservabilityDestination extends ObservabilityDestinationEntrypoint
       metricsEndpoint: config.metrics_endpoint,
       dcrId: config.dcr_id,
       metricsStream: config.metrics_stream,
+      applicationId: config.application_id,
       tenantId: config.tenant_id,
       clientId: config.client_id,
       clientSecret: this.env.SECRETS["client_secret"],
@@ -147,26 +150,34 @@ export class ObservabilityDestination extends ObservabilityDestinationEntrypoint
     if (unsupported !== undefined) return unsupported;
     let target;
     let tokens: TokenCache;
+    let body: Uint8Array;
     try {
       const settings = this.settings();
       target = resolveTarget(settings, signal, `bookclerk-azure-monitor/${VERSION}`);
       tokens = tokensFor(signInOf(settings));
+      body =
+        target.attributes.length === 0
+          ? batch.body
+          : withResourceAttributes(batch.body, target.attributes);
     } catch (err) {
       if (err instanceof SettingsError) return { kind: "failed", value: err.message };
+      if (err instanceof ProtobufError) {
+        return { kind: "failed", value: `the host's batch did not parse: ${err.message}` };
+      }
       throw err;
     }
-    let token: string;
+    let token: TokenLease;
     try {
-      token = await tokens.get();
+      token = await tokens.take();
     } catch (err) {
       return tokenOutcome(err);
     }
     const outcome = await postOtlp({
       url: target.url,
-      headers: [...target.headers, ["authorization", `Bearer ${token}`]],
-      body: batch.body,
+      headers: [...target.headers, ["authorization", `Bearer ${token.value}`]],
+      body,
     });
-    return afterTokenRefused(outcome, batch, tokens);
+    return afterTokenRefused(outcome, token, tokens);
   }
 }
 

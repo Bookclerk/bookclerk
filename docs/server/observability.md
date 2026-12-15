@@ -192,8 +192,10 @@ fails the batch.
 
 An access token a plugin gets from the cloud is kept in the plugin's
 memory only, never in the database, and is replaced shortly before it
-expires. A batch refused with `401` drops the token and is sent once
-more, with a new one.
+expires. A batch refused with `401` drops the token. If that token
+came from memory, the batch is sent again with a new one; if it was
+fetched for that batch, the batch fails, since a new token would be
+refused too.
 
 ### Amazon CloudWatch
 
@@ -259,13 +261,16 @@ endpoint, metrics to its metrics ingestion endpoint.
 | `logs_endpoint` | The logs ingestion endpoint, such as `https://my-dce-a1b2.eastus-1.ingest.monitor.azure.com`. Needed for logs and spans |
 | `metrics_endpoint` | The metrics ingestion endpoint, under `metrics.ingest.monitor.azure.com`. Needed for metrics |
 | `metrics_stream` | The rule's stream for metrics (default `Custom-Metrics-Otel`) |
+| `application_id` | For a rule Application Insights created: the application ID from its connection string. It is sent as the `microsoft.applicationId` resource attribute |
 | `tenant_id`, `client_id`, `client_secret` | An app registration (`client_secret` is a secret) |
 
 Logs go to the `Microsoft-OTLP-Logs` stream and spans to
 `Microsoft-OTLP-Traces`. Metrics are sent as deltas, which Application
-Insights requires. A signal whose endpoint is not set fails its batches,
-so leave the destination out of that signal's list; the plugin's health
-check names the signals it sends.
+Insights requires. Duration histograms keep explicit buckets: they
+reach the rule's tables, but Application Insights' prebuilt dashboards
+read exponential histograms only. A signal whose endpoint is not set
+fails its batches, so leave the destination out of that signal's list;
+the plugin's health check names the signals it sends.
 
 With an app registration the plugin gets its token from Microsoft Entra
 ID. Without one it asks the instance metadata service of the Azure VM

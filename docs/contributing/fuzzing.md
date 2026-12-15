@@ -3447,10 +3447,11 @@ Standard Webhooks reference secret is joined from two parts).
 The `cloudwatch`, `google_cloud` and `azure_monitor` observability
 destinations read token replies from Google's token endpoint and metadata
 server, Microsoft Entra ID and the Azure instance metadata service, all
-in the shared `packages/cloud-telemetry/src/oauth.ts`. The Google Cloud
+in the shared `packages/cloud-telemetry/src/oauth.ts`, and the start of
+long OTLP export answers in `send.ts`. The Google Cloud
 guest's `test/fuzz.test.ts`
 (`crates/bookclerk-plugins/optional/observability-google-cloud`) replays
-`fuzz/oauth_token_reply/` and runs seeded mutations (edits to the JSON
+`fuzz/oauth_token_reply/` and `fuzz/otlp_answer_prefix/` and runs seeded mutations (edits to the JSON
 tree, byte edits and splices between seeds) in `npm test` (the
 `workerd_guests` check); `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
 run. An even byte 0 reads the rest as a successful reply, an odd one as a
@@ -3468,6 +3469,14 @@ failed reply's error.
   every character outside printable ASCII made a space, trimmed and
   clipped to 200 characters; empty when the reply is over 64 KiB, not a
   JSON object, or names nothing.
+- **Long export answers** (`rejectedInPrefix` in
+  `packages/cloud-telemetry/src/send.ts`, target `otlp_answer_prefix`).
+  A `2xx` answer over 64 KiB is read only that far; its rejected count is
+  read from the bytes read. Oracle: on a whole, well-formed answer the
+  count equals a strict reference reader's (the last field 1 varint of
+  the first `partial_success`), and every cut of a generated answer that
+  keeps the count reads it while every shorter cut reads none. Any input
+  gives no count or a whole number up to 2^53 - 1.
 
 The CloudWatch guest reads the AWS shared files and instance credentials
 with the `s3` guest's readers, fuzzed by its `aws_config` target. The

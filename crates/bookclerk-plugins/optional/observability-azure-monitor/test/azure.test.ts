@@ -28,6 +28,7 @@ test("each signal goes to its stream on its endpoint", () => {
   assert.deepEqual(resolveTarget(ALL, "logs", "ua"), {
     url: `${LOGS}/datacollectionRules/${DCR}/streams/Microsoft-OTLP-Logs/otlp/v1/logs`,
     headers: [["user-agent", "ua"]],
+    attributes: [],
   });
   assert.equal(
     resolveTarget(ALL, "traces", "ua").url,
@@ -40,6 +41,18 @@ test("each signal goes to its stream on its endpoint", () => {
   assert.equal(
     resolveTarget({ ...ALL, metricsStream: " Custom-Metrics-Books " }, "metrics", "").url,
     `${METRICS}/datacollectionRules/${DCR}/streams/Custom-Metrics-Books/otlp/v1/metrics`,
+  );
+});
+
+test("an Application Insights application ID becomes a resource attribute", () => {
+  for (const signal of ["logs", "traces", "metrics"] as const) {
+    assert.deepEqual(resolveTarget({ ...ALL, applicationId: ` ${GUID} ` }, signal, "").attributes, [
+      ["microsoft.applicationId", GUID],
+    ]);
+  }
+  assert.throws(
+    () => resolveTarget({ ...ALL, applicationId: "InstrumentationKey=x" }, "logs", ""),
+    /application_id must be a GUID/,
   );
 });
 

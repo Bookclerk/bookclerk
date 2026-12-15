@@ -40,19 +40,19 @@ function parseTokenReply(bytes, nowMs) {
   if (typeof reply !== "object" || reply === null || Array.isArray(reply)) {
     throw new TokenReplyError("reply is not a JSON object");
   }
-  const fields = reply;
-  const token = fields["access_token"];
+  const fields2 = reply;
+  const token = fields2["access_token"];
   if (typeof token !== "string" || token === "") {
     throw new TokenReplyError("reply has no access_token");
   }
   if (token.length > MAX_ACCESS_TOKEN_CHARS || !TOKEN_CHARS.test(token)) {
     throw new TokenReplyError("access_token is not a bearer token");
   }
-  const type = fields["token_type"];
+  const type = fields2["token_type"];
   if (type !== void 0 && (typeof type !== "string" || type.toLowerCase() !== "bearer")) {
     throw new TokenReplyError("token_type is not Bearer");
   }
-  return { value: token, expiresAtMs: nowMs + expiresIn(fields["expires_in"]) * 1e3 };
+  return { value: token, expiresAtMs: nowMs + expiresIn(fields2["expires_in"]) * 1e3 };
 }
 function expiresIn(value) {
   if (value === void 0) return DEFAULT_EXPIRES_IN_SECONDS;
@@ -74,11 +74,11 @@ function tokenErrorText(bytes) {
     return "";
   }
   if (typeof reply !== "object" || reply === null || Array.isArray(reply)) return "";
-  const fields = reply;
-  const nested = typeof fields["error"] === "object" && fields["error"] !== null ? fields["error"]["message"] : void 0;
+  const fields2 = reply;
+  const nested = typeof fields2["error"] === "object" && fields2["error"] !== null ? fields2["error"]["message"] : void 0;
   const parts = [
-    typeof fields["error"] === "string" ? fields["error"] : nested,
-    fields["error_description"]
+    typeof fields2["error"] === "string" ? fields2["error"] : nested,
+    fields2["error_description"]
   ].filter((part) => typeof part === "string" && part.trim() !== "");
   return clean(parts.join(": "));
 }
@@ -165,10 +165,21 @@ var TokenCache = class {
    * @throws {TokenError} When a new token is needed and cannot be had.
    */
   async get() {
+    return (await this.take()).value;
+  }
+  /**
+   * A token that is good for a while yet, and whether it was fetched for
+   * this call (or a concurrent one it joined) rather than taken from the
+   * cache.
+   *
+   * @returns The token's value and whether it is fresh.
+   * @throws {TokenError} When a new token is needed and cannot be had.
+   */
+  async take() {
     const token = this.#token;
     if (token !== null) {
       const margin = Math.min(REFRESH_BEFORE_MS, (token.expiresAtMs - this.#fetchedAtMs) / 2);
-      if (token.expiresAtMs - margin > this.#now()) return token.value;
+      if (token.expiresAtMs - margin > this.#now()) return { value: token.value, fresh: false };
     }
     this.#pending ??= (async () => {
       const startedAt = this.#now();
@@ -181,21 +192,26 @@ var TokenCache = class {
         this.#pending = null;
       }
     })();
-    return (await this.#pending).value;
+    return { value: (await this.#pending).value, fresh: true };
   }
-  /** Forgets the cached token, after a receiver refused it. */
-  clear() {
-    this.#token = null;
+  /**
+   * Forgets the cached token, after a receiver refused it.
+   *
+   * @param value - The refused token; a newer one cached since is kept.
+   *   Omitted, the cached token is dropped whatever it is.
+   */
+  clear(value) {
+    if (value === void 0 || this.#token?.value === value) this.#token = null;
   }
 };
 function tokenOutcome(err) {
   if (!(err instanceof TokenError)) throw err;
   return err.retry ? { kind: "retry", value: { message: err.message } } : { kind: "failed", value: err.message };
 }
-function afterTokenRefused(outcome, batch, tokens) {
+function afterTokenRefused(outcome, lease, tokens) {
   if (outcome.kind !== "failed" || !/^HTTP 401\b/.test(outcome.value)) return outcome;
-  tokens.clear();
-  return batch.attempt <= 1 ? { kind: "retry", value: { message: `${outcome.value}; signing in again` } } : outcome;
+  tokens.clear(lease.value);
+  return lease.fresh ? outcome : { kind: "retry", value: { message: `${outcome.value}; signing in again` } };
 }
 var MAX_CACHED_SOURCES = 8;
 function cachedSource(cache, key, make) {
@@ -212,6 +228,133 @@ function cachedSource(cache, key, make) {
     cache.delete(oldest.value);
   }
   return value;
+}
+
+// node_modules/@bookclerk/cloud-telemetry/src/resource.ts
+var ProtobufError = class extends Error {
+  name = "ProtobufError";
+};
+var MAX_VARINT_BYTES = 10;
+function readVarint(bytes, at) {
+  let value = 0;
+  let scale = 1;
+  for (let i = 0; i < MAX_VARINT_BYTES; i++) {
+    const byte = bytes[at + i];
+    if (byte === void 0) throw new ProtobufError("varint runs off the end");
+    value += (byte & 127) * scale;
+    if (!Number.isSafeInteger(value)) throw new ProtobufError("varint is too large");
+    if ((byte & 128) === 0) return [value, at + i + 1];
+    scale *= 128;
+  }
+  throw new ProtobufError("varint is too long");
+}
+function fields(bytes) {
+  const out = [];
+  let at = 0;
+  while (at < bytes.length) {
+    const start = at;
+    const [tag, afterTag] = readVarint(bytes, at);
+    const number = Math.floor(tag / 8);
+    const wire = tag % 8;
+    if (number === 0) throw new ProtobufError("field number 0");
+    let payload = afterTag;
+    let end;
+    switch (wire) {
+      case 0:
+        end = readVarint(bytes, afterTag)[1];
+        break;
+      case 1:
+        end = afterTag + 8;
+        break;
+      case 2: {
+        const [length, afterLength] = readVarint(bytes, afterTag);
+        payload = afterLength;
+        end = afterLength + length;
+        break;
+      }
+      case 5:
+        end = afterTag + 4;
+        break;
+      default:
+        throw new ProtobufError(`wire type ${wire} is not supported`);
+    }
+    if (end > bytes.length) throw new ProtobufError("field runs off the end");
+    out.push({ number, wire, start, payload, end });
+    at = end;
+  }
+  return out;
+}
+function varint(value) {
+  const out = [];
+  let rest = value;
+  while (rest >= 128) {
+    out.push(rest % 128 | 128);
+    rest = Math.floor(rest / 128);
+  }
+  out.push(rest);
+  return out;
+}
+function delimited(number, payload) {
+  const head = [...varint(number * 8 + 2), ...varint(payload.length)];
+  const out = new Uint8Array(head.length + payload.length);
+  out.set(head);
+  out.set(payload, head.length);
+  return out;
+}
+function concat(parts) {
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+var ENCODER = new TextEncoder();
+function keyValue(key, value) {
+  return concat([
+    delimited(1, ENCODER.encode(key)),
+    delimited(2, delimited(1, ENCODER.encode(value)))
+  ]);
+}
+function resourceKeys(resource) {
+  const keys = /* @__PURE__ */ new Set();
+  const decoder = new TextDecoder();
+  for (const attribute of fields(resource)) {
+    if (attribute.number !== 1 || attribute.wire !== 2) continue;
+    const kv = resource.subarray(attribute.payload, attribute.end);
+    for (const part of fields(kv)) {
+      if (part.number === 1 && part.wire === 2) {
+        keys.add(decoder.decode(kv.subarray(part.payload, part.end)));
+      }
+    }
+  }
+  return keys;
+}
+function withResourceAttributes(body, attributes) {
+  const parts = [];
+  let changed = false;
+  for (const entry of fields(body)) {
+    if (entry.number !== 1 || entry.wire !== 2) {
+      parts.push(body.subarray(entry.start, entry.end));
+      continue;
+    }
+    const inner = body.subarray(entry.payload, entry.end);
+    const present = /* @__PURE__ */ new Set();
+    for (const field of fields(inner)) {
+      if (field.number === 1 && field.wire === 2) {
+        for (const key of resourceKeys(inner.subarray(field.payload, field.end))) present.add(key);
+      }
+    }
+    const added = attributes.filter(([key]) => !present.has(key)).map(([key, value]) => delimited(1, keyValue(key, value)));
+    if (added.length === 0) {
+      parts.push(body.subarray(entry.start, entry.end));
+      continue;
+    }
+    changed = true;
+    parts.push(delimited(1, concat([inner, delimited(1, concat(added))])));
+  }
+  return changed ? concat(parts) : body;
 }
 
 // node_modules/@bookclerk/cloud-telemetry/src/send.ts
@@ -231,27 +374,148 @@ async function postOtlp(post, fetcher = (input, init) => fetch(input, init)) {
   headers.set("content-type", PROTOBUF);
   headers.set("content-encoding", "gzip");
   const body = new Uint8Array(await gzip(post.body));
-  if (post.sign !== void 0) headers = new Headers([...await post.sign(headers, body)]);
+  if (post.sign !== void 0) {
+    const agent = headers.get("user-agent");
+    headers.delete("user-agent");
+    headers = new Headers([...await post.sign(headers, body)]);
+    if (agent !== null) headers.set("user-agent", agent);
+  }
+  let response;
   try {
-    const response = await fetcher(post.url, {
+    response = await fetcher(post.url, {
       method: "POST",
       headers,
       body,
       redirect: "manual",
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS)
     });
-    const answer = await readBounded(response, MAX_ANSWER_BYTES);
-    const { status, statusText, headers: answerHeaders } = response;
-    return await outcomeFromOtlpResponse(
-      new Response(answer === null || answer.length === 0 ? null : answer, {
-        status,
-        statusText,
-        headers: answerHeaders
-      })
-    );
   } catch (err) {
     return outcomeFromNetworkError(err);
   }
+  const { status, statusText, headers: answerHeaders } = response;
+  let answer;
+  try {
+    answer = await readPrefix(response, MAX_ANSWER_BYTES);
+  } catch {
+    answer = { bytes: new Uint8Array(), complete: false };
+  }
+  if (!answer.complete && answer.bytes.length > MAX_ANSWER_BYTES && status >= 200 && status < 300) {
+    const rejected = isJson(answerHeaders.get("content-type")) ? null : rejectedInPrefix(answer.bytes);
+    if (rejected !== null && rejected > 0) {
+      return {
+        kind: "partial",
+        value: {
+          rejectedRecords: rejected,
+          message: `the receiver's answer was over ${MAX_ANSWER_BYTES} bytes; its message was not read`
+        }
+      };
+    }
+    return { kind: "ok" };
+  }
+  return await outcomeFromOtlpResponse(
+    new Response(answer.complete && answer.bytes.length > 0 ? answer.bytes : null, {
+      status,
+      statusText,
+      headers: answerHeaders
+    })
+  );
+}
+async function readPrefix(response, limit) {
+  if (response.body === null) return { bytes: new Uint8Array(), complete: true };
+  const reader = response.body.getReader();
+  const chunks = [];
+  let length = 0;
+  let complete = true;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const room = limit + 1 - length;
+    const take = value.length > room ? value.subarray(0, room) : value;
+    chunks.push(take);
+    length += take.length;
+    if (length > limit) {
+      complete = false;
+      await reader.cancel().catch(() => void 0);
+      break;
+    }
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return { bytes, complete };
+}
+function isJson(contentType) {
+  return (contentType ?? "").split(";")[0]?.trim().toLowerCase() === "application/json";
+}
+var MAX_REJECTED = Number.MAX_SAFE_INTEGER;
+function rejectedInPrefix(prefix) {
+  let at = 0;
+  while (at < prefix.length) {
+    const key = varint2(prefix, at);
+    if (key === null) return null;
+    const number = key.value >> 3n;
+    const wire = Number(key.value & 7n);
+    if (number === 0n) return null;
+    if (number === 1n && wire === 2) {
+      const length = varint2(prefix, key.next);
+      if (length === null) return null;
+      const end = BigInt(length.next) + length.value;
+      const stop = end < BigInt(prefix.length) ? Number(end) : prefix.length;
+      return countIn(prefix.subarray(length.next, stop));
+    }
+    const next = skip(prefix, key.next, wire);
+    if (next === null) return null;
+    at = next;
+  }
+  return null;
+}
+function countIn(inner) {
+  let count = null;
+  let at = 0;
+  while (at < inner.length) {
+    const key = varint2(inner, at);
+    if (key === null) break;
+    const number = key.value >> 3n;
+    const wire = Number(key.value & 7n);
+    if (number === 0n) break;
+    if (number === 1n && wire === 0) {
+      const value = varint2(inner, key.next);
+      if (value === null) break;
+      count = value.value > BigInt(MAX_REJECTED) ? MAX_REJECTED : Number(value.value);
+      at = value.next;
+      continue;
+    }
+    const next = skip(inner, key.next, wire);
+    if (next === null) break;
+    at = next;
+  }
+  return count;
+}
+function skip(data, at, wire) {
+  if (wire === 0) return varint2(data, at)?.next ?? null;
+  if (wire === 1 || wire === 5) {
+    const end = at + (wire === 1 ? 8 : 4);
+    return end <= data.length ? end : null;
+  }
+  if (wire === 2) {
+    const length = varint2(data, at);
+    if (length === null || length.value > BigInt(data.length - length.next)) return null;
+    return length.next + Number(length.value);
+  }
+  return null;
+}
+function varint2(data, at) {
+  let value = 0n;
+  for (let i = 0; i < 10; i++) {
+    const byte = data[at + i];
+    if (byte === void 0) return null;
+    value |= BigInt(byte & 127) << BigInt(7 * i);
+    if ((byte & 128) === 0) return { value: BigInt.asUintN(64, value), next: at + i + 1 };
+  }
+  return null;
 }
 
 // src/azure.ts
@@ -260,6 +524,7 @@ var SettingsError = class extends Error {
 };
 var MissingEndpointError = class extends SettingsError {
 };
+var APPLICATION_ID_ATTRIBUTE = "microsoft.applicationId";
 var RESOURCE = "https://monitor.azure.com";
 var LOGS_STREAM = "Microsoft-OTLP-Logs";
 var TRACES_STREAM = "Microsoft-OTLP-Traces";
@@ -317,9 +582,16 @@ function resolveTarget(settings, signal, userAgent) {
     }
     stream = signal === "logs" ? LOGS_STREAM : TRACES_STREAM;
   }
+  const attributes = [];
+  const application = text(settings.applicationId, "application_id");
+  if (application !== void 0) {
+    if (!GUID.test(application)) throw new SettingsError("application_id must be a GUID");
+    attributes.push([APPLICATION_ID_ATTRIBUTE, application]);
+  }
   return {
     url: `${origin}/datacollectionRules/${dcr}/streams/${stream}/otlp/v1/${signal}`,
-    headers: [["user-agent", userAgent]]
+    headers: [["user-agent", userAgent]],
+    attributes
   };
 }
 function sendableSignals(settings) {
@@ -416,6 +688,7 @@ var ObservabilityDestination = class extends ObservabilityDestinationEntrypoint 
       metricsEndpoint: config.metrics_endpoint,
       dcrId: config.dcr_id,
       metricsStream: config.metrics_stream,
+      applicationId: config.application_id,
       tenantId: config.tenant_id,
       clientId: config.client_id,
       clientSecret: this.env.SECRETS["client_secret"]
@@ -480,26 +753,31 @@ var ObservabilityDestination = class extends ObservabilityDestinationEntrypoint 
     if (unsupported !== void 0) return unsupported;
     let target;
     let tokens;
+    let body;
     try {
       const settings = this.settings();
       target = resolveTarget(settings, signal, `bookclerk-azure-monitor/${VERSION}`);
       tokens = tokensFor(signInOf(settings));
+      body = target.attributes.length === 0 ? batch.body : withResourceAttributes(batch.body, target.attributes);
     } catch (err) {
       if (err instanceof SettingsError) return { kind: "failed", value: err.message };
+      if (err instanceof ProtobufError) {
+        return { kind: "failed", value: `the host's batch did not parse: ${err.message}` };
+      }
       throw err;
     }
     let token;
     try {
-      token = await tokens.get();
+      token = await tokens.take();
     } catch (err) {
       return tokenOutcome(err);
     }
     const outcome = await postOtlp({
       url: target.url,
-      headers: [...target.headers, ["authorization", `Bearer ${token}`]],
-      body: batch.body
+      headers: [...target.headers, ["authorization", `Bearer ${token.value}`]],
+      body
     });
-    return afterTokenRefused(outcome, batch, tokens);
+    return afterTokenRefused(outcome, token, tokens);
   }
 };
 var AzureMonitorPlugin = class extends BookclerkEntrypoint {

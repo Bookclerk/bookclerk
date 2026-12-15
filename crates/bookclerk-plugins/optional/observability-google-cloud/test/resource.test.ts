@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { ProtobufError, withResourceAttributes } from "../src/resource.ts";
+import { ProtobufError, withResourceAttributes } from "@bookclerk/cloud-telemetry/resource";
 import { attribute, decode, encode, resourceAttributes } from "./proto.ts";
 
 /** A `ResourceLogs`-shaped entry: a resource and one opaque scope entry. */

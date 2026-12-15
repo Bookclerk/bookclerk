@@ -234,6 +234,23 @@ test("instance metadata failures say what to set", async () => {
     fetch: () => Promise.resolve(new Response("", { status: 500 })),
   });
   await rejectsWith(refused(), "unavailable", /HTTP 500/);
+  const brokenBody = credentialChain({
+    ...inputs(),
+    fetch: (url, init) =>
+      url.endsWith("/security-credentials/")
+        ? Promise.resolve(
+            new Response(
+              new ReadableStream({
+                pull(controller) {
+                  controller.error(new Error("connection reset"));
+                },
+              }),
+              { status: 200 },
+            ),
+          )
+        : s3.fetch(url, init),
+  });
+  await rejectsWith(brokenBody(), "unavailable", /broke off \(connection reset\)/);
   throwsWith(
     () => credentialChain(inputs({ hostEnv: { AWS_EC2_METADATA_DISABLED: "TRUE" } })),
     "invalid_params",

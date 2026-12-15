@@ -10,6 +10,10 @@
  * (`parseTokenReply`), an odd one as a failed reply whose error is shown to
  * the operator (`tokenErrorText`).
  *
+ * A second target, `otlp_answer_prefix`, fuzzes `rejectedInPrefix` from
+ * `@bookclerk/cloud-telemetry/send`, which reads the rejected count from
+ * the start of an OTLP export answer too long to read whole.
+ *
  * Each seed is replayed, then seeded mutations of the seeds (edits to the
  * parsed JSON tree, byte edits and splices) are checked against independent
  * restatements of both readers. `FUZZ_SEED` and `FUZZ_ITERATIONS` pick
@@ -33,6 +37,7 @@ const {
   parseTokenReply,
   tokenErrorText,
 } = await import("@bookclerk/cloud-telemetry/oauth");
+const { rejectedInPrefix } = await import("@bookclerk/cloud-telemetry/send");
 
 /** PRNG seed for this run. */
 const SEED = Number(process.env["FUZZ_SEED"] ?? 0x6f61);
@@ -376,4 +381,184 @@ test("oauth_token_reply: an oversized reply is refused by both readers", () => {
   );
   assert.throws(() => parseTokenReply(big, NOW_MS), TokenReplyError);
   assert.equal(tokenErrorText(big), "");
+});
+
+/** The prefix target's name and corpus directory. */
+const PREFIX_TARGET = "otlp_answer_prefix";
+
+/**
+ * Every seed of the prefix target.
+ *
+ * @returns Name and bytes, sorted by name.
+ */
+function prefixSeeds(): [string, Uint8Array][] {
+  const dir = new URL(`../fuzz/${PREFIX_TARGET}/`, import.meta.url);
+  return readdirSync(dir)
+    .sort()
+    .map((name) => [name, new Uint8Array(readFileSync(new URL(name, dir)))]);
+}
+
+/** One field of the reference reader. */
+interface RefField {
+  /** Field number. */
+  number: number;
+  /** Varint value, capped at 2^53 - 1. */
+  varint?: number;
+  /** Length-delimited bytes. */
+  bytes?: Uint8Array;
+}
+
+/**
+ * The reference reader: a strict protobuf split of a whole message, or
+ * `null` when any field is malformed or runs past the end.
+ *
+ * @param data - The message.
+ * @returns Its fields.
+ */
+function refFields(data: Uint8Array): RefField[] | null {
+  const fields: RefField[] = [];
+  let at = 0;
+  const readVarint = (): number | null => {
+    let value = 0;
+    let scale = 1;
+    for (let i = 0; i < 10; i++) {
+      const byte = data[at++];
+      if (byte === undefined) return null;
+      value += (byte & 0x7f) * scale;
+      scale *= 128;
+      if (byte < 0x80) {
+        // The tenth byte may carry only the top bit of 64.
+        if (i === 9 && byte > 1) value = Number.MAX_SAFE_INTEGER;
+        return Math.min(value, Number.MAX_SAFE_INTEGER);
+      }
+    }
+    return null;
+  };
+  while (at < data.length) {
+    const key = readVarint();
+    if (key === null) return null;
+    const number = Math.floor(key / 8);
+    const wire = key % 8;
+    if (number === 0) return null;
+    if (wire === 0) {
+      const value = readVarint();
+      if (value === null) return null;
+      fields.push({ number, varint: value });
+    } else if (wire === 2) {
+      const length = readVarint();
+      if (length === null || length > data.length - at) return null;
+      fields.push({ number, bytes: data.subarray(at, at + length) });
+      at += length;
+    } else if (wire === 1 || wire === 5) {
+      at += wire === 1 ? 8 : 4;
+      if (at > data.length) return null;
+    } else return null;
+  }
+  return fields;
+}
+
+/**
+ * The reference count of a whole, well-formed answer: the last field 1
+ * varint of the first `partial_success`, or `null` when there is none.
+ * `undefined` when the answer is not well formed (no claim then).
+ *
+ * @param data - The whole answer.
+ * @returns The count.
+ */
+function refCount(data: Uint8Array): number | null | undefined {
+  const outer = refFields(data);
+  if (outer === null) return undefined;
+  const partial = outer.find((f) => f.number === 1 && f.bytes !== undefined);
+  if (partial?.bytes === undefined) {
+    // A first field 1 that is not length-delimited ends the walk early.
+    return outer.some((f) => f.number === 1) ? undefined : null;
+  }
+  if (outer.findIndex((f) => f.number === 1) !== outer.indexOf(partial)) return undefined;
+  const inner = refFields(partial.bytes);
+  if (inner === null) return undefined;
+  let count: number | null = null;
+  for (const field of inner)
+    if (field.number === 1 && field.varint !== undefined) count = field.varint;
+  // A count under 2^53 reads the same in both; a larger one is capped.
+  return count;
+}
+
+/**
+ * Checks one input: the reader never throws, gives `null` or a whole
+ * count no larger than 2^53 - 1, agrees with the reference on a
+ * well-formed whole answer, and finds the count in every cut of one that
+ * keeps the count.
+ *
+ * @param data - The answer's first bytes.
+ */
+function checkPrefix(data: Uint8Array): void {
+  const got = rejectedInPrefix(data);
+  if (got !== null) {
+    assert.ok(Number.isSafeInteger(got) && got >= 0, `count ${got} is a whole number`);
+  }
+  const expected = refCount(data);
+  if (expected !== undefined) assert.equal(got, expected);
+}
+
+/**
+ * Encodes a varint.
+ *
+ * @param value - The value, below 2^53.
+ * @returns Its bytes.
+ */
+function encodeVarint(value: number): number[] {
+  const out: number[] = [];
+  let rest = value;
+  while (rest >= 0x80) {
+    out.push((rest % 0x80) | 0x80);
+    rest = Math.floor(rest / 0x80);
+  }
+  out.push(rest);
+  return out;
+}
+
+test("otlp_answer_prefix: seeds and mutations match the reference", () => {
+  const corpus = prefixSeeds();
+  assert.ok(corpus.length > 0, "the corpus has seeds");
+  for (const [name, data] of corpus) {
+    try {
+      checkPrefix(data);
+    } catch (err) {
+      assert.fail(`${PREFIX_TARGET}/${name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const random = prng(SEED ^ 0x7072);
+  for (let iteration = 0; iteration < ITERATIONS; iteration++) {
+    const [, seed] = corpus[Math.floor(random() * corpus.length)] as [string, Uint8Array];
+    const [, other] = corpus[Math.floor(random() * corpus.length)] as [string, Uint8Array];
+    const input = mutate(Uint8Array.from([0, ...seed]), Uint8Array.from([0, ...other]), random);
+    try {
+      checkPrefix(input.subarray(1));
+    } catch (err) {
+      assert.fail(
+        `${PREFIX_TARGET}: FUZZ_SEED=${SEED} iteration ${iteration} input ${hexOf(input.subarray(1))}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+});
+
+test("otlp_answer_prefix: every cut that keeps the count reads it", () => {
+  const random = prng(SEED ^ 0x6375);
+  for (let iteration = 0; iteration < 300; iteration++) {
+    const count = Math.floor(random() * 2 ** (1 + Math.floor(random() * 52)));
+    const message = ENCODER.encode("m".repeat(Math.floor(random() * 400)));
+    const counted = [0x08, ...encodeVarint(count)];
+    const inner = [...counted, 0x12, ...encodeVarint(message.length), ...message];
+    const head = [0x0a, ...encodeVarint(inner.length)];
+    const whole = Uint8Array.from([...head, ...inner]);
+    const keeps = head.length + counted.length;
+    for (let cut = 0; cut <= whole.length; cut++) {
+      const got = rejectedInPrefix(whole.subarray(0, cut));
+      assert.equal(
+        got,
+        cut >= keeps ? count : null,
+        `count ${count}, cut ${cut} of ${whole.length}`,
+      );
+    }
+  }
 });

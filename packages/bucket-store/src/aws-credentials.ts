@@ -171,14 +171,22 @@ async function call(
 }
 
 /**
- * Reads a metadata reply's body, as `unavailable` for a failed status.
+ * Reads a metadata reply's body, as `unavailable` for a failed status or
+ * a body that stalls, passes the deadline or breaks off: the endpoint may
+ * answer the next time.
  *
  * @param reply - The reply.
  * @param what - The source, for errors.
  * @returns The body.
  */
 async function body(reply: Response, what: string): Promise<Uint8Array> {
-  const bytes = await readReply(reply, MAX_INSTANCE_REPLY_BYTES);
+  let bytes: Uint8Array;
+  try {
+    bytes = await readReply(reply, MAX_INSTANCE_REPLY_BYTES);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw PluginError.fromWire("unavailable", `${what}: the reply broke off (${reason})`);
+  }
   if (!reply.ok) {
     throw PluginError.fromWire("unavailable", `${what}: HTTP ${reply.status}`);
   }

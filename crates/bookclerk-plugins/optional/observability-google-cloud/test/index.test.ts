@@ -5,6 +5,7 @@
  */
 
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { test } from "node:test";
 
@@ -137,12 +138,14 @@ test("a token endpoint that refuses fails, one that is down is retried", async (
 test("a refused token is dropped and the batch sent again with a new one", async () => {
   seen.length = 0;
   tokenReply = () => Response.json({ access_token: "tok-2", expires_in: 3600 });
-  telemetry = () => new Response("expired", { status: 401 });
+  telemetry = () => new Response(null, { status: 200 });
   const key = freshKey();
-  const first = await destination({}, { credentials: key }).logs(batch("logs"));
-  assert.equal(first.kind, "retry");
-  const again = await destination({}, { credentials: key }).logs({ ...batch("logs"), attempt: 2 });
-  assert.equal(again.kind, "failed", "a retried batch refused again fails");
+  assert.deepEqual(await destination({}, { credentials: key }).logs(batch("logs")), { kind: "ok" });
+  telemetry = () => new Response("expired", { status: 401 });
+  const cached = await destination({}, { credentials: key }).logs({ ...batch("logs"), attempt: 3 });
+  assert.equal(cached.kind, "retry", "a cached token refused is retried on any attempt");
+  const again = await destination({}, { credentials: key }).logs({ ...batch("logs"), attempt: 4 });
+  assert.equal(again.kind, "failed", "a token fetched for the send and refused fails");
   telemetry = () => new Response(null, { status: 200 });
   assert.deepEqual(await destination({}, { credentials: key }).logs(batch("logs")), { kind: "ok" });
   assert.equal(seen.filter(({ url }) => url.includes("oauth2")).length, 3);
@@ -177,6 +180,13 @@ test("health checks the key and settings without a request", async () => {
   });
   assert.equal((await destination({}, {}).health()).ok, false);
   assert.equal((await destination({}, { credentials: "nope" }).health()).ok, false);
+  const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const ecPem = ec.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const ecKey = JSON.stringify({ ...KEY_FIELDS, private_key: ecPem });
+  assert.deepEqual(await destination({}, { credentials: ecKey }).health(), {
+    ok: false,
+    detail: "the key's private_key is not an RSA key",
+  });
   assert.equal(seen.length, 0);
 });
 

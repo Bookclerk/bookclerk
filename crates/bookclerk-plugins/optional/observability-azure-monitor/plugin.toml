@@ -80,6 +80,12 @@ default = "Custom-Metrics-Otel"
 description = "The rule's stream for OTLP metrics; it starts with Custom-Metrics-."
 
 [[settings]]
+key = "application_id"
+label = "Application Insights application ID"
+type = "string"
+description = "For a rule Application Insights created: the application ID from its connection string (the GUID after ApplicationId=). It is sent as the microsoft.applicationId resource attribute, which files the data under that resource. Leave it empty for a rule you made yourself."
+
+[[settings]]
 key = "tenant_id"
 label = "Tenant ID"
 type = "string"

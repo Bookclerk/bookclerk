@@ -121,6 +121,19 @@ test("an app registration signs in once and the token is reused", async () => {
   assert.deepEqual(logs?.body, new Uint8Array([10, 0]));
 });
 
+test("an application ID is added to each resource of the batch", async () => {
+  seen.length = 0;
+  ingest = () => new Response(null, { status: 200 });
+  const dest = destination({ application_id: GUID });
+  assert.deepEqual(await dest.metrics(batch("metrics")), { kind: "ok" });
+  const sent = new TextDecoder().decode(posts()[0]?.body);
+  assert.ok(sent.includes("microsoft.applicationId"), "the attribute is sent");
+  assert.ok(sent.includes(GUID), "with the application ID");
+  const broken = await dest.logs({ ...batch("logs"), body: new Uint8Array([0x0b]) });
+  assert.equal(broken.kind, "failed");
+  assert.match((broken as { value: string }).value, /did not parse/);
+});
+
 test("without an app registration the managed identity is used", async () => {
   seen.length = 0;
   tokenReply = () =>
@@ -158,12 +171,21 @@ test("token failures retry or fail as the endpoint says", async () => {
 test("a refused token is dropped and the batch sent again with a new one", async () => {
   seen.length = 0;
   tokenReply = () => Response.json({ access_token: "tok", expires_in: 3600 });
-  ingest = () => new Response(null, { status: 401 });
+  ingest = () => new Response(null, { status: 200 });
   const dest = destination();
-  assert.equal((await dest.logs(batch("logs"))).kind, "retry");
+  assert.deepEqual(await dest.logs(batch("logs")), { kind: "ok" });
+  const signIns = (): number => seen.filter(({ url }) => url.includes("login")).length;
+  const before = signIns();
+  ingest = () => new Response(null, { status: 401 });
+  assert.equal((await dest.logs({ ...batch("logs"), attempt: 2 })).kind, "retry");
+  assert.equal(
+    (await dest.logs({ ...batch("logs"), attempt: 3 })).kind,
+    "failed",
+    "a token fetched for the send and refused fails",
+  );
   ingest = () => new Response(null, { status: 200 });
   assert.deepEqual(await dest.logs(batch("logs")), { kind: "ok" });
-  assert.equal(seen.filter(({ url }) => url.includes("login")).length, 2);
+  assert.equal(signIns(), before + 2);
 });
 
 test("a throttled batch is retried", async () => {

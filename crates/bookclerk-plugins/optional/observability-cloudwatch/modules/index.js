@@ -323,7 +323,13 @@ async function call(fetcher, url, init, what) {
   }
 }
 async function body(reply, what) {
-  const bytes = await readReply(reply, MAX_INSTANCE_REPLY_BYTES);
+  let bytes;
+  try {
+    bytes = await readReply(reply, MAX_INSTANCE_REPLY_BYTES);
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err);
+    throw PluginError2.fromWire("unavailable", `${what}: the reply broke off (${reason})`);
+  }
   if (!reply.ok) {
     throw PluginError2.fromWire("unavailable", `${what}: HTTP ${reply.status}`);
   }
@@ -570,29 +576,6 @@ async function signRequest(input, credentials) {
 
 // node_modules/@bookclerk/cloud-telemetry/src/oauth.ts
 var REFRESH_BEFORE_MS2 = 5 * 60 * 1e3;
-async function readBounded(response, limit) {
-  if (response.body === null) return new Uint8Array();
-  const reader = response.body.getReader();
-  const chunks = [];
-  let length = 0;
-  for (; ; ) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    length += value.length;
-    if (length > limit) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const out = new Uint8Array(length);
-  let at = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, at);
-    at += chunk.length;
-  }
-  return out;
-}
 var MAX_CACHED_SOURCES = 8;
 function cachedSource(cache, key, make) {
   let value = cache.get(key);
@@ -627,27 +610,148 @@ async function postOtlp(post, fetcher = (input, init) => fetch(input, init)) {
   headers.set("content-type", PROTOBUF);
   headers.set("content-encoding", "gzip");
   const body2 = new Uint8Array(await gzip(post.body));
-  if (post.sign !== void 0) headers = new Headers([...await post.sign(headers, body2)]);
+  if (post.sign !== void 0) {
+    const agent = headers.get("user-agent");
+    headers.delete("user-agent");
+    headers = new Headers([...await post.sign(headers, body2)]);
+    if (agent !== null) headers.set("user-agent", agent);
+  }
+  let response;
   try {
-    const response = await fetcher(post.url, {
+    response = await fetcher(post.url, {
       method: "POST",
       headers,
       body: body2,
       redirect: "manual",
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS)
     });
-    const answer = await readBounded(response, MAX_ANSWER_BYTES);
-    const { status, statusText, headers: answerHeaders } = response;
-    return await outcomeFromOtlpResponse(
-      new Response(answer === null || answer.length === 0 ? null : answer, {
-        status,
-        statusText,
-        headers: answerHeaders
-      })
-    );
   } catch (err) {
     return outcomeFromNetworkError(err);
   }
+  const { status, statusText, headers: answerHeaders } = response;
+  let answer;
+  try {
+    answer = await readPrefix(response, MAX_ANSWER_BYTES);
+  } catch {
+    answer = { bytes: new Uint8Array(), complete: false };
+  }
+  if (!answer.complete && answer.bytes.length > MAX_ANSWER_BYTES && status >= 200 && status < 300) {
+    const rejected = isJson(answerHeaders.get("content-type")) ? null : rejectedInPrefix(answer.bytes);
+    if (rejected !== null && rejected > 0) {
+      return {
+        kind: "partial",
+        value: {
+          rejectedRecords: rejected,
+          message: `the receiver's answer was over ${MAX_ANSWER_BYTES} bytes; its message was not read`
+        }
+      };
+    }
+    return { kind: "ok" };
+  }
+  return await outcomeFromOtlpResponse(
+    new Response(answer.complete && answer.bytes.length > 0 ? answer.bytes : null, {
+      status,
+      statusText,
+      headers: answerHeaders
+    })
+  );
+}
+async function readPrefix(response, limit) {
+  if (response.body === null) return { bytes: new Uint8Array(), complete: true };
+  const reader = response.body.getReader();
+  const chunks = [];
+  let length = 0;
+  let complete = true;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const room = limit + 1 - length;
+    const take = value.length > room ? value.subarray(0, room) : value;
+    chunks.push(take);
+    length += take.length;
+    if (length > limit) {
+      complete = false;
+      await reader.cancel().catch(() => void 0);
+      break;
+    }
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return { bytes, complete };
+}
+function isJson(contentType) {
+  return (contentType ?? "").split(";")[0]?.trim().toLowerCase() === "application/json";
+}
+var MAX_REJECTED = Number.MAX_SAFE_INTEGER;
+function rejectedInPrefix(prefix) {
+  let at = 0;
+  while (at < prefix.length) {
+    const key = varint(prefix, at);
+    if (key === null) return null;
+    const number = key.value >> 3n;
+    const wire = Number(key.value & 7n);
+    if (number === 0n) return null;
+    if (number === 1n && wire === 2) {
+      const length = varint(prefix, key.next);
+      if (length === null) return null;
+      const end = BigInt(length.next) + length.value;
+      const stop = end < BigInt(prefix.length) ? Number(end) : prefix.length;
+      return countIn(prefix.subarray(length.next, stop));
+    }
+    const next = skip(prefix, key.next, wire);
+    if (next === null) return null;
+    at = next;
+  }
+  return null;
+}
+function countIn(inner) {
+  let count = null;
+  let at = 0;
+  while (at < inner.length) {
+    const key = varint(inner, at);
+    if (key === null) break;
+    const number = key.value >> 3n;
+    const wire = Number(key.value & 7n);
+    if (number === 0n) break;
+    if (number === 1n && wire === 0) {
+      const value = varint(inner, key.next);
+      if (value === null) break;
+      count = value.value > BigInt(MAX_REJECTED) ? MAX_REJECTED : Number(value.value);
+      at = value.next;
+      continue;
+    }
+    const next = skip(inner, key.next, wire);
+    if (next === null) break;
+    at = next;
+  }
+  return count;
+}
+function skip(data, at, wire) {
+  if (wire === 0) return varint(data, at)?.next ?? null;
+  if (wire === 1 || wire === 5) {
+    const end = at + (wire === 1 ? 8 : 4);
+    return end <= data.length ? end : null;
+  }
+  if (wire === 2) {
+    const length = varint(data, at);
+    if (length === null || length.value > BigInt(data.length - length.next)) return null;
+    return length.next + Number(length.value);
+  }
+  return null;
+}
+function varint(data, at) {
+  let value = 0n;
+  for (let i = 0; i < 10; i++) {
+    const byte = data[at + i];
+    if (byte === void 0) return null;
+    value |= BigInt(byte & 127) << BigInt(7 * i);
+    if ((byte & 128) === 0) return { value: BigInt.asUintN(64, value), next: at + i + 1 };
+  }
+  return null;
 }
 
 // src/cloudwatch.ts

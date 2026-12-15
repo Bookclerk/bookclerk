@@ -2,10 +2,11 @@
   "name": "@bookclerk/cloud-telemetry",
   "version": "0.1.0",
   "private": true,
-  "description": "Build-time library for Bookclerk's cloud observability destination plugins (CloudWatch, Google Cloud, Azure Monitor): the OTLP post and OAuth access tokens",
+  "description": "Build-time library for Bookclerk's cloud observability destination plugins (CloudWatch, Google Cloud, Azure Monitor): the OTLP post, OAuth access tokens and resource attributes",
   "type": "module",
   "exports": {
     "./oauth": "./src/oauth.ts",
+    "./resource": "./src/resource.ts",
     "./send": "./src/send.ts"
   },
   "files": [

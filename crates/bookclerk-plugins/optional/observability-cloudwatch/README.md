@@ -27,6 +27,7 @@ bundles it with esbuild, and CI fails when the committed copy differs.
 
 ```sh
 cd packages/plugin-sdk && npm ci && npm run build
+cd ../bucket-store && npm ci
 cd ../cloud-telemetry && npm ci
 cd ../../crates/bookclerk-plugins/optional/observability-cloudwatch
 npm ci

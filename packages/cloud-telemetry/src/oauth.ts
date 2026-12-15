@@ -19,7 +19,7 @@
  * @module
  */
 
-import type { ObservabilityBatch, ObservabilityOutcome } from "@bookclerk/plugin-sdk/workerd";
+import type { ObservabilityOutcome } from "@bookclerk/plugin-sdk/workerd";
 
 import type { Fetcher } from "./send.ts";
 
@@ -299,10 +299,22 @@ export class TokenCache {
    * @throws {TokenError} When a new token is needed and cannot be had.
    */
   async get(): Promise<string> {
+    return (await this.take()).value;
+  }
+
+  /**
+   * A token that is good for a while yet, and whether it was fetched for
+   * this call (or a concurrent one it joined) rather than taken from the
+   * cache.
+   *
+   * @returns The token's value and whether it is fresh.
+   * @throws {TokenError} When a new token is needed and cannot be had.
+   */
+  async take(): Promise<TokenLease> {
     const token = this.#token;
     if (token !== null) {
       const margin = Math.min(REFRESH_BEFORE_MS, (token.expiresAtMs - this.#fetchedAtMs) / 2);
-      if (token.expiresAtMs - margin > this.#now()) return token.value;
+      if (token.expiresAtMs - margin > this.#now()) return { value: token.value, fresh: false };
     }
     this.#pending ??= (async () => {
       const startedAt = this.#now();
@@ -315,13 +327,26 @@ export class TokenCache {
         this.#pending = null;
       }
     })();
-    return (await this.#pending).value;
+    return { value: (await this.#pending).value, fresh: true };
   }
 
-  /** Forgets the cached token, after a receiver refused it. */
-  clear(): void {
-    this.#token = null;
+  /**
+   * Forgets the cached token, after a receiver refused it.
+   *
+   * @param value - The refused token; a newer one cached since is kept.
+   *   Omitted, the cached token is dropped whatever it is.
+   */
+  clear(value?: string): void {
+    if (value === undefined || this.#token?.value === value) this.#token = null;
   }
+}
+
+/** A token handed to one send. */
+export interface TokenLease {
+  /** The token's value. */
+  value: string;
+  /** Whether it was fetched just now rather than taken from the cache. */
+  fresh: boolean;
 }
 
 /**
@@ -341,26 +366,28 @@ export function tokenOutcome(err: unknown): ObservabilityOutcome {
 /**
  * The outcome of a batch the receiver answered, after a refused token.
  *
- * A `401` means the receiver no longer takes the cached token (revoked,
- * rotated or expired early): the token is dropped and a batch on its first
- * attempt is sent again, so it goes with a new token rather than being
- * lost. A batch already sent again fails as the receiver said.
+ * A `401` means the receiver no longer takes the token (revoked, rotated
+ * or expired early): the token is dropped. A batch sent with a cached
+ * token is sent again, so it goes with a new token rather than being
+ * lost, whatever attempt it is on. A token fetched just for this send and
+ * refused at once will not do better next time: that batch fails as the
+ * receiver said.
  *
  * @param outcome - What the receiver's answer means.
- * @param batch - The batch sent.
+ * @param lease - The token the batch was sent with.
  * @param tokens - The cache the token came from.
- * @returns `outcome`, or `retry` for a first attempt refused with `401`.
+ * @returns `outcome`, or `retry` for a cached token refused with `401`.
  */
 export function afterTokenRefused(
   outcome: ObservabilityOutcome,
-  batch: ObservabilityBatch,
+  lease: TokenLease,
   tokens: TokenCache,
 ): ObservabilityOutcome {
   if (outcome.kind !== "failed" || !/^HTTP 401\b/.test(outcome.value)) return outcome;
-  tokens.clear();
-  return batch.attempt <= 1
-    ? { kind: "retry", value: { message: `${outcome.value}; signing in again` } }
-    : outcome;
+  tokens.clear(lease.value);
+  return lease.fresh
+    ? outcome
+    : { kind: "retry", value: { message: `${outcome.value}; signing in again` } };
 }
 
 /** How many credential sources one isolate keeps at once. */

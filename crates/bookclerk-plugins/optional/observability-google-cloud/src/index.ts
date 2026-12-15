@@ -23,6 +23,7 @@ import {
 } from "@bookclerk/plugin-sdk/workerd";
 import {
   TokenCache,
+  type TokenLease,
   afterTokenRefused,
   cachedSource,
   tokenOutcome,
@@ -31,13 +32,14 @@ import { postOtlp, unsupportedEncoding, type Fetcher } from "@bookclerk/cloud-te
 import type { Env } from "../bookclerk-configuration.js";
 import {
   KeyError,
+  importSigner,
   keyToken,
   metadataToken,
   parseServiceAccountKey,
   type ServiceAccountKey,
 } from "./account.ts";
 import { SettingsError, resolveTarget, type Settings, type Signal } from "./google.ts";
-import { ProtobufError, withResourceAttributes } from "./resource.ts";
+import { ProtobufError, withResourceAttributes } from "@bookclerk/cloud-telemetry/resource";
 import { VERSION } from "./version.ts";
 
 /** The isolate's `fetch`. */
@@ -98,24 +100,26 @@ export class ObservabilityDestination extends ObservabilityDestinationEntrypoint
   }
 
   /**
-   * Checks the key and settings without a request, so a probe never sends.
+   * Checks the key and settings without a request, so a probe never sends:
+   * the key is parsed and its private key imported for signing.
    *
    * @returns Ready, or the first thing to fix.
    */
-  override health(): Promise<HealthOk> {
+  override async health(): Promise<HealthOk> {
     try {
       const { key } = this.key();
       resolveTarget(this.settings(), key?.projectId, "metrics", "");
-      return Promise.resolve({
+      if (key !== undefined) await importSigner(key);
+      return {
         ok: true,
         detail:
           key === undefined
             ? "uses the instance's service account"
             : `signs in as ${key.clientEmail}`,
-      });
+      };
     } catch (err) {
       if (err instanceof SettingsError || err instanceof KeyError) {
-        return Promise.resolve({ ok: false, detail: err.message });
+        return { ok: false, detail: err.message };
       }
       throw err;
     }
@@ -185,19 +189,19 @@ export class ObservabilityDestination extends ObservabilityDestinationEntrypoint
       }
       throw err;
     }
-    let token: string;
+    let token: TokenLease;
     try {
-      token = await tokens.get();
+      token = await tokens.take();
     } catch (err) {
       if (err instanceof KeyError) return { kind: "failed", value: err.message };
       return tokenOutcome(err);
     }
     const outcome = await postOtlp({
       url: target.url,
-      headers: [...target.headers, ["authorization", `Bearer ${token}`]],
+      headers: [...target.headers, ["authorization", `Bearer ${token.value}`]],
       body,
     });
-    return afterTokenRefused(outcome, batch, tokens);
+    return afterTokenRefused(outcome, token, tokens);
   }
 }
 

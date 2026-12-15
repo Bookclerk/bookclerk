@@ -6,7 +6,9 @@ collection rule's OTLP streams. It runs in `workerd`.
 
 - The host batches, redacts and encodes each signal as one OTLP protobuf
   export request (metrics as deltas); the plugin gzips it and makes one
-  `POST` per batch to the rule's stream for the signal.
+  `POST` per batch to the rule's stream for the signal. For a rule
+  Application Insights created, `application_id` adds the
+  `microsoft.applicationId` resource attribute it files data by.
 - It signs in with an app registration's client secret at Microsoft
   Entra ID or, without one, the machine's managed identity from the
   instance metadata service. The token stays in memory and is replaced
