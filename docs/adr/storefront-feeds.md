@@ -73,9 +73,10 @@ Constraints:
    asks by the work's identifiers and the library's languages, never by
    title, through a queue (`work_passages` and the `passage_lookup`
    job). It embeds the text into the work's narrative vector, folds that
-   into the work's vector, and keeps only the source: provider,
-   language, page, revision and licence. The text itself is never
-   stored. A changed revision is embedded again at the next refresh.
+   into the work's vector, and keeps the text with its source: provider,
+   language, page, revision and licence, which a share-alike licence asks
+   to be shown wherever the text is. A changed revision is embedded and
+   stored again at the next refresh.
 
 ## Consequences
 

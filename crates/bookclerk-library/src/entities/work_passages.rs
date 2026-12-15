@@ -29,6 +29,8 @@ pub struct Model {
     pub licence: Option<String>,
     /// Title of the source page.
     pub title: Option<String>,
+    /// The passage itself, shown only with its title, link and licence.
+    pub text: Option<String>,
     /// The embedder model that made the narrative vector, when found.
     pub model: Option<String>,
     /// That model's revision.
