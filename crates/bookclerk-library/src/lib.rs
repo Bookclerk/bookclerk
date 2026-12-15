@@ -92,7 +92,9 @@ pub use binding_schema::{apply_binding_bootstrap, binding_bootstrap_plan};
 pub use bookclerk_keystore::CREDENTIAL_NAME as SYSTEMD_CREDENTIAL_NAME;
 pub use bookclerk_plugin_abi::{AdapterBackupOps, GuestSqlPolicy, SharedAdapterBackupOps};
 /// The data model's closed vocabularies, as the library's read types carry them.
-pub use bookclerk_resolve::{Abridgement, Entitlement, ExpressionKind, MediaKind, WorkKind};
+pub use bookclerk_resolve::{
+    Abridgement, Entitlement, ExpressionKind, IdentifierScheme, MediaKind, WorkKind,
+};
 pub use bookclerk_storefront::text::{
     decode_html_entities, decode_html_entities_cow, decode_html_entities_in_place,
     decode_html_entities_opt, decode_html_entities_opt_in_place, str_maybe_html_entity,
@@ -200,8 +202,8 @@ pub use store::library_index::{
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{
-    genre_concepts_of, EditionDetail, EditionListing, HoldingHolder, ListingHolding, StoreGenres,
-    WorkDetail, WorkGenre,
+    genre_concepts_of, EditionDetail, EditionIdentifier, EditionListing, HoldingHolder,
+    ListingHolding, StoreGenres, WorkDetail, WorkGenre,
 };
 pub use store::work_search::WorkSearchDoc;
 pub use store::work_tags::{

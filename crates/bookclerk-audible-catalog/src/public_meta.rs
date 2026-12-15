@@ -1185,9 +1185,10 @@ pub async fn fetch_products_by_asins(
 }
 
 /// True for a placeholder product Audible files under a series ahead of a
-/// real edition: its publisher reads `ZZZ – Series Advisor Placeholder`
-/// (and it carries no cover and a 2199-12-31 release date). It is no title
-/// anyone can buy or hold, so catalog answers leave it out.
+/// real edition: its publisher reads `ZZZ – Series Advisor Placeholder`, or
+/// its release date is in year 2199 or later (Audible uses 2199-12-31 and
+/// 2200-01-01). It is no title anyone can buy or hold, so catalog answers
+/// leave it out.
 ///
 /// # Arguments
 ///
@@ -1198,13 +1199,22 @@ pub async fn fetch_products_by_asins(
 /// `true` when the product is a series placeholder.
 #[must_use]
 pub fn is_series_placeholder_product(p: &Value) -> bool {
-    p.get("publisher_name")
-        .and_then(Value::as_str)
-        .is_some_and(|publisher| {
-            publisher
-                .to_ascii_lowercase()
-                .contains("series advisor placeholder")
-        })
+    let placeholder_publisher =
+        p.get("publisher_name")
+            .and_then(Value::as_str)
+            .is_some_and(|publisher| {
+                publisher
+                    .to_ascii_lowercase()
+                    .contains("series advisor placeholder")
+            });
+    let placeholder_date = ["release_date", "issue_date"].iter().any(|key| {
+        p.get(*key)
+            .and_then(Value::as_str)
+            .and_then(|date| date.trim().get(..4))
+            .and_then(|year| year.parse::<u16>().ok())
+            .is_some_and(|year| year >= 2199)
+    });
+    placeholder_publisher || placeholder_date
 }
 
 /// True for Audible podcast shows / episodes (`content_type` / delivery type).
@@ -2223,7 +2233,8 @@ mod tests {
                 "release_date": "2199-12-31",
             },
             { "asin": "B002UZMLXM", "title": "The Hero of Ages", "publisher_name": "Macmillan Audio" },
-            { "asin": "B000000003", "title": "No Publisher" },
+            { "asin": "B000000003", "title": "No Publisher", "release_date": "2010-11-02" },
+            { "asin": "B000000004", "title": "Far Future", "release_date": "2200-01-01" },
         ]});
         let titles =
             parse_catalog_products(body.to_string().as_bytes(), CatalogList::Products).unwrap();

@@ -331,6 +331,22 @@ export interface Edition {
   acquire_status: AcquireStatus;
   /** Store listings that sell it. */
   listings: Listing[];
+  /**
+   * Its identifiers. A listing's product id has no scheme of its own (an
+   * Audible ASIN can be all digits, like an ISBN-10), so ASIN and ISBN come
+   * from these. Absent from an older server.
+   */
+  identifiers?: EditionIdentifier[];
+}
+
+/** One identifier of an edition. */
+export interface EditionIdentifier {
+  /** The identifier's scheme. */
+  scheme: "isbn" | "asin" | "openlibrary_edition" | "openlibrary_work";
+  /** The normalised value: an ISBN-13, an upper-case ASIN, an OpenLibrary id. */
+  value: string;
+  /** The marketplace an ASIN belongs to. */
+  marketplace: string | null;
 }
 
 /** The caller's own state for a work. */
