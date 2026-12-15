@@ -2621,6 +2621,7 @@ dependencies = [
  "bookclerk-tray",
  "bookclerk-window-policy",
  "bookclerkd-core",
+ "bookclerkd-works",
  "bytes",
  "chrono",
  "clap",
@@ -2738,6 +2739,44 @@ version = "0.1.0"
 [[package]]
 name = "bookclerkd-works"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "bookclerk-acquire",
+ "bookclerk-config",
+ "bookclerk-discover",
+ "bookclerk-enrich",
+ "bookclerk-genres",
+ "bookclerk-integrations",
+ "bookclerk-library",
+ "bookclerk-node-proto",
+ "bookclerk-plugin-abi",
+ "bookclerk-plugin-catalog",
+ "bookclerk-plugin-database-sqlite",
+ "bookclerk-plugin-host",
+ "bookclerk-plugin-manifest",
+ "bookclerk-resolve",
+ "bookclerk-search",
+ "bookclerk-source",
+ "bookclerk-storage",
+ "bookclerkd-core",
+ "chrono",
+ "futures",
+ "hex",
+ "http-body-util",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+ "utoipa",
+ "uuid",
+]
 
 [[package]]
 name = "borrow-or-share"

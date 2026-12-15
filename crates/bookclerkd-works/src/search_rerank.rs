@@ -316,7 +316,8 @@ async fn scores(
 /// # Returns
 ///
 /// Whether the page was reordered. `false` leaves `hits` untouched.
-pub(crate) async fn by_meaning(
+#[doc(hidden)]
+pub async fn by_meaning(
     state: &Arc<AppState>,
     library: &bookclerk_library::LibraryStore,
     query: &str,

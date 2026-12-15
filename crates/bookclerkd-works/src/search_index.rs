@@ -460,7 +460,8 @@ fn rebuild_payload(node_id: &str) -> JobPayload {
 ///
 /// * `state` - The daemon.
 /// * `node_id` - This node.
-pub(crate) async fn queue_rebuild_if_missing(state: &AppState, node_id: &str) {
+#[doc(hidden)]
+pub async fn queue_rebuild_if_missing(state: &AppState, node_id: &str) {
     let dir = state.config.read().await.paths().search_index_dir.clone();
     if WorkSearchIndex::is_complete(&dir) {
         return;
@@ -503,7 +504,8 @@ pub(crate) async fn queue_rebuild_if_missing(state: &AppState, node_id: &str) {
 /// Fails when the job names another node (or none), when it is cancelled,
 /// or when the library cannot be read or the index written (including
 /// another process holding the index, which the job's retries cover).
-pub(crate) async fn run_search_index_rebuild(
+#[doc(hidden)]
+pub async fn run_search_index_rebuild(
     state: &AppState,
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,

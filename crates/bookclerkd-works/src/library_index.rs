@@ -409,7 +409,8 @@ const TASTE_MARK_GRACE: chrono::Duration = chrono::Duration::minutes(1);
 /// # Arguments
 ///
 /// * `state` - The daemon.
-pub(crate) async fn refresh_marked_taste_rows(state: &AppState) {
+#[doc(hidden)]
+pub async fn refresh_marked_taste_rows(state: &AppState) {
     let library = state.library_snapshot().await;
     if let Err(err) = library
         .refresh_marked_taste_rows(Utc::now() - TASTE_MARK_GRACE)
@@ -426,7 +427,8 @@ pub(crate) async fn refresh_marked_taste_rows(state: &AppState) {
 /// # Arguments
 ///
 /// * `state` - The daemon.
-pub(crate) async fn queue_rebuild_if_missing(state: &AppState) {
+#[doc(hidden)]
+pub async fn queue_rebuild_if_missing(state: &AppState) {
     let library = state.library_snapshot().await;
     match library.library_index_built().await {
         Ok(true) => return,
@@ -472,7 +474,8 @@ pub(crate) async fn queue_rebuild_if_missing(state: &AppState) {
 ///
 /// Fails when the job is cancelled or the library cannot be read or
 /// written; the job's retries start the walk again.
-pub(crate) async fn run_library_index_rebuild(
+#[doc(hidden)]
+pub async fn run_library_index_rebuild(
     state: &AppState,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {

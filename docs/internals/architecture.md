@@ -120,9 +120,9 @@ bookclerkd-core < bookclerkd-auth < bookclerkd-works < bookclerkd-media
 
 | Crate | Holds |
 | --- | --- |
-| `bookclerkd-core` | What every feature needs: `AppState` and the types of its fields, caller resolution and the auth middleware, job admission (`admit`, `queue_limits`, `job_cancelled`), `JobExecCtx` and `JobCommand`, the OpenAPI helpers, HTTP error shapes, cross-origin and CSRF layers, the cover, sample and vector caches, the live socket, the node transport gate and session table |
+| `bookclerkd-core` | What every feature needs: `AppState` and the types of its fields, caller resolution and the auth middleware, job admission (`admit`, `queue_limits`, `notify_queue_limits`, `job_cancelled`), `JobExecCtx` and `JobCommand`, the OpenAPI helpers, HTTP error shapes, cross-origin and CSRF layers, the cover, sample and vector caches, the live socket, the node transport gate and session table |
 | `bookclerkd-auth` | Sign-in, OIDC, passkeys, second factors, recovery, profiles, account mail and notifications |
-| `bookclerkd-works` | Works, the library index, search, collections, follows and Discover (taste, embeddings, wish intake) |
+| `bookclerkd-works` | Works and the library pages, the library index and search, entity pages, collections and tags, follows, edition lookup, catalog fill and Discover (its jobs and events, the taste radar, My Taste, embeddings, reranking, wish intake) |
 | `bookclerkd-media` | Playback, the player, samples, uploads, intake, chapters and file probes |
 | `bookclerkd-node` | The node API and the relay ingress |
 | `bookclerkd-link` | Library links, clerk links and the branch and download requests |
@@ -142,7 +142,9 @@ fails these softly (an error, a refused take, or a warning).
 Tests travel with their code. A test that drives the router stays in
 `bookclerkd` under `src/router_tests/<area>/`, since only the daemon builds the
 router; shared test state comes from `bookclerkd_core::test_support` behind the
-`test-support` feature.
+`test-support` feature. A feature crate whose code a router test must pause
+mid-request does the same: `bookclerkd_works::test_support` holds the library
+works page's pause point.
 
 ## Files directory layout
 

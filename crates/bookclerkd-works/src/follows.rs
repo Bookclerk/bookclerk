@@ -50,7 +50,8 @@ use crate::library_works::{caller_scope, WorksError};
 
 /// How long a check queued by a follow or a fill waits, so a burst folds
 /// into one pass.
-pub(crate) const CHECK_DEBOUNCE: Duration = Duration::from_secs(60);
+#[doc(hidden)]
+pub const CHECK_DEBOUNCE: Duration = Duration::from_secs(60);
 
 /// Follows read at a time by the check.
 const CHECK_PAGE: u64 = 200;
@@ -65,7 +66,8 @@ const MAX_TITLES_NAMED: usize = 5;
 /// How long a follow of a person linked to other libraries waits for a
 /// new title before naming it, so a notice another of their libraries
 /// sent for it meanwhile can arrive and the person hears of it once.
-pub(crate) const NOTICE_WAIT: Duration = Duration::from_secs(600);
+#[doc(hidden)]
+pub const NOTICE_WAIT: Duration = Duration::from_secs(600);
 
 /// How often the waiter for a running check looks whether it ended.
 const RECHECK_POLL: Duration = Duration::from_secs(15);
@@ -76,7 +78,8 @@ static RECHECK_WAITING: AtomicBool = AtomicBool::new(false);
 
 /// The caller's follows.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct FollowsJson {
+#[doc(hidden)]
+pub struct FollowsJson {
     /// Everything the caller follows, series first, then authors, then
     /// narrators, each by name.
     follows: Vec<Follow>,
@@ -84,7 +87,8 @@ pub(crate) struct FollowsJson {
 
 /// A follow made, with what it wished for at once.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct SeriesWishJson {
+#[doc(hidden)]
+pub struct SeriesWishJson {
     /// The follow, which keeps wishing for new entries.
     follow: Follow,
     /// Entries wished for now that the caller did not wish for before.
@@ -156,7 +160,8 @@ fn facet(kind: FollowKind) -> WorkFacet {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn list_follows(
+#[doc(hidden)]
+pub async fn list_follows(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<FollowsJson>, Response> {
@@ -337,7 +342,8 @@ fn no_such_track() -> Response {
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn put_follow(
+#[doc(hidden)]
+pub async fn put_follow(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((kind, id)): AxumPath<(FollowKind, String)>,
@@ -436,7 +442,8 @@ async fn follow_checked(
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn delete_follow(
+#[doc(hidden)]
+pub async fn delete_follow(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath((kind, id)): AxumPath<(FollowKind, String)>,
@@ -474,7 +481,8 @@ pub(crate) async fn delete_follow(
         (status = 500, description = "The library could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn wish_series(
+#[doc(hidden)]
+pub async fn wish_series(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -532,7 +540,8 @@ pub(crate) async fn wish_series(
 /// # Errors
 ///
 /// Returns the admission error.
-pub(crate) async fn enqueue_follow_check(
+#[doc(hidden)]
+pub async fn enqueue_follow_check(
     state: &AppState,
     trigger: JobTrigger,
     delay: Duration,
@@ -628,7 +637,8 @@ async fn check_waiting(state: &AppState, id: &str) -> bool {
 /// # Errors
 ///
 /// Returns the library error, or a cancellation.
-pub(crate) async fn run_follow_check(
+#[doc(hidden)]
+pub async fn run_follow_check(
     state: &Arc<AppState>,
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
@@ -640,7 +650,8 @@ pub(crate) async fn run_follow_check(
 /// # Errors
 ///
 /// Returns the library error, or a cancellation.
-pub(crate) async fn run_follow_check_at(
+#[doc(hidden)]
+pub async fn run_follow_check_at(
     state: &Arc<AppState>,
     ctx: Option<&JobExecCtx>,
     now: chrono::DateTime<Utc>,

@@ -67,7 +67,8 @@ pub(crate) enum MeaningState {
 
 /// Answer of `GET /api/library/works/meaning`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct MeaningStatus {
+#[doc(hidden)]
+pub struct MeaningStatus {
     /// Whether `search=meaning` answers on this node.
     search: MeaningState,
     /// Whether `GET /api/library/works/{id}/similar` lists works.
@@ -76,7 +77,8 @@ pub(crate) struct MeaningStatus {
 
 /// Answer of `GET /api/library/works/{id}/similar`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct SimilarWorks {
+#[doc(hidden)]
+pub struct SimilarWorks {
     /// `ready` when `works` was looked up; otherwise why it is empty.
     state: MeaningState,
     /// The held works most like the one asked about, most alike first.
@@ -87,7 +89,8 @@ pub(crate) struct SimilarWorks {
 /// Query string of `GET /api/library/works/{id}/similar`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(crate) struct SimilarQuery {
+#[doc(hidden)]
+pub struct SimilarQuery {
     /// Most works to list, clamped to 1–40 (default 12).
     limit: Option<usize>,
 }
@@ -365,7 +368,8 @@ pub(crate) async fn require_visible_work(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn get_meaning_status(
+#[doc(hidden)]
+pub async fn get_meaning_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MeaningStatus>, WorksError> {
     let library = state.library_snapshot().await;
@@ -394,7 +398,8 @@ pub(crate) async fn get_meaning_status(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn list_similar_works(
+#[doc(hidden)]
+pub async fn list_similar_works(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,

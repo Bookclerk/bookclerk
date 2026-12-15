@@ -130,7 +130,8 @@ pub(crate) struct SeriesTrackJson {
 /// Query of `GET /api/series/{id}`.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(crate) struct SeriesQuery {
+#[doc(hidden)]
+pub struct SeriesQuery {
     /// The `key` of one of the page's `tracks`; absent, unknown or blank
     /// opens the track the library holds most of.
     track: Option<String>,
@@ -138,7 +139,8 @@ pub(crate) struct SeriesQuery {
 
 /// `GET /api/series/{id}`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct SeriesPageJson {
+#[doc(hidden)]
+pub struct SeriesPageJson {
     /// The series' id: the one asked for, or the one it merged into.
     #[schema(example = "ser_923b1b33f6d5e7adca185a308b05436c")]
     id: String,
@@ -218,7 +220,8 @@ pub(crate) struct GenreRowJson {
 
 /// `GET /api/contributors/{id}`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct PersonPageJson {
+#[doc(hidden)]
+pub struct PersonPageJson {
     /// The person's id: the one asked for, or the one it merged into.
     #[schema(example = "ctb_5d1f0e4a")]
     id: String,
@@ -278,7 +281,8 @@ impl RoleParam {
 /// Query of `GET /api/contributors/{id}`.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(crate) struct PersonQuery {
+#[doc(hidden)]
+pub struct PersonQuery {
     /// `author` (default) or `narrator`.
     #[param(inline)]
     role: Option<RoleParam>,
@@ -287,7 +291,8 @@ pub(crate) struct PersonQuery {
 /// Query of the Library browse lists.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(crate) struct BrowseQuery {
+#[doc(hidden)]
+pub struct BrowseQuery {
     /// `next_cursor` of the previous page.
     cursor: Option<String>,
     /// Tiles per page, 1 to 200 (default 60).
@@ -314,7 +319,8 @@ pub(crate) struct EntityTileJson {
 
 /// One page of a Library browse list.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct EntityBrowseJson {
+#[doc(hidden)]
+pub struct EntityBrowseJson {
     /// The tiles, by name.
     items: Vec<EntityTileJson>,
     /// Pass as `cursor` for the next page; absent on the last page.
@@ -325,7 +331,8 @@ pub(crate) struct EntityBrowseJson {
 
 /// `GET /api/works/{work_id}/entities`.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct WorkEntitiesJson {
+#[doc(hidden)]
+pub struct WorkEntitiesJson {
     /// The work's series.
     series: Vec<EntityLinkJson>,
     /// Its authors (on the work, a recording or an edition).
@@ -664,7 +671,8 @@ async fn people_by_count(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn get_series_page(
+#[doc(hidden)]
+pub async fn get_series_page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -854,7 +862,8 @@ pub(crate) async fn get_series_page(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn get_person_page(
+#[doc(hidden)]
+pub async fn get_person_page(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1104,7 +1113,8 @@ async fn browse(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn browse_library_series(
+#[doc(hidden)]
+pub async fn browse_library_series(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<BrowseQuery>,
@@ -1131,7 +1141,8 @@ pub(crate) async fn browse_library_series(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn browse_library_authors(
+#[doc(hidden)]
+pub async fn browse_library_authors(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<BrowseQuery>,
@@ -1158,7 +1169,8 @@ pub(crate) async fn browse_library_authors(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn browse_library_narrators(
+#[doc(hidden)]
+pub async fn browse_library_narrators(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<BrowseQuery>,
@@ -1189,7 +1201,8 @@ pub(crate) async fn browse_library_narrators(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn get_work_entities(
+#[doc(hidden)]
+pub async fn get_work_entities(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(work_id): AxumPath<String>,
@@ -1302,7 +1315,3 @@ async fn work_visible(
         .get(&one[0])
         .is_some_and(|card| scope.admits_unheld(&card.unheld_item())))
 }
-
-#[cfg(test)]
-#[path = "entity_pages_tests.rs"]
-mod tests;

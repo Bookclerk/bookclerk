@@ -352,7 +352,8 @@ async fn event_works(
 ///
 /// Returns a library error or a cancellation; a store's failure on one id
 /// is logged and the next id is tried.
-pub(crate) async fn run_catalog_fill(
+#[doc(hidden)]
+pub async fn run_catalog_fill(
     state: &Arc<AppState>,
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
@@ -483,7 +484,8 @@ pub(crate) async fn run_catalog_fill(
 /// Every [`FILL_CHECK`], queues a fill for each local listing storefront
 /// with due ids, and every [`FULL_PASS`] first wants the series and people
 /// of every held and wished book.
-pub(crate) fn spawn_fill_loop(state: Arc<AppState>) {
+#[doc(hidden)]
+pub fn spawn_fill_loop(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("scheduler.catalog_fill", async move {
         let mut last_pass: Option<tokio::time::Instant> = None;
         // A restart looks back over one check's worth of new holdings.
