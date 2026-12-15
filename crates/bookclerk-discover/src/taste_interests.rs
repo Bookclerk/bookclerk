@@ -724,7 +724,7 @@ fn fold_light(likeness: &[Vec<f64>], weights: &[f64], split: &[usize]) -> Vec<us
 
 /// Joins fine interests into broad groups: the merge step on where they
 /// point, then, of its splits into up to [`MAX_TASTE_AXES`] groups with
-/// each group lighter than [`BROAD_MIN_SHARE`] of the weight folded into
+/// each group lighter than one in twenty of the weight folded into
 /// the group it is most like, the one of at least `BROAD_LEAST` (3)
 /// groups that holds together best (the silhouette, an interest alone
 /// counting 0). When no split keeps three groups of that weight, the
