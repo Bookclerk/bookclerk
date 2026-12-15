@@ -71,7 +71,20 @@ function whenText(iso: string): string {
     : at.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" });
 }
 export function ResetPasswordPage() {
-  const [phase, setPhase] = useState<Phase>({ kind: "checking" });
+  // Read once, before the effect below takes it out of the address bar,
+  // and kept in memory only, for Try again.
+  const [token] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get("token"),
+  );
+  const [phase, setPhase] = useState<Phase>(() =>
+    token
+      ? { kind: "checking" }
+      : {
+          kind: "failed",
+          message: "This page needs the link from the email. Open it from the message again.",
+          retry: false,
+        },
+  );
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [code, setCode] = useState("");
@@ -81,11 +94,8 @@ export function ResetPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   // One check per page load (StrictMode runs effects twice).
   const checked = useRef(false);
-  // The token, kept in memory only.
-  const token = useRef<string | null>(null);
 
   function check(value: string) {
-    setPhase({ kind: "checking" });
     void checkPasswordReset(value)
       .then((state) =>
         setPhase({
@@ -114,24 +124,14 @@ export function ResetPasswordPage() {
   useEffect(() => {
     if (checked.current) return;
     checked.current = true;
-    const value = new URLSearchParams(window.location.search).get("token");
     window.history.replaceState(null, "", window.location.pathname);
-    if (!value) {
-      setPhase({
-        kind: "failed",
-        message: "This page needs the link from the email. Open it from the message again.",
-        retry: false,
-      });
-      return;
-    }
-    token.current = value;
-    check(value);
-  }, []);
+    if (token) check(token);
+  }, [token]);
 
   async function onSubmit(e: FormEvent, factor: ResetFactor, chosen: Proof) {
     const recovering = chosen === "code";
     e.preventDefault();
-    const value = token.current;
+    const value = token;
     if (!value) return;
     if (password.trim() !== confirm.trim()) {
       setError("The passwords do not match.");
@@ -200,11 +200,14 @@ export function ResetPasswordPage() {
     return (
       <JoinShell title="Could not reset your password" lead={phase.message}>
         <div className="flex gap-2">
-          {phase.retry && token.current ? (
+          {phase.retry && token ? (
             <Button
               type="button"
               onClick={() => {
-                if (token.current) check(token.current);
+                if (token) {
+                  setPhase({ kind: "checking" });
+                  check(token);
+                }
               }}
             >
               Try again

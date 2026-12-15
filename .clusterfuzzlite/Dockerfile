@@ -1,10 +1,10 @@
 # ClusterFuzzLite build image for the cargo-fuzz targets under fuzz/.
 # base-builder-rust provides nightly Rust, cargo-fuzz and the sanitizers.
 # Its Ubuntu release must match the clusterfuzzlite-run-fuzzers image pinned
-# in .github/actions/cflite-*/Dockerfile: the fuzzers link against this
+# in .clusterfuzzlite/actions/*/Dockerfile: the fuzzers link against this
 # image's glibc and run in that one. Dependabot bumps both in one pull
 # request (docs/contributing/fuzzing.md#run-fuzzers-image).
-FROM gcr.io/oss-fuzz-base/base-builder-rust:v1@sha256:6f8e76ed447d22b110c981db608e20d9cd4d3a805d4276f356d28f8462314164
+FROM gcr.io/oss-fuzz-base/base-builder-rust:v1@sha256:728df31ce4865904cf5a222e2744af838873cf4bb5f30d6931a5614788d25261
 # The image's pinned nightly predates the workspace's rust-version (1.94).
 # Bump this date together with that MSRV.
 ENV RUSTUP_TOOLCHAIN=nightly-2026-10-17

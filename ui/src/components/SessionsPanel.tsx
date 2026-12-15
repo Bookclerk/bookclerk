@@ -4,18 +4,27 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { type ListedSession } from "@/lib/api";
 
-function sessionDeviceIcon(deviceType: string | null | undefined) {
+/** The icon for a session's device kind (desktop when unknown). */
+function SessionDeviceIcon({
+  deviceType,
+  className,
+}: {
+  /** The session's reported device type, if any. */
+  deviceType: string | null | undefined;
+  /** Size and color classes for the icon. */
+  className: string;
+}) {
   switch ((deviceType ?? "").toLowerCase()) {
     case "mobile":
-      return Smartphone;
+      return <Smartphone className={className} aria-hidden />;
     case "tablet":
-      return Tablet;
+      return <Tablet className={className} aria-hidden />;
     case "api":
-      return Cable;
+      return <Cable className={className} aria-hidden />;
     case "clerk":
-      return IdCard;
+      return <IdCard className={className} aria-hidden />;
     default:
-      return Monitor;
+      return <Monitor className={className} aria-hidden />;
   }
 }
 
@@ -74,12 +83,11 @@ function SessionBadges({ row }: { row: ListedSession }) {
 }
 
 function CurrentSessionCard({ row }: { row: ListedSession }) {
-  const Icon = sessionDeviceIcon(row.device_type);
   return (
     <div className="rounded-md border border-teal/25 bg-teal/5 px-4 py-3">
       <div className="flex items-start gap-3">
         <div className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-card-strong text-ink/70">
-          <Icon className="h-5 w-5" aria-hidden />
+          <SessionDeviceIcon deviceType={row.device_type} className="h-5 w-5" />
         </div>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -103,11 +111,10 @@ function OtherSessionRow({
   busy: boolean;
   onRevoke: (id: number) => void;
 }) {
-  const Icon = sessionDeviceIcon(row.device_type);
   return (
     <li className="flex items-center gap-3 px-3 py-3">
       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-ink/5 text-ink/70">
-        <Icon className="h-4 w-4" aria-hidden />
+        <SessionDeviceIcon deviceType={row.device_type} className="h-4 w-4" />
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">

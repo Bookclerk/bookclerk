@@ -63,6 +63,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.metrics_data_point]
+crate = "bookclerk-workerd"
+boundary = "A plugin's [[metrics.datasets]] writes: the /metrics/write JSON body, its blobs, doubles, index and base64 bytes, and the points a native guest's writeDataPoints call carries, against the per-point and per-invocation limits"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.bucket_request]
 crate = "bookclerk-workerd"
 boundary = "A plugin's [[buckets]] calls: the /bucket/* JSON bodies and get/put queries, their keys and list prefixes, and the operator prefix the host joins them to"
@@ -212,7 +219,7 @@ artifacts = ["bookclerk"]
 
 [targets.metadata_editions_reply]
 crate = "bookclerk-plugin-abi"
-boundary = "One MetadataProvider.editions reply: no more groups than identifiers asked about, each answering a distinct asked identifier, bounded valid work and other identifiers, and at most a bounded number of editions, each in a wanted carrier with at least one valid identifier"
+boundary = "One MetadataProvider.editions reply: no more groups than identifiers asked about, each answering a distinct asked identifier, bounded valid work and other identifiers, and at most a bounded number of editions, each in a wanted carrier with at least one valid identifier and a finite rating if any"
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]

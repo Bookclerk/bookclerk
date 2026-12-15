@@ -72822,6 +72822,11 @@
             "description": "Whether the host's built-in metrics are recorded.",
             "example": true
           },
+          "datasets": {
+            "type": "boolean",
+            "description": "Whether data points plugins write to their `[[metrics.datasets]]`\nbindings become metrics.",
+            "example": true
+          },
           "persist": {
             "type": "boolean",
             "description": "Keep metrics in the local store when one is deployed.",
@@ -79173,6 +79178,22 @@
                 "example": "Shared AWS credentials and profiles.",
                 "nullable": true
               },
+              "metricsBlobs": {
+                "type": "object",
+                "description": "The blob names each `metrics:<BINDING>` dataset declares, from\n`plugin.toml`: their values leave the machine as metric attributes.",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "example": {
+                  "DOWNLOADS": [
+                    "store",
+                    "format"
+                  ]
+                }
+              },
               "hostFileTargets": {
                 "type": "object",
                 "description": "Where the operator points approved `host_file:<path>` paths instead:\nmanifest path to an absolute path on the computer that runs the\nplugin. The plugin never sees these.",
@@ -79878,6 +79899,22 @@
             "description": "The plugin's `[capabilities.host_files]` reason, from `plugin.toml`:\nwhy it reads the `host_file:<path>` files in [`Self::bindings`].",
             "example": "Shared AWS credentials and profiles.",
             "nullable": true
+          },
+          "metricsBlobs": {
+            "type": "object",
+            "description": "The blob names each `metrics:<BINDING>` dataset declares, from\n`plugin.toml`: their values leave the machine as metric attributes.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "example": {
+              "DOWNLOADS": [
+                "store",
+                "format"
+              ]
+            }
           },
           "hostFileTargets": {
             "type": "object",

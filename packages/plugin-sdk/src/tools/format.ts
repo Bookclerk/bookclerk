@@ -475,6 +475,28 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
     ["serves", nonEmptyStrings(ai, "serves")],
     ["calls", nonEmptyStrings(ai, "calls")],
   ]);
+  const metricsTable = table([
+    [
+      "datasets",
+      nonEmptyTables(tableAt(m, "metrics") ?? {}, "datasets", (d) =>
+        table([
+          ["binding", str(d, "binding")],
+          ["dataset", str(d, "dataset")],
+          ["blobs", nonEmptyStrings(d, "blobs")],
+          [
+            "doubles",
+            nonEmptyTables(d, "doubles", (v) =>
+              table([
+                ["name", str(v, "name")],
+                ["aggregation", str(v, "aggregation", "sum")],
+                ["unit", nonEmptyString(v, "unit")],
+              ]),
+            ),
+          ],
+        ]),
+      ),
+    ],
+  ]);
   const network = tableAt(tableAt(m, "capabilities") ?? {}, "network") ?? {};
   const ownUserAgent = tableAt(network, "own_user_agent");
   const hostEnv = tableAt(tableAt(m, "capabilities") ?? {}, "host_env");
@@ -648,6 +670,7 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
           ])
         : undefined,
     ],
+    ["metrics", nonEmpty(metricsTable)],
     [
       "observability",
       observability

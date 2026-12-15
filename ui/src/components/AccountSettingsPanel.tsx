@@ -24,7 +24,8 @@ import { PlayerPasswordsSection } from "@/components/PlayerPasswordsSection";
 import { RecoveryCodesList } from "@/components/RecoveryCodesList";
 import { SessionsPanel } from "@/components/SessionsPanel";
 import { TotpSetupHint } from "@/components/TotpSetupHint";
-import { UserAvatar, userDisplayLabel } from "@/components/UserAvatar";
+import { UserAvatar } from "@/components/UserAvatar";
+import { userDisplayLabel } from "@/lib/userLabel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -60,6 +61,7 @@ import {
 import { assertPasskey, createPasskey, passkeysSupported } from "@/lib/webauthn";
 import { isOptionalEmailValid } from "@/lib/email";
 import { cn } from "@/lib/utils";
+import { useKeyChanged, useStoredDraft } from "@/lib/hooks";
 
 /**
  * Account tab: Profile, Security, player apps, linked libraries, Sessions
@@ -103,14 +105,19 @@ export function AccountSettingsPanel({
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // A single sign-on link that came back for another account says so.
+  const [error, setError] = useState<string | null>(() =>
+    new URLSearchParams(window.location.search).get("sso_error") === "mismatch"
+      ? "The identity provider account did not match this user."
+      : null,
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const [elevatePassword, setElevatePassword] = useState("");
   const [elevateBusy, setElevateBusy] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [passkeys, setPasskeys] = useState<ListedPasskey[]>([]);
   const [passkeyName, setPasskeyName] = useState("");
-  const [totpEnabled, setTotpEnabled] = useState(false);
+  const [totpEnabled, setTotpEnabled] = useStoredDraft(Boolean(session?.second_factor?.totp));
   const [totpEnroll, setTotpEnroll] = useState<{
     secret: string;
     otpauth_url: string;
@@ -129,22 +136,13 @@ export function AccountSettingsPanel({
   const skipProfileBlur = useRef(false);
   const canEditProfile = Boolean(user) && !isImpersonating;
 
-  useEffect(() => {
+  // Another user, or a saved change, shows the stored profile.
+  const profileChanged = useKeyChanged(`${user?.id}|${user?.display_name}|${user?.email}`);
+  if (profileChanged) {
     setDisplayName(user?.display_name ?? "");
     setEmail(user?.email ?? "");
     setEditingField(null);
-  }, [user?.id, user?.display_name, user?.email]);
-
-  useEffect(() => {
-    const code = new URLSearchParams(window.location.search).get("sso_error");
-    if (code === "mismatch") {
-      setError("The identity provider account did not match this user.");
-    }
-  }, []);
-
-  useEffect(() => {
-    setTotpEnabled(Boolean(session?.second_factor?.totp));
-  }, [session?.second_factor?.totp]);
+  }
 
   useEffect(() => {
     if (!user?.id || isImpersonating) return;

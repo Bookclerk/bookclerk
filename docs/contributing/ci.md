@@ -493,7 +493,9 @@ The key is `cargo-v1-<cache>-<OS>-<arch>-<environment>-<contents>`:
 - The contents digest covers every tracked `Cargo.toml` (its `[profile]`
   tables included), `Cargo.lock`, `rust-toolchain.toml` and
   `.cargo/config.toml`, and the variables the step lists in `env-vars`
-  (the build plan digests below). A change there leaves most units valid.
+  (the build plan digests below), plus a recording revision in
+  `scripts/cargo_cache.py` that is bumped when the set of commands that
+  report their units changes. A change there leaves most units valid.
 
 When the exact key isn't saved, the newest key with the same environment
 digest is restored instead, and Cargo rebuilds only what the change made
@@ -506,7 +508,9 @@ A job that saves (the build-only `main` push) records what its builds use.
 The cache step sets `CI_CARGO_UNITS_DIR`, and every command `ci-exec.py`
 runs then reports its units: cargo commands get
 `--message-format=json-render-diagnostics` (diagnostics stay readable on
-stderr), cargo aliases are expanded first, and `bookclerk-dev` and
+stderr), `cargo nextest` commands that build get
+`--cargo-message-format=json-render-diagnostics` (a run of a prebuilt
+archive builds nothing), cargo aliases are expanded first, and `bookclerk-dev` and
 `generate-api-docs.sh` pass `$CI_CARGO_MESSAGE_FORMAT` to the builds they
 run. Each `compiler-artifact` and `build-script-executed` message names a
 unit's directory, `<profile>/build/<package>/<hash>/`, whether the unit was
@@ -1002,7 +1006,10 @@ Prettier and markdownlint-cli2) and runs both from the repository root:
 
 Each language's own linter runs in its own check: oxlint in `ui`, the
 TypeScript SDK and the Workers, and `ruff check` plus
-`ruff format --check` in `python_sdk`.
+`ruff format --check` in `python_sdk`. Every oxlint run passes
+`--deny-warnings`, so a warning fails the check rather than collecting as
+annotations: GitHub shows only the first 10 warnings of a step, which once
+hid 66 of the UI's 76.
 
 The `plugin_sdk_abi` and `python_sdk` checks build the `bookclerk-db-testkit`
 executable first (`cargo build -p bookclerk-db-testkit`) and name it to the

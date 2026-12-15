@@ -359,6 +359,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "metrics_data_point"
+path = "fuzz_targets/metrics_data_point.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "event_read"
 path = "fuzz_targets/event_read.rs"
 test = false

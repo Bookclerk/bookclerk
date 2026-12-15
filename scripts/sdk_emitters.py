@@ -988,6 +988,8 @@ def _ts_write_expr(ctx: _Ctx, ty: dict[str, Any], off: int, value: str, indent: 
             return [f"{indent}s.setUint16List({off}, {value} ?? []);"]
         if ek == "uint32":
             return [f"{indent}s.setUint32List({off}, {value} ?? []);"]
+        if ek == "float64":
+            return [f"{indent}s.setFloat64List({off}, {value} ?? []);"]
         if ek == "enum":
             table = ctx.enum_table(el["name"])
             return [
@@ -1045,6 +1047,8 @@ def _ts_read_expr(ctx: _Ctx, ty: dict[str, Any], off: int) -> str:
             return f"s.getUint16List({off})"
         if ek == "uint32":
             return f"s.getUint32List({off})"
+        if ek == "float64":
+            return f"s.getFloat64List({off})"
         if ek == "enum":
             table = ctx.enum_table(el["name"])
             return f's.getUint16List({off}).map((v) => fromOrd(A.{table}, v, "{el["name"]}"))'
@@ -1389,6 +1393,8 @@ def _py_write_expr(ctx: _Ctx, ty: dict[str, Any], off: int, value: str, indent: 
             return [f"{indent}s.set_u16_list({off}, {value})"]
         if ek == "uint32":
             return [f"{indent}s.set_u32_list({off}, {value})"]
+        if ek == "float64":
+            return [f"{indent}s.set_f64_list({off}, {value})"]
         if ek == "enum":
             table = ctx.enum_table(el["name"])
             return [
@@ -1439,6 +1445,8 @@ def _py_read_expr(ctx: _Ctx, ty: dict[str, Any], off: int) -> str:
             return f"s.get_u16_list({off})"
         if ek == "uint32":
             return f"s.get_u32_list({off})"
+        if ek == "float64":
+            return f"s.get_f64_list({off})"
         if ek == "enum":
             table = ctx.enum_table(el["name"])
             return f'[_from_ord(A.{table}, v, "{el["name"]}") for v in s.get_u16_list({off})]'

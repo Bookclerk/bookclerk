@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useLoad } from "@/lib/hooks";
 import {
   getAccountMail,
   isApiError,
@@ -55,11 +56,11 @@ export function AccountMailPanel() {
 
   useEffect(() => {
     mounted.current = true;
-    void load();
     return () => {
       mounted.current = false;
     };
-  }, [load]);
+  }, []);
+  useLoad(load);
 
   // After a test is queued, re-read the status until its delivery shows as
   // a new `tested_at`, or stop at a deadline that does not wait on a

@@ -72,14 +72,15 @@ So every update is grouped, and a week brings at most these pull requests:
 | Monday | `cargo-major` | Major releases in both Cargo lockfiles, where a 0.x minor (0.8 to 0.9) counts as a major |
 | Monday | `capnp` | A new `capnp` line: `capnp`, `capnp-rpc`, `capnpc` and `capnp-futures` share a version, and their patch releases ride in `cargo-minor-patch` |
 | Monday | `base-images` | Every base image digest, in all Dockerfiles at once |
-| Wednesday | `tooling` | Every update type in the Workers, the workerd guests, the small tool directories, both plugin SDKs and GitHub Actions |
+| Wednesday | `npm-tooling` | Every update type in the Workers, the workerd guests, the small tool directories and the TypeScript plugin SDK |
+| Wednesday | `typedoc` | Every update type in TypeDoc's packages, `packages/plugin-sdk/typedoc` and `ui/typedoc` |
+| Wednesday | `python-sdk` | Every update type in the Python plugin SDK's `uv.lock` |
+| Wednesday | `github-actions` | Every update type in the workflows' and actions' pins |
 | Wednesday | `notifier-email-bundle` | The email notifier's dependencies |
 | Thursday | `ui-minor-patch` | Minor and patch releases in `ui/` |
 | Thursday | `ui-major` | Major releases in `ui/` |
 
-The `tooling` pull request is a multi-ecosystem group, so npm, uv and
-GitHub Actions updates arrive in one pull request. It takes every update
-type for two reasons:
+Each of the Wednesday groups takes every update type, for two reasons:
 
 - Packages that have to move together land together. In the Workers,
   wrangler, `@cloudflare/vitest-plugin` and `@cloudflare/workers-types`
@@ -89,6 +90,13 @@ type for two reasons:
 - A re-tagged action release changes only the pinned commit. That is not a
   minor or patch update, so a minor and patch group left each such action
   in a pull request of its own.
+
+Each ecosystem has its own group rather than one multi-ecosystem group.
+Dependabot ignores `@dependabot rebase` and `@dependabot recreate` on a
+multi-ecosystem pull request. So when one conflicted with `main` after a
+merge-queue drop, Dependabot never rebased it and auto-merge never queued
+it again (#1844). A grouped pull request of a single ecosystem is rebased
+by Dependabot itself.
 
 Dependabot leaves `typescript` alone in every directory that follows the
 `typescript` pin in `.tool-versions`, which `tool-versions-bump.yml` moves
@@ -103,7 +111,7 @@ TypeScript 7.
 The email notifier has its own pull request because its `modules/index.js`
 bundles React and React Email with esbuild. An update there usually needs
 `npm run build` in that directory, committed to the pull request, before the
-modules drift check passes, and it shouldn't hold back the `tooling` round.
+modules drift check passes, and it shouldn't hold back the `npm-tooling` round.
 
 Majors are grouped too. When one of them breaks the build, fix it on that
 pull request, or add the `hold` label and turn its auto-merge off.
@@ -112,9 +120,10 @@ the merge queue (see [Platform legs](ci.md#platform-legs-in-the-merge-queue)),
 so a major that breaks only those platforms fails on its pull request
 instead of ejecting the groups queued with it.
 
-`scripts/tests/test_dev_env.py` checks that every entry is grouped, that
-every lockfile outside `examples/` is covered, and that the vitest packages
-and the action pins share a group.
+`scripts/tests/test_dev_env.py` checks that every entry is grouped, that no
+entry joins a multi-ecosystem group, that every lockfile outside
+`examples/` is covered, and that the vitest packages and the action pins
+share a group.
 
 In Cargo, Dependabot leaves zbus majors and notify-rust 4.19 and later
 alone, so the desktop keeps one D-Bus stack: its media controls and tray

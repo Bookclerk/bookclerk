@@ -66,10 +66,15 @@ paths = ["docs/server/cli-reference.md"]
 
 # `the_worker_signs_in_with_the_seeded_visitor` checks the demo Worker's
 # visitor login against the seed's, and its password against the one the
-# bake script passes the seed.
+# bake script passes the seed. The store settings test reads the
+# observability store's manifest to check each setting the seed writes.
 [[test_input]]
 package = "bookclerk-demo-seed"
-paths = ["packaging/demo/bake-seed.sh", "tools/demo/src/lifecycle.ts"]
+paths = [
+  "crates/bookclerk-plugins/optional/observability-store/plugin.toml",
+  "packaging/demo/bake-seed.sh",
+  "tools/demo/src/lifecycle.ts",
+]
 
 # The schema revision's installer test checks the operator script in the
 # database page.
@@ -349,7 +354,7 @@ paths = ["fuzz/corpus/mp4_parse/**"]
 
 [[test_input]]
 package = "bookclerk-workerd"
-# The bridge_error, bucket_request, workerd_control, socket_broker, socket_route, webhook_route,
+# The bridge_error, bucket_request, metrics_data_point, workerd_control, socket_broker, socket_route, webhook_route,
 # webhook_request, egress_relay_head, egress_starttls_frames and egress_bridge oracles are shared with the replay tests through `#[path]`;
 # the egress_bridge replay compares its result with the SDK's committed
 # vectors.
@@ -366,6 +371,8 @@ paths = [
     "fuzz/oracles/bridge_error.rs",
     "fuzz/corpus/bucket_request/**",
     "fuzz/oracles/bucket_request.rs",
+    "fuzz/corpus/metrics_data_point/**",
+    "fuzz/oracles/metrics_data_point.rs",
     "fuzz/corpus/workerd_control/**",
     "fuzz/oracles/workerd_control.rs",
     "fuzz/corpus/socket_broker/**",

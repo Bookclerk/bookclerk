@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useId, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, ChevronDown, Globe, HardDrive, Layers, Shield, X } from "lucide-react";
 import { CpuCoresSlider } from "@/components/CpuCoresSlider";
 import { Button } from "@/components/ui/button";
@@ -562,7 +562,11 @@ export function PluginConsentDialog({
   const settingRows = useMemo(() => consent.setting_destinations ?? [], [consent]);
   const [settingSelection, setSettingSelection] = useState<Set<string>>(new Set());
 
-  useEffect(() => {
+  // Each consent (a first install, or a new version's request) seeds the
+  // form while rendering, before it is first painted.
+  const [seededFor, setSeededFor] = useState<typeof consent | null>(null);
+  if (seededFor !== consent) {
+    setSeededFor(consent);
     setNetworkMode(existing?.networkMode || request.networkMode || "deny");
     // What a new version adds is shown ticked, as a first install shows the whole request:
     // accepting approves it, unticking denies it. It is listed under "New in this version".
@@ -622,7 +626,7 @@ export function PluginConsentDialog({
     setCidrDraft("");
     setFlagDraft("");
     setOpenSection(null);
-  }, [consent, existing, pending, request, limits, settingRows]);
+  }
 
   const selectedDomains = useMemo(() => uniqueValues(domains), [domains]);
   const suggestedDomains = useMemo(
@@ -1162,7 +1166,11 @@ export function PluginConsentDialog({
                         {checked ? (
                           <Check className="h-3.5 w-3.5 text-teal-text" aria-hidden />
                         ) : null}
-                        <BindingName token={binding} pluginId={request.pluginId} />
+                        <BindingName
+                          token={binding}
+                          pluginId={request.pluginId}
+                          metricsBlobs={request.metricsBlobs}
+                        />
                         {!requested ? <span className="text-xs text-ink/70">extra</span> : null}
                       </span>
                     </label>
@@ -1488,8 +1496,16 @@ export function PluginConsentDialog({
  * One binding token as the consent form names it: the token itself, or for
  * a host value, what the host reads and from where.
  */
-function BindingName({ token, pluginId }: { token: string; pluginId?: string }) {
-  const { label, detail } = bindingLabel(token, pluginId);
+function BindingName({
+  token,
+  pluginId,
+  metricsBlobs,
+}: {
+  token: string;
+  pluginId?: string;
+  metricsBlobs?: Record<string, string[]> | null;
+}) {
+  const { label, detail } = bindingLabel(token, pluginId, metricsBlobs);
   return (
     <span>
       {label}

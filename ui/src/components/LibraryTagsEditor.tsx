@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { getWorkTags, isApiError, putWorkTags, type WorkTag } from "@/lib/api";
 import { adminTagText, parseTagInput, tagInputProblem } from "@/lib/workTags";
+import { useKeyChanged, useLoad } from "@/lib/hooks";
 
 /** Props of {@link LibraryTagsEditor}. */
 export interface LibraryTagsEditorProps {
@@ -21,8 +22,13 @@ export function LibraryTagsEditor({ workId }: LibraryTagsEditorProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  // Another work: its read starts without the last one's error.
+  const workIdChanged = useKeyChanged(workId);
+  if (workIdChanged) {
     setError(null);
+  }
+
+  const read = useCallback(async () => {
     try {
       const res = await getWorkTags(workId);
       setTags(res.tags);
@@ -32,9 +38,7 @@ export function LibraryTagsEditor({ workId }: LibraryTagsEditorProps) {
     }
   }, [workId]);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useLoad(read);
 
   const parsed = parseTagInput(text);
   const problem = tagInputProblem(parsed);

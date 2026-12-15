@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,6 +10,7 @@ import {
   draftsOf,
   type CollectionDraft,
 } from "@/lib/collections";
+import { useLoad } from "@/lib/hooks";
 
 /** Props of {@link CollectionsEditor}. */
 export interface CollectionsEditorProps {
@@ -30,9 +31,7 @@ export function CollectionsEditor({ disabled = false }: CollectionsEditorProps) 
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoaded(false);
-    setError(null);
+  const read = useCallback(async () => {
     try {
       const res = await getCollections();
       setDrafts(draftsOf(res.collections));
@@ -43,9 +42,13 @@ export function CollectionsEditor({ disabled = false }: CollectionsEditorProps) 
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const load = useCallback(() => {
+    setLoaded(false);
+    setError(null);
+    return read();
+  }, [read]);
+
+  useLoad(read);
 
   function edit(next: CollectionDraft[]) {
     setDrafts(next);

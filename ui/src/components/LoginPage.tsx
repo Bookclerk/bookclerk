@@ -19,7 +19,8 @@ import {
 } from "@/lib/api";
 import { BookclerkLogo } from "@/components/BookclerkLogo";
 import { SsoSignInButton } from "@/components/SsoProviderMark";
-import { ThemePreferenceControl, useTheme } from "@/components/ThemeProvider";
+import { ThemePreferenceControl } from "@/components/ThemeProvider";
+import { useTheme } from "@/components/useTheme";
 import { dropTicketUnlessInvitePath, isInvitePath } from "@/lib/routes";
 import { assertPasskey, passkeysSupported } from "@/lib/webauthn";
 

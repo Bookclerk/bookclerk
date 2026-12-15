@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useState, type KeyboardEvent } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -8,6 +8,7 @@ import {
   putPluginPlacement,
   type PluginSettingsGroup,
 } from "@/lib/api";
+import { useKeyChanged } from "@/lib/hooks";
 
 /** Splits `nas, zone=eu  !slow` into trimmed, non-empty constraints. */
 function parseConstraints(text: string): string[] {
@@ -66,14 +67,20 @@ export function PlacementPanel({
   onSessionExpired,
 }: PlacementPanelProps) {
   const placement = plugin.placement;
-  const [replicas, setReplicas] = useState(String(placement?.replicas ?? 1));
-  const [constraints, setConstraints] = useState((placement?.constraints ?? []).join(", "));
+  const storedReplicas = String(placement?.replicas ?? 1);
+  const storedConstraints = (placement?.constraints ?? []).join(", ");
+  const [replicas, setReplicas] = useState(storedReplicas);
+  const [constraints, setConstraints] = useState(storedConstraints);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    setReplicas(String(placement?.replicas ?? 1));
-    setConstraints((placement?.constraints ?? []).join(", "));
-  }, [placement?.revision, placement?.replicas, placement?.constraints]);
+  // A new placement revision (a save here or elsewhere) shows what was stored.
+  const storedChanged = useKeyChanged(
+    `${placement?.revision}|${storedReplicas}|${storedConstraints}`,
+  );
+  if (storedChanged) {
+    setReplicas(storedReplicas);
+    setConstraints(storedConstraints);
+  }
 
   const instanceId = plugin.plugin_instance_id;
   if (!instanceId) return null;

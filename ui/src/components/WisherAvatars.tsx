@@ -1,4 +1,5 @@
-import { UserAvatar, userDisplayLabel } from "@/components/UserAvatar";
+import { UserAvatar } from "@/components/UserAvatar";
+import { userDisplayLabel } from "@/lib/userLabel";
 import type { QueueWisher } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
@@ -10,7 +11,7 @@ const DEFAULT_VISIBLE = 5;
  * @param wisher - Compact person row from the daemon.
  * @returns Display name, login, or "Operator".
  */
-export function wisherLabel(wisher: QueueWisher): string {
+function wisherLabel(wisher: QueueWisher): string {
   if (wisher.operator) return "Operator";
   return userDisplayLabel({
     display_name: wisher.display_name,

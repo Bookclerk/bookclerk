@@ -39,6 +39,10 @@ pub enum EditionsField {
     EditionMediaKind,
     /// An edition carried no identifier, or an invalid one.
     EditionIdentifiers,
+    /// An edition's `ratingOverall` was not a finite number (NaN or an
+    /// infinity), which no rating scale holds and which never compares
+    /// equal to itself.
+    EditionRating,
     /// `otherIdentifiers` held too many entries or an invalid identifier.
     OtherIdentifiers,
 }
@@ -53,6 +57,7 @@ impl EditionsField {
             Self::EditionCount => "editions",
             Self::EditionMediaKind => "editions.mediaKind",
             Self::EditionIdentifiers => "editions.identifiers",
+            Self::EditionRating => "editions.ratingOverall",
             Self::OtherIdentifiers => "otherIdentifiers",
         }
     }
@@ -133,8 +138,9 @@ fn identifiers_ok(ids: &[Identifier]) -> bool {
 /// Returns the first rule the reply breaks: more groups than identifiers
 /// asked about, a group naming an identifier the host did not ask about or
 /// one an earlier group already answered, too many editions or
-/// identifiers, an invalid identifier, or an edition with no identifier or
-/// in a carrier the host did not ask for.
+/// identifiers, an invalid identifier, an edition with no identifier or in
+/// a carrier the host did not ask for, or an edition whose rating is not a
+/// finite number.
 pub fn validate_metadata_editions(
     reply: &MetadataEditions,
     params: &MetadataEditionsParams,
@@ -167,6 +173,12 @@ pub fn validate_metadata_editions(
             }
             if edition.identifiers.is_empty() || !identifiers_ok(&edition.identifiers) {
                 return fail(EditionsField::EditionIdentifiers);
+            }
+            if edition
+                .rating_overall
+                .is_some_and(|rating| !rating.is_finite())
+            {
+                return fail(EditionsField::EditionRating);
             }
         }
         if !identifiers_ok(&group.other_identifiers) {
@@ -350,6 +362,13 @@ mod tests {
             check(&|g| g.other_identifiers[0].value = "x".repeat(MAX_IDENTIFIER_BYTES + 1)),
             Some(EditionsField::OtherIdentifiers)
         );
+        for rating in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                check(&|g| g.editions[0].rating_overall = Some(rating)),
+                Some(EditionsField::EditionRating)
+            );
+        }
+        assert_eq!(check(&|g| g.editions[0].rating_overall = Some(4.5)), None);
     }
 
     #[test]
@@ -389,6 +408,7 @@ mod tests {
             (EditionsField::EditionCount, "editions"),
             (EditionsField::EditionMediaKind, "editions.mediaKind"),
             (EditionsField::EditionIdentifiers, "editions.identifiers"),
+            (EditionsField::EditionRating, "editions.ratingOverall"),
             (EditionsField::OtherIdentifiers, "otherIdentifiers"),
         ];
         for (field, name) in fields {

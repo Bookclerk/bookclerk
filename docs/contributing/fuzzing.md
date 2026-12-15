@@ -61,7 +61,7 @@ boundary extends it.
 | `plain_fetch` | A storefront's `fetchTitle` reply: the carrier it fetched, the files it streams by role, how many there are, and each file's key and validator | `bookclerk-plugin-abi::validate_plain_fetch` |
 | `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
 | `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
-| `metadata_editions_reply` | A metadata provider's `editions` reply: how many groups it answers against the ISBNs asked, each group's asked identifier answered once, the carriers of its editions against the media kinds asked, and how many identifiers and editions each group carries | `bookclerk-plugin-abi::validate_metadata_editions` |
+| `metadata_editions_reply` | A metadata provider's `editions` reply: how many groups it answers against the ISBNs asked, each group's asked identifier answered once, the carriers of its editions against the media kinds asked, and how many identifiers and editions each group carries, and that edition ratings are finite | `bookclerk-plugin-abi::validate_metadata_editions` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
@@ -77,6 +77,7 @@ boundary extends it.
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
 | `ai_run` | A plugin's `AI.run`: the `/ai/run` JSON body and the Cap'n Proto run, their model name and the input for one task | `bookclerk-plugin-abi::ai::check_binding_run_params` |
 | `bucket_request` | A plugin's `[[buckets]]` calls: the `/bucket/*` JSON bodies and `get` / `put` queries, their keys and list prefixes, and the operator folder the host joins them to | `bookclerk-workerd::granted_bucket`, `bookclerk-plugin-abi::bucket` |
+| `metrics_data_point` | A plugin's `[[metrics.datasets]]` writes: the `/metrics/write` JSON body, its blobs, doubles, index and base64 bytes, and the points a native guest's `writeDataPoints` call carries, against the per-point and per-invocation limits | `bookclerk-workerd::granted_metrics`, `bookclerk-plugin-abi::metrics_datasets` |
 | `notify_address_body` | The `address` object of a patron's `POST /api/me/notifications/destinations` body: a flat object of strings with no key written twice | `bookclerk-plugin-abi::notifications::AddressFields` |
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_library::control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
@@ -602,10 +603,11 @@ only that. The others check:
   names an asked ISBN that no other group repeats, at most
   `MAX_METADATA_GROUP_IDENTIFIERS` work and other identifiers and
   `MAX_METADATA_GROUP_EDITIONS` editions, each edition with a carrier the
-  request allows and at least one identifier, and every identifier a
-  trimmed value of 1 to 64 bytes with no control character. An accepted
-  reply round-trips through the codec and is accepted again. The shared
-  oracle is `fuzz/oracles/metadata_editions_reply.rs`, replayed from
+  request allows, at least one identifier and no NaN or infinite
+  rating, and every identifier a trimmed value of 1 to 64 bytes with no
+  control character. An accepted reply round-trips through the codec and
+  is accepted again. The shared oracle is
+  `fuzz/oracles/metadata_editions_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration
@@ -832,6 +834,17 @@ only that. The others check:
   key exactly when it lies under the folder with a valid rest, and joins
   back to what was listed. The shared oracle is
   `fuzz/oracles/bucket_request.rs`, replayed from `bookclerk-workerd`.
+- **`metrics_data_point`**: byte 0 modulo 2 picks a `/metrics/write`
+  JSON body (0) or points built from bytes, as a native guest's
+  `writeDataPoints` call carries them (1). A body is accepted exactly when
+  an independent reading agrees: a `serde_json::Value` walk, a strict
+  base64 decoder of the oracle's own and a restatement of the limits (at
+  most 250 points; per point at most 20 blobs of 16 KiB together, 20
+  finite doubles and one index of at most 96 bytes). A body that names a
+  key twice, which the walk cannot see, is accepted once rewritten as the
+  walk read it. Accepted points equal the reading's, and built points pass
+  the check exactly when the restated limits hold. The shared oracle is
+  `fuzz/oracles/metrics_data_point.rs`, replayed from `bookclerk-workerd`.
 - **`notify_address_body`**: the input is the `address` object. It is
   accepted exactly when an independent reading that keeps every entry,
   repeats included, finds one JSON object whose values are all strings and
@@ -2307,7 +2320,31 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     and OS (at most 64) are strings, whose `archived_at_unix_ms` is absent
     or a number, and whose `events` is an array of at most 1000 objects
     with no string `message`, `level` or `target` over 8,000, 32 or 256
-    characters. An admitted report equals the parsed body.
+    characters. An admitted report equals the parsed body, less a
+    `telemetry` section the telemetry oracle (below) refuses.
+- **Report telemetry section** (`telemetryRefusal` and `telemetryOf` in
+  `report-telemetry.ts`). It is the `telemetry` object inside a submitted
+  report: per-minute totals of the client's units of work and its failed
+  and slowest units, which the dashboard, triage and the MCP server read
+  back.
+  - Test and corpus: `report-telemetry.fuzz.test.ts`,
+    `corpus/report_telemetry/`.
+  - Oracle (`test-support/telemetry-oracle.ts`, shared with the submit
+    test): a section exactly when `interval_ms` is a whole number from 1
+    to 3,600,000, `minutes` holds at most 16 objects, oldest first and
+    starting at least `interval_ms` apart, whose `start_unix_ms` and end
+    are dates (at most 8.64e15), with an optional `overflow` and at most
+    128 series, `failed` (newest first, none ending `ok`) and `slowest`
+    (slowest first) hold at most 64 units each, and `trimmed`, when
+    present, is a boolean; every row has a
+    `kind` and `outcome` of 1 to 32 characters, an optional `plugin` and
+    `op` of at most 400, an optional status from 100 to 599 and whole
+    counts and durations of at most 2^48 (a series counts at least one
+    unit and its median, 95th percentile, longest and total never
+    decrease in that order), and every unit ends at a date and has a 32-digit and a
+    16-digit lower-case hex id; and its JSON serializes to at most
+    131,072 characters. Admitted sections are totalled over the window and
+    the totals checked against the minutes.
 - **Report lookup body** (`parseLookupInput` in `report-access.ts`). It
   is the body anyone can post to `/lookup` and `/lookup/delete`, as JSON
   or a form, and names the report a code is checked against and whether a
@@ -2708,9 +2745,10 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
     `corpus/screen_text/`.
   - Oracle: the answer's shape walked by hand and its first characters
     compared without the module's expression (YES warns, NO doesn't,
-    anything else is unchecked); the screened text is a prefix of every
-    message and field value joined in full, cut at the limit, and the
-    total counts all of it.
+    anything else is unchecked); the screened text is a prefix of the
+    distinct kind, outcome, plugin and operation strings of a well-formed
+    telemetry section, then every message and field value, joined in
+    full, cut at the limit, and the total counts all of it.
 - **Sealed archive reader** (`TarScanner` in `tar-reader.ts`). It lists a
   decrypted sealed CI archive at upload, streaming, within member, header
   and size caps, and hands each member's data to the index.
@@ -3612,7 +3650,7 @@ pull-request workflow's path filter.
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `cflite-pr.yml` | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | 10 minutes, AddressSanitizer, code-change mode through `.github/actions/cflite-run-fuzzers`; fails on a new crash |
+| `cflite-pr.yml` | Pull requests touching `fuzz/`, the fuzzed crates, or the ClusterFuzzLite config | 10 minutes, AddressSanitizer, code-change mode through `.clusterfuzzlite/actions/run-fuzzers`; fails on a new crash |
 | `cflite-batch.yml` | Daily, and `workflow_dispatch` | 45 minutes of batch fuzzing split across targets, then [crash triage](#fuzz-crash-triage), corpus pruning and a coverage report |
 
 The batch run's triage is private, and its corpus and coverage report are
@@ -3686,14 +3724,18 @@ builder newer than the runner gives binaries that fail to load with
 - Both are pinned by tag and digest, and both track the `v1` tag, which
   upstream rebuilds daily and moves to a new Ubuntu release for both images
   at once.
-- The run image is pinned in `.github/actions/cflite-run-fuzzers/Dockerfile`
-  and `.github/actions/cflite-private-run/Dockerfile`, which the two
+- The run image is pinned in `.clusterfuzzlite/actions/run-fuzzers/Dockerfile`
+  and `.clusterfuzzlite/actions/private-run/Dockerfile`, which the two
   actions build from. The triage step in `cflite-batch.yml` reads the same
   reference from the second one.
 - Dependabot's `base-images` group covers `.clusterfuzzlite/` and both
   action directories, so one pull request bumps the builder and the runner
-  together. That pull request touches `.clusterfuzzlite/` and
-  `.github/actions/cflite-*`, so `cflite-pr.yml` fuzzes it with the new pair.
+  together. That pull request touches only `.clusterfuzzlite/`, so
+  `cflite-pr.yml` fuzzes it with the new pair.
+- The two actions live under `.clusterfuzzlite/actions/`, not
+  `.github/actions/`: Dependabot refuses a Docker update that changes a file
+  under `.github/` ("The request contains invalid or unauthorized changes"),
+  which failed every `base-images` run while they were there.
 - `scripts/tests/test_fuzz_crash_triage.py` fails when the actions pin
   different references, when the runner tracks a different tag from the
   builder, or when a directory drops out of the Dependabot group.
@@ -3727,7 +3769,7 @@ the reproducer as an artifact. So the scheduled workflow never uses it.
 Instead:
 
 1. **Fuzz privately.** `batch`, `prune` and `coverage` run the same pinned
-   run-fuzzers image through `.github/actions/cflite-private-run`, which
+   run-fuzzers image through `.clusterfuzzlite/actions/private-run`, which
    runs `scripts/fuzz-crash-triage.py run`. That is the image's own mode,
    with its output in a private log and its crash upload disabled.
    - Corpus and coverage artifacts are unchanged (looked up as in

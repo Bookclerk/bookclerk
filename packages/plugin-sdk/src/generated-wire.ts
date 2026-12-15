@@ -667,6 +667,24 @@ export interface KvNamespaceListResults {
 }
 
 /**
+ * Params envelope of `MetricsDataset.writeDataPoints`.
+ *
+ * @internal
+ */
+export interface MetricsDatasetWriteDataPointsParams {
+  points: T.DataPoint[];
+}
+
+/**
+ * Results envelope of `MetricsDataset.writeDataPoints`.
+ *
+ * @internal
+ */
+export interface MetricsDatasetWriteDataPointsResults {
+  result: T.WriteDataPointsReply;
+}
+
+/**
  * Params envelope of `Sockets.connect`.
  *
  * @internal
@@ -3501,13 +3519,13 @@ export const ExtensibleConfigCodec: StructCodec<T.ExtensibleConfig> = {
 };
 
 /**
- * Wire codec for `Bindings` (0 data words, 18 pointers).
+ * Wire codec for `Bindings` (0 data words, 19 pointers).
  *
  * @internal
  */
 export const BindingsCodec: StructCodec<T.Bindings> = {
   dataWords: 0,
-  pointerCount: 18,
+  pointerCount: 19,
   write(s, v, caps) {
     if (v.config != null) {
       ExtensibleConfigCodec.write(s.initStruct(0, 1, 2), v.config, caps);
@@ -3587,6 +3605,13 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
         NamedBucketCodec.write(items[i]!, list[i]!, caps);
       }
     }
+    {
+      const list = v.metricsDatasets ?? [];
+      const items = s.initStructList(18, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        NamedMetricsDatasetCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     const out: T.Bindings = {
@@ -3600,6 +3625,7 @@ export const BindingsCodec: StructCodec<T.Bindings> = {
       hostEnv: s.getStructList(15, 0, 2).map((item) => HostValueCodec.read(item, caps)),
       hostFiles: s.getStructList(16, 0, 2).map((item) => HostValueCodec.read(item, caps)),
       buckets: s.getStructList(17, 0, 2).map((item) => NamedBucketCodec.read(item, caps)),
+      metricsDatasets: s.getStructList(18, 0, 2).map((item) => NamedMetricsDatasetCodec.read(item, caps)),
     };
     const eventsValue = caps.importCap(s.getCapIndex(3)) as T.EventPublisher;
     if (!(eventsValue == null)) {
@@ -5582,6 +5608,32 @@ export const NamedBucketCodec: StructCodec<T.NamedBucket> = {
     const bucketValue = caps.importCap(s.getCapIndex(1)) as T.Destination;
     if (!(bucketValue == null)) {
       out.bucket = bucketValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `NamedMetricsDataset` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const NamedMetricsDatasetCodec: StructCodec<T.NamedMetricsDataset> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    s.setText(0, v.name ?? "");
+    if (v.dataset != null) {
+      s.setCap(1, caps.exportCap(v.dataset));
+    }
+  },
+  read(s, caps) {
+    const out: T.NamedMetricsDataset = {
+      name: s.getText(0),
+    };
+    const datasetValue = caps.importCap(s.getCapIndex(1)) as T.MetricsDataset;
+    if (!(datasetValue == null)) {
+      out.dataset = datasetValue;
     }
     return out;
   },
@@ -11421,6 +11473,141 @@ export const NotifyRaiseReplyCodec: StructCodec<T.NotifyRaiseReply> = {
 };
 
 /**
+ * Wire codec for `DataPoint` (0 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const DataPointCodec: StructCodec<T.DataPoint> = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    {
+      const list = v.blobs ?? [];
+      const items = s.initStructList(0, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        DataPointValueCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setFloat64List(1, v.doubles ?? []);
+    {
+      const list = v.indexes ?? [];
+      const items = s.initStructList(2, list.length, 1, 1);
+      for (let i = 0; i < items.length; i++) {
+        DataPointValueCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      blobs: s.getStructList(0, 1, 1).map((item) => DataPointValueCodec.read(item, caps)),
+      doubles: s.getFloat64List(1),
+      indexes: s.getStructList(2, 1, 1).map((item) => DataPointValueCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `DataPointValue` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const DataPointValueCodec: StructCodec<T.DataPointValue> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    void caps;
+    switch (v.kind) {
+      case "null":
+        s.setUint16(0, 0);
+        break;
+      case "text":
+        s.setUint16(0, 1);
+        s.setText(0, v.value ?? "");
+        break;
+      case "bytes":
+        s.setUint16(0, 2);
+        s.setData(0, v.value ?? EMPTY_BYTES);
+        break;
+      default:
+        throw unknownUnion("DataPointValue", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "null" };
+      case 1:
+        return { kind: "text", value: s.getText(0) };
+      case 2:
+        return { kind: "bytes", value: s.getData(0) };
+      default:
+        throw unknownUnion("DataPointValue", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `DataPointsWritten` (1 data words, 0 pointers).
+ *
+ * @internal
+ */
+export const DataPointsWrittenCodec: StructCodec<T.DataPointsWritten> = {
+  dataWords: 1,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void caps;
+    s.setUint32(0, v.accepted ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      accepted: s.getUint32(0),
+    };
+  },
+};
+
+/**
+ * Wire codec for `WriteDataPointsReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const WriteDataPointsReplyCodec: StructCodec<T.WriteDataPointsReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          DataPointsWrittenCodec.write(s.initStruct(0, 1, 0), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("WriteDataPointsReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: DataPointsWrittenCodec.read(s.getStruct(0, 1, 0), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("WriteDataPointsReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `AiModel` (2 data words, 3 pointers).
  *
  * @internal
@@ -16529,6 +16716,50 @@ export const KvNamespaceListResultsCodec: StructCodec<KvNamespaceListResults> = 
 };
 
 /**
+ * Wire codec for the `MetricsDataset.writeDataPoints` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetricsDatasetWriteDataPointsParamsCodec: StructCodec<MetricsDatasetWriteDataPointsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.points ?? [];
+      const items = s.initStructList(0, list.length, 0, 3);
+      for (let i = 0; i < items.length; i++) {
+        DataPointCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      points: s.getStructList(0, 0, 3).map((item) => DataPointCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `MetricsDataset.writeDataPoints` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetricsDatasetWriteDataPointsResultsCodec: StructCodec<MetricsDatasetWriteDataPointsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      WriteDataPointsReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: WriteDataPointsReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
  * Wire codec for the `Sockets.connect` params envelope (0 data words, 1 pointers).
  *
  * @internal
@@ -20983,13 +21214,13 @@ export const PluginWorkerOpenParamsCodec: StructCodec<PluginWorkerOpenParams> = 
       InvocationCodec.write(s.initStruct(0, 2, 4), v.invocation, caps);
     }
     if (v.bindings != null) {
-      BindingsCodec.write(s.initStruct(1, 0, 18), v.bindings, caps);
+      BindingsCodec.write(s.initStruct(1, 0, 19), v.bindings, caps);
     }
   },
   read(s, caps) {
     return {
       invocation: InvocationCodec.read(s.getStruct(0, 2, 4), caps),
-      bindings: BindingsCodec.read(s.getStruct(1, 0, 18), caps),
+      bindings: BindingsCodec.read(s.getStruct(1, 0, 19), caps),
     };
   },
 };

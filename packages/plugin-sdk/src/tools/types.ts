@@ -257,6 +257,13 @@ export function envPropertiesFor(m: Manifest): EnvProperty[] {
       doc: "`[[buckets]]` a folder of a storage destination the operator chose (R2-bucket-shaped).",
     });
   }
+  for (const dataset of m.metrics?.datasets ?? []) {
+    props.push({
+      name: String(dataset.binding),
+      type: "MetricsDatasetBinding",
+      doc: `\`[[metrics.datasets]]\` dataset \`${String(dataset.dataset)}\` (Workers Analytics Engine \`writeDataPoint\`-shaped).`,
+    });
+  }
   if (m.sockets) {
     props.push({
       name: m.sockets.binding || "SOCKETS",
@@ -338,6 +345,7 @@ export function renderEnvTypes(m: Manifest): string {
       "DatabaseBinding",
       "EventPublisherBinding",
       "KvNamespaceBinding",
+      "MetricsDatasetBinding",
       "NotifyBinding",
       "OriginBinding",
       "QueueBinding",

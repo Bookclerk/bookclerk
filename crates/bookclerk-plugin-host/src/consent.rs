@@ -242,6 +242,35 @@ pub fn bucket_grant(binding: &str) -> String {
     format!("{BUCKET_BINDING_PREFIX}{binding}")
 }
 
+/// Grant `bindings` entry prefix for one `[[metrics.datasets]]` binding
+/// (`metrics:<BINDING>`): the guest may write data points to that dataset,
+/// whose blobs leave the machine as metric attributes on every
+/// observability destination that takes metrics.
+pub const METRICS_BINDING_PREFIX: &str = "metrics:";
+
+/// Grant token for the `[[metrics.datasets]]` binding `binding`.
+#[must_use]
+pub fn metrics_grant(binding: &str) -> String {
+    format!("{METRICS_BINDING_PREFIX}{binding}")
+}
+
+/// Whether `grant` approves the `[[metrics.datasets]]` binding `binding`.
+#[must_use]
+pub fn metrics_dataset_granted(grant: &PluginGrant, binding: &str) -> bool {
+    grant.bindings.contains(&metrics_grant(binding))
+}
+
+/// Approved `[[metrics.datasets]]` bindings on a grant, in name order.
+#[must_use]
+pub fn granted_metrics_datasets(grant: &PluginGrant) -> Vec<String> {
+    grant
+        .bindings
+        .iter()
+        .filter_map(|b| b.strip_prefix(METRICS_BINDING_PREFIX))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Approved `[[buckets]]` bindings on a grant, in name order.
 #[must_use]
 pub fn granted_buckets(grant: &PluginGrant) -> Vec<String> {
@@ -482,7 +511,7 @@ pub fn granted_queue_consumers(grant: &PluginGrant) -> Vec<String> {
 ///
 /// A short label for error messages (`cron`, `queue producer`,
 /// `queue consumer`, `model task`, `observability signal`, `host variable`,
-/// `host file`), or `None`
+/// `host file`, `bucket`, `metrics dataset`), or `None`
 /// for any other entry.
 fn manifest_token_kind(binding: &str) -> Option<&'static str> {
     if binding.starts_with(CRON_BINDING_PREFIX) {
@@ -501,6 +530,8 @@ fn manifest_token_kind(binding: &str) -> Option<&'static str> {
         Some("host file")
     } else if binding.starts_with(BUCKET_BINDING_PREFIX) {
         Some("bucket")
+    } else if binding.starts_with(METRICS_BINDING_PREFIX) {
+        Some("metrics dataset")
     } else {
         None
     }
@@ -781,6 +812,12 @@ pub struct PluginGrant {
     /// consent form. Display only; it grants nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_files_reason: Option<String>,
+    /// The blob names each `[[metrics.datasets]]` binding declares (binding,
+    /// as `metrics:<BINDING>` names it, to its blob names), shown on the
+    /// consent form because their values leave the machine as metric
+    /// attributes. Display only; it grants nothing.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub metrics_blobs: BTreeMap<String, Vec<String>>,
     /// Where the operator points approved `[capabilities.host_files]` paths
     /// instead: manifest path (as `host_file:<path>` names it) to an
     /// absolute path on the computer that runs the plugin.
@@ -958,6 +995,7 @@ impl PluginGrant {
             own_user_agent_reason: None,
             host_env_reason: None,
             host_files_reason: None,
+            metrics_blobs: BTreeMap::new(),
             host_file_targets: BTreeMap::new(),
             bucket_targets: BTreeMap::new(),
             own_user_agent_refused_hosts: BTreeSet::new(),
@@ -1444,6 +1482,9 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
     for name in &b.buckets {
         bindings.insert(bucket_grant(name));
     }
+    for name in &b.metrics_datasets {
+        bindings.insert(metrics_grant(name));
+    }
     let flags = manifest
         .workerd
         .as_ref()
@@ -1502,6 +1543,12 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         .host_files
         .as_ref()
         .map(|files| files.reason.trim().to_string());
+    let metrics_blobs = manifest
+        .metrics
+        .datasets
+        .iter()
+        .map(|dataset| (dataset.binding.clone(), dataset.blobs.clone()))
+        .collect();
     let (cpu_ms, subrequests) = if manifest.runtime == PluginRuntimeKind::Workerd {
         let effective = manifest
             .workerd
@@ -1548,6 +1595,7 @@ pub fn consent_request_alias(manifest: &PluginManifest) -> PluginGrant {
         own_user_agent_reason,
         host_env_reason,
         host_files_reason,
+        metrics_blobs,
         host_file_targets: BTreeMap::new(),
         bucket_targets: BTreeMap::new(),
         own_user_agent_refused_hosts: BTreeSet::new(),
@@ -1826,6 +1874,17 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
             host_files.join(", ")
         ));
     }
+    for binding in granted_metrics_datasets(grant) {
+        let blobs = grant
+            .metrics_blobs
+            .get(&binding)
+            .filter(|blobs| !blobs.is_empty())
+            .map_or_else(|| "none named".to_string(), |blobs| blobs.join(", "));
+        lines.push(format!(
+            "Writes custom metrics through `{binding}`, sent to every observability \
+             destination that takes metrics, with these attributes: {blobs}"
+        ));
+    }
     let databases = granted_database_bindings(grant);
     if !databases.is_empty() {
         lines.push(format!(
@@ -1985,9 +2044,15 @@ pub fn pending_structural(existing: &PluginGrant, requested: &PluginGrant) -> Pe
         .cloned()
         .collect();
     let jobs = requested.jobs.difference(&existing.jobs).cloned().collect();
+    // A dataset whose attribute names changed asks again: its blob values
+    // leave the machine, so the operator approves the names, not only the
+    // binding.
     let bindings = requested
         .bindings
-        .difference(&existing.bindings)
+        .iter()
+        .filter(|token| {
+            !existing.bindings.contains(*token) || metrics_blobs_changed(existing, requested, token)
+        })
         .cloned()
         .collect();
     let compatibility_flags = requested
@@ -2056,6 +2121,27 @@ pub fn pending_structural(existing: &PluginGrant, requested: &PluginGrant) -> Pe
         address_cidrs,
         undeclared_public_redirects,
     }
+}
+
+/// True when `token` is a `metrics:<BINDING>` grant whose declared blob
+/// names (the attributes its values leave the machine as) differ between
+/// the stored grant and the request.
+///
+/// # Arguments
+///
+/// * `existing` - The stored grant.
+/// * `requested` - The grant the current manifest asks for.
+/// * `token` - One binding token.
+///
+/// # Returns
+///
+/// `false` for any other token.
+fn metrics_blobs_changed(existing: &PluginGrant, requested: &PluginGrant, token: &str) -> bool {
+    token
+        .strip_prefix(METRICS_BINDING_PREFIX)
+        .is_some_and(|binding| {
+            existing.metrics_blobs.get(binding) != requested.metrics_blobs.get(binding)
+        })
 }
 
 /// True when the approved fetch pattern `approved` allows every host the
@@ -2571,6 +2657,7 @@ pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> Plugi
         own_user_agent_reason: requested.own_user_agent_reason.clone(),
         host_env_reason: requested.host_env_reason.clone(),
         host_files_reason: requested.host_files_reason.clone(),
+        metrics_blobs: requested.metrics_blobs.clone(),
         host_file_targets: targets_of_approved(
             &existing.host_file_targets,
             &intersect_structural(&existing.bindings, &requested.bindings),
@@ -2581,7 +2668,10 @@ pub fn effective_grant(existing: &PluginGrant, requested: &PluginGrant) -> Plugi
         ),
         own_user_agent_refused_hosts: existing.own_user_agent_refused_hosts.clone(),
         declared_own_user_agent_hosts: Some(requested.approved_own_user_agent_hosts()),
-        bindings: intersect_structural(&existing.bindings, &requested.bindings),
+        bindings: intersect_structural(&existing.bindings, &requested.bindings)
+            .into_iter()
+            .filter(|token| !metrics_blobs_changed(existing, requested, token))
+            .collect(),
         compatibility_flags: intersect_structural(
             &existing.compatibility_flags,
             &requested.compatibility_flags,
@@ -2883,6 +2973,7 @@ pub fn validate_approved_grant(
         own_user_agent_reason: baseline.own_user_agent_reason.clone(),
         host_env_reason: baseline.host_env_reason.clone(),
         host_files_reason: baseline.host_files_reason.clone(),
+        metrics_blobs: baseline.metrics_blobs.clone(),
         host_file_targets,
         bucket_targets,
         declared_own_user_agent_hosts: None,

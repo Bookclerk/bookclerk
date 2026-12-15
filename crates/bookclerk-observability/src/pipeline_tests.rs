@@ -831,3 +831,76 @@ fn a_single_point_cannot_be_split() {
         1
     );
 }
+
+/// The metric names a metrics request carries, sorted.
+fn metric_names(request: &ExportMetricsServiceRequest) -> Vec<String> {
+    let mut names: Vec<String> = request
+        .resource_metrics
+        .iter()
+        .flat_map(|r| &r.scope_metrics)
+        .flat_map(|s| &s.metrics)
+        .map(|m| m.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test(start_paused = true)]
+async fn dataset_points_reach_a_metrics_lane_without_the_built_in_metrics() {
+    use bookclerk_config::telemetry_tap::{
+        TapAggregation, TapDataPoint, TapDataset, TapDouble, TelemetrySink as _,
+    };
+    let script = Arc::new(Script::default());
+    script.awake.store(true, Ordering::Relaxed);
+    let pipeline = Pipeline::start(script.clone(), encode::ResourceBase::default());
+    let only_datasets = r#"{"enabled":true,"traces":{"enabled":true,"destinations":["sink"]},"metrics":{"interval":10,"built_in":false,"destinations":["sink"]}}"#;
+    let signals = vec![
+        ObservabilitySignalKind::Traces,
+        ObservabilitySignalKind::Metrics,
+    ];
+    pipeline.apply(plan_for(only_datasets, signals.clone(), 64 * 1024, 4096));
+    assert!(pipeline.wants_data_points());
+    let dataset = Arc::new(TapDataset {
+        plugin_id: "libro".into(),
+        plugin_key: "libro".into(),
+        dataset: "downloads".into(),
+        blobs: vec!["format".into()],
+        doubles: vec![TapDouble {
+            name: "bytes".into(),
+            aggregation: TapAggregation::Sum,
+            unit: "By".into(),
+        }],
+    });
+    pipeline.data_points(
+        &dataset,
+        vec![TapDataPoint {
+            time_unix_nano: 1,
+            blobs: vec![Some("m4b".into())],
+            doubles: vec![1024.0],
+            sample_interval: 1,
+        }],
+    );
+    // A finished request would feed the built-in metrics, which are off.
+    pipeline.span(crate::metrics::tests::finished("http.request", vec![]));
+    settle().await;
+    tokio::time::advance(Duration::from_secs(10)).await;
+    settle().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    settle().await;
+    let metrics = batches_of(&script, ObservabilitySignal::Metrics);
+    assert_eq!(metrics.len(), 1);
+    let request = ExportMetricsServiceRequest::decode(metrics[0].body.as_slice()).unwrap();
+    assert_eq!(
+        metric_names(&request),
+        vec![
+            "downloads.bytes".to_owned(),
+            "downloads.data_points".to_owned()
+        ]
+    );
+    // With datasets off the binding's points are not wanted.
+    let no_datasets =
+        r#"{"enabled":true,"metrics":{"interval":10,"datasets":false,"destinations":["sink"]}}"#;
+    pipeline.apply(plan_for(no_datasets, signals, 64 * 1024, 4096));
+    assert!(!pipeline.wants_data_points());
+    pipeline.shutdown().await;
+}

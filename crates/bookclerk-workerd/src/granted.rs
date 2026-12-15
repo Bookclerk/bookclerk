@@ -3,7 +3,8 @@
 //! `Cancellation` long poll (`/cancel`), named database sessions
 //! (`/db/execute`, `/db/execute-streamed`), and the `EVENTS` outbox binding
 //! (`/events/publish`, `/events/read`), the `NOTIFY` binding
-//! (`/notify/raise`), the `AI` binding (`/ai/run`), and the `SOCKETS` broker binding
+//! (`/notify/raise`), `[[metrics.datasets]]` bindings (`/metrics/write`,
+//! parsed in [`crate::granted_metrics`]), the `AI` binding (`/ai/run`), and the `SOCKETS` broker binding
 //! (`/sockets/*`, parsed in [`crate::granted_sockets`]).
 //!
 //! HTTP accept/read/write runs on the multi-thread runtime (`tokio::spawn`) so
@@ -30,9 +31,10 @@ use bookclerk_plugin_abi::{
     encoded_execute_result_reply_bytes, AiRunOk, AiRunParams, AiRunner, Cancellation, Destination,
     EventPublisher, EventReadPage, EventReadRequest, ExecuteStream, ExecuteStreamLimits,
     GuestDatabase, KvDeleteOk, KvGetOk, KvListOk, KvListOptions, KvNamespace, KvPutOk,
-    KvPutOptions, NotificationRaiser, NotifyRaiseParams, NotifyRaised, ObjectMetadata, Origin,
-    PluginEvent, ProgressSink, PublishOk, QueueProducer, QueueSendMessage, QueueSendOk, Sockets,
-    Source, Webhooks, WriteOptions, MAX_EVENT_PAYLOAD_BYTES, MAX_LIST_PAGE, MAX_SCALAR_BYTES,
+    KvPutOptions, MetricsDataset, NotificationRaiser, NotifyRaiseParams, NotifyRaised,
+    ObjectMetadata, Origin, PluginEvent, ProgressSink, PublishOk, QueueProducer, QueueSendMessage,
+    QueueSendOk, Sockets, Source, Webhooks, WriteOptions, MAX_EVENT_PAYLOAD_BYTES, MAX_LIST_PAGE,
+    MAX_SCALAR_BYTES,
 };
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
@@ -132,6 +134,8 @@ pub struct GrantedSlot {
     /// Host bucket, when this grant is one `[[buckets]]` binding. The host
     /// already confines it to the operator's prefix.
     pub bucket: Option<Rc<dyn Destination>>,
+    /// Host dataset, when this grant is one `[[metrics.datasets]]` binding.
+    pub metrics_dataset: Option<Rc<dyn MetricsDataset>>,
     /// Host socket broker, when this grant is the `SOCKETS` binding.
     pub sockets: Option<Rc<dyn Sockets>>,
     /// Host webhook store, when this grant is the `WEBHOOKS` binding.
@@ -176,6 +180,7 @@ impl GrantedSlot {
             queue: None,
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -205,6 +210,7 @@ impl GrantedSlot {
             queue: None,
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: Some(sockets),
             webhooks: None,
             notify: None,
@@ -234,6 +240,7 @@ impl GrantedSlot {
             queue: None,
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             webhooks: Some(webhooks),
             notify: None,
@@ -263,6 +270,7 @@ impl GrantedSlot {
             queue: None,
             kv: Some(kv),
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -292,6 +300,37 @@ impl GrantedSlot {
             queue: None,
             kv: None,
             bucket: Some(bucket),
+            metrics_dataset: None,
+            sockets: None,
+            webhooks: None,
+            notify: None,
+            origin: None,
+            ai: None,
+        }
+    }
+
+    /// A grant that only writes data points to one dataset over
+    /// `/metrics/write` (no source, progress, database, events or KV).
+    #[must_use]
+    pub fn metrics_only(dataset: Rc<dyn MetricsDataset>, expires: std::time::Instant) -> Self {
+        Self {
+            input: None,
+            output: None,
+            progress: None,
+            cancel: None,
+            expires,
+            allow_open: false,
+            allow_put: false,
+            allow_progress: false,
+            database: None,
+            allow_database: false,
+            sql_policy: GuestSqlPolicy::host_authoritative(),
+            max_request_bytes: 0,
+            events: None,
+            queue: None,
+            kv: None,
+            bucket: None,
+            metrics_dataset: Some(dataset),
             sockets: None,
             webhooks: None,
             notify: None,
@@ -321,6 +360,7 @@ impl GrantedSlot {
             queue: None,
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -350,6 +390,7 @@ impl GrantedSlot {
             queue: None,
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -378,6 +419,7 @@ impl GrantedSlot {
             queue: Some(producer),
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             origin: None,
             webhooks: None,
@@ -407,6 +449,7 @@ impl GrantedSlot {
             queue: None,
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             webhooks: None,
             notify: Some(notify),
@@ -436,6 +479,7 @@ impl GrantedSlot {
             queue: None,
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -479,6 +523,7 @@ impl GrantedSlot {
             queue: self.queue.clone(),
             kv: self.kv.clone(),
             bucket: self.bucket.clone(),
+            metrics_dataset: self.metrics_dataset.clone(),
             sockets: self.sockets.clone(),
             webhooks: self.webhooks.clone(),
             notify: self.notify.clone(),
@@ -507,6 +552,7 @@ impl GrantedSlot {
             queue: None,
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -537,6 +583,7 @@ impl GrantedSlot {
             queue: None,
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -688,6 +735,15 @@ enum GrantedCmd {
         params: NotifyRaiseParams,
         /// Where the raised id or the typed error goes.
         resp: oneshot::Sender<Result<NotifyRaised, PluginError>>,
+    },
+    /// `env.<BINDING>.writeDataPoint` through a dataset grant.
+    MetricsWrite {
+        /// Grant the isolate presented.
+        invocation: String,
+        /// The points, parsed and checked.
+        points: Vec<bookclerk_plugin_abi::DataPoint>,
+        /// Where the count or the typed error goes.
+        resp: oneshot::Sender<Result<bookclerk_plugin_abi::DataPointsWritten, PluginError>>,
     },
     /// `env.AI.run` through the grant.
     Ai {
@@ -853,6 +909,13 @@ async fn dispatch_granted(mut rx: mpsc::Receiver<GrantedCmd>, table: GrantedTabl
                     resp,
                 } => {
                     let _ = resp.send(dispatch_notify(&table, invocation, params).await);
+                }
+                GrantedCmd::MetricsWrite {
+                    invocation,
+                    points,
+                    resp,
+                } => {
+                    let _ = resp.send(dispatch_metrics_write(&table, invocation, points).await);
                 }
                 GrantedCmd::Ai {
                     invocation,
@@ -1266,6 +1329,29 @@ async fn dispatch_notify(
     };
     bookclerk_plugin_abi::notifications::check_raise_params(&params)?;
     notify.raise(params).await
+}
+
+/// `writeDataPoints` through the grant: the slot must carry one dataset
+/// binding, live and unexpired.
+async fn dispatch_metrics_write(
+    table: &GrantedTable,
+    invocation: String,
+    points: Vec<bookclerk_plugin_abi::DataPoint>,
+) -> Result<bookclerk_plugin_abi::DataPointsWritten, PluginError> {
+    let dataset = {
+        let mut table = table.borrow_mut();
+        let slot = table
+            .get_mut(&invocation)
+            .ok_or_else(|| PluginError::forbidden("unknown or revoked grant"))?;
+        if slot.expires <= std::time::Instant::now() {
+            table.remove(&invocation);
+            return Err(PluginError::forbidden("grant expired"));
+        }
+        slot.metrics_dataset
+            .clone()
+            .ok_or_else(|| PluginError::forbidden("metrics dataset not granted"))?
+    };
+    dataset.write_data_points(points).await
 }
 
 /// `AI.run` through the grant: the slot must carry the `AI` binding, and
@@ -2340,6 +2426,54 @@ where
         return Ok(());
     }
 
+    if method == "POST" && path_only == "/metrics/write" {
+        use crate::granted_metrics::{parse_data_points, MAX_METRICS_WRITE_BODY_BYTES};
+        if declared_content_length_over_cap(&headers, MAX_METRICS_WRITE_BODY_BYTES) {
+            write_status(&mut writer, 413, "payload too large").await?;
+            return Ok(());
+        }
+        let rest =
+            match read_content(&mut reader, &headers, prefix, MAX_METRICS_WRITE_BODY_BYTES).await {
+                Ok(body) => body,
+                Err(err) => {
+                    let Some((status, reason)) = body_error_response(&err) else {
+                        return Err(err);
+                    };
+                    write_status(&mut writer, status, &reason).await?;
+                    return Ok(());
+                }
+            };
+        let points = match parse_data_points(&rest) {
+            Ok(points) => points,
+            Err(err) => {
+                write_plugin_error(&mut writer, &err).await?;
+                return Ok(());
+            }
+        };
+        let (resp_tx, resp_rx) = oneshot::channel();
+        cmds.send(GrantedCmd::MetricsWrite {
+            invocation,
+            points,
+            resp: resp_tx,
+        })
+        .await
+        .context("granted dispatch closed")?;
+        match resp_rx.await.context("granted metrics write dropped")? {
+            Ok(ok) => {
+                let payload = serde_json::to_vec(&ok)?;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    payload.len()
+                );
+                writer.write_all(resp.as_bytes()).await?;
+                writer.write_all(&payload).await?;
+                writer.flush().await?;
+            }
+            Err(err) => write_plugin_error(&mut writer, &err).await?,
+        }
+        return Ok(());
+    }
+
     if method == "POST" && path_only == "/events/read" {
         if declared_content_length_over_cap(&headers, MAX_EVENT_READ_BODY_BYTES) {
             write_status(&mut writer, 413, "payload too large").await?;
@@ -3117,6 +3251,10 @@ async fn write_status<S: AsyncWrite + Unpin>(
 mod bucket_tests;
 
 #[cfg(test)]
+#[path = "granted_metrics_route_tests.rs"]
+mod metrics_route_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
@@ -3143,6 +3281,7 @@ mod tests {
                 queue: None,
                 kv: None,
                 bucket: None,
+                metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -3197,6 +3336,7 @@ mod tests {
                 queue: None,
                 kv: None,
                 bucket: None,
+                metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -3238,6 +3378,7 @@ mod tests {
                 queue: None,
                 kv: None,
                 bucket: None,
+                metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -3315,6 +3456,7 @@ mod tests {
                 queue: None,
                 kv: None,
                 bucket: None,
+                metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -3415,6 +3557,7 @@ mod tests {
                 queue: None,
                 kv: None,
                 bucket: None,
+                metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -3480,6 +3623,7 @@ mod tests {
                 queue: None,
                 kv: None,
                 bucket: None,
+                metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -4105,6 +4249,7 @@ mod tests {
                 queue: None,
                 kv: None,
                 bucket: None,
+                metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,
@@ -4312,6 +4457,7 @@ mod tests {
             queue: None,
             kv: None,
             bucket: None,
+            metrics_dataset: None,
             sockets: None,
             webhooks: None,
             notify: None,
@@ -4682,6 +4828,7 @@ mod tests {
                 queue: None,
                 kv: None,
                 bucket: None,
+                metrics_dataset: None,
                 sockets: None,
                 webhooks: None,
                 notify: None,

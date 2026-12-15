@@ -26,10 +26,13 @@ observability on and name a destination.
   passed and `canceled` when it was called off. An event delivery's
   outcome is `exception` when the handler failed, rejected or
   dead-lettered it, and `canceled` when it was called off or released
-  unrun.
+  unrun. A scheduled pass's outcome is `exception` when it could not
+  read what it checks or the job queue refused or failed to take the
+  work it admits; a pass that found nothing to do ended `ok`.
 - **Traces**: the spans of the host's units of work, with the same trace
   ids that log lines and diagnostics reports carry.
-- **Metrics**: built-in metrics, collected every `interval` seconds.
+- **Metrics**: built-in metrics, collected every `interval` seconds,
+  and the [custom metrics](#custom-metrics) plugins write.
 
 | Metric | Kind | Dimensions |
 | --- | --- | --- |
@@ -39,8 +42,43 @@ observability on and name a destination.
 | `bookclerk.job.duration` | Histogram, seconds | `kind` (the job kind), `outcome` |
 | `bookclerk.observability.dropped` | Counter | `destination`, `signal` |
 
-Metric dimensions never carry personal data: no titles, paths, user ids
-or account ids.
+Built-in metric dimensions never carry personal data: no titles, paths,
+user ids or account ids.
+
+### Custom metrics
+
+Plugins can add metrics of their own through
+[metrics datasets](../plugins/abi.md#metrics-datasets), once you approve
+their `metrics:<BINDING>` grant. A plugin writes data points, Workers
+Analytics Engine style, and the host turns each dataset into metrics
+named `<dataset>.<value name>` (for example `downloads.bytes`), plus
+`<dataset>.data_points`, an estimate of the points written. Each series
+carries `bookclerk.plugin` and the attributes the plugin declared; the
+consent form lists them. They go to the same destinations, at the same
+interval, as the built-in metrics.
+
+The host keeps custom metrics in bounds:
+
+- **Sampling.** A plugin session keeps 1,000 points a minute in full.
+  Past that it keeps a fair sample per sampling key, and each kept point
+  counts for the points it stands for, so totals stay estimates of the
+  whole. At four times that rate the rest of the minute is dropped.
+- **Cardinality.** A dataset keeps at most 1,000 attribute sets, and the
+  host at most 16,000 in all. Points past that are counted in one series
+  per dataset marked `otel.metric.overflow=true`, and the daemon logs a
+  warning once.
+- **Redaction.** Attribute values pass the same redaction as log fields,
+  and a destination with `reports` redaction also hides paths, titles and
+  ids in them (see [Redaction](#redaction)).
+
+Turn custom metrics off for the whole library with `metrics.datasets =
+false`; the built-in metrics carry on. With `metrics.built_in = false`
+and `metrics.datasets = true`, destinations receive only the plugins'
+metrics.
+
+Diagnostics reports carry their own 15-minute summary of the same units
+of work, whether or not observability is on (see
+[Units of work](diagnostics.md#units-of-work)).
 
 Everything is redacted before it leaves the host, the same way stderr is.
 Each destination chooses how much (see [Redaction](#redaction)).
@@ -239,9 +277,18 @@ lost there.
 | `traces_max_mib` | `1024` | Most MiB of live span files kept; `0` for no cap |
 | `metrics_max_mib` | `1024` | Most MiB of live metric files kept; `0` for no cap |
 | `cache_mib` | `256` | MiB of files cached on this node's disk, 0 to 3072; keep it below the plugin's disk grant. `0` turns the cache off |
+| `query_memory_mib` | `256` | Most MiB of records one query may hold, 8 to 1024; its sorts and joins may hold half as much again |
+| `memory_only` | `false` | Keep records in memory only: nothing is written, the `FILES` bucket need not be granted, and past `memory_mib` per signal the oldest records are dropped |
 
 The store's health says when its folder can't be written, and counts the
 records it dropped.
+
+On a short-lived machine whose files would be thrown away anyway, such as
+the [hosted demo](../../tools/demo/README.md), turn `memory_only` on and give
+`memory_mib` what the machine can spare. Records then last only as long
+as the store runs. When another node's query asks for more of its
+records than fit the answer, a memory-only store says so instead of
+writing them to files.
 
 ### Querying the store
 
@@ -285,11 +332,17 @@ and `logs` the same way. Both need the operator or an Administrator,
 since stored records can name people, books and paths.
 
 Queries can only read: a write, `CREATE`, `DROP` or `SET` is refused. A
-query reads at most 64 MiB of files, holding at most 256 MiB of their
-rows in range, and uses at most 128 MiB of memory for sorts and joins; a
-range that holds more is refused, so narrow it. The store checks a file's
-page headers before it decodes the file, and refuses one whose pages
-declare more than that. An answer is at most 480 KiB, and `truncated` says when rows were
+query reads at most 64 MiB of files, holding at most `query_memory_mib`
+(256 MiB by default) of the rows in range, from files and memory alike, and uses at most half that
+for sorts and joins; a range that holds more is refused, so narrow it.
+The store writes each file in row groups of at most 2 MiB of records
+(a larger record gets a group of its own) and reads only the row groups
+whose times overlap the range, so a narrow query over a large hour holds
+only those. It checks their page headers
+before it decodes them, and refuses a row group whose pages declare
+more than `query_memory_mib`. When a query ends, the
+store hands the memory it used back to the system, so its size returns
+to what it holds between queries. An answer is at most 480 KiB, and `truncated` says when rows were
 left out.
 
 ### The Observability page
@@ -410,6 +463,7 @@ key has a default, so `{}` is valid: observability off.
     "enabled": true,
     "interval": 60,
     "built_in": true,
+    "datasets": true,
     "destinations": [{ "name": "otlp", "temporality": "delta" }]
   },
   "destinations": {
@@ -432,6 +486,7 @@ key has a default, so `{}` is valid: observability off.
 | `metrics.enabled` | `true` | Record metrics |
 | `metrics.interval` | `60` | Seconds between collections, 10 to 3600 |
 | `metrics.built_in` | `true` | Record the built-in metrics |
+| `metrics.datasets` | `true` | Record the metrics plugins write through [metrics datasets](#custom-metrics) |
 | `<signal>.destinations` | none | Destination names, at most 16. A metrics entry may be `{ "name", "temporality" }` with `cumulative` (Prometheus, Mimir, Grafana Cloud) or `delta` (Datadog, New Relic); the plugin's declared temporality applies otherwise |
 | `<signal>.persist` | `true` | Also keep the signal in the [local store](#the-local-store) running on the node, when there is one |
 | `destinations.<name>.redaction` | `secrets` | See [Redaction](#redaction) |
@@ -453,6 +508,8 @@ list is refused too.
 - `reports` also hides titles, paths and account ids, as
   [diagnostics reports](diagnostics.md) do. Choose it for a platform
   you share with people who should not see what is in the library.
+  It applies to the attributes of [custom metrics](#custom-metrics)
+  too: values that differ only in what it hides are counted together.
 
 ### Changing the settings
 

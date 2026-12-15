@@ -30,7 +30,7 @@ import {
   type GitHubConfig,
 } from "./dashboard/github.ts";
 import { escapeHtml, fmtTime, html, isoTime } from "./dashboard/html.ts";
-import { buckets } from "./dashboard/pages.ts";
+import { buckets, unitsPanel } from "./dashboard/pages.ts";
 import { parseIssueReportIds, reportIdOf } from "./dashboard/report-ids.ts";
 import { dashboardFetch, dashboardFiledReportIds } from "./dashboard/routes.ts";
 import { SESSION_COOKIE, createSession } from "./dashboard/session.ts";
@@ -39,6 +39,7 @@ import { indexSubmitted, storeIssue, syncIssueNow, syncIssues } from "./dashboar
 import { applyMute, endMutesReachedBy } from "./dashboard/triage-state.ts";
 import { DemoRuns, demoStats, liveDemoRuns, recordDemoRun, sweepDemoRuns } from "./demo-runs.ts";
 import { makeB2 } from "./test-support/b2.ts";
+import { seed as corpusSeed } from "./test-support/fuzz.ts";
 import { createD1 } from "./test-support/d1.ts";
 import type { DashboardEnv, Env } from "./env.ts";
 import type { B2Access } from "./dashboard/storage.ts";
@@ -369,6 +370,58 @@ describe("html", () => {
       String(html`<p title="${'"><script>'}">${"<b>"}</p>`),
       '<p title="&quot;&gt;&lt;script&gt;">&lt;b&gt;</p>',
     );
+  });
+});
+
+describe("units of work panel", () => {
+  it("lists the busiest series and the failed and slowest units, escaped", () => {
+    const telemetry = JSON.parse(corpusSeed("report_telemetry", "section.json")) as Record<
+      string,
+      unknown
+    >;
+    const out = String(unitsPanel({ telemetry }));
+    assert.match(out, /Units of work/);
+    assert.match(out, /GET \/api\/covers\/\{id\} 503/);
+    assert.match(out, /Plugin call/);
+    assert.match(out, /exceededDeadline/);
+    assert.match(out, /2 more units/);
+    assert.match(out, /title="0123456789abcdef0123456789abcdef">01234567</);
+    const hostile = structuredClone(telemetry) as { failed: { op: string }[] };
+    if (hostile.failed[0]) hostile.failed[0].op = "<script>x</script>";
+    const escaped = String(unitsPanel({ telemetry: hostile }));
+    assert.ok(!escaped.includes("<script>x</script>"));
+    assert.ok(escaped.includes("&lt;script&gt;x&lt;/script&gt;"));
+  });
+
+  it("does not claim every unit ended ok when a failed series is past the table", () => {
+    const row = (op: string, outcome: string, total: number) => ({
+      kind: "job",
+      outcome,
+      op,
+      count: 1,
+      total_ms: total,
+      max_ms: total,
+      p50_ms: total,
+      p95_ms: total,
+    });
+    const series = Array.from({ length: 16 }, (_, i) => row(`busy.${i}`, "ok", 1000 + i));
+    series.push(row("quiet", "exception", 1));
+    const telemetry = {
+      interval_ms: 60_000,
+      minutes: [{ start_unix_ms: NOW - 60_000, series }],
+      failed: [],
+      slowest: [],
+    };
+    const out = String(unitsPanel({ telemetry }));
+    assert.match(out, /Units of work/);
+    assert.ok(!out.includes(">quiet<"), "the failed series is past the table");
+    assert.match(out, /No failed unit was kept in the report\./);
+    assert.ok(!out.includes("Every unit ended ok."));
+  });
+
+  it("is empty without a well-formed section", () => {
+    assert.equal(String(unitsPanel({})), "");
+    assert.equal(String(unitsPanel({ telemetry: { minutes: [] } })), "");
   });
 });
 

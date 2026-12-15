@@ -4,6 +4,7 @@
 // the reader to the ingest run's plan validator.
 
 import assert from "node:assert/strict";
+import { seed } from "./test-support/fuzz.ts";
 import { describe, it } from "vitest";
 import {
   MAX_DEPTH,
@@ -52,6 +53,30 @@ describe("triage now batch", () => {
       { level: null, target: null, message: "", fields: [] },
     ]);
     assert.equal(triageItem(ID, "f", null).event_count, 0);
+    assert.equal(bare.telemetry, null);
+  });
+
+  it("passes the units of work on, cut down, and drops a malformed section", () => {
+    const telemetry = JSON.parse(seed("report_telemetry", "section.json")) as unknown;
+    const item = triageItem(ID, "f", { payload: { events: [], telemetry } });
+    const t = item.telemetry as {
+      busiest: { op: string | null; count: number; worst_p95_ms: number }[];
+      failed: { op: string | null; status?: number; duration_ms: number }[];
+      slowest: { plugin?: string }[];
+    };
+    assert.equal(t.busiest[0]?.op, "GET /api/covers/{id}");
+    assert.equal(t.busiest[0]?.count, 36);
+    assert.equal(t.busiest[0]?.worst_p95_ms, 4500);
+    assert.deepEqual(t.failed[0], {
+      kind: "request",
+      outcome: "exception",
+      op: "GET /api/covers/{id}",
+      status: 503,
+      duration_ms: 3001,
+    });
+    assert.equal(t.slowest[0]?.plugin, "libro");
+    const bad = triageItem(ID, "f", { payload: { events: [], telemetry: { minutes: 3 } } });
+    assert.equal(bad.telemetry, null);
   });
 
   it("leaves out database requests that succeeded", () => {

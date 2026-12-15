@@ -327,6 +327,61 @@ events, so they follow that filter and stay inside the JSON daemon sink.
   byte-capped. Plugin stderr isn't kept in the stage ring after the
   session exits.
 
+### Units of work
+
+Besides the ring, a report carries a `telemetry` section: totals of the
+units of work the process finished in the 15 minutes before the report.
+A unit of work is a web request, a job, an event delivery, a scheduled
+pass or a plugin call, the same units the
+[built-in metrics](observability.md#what-is-sent) count. The ring may
+cover only seconds of a busy minute; this section covers the whole
+window, so a slow report says which route, plugin method or job was slow
+and since when.
+
+- **Per minute**, one row per series: the kind of unit, how it ended
+  (`ok`, `exception`, `canceled` or `exceededDeadline`), the plugin key,
+  what ran and the HTTP status. What ran is `METHOD /route/{template}` for
+  a web request, the method for a plugin call, the job kind for a job and
+  the service for a scheduled pass. Each row has the number of units,
+  their total and longest duration, and the median and 95th percentile,
+  as the upper bound of the duration bucket they fall in (5 ms to
+  5 min). A minute keeps at most 96 series; units past that are counted
+  as `overflow`.
+- **Failed units**: the last 30 that did not end `ok`, kept with the
+  minute they ended in.
+- **Slowest units**: the 20 slowest in the window.
+
+Each failed or slow unit carries its trace id and span id, so the ring's
+lines from the same trace can be found.
+
+The section never holds a concrete path, a title, a user or an account,
+only the dimensions listed above. A plugin installed from a local folder
+is named by the folder's last part, not its path, and one from a local
+registry index by its package name. Its strings are
+redacted again when the report is built.
+
+The section is at most 64 KiB; past that the oldest minutes are left out
+first, then the oldest failed and the least slow units, and `trimmed`
+says failed or slowest units were dropped. It is left out when no unit finished in the window.
+
+It is recorded only while report sharing is on, whether or not
+[observability](observability.md) is, at the cost of one short lock per
+finished unit of work. Turning sharing off empties it, and units handed
+over while it was off are never added. A report still being built when
+sharing is turned off is not sent. A clock that steps back leaves
+out units dated past it.
+
+The collector keeps a report whose section is malformed, out of order,
+has minutes closer than its interval, names a series twice in one minute,
+has durations that contradict each other (a 95th percentile past the
+longest unit), lists an `ok` unit as failed or is over 128 Ki
+characters, without the section.
+
+The dashboard shows the section on the report page. Triage and the MCP
+server's `get_report` read a summary: the ten busiest series and the
+newest failed and slowest units. The MCP server's injection screen reads
+its kinds, outcomes, plugin and operation names before the events.
+
 ## Redaction & privacy
 
 Reports are redacted before they leave the machine:
@@ -586,6 +641,11 @@ Workers AI model for an issue plan as JSON. The model is `TRIAGE_MODEL`,
 by default `@cf/ibm-granite/granite-4.0-h-micro`, with a 131k-token
 context.
 
+Each report in the batch holds its facts, up to 40 events and a cut-down
+[units of work](#units-of-work) section: the ten series with the most
+summed time, the ten newest failed units and the five slowest. **Triage
+now** on a report page builds the same entry.
+
 The model has no tools, so a crafted report can at most shape that plan.
 The workflow then validates the plan before anything is filed:
 
@@ -771,7 +831,7 @@ in with GitHub, and these pages are member-only:
 | --- | --- |
 | `/dash` | The overview: reports per day, the [triage queue](#triage-queue-and-mutes), active installs from [usage check-ins](#share-usage), top signatures, platforms and versions (with errors and warnings per report) |
 | `/reports` | A filterable list of reports (version, platform, trigger, filed, triage state), with the slowest request in each and checkboxes to mark a page of them at once |
-| `/reports/<report_id>` | One report: its facts (route and slowest request when it has them, build commit, CPU and memory limits), triage state and mute, and its event log |
+| `/reports/<report_id>` | One report: its facts (route and slowest request when it has them, build commit, CPU and memory limits), triage state and mute, its [units of work](#units-of-work) and its event log |
 | `/issues` | Diagnostics issues, their pull requests, the version each fix shipped in, and reports that keep arriving from that version on |
 | `/issues/<number>` | One issue's reports, with the [corrections](#corrections) below, a **Copy branch command** button, and for owners the [close buttons](#closing-issues) |
 | `/demo` | The [hosted demo's runs](#hosted-demo-runs): runs open now, and runs, hours of use, run length and startup time per day over 30, 90 or 365 days |
@@ -1342,7 +1402,7 @@ when an owner signs everyone out is refused rather than completed.
 | Tool | Scope | Reads |
 | --- | --- | --- |
 | `list_reports` | `reports:read` | Reports newest first, with the Reports page's filters |
-| `get_report` | `reports:read` | One report's index facts, issue links and a page of its events |
+| `get_report` | `reports:read` | One report's index facts, issue links, a summary of its [units of work](#units-of-work) (the same one triage reads) and a page of its events |
 | `get_report_links` | `reports:read` | A report's issues and pull requests, and reports with the same signature |
 | `list_issue_reports` | `reports:read` | The reports an issue tracks |
 | `list_sealed` | `sealed:read` | Unexpired sealed CI reports |

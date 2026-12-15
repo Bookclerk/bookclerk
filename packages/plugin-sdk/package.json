@@ -51,7 +51,7 @@
     "docs:install": "npm ci --prefix typedoc --no-audit --no-fund",
     "docs": "node typedoc/node_modules/typedoc/bin/typedoc --options typedoc.json",
     "docs:check": "node typedoc/node_modules/typedoc/bin/typedoc --options typedoc.json",
-    "lint": "oxlint",
+    "lint": "oxlint --deny-warnings",
     "prepare": "npm run build",
     "test:tools": "node scripts/test-tools.mjs",
     "test:path-security": "node scripts/test-path-security.mjs",
@@ -66,6 +66,7 @@
     "test:object-store": "node scripts/test-object-store.mjs",
     "test:webhooks": "node scripts/test-webhooks.mjs",
     "test:otlp": "node scripts/test-otlp.mjs",
+    "test:metrics-datasets": "node scripts/test-metrics-datasets.mjs",
     "test:db-adapter": "node scripts/test-db-adapter.mjs",
     "test:plugin-migrations": "node scripts/test-plugin-migrations.mjs",
     "test:entrypoints": "node scripts/test-entrypoints.mjs",
@@ -87,7 +88,7 @@
   "devDependencies": {
     "@types/node": "^26.6.11",
     "esbuild": "0.28.2",
-    "oxlint": "^1.96.0",
+    "oxlint": "^1.97.0",
     "typescript": "7.0.2"
   },
   "keywords": [

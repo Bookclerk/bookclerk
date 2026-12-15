@@ -2614,6 +2614,8 @@ export interface PluginGrant {
   hostEnvReason?: string;
   /** The plugin's `[capabilities.host_files]` reason, from `plugin.toml`. */
   hostFilesReason?: string;
+  /** Blob names each `metrics:<BINDING>` dataset sends as metric attributes. */
+  metricsBlobs?: Record<string, string[]>;
   /**
    * Where the operator points approved `host_file:<path>` paths instead:
    * manifest path to an absolute path on the computer that runs the plugin.
@@ -3600,6 +3602,8 @@ export interface RemoteGrantView {
   hostEnvReason?: string | null;
   /** The plugin's `[capabilities.host_files]` reason. */
   hostFilesReason?: string | null;
+  /** Blob names each `metrics:<BINDING>` dataset sends as metric attributes. */
+  metricsBlobs?: Record<string, string[]> | null;
   /** Host bindings (`config`, `secrets`, `kv`, …). */
   bindings?: string[];
   /** `[triggers].jobs` types it may handle. */
