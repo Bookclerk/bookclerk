@@ -1,13 +1,18 @@
 # Local observability store
 
 An `observabilityDestination` plugin (id `store`) that keeps the node's
-logs, spans and metrics as Parquet in a folder of a storage destination
+logs, spans, metrics and plugins' custom data points as Parquet in a folder of a storage destination
 and answers read-only SQL over them. It is a native Rust guest with no
 network grant (`[observability] store = true`).
 
 - The host sends it every signal the observability settings mark
   `persist`, as OTLP protobuf. `src/decode.rs` flattens each batch into
-  the Arrow rows of the `logs`, `spans` or `metrics` table.
+  the Arrow rows of the `logs`, `spans`, `metrics` or `data_points`
+  table. `data_points` holds plugins' custom metric points as written
+  (dataset, `index1`, `blob1`-`blob20`, `double1`-`double20`,
+  `_sample_interval`), and `src/query.rs` reads any other lower-case
+  table name as one dataset of it. Raw points are compacted like logs,
+  never rolled up.
 - New rows wait in memory (`src/hot.rs`) for `page_out_seconds`, or until
   a table holds `memory_mib`, then `src/files.rs` writes zstd Parquet
   files per table and hour through the `FILES` bucket (an hour too large

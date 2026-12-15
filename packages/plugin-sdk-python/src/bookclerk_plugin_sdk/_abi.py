@@ -249,6 +249,13 @@ writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
 skips that writer's unmerged files with this sequence or a later one.
 """
 
+OBSERVABILITY_DATA_POINT_EVENT: str = "bookclerk.data_point"
+"""The event name of every log record in a `dataPoints` batch: one record
+is one custom data point, its time the point's, its attributes
+`bookclerk.plugin`, `bookclerk.dataset`, `index1`, `blob1` onwards,
+`double1` onwards and `_sample_interval`.
+"""
+
 MAX_GENRE_LABELS: int = 64
 """Most `GenreLabel` paths one title record carries; the host keeps the first
 this many.
@@ -761,7 +768,7 @@ PROVISION_GRANT_KINDS: tuple[str, ...] = ("none", "apiToken", "oauthAccessToken"
 Ordinal-ordered ``ProvisionGrantKind`` wire names (index = Cap'n Proto ordinal).
 """
 
-OBSERVABILITY_SIGNALS: tuple[str, ...] = ("logs", "traces", "metrics")
+OBSERVABILITY_SIGNALS: tuple[str, ...] = ("logs", "traces", "metrics", "dataPoints")
 """One of the three observability signals, as Cloudflare Workers
 Observability separates them.
 
@@ -878,6 +885,7 @@ __all__ = [
     "MAX_DATASET_SERIES",
     "OBSERVABILITY_EXTRA_ROWS_REFUSED",
     "OBSERVABILITY_HOT_ROWS_AFTER",
+    "OBSERVABILITY_DATA_POINT_EVENT",
     "MAX_GENRE_LABELS",
     "MAX_GENRE_LABEL_PIECES",
     "MAX_GENRE_LABEL_PIECE_BYTES",

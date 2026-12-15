@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use bookclerk_plugin_manifest::{
     canonical_ip, consent_domains_for, derive_setting_destination, format_manifest, host_matches,
     is_local_network, normalize_domain_pattern, normalize_hostname, normalize_local_name,
-    normalize_tcp_host, parse, split_domain_entry, EgressPolicy, NetworkMode, ANY_PUBLIC_HOST,
-    NETWORK_BINDING,
+    normalize_tcp_host, parse, split_domain_entry, EgressPolicy, NetworkMode,
+    ObservabilitySignalKind, ANY_PUBLIC_HOST, NETWORK_BINDING,
 };
 
 /// Regular files directly under `fuzz/corpus/<target>/`, canonicalized and
@@ -136,6 +136,29 @@ fn fuzz_corpus_plugin_manifest_round_trips() {
         }
     }
     assert!(parsed > 0, "no plugin_manifest seed parsed");
+}
+
+/// The `data_points` seeds: a store may take the signal, anything else is
+/// refused for naming it.
+// Test code: a missing seed is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_plugin_manifest_keeps_data_points_to_stores() {
+    let seed = |name: &str| {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/plugin_manifest");
+        std::fs::read_to_string(dir.join(name)).expect("seed")
+    };
+    let store =
+        parse(&seed("observability-store-data-points.toml")).expect("a store takes data_points");
+    let table = store.observability.expect("observability table");
+    assert!(table.store);
+    assert!(table.sends(ObservabilitySignalKind::DataPoints));
+    let refused = parse(&seed("observability-data-points-not-store.toml"))
+        .expect_err("only a store takes data_points");
+    assert!(
+        refused.to_string().contains("only an observability store"),
+        "{refused}"
+    );
 }
 
 #[test]

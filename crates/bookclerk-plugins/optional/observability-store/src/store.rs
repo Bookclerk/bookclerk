@@ -1348,6 +1348,13 @@ impl ObservabilityDestination for StoreEntrypoint {
         Ok(self.0.receive(Table::Metrics, &batch, now_ms()).await)
     }
 
+    async fn data_points(
+        &self,
+        batch: ObservabilityBatch,
+    ) -> Result<ObservabilityOutcome, PluginError> {
+        Ok(self.0.receive(Table::DataPoints, &batch, now_ms()).await)
+    }
+
     async fn query(&self, request: ObservabilityQuery) -> Result<ObservabilityRows, PluginError> {
         self.0.query(&request, now_ms()).await
     }

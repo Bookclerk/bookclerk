@@ -294,6 +294,13 @@ input_from = "storage"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.observability_query_tables]
+crate = "bookclerk-observability"
+boundary = "The SQL an operator sends to an observability query, read to choose which store tables other replicas send their unwritten rows of"
+input_from = "operator"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.observability_settings]
 crate = "bookclerk-observability"
 boundary = "The library's observability settings document an operator sends: its tables, options, rates, levels, destination names and routes"

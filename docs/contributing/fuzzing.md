@@ -64,13 +64,14 @@ boundary extends it.
 | `metadata_editions_reply` | A metadata provider's `editions` reply: how many groups it answers against the ISBNs asked, each group's asked identifier answered once, the carriers of its editions against the media kinds asked, and how many identifiers and editions each group carries, and that edition ratings are finite | `bookclerk-plugin-abi::validate_metadata_editions` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
-| `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
+| `observability_reply` | An observability destination's `logs`, `traces`, `metrics` or `dataPoints` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
 | `observability_hot_rows` | Another node's local observability store answering `hotRows` during a query fan-out: its rows as one Parquet file per table, or that it paged its window out, and the keys of files the asker must skip | `bookclerk-plugin-abi::observability::checked_hot_rows` |
 | `observability_query_reply` | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps and the truncated flag, before the web API and CLI show it | `bookclerk-plugin-abi::observability::checked_query_rows` |
 | `observability_store_file` | A Parquet file a local observability store reads back from its `FILES` bucket to answer a query: its columns, time column and values | `bookclerk-plugin-observability-store::files::read_parquet` |
 | `observability_store_key` | An object key a local observability store's `FILES` bucket lists back: the table, row range, writer and sequence it trusts to admit files to a query, delete them past retention and skip files it holds in memory | `bookclerk-plugin-observability-store::files::parse_key` |
 | `observability_store_query` | The SQL an operator sends a local observability store through `POST /api/observability/query`: the tables it may name, the read-only refusal and the answer's columns and rows | `bookclerk-plugin-observability-store::query::referenced_tables`, `run` |
 | `observability_attribute` | The JSON text and key a query hands a local observability store's `attribute(attributes, key)` SQL function: the value it reads out of the object | `bookclerk-plugin-observability-store::functions::attribute_value` |
+| `observability_query_tables` | The SQL an operator sends to `POST /api/observability/query`, read to choose which store tables the other replicas send their unwritten rows of | `bookclerk-observability::query_tables::store_tables_read` |
 | `observability_settings` | The library's `observability` settings document an operator sends to `PUT /api/config/domains/core.observability`: its tables, options, rates, levels, destination names and routes | `bookclerk-observability::parse_settings` |
 | `otlp_response` | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers | `bookclerk-plugin-sdk::otlp::otlp_outcome` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
@@ -741,7 +742,8 @@ only that. The others check:
   replayed from `bookclerk-plugin-observability-store`.
 - **`observability_store_query`**: the bytes of a query (UTF-8, lossily
   decoded, at most the ABI's SQL limit). The store admits it only when it
-  is one statement naming `logs`, `spans` or `metrics` alone, then runs it
+  is one statement naming `logs`, `spans`, `metrics`, `data_points` or
+  lower-case dataset names (views of `data_points`) alone, then runs it
   over empty tables of the real schemas. A statement that `sqlparser`
   reads as anything but a query, `EXPLAIN` of a read or `DESCRIBE` must be
   refused, and an answer must carry 1 to the column cap of names without
@@ -760,6 +762,13 @@ only that. The others check:
   `null`, must answer each value it holds and nothing for a key it does
   not. The shared oracle is `fuzz/oracles/observability_attribute.rs`,
   replayed from `bookclerk-plugin-observability-store`.
+- **`observability_query_tables`**: the bytes of a query (UTF-8, lossily
+  decoded, at most the ABI's SQL limit). Every table the store's own
+  reading (`referenced_tables`, which also maps dataset names to
+  `data_points`) finds in it must be among the tables the host asks other
+  replicas for, so an accepted query never runs without their rows. The
+  shared oracle is `fuzz/oracles/observability_query_tables.rs`, replayed
+  from `bookclerk-observability`.
 - **`observability_settings`**: the bytes of a settings document. It is
   accepted exactly when an independent reading of the JSON value agrees:
   the document, every signal block, the destinations table and each of its

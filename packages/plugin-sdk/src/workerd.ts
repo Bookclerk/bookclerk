@@ -378,6 +378,7 @@ export type {
   NotifyDestinationKind,
   WorkKind,
 } from "./abi.js";
+export { OBSERVABILITY_DATA_POINT_EVENT } from "./abi.js";
 export {
   ExecuteStreamDecoder,
   collectExecuteStream,
