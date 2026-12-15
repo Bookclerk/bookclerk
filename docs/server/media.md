@@ -224,24 +224,59 @@ track stops the process.
 
 A book's details can play a short sample, which never counts as
 listening (see [Book samples](../adr/book-samples.md)). The same `pcm`
-worker cuts it: a `Sample` request names the file's size, a start and a
-length (at most 10 minutes). The worker reads the ranges it needs as
-above, folds the audio to mono, and encodes MP3 at 64 kbit/s itself, so
-it sends `Encoded` frames of at most 128 KiB instead of samples, as it
-encodes them. The host passes each frame on to the listener as it
-arrives, so playback starts within a second rather than after the whole
-cut, and stops the worker after 2 minutes or 16 MiB of MP3.
+worker cuts it: a `Sample` request names the file's size, a start, a
+length (at most 10 minutes) and a format. The worker reads the ranges it
+needs as above and encodes the sample itself, so it sends `Encoded`
+frames of at most 128 KiB instead of samples, as it encodes them. The
+host passes each frame on to the listener as it arrives, so playback
+starts within a second rather than after the whole cut, and stops the
+worker after 2 minutes or 32 MiB of encoded audio.
+
+The listener chooses the format, as a picture's `srcset` lets the
+browser choose: the title-sample answer lists the formats best first,
+and the player asks for the first its audio element can play
+(`?format=opus|aac|mp3`, MP3 when absent).
+
+| Format | Container | Media type | Sample rates |
+| --- | --- | --- | --- |
+| `opus` | Ogg | `audio/ogg; codecs=opus` | 8, 12, 16, 24 or 48 kHz |
+| `aac` | ADTS (AAC-LC) | `audio/aac` | 8 to 48 kHz, the nine common rates |
+| `mp3` | MP3 | `audio/mpeg` | 8, 12, 16, 24, 32 or 48 kHz |
+
+The sample keeps the source's channels (mono, or stereo for anything
+wider) and about its bit rate, which the worker estimates from the file's
+size over its running time, within each format's range: MP3 32 to 320
+kbit/s, Opus 6 to 128 kbit/s per channel, AAC from about 1.25 bits per
+sample up to 160 kbit/s per channel. The rate is the source's when the
+format offers it, else the nearest one above (48 kHz at most).
+
+Every format is encoded at a constant bit rate where each frame or packet
+has the same length, so when the file states its duration the sample's
+size is known before it is encoded. MP3 opens with an Info frame stating
+the frame count; Opus pages carry a fixed number of packets; an AAC
+sample starts with about 46 ms of encoder silence. The worker sends
+exactly the frames its layout names: it pads a short end with silence and
+drops what runs past. The host computes the same size from the worker's
+format reply, refuses a worker that sends more or fewer bytes, and
+answers the listener with `Content-Length` and byte ranges while the cut
+is still running. Requests for that sample in that format meanwhile share
+the cut, and a range is answered as soon as its bytes are encoded.
 
 - **An edition's sample** is read from the destination that holds its
   first file. It starts at the second chapter when the first is shorter
   than 3 minutes (single-file editions only) and runs 5 minutes.
 - **A store's sample** is downloaded through the `media_download` plugin
-  first (at most 32 MiB), then cut from the downloaded bytes the same way.
+  (at most 32 MiB) and streamed into the worker as it arrives: the worker
+  reads a range once its bytes are in, so the cut starts with the
+  download rather than after it. The size the worker is told is the
+  download's `Content-Length`, or the whole body's length when the store
+  sends none.
 
 Samples are cut the first time someone asks and kept in
-`cache/samples/`, even when that listener stops before the end. While a
-sample is being cut its answer has no length and ignores `Range`; once
-kept, it is served whole or by range. The least recently served are removed once the folder
+`cache/samples/`, one per format, even when that listener stops before
+the end. A sample whose source states no duration has no length and
+ignores `Range` while it is cut; once kept, every sample is served whole
+or by range. The least recently served are removed once the folder
 passes 256 MiB.
 
 Playback never decodes in-process: with `media.isolation = "off"` the

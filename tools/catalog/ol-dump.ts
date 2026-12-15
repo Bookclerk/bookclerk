@@ -17,6 +17,12 @@ export const MAX_TEXT = 2_000;
 /** Most items kept from any list. */
 export const MAX_ITEMS = 64;
 
+/**
+ * Longest description kept, in code units. A longer one is dropped, never
+ * cut: a cut description reads as the publisher's copy but is not.
+ */
+export const MAX_DESCRIPTION = 8_000;
+
 /** How an edition is published. */
 export type MediaKind = "print" | "ebook" | "audio";
 
@@ -54,6 +60,8 @@ export interface EditionRecord {
   readonly covers: readonly number[];
   /** Normalized identifiers, its own Open Library id included. */
   readonly identifiers: readonly Identifier[];
+  /** Description (description()), when it has one. */
+  readonly description?: string;
 }
 
 /** An Open Library work. */
@@ -70,6 +78,8 @@ export interface WorkRecord {
   readonly authors: readonly string[];
   /** Subject headings. */
   readonly subjects: readonly string[];
+  /** Description (description()), when it has one. */
+  readonly description?: string;
 }
 
 /** An Open Library author. */
@@ -145,6 +155,34 @@ export function text(value: unknown): string | undefined {
   }
   return s === "" ? undefined : s;
 }
+
+/**
+ * A description as plain text: Open Library stores either a string or a
+ * `{"type": "/type/text", "value": ...}` object. Line breaks become `\n`,
+ * other control characters are dropped, and runs of blank lines fold to
+ * one.
+ *
+ * @param value - Untrusted value.
+ * @returns The text, or undefined when there is none or it is longer than
+ *   MAX_DESCRIPTION.
+ */
+export function description(value: unknown): string | undefined {
+  const raw =
+    typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as { value?: unknown }).value
+      : value;
+  if (typeof raw !== "string" || raw.length > MAX_DESCRIPTION * 2) return undefined;
+  const s = raw
+    .replace(/\r\n?/g, "\n")
+    .replace(CONTROL, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return s === "" || s.length > MAX_DESCRIPTION ? undefined : s;
+}
+
+/** Control characters a description drops: all but tab and line feed. */
+const CONTROL = new RegExp("[\\u0000-\\u0008\\u000b-\\u001f\\u007f]", "g");
 
 /**
  * Up to MAX_ITEMS items of a list, each mapped and the failures dropped.
@@ -243,6 +281,17 @@ function editionIdentifiers(json: Record<string, unknown>, olid: string): Identi
 }
 
 /**
+ * A record's description field, for spreading into the record.
+ *
+ * @param json - The record's JSON.
+ * @returns `{description}` when it has one, else nothing.
+ */
+function withDescription(json: Record<string, unknown>): { description?: string } {
+  const d = description(json["description"]);
+  return d === undefined ? {} : { description: d };
+}
+
+/**
  * Parses one dump line.
  *
  * @param line - One line without its newline.
@@ -305,6 +354,7 @@ export function parseDumpLine(line: string): ParseResult {
               : undefined,
           ),
           subjects: list(json["subjects"], text),
+          ...withDescription(json),
         },
       };
     default: {
@@ -340,6 +390,7 @@ export function parseDumpLine(line: string): ParseResult {
             Number.isInteger(c) && (c as number) > 0 ? (c as number) : undefined,
           ),
           identifiers: editionIdentifiers(json, olid),
+          ...withDescription(json),
         },
       };
     }

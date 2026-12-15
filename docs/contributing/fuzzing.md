@@ -51,7 +51,7 @@ boundary extends it.
 | `archive_report` | The media worker's extract report, read by the host: written paths, sizes and totals | `bookclerk-archive::ExtractReport::validate` |
 | `media_keep_codec` | Audio parts the media worker copies into an M4B without re-encoding them (`output.keep_codec_in_m4b`): MP4 sample entries and tables, Ogg and FLAC headers and packets | `bookclerk-media::package_keeping_codec` |
 | `media_decode` | Audio the media worker demuxes and decodes before it encodes or repackages it: store downloads, library copies and files on storage, recognised by their bytes, never their names | `bookclerk-media::decode_pcm_bytes` |
-| `media_pcm_wire` | PCM worker frames for the desktop window's player and for book samples: requests the worker reads, and the worker's whole output (byte-range requests, the stream format, samples or encoded MP3, the end) the host reads while the worker decodes untrusted audio | `bookclerk-media::pcm_wire` |
+| `media_pcm_wire` | PCM worker frames for the desktop window's player and for book samples: requests the worker reads, and the worker's whole output (byte-range requests, the stream format, samples or an encoded sample in the format it names, the end) the host reads while the worker decodes untrusted audio | `bookclerk-media::pcm_wire` |
 | `cache_headers` | `If-None-Match` on image requests, which decides a `304` answer, and an image host's caching headers, which decide whether and how long a fetched image is kept | `bookclerk-cover::http_cache` |
 | `abi_roundtrip` | Every generated Cap'n Proto `read_*` / `write_*` codec pair | `bookclerk-plugin-abi-wire` |
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
@@ -533,7 +533,7 @@ only that. The others check:
   exactly the bytes it consumed, it yields nothing after an error, and
   every `Pcm` that `ReplyOrder` admits holds whole frames of the `Format`
   it admitted first. When the first byte divided by 3 is odd, the output
-  is read as a sample's instead: `ReplyOrder` admits only a mono `Format` of at most 48 kHz, then
+  is read as a sample's instead: `ReplyOrder` admits only a `Format` of at most 48 kHz, then
   `Encoded` frames, and refuses `Pcm`; a PCM stream refuses `Encoded`. The
   shared oracle is `fuzz/oracles/media_pcm_wire.rs`,
   replayed from `bookclerk-media`.
@@ -2432,22 +2432,28 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: an independent reading of the result. The id matches the
     line's key, text is trimmed and within its cap without a cut surrogate
     pair, lists are within their cap without duplicates, and every
-    identifier is already in its normalized spelling.
+    identifier is already in its normalized spelling. A kept description
+    has the raw text's characters (spacing and control characters aside),
+    plain lines and no more than its cap; a dropped one was empty or
+    longer than the cap.
 - **Identifier normalization** (`normalize` in `identifiers.ts`).
   - Test and corpus: `identifiers.fuzz.test.ts`, `corpus/identifiers/`.
   - Oracle: an accepted value is a fixed point of normalization and passes
     an independent check of its scheme (ISBN-13s recompute their check
     digit by the weighted sum; the rest match their published patterns).
-- **Name normalization** (`normalizeName` and `kindName` in `names.ts`).
-  It turns a title, person or series name from the dump or a node's search
-  into the spelling the name index hashes.
+- **Name normalization** (`normalizeName`, `kindName` and `seriesPart` in
+  `names.ts`). It turns a title, person or series name from the dump or a
+  node's search into the spelling the name index hashes, and splits a
+  series statement into the series' name and the book's place.
   - Test and corpus: `names.fuzz.test.ts`, `corpus/names/`.
   - Oracle: independent properties of the result. Only letters, digits
     and single spaces, no combining marks, lowercase, within its cap, and
     a fixed point of normalization; the phonetic form keeps the word count
     and codes ASCII words in a small alphabet. A person's or series'
     spelling keeps the charset and cap, and a person's leaves no two
-    single-letter words side by side.
+    single-letter words side by side. A series statement's name is a
+    trimmed piece of the input that still normalizes, and its place is a
+    plain number the input wrote in digits or as a word.
 - **Import parameters** (`parseImportParams` in `ol-import.ts`). It reads
   the Workflow payload that names the dumps an import fetches.
   - Test and corpus: `import-params.fuzz.test.ts`, `corpus/import_params/`.
@@ -2523,7 +2529,9 @@ The tests and corpora live in `tools/catalog/` (see the
   and the Wikidata import filter.
   - Test and corpus: `wikidata-line.fuzz.test.ts`, `corpus/wikidata_line/`.
   - Oracle: a separate walk of the same JSON re-derives the id, the
-    authors and the normalized identifiers; every string and list stays
+    authors, the normalized identifiers, the format (only when every
+    known one agrees) and the page count (only when there is one); every
+    string and list stays
     within its cap and every other value has its one spelling; the text
     checks never name another id than the parser or keep a line that is
     not a book.

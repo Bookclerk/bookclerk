@@ -90,7 +90,7 @@ test_results = "python-sdk/junit.xml"
 root = "."
 paths = ["packages/plugin-sdk-python/src/"]
 suffixes = [".py"]
-floor = 88
+floor = 89
 
 [areas.workerd-guests]
 report = "workerd-guests/lcov.info"

@@ -40,8 +40,9 @@ pub(crate) const CACHE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 /// File holding this node's sample token key inside the cache directory.
 const KEY_FILE: &str = "token.key";
 
-/// Extension of a cached sample.
-const SAMPLE_EXTENSION: &str = "mp3";
+/// Extension of a cached sample, whatever its format (the format is part
+/// of the name's digest).
+const SAMPLE_EXTENSION: &str = "sample";
 
 /// The browser cache header of an edition's sample: the person's right to
 /// it can end at any time, so no browser keeps it.
@@ -137,23 +138,171 @@ pub(crate) fn is_sample_path(path: &str) -> bool {
 pub type SampleChunks =
     Pin<Box<dyn Stream<Item = Result<Vec<u8>, SampleFailure>> + Send + 'static>>;
 
+/// A sample being made: its size when known before it is encoded, and
+/// its bytes in order.
+#[doc(hidden)]
+pub struct SampleCut {
+    /// The sample's size in bytes, stated before it is encoded
+    /// ([`SampleStream::byte_len`]); `None` when the source stated no duration.
+    pub len: Option<u64>,
+    /// The encoded bytes; the stream holds to `len` or ends in an error.
+    pub chunks: SampleChunks,
+}
+
 /// A sample to answer with.
 #[doc(hidden)]
 pub enum SampleBody {
     /// The whole sample, from the cache.
     Whole(Vec<u8>),
-    /// The sample as it is made: bytes in order, and an error that ends
-    /// the answer early when the cut fails part way.
-    Live(tokio::sync::mpsc::UnboundedReceiver<std::io::Result<Vec<u8>>>),
+    /// The sample as it is made, shared by every request for it meanwhile.
+    Live(Arc<LiveSample>),
 }
 
-/// A worker's cut as [`SampleChunks`].
+/// A worker's cut as a [`SampleCut`].
 #[doc(hidden)]
-pub fn worker_chunks(stream: SampleStream) -> SampleChunks {
-    Box::pin(futures::stream::unfold(stream, |mut stream| async move {
-        let next = stream.next_bytes().await?;
-        Some((next.map_err(SampleFailure::from), stream))
-    }))
+pub fn worker_chunks(stream: SampleStream) -> SampleCut {
+    SampleCut {
+        len: stream.byte_len(),
+        chunks: Box::pin(futures::stream::unfold(stream, |mut stream| async move {
+            let next = stream.next_bytes().await?;
+            Some((next.map_err(SampleFailure::from), stream))
+        })),
+    }
+}
+
+/// How far a [`LiveSample`] has come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveProgress {
+    /// This many bytes are encoded so far; more may follow.
+    Encoding(usize),
+    /// The sample is whole at this many bytes.
+    Done(usize),
+    /// The cut failed after this many bytes; no more follow.
+    Failed(usize),
+}
+
+impl LiveProgress {
+    /// Bytes encoded so far.
+    fn bytes(self) -> usize {
+        match self {
+            Self::Encoding(bytes) | Self::Done(bytes) | Self::Failed(bytes) => bytes,
+        }
+    }
+}
+
+/// A sample while it is being encoded: the bytes so far, shared by every
+/// request for it. A request reads any byte range of it, waiting only
+/// until those bytes are encoded, so a player can seek in a sample that is
+/// still being cut.
+#[doc(hidden)]
+pub struct LiveSample {
+    /// The sample's size, when it was stated before the cut.
+    len: Option<u64>,
+    /// The bytes encoded so far.
+    bytes: Mutex<Vec<u8>>,
+    /// How far the cut has come; readers wait on its changes.
+    progress: tokio::sync::watch::Sender<LiveProgress>,
+}
+
+impl LiveSample {
+    /// An empty sample of `len` bytes, when known.
+    fn new(len: Option<u64>) -> Self {
+        Self {
+            len,
+            bytes: Mutex::default(),
+            progress: tokio::sync::watch::Sender::new(LiveProgress::Encoding(0)),
+        }
+    }
+
+    /// The sample's size in bytes, when it was stated before the cut.
+    pub fn byte_len(&self) -> Option<u64> {
+        self.len
+    }
+
+    /// Adds encoded bytes and wakes the readers waiting for them.
+    fn push(&self, part: &[u8]) {
+        let total = {
+            let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+            bytes.extend_from_slice(part);
+            bytes.len()
+        };
+        self.progress.send_replace(LiveProgress::Encoding(total));
+    }
+
+    /// Marks the sample whole or failed, waking every reader.
+    fn end(&self, ok: bool) {
+        let total = self.progress.borrow().bytes();
+        self.progress.send_replace(if ok {
+            LiveProgress::Done(total)
+        } else {
+            LiveProgress::Failed(total)
+        });
+    }
+
+    /// The whole sample, once it is done.
+    fn whole(&self) -> Vec<u8> {
+        self.bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Bytes `offset..offset + length` of the sample, handed out as they
+    /// are encoded; `length` of `None` reads to the end.
+    ///
+    /// The stream ends with an error when the cut fails, or ends before
+    /// the range does.
+    pub fn read(
+        self: Arc<Self>,
+        offset: u64,
+        length: Option<u64>,
+    ) -> impl Stream<Item = std::io::Result<Vec<u8>>> + Send + 'static {
+        let start = usize::try_from(offset).unwrap_or(usize::MAX);
+        let stop = length
+            .and_then(|length| usize::try_from(offset.saturating_add(length)).ok())
+            .unwrap_or(usize::MAX);
+        let progress = self.progress.subscribe();
+        futures::stream::unfold(
+            (self, progress, start),
+            move |(sample, mut progress, at)| async move {
+                loop {
+                    if at >= stop {
+                        return None;
+                    }
+                    let now = *progress.borrow_and_update();
+                    let have = now.bytes().min(stop);
+                    if have > at {
+                        let part = sample
+                            .bytes
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .get(at..have)
+                            .map(<[u8]>::to_vec)
+                            .unwrap_or_default();
+                        return Some((Ok(part), (sample, progress, have)));
+                    }
+                    match now {
+                        LiveProgress::Encoding(_) => {
+                            if progress.changed().await.is_err() {
+                                return Some((
+                                    Err(std::io::Error::other("the sample was dropped")),
+                                    (sample, progress, usize::MAX),
+                                ));
+                            }
+                        }
+                        // Read to the end of a sample of unstated size.
+                        LiveProgress::Done(_) if stop == usize::MAX => return None,
+                        LiveProgress::Done(_) | LiveProgress::Failed(_) => {
+                            return Some((
+                                Err(std::io::Error::other("the sample failed")),
+                                (sample, progress, usize::MAX),
+                            ));
+                        }
+                    }
+                }
+            },
+        )
+    }
 }
 
 /// Signs store sample URLs into same-origin paths and keeps encoded
@@ -172,6 +321,9 @@ pub struct SampleService {
     publishing: Arc<Mutex<()>>,
     /// Bytes the cache may hold.
     budget: u64,
+    /// Samples being made, by cache file name: a request for one of them
+    /// reads it as it is encoded instead of waiting for it to be kept.
+    live: Arc<Mutex<HashMap<String, Arc<LiveSample>>>>,
 }
 
 impl SampleService {
@@ -190,6 +342,7 @@ impl SampleService {
             flights: Arc::default(),
             publishing: Arc::default(),
             budget: CACHE_BUDGET_BYTES,
+            live: Arc::default(),
         })
     }
 
@@ -202,6 +355,7 @@ impl SampleService {
             flights: Arc::default(),
             publishing: Arc::default(),
             budget: CACHE_BUDGET_BYTES,
+            live: Arc::default(),
         }
     }
 
@@ -233,7 +387,8 @@ impl SampleService {
     /// handed on as they come; the cut runs to its end, and is kept, even
     /// when the listener stops reading. A cut that fails part way ends the
     /// answer with an error and keeps nothing. Requests for the same sample
-    /// meanwhile wait for it to be kept, then read the cache.
+    /// meanwhile share the cut ([`LiveSample`]), so each reads the range it
+    /// asks for as soon as those bytes are encoded.
     ///
     /// # Errors
     ///
@@ -246,7 +401,7 @@ impl SampleService {
     ) -> Result<SampleBody, SampleFailure>
     where
         F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<SampleChunks, SampleFailure>>,
+        Fut: std::future::Future<Output = Result<SampleCut, SampleFailure>>,
     {
         let name = format!(
             "{}.{SAMPLE_EXTENSION}",
@@ -256,49 +411,74 @@ impl SampleService {
         if let Some(bytes) = cached(path.as_deref()).await {
             return Ok(SampleBody::Whole(bytes));
         }
+        if let Some(live) = self.live_sample(&name) {
+            return Ok(SampleBody::Live(live));
+        }
         let flight = self.board(&name).await;
         // Another request may have made it while this one waited.
         if let Some(bytes) = cached(path.as_deref()).await {
             return Ok(SampleBody::Whole(bytes));
         }
-        let mut chunks = make().await?;
+        let SampleCut { len, mut chunks } = make().await?;
         let first = match chunks.next().await {
             Some(Ok(bytes)) => bytes,
             Some(Err(failure)) => return Err(failure),
             None => return Err(SampleFailure::Refused("the sample is empty".into())),
         };
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let live = Arc::new(LiveSample::new(len));
+        live.push(&first);
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.clone(), Arc::clone(&live));
         let dir = self.dir.clone();
         let budget = self.budget;
         let publishing = Arc::clone(&self.publishing);
+        let registry = Arc::clone(&self.live);
+        let making = Arc::clone(&live);
         bookclerk_config::task::spawn(async move {
-            let mut whole = first.clone();
-            // A listener that left only stops the sends; the cut goes on
-            // for the cache.
-            let _ = tx.send(Ok(first));
+            // Listeners that left change nothing: the cut goes on for the
+            // cache.
+            let mut failed = false;
             while let Some(next) = chunks.next().await {
                 match next {
-                    Ok(bytes) => {
-                        whole.extend_from_slice(&bytes);
-                        let _ = tx.send(Ok(bytes));
-                    }
+                    Ok(bytes) => making.push(&bytes),
                     Err(failure) => {
                         tracing::info!(failure = ?failure, "a sample failed part way");
-                        let _ = tx.send(Err(std::io::Error::other("the sample failed")));
-                        return;
+                        failed = true;
+                        break;
                     }
                 }
             }
-            drop(tx);
             drop(chunks);
-            if let Some(dir) = dir {
-                // The write owns the sample's lock until the file is in
-                // place (or the write failed), so a waiter never cuts the
-                // same sample again.
-                keep(&dir, &name, &whole, budget, publishing, flight).await;
+            making.end(!failed);
+            if !failed {
+                if let Some(dir) = dir {
+                    // The write owns the sample's lock until the file is in
+                    // place (or the write failed), so a waiter never cuts
+                    // the same sample again.
+                    keep(&dir, &name, &making.whole(), budget, publishing, flight).await;
+                }
+            }
+            // Kept (or failed): later requests read the cache, or cut again.
+            let mut live = registry.lock().unwrap_or_else(PoisonError::into_inner);
+            if live
+                .get(&name)
+                .is_some_and(|held| Arc::ptr_eq(held, &making))
+            {
+                live.remove(&name);
             }
         });
-        Ok(SampleBody::Live(rx))
+        Ok(SampleBody::Live(live))
+    }
+
+    /// The sample `name` while it is being made, if it is.
+    fn live_sample(&self, name: &str) -> Option<Arc<LiveSample>> {
+        self.live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .cloned()
     }
 
     /// This request's share of the lock of `name`, registering the lock
@@ -507,16 +687,160 @@ impl RangeSource for StoredFile {
     }
 }
 
-/// A file held in memory (a downloaded store sample).
-#[doc(hidden)]
-pub struct Downloaded(pub Vec<u8>);
+/// How far a [`Downloading`] body has come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Arrival {
+    /// This many bytes so far, more to come.
+    Receiving(u64),
+    /// All of it: this many bytes.
+    Done(u64),
+    /// The download failed after this many bytes.
+    Failed(u64),
+}
 
-impl RangeSource for Downloaded {
+/// A store's sample still downloading, read by the media worker as its
+/// bytes arrive: a range waits until the download has passed its end.
+///
+/// The bytes are untrusted, like every download; the worker only decodes
+/// them.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Downloading {
+    /// The bytes so far.
+    bytes: Arc<Mutex<Vec<u8>>>,
+    /// How far the download has come.
+    arrival: tokio::sync::watch::Receiver<Arrival>,
+}
+
+/// The writing end of a [`Downloading`] body.
+#[doc(hidden)]
+pub struct DownloadFeed {
+    /// The bytes so far, shared with the readers.
+    bytes: Arc<Mutex<Vec<u8>>>,
+    /// Tells readers how far the download has come.
+    arrival: tokio::sync::watch::Sender<Arrival>,
+    /// The size the body may not pass.
+    limit: u64,
+}
+
+impl Downloading {
+    /// A body of at most `limit` bytes, and the end that feeds it.
+    #[must_use]
+    pub fn new(limit: u64) -> (Self, DownloadFeed) {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let (arrival, receiver) = tokio::sync::watch::channel(Arrival::Receiving(0));
+        (
+            Self {
+                bytes: Arc::clone(&bytes),
+                arrival: receiver,
+            },
+            DownloadFeed {
+                bytes,
+                arrival,
+                limit,
+            },
+        )
+    }
+
+    /// The body's size once it has all arrived.
+    ///
+    /// # Errors
+    ///
+    /// The download failed.
+    pub async fn finished_len(&self) -> std::io::Result<u64> {
+        let mut arrival = self.arrival.clone();
+        let done = arrival
+            .wait_for(|now| !matches!(now, Arrival::Receiving(_)))
+            .await
+            .map_err(|_| std::io::Error::other("the download was dropped"))?;
+        match *done {
+            Arrival::Done(len) => Ok(len),
+            Arrival::Receiving(_) | Arrival::Failed(_) => {
+                Err(std::io::Error::other("the download failed"))
+            }
+        }
+    }
+}
+
+impl DownloadFeed {
+    /// Adds the next bytes.
+    ///
+    /// # Errors
+    ///
+    /// The body would pass its limit; it is then failed.
+    pub fn push(&self, part: &[u8]) -> std::io::Result<()> {
+        let mut bytes = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        let total = u64::try_from(bytes.len() + part.len()).unwrap_or(u64::MAX);
+        if total > self.limit {
+            let had = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            self.arrival.send_replace(Arrival::Failed(had));
+            return Err(std::io::Error::other(format!(
+                "the download passed its {} bytes",
+                self.limit
+            )));
+        }
+        bytes.extend_from_slice(part);
+        self.arrival.send_replace(Arrival::Receiving(total));
+        Ok(())
+    }
+
+    /// Ends the body: whole when `ok`, else failed.
+    pub fn end(self, ok: bool) {
+        let len = u64::try_from(
+            self.bytes
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .len(),
+        )
+        .unwrap_or(u64::MAX);
+        let state = if ok && len <= self.limit {
+            Arrival::Done(len)
+        } else {
+            Arrival::Failed(len)
+        };
+        self.arrival.send_replace(state);
+    }
+}
+
+impl Drop for DownloadFeed {
+    fn drop(&mut self) {
+        // A feed dropped without `end` failed the body.
+        self.arrival.send_if_modified(|now| match *now {
+            Arrival::Receiving(len) => {
+                *now = Arrival::Failed(len);
+                true
+            }
+            Arrival::Done(_) | Arrival::Failed(_) => false,
+        });
+    }
+}
+
+impl RangeSource for Downloading {
     async fn read_range(&self, span: ByteSpan) -> std::io::Result<Vec<u8>> {
+        let end = span
+            .offset
+            .checked_add(span.len)
+            .ok_or_else(|| std::io::Error::other("span overflows"))?;
+        let mut arrival = self.arrival.clone();
+        let reached = arrival
+            .wait_for(|now| match *now {
+                Arrival::Receiving(len) => len >= end,
+                Arrival::Done(_) | Arrival::Failed(_) => true,
+            })
+            .await
+            .map_err(|_| std::io::Error::other("the download was dropped"))?;
+        if let Arrival::Failed(len) = *reached {
+            if len < end {
+                return Err(std::io::Error::other("the download failed"));
+            }
+        }
+        drop(reached);
         let from = usize::try_from(span.offset).map_err(std::io::Error::other)?;
-        let len = usize::try_from(span.len).map_err(std::io::Error::other)?;
-        from.checked_add(len)
-            .and_then(|to| self.0.get(from..to))
+        let to = usize::try_from(end).map_err(std::io::Error::other)?;
+        self.bytes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(from..to)
             .map(<[u8]>::to_vec)
             .ok_or_else(|| std::io::Error::other("span outside the download"))
     }

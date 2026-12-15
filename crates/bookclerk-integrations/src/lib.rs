@@ -44,7 +44,7 @@ pub use traits::{
 };
 pub use types::{
     CoverHeaders, ExternalUser, FetchedMedia, IntegrationHealth, ListeningProgressSnapshot,
-    SyncListeningProviderResult, SyncListeningSummary,
+    MediaBodyEvent, SyncListeningProviderResult, SyncListeningSummary,
 };
 
 /// Serializes tests that install a process master key: the key is
