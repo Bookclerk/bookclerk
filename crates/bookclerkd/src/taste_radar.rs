@@ -1086,7 +1086,7 @@ pub(crate) async fn taste_radar(
     Json(request): Json<RadarRequest>,
 ) -> Result<Json<TasteRadar>, Response> {
     // The same check the fuzz target drives (`parse_taste_radar_request`).
-    let work_id = match request.book().map_err(|err| {
+    let mut work_id = match request.book().map_err(|err| {
         (
             StatusCode::BAD_REQUEST,
             Json(ErrorMessage::new(err.to_string())),
@@ -1130,8 +1130,8 @@ pub(crate) async fn taste_radar(
         })?
     else {
         return match refused {
-            Some(err) => Err(err.into_response()),
-            None => Ok(TasteRadar::empty(RadarState::NoTaste)),
+            Some(err) if request.fallback_title().is_none() => Err(err.into_response()),
+            _ => Ok(TasteRadar::empty(RadarState::NoTaste)),
         };
     };
     if let (Some(id), Some(err)) = (work_id, refused) {
@@ -1143,7 +1143,13 @@ pub(crate) async fn taste_radar(
                 .await
                 .map_err(|err| read_failed(ROUTE, &err).into_response())?;
         if !wished {
-            return Err(err.into_response());
+            // A store title sent as a work the caller may not see (the
+            // catalog's work for it, say) is measured by its text, as a
+            // title sent alone is: nothing of the work is shown.
+            if request.fallback_title().is_none() {
+                return Err(err.into_response());
+            }
+            work_id = None;
         }
     }
     let standing = Standing::read(&state, &library, ROUTE)
@@ -2173,6 +2179,23 @@ pub(crate) mod tests {
             fantasy.score <= axis(&by_text, "Fantasy").score,
             "no closer than with itself in the axis"
         );
+        // A work the caller may not see sent with the store title's text
+        // is measured by that text, as the text alone is: the answer says
+        // nothing of the work.
+        let stranger = RadarRequest {
+            work_id: Some("0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b".into()),
+            ..text()
+        };
+        let by_stranger = radar(&state, stranger).await.unwrap();
+        assert_eq!(by_stranger.state, RadarState::Ready);
+        assert_eq!(
+            examples(axis(&by_stranger, "Fantasy")).len(),
+            examples(axis(&by_text, "Fantasy")).len()
+        );
+        assert!(
+            (axis(&by_stranger, "Fantasy").score - axis(&by_text, "Fantasy").score).abs()
+                < f32::EPSILON
+        );
         // A wish made since the profile was stored has no vector and is
         // not on it yet.
         let alice = library
@@ -2225,10 +2248,11 @@ pub(crate) mod tests {
                 .await
                 .unwrap()
         );
-        // A work the caller neither may see nor wished for is still refused.
+        // A work the caller neither may see nor wished for is still refused
+        // when it is all the request says.
         let stranger = RadarRequest {
             work_id: Some("0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b".into()),
-            ..text()
+            ..RadarRequest::default()
         };
         assert_eq!(
             radar(&state, stranger).await.unwrap_err(),

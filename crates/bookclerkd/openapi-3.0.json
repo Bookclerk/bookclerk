@@ -83079,11 +83079,11 @@
       },
       "RadarRequest": {
         "type": "object",
-        "description": "Body of `POST /api/discover/taste/radar`: a library work by id, or a\nstore title by what is known of it, or both for a store title the\ncaller wished for: its wish's work, and its text for while that work\nhas no vector.",
+        "description": "Body of `POST /api/discover/taste/radar`: a library work by id, or a\nstore title by what is known of it, or both for a store title whose\nwork is known: that work, and its text for while that work has no\nvector or the caller may not see it.",
         "properties": {
           "work_id": {
             "type": "string",
-            "description": "The library work to place. When set, the other fields are read\nonly while the work has no vector yet, as the store title they\ndescribe, and only when its text fields take at most 16,384 bytes\ntogether; otherwise the work waits for its own vector.",
+            "description": "The library work to place. When set, the other fields are read\nonly while the work has no vector yet, or when the caller may not\nsee it and their taste holds no wish for it, as the store title\nthey describe, and only when its text fields take at most 16,384\nbytes together; otherwise the work waits for its own vector, or\nis refused.",
             "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b",
             "nullable": true
           },

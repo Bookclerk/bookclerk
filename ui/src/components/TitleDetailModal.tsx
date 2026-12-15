@@ -1328,7 +1328,7 @@ export function TitleDetailModal({
               </dl>
               <TasteRadar
                 workId={detail.work_id}
-                wishWorkId={detail.wish_work_id}
+                knownWorkId={detail.wish_work_id ?? detail.held_work_id ?? detail.catalog_work_id}
                 title={detail.title}
                 authors={detail.authors}
                 series={detail.series}

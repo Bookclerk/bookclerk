@@ -4527,7 +4527,8 @@ export interface TasteRadar {
 export interface TasteRadarQuery {
   /**
    * The library work; when set, the other fields are read only while it has
-   * no vector yet (a wished store title sends its wish's work and its text).
+   * no vector yet, or when the viewer may not see it (a store title sends the
+   * work it is known to be and its text).
    */
   work_id?: string | null;
   /** Display title of a store title. */

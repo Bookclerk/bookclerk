@@ -1796,12 +1796,17 @@ one fit however it was reached; a card that carries a work id sends it.
 A work that is one of the taste's own is measured against its
 axis without itself, and one embedded again since the profile was built
 answers `rebuilding`
-([a taste's own works](#the-taste-profile)). A store title the caller
-wished for is sent as the work their wish names, with its text as well:
-it is placed as that work, without itself on its axis and never among its
-own nearest books. The caller may see a work they wished for whatever
-their scope hides, and while the work has no vector yet its text is
-measured instead, still without the work among the examples. A store title is sent as its title, authors,
+([a taste's own works](#the-taste-profile)). A store title the web app
+knows the work of (the caller's own wish, a holding, or the catalog's
+work for it) is sent as that work, with its text as well: it is placed
+as that work, without itself on its axis and never among its own
+nearest books, so a book another patron wished for, which the operator's
+household taste counts, is not its own best match. The caller may see a
+work their taste wishes for whatever their scope hides, and while the
+work has no vector yet its text is measured instead, still without the
+work among the examples. A work the caller may neither see nor counts as
+a wish is not refused when the text comes with it: the text is measured
+as a title sent alone is, and nothing of the work is shown. A store title is sent as its title, authors,
 series, genres and description (at most 16 KiB together). Its text is
 the one a candidate is embedded from (authors and series only when it
 has neither genres nor a description), and the vector is looked for in
