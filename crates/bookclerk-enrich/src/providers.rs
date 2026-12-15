@@ -10,7 +10,8 @@
 use async_trait::async_trait;
 use bookclerk_plugin_sdk::{
     Identifier, IdentifierScheme, MetadataChapters, MetadataChaptersParams, MetadataEditionGroup,
-    MetadataEditionsParams, MetadataLookupParams, MetadataRecord, MetadataSearchParams,
+    MetadataEditionsParams, MetadataLookupParams, MetadataPassage, MetadataPassagesParams,
+    MetadataRecord, MetadataSearchParams,
 };
 use serde_json::{Map, Value};
 
@@ -135,6 +136,29 @@ pub struct EditionsAnswer {
     pub failures: Vec<ProviderFailure>,
 }
 
+/// One passage of text about a work and the provider plugin that returned
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProvidedPassage {
+    /// PluginKey of the provider that answered.
+    pub provider: String,
+    /// The passage, already checked against the request.
+    pub passage: MetadataPassage,
+}
+
+/// What every deployed provider answered for one `passages` call.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PassagesAnswer {
+    /// Passages in provider order, each provider's best first.
+    pub passages: Vec<ProvidedPassage>,
+    /// Whether any provider answers the method at all. A library whose
+    /// providers all keep the SDK default has nobody to ask.
+    pub answered: bool,
+    /// Providers whose call failed; a caller should not remember "none
+    /// found" for the work while this is non-empty.
+    pub failures: Vec<ProviderFailure>,
+}
+
 /// Deployed metadata providers the host asks for bibliographic records.
 ///
 /// Implementations ask every provider in a stable order. A provider that
@@ -195,6 +219,21 @@ pub trait MetadataProviders: Send + Sync {
     /// The default answers nothing, for host views with no providers.
     async fn editions(&self, _params: &MetadataEditionsParams) -> EditionsAnswer {
         EditionsAnswer::default()
+    }
+
+    /// Free-licensed text about the work the identifiers name, such as an
+    /// encyclopedia plot summary.
+    ///
+    /// # Arguments
+    ///
+    /// * `params` - One work's identifiers and the languages wanted.
+    ///
+    /// # Returns
+    ///
+    /// Every answering provider's passages plus the providers that failed.
+    /// The default answers nothing, for host views with no providers.
+    async fn passages(&self, _params: &MetadataPassagesParams) -> PassagesAnswer {
+        PassagesAnswer::default()
     }
 }
 

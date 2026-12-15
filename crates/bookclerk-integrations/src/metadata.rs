@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bookclerk_enrich::{
-    ChaptersAnswer, EditionsAnswer, MetadataAnswer, MetadataProviders, ProvidedChapters,
-    ProvidedEditionGroup, ProvidedRecord, ProviderFailure,
+    ChaptersAnswer, EditionsAnswer, MetadataAnswer, MetadataProviders, PassagesAnswer,
+    ProvidedChapters, ProvidedEditionGroup, ProvidedPassage, ProvidedRecord, ProviderFailure,
 };
 use bookclerk_plugin_abi::{
-    MetadataChaptersParams, MetadataEditionsParams, MetadataLookupParams, MetadataSearchParams,
+    MetadataChaptersParams, MetadataEditionsParams, MetadataLookupParams, MetadataPassagesParams,
+    MetadataSearchParams,
 };
 use tracing::warn;
 
@@ -142,6 +143,29 @@ impl MetadataProviders for IntegrationRegistry {
                 })),
                 Ok(None) => {}
                 Err(err) => failed(&mut answer.failures, integration.as_ref(), &err, "editions"),
+            }
+        }
+        answer
+    }
+
+    async fn passages(&self, params: &MetadataPassagesParams) -> PassagesAnswer {
+        let mut answer = PassagesAnswer::default();
+        for integration in self.metadata_providers() {
+            match bounded(integration.metadata_passages(params.clone())).await {
+                Ok(Some(found)) => {
+                    answer.answered = true;
+                    answer
+                        .passages
+                        .extend(found.passages.into_iter().map(|passage| ProvidedPassage {
+                            provider: integration.plugin_key().to_string(),
+                            passage,
+                        }));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    answer.answered = true;
+                    failed(&mut answer.failures, integration.as_ref(), &err, "passages");
+                }
             }
         }
         answer

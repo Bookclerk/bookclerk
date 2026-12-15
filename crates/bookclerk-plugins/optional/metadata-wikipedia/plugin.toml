@@ -1,0 +1,62 @@
+api_version = 3
+id = "wikipedia"
+name = "Wikipedia"
+version = "0.1.0"
+runtime = "workerd"
+entrypoints = ["metadata"]
+
+[media]
+works = ["book"]
+# Passages describe works; the carrier list is what the host may ask about.
+lists = ["print", "ebook", "audio"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 10000
+# Up to 3 item searches, 2 item reads and 3 article reads per call.
+subrequests = 10
+
+# Emitted from `src/` by `npm run build`; CI fails when they drift.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[[modules]]
+name = "client.js"
+path = "client.js"
+type = "js"
+
+[[modules]]
+name = "wikipedia.js"
+path = "wikipedia.js"
+type = "js"
+
+[[modules]]
+name = "version.js"
+path = "version.js"
+type = "js"
+
+[capabilities.network]
+mode = "outbound"
+# Wikidata finds the work by its ids; each language's Wikipedia holds its
+# article.
+domains = ["www.wikidata.org", "*.wikipedia.org"]
+
+[capabilities.network.own_user_agent]
+hosts = ["www.wikidata.org", "*.wikipedia.org"]
+reason = "Wikimedia's API policy asks every client to name itself and a contact in the User-Agent, and limits clients that do not, so the plugin sends its own with the contact email setting."
+
+[vars]
+
+[[settings]]
+key = "contact_email"
+label = "Contact email"
+type = "string"
+description = "Sent in the User-Agent, as Wikimedia's API policy asks. It lets them contact you before limiting heavy use."
