@@ -5,6 +5,7 @@
 //! `db_handles` test modules when those modules moved down. Bodies are
 //! unchanged.
 
+#[allow(clippy::missing_panics_doc)]
 mod db_execute {
     use crate::*;
 
@@ -340,6 +341,7 @@ mod db_execute {
     }
 }
 
+#[allow(clippy::missing_panics_doc)]
 mod db_handles {
     use crate::*;
 
