@@ -270,6 +270,8 @@ only that. The others check:
   yields a deny policy. No binding takes the reserved `NETWORK` name, only
   a string setting with `network` carries `default_port`, and a destination
   derived from a network setting's default has a host and a nonzero port.
+  Only an observability store takes `data_points`, and a store never takes
+  `tail`.
 - **`cron_schedule`**: an accepted schedule round-trips through its
   normalized source, and `next_after` / `latest_at_or_before` agree with a
   minute-by-minute scan of `matches`. The shared oracle is
