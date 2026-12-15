@@ -4477,10 +4477,11 @@ export interface TasteRadarAxis {
    */
   strength: number;
   /**
-   * How much of the viewer's taste the axis carries, 0 to 1: 1 for the
-   * heaviest axis, the square root of their weight over its for the
-   * others. It grows with the axis's books, where `strength` is how much
-   * each weighs on average; the radar draws the taste's shape from it.
+   * How much of the viewer's taste the spoke carries, 0 to 1: the square
+   * root of its weight over the heaviest broad group's (the heaviest
+   * interest's when the taste has none), so the heaviest interest may be
+   * below 1. It grows with the spoke's books, where `strength` is how
+   * much each weighs on average; the radar draws the taste's shape from it.
    */
   share: number;
   /**

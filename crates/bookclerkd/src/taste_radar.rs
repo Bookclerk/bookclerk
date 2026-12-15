@@ -199,10 +199,11 @@ pub(crate) struct RadarAxis {
     /// measure of a match.
     #[schema(example = 0.82)]
     pub(crate) strength: f32,
-    /// How much of the caller's taste the axis carries, 0 to 1: 1 for the
-    /// heaviest axis, and for the others the square root of their weight
-    /// (all their works' weights together) over its. It grows with the
-    /// axis's books, where `strength` is how much each weighs on average;
+    /// How much of the caller's taste the spoke carries, 0 to 1: the square
+    /// root of its weight (all its works' weights together) over the
+    /// heaviest broad group's (the heaviest interest's when the taste has
+    /// no broad groups), so even the heaviest interest of a taste of
+    /// several groups may be below 1. It grows with the spoke's books, where `strength` is how much each weighs on average;
     /// the radar draws and words the taste's shape from it. A property of
     /// the taste, not of the book.
     #[schema(example = 0.71)]

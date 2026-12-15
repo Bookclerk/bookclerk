@@ -81036,7 +81036,7 @@
           "share": {
             "type": "number",
             "format": "float",
-            "description": "How much of the caller's taste the axis carries, 0 to 1: 1 for the\nheaviest axis, and for the others the square root of their weight\n(all their works' weights together) over its. It grows with the\naxis's books, where `strength` is how much each weighs on average;\nthe radar draws and words the taste's shape from it. A property of\nthe taste, not of the book.",
+            "description": "How much of the caller's taste the spoke carries, 0 to 1: the square\nroot of its weight (all its works' weights together) over the\nheaviest broad group's (the heaviest interest's when the taste has\nno broad groups), so even the heaviest interest of a taste of\nseveral groups may be below 1. It grows with the spoke's books, where `strength` is how much each weighs on average;\nthe radar draws and words the taste's shape from it. A property of\nthe taste, not of the book.",
             "example": 0.71
           },
           "confidence": {
