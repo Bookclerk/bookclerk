@@ -310,7 +310,7 @@ fn similar_origin(seed_title: &str) -> String {
 /// Expand author / series / narrator / series-ASIN candidates from a taste seed.
 ///
 /// The seed's series comes first, then its author's books (at most
-/// [`AUTHOR_SHARE`] of `limit`), the titles Audible's listeners also
+/// half of `limit`), the titles Audible's listeners also
 /// enjoyed, and its narrator's books.
 ///
 /// Soft-fails individual HTTP calls; budgets returned hits by `limit`.
@@ -1463,6 +1463,38 @@ mod tests {
             .map(|c| c.store_contributor_id.as_deref())
             .collect();
         assert_eq!(ids, vec![Some("B001AUTHOR"), None]);
+    }
+
+    /// One source of an expansion keeps at most its room, counted from
+    /// what it adds itself: a title an earlier source found is not
+    /// counted again.
+    #[test]
+    fn one_expansion_source_keeps_at_most_its_room() {
+        let mut hits = OrderedHits::default();
+        hits.push(titled("B0SERIES01", "Series"), || "series".into());
+        hits.push_upto(
+            ["B0SERIES01", "B0AUTHOR01", "B0AUTHOR02", "B0AUTHOR03"]
+                .into_iter()
+                .map(|asin| titled(asin, asin)),
+            2,
+            || "author".into(),
+        );
+        hits.push_upto([titled("B0SIMILAR1", "Like it")], 5, || "similar".into());
+        let kept: Vec<(String, String)> = hits
+            .into_hits(10)
+            .into_iter()
+            .map(|h| (h.product_id, h.origin))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("B0SERIES01", "series"),
+                ("B0AUTHOR01", "author"),
+                ("B0AUTHOR02", "author"),
+                ("B0SIMILAR1", "similar"),
+            ]
+            .map(|(a, o)| (a.to_string(), o.to_string()))
+        );
     }
 
     /// A catalog product with only an ASIN and a title.

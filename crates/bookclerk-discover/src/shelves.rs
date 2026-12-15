@@ -214,7 +214,7 @@ pub const AUTHOR_CAP: usize = 2;
 /// Most titles by one author among the first places of a "Because you
 /// wishlisted" shelf: a few more books by the wish's author belong there,
 /// but the shelf is about books like the wish, so the rest go to other
-/// authors while there are any ([`FeedBuilder::take_wish`]).
+/// authors while there are any.
 pub const WISH_AUTHOR_CAP: usize = 3;
 /// Most titles a "Because you wishlisted" shelf takes for being near the
 /// wish by meaning, beside the stores' related titles.
@@ -2103,6 +2103,13 @@ mod tests {
             ]
         );
         assert_eq!(feed.shelves[0].seeds, vec!["w-castle".to_string()]);
+        // The ranking measures cards against the wish's work.
+        assert_eq!(taste.wish_works(), vec!["w-castle".to_string()]);
+        // A hidden wish shelf takes nothing: its titles stay for the
+        // store's shelf.
+        let hidden = build_discover_feed(&recs, &taste, 20, &["wish".into()]);
+        assert!(titles(&hidden, "wish:castle").is_empty());
+        assert!(titles(&hidden, "from_audible").contains(&"Near A"));
     }
 
     /// With no vectors to tell what is like a wish, its shelf keeps the
