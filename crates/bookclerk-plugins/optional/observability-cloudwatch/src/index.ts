@@ -24,9 +24,11 @@ import {
 import { credentialChain, type ChainInputs } from "@bookclerk/bucket-store/aws-credentials";
 import { sha256Hex } from "@bookclerk/bucket-store/hash";
 import { signRequest, type S3Credentials } from "@bookclerk/bucket-store/sigv4";
+import { cachedSource } from "@bookclerk/cloud-telemetry/oauth";
 import { postOtlp, unsupportedEncoding, type Fetcher } from "@bookclerk/cloud-telemetry/send";
 import type { Env } from "../bookclerk-configuration.js";
 import {
+  MissingLogGroupError,
   SettingsError,
   regionOf,
   resolveTarget,
@@ -42,10 +44,10 @@ const LABEL = "cloudwatch destination";
 const isolateFetch: Fetcher = (input, init) => fetch(input, init);
 
 /**
- * The credential chain, kept for the isolate so temporary keys are reused
- * between batches; rebuilt when what it reads changes.
+ * Credential chains by what they read, kept for the isolate so temporary
+ * keys are reused between batches.
  */
-let chain: { inputs: string; credentials: () => Promise<S3Credentials> } | null = null;
+const chains = new Map<string, () => Promise<S3Credentials>>();
 
 /**
  * The credential source for these bindings.
@@ -63,10 +65,7 @@ function credentialsFor(env: Env): () => Promise<S3Credentials> {
     label: LABEL,
   };
   const key = JSON.stringify([inputs.secrets, inputs.hostEnv, inputs.hostFiles]);
-  if (chain === null || chain.inputs !== key) {
-    chain = { inputs: key, credentials: credentialChain(inputs) };
-  }
-  return chain.credentials;
+  return cachedSource(chains, key, () => credentialChain(inputs));
 }
 
 /**
@@ -126,7 +125,7 @@ export class ObservabilityDestination extends ObservabilityDestinationEntrypoint
           ready.push(signal);
         } catch (err) {
           // Only logs need a setting of their own (the log group).
-          if (!(err instanceof SettingsError) || signal !== "logs") throw err;
+          if (!(err instanceof MissingLogGroupError)) throw err;
         }
       }
       if (signing) credentialsFor(this.env);

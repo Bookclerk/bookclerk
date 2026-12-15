@@ -29,11 +29,11 @@ export class SettingsError extends Error {
 
 /** The instance's settings, as `env.CONFIG` carries them. */
 export interface Settings {
-  /** `project_id`. */
+  /** `project_id`: the project data is written to; the key's project when empty. */
   projectId?: unknown;
-  /** `quota_project`. */
+  /** `quota_project`: the project billed for the calls; `project_id` when empty. */
   quotaProject?: unknown;
-  /** `region`. */
+  /** `region`: a Google Cloud region for the regional endpoint and metric location; the global endpoint when empty. */
   region?: unknown;
 }
 

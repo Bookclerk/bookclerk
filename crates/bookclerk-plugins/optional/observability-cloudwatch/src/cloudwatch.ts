@@ -30,17 +30,20 @@ export class SettingsError extends Error {
   override readonly name = "SettingsError";
 }
 
+/** `log_group` is not set: this instance does not send logs. */
+export class MissingLogGroupError extends SettingsError {}
+
 /** The instance's settings, as `env.CONFIG` and `env.SECRETS` carry them. */
 export interface Settings {
-  /** `region`. */
+  /** `region`: the AWS region to send to, such as `us-east-1`; required. */
   region?: unknown;
-  /** `log_group`. */
+  /** `log_group`: the existing CloudWatch Logs group logs go to; logs are not sent without it. */
   logGroup?: unknown;
-  /** `log_stream`. */
+  /** `log_stream`: the stream in `log_group`; `bookclerk` when empty. */
   logStream?: unknown;
-  /** `traces_log_group`. */
+  /** `traces_log_group`: an existing group of the operator's for spans; X-Ray's `aws/spans` when empty. */
   tracesLogGroup?: unknown;
-  /** `traces_log_stream`. */
+  /** `traces_log_stream`: the stream for spans in `traces_log_group`; `bookclerk` when empty. */
   tracesLogStream?: unknown;
   /** The `<signal>_api_key` secrets. */
   apiKeys?: Partial<Record<Signal, unknown>>;
@@ -157,7 +160,7 @@ export function resolveTarget(settings: Settings, signal: Signal, userAgent: str
   if (signal === "logs") {
     const group = text(settings.logGroup, "log_group");
     if (group === undefined) {
-      throw new SettingsError("set log_group, a log group that exists, to send logs");
+      throw new MissingLogGroupError("set log_group, a log group that exists, to send logs");
     }
     headers.push(...logHeaders(group, text(settings.logStream, "log_stream"), ""));
   } else if (signal === "traces") {

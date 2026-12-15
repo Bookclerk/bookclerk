@@ -11,15 +11,19 @@ import { test } from "node:test";
 import "./sdk.ts";
 
 const {
+  MAX_CACHED_SOURCES,
   MAX_TOKEN_REPLY_BYTES,
   REFRESH_BEFORE_MS,
   TokenCache,
   TokenError,
+  afterTokenRefused,
+  cachedSource,
   readBounded,
   requestToken,
   tokenOutcome,
 } = await import("@bookclerk/cloud-telemetry/oauth");
-const { postOtlp, unsupportedEncoding } = await import("@bookclerk/cloud-telemetry/send");
+const { MAX_ANSWER_BYTES, postOtlp, unsupportedEncoding } =
+  await import("@bookclerk/cloud-telemetry/send");
 
 /** A fetcher that answers every request with `reply()`. */
 const answer = (reply: () => Response) => (): Promise<Response> => Promise.resolve(reply());
@@ -215,4 +219,54 @@ test("postOtlp gzips, signs and maps the answer", async () => {
 test("unsupportedEncoding refuses anything but OTLP protobuf", () => {
   assert.equal(unsupportedEncoding({ encoding: "otlpProtobuf" } as never), undefined);
   assert.equal(unsupportedEncoding({ encoding: "otlpJson" } as never)?.kind, "failed");
+});
+
+test("a 401 drops the token and resends a first attempt once", async () => {
+  let cleared = 0;
+  const tokens = new TokenCache(() => Promise.resolve({ value: "t", expiresAtMs: 1e15 }));
+  tokens.clear = () => {
+    cleared += 1;
+  };
+  const refused = { kind: "failed", value: "HTTP 401" } as const;
+  const first = { attempt: 1 } as never;
+  const second = { attempt: 2 } as never;
+  assert.deepEqual(afterTokenRefused(refused, first, tokens), {
+    kind: "retry",
+    value: { message: "HTTP 401; signing in again" },
+  });
+  assert.deepEqual(afterTokenRefused(refused, second, tokens), refused);
+  assert.equal(cleared, 2);
+  const forbidden = { kind: "failed", value: "HTTP 403" } as const;
+  assert.deepEqual(afterTokenRefused(forbidden, first, tokens), forbidden);
+  assert.deepEqual(afterTokenRefused({ kind: "ok" }, first, tokens), { kind: "ok" });
+  assert.equal(cleared, 2);
+});
+
+test("cachedSource keeps one source per key, dropping the least recently used", () => {
+  const cache = new Map<string, number>();
+  let made = 0;
+  const make = (): number => ++made;
+  assert.equal(cachedSource(cache, "a", make), 1);
+  assert.equal(cachedSource(cache, "b", make), 2);
+  assert.equal(cachedSource(cache, "a", make), 1, "a is reused");
+  for (let i = 0; i < MAX_CACHED_SOURCES; i++) cachedSource(cache, `k${i}`, make);
+  assert.equal(cache.size, MAX_CACHED_SOURCES);
+  assert.ok(!cache.has("b") && !cache.has("a"), "the oldest are dropped");
+});
+
+test("postOtlp judges an oversized answer by its status alone", async () => {
+  const big = "x".repeat(MAX_ANSWER_BYTES + 1);
+  const ok = await postOtlp({ url: "u", headers: [], body: new Uint8Array() }, () =>
+    Promise.resolve(new Response(big, { status: 200 })),
+  );
+  assert.deepEqual(ok, { kind: "ok" });
+  const refused = await postOtlp({ url: "u", headers: [], body: new Uint8Array() }, () =>
+    Promise.resolve(new Response(big, { status: 400 })),
+  );
+  assert.equal(refused.kind, "failed");
+  assert.match(refused.kind === "failed" ? refused.value : "", /^HTTP 400/);
+  const empty = await postOtlp({ url: "u", headers: [], body: new Uint8Array() }, () =>
+    Promise.resolve(new Response(null, { status: 204 })),
+  );
+  assert.deepEqual(empty, { kind: "ok" });
 });

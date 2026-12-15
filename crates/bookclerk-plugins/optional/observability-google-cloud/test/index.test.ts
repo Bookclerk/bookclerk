@@ -134,16 +134,18 @@ test("a token endpoint that refuses fails, one that is down is retried", async (
   assert.equal((await destination().logs(batch("logs"))).kind, "retry");
 });
 
-test("a refused token is dropped so the next batch signs in again", async () => {
+test("a refused token is dropped and the batch sent again with a new one", async () => {
   seen.length = 0;
   tokenReply = () => Response.json({ access_token: "tok-2", expires_in: 3600 });
   telemetry = () => new Response("expired", { status: 401 });
   const key = freshKey();
   const first = await destination({}, { credentials: key }).logs(batch("logs"));
-  assert.equal(first.kind, "failed");
+  assert.equal(first.kind, "retry");
+  const again = await destination({}, { credentials: key }).logs({ ...batch("logs"), attempt: 2 });
+  assert.equal(again.kind, "failed", "a retried batch refused again fails");
   telemetry = () => new Response(null, { status: 200 });
   assert.deepEqual(await destination({}, { credentials: key }).logs(batch("logs")), { kind: "ok" });
-  assert.equal(seen.filter(({ url }) => url.includes("oauth2")).length, 2);
+  assert.equal(seen.filter(({ url }) => url.includes("oauth2")).length, 3);
 });
 
 test("a bad key, settings or body fails without a request", async () => {

@@ -21,7 +21,12 @@ import {
   type ObservabilityOutcome,
   type PluginDescribe,
 } from "@bookclerk/plugin-sdk/workerd";
-import { TokenCache, tokenOutcome } from "@bookclerk/cloud-telemetry/oauth";
+import {
+  TokenCache,
+  afterTokenRefused,
+  cachedSource,
+  tokenOutcome,
+} from "@bookclerk/cloud-telemetry/oauth";
 import { postOtlp, unsupportedEncoding, type Fetcher } from "@bookclerk/cloud-telemetry/send";
 import type { Env } from "../bookclerk-configuration.js";
 import {
@@ -39,10 +44,10 @@ import { VERSION } from "./version.ts";
 const isolateFetch: Fetcher = (input, init) => fetch(input, init);
 
 /**
- * The token source, kept for the isolate so the token is reused between
- * batches; rebuilt when the key changes.
+ * Token sources by key text (empty for the metadata server), kept for the
+ * isolate so a token is reused between batches.
  */
-let source: { credentials: string; tokens: TokenCache } | null = null;
+const sources = new Map<string, TokenCache>();
 
 /**
  * The token cache for a key, or for the metadata server.
@@ -52,12 +57,14 @@ let source: { credentials: string; tokens: TokenCache } | null = null;
  * @returns The cache.
  */
 function tokensFor(credentials: string, key: ServiceAccountKey | undefined): TokenCache {
-  if (source === null || source.credentials !== credentials) {
-    const fetchToken =
-      key === undefined ? () => metadataToken(isolateFetch) : () => keyToken(key, isolateFetch);
-    source = { credentials, tokens: new TokenCache(fetchToken) };
-  }
-  return source.tokens;
+  return cachedSource(
+    sources,
+    credentials,
+    () =>
+      new TokenCache(
+        key === undefined ? () => metadataToken(isolateFetch) : () => keyToken(key, isolateFetch),
+      ),
+  );
 }
 
 /** `observabilityDestination` entrypoint: one `POST` per batch. */
@@ -190,9 +197,7 @@ export class ObservabilityDestination extends ObservabilityDestinationEntrypoint
       headers: [...target.headers, ["authorization", `Bearer ${token}`]],
       body,
     });
-    // A refused token is not reused: the next batch asks for a new one.
-    if (outcome.kind === "failed" && /^HTTP 401\b/.test(outcome.value)) tokens.clear();
-    return outcome;
+    return afterTokenRefused(outcome, batch, tokens);
   }
 }
 

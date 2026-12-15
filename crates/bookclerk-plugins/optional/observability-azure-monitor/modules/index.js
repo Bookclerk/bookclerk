@@ -192,6 +192,27 @@ function tokenOutcome(err) {
   if (!(err instanceof TokenError)) throw err;
   return err.retry ? { kind: "retry", value: { message: err.message } } : { kind: "failed", value: err.message };
 }
+function afterTokenRefused(outcome, batch, tokens) {
+  if (outcome.kind !== "failed" || !/^HTTP 401\b/.test(outcome.value)) return outcome;
+  tokens.clear();
+  return batch.attempt <= 1 ? { kind: "retry", value: { message: `${outcome.value}; signing in again` } } : outcome;
+}
+var MAX_CACHED_SOURCES = 8;
+function cachedSource(cache, key, make) {
+  let value = cache.get(key);
+  if (value === void 0) {
+    value = make();
+  } else {
+    cache.delete(key);
+  }
+  cache.set(key, value);
+  while (cache.size > MAX_CACHED_SOURCES) {
+    const oldest = cache.keys().next();
+    if (oldest.done === true) break;
+    cache.delete(oldest.value);
+  }
+  return value;
+}
 
 // node_modules/@bookclerk/cloud-telemetry/src/send.ts
 import {
@@ -201,6 +222,7 @@ import {
 } from "@bookclerk/plugin-sdk/workerd";
 var SEND_TIMEOUT_MS = 25e3;
 var PROTOBUF = "application/x-protobuf";
+var MAX_ANSWER_BYTES = 65536;
 function unsupportedEncoding(batch) {
   return batch.encoding === "otlpProtobuf" ? void 0 : { kind: "failed", value: `the host sent ${batch.encoding}; this plugin sends protobuf` };
 }
@@ -218,7 +240,15 @@ async function postOtlp(post, fetcher = (input, init) => fetch(input, init)) {
       redirect: "manual",
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS)
     });
-    return await outcomeFromOtlpResponse(response);
+    const answer = await readBounded(response, MAX_ANSWER_BYTES);
+    const { status, statusText, headers: answerHeaders } = response;
+    return await outcomeFromOtlpResponse(
+      new Response(answer === null || answer.length === 0 ? null : answer, {
+        status,
+        statusText,
+        headers: answerHeaders
+      })
+    );
   } catch (err) {
     return outcomeFromNetworkError(err);
   }
@@ -365,13 +395,13 @@ var VERSION = "0.1.0";
 
 // src/index.ts
 var isolateFetch = (input, init) => fetch(input, init);
-var source = null;
+var sources = /* @__PURE__ */ new Map();
 function tokensFor(signIn) {
-  const key = JSON.stringify(signIn);
-  if (source === null || source.signIn !== key) {
-    source = { signIn: key, tokens: new TokenCache(() => fetchToken(signIn, isolateFetch)) };
-  }
-  return source.tokens;
+  return cachedSource(
+    sources,
+    JSON.stringify(signIn),
+    () => new TokenCache(() => fetchToken(signIn, isolateFetch))
+  );
 }
 var ObservabilityDestination = class extends ObservabilityDestinationEntrypoint {
   /**
@@ -469,8 +499,7 @@ var ObservabilityDestination = class extends ObservabilityDestinationEntrypoint 
       headers: [...target.headers, ["authorization", `Bearer ${token}`]],
       body: batch.body
     });
-    if (outcome.kind === "failed" && /^HTTP 401\b/.test(outcome.value)) tokens.clear();
-    return outcome;
+    return afterTokenRefused(outcome, batch, tokens);
   }
 };
 var AzureMonitorPlugin = class extends BookclerkEntrypoint {

@@ -192,8 +192,8 @@ fails the batch.
 
 An access token a plugin gets from the cloud is kept in the plugin's
 memory only, never in the database, and is replaced shortly before it
-expires. A batch refused with `401` drops the token, so the next batch
-signs in again.
+expires. A batch refused with `401` drops the token and is sent once
+more, with a new one.
 
 ### Amazon CloudWatch
 
@@ -204,10 +204,13 @@ and metrics to CloudWatch, through each service's OTLP endpoint in
 | Setting | Meaning |
 | --- | --- |
 | `region` | Required. The AWS region, such as `us-east-1` |
-| `log_group`, `log_stream` | Where logs go. The group must exist; needed for logs. The stream defaults to `bookclerk` |
+| `log_group`, `log_stream` | Where logs go; needed for logs. Create both first. The stream defaults to `bookclerk` |
 | `traces_log_group`, `traces_log_stream` | A log group of your own for spans. Empty uses X-Ray's default, `aws/spans` |
 | `access_key_id`, `secret_access_key`, `session_token` | Secrets. An IAM access key to sign with |
 | `logs_api_key`, `traces_api_key`, `metrics_api_key` | Secrets. A CloudWatch API key (bearer token) for one signal, sent instead of signing |
+
+Without `log_group`, leave the destination out of `logs.destinations`:
+its log batches fail.
 
 Without an access key or an API key, the plugin signs with the AWS
 credentials the host shares, found the way the `s3` plugin finds them:
@@ -260,7 +263,9 @@ endpoint, metrics to its metrics ingestion endpoint.
 
 Logs go to the `Microsoft-OTLP-Logs` stream and spans to
 `Microsoft-OTLP-Traces`. Metrics are sent as deltas, which Application
-Insights requires.
+Insights requires. A signal whose endpoint is not set fails its batches,
+so leave the destination out of that signal's list; the plugin's health
+check names the signals it sends.
 
 With an app registration the plugin gets its token from Microsoft Entra
 ID. Without one it asks the instance metadata service of the Azure VM

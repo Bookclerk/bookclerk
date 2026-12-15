@@ -155,12 +155,12 @@ test("token failures retry or fail as the endpoint says", async () => {
   });
 });
 
-test("a refused token is dropped and the next batch signs in again", async () => {
+test("a refused token is dropped and the batch sent again with a new one", async () => {
   seen.length = 0;
   tokenReply = () => Response.json({ access_token: "tok", expires_in: 3600 });
   ingest = () => new Response(null, { status: 401 });
   const dest = destination();
-  assert.equal((await dest.logs(batch("logs"))).kind, "failed");
+  assert.equal((await dest.logs(batch("logs"))).kind, "retry");
   ingest = () => new Response(null, { status: 200 });
   assert.deepEqual(await dest.logs(batch("logs")), { kind: "ok" });
   assert.equal(seen.filter(({ url }) => url.includes("login")).length, 2);

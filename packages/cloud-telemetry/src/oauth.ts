@@ -19,7 +19,7 @@
  * @module
  */
 
-import type { ObservabilityOutcome } from "@bookclerk/plugin-sdk/workerd";
+import type { ObservabilityBatch, ObservabilityOutcome } from "@bookclerk/plugin-sdk/workerd";
 
 import type { Fetcher } from "./send.ts";
 
@@ -189,7 +189,10 @@ function clean(text: string): string {
  * @returns The body, or `null` when it is longer than `limit` (the rest is
  *   cancelled).
  */
-export async function readBounded(response: Response, limit: number): Promise<Uint8Array | null> {
+export async function readBounded(
+  response: Response,
+  limit: number,
+): Promise<Uint8Array<ArrayBuffer> | null> {
   if (response.body === null) return new Uint8Array();
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -333,4 +336,59 @@ export function tokenOutcome(err: unknown): ObservabilityOutcome {
   return err.retry
     ? { kind: "retry", value: { message: err.message } }
     : { kind: "failed", value: err.message };
+}
+
+/**
+ * The outcome of a batch the receiver answered, after a refused token.
+ *
+ * A `401` means the receiver no longer takes the cached token (revoked,
+ * rotated or expired early): the token is dropped and a batch on its first
+ * attempt is sent again, so it goes with a new token rather than being
+ * lost. A batch already sent again fails as the receiver said.
+ *
+ * @param outcome - What the receiver's answer means.
+ * @param batch - The batch sent.
+ * @param tokens - The cache the token came from.
+ * @returns `outcome`, or `retry` for a first attempt refused with `401`.
+ */
+export function afterTokenRefused(
+  outcome: ObservabilityOutcome,
+  batch: ObservabilityBatch,
+  tokens: TokenCache,
+): ObservabilityOutcome {
+  if (outcome.kind !== "failed" || !/^HTTP 401\b/.test(outcome.value)) return outcome;
+  tokens.clear();
+  return batch.attempt <= 1
+    ? { kind: "retry", value: { message: `${outcome.value}; signing in again` } }
+    : outcome;
+}
+
+/** How many credential sources one isolate keeps at once. */
+export const MAX_CACHED_SOURCES = 8;
+
+/**
+ * The value cached under `key`, made when absent. Each instance of a
+ * plugin in the isolate keeps its own source, so instances with different
+ * credentials do not throw away each other's tokens; the least recently
+ * used is dropped past {@link MAX_CACHED_SOURCES}.
+ *
+ * @param cache - The isolate's cache.
+ * @param key - What the source is built from (the credentials).
+ * @param make - Builds a new source.
+ * @returns The cached or new value.
+ */
+export function cachedSource<V>(cache: Map<string, V>, key: string, make: () => V): V {
+  let value = cache.get(key);
+  if (value === undefined) {
+    value = make();
+  } else {
+    cache.delete(key);
+  }
+  cache.set(key, value);
+  while (cache.size > MAX_CACHED_SOURCES) {
+    const oldest = cache.keys().next();
+    if (oldest.done === true) break;
+    cache.delete(oldest.value);
+  }
+  return value;
 }

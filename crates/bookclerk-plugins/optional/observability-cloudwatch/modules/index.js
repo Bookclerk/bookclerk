@@ -286,7 +286,7 @@ var IMDS_TOKEN_TTL_SECONDS = 21600;
 var CREDENTIALS_FILE = "~/.aws/credentials";
 var CONFIG_FILE = "~/.aws/config";
 function labelled(label, err) {
-  return err instanceof PluginError2 ? PluginError2.fromWire(err.wireCode, `${label}: ${err.message}`) : err;
+  return err instanceof PluginError2 ? PluginError2.fromWire(err.wireCode, `${label}: ${err.message}`, err.detailsText) : err;
 }
 var invalid = (message) => PluginError2.fromWire("invalid_params", message);
 function text(value) {
@@ -568,6 +568,48 @@ async function signRequest(input, credentials) {
   return headers;
 }
 
+// node_modules/@bookclerk/cloud-telemetry/src/oauth.ts
+var REFRESH_BEFORE_MS2 = 5 * 60 * 1e3;
+async function readBounded(response, limit) {
+  if (response.body === null) return new Uint8Array();
+  const reader = response.body.getReader();
+  const chunks = [];
+  let length = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.length;
+    if (length > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, at);
+    at += chunk.length;
+  }
+  return out;
+}
+var MAX_CACHED_SOURCES = 8;
+function cachedSource(cache, key, make) {
+  let value = cache.get(key);
+  if (value === void 0) {
+    value = make();
+  } else {
+    cache.delete(key);
+  }
+  cache.set(key, value);
+  while (cache.size > MAX_CACHED_SOURCES) {
+    const oldest = cache.keys().next();
+    if (oldest.done === true) break;
+    cache.delete(oldest.value);
+  }
+  return value;
+}
+
 // node_modules/@bookclerk/cloud-telemetry/src/send.ts
 import {
   gzip,
@@ -576,6 +618,7 @@ import {
 } from "@bookclerk/plugin-sdk/workerd";
 var SEND_TIMEOUT_MS = 25e3;
 var PROTOBUF = "application/x-protobuf";
+var MAX_ANSWER_BYTES = 65536;
 function unsupportedEncoding(batch) {
   return batch.encoding === "otlpProtobuf" ? void 0 : { kind: "failed", value: `the host sent ${batch.encoding}; this plugin sends protobuf` };
 }
@@ -593,7 +636,15 @@ async function postOtlp(post, fetcher = (input, init) => fetch(input, init)) {
       redirect: "manual",
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS)
     });
-    return await outcomeFromOtlpResponse(response);
+    const answer = await readBounded(response, MAX_ANSWER_BYTES);
+    const { status, statusText, headers: answerHeaders } = response;
+    return await outcomeFromOtlpResponse(
+      new Response(answer === null || answer.length === 0 ? null : answer, {
+        status,
+        statusText,
+        headers: answerHeaders
+      })
+    );
   } catch (err) {
     return outcomeFromNetworkError(err);
   }
@@ -602,6 +653,8 @@ async function postOtlp(post, fetcher = (input, init) => fetch(input, init)) {
 // src/cloudwatch.ts
 var SettingsError = class extends Error {
   name = "SettingsError";
+};
+var MissingLogGroupError = class extends SettingsError {
 };
 var SERVICES = {
   logs: { host: "logs", service: "logs", path: "/v1/logs" },
@@ -649,7 +702,7 @@ function resolveTarget(settings, signal, userAgent) {
   if (signal === "logs") {
     const group = text2(settings.logGroup, "log_group");
     if (group === void 0) {
-      throw new SettingsError("set log_group, a log group that exists, to send logs");
+      throw new MissingLogGroupError("set log_group, a log group that exists, to send logs");
     }
     headers.push(...logHeaders(group, text2(settings.logStream, "log_stream"), ""));
   } else if (signal === "traces") {
@@ -681,7 +734,7 @@ var VERSION = "0.1.0";
 // src/index.ts
 var LABEL = "cloudwatch destination";
 var isolateFetch = (input, init) => fetch(input, init);
-var chain = null;
+var chains = /* @__PURE__ */ new Map();
 function credentialsFor(env) {
   const inputs = {
     secrets: env.SECRETS,
@@ -691,10 +744,7 @@ function credentialsFor(env) {
     label: LABEL
   };
   const key = JSON.stringify([inputs.secrets, inputs.hostEnv, inputs.hostFiles]);
-  if (chain === null || chain.inputs !== key) {
-    chain = { inputs: key, credentials: credentialChain(inputs) };
-  }
-  return chain.credentials;
+  return cachedSource(chains, key, () => credentialChain(inputs));
 }
 function credentialOutcome(err) {
   if (!(err instanceof PluginError3)) throw err;
@@ -740,7 +790,7 @@ var ObservabilityDestination = class extends ObservabilityDestinationEntrypoint 
           if (target.apiKey === void 0) signing = true;
           ready.push(signal);
         } catch (err) {
-          if (!(err instanceof SettingsError) || signal !== "logs") throw err;
+          if (!(err instanceof MissingLogGroupError)) throw err;
         }
       }
       if (signing) credentialsFor(this.env);

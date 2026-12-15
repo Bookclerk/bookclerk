@@ -29,19 +29,19 @@ export class MissingEndpointError extends SettingsError {}
 
 /** The instance's settings and secret, as `env.CONFIG` and `env.SECRETS` carry them. */
 export interface Settings {
-  /** `logs_endpoint`. */
+  /** `logs_endpoint`: the rule's logs ingestion host, under `ingest.monitor.azure.com`; logs and spans are not sent without it. */
   logsEndpoint?: unknown;
-  /** `metrics_endpoint`. */
+  /** `metrics_endpoint`: the rule's metrics ingestion host, under `metrics.ingest.monitor.azure.com`; metrics are not sent without it. */
   metricsEndpoint?: unknown;
-  /** `dcr_id`. */
+  /** `dcr_id`: the data collection rule's immutable ID, `dcr-` and 32 hex digits; required. */
   dcrId?: unknown;
-  /** `metrics_stream`. */
+  /** `metrics_stream`: the rule's `Custom-Metrics-` stream for metrics; `Custom-Metrics-Otel` when empty. */
   metricsStream?: unknown;
-  /** `tenant_id`. */
+  /** `tenant_id`: the app registration's Entra tenant, a GUID or verified domain; empty for a managed identity. */
   tenantId?: unknown;
-  /** `client_id`. */
+  /** `client_id`: the app registration's client ID, or a user-assigned managed identity's; a GUID. */
   clientId?: unknown;
-  /** The `client_secret` secret. */
+  /** The `client_secret` secret: the app registration's secret; empty for a managed identity. */
   clientSecret?: string | undefined;
 }
 

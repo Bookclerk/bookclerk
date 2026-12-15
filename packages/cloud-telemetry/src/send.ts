@@ -14,11 +14,20 @@ import {
   type ObservabilityOutcome,
 } from "@bookclerk/plugin-sdk/workerd";
 
+import { readBounded } from "./oauth.ts";
+
 /** Longest a send may take, in milliseconds; the host's call deadline is 30 s. */
 export const SEND_TIMEOUT_MS = 25_000;
 
 /** Content type of every body these plugins send. */
 export const PROTOBUF = "application/x-protobuf";
+
+/**
+ * Largest answer body read, in bytes. OTLP answers are a few bytes (a
+ * partial success names a count and a message); a longer body is dropped
+ * unread so a receiver cannot fill the isolate's memory.
+ */
+export const MAX_ANSWER_BYTES = 65_536;
 
 /** Sends one HTTP request (the isolate's `fetch`, or a test double). */
 export type Fetcher = (input: string, init: RequestInit) => Promise<Response>;
@@ -55,7 +64,9 @@ export function unsupportedEncoding(batch: ObservabilityBatch): ObservabilityOut
  * Gzips and posts one OTLP protobuf body.
  *
  * Reading the answer's body is part of the exchange: a body that stalls
- * past the timeout or breaks off is a network failure, worth retrying.
+ * past the timeout or breaks off is a network failure, worth retrying. At
+ * most {@link MAX_ANSWER_BYTES} of it are read; a longer one is judged by
+ * its status alone.
  *
  * @param post - Where and what to send.
  * @param fetcher - Sends the request; the global `fetch` when absent.
@@ -79,7 +90,15 @@ export async function postOtlp(
       redirect: "manual",
       signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
-    return await outcomeFromOtlpResponse(response);
+    const answer = await readBounded(response, MAX_ANSWER_BYTES);
+    const { status, statusText, headers: answerHeaders } = response;
+    return await outcomeFromOtlpResponse(
+      new Response(answer === null || answer.length === 0 ? null : answer, {
+        status,
+        statusText,
+        headers: answerHeaders,
+      }),
+    );
   } catch (err) {
     return outcomeFromNetworkError(err);
   }

@@ -193,6 +193,8 @@ test("health checks the settings and credentials without a request", async () =>
     detail: "takes logs, traces, metrics",
   });
   assert.deepEqual(await destination({}).health(), { ok: true, detail: "takes traces, metrics" });
+  const badGroup = await destination({ log_group: "my group" }).health();
+  assert.equal(badGroup.ok, false, "a malformed log group is reported, not skipped");
   const noRegion = await destination({ region: "" }).health();
   assert.equal(noRegion.ok, false);
   const badKey = await destination({}, { access_key_id: "x" }).health();

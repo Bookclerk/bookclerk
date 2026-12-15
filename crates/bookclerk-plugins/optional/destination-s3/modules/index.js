@@ -463,7 +463,7 @@ var IMDS_TOKEN_TTL_SECONDS = 21600;
 var CREDENTIALS_FILE = "~/.aws/credentials";
 var CONFIG_FILE = "~/.aws/config";
 function labelled(label, err) {
-  return err instanceof PluginError2 ? PluginError2.fromWire(err.wireCode, `${label}: ${err.message}`) : err;
+  return err instanceof PluginError2 ? PluginError2.fromWire(err.wireCode, `${label}: ${err.message}`, err.detailsText) : err;
 }
 var invalid = (message) => PluginError2.fromWire("invalid_params", message);
 function text(value) {

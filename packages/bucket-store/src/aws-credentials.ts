@@ -88,7 +88,7 @@ export interface ChainInputs {
  */
 function labelled(label: string, err: unknown): unknown {
   return err instanceof PluginError
-    ? PluginError.fromWire(err.wireCode, `${label}: ${err.message}`)
+    ? PluginError.fromWire(err.wireCode, `${label}: ${err.message}`, err.detailsText)
     : err;
 }
 

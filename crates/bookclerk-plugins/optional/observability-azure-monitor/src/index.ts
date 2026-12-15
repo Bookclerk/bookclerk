@@ -20,7 +20,12 @@ import {
   type ObservabilityOutcome,
   type PluginDescribe,
 } from "@bookclerk/plugin-sdk/workerd";
-import { TokenCache, tokenOutcome } from "@bookclerk/cloud-telemetry/oauth";
+import {
+  TokenCache,
+  afterTokenRefused,
+  cachedSource,
+  tokenOutcome,
+} from "@bookclerk/cloud-telemetry/oauth";
 import { postOtlp, unsupportedEncoding, type Fetcher } from "@bookclerk/cloud-telemetry/send";
 import type { Env } from "../bookclerk-configuration.js";
 import {
@@ -39,10 +44,10 @@ import { VERSION } from "./version.ts";
 const isolateFetch: Fetcher = (input, init) => fetch(input, init);
 
 /**
- * The token source, kept for the isolate so the token is reused between
- * batches; rebuilt when the sign-in changes.
+ * Token sources by sign-in, kept for the isolate so a token is reused
+ * between batches.
  */
-let source: { signIn: string; tokens: TokenCache } | null = null;
+const sources = new Map<string, TokenCache>();
 
 /**
  * The token cache for a sign-in.
@@ -51,11 +56,11 @@ let source: { signIn: string; tokens: TokenCache } | null = null;
  * @returns The cache.
  */
 function tokensFor(signIn: SignIn): TokenCache {
-  const key = JSON.stringify(signIn);
-  if (source === null || source.signIn !== key) {
-    source = { signIn: key, tokens: new TokenCache(() => fetchToken(signIn, isolateFetch)) };
-  }
-  return source.tokens;
+  return cachedSource(
+    sources,
+    JSON.stringify(signIn),
+    () => new TokenCache(() => fetchToken(signIn, isolateFetch)),
+  );
 }
 
 /** `observabilityDestination` entrypoint: one `POST` per batch. */
@@ -161,9 +166,7 @@ export class ObservabilityDestination extends ObservabilityDestinationEntrypoint
       headers: [...target.headers, ["authorization", `Bearer ${token}`]],
       body: batch.body,
     });
-    // A refused token is not reused: the next batch asks for a new one.
-    if (outcome.kind === "failed" && /^HTTP 401\b/.test(outcome.value)) tokens.clear();
-    return outcome;
+    return afterTokenRefused(outcome, batch, tokens);
   }
 }
 

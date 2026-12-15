@@ -41,7 +41,7 @@ key = "log_stream"
 label = "Log stream"
 type = "string"
 default = "bookclerk"
-description = "The log stream in that group."
+description = "The log stream in that group. Create it too."
 
 [[settings]]
 key = "traces_log_group"
