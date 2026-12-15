@@ -72,7 +72,7 @@ pub(crate) use bookclerkd_media::{
 pub(crate) use bookclerkd_works::{
     catalog_fill, collections, discover_events, discover_jobs, edition_lookup, embedding,
     entity_pages, follows, library_index, library_meaning, library_overrides, library_works,
-    my_taste, search_index, search_rerank, taste_radar, wish_intake, work_tags,
+    my_taste, passage_lookup, search_index, search_rerank, taste_radar, wish_intake, work_tags,
 };
 
 // Modules that moved to `bookclerkd-auth`. Their router-driven tests stay

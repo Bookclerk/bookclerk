@@ -586,6 +586,7 @@ var EXPLICITNESSS = ["unknown", "clean", "explicit"];
 var FEED_KINDS = ["unspecified", "bestseller", "deals", "editorial", "award"];
 var OFFERED_CODECS = ["unknown", "aac", "alac", "flac", "mp3", "opus", "vorbis", "eac3", "ac4"];
 var OFFERED_AAC_PROFILES = ["unknown", "lc", "he", "heV2", "xhe"];
+var PASSAGE_KINDS = ["unspecified", "plot"];
 var REMOTE_MEDIAS = ["image", "audio"];
 var METADATA_FIELDS = ["title", "subtitle", "description", "publisher", "publishedAt", "language", "genres", "tags", "abridgement", "expressionKind", "identifiers", "credits", "series", "chapters", "duration", "explicitness"];
 var NOTIFICATION_SEVERITYS = ["info", "warning", "critical"];
@@ -6771,6 +6772,103 @@ var MetadataEditionsReplyCodec = {
     }
   }
 };
+var MetadataPassagesParamsCodec = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.identifiers ?? [];
+      const items = s.initStructList(0, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setTextList(1, v.languages ?? []);
+  },
+  read(s, caps) {
+    return {
+      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      languages: s.getTextList(1)
+    };
+  }
+};
+var MetadataPassageCodec = {
+  dataWords: 1,
+  pointerCount: 6,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(PASSAGE_KINDS, v.kind ?? PASSAGE_KINDS[0], "PassageKind"));
+    s.setText(0, v.language ?? "");
+    s.setText(1, v.text ?? "");
+    s.setText(2, v.sourceUrl ?? "");
+    s.setText(3, v.revision ?? "");
+    s.setText(4, v.licence ?? "");
+    s.setText(5, v.title ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      kind: fromOrd(PASSAGE_KINDS, s.getUint16(0), "PassageKind"),
+      language: s.getText(0),
+      text: s.getText(1),
+      sourceUrl: s.getText(2),
+      revision: s.getText(3),
+      licence: s.getText(4),
+      title: s.getText(5)
+    };
+  }
+};
+var MetadataPassagesCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.passages ?? [];
+      const items = s.initStructList(0, list.length, 1, 6);
+      for (let i = 0; i < items.length; i++) {
+        MetadataPassageCodec.write(items[i], list[i], caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      passages: s.getStructList(0, 1, 6).map((item) => MetadataPassageCodec.read(item, caps))
+    };
+  }
+};
+var MetadataPassagesReplyCodec = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          MetadataPassagesCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("MetadataPassagesReply", v.kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: MetadataPassagesCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("MetadataPassagesReply", disc);
+    }
+  }
+};
 var MediaDownloadParamsCodec = {
   dataWords: 1,
   pointerCount: 2,
@@ -12172,6 +12270,34 @@ var MetadataProviderEditionsResultsCodec = {
     };
   }
 };
+var MetadataProviderPassagesParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      MetadataPassagesParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: MetadataPassagesParamsCodec.read(s.getStruct(0, 0, 2), caps)
+    };
+  }
+};
+var MetadataProviderPassagesResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      MetadataPassagesReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: MetadataPassagesReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var MediaDownloaderHealthParamsCodec = {
   dataWords: 0,
   pointerCount: 0,
@@ -15674,6 +15800,13 @@ var okEditions = (value) => {
   }
   return okPass(value);
 };
+var okPassages = (value) => {
+  const v = value ?? {};
+  if (!Array.isArray(v.passages)) {
+    throw PluginError.fromWire("internal", "passages must return an object with a passages list");
+  }
+  return okPass(value);
+};
 var okAiModels = (value) => {
   const v = value ?? {};
   if (!Array.isArray(v.models)) {
@@ -16317,7 +16450,8 @@ var METHODS = {
     lookup: withParams("metadata", "lookup", MetadataProviderLookupParamsCodec, MetadataProviderLookupResultsCodec, okRecords),
     search: withParams("metadata", "search", MetadataProviderSearchParamsCodec, MetadataProviderSearchResultsCodec, okRecords),
     chapters: withParams("metadata", "chapters", MetadataProviderChaptersParamsCodec, MetadataProviderChaptersResultsCodec, okPass),
-    editions: withParams("metadata", "editions", MetadataProviderEditionsParamsCodec, MetadataProviderEditionsResultsCodec, okEditions)
+    editions: withParams("metadata", "editions", MetadataProviderEditionsParamsCodec, MetadataProviderEditionsResultsCodec, okEditions),
+    passages: withParams("metadata", "passages", MetadataProviderPassagesParamsCodec, MetadataProviderPassagesResultsCodec, okPassages)
   },
   MediaDownloader: {
     health: withoutParams("mediaDownload", "health", MediaDownloaderHealthParamsCodec, MediaDownloaderHealthResultsCodec, okHealth),
@@ -19365,7 +19499,8 @@ var MetadataEntrypoint = class extends NamedEntrypoint {
     "lookup",
     "search",
     "chapters",
-    "editions"
+    "editions",
+    "passages"
   ]);
   /**
    * Reports whether the provider can answer.
@@ -19414,6 +19549,20 @@ var MetadataEntrypoint = class extends NamedEntrypoint {
    */
   editions(_params) {
     return Promise.reject(unsupported("editions"));
+  }
+  /**
+   * Free-licensed text about the work the identifiers name, such as an
+   * encyclopedia article's plot summary. Find the work by its identifiers,
+   * never by its title. Answer only in `params.languages` (any when empty),
+   * as plain text, with the page's `https://` address, its revision id and
+   * the text's SPDX licence. The host embeds the text into the work's
+   * narrative vector and keeps only the vector, the address and the revision.
+   *
+   * @param _params - One work's identifiers (up to `MAX_PASSAGE_IDS`) and the wanted languages.
+   * @returns Up to `MAX_PASSAGES` passages, best first (`{ passages: [] }` when none).
+   */
+  passages(_params) {
+    return Promise.reject(unsupported("passages"));
   }
 };
 var MediaDownloadEntrypoint = class extends NamedEntrypoint {

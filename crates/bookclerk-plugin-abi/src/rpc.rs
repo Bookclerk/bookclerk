@@ -28,26 +28,27 @@ use crate::generated::{
     read_list_contributor_params, read_list_deals_params, read_list_series_params,
     read_login_complete_params, read_login_params, read_login_reply, read_login_start_reply,
     read_media_download_params, read_metadata_chapters_params, read_metadata_chapters_reply,
-    read_metadata_editions_params, read_metadata_lookup_params, read_metadata_records_reply,
-    read_metadata_search_params, read_plugin_event, read_publish_reply, read_purchase_hint_params,
-    read_purchase_hint_reply, read_purchase_hints_params, read_purchase_hints_reply,
-    read_quality_offers_params, read_quality_offers_reply, read_read_feed_params,
-    read_refresh_credentials_params, read_refresh_credentials_reply, read_revoke_account_params,
-    read_scan_library_params, read_scan_params, read_scan_reply, read_search_catalog_params,
-    read_sign_in_request, read_sign_in_response_reply, read_source_accounts_reply,
-    read_sync_listening_reply, write_authenticate_user_params, write_brand,
-    write_catalog_detail_params, write_catalog_detail_reply, write_catalog_hits_reply,
-    write_cli_invoke_params, write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply,
-    write_config_option, write_database_adapter_config, write_diagnose_reply,
-    write_download_results_reply, write_entity_listing_reply, write_event_poll_reply,
-    write_expand_candidates_params, write_external_user_reply, write_feed_list_reply,
-    write_feed_page_reply, write_fetch_title_params, write_invocation,
-    write_list_contributor_params, write_list_deals_params, write_list_series_params,
-    write_login_complete_params, write_login_params, write_login_reply, write_login_start_reply,
-    write_media_download_params, write_metadata_chapters_params, write_metadata_chapters_reply,
-    write_metadata_editions_params, write_metadata_editions_reply, write_metadata_lookup_params,
-    write_metadata_records_reply, write_metadata_search_params, write_plugin_event,
-    write_publish_reply, write_purchase_hint_params, write_purchase_hint_reply,
+    read_metadata_editions_params, read_metadata_lookup_params, read_metadata_passages_params,
+    read_metadata_records_reply, read_metadata_search_params, read_plugin_event,
+    read_publish_reply, read_purchase_hint_params, read_purchase_hint_reply,
+    read_purchase_hints_params, read_purchase_hints_reply, read_quality_offers_params,
+    read_quality_offers_reply, read_read_feed_params, read_refresh_credentials_params,
+    read_refresh_credentials_reply, read_revoke_account_params, read_scan_library_params,
+    read_scan_params, read_scan_reply, read_search_catalog_params, read_sign_in_request,
+    read_sign_in_response_reply, read_source_accounts_reply, read_sync_listening_reply,
+    write_authenticate_user_params, write_brand, write_catalog_detail_params,
+    write_catalog_detail_reply, write_catalog_hits_reply, write_cli_invoke_params,
+    write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply, write_config_option,
+    write_database_adapter_config, write_diagnose_reply, write_download_results_reply,
+    write_entity_listing_reply, write_event_poll_reply, write_expand_candidates_params,
+    write_external_user_reply, write_feed_list_reply, write_feed_page_reply,
+    write_fetch_title_params, write_invocation, write_list_contributor_params,
+    write_list_deals_params, write_list_series_params, write_login_complete_params,
+    write_login_params, write_login_reply, write_login_start_reply, write_media_download_params,
+    write_metadata_chapters_params, write_metadata_chapters_reply, write_metadata_editions_params,
+    write_metadata_editions_reply, write_metadata_lookup_params, write_metadata_passages_params,
+    write_metadata_passages_reply, write_metadata_records_reply, write_metadata_search_params,
+    write_plugin_event, write_publish_reply, write_purchase_hint_params, write_purchase_hint_reply,
     write_purchase_hints_params, write_purchase_hints_reply, write_quality_offers_params,
     write_quality_offers_reply, write_read_feed_params, write_refresh_credentials_params,
     write_refresh_credentials_reply, write_revoke_account_params, write_scan_library_params,
@@ -55,9 +56,9 @@ use crate::generated::{
     write_sign_in_response_reply, write_source_accounts_reply, write_sync_listening_reply,
     CatalogDetail, CatalogHits, DiagnoseResult, DownloadResult, DownloadResults, EventPollResult,
     Invocation, MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataEditions,
-    MetadataEditionsParams, MetadataLookupParams, MetadataRecord, MetadataRecords,
-    MetadataSearchParams, PluginEvent, PublishOk, PurchaseHintResult, PurchaseHintsResult,
-    SourceAccounts, SyncListeningResult,
+    MetadataEditionsParams, MetadataLookupParams, MetadataPassages, MetadataPassagesParams,
+    MetadataRecord, MetadataRecords, MetadataSearchParams, PluginEvent, PublishOk,
+    PurchaseHintResult, PurchaseHintsResult, SourceAccounts, SyncListeningResult,
 };
 #[cfg(feature = "host")]
 use crate::host_roles::HostAdapterDatabaseSession;
@@ -3405,6 +3406,16 @@ impl metadata_provider_capnp::Server for MetadataProviderServer {
         let outcome = self.inner.editions(params).await;
         write_metadata_editions_reply(results.get().init_result(), &outcome)
     }
+
+    async fn passages(
+        self: Rc<Self>,
+        params: metadata_provider_capnp::PassagesParams,
+        mut results: metadata_provider_capnp::PassagesResults,
+    ) -> capnp::Result<()> {
+        let params = read_metadata_passages_params(params.get()?.get_params()?)?;
+        let outcome = self.inner.passages(params).await;
+        write_metadata_passages_reply(results.get().init_result(), &outcome)
+    }
 }
 
 /// Serves a guest's [`MetadataFiles`] as the Cap'n Proto `MetadataFiles`.
@@ -5311,6 +5322,45 @@ fn decode_metadata_editions_reply(
     }
 }
 
+/// Decodes a `MetadataProvider.passages` reply, counting its passages
+/// before reading them, so a guest cannot make the host decode an unbounded
+/// list.
+///
+/// # Errors
+///
+/// Returns `LimitExceeded` for more than [`crate::MAX_PASSAGES`] passages,
+/// the guest's own error, or `unavailable` for a malformed message.
+fn decode_metadata_passages_reply(
+    reply: crate::plugin_capnp::metadata_passages_reply::Reader<'_>,
+) -> Result<MetadataPassages> {
+    match reply.which().map_err(from_capnp)? {
+        crate::plugin_capnp::metadata_passages_reply::Ok(passages) => {
+            let list = passages
+                .and_then(|p| p.get_passages())
+                .map_err(from_capnp)?;
+            let count = list.len();
+            if usize::try_from(count).map_or(true, |n| n > crate::MAX_PASSAGES) {
+                return Err(PluginError::new(
+                    crate::PluginErrorCode::LimitExceeded,
+                    format!(
+                        "passages sent {count} passages; at most {} are allowed",
+                        crate::MAX_PASSAGES
+                    ),
+                ));
+            }
+            let passages = list
+                .iter()
+                .map(crate::read_metadata_passage)
+                .collect::<capnp::Result<Vec<_>>>()
+                .map_err(from_capnp)?;
+            Ok(MetadataPassages { passages })
+        }
+        crate::plugin_capnp::metadata_passages_reply::Err(err) => {
+            Err(read_error(err.map_err(from_capnp)?))
+        }
+    }
+}
+
 /// Cap'n Proto client for [`ContentSource`].
 #[derive(Clone)]
 pub struct ContentSourceClient {
@@ -5666,6 +5716,35 @@ impl MetadataProvider for MetadataProviderClient {
         })?;
         let reply = decode_metadata_editions_reply(reply_result!(reply))?;
         crate::validate_metadata_editions(&reply, &params)?;
+        Ok(reply)
+    }
+    async fn passages(&self, params: MetadataPassagesParams) -> Result<MetadataPassages> {
+        if params.identifiers.is_empty()
+            || params.identifiers.len() > crate::MAX_PASSAGE_IDS
+            || params.languages.len() > crate::MAX_PASSAGE_LANGUAGES
+        {
+            return Err(PluginError::invalid_params(format!(
+                "passages sends {} identifiers and {} languages; 1 to {} identifiers and at most {} languages are allowed",
+                params.identifiers.len(),
+                params.languages.len(),
+                crate::MAX_PASSAGE_IDS,
+                crate::MAX_PASSAGE_LANGUAGES
+            )));
+        }
+        let mut req = self.client.passages_request();
+        write_metadata_passages_params(req.get().init_params(), &params).map_err(from_capnp)?;
+        // A guest built before the method answers `Unimplemented`.
+        let reply = req.send().promise.await.map_err(|err| {
+            if err.kind == capnp::ErrorKind::Unimplemented {
+                PluginError::unsupported(
+                    "MetadataProvider.passages is not implemented by this guest",
+                )
+            } else {
+                from_capnp(err)
+            }
+        })?;
+        let reply = decode_metadata_passages_reply(reply_result!(reply))?;
+        crate::validate_metadata_passages(&reply, &params)?;
         Ok(reply)
     }
 }

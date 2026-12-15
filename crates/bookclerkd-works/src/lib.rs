@@ -34,6 +34,7 @@ pub mod library_meaning;
 pub mod library_overrides;
 pub mod library_works;
 pub mod my_taste;
+pub mod passage_lookup;
 pub mod search_index;
 pub mod search_rerank;
 pub mod taste_radar;

@@ -1,0 +1,98 @@
+api_version = 3
+id = "azure_monitor"
+name = "Azure Monitor"
+version = "0.1.0"
+logo = "https://www.google.com/s2/favicons?domain=azure.microsoft.com&sz=128"
+runtime = "workerd"
+entrypoints = ["observabilityDestination"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 5000
+subrequests = 3
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[vars]
+
+[[settings]]
+key = "logs_endpoint"
+label = "Logs ingestion endpoint"
+type = "string"
+description = "The logs ingestion endpoint of the data collection rule or its data collection endpoint, such as https://my-dce-a1b2.eastus-1.ingest.monitor.azure.com. Logs and traces go here."
+
+[[settings]]
+key = "metrics_endpoint"
+label = "Metrics ingestion endpoint"
+type = "string"
+description = "The metrics ingestion endpoint, such as https://my-dce-a1b2.eastus-1.metrics.ingest.monitor.azure.com. Metrics go here."
+
+[[settings]]
+key = "dcr_id"
+label = "Data collection rule immutable ID"
+type = "string"
+required = true
+description = "The data collection rule's immutable ID (dcr- and 32 hex digits), from its JSON view."
+
+[[settings]]
+key = "metrics_stream"
+label = "Metrics stream"
+type = "string"
+default = "Custom-Metrics-Otel"
+description = "The rule's stream for OTLP metrics; it starts with Custom-Metrics-."
+
+[[settings]]
+key = "application_id"
+label = "Application Insights application ID"
+type = "string"
+description = "For a rule Application Insights created: the application ID from its connection string (the GUID after ApplicationId=). It is sent as the microsoft.applicationId resource attribute, which files the data under that resource. Leave it empty for a rule you made yourself."
+
+[[settings]]
+key = "tenant_id"
+label = "Tenant ID"
+type = "string"
+description = "The Microsoft Entra tenant of the app registration. Leave the tenant, client ID and secret empty to use the managed identity of the Azure VM or cluster Bookclerk runs on."
+
+[[settings]]
+key = "client_id"
+label = "Client ID"
+type = "string"
+description = "The app registration's application (client) ID; with a managed identity, picks a user-assigned identity. It needs the Monitoring Metrics Publisher role on the data collection rule."
+
+[[settings]]
+key = "client_secret"
+label = "Client secret"
+type = "secret"
+description = "The app registration's client secret."
+
+[secrets]
+
+[observability]
+signals = [
+    "logs",
+    "traces",
+    "metrics",
+]
+encoding = "otlp-protobuf"
+temporality = "delta"
+max_batch_bytes = 491520
+max_batch_records = 1000
+max_record_bytes = 262144
+flush_interval = 10
+
+[capabilities.network]
+mode = "outbound"
+domains = [
+    "*.ingest.monitor.azure.com",
+    "login.microsoftonline.com",
+    "169.254.169.254:80",
+]
+address_cidrs = ["169.254.169.254/32"]

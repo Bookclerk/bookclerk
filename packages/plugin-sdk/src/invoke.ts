@@ -394,6 +394,22 @@ const okEditions = <R>(value: unknown): R => {
   return okPass<R>(value);
 };
 /**
+ * Passes a metadata provider's `passages` return through as
+ * `MetadataPassages`, refusing one without a `passages` list: a missing list
+ * would read as a provider that found nothing.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the passages.
+ * @throws {PluginError} `internal` when `value` has no `passages` list.
+ */
+const okPassages = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { passages?: unknown };
+  if (!Array.isArray(v.passages)) {
+    throw PluginError.fromWire("internal", "passages must return an object with a passages list");
+  }
+  return okPass<R>(value);
+};
+/**
  * Wraps a model plugin's `models` return as `AiModelList`. The Rust client
  * checks every model.
  *
@@ -1525,6 +1541,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.MetadataProviderEditionsParamsCodec,
       W.MetadataProviderEditionsResultsCodec,
       okEditions,
+    ),
+    passages: withParams(
+      "metadata",
+      "passages",
+      W.MetadataProviderPassagesParamsCodec,
+      W.MetadataProviderPassagesResultsCodec,
+      okPassages,
     ),
   },
   MediaDownloader: {
