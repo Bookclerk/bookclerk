@@ -14,10 +14,7 @@
     clippy::expect_used
 )]
 
-mod account_mail;
-mod admin_controls;
 mod api;
-mod auth;
 mod branch_requests;
 mod cache_jobs;
 mod catalog_fill;
@@ -50,32 +47,20 @@ mod library_link;
 mod library_meaning;
 mod library_overrides;
 mod library_works;
-mod local_wake;
 mod maintenance;
-mod master_key_recovery;
 mod my_taste;
 mod node_api;
-mod notifications_api;
-mod notify_jobs;
 mod observability;
 mod observability_fanout;
 mod observability_query;
-mod oidc;
-mod oidc_rp;
-mod oidc_verify;
 mod openapi;
 #[cfg(test)]
 mod openapi_contract;
-mod passkeys;
-mod password_reset;
 mod placement;
 mod playback;
 mod player;
 mod plugin_installs;
-mod profile;
 mod quality_upgrades;
-mod recovery;
-mod recovery_codes;
 /// Builds the daemon source / integration registry for [`AppState`].
 mod requirements_sweep;
 #[cfg(test)]
@@ -87,9 +72,7 @@ mod search_rerank;
 #[cfg(test)]
 mod startup_tests;
 mod taste_radar;
-mod totp;
 mod tray_companion;
-mod unsubscribe;
 mod uploads;
 mod webhooks;
 mod wish_intake;
@@ -103,6 +86,26 @@ pub(crate) use bookclerkd_core::{
     cache_policy, catalog_lookup, clerk_token, covers, cross_origin, csrf, hooks, http_error,
     idle_wait, live, media_capabilities, node_queue, origin, patron_scopes, registry,
     request_queue_job, restart, work_vectors,
+};
+
+// Modules that moved to `bookclerkd-auth`. Their router-driven tests stay
+// here (`router_tests`), so a test build names each module through its
+// test folder. Each folder only does `pub(crate) use bookclerkd_auth::<module>::*;`
+// and adds its `tests` (plus private imports for them): every production
+// item resolves to the same `bookclerkd_auth` code in both configurations,
+// and only the `tests` submodule differs.
+pub(crate) use bookclerkd_auth::notify_jobs;
+#[cfg(test)]
+pub(crate) use bookclerkd_auth::oidc_verify;
+#[cfg(not(test))]
+pub(crate) use bookclerkd_auth::{
+    account_mail, admin_controls, auth, local_wake, master_key_recovery, notifications_api, oidc,
+    oidc_rp, passkeys, password_reset, profile, recovery, recovery_codes, totp, unsubscribe,
+};
+#[cfg(test)]
+pub(crate) use router_tests::{
+    account_mail, admin_controls, auth, local_wake, master_key_recovery, notifications_api, oidc,
+    oidc_rp, passkeys, password_reset, profile, recovery, recovery_codes, totp, unsubscribe,
 };
 
 use bookclerk_config::task::JoinSetExt as _;

@@ -121,14 +121,15 @@ bookclerkd-core < bookclerkd-auth < bookclerkd-works < bookclerkd-media
 | Crate | Holds |
 | --- | --- |
 | `bookclerkd-core` | What every feature needs: `AppState` and the types of its fields, caller resolution and the auth middleware, job admission (`admit`, `queue_limits`, `job_cancelled`), `JobExecCtx` and `JobCommand`, the OpenAPI helpers, HTTP error shapes, cross-origin and CSRF layers, the cover, sample and vector caches, the live socket, the node transport gate and session table |
-| `bookclerkd-auth` | Sign-in, OIDC, passkeys, second factors, recovery, profiles, account mail and notifications |
+| `bookclerkd-auth` | Sign-in and sessions (operator and portal login, elevation, user admin), OIDC as provider and relying party, passkeys, TOTP and recovery codes, account recovery and password reset, profiles, account mail, unsubscribe, master-key recovery, local wake, admin controls, notification settings and the `notify_send` job |
 | `bookclerkd-works` | Works, the library index, search, collections, follows and Discover (taste, embeddings, wish intake) |
 | `bookclerkd-media` | Playback, the player, samples, uploads, intake, chapters and file probes |
 | `bookclerkd-node` | The node API and the relay ingress |
 | `bookclerkd-link` | Library links, clerk links and the branch and download requests |
 | `bookclerkd` | The router, the job dispatcher, the workers and schedulers, configuration, observability and the binary |
 
-The feature crates start empty and fill as their modules move down. Moved
+`bookclerkd-auth` holds its modules; the other feature crates start empty
+and fill as their modules move down. Moved
 code keeps its paths: `bookclerkd-core` names its modules after the daemon
 modules they came from, and the daemon module re-exports them
 (`pub use bookclerkd_core::jobs::*;`), so callers still write `crate::jobs::admit`.
@@ -141,8 +142,13 @@ fails these softly (an error, a refused take, or a warning).
 
 Tests travel with their code. A test that drives the router stays in
 `bookclerkd` under `src/router_tests/<area>/`, since only the daemon builds the
-router; shared test state comes from `bookclerkd_core::test_support` behind the
-`test-support` feature.
+router; shared test state comes from `bookclerkd_core::test_support` (and, for
+the signed-in harness and the mail notifier fixture,
+`bookclerkd_auth::test_support`) behind each crate's `test-support` feature.
+In a test build the daemon names a moved module through its test folder
+(`crate::auth` is `router_tests::auth`, which re-exports
+`bookclerkd_auth::auth` and adds its `tests`), so tests elsewhere in the
+daemon keep their paths.
 
 ## Files directory layout
 
