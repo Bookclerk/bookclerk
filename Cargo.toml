@@ -154,9 +154,13 @@ bookclerk-search = { path = "crates/bookclerk-search" }
 bookclerk-integrations = { path = "crates/bookclerk-integrations" }
 bookclerk-discover = { path = "crates/bookclerk-discover" }
 bookclerk-tray = { path = "crates/bookclerk-tray" }
-# The daemon's crates (docs/internals/architecture.md, "Daemon crates"); the
-# feature crates join this table when code first moves into them.
+# The daemon's crates (docs/internals/architecture.md, "Daemon crates").
 bookclerkd-core = { path = "crates/bookclerkd-core" }
+bookclerkd-auth = { path = "crates/bookclerkd-auth" }
+bookclerkd-works = { path = "crates/bookclerkd-works" }
+bookclerkd-media = { path = "crates/bookclerkd-media" }
+bookclerkd-node = { path = "crates/bookclerkd-node" }
+bookclerkd-link = { path = "crates/bookclerkd-link" }
 bookclerk-tls = { path = "crates/bookclerk-tls" }
 bookclerk-player-api = { path = "crates/bookclerk-player-api" }
 bookclerk-plugin-abi = { path = "crates/bookclerk-plugin-abi" }
