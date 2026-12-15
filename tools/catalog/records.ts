@@ -23,6 +23,7 @@
 // MAX_ENTRY_TEXT whatever the dump holds. Sans-IO.
 
 import { formatId, type CatalogId, type CatalogKind } from "./ids.ts";
+import { kindName, seriesPart, type SeriesPart } from "./names.ts";
 import type { AuthorRecord, EditionRecord, MediaKind, WorkRecord } from "./ol-dump.ts";
 
 /** Kind codes of record entries; disjoint from the name kinds' scheme codes. */
@@ -32,6 +33,14 @@ export const RECORD_KINDS = {
   person: 3,
   /** A work's link to one of its editions. */
   editionOf: 4,
+  /** A work's description, keyed by the work. */
+  workDescription: 5,
+  /** An edition's description, keyed by the edition. */
+  editionDescription: 6,
+  /** A work's link to the work it duplicates and was merged into. */
+  mergedInto: 7,
+  /** A work's link to a duplicate merged into it. */
+  merged: 8,
 } as const;
 
 /** A record entry's kind code. */
@@ -54,6 +63,29 @@ export const RECORD_TEXT = 500;
 
 /** Most items of any list kept in a record. */
 export const RECORD_ITEMS = 16;
+
+/** Most works merged into one: a larger group of look-alikes is left alone. */
+export const MAX_MERGE = 4;
+
+/** Most authors in a work's duplicate key; a work with more has no key. */
+export const SAME_KEY_AUTHORS = 8;
+
+/**
+ * The key under which duplicate works meet in the works set: the work's
+ * author ids sorted, then its normalized title, so two works by the same
+ * people with the same title (as Open Library sometimes splits one book)
+ * share it.
+ *
+ * @param record - The parsed work.
+ * @returns The key, or undefined for a work with no author, more than
+ *   SAME_KEY_AUTHORS of them, or no title left once normalized.
+ */
+export function workSameKey(record: WorkRecord): string | undefined {
+  if (record.authors.length === 0 || record.authors.length > SAME_KEY_AUTHORS) return undefined;
+  const title = kindName("title", record.title);
+  if (title === undefined) return undefined;
+  return `${[...record.authors].sort().join(",")}\t${title}`;
+}
 
 /** Most identifiers kept in an edition record. */
 export const RECORD_IDENTIFIERS = 32;
@@ -78,6 +110,8 @@ export interface EditionData {
   readonly authors: string[];
   /** Series statements as written. */
   readonly series: string[];
+  /** The same statements split into series name and place (seriesPart). */
+  readonly inSeries: SeriesPart[];
   /** Language codes. */
   readonly languages: string[];
   /** Open Library cover ids. */
@@ -94,6 +128,30 @@ export interface WorkData {
   readonly authors: string[];
   /** Subject headings. */
   readonly subjects: string[];
+}
+
+/** Where a description came from; the description rules choose among sources. */
+export type DescriptionSource = "openlibrary";
+
+/** What a description entry holds. */
+export interface DescriptionData {
+  /** Plain text, never cut (ol-dump.ts description()). */
+  readonly text: string;
+  /** Where it came from. */
+  readonly source: DescriptionSource;
+}
+
+/**
+ * The description entry of a work or edition, kept apart from the record
+ * so descriptions can follow their own terms and selection rules
+ * (docs/adr/global-catalog.md#data-and-licensing).
+ *
+ * @param text - The description.
+ * @returns Its JSON, or undefined when it does not fit in RECORD_BYTES.
+ */
+export function descriptionJson(text: string): string | undefined {
+  const json = JSON.stringify({ text, source: "openlibrary" } satisfies DescriptionData);
+  return encoder.encode(json).length <= RECORD_BYTES ? json : undefined;
 }
 
 /** What a person record holds. */
@@ -150,6 +208,13 @@ export function editionData(
     ...(work === undefined ? {} : { work: formatId(work) }),
     authors: authors.slice(0, RECORD_ITEMS).map(formatId),
     series: capList(record.series),
+    inSeries: record.series
+      .slice(0, RECORD_ITEMS)
+      .map(seriesPart)
+      .filter((p): p is SeriesPart => p !== undefined)
+      .map((p) =>
+        p.position === undefined ? { name: capText(p.name) } : { ...p, name: capText(p.name) },
+      ),
     languages: capList(record.languages),
     covers: record.covers.slice(0, RECORD_ITEMS),
     identifiers: record.identifiers
@@ -258,6 +323,10 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   2: "work",
   3: "person",
   4: "work",
+  5: "work",
+  6: "edition",
+  7: "work",
+  8: "work",
 };
 
 /** One record as the records route answers it. */
@@ -270,13 +339,26 @@ export interface RecordAnswer {
   readonly data?: EditionData | WorkData | PersonData;
   /** A work's editions' ids, when it has any. */
   readonly editions?: string[];
+  /** Its description, when the import kept one. */
+  readonly description?: DescriptionData;
+  /**
+   * The work this one duplicates: a reader shows that work instead and
+   * finds this one's editions under `merged` there.
+   */
+  readonly mergedInto?: string;
+  /** Duplicate works merged into this one, whose editions are its too. */
+  readonly merged?: string[];
 }
 
 /**
  * Turns record entries read from the files into answers: each record
- * entry becomes one answer, and a work's link entries become its
- * `editions`, on its own answer or on one made for it when the import had
- * no record of the work.
+ * entry becomes one answer, and the link and description entries under a
+ * key join the answer for that key, or one made for it when the import
+ * had no record there (a work known only from its editions):
+ *
+ * - a work's link entries become its `editions`;
+ * - a description entry becomes `description`;
+ * - merge links become `mergedInto` and `merged`.
  *
  * @param entries - Entries in key order: id bytes, kind code and payload.
  * @returns The answers, in id order; entries whose payload is not valid
@@ -285,17 +367,45 @@ export interface RecordAnswer {
 export function recordAnswers(
   entries: readonly { kind: number; name: string; key: string; cid: Uint8Array }[],
 ): RecordAnswer[] {
-  const out: RecordAnswer[] = [];
-  const works = new Map<string, { id: string; editions: string[]; data?: WorkData }>();
+  /** An answer being built, by its key and type. */
+  interface Draft {
+    id: string;
+    type: RecordAnswer["type"];
+    data?: EditionData | WorkData | PersonData;
+    editions: string[];
+    description?: DescriptionData;
+    mergedInto?: string;
+    merged: string[];
+  }
+  const drafts = new Map<string, Draft>();
+  const draft = (key: string, type: RecordAnswer["type"]): Draft => {
+    const slot = `${type}:${key}`;
+    let d = drafts.get(slot);
+    if (d === undefined) {
+      d = { id: formatId({ kind: type, bytes: keyBytes(key) }), type, editions: [], merged: [] };
+      drafts.set(slot, d);
+    }
+    return d;
+  };
   for (const e of entries) {
     if (!isRecordKind(e.kind)) continue;
-    if (e.kind === RECORD_KINDS.editionOf) {
-      const id = formatId({ kind: "work", bytes: keyBytes(e.key) });
-      const edition = formatId({ kind: "edition", bytes: e.cid });
-      const work = works.get(e.key);
-      if (work === undefined) works.set(e.key, { id, editions: [edition] });
-      else work.editions.push(edition);
-      continue;
+    const type = RECORD_KIND_OF[e.kind] as RecordAnswer["type"];
+    switch (e.kind) {
+      case RECORD_KINDS.editionOf:
+        draft(e.key, type).editions.push(formatId({ kind: "edition", bytes: e.cid }));
+        continue;
+      case RECORD_KINDS.merged:
+        draft(e.key, type).merged.push(formatId({ kind: "work", bytes: e.cid }));
+        continue;
+      case RECORD_KINDS.mergedInto:
+        draft(e.key, type).mergedInto = formatId({ kind: "work", bytes: e.cid });
+        continue;
+      case RECORD_KINDS.edition:
+      case RECORD_KINDS.work:
+      case RECORD_KINDS.person:
+      case RECORD_KINDS.workDescription:
+      case RECORD_KINDS.editionDescription:
+        break;
     }
     let data: unknown;
     try {
@@ -304,21 +414,26 @@ export function recordAnswers(
       continue;
     }
     if (typeof data !== "object" || data === null || Array.isArray(data)) continue;
-    const type = RECORD_KIND_OF[e.kind] as RecordAnswer["type"];
-    const id = formatId({ kind: type, bytes: e.cid });
-    if (e.kind === RECORD_KINDS.work) {
-      const work = works.get(e.key);
-      works.set(e.key, { id, editions: work?.editions ?? [], data: data as WorkData });
+    if (e.kind === RECORD_KINDS.workDescription || e.kind === RECORD_KINDS.editionDescription) {
+      const { text, source } = data as Partial<DescriptionData>;
+      if (typeof text === "string" && source === "openlibrary")
+        draft(e.key, type).description = { text, source };
       continue;
     }
-    out.push({ id, type, data: data as EditionData | PersonData });
+    const d = draft(e.key, type);
+    d.id = formatId({ kind: type, bytes: e.cid });
+    d.data = data as EditionData | WorkData | PersonData;
   }
-  for (const work of works.values())
+  const out: RecordAnswer[] = [];
+  for (const d of drafts.values())
     out.push({
-      id: work.id,
-      type: "work",
-      ...(work.data === undefined ? {} : { data: work.data }),
-      ...(work.editions.length === 0 ? {} : { editions: work.editions }),
+      id: d.id,
+      type: d.type,
+      ...(d.data === undefined ? {} : { data: d.data }),
+      ...(d.editions.length === 0 ? {} : { editions: d.editions }),
+      ...(d.description === undefined ? {} : { description: d.description }),
+      ...(d.mergedInto === undefined ? {} : { mergedInto: d.mergedInto }),
+      ...(d.merged.length === 0 ? {} : { merged: d.merged }),
     });
   return out.sort((a, b) =>
     a.id.slice(1) < b.id.slice(1) ? -1 : a.id.slice(1) > b.id.slice(1) ? 1 : 0,
@@ -332,7 +447,7 @@ export function recordAnswers(
  * @returns True for a RECORD_KINDS code.
  */
 export function isRecordKind(kind: number): kind is RecordKindCode {
-  return kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.editionOf && Number.isInteger(kind);
+  return kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.merged && Number.isInteger(kind);
 }
 
 /**

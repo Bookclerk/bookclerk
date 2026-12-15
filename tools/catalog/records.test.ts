@@ -8,6 +8,7 @@ import { MAX_ENTRY_TEXT } from "./name-runs.ts";
 import type { AuthorRecord, EditionRecord, WorkRecord } from "./ol-dump.ts";
 import {
   capLinks,
+  descriptionJson,
   editionData,
   isRecordKind,
   LINK_NAME,
@@ -22,6 +23,7 @@ import {
   recordJson,
   recordKey,
   workData,
+  workSameKey,
 } from "./records.ts";
 import { NAME_KINDS } from "./names.ts";
 
@@ -100,7 +102,7 @@ describe("records", () => {
   it("keys records by id hex and tells record kinds from name kinds", () => {
     assert.equal(recordKey(Uint8Array.of(0, 15, 255)), "000fff");
     for (const code of Object.values(RECORD_KINDS)) assert.ok(isRecordKind(code));
-    for (const code of [0, 5, 1.5, ...Object.values(NAME_KINDS)])
+    for (const code of [0, 9, 1.5, ...Object.values(NAME_KINDS)])
       assert.equal(isRecordKind(code), false, String(code));
   });
 
@@ -181,5 +183,82 @@ describe("records", () => {
     assert.equal(count(other), 3);
     assert.equal(kept[0]?.kind, RECORD_KINDS.work);
     assert.equal(kept.at(-1)?.kind, RECORD_KINDS.edition);
+  });
+
+  it("splits an edition's series statements", () => {
+    const edition: EditionRecord = {
+      type: "edition",
+      olid: "OL1M",
+      revision: 1,
+      title: "Empire of silence",
+      publishers: [],
+      works: [],
+      authors: [],
+      series: ["Sun eater -- Book one", "1981", "The Sun Eater"],
+      languages: [],
+      covers: [],
+      identifiers: [],
+    };
+    assert.deepEqual(editionData(edition, undefined, []).inSeries, [
+      { name: "Sun eater", position: "1" },
+      { name: "The Sun Eater" },
+    ]);
+  });
+
+  it("keeps descriptions, merge links and links on the answer for their key", () => {
+    const work = new Uint8Array(16).fill(1);
+    const copy = new Uint8Array(16).fill(3);
+    const edition = new Uint8Array(16).fill(2);
+    const text = descriptionJson("It was not his war.");
+    assert.equal(text, '{"text":"It was not his war.","source":"openlibrary"}');
+    assert.equal(descriptionJson("語".repeat(RECORD_BYTES)), undefined);
+    const answers = recordAnswers([
+      { key: recordKey(work), name: text!, kind: RECORD_KINDS.workDescription, cid: work },
+      { key: recordKey(work), name: '{"title":"W"}', kind: RECORD_KINDS.work, cid: work },
+      { key: recordKey(work), name: LINK_NAME, kind: RECORD_KINDS.merged, cid: copy },
+      { key: recordKey(edition), name: text!, kind: RECORD_KINDS.editionDescription, cid: edition },
+      {
+        key: recordKey(edition),
+        name: '{"source":"elsewhere","text":"x"}',
+        kind: RECORD_KINDS.editionDescription,
+        cid: edition,
+      },
+      { key: recordKey(copy), name: LINK_NAME, kind: RECORD_KINDS.mergedInto, cid: work },
+    ]);
+    const description = { text: "It was not his war.", source: "openlibrary" };
+    assert.deepEqual(answers, [
+      {
+        id: formatId({ kind: "work", bytes: work }),
+        type: "work",
+        data: { title: "W" },
+        description,
+        merged: [formatId({ kind: "work", bytes: copy })],
+      },
+      { id: formatId({ kind: "edition", bytes: edition }), type: "edition", description },
+      {
+        id: formatId({ kind: "work", bytes: copy }),
+        type: "work",
+        mergedInto: formatId({ kind: "work", bytes: work }),
+      },
+    ]);
+  });
+
+  it("keys works for duplicates by authors and normalized title", () => {
+    const work = (title: string, authors: string[]): WorkRecord => ({
+      type: "work",
+      olid: "OL1W",
+      revision: 1,
+      title,
+      authors,
+      subjects: [],
+    });
+    assert.equal(
+      workSameKey(work("Empire of silence", ["OL2A", "OL1A"])),
+      workSameKey(work("Empire of Silence", ["OL1A", "OL2A"])),
+    );
+    assert.notEqual(workSameKey(work("A", ["OL1A"])), workSameKey(work("A", ["OL2A"])));
+    assert.equal(workSameKey(work("A", [])), undefined);
+    assert.equal(workSameKey(work("!!", ["OL1A"])), undefined);
+    assert.equal(workSameKey(work("A", new Array<string>(9).fill("OL1A"))), undefined);
   });
 });

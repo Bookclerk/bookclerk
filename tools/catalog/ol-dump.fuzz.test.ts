@@ -4,14 +4,16 @@
 // an untrusted-input boundary (fuzzing ADR decision 6). Every line must
 // yield a record or a skip reason without throwing, and every record is
 // checked against an independent reading: the id matches the line's key,
-// strings and lists stay inside their caps, and every identifier is valid
-// and already in its one normalized spelling.
+// strings and lists stay inside their caps, every identifier is valid
+// and already in its one normalized spelling, and a description keeps the
+// raw text's characters (spacing and control characters aside) and is
+// dropped rather than cut.
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
 import { normalize } from "./identifiers.ts";
-import { MAX_ITEMS, MAX_TEXT, parseDumpLine, type DumpRecord } from "./ol-dump.ts";
+import { MAX_DESCRIPTION, MAX_ITEMS, MAX_TEXT, parseDumpLine, type DumpRecord } from "./ol-dump.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 
 /** Fragments the mutator splices in. */
@@ -31,6 +33,9 @@ const FRAGMENTS = [
   '"series": ["Discworld ;", "12"]',
   '"alternate_names": ["Mark Twain", 7]',
   '"number_of_pages": -1',
+  '"description": {"type": "/type/text", "value": "A\\r\\n\\u0007B"}',
+  '"description": "  "',
+  `"description": "${"y".repeat(9000)}"`,
   '"title": null',
   "/type/edition",
   "/type/redirect",
@@ -112,6 +117,7 @@ function check(line: string, label: string): void {
     case "delete":
       break;
   }
+  if (record.type === "edition" || record.type === "work") checkDescription(line, record, label);
   for (const t of texts) {
     assert.ok(t.length <= MAX_TEXT, `${label}: text within cap`);
     assert.equal(t, t.trim(), `${label}: text trimmed`);
@@ -129,6 +135,48 @@ function check(line: string, label: string): void {
       `${label}: no duplicates`,
     );
   }
+}
+
+/**
+ * Its characters other than whitespace and control characters.
+ *
+ * @param s - Text.
+ * @returns What is left.
+ */
+function squash(s: string): string {
+  return s.replace(/[\s\u0000-\u001f\u007f]/g, "");
+}
+
+/**
+ * Checks a record's description against the raw one in the line's JSON.
+ *
+ * @param line - Input line.
+ * @param record - What the parser made of it.
+ * @param label - Name for failure messages.
+ */
+function checkDescription(
+  line: string,
+  record: { readonly description?: string },
+  label: string,
+): void {
+  const json = JSON.parse(line.split("\t")[4] ?? "") as { description?: unknown };
+  const d = json.description;
+  const raw =
+    typeof d === "object" && d !== null && !Array.isArray(d) ? (d as { value?: unknown }).value : d;
+  if (record.description === undefined) {
+    if (typeof raw === "string")
+      assert.ok(
+        squash(raw) === "" || raw.length > MAX_DESCRIPTION,
+        `${label}: kept unless empty or long`,
+      );
+    return;
+  }
+  const kept = record.description;
+  assert.equal(typeof raw, "string", label);
+  assert.equal(squash(kept), squash(raw as string), `${label}: description keeps its text`);
+  assert.ok(kept.length <= MAX_DESCRIPTION, `${label}: description within cap`);
+  assert.equal(kept, kept.trim(), `${label}: description trimmed`);
+  assert.ok(!/[\u0000-\u0008\u000b-\u001f\u007f]|\n\n\n/.test(kept), `${label}: plain lines`);
 }
 
 describe("parseDumpLine fuzz", () => {

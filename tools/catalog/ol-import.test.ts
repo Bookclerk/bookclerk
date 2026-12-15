@@ -20,7 +20,6 @@ import {
   type EntryKind,
   type NameEntry,
   type NameSet,
-  type RunSet,
 } from "./name-runs.ts";
 import { NAME_KINDS, nameForms, nameKeys, type NameKind } from "./names.ts";
 import { editionData, personData, recordKey, workData } from "./records.ts";
@@ -237,6 +236,9 @@ function authorsText(count: number, seed: number): string {
 
 /**
  * A works dump: works with titles, authors and subjects, plus junk lines.
+ * Every fifth work has a description; works 10, 20 and 30 are copies of
+ * one book (same author and title), and works 50 to 55 share an author
+ * and a title too, too many to be taken for copies.
  *
  * @param count - Lines.
  * @param seed - PRNG seed.
@@ -246,11 +248,20 @@ function worksText(count: number, seed: number): string {
   const rand = rng(seed);
   const lines: string[] = [];
   for (let n = 1; n <= count; n++) {
-    if (rand() < 0.05) lines.push("junk");
-    else
-      lines.push(
-        `/type/work\t/works/OL${n}W\t4\t2020-01-01\t{"title":"Work ${n}","authors":[{"author":{"key":"/authors/OL${n}A"}}],"subjects":["Subject ${n % 7}"]}`,
-      );
+    if (rand() < 0.05) {
+      lines.push("junk");
+      continue;
+    }
+    let title = `Work ${n}`;
+    let author = `OL${n}A`;
+    if (n === 10 || n === 20 || n === 30)
+      [title, author] = [n === 20 ? "the pair book" : "Pair Book", "OL7777A"];
+    if (n >= 50 && n <= 55) [title, author] = ["Poems", "OL8888A"];
+    const description =
+      n % 5 === 0 ? `,"description":{"type":"/type/text","value":"About\\r\\nwork ${n}"}` : "";
+    lines.push(
+      `/type/work\t/works/OL${n}W\t4\t2020-01-01\t{"title":"${title}","authors":[{"author":{"key":"/authors/${author}"}}],"subjects":["Subject ${n % 7}"]${description}}`,
+    );
   }
   return lines.join("\n") + "\n";
 }
@@ -264,6 +275,7 @@ function worksText(count: number, seed: number): string {
  */
 async function expectedRecords(text: string): Promise<NameEntry[]> {
   const out: NameEntry[] = [];
+  const sameWorks = new Map<string, Uint8Array[]>();
   const persons = (olids: readonly string[]): Promise<CatalogId[]> =>
     Promise.all(olids.map(openLibraryPersonId));
   for (const line of text.split("\n")) {
@@ -277,12 +289,31 @@ async function expectedRecords(text: string): Promise<NameEntry[]> {
       const cid = (await openLibraryWorkId(r.olid)).bytes;
       const data = workData(r, await persons(r.authors));
       out.push({ key: recordKey(cid), name: JSON.stringify(data), kind: 2, cid });
+      if (r.description !== undefined)
+        out.push({
+          key: recordKey(cid),
+          name: JSON.stringify({ text: r.description, source: "openlibrary" }),
+          kind: 5,
+          cid,
+        });
+      // Copies meet by author and title, ignoring case and a leading "the".
+      const same = `${r.authors.join()}|${r.title.toLowerCase().replace(/^the /, "")}`;
+      sameWorks.set(same, [...(sameWorks.get(same) ?? []), cid]);
     } else if (r.type === "edition") {
       const cid = (await openLibraryEditionId(r.olid)).bytes;
       const work = r.works[0] === undefined ? undefined : await openLibraryWorkId(r.works[0]);
       const data = editionData(r, work, await persons(r.authors));
       out.push({ key: recordKey(cid), name: JSON.stringify(data), kind: 1, cid });
       if (work !== undefined) out.push({ key: recordKey(work.bytes), name: "~", kind: 4, cid });
+    }
+  }
+  // Two to four copies merge into the one with the lowest id.
+  for (const works of sameWorks.values()) {
+    if (works.length < 2 || works.length > 4) continue;
+    const [keep, ...rest] = [...works].sort((a, b) => (recordKey(a) < recordKey(b) ? -1 : 1));
+    for (const dup of rest) {
+      out.push({ key: recordKey(dup), name: "~", kind: 7, cid: keep! });
+      out.push({ key: recordKey(keep!), name: "~", kind: 8, cid: dup });
     }
   }
   // At most 64 links per work, the first in sort order.
@@ -386,7 +417,7 @@ async function expectedNames(text: string): Promise<Record<NameSet, NameEntry[]>
  * @param set - The set.
  * @returns The entries, in file order.
  */
-async function publishedNames(store: MemoryStore, set: RunSet): Promise<NameEntry[]> {
+async function publishedNames(store: MemoryStore, set: NameSet | "records"): Promise<NameEntry[]> {
   const manifest = parseManifest(
     JSON.parse(new TextDecoder().decode(store.objects.get(MANIFEST_KEY))),
   );
@@ -484,6 +515,9 @@ describe("Open Library import", () => {
       assert.deepEqual(await publishedNames(store, set), expectedSets[set], set);
     const records = await expectedRecords(text + authors + works);
     assert.ok(records.some((e) => e.kind === 4) && records.some((e) => e.kind === 3));
+    assert.equal(records.filter((e) => e.kind === 7).length, 2, "two copies merge");
+    assert.ok(records.some((e) => e.kind === 5 && e.name.includes("About\\nwork")));
+    assert.ok(names.includes("duplicate works 0") && names.includes("plan works"));
     assert.deepEqual(await publishedNames(store, "records"), records, "records");
     assert.ok(names.includes("partition records 0"));
     assert.ok(names.includes("plan sounds") && names.includes("partition names 1"));
