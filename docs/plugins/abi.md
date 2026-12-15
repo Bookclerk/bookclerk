@@ -493,8 +493,9 @@ The rules:
 `[[metrics.datasets]]` lets a plugin write its own metrics, shaped like
 Workers Analytics Engine's `writeDataPoint`. The host aggregates the
 points into OTLP metrics and sends them to every observability
-destination that takes metrics, beside the host's own (see
-[Custom metrics](../server/observability.md#custom-metrics)).
+destination that takes metrics, beside the host's own, and a local
+store keeps each point as written, so it can be queried by dataset name
+(see [Custom metrics](../server/observability.md#custom-metrics)).
 
 ```toml
 [[metrics.datasets]]
@@ -517,7 +518,7 @@ unit = "s"
 env.DOWNLOADS.writeDataPoint({
   blobs: ["libro", "m4b"],       // attributes store=libro, format=m4b
   doubles: [52_428_800, 12.5],   // downloads.bytes += 52428800; downloads.seconds observes 12.5
-  indexes: [accountId],          // the sampling key, never an attribute
+  indexes: [accountId],          // sampling key; not a metric attribute, kept as index1 in stores
 });
 ```
 
@@ -2658,6 +2659,7 @@ The typed methods on `ObservabilityDestination` and
 | `metrics` | `(batch)` → outcome. One OTLP `ExportMetricsServiceRequest` |
 | `query` | `(request)` → rows. Local stores only (`store = true`); see [Local stores](#local-stores) |
 | `hotRows` | `(request)` → rows not yet written, or paged out. Local stores only; see [Local stores](#local-stores) |
+| `dataPoints` | `(batch)` → outcome. Custom metric points as written, one OTLP `ExportLogsServiceRequest`. Local stores only; see [Local stores](#local-stores) |
 
 A handler for a signal the manifest does not list is never called; the
 defaults answer `unsupported`.
@@ -2735,10 +2737,28 @@ A destination with `store = true` in its
 table keeps what it receives and answers queries over it, like the
 first-party `store` plugin. The host sends it every signal the settings
 mark `persist`, and the web API and CLI hand it read-only queries
-through `query`:
+through `query`.
+
+A store that lists `data_points` in its `signals` (only a store may)
+also receives each [custom metric](#metrics-datasets)
+point as the plugin wrote it, through `dataPoints`, when the settings
+turn on `metrics.datasets` and mark metrics `persist`. The batch is an
+OTLP `ExportLogsServiceRequest` with one log record per point:
+
+- The record's event name is `bookclerk.data_point`
+  (`OBSERVABILITY_DATA_POINT_EVENT`), its time the time of the write,
+  and its scope the writing plugin's id.
+- Its attributes are `bookclerk.plugin`, `bookclerk.dataset`, `index1`
+  (when the point has an index), `blob1` to `blob20` (null blobs left
+  out), `double1` to `double20` (as double values) and
+  `_sample_interval` (the points this one stands for, as an integer).
+- Blobs and the index are redacted like any other record; `reports`
+  redaction reads each blob under the name its `blobs` entry declares.
+
+Then the queries:
 
 - An `ObservabilityQuery` carries `sql` (one `SELECT` over the `logs`,
-  `spans` and `metrics` tables, at most
+  `spans`, `metrics` and `data_points` tables, at most
   `MAX_OBSERVABILITY_QUERY_SQL_BYTES`, 16 KiB), `startTimeUnixNano` and
   `endTimeUnixNano` (the range to read; an end of 0 has no limit) and
   `maxRows` (1 to `MAX_OBSERVABILITY_QUERY_ROWS`, 10,000). On a library

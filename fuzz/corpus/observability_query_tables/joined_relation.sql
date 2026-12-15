@@ -1,0 +1,1 @@
+SELECT COUNT(*) FROM (downloads d CROSS JOIN logs l)

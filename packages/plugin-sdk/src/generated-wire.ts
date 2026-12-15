@@ -1046,6 +1046,24 @@ export interface ObservabilityDestinationHotRowsResults {
 }
 
 /**
+ * Params envelope of `ObservabilityDestination.dataPoints`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationDataPointsParams {
+  batch: T.ObservabilityBatch;
+}
+
+/**
+ * Results envelope of `ObservabilityDestination.dataPoints`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationDataPointsResults {
+  result: T.ObservabilityReply;
+}
+
+/**
  * Params envelope of `Webhooks.url`.
  *
  * @internal
@@ -17573,6 +17591,46 @@ export const ObservabilityDestinationHotRowsResultsCodec: StructCodec<Observabil
   read(s, caps) {
     return {
       result: ObservabilityHotReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.dataPoints` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationDataPointsParamsCodec: StructCodec<ObservabilityDestinationDataPointsParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.dataPoints` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationDataPointsResultsCodec: StructCodec<ObservabilityDestinationDataPointsResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

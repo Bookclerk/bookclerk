@@ -44,6 +44,7 @@ fn point(time: u64, blobs: &[&str], doubles: &[f64], weight: u32) -> TapDataPoin
         time_unix_nano: time,
         blobs: blobs.iter().map(|b| Some((*b).to_string())).collect(),
         doubles: doubles.to_vec(),
+        index: None,
         sample_interval: weight,
     }
 }

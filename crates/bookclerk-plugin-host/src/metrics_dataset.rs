@@ -278,6 +278,10 @@ impl GrantedDataset {
                     time_unix_nano: time,
                     blobs,
                     doubles: point.doubles.clone(),
+                    index: point
+                        .indexes
+                        .first()
+                        .and_then(|index| blob_text("index1", index)),
                     sample_interval: weight,
                 })
             })

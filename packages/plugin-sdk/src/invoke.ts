@@ -563,7 +563,7 @@ const okObservabilityOutcome = (value: unknown) => {
  * @returns The method's invoke spec.
  */
 function observabilitySpec<P extends { batch: unknown }>(
-  method: "logs" | "traces" | "metrics",
+  method: "logs" | "traces" | "metrics" | "dataPoints",
   params: W.StructCodec<P>,
   results: W.StructCodec<{ result: W.ObservabilityDestinationLogsResults["result"] }>,
 ): AnySpec {
@@ -1636,6 +1636,11 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       "metrics",
       W.ObservabilityDestinationMetricsParamsCodec,
       W.ObservabilityDestinationMetricsResultsCodec,
+    ),
+    dataPoints: observabilitySpec(
+      "dataPoints",
+      W.ObservabilityDestinationDataPointsParamsCodec,
+      W.ObservabilityDestinationDataPointsResultsCodec,
     ),
     query: spec<
       W.ObservabilityDestinationQueryParams,

@@ -120,6 +120,7 @@ from ._abi import (  # noqa: E402  (re-export)
     MAX_WEBHOOK_NAME_BYTES,
     MAX_WEBHOOK_PULL_BATCH,
     MAX_WEBHOOK_VISIBILITY_MS,
+    OBSERVABILITY_DATA_POINT_EVENT,
     PLUGIN_ERROR_CODES,
     PRODUCT_API_VERSION,
 )
@@ -153,6 +154,7 @@ __all__ = [
     "MAX_WEBHOOK_NAME_BYTES",
     "MAX_WEBHOOK_PULL_BATCH",
     "MAX_WEBHOOK_VISIBILITY_MS",
+    "OBSERVABILITY_DATA_POINT_EVENT",
     "PRODUCT_API_VERSION",
     "AdapterDatabaseSession",
     "BookclerkEntrypoint",
@@ -4184,7 +4186,15 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
     :func:`otlp_outcome` turns an OTLP/HTTP answer into the right outcome.
     """
 
-    bookclerk_methods = ("health", "logs", "traces", "metrics", "query", "hotRows")
+    bookclerk_methods = (
+        "health",
+        "logs",
+        "traces",
+        "metrics",
+        "query",
+        "hotRows",
+        "dataPoints",
+    )
 
     async def health(self) -> abi.HealthOk:
         """Report whether the platform can be reached (``HealthOk``)."""
@@ -4221,6 +4231,18 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
         ``unsupported``.
         """
         raise _unsupported("hotRows")
+
+    async def dataPoints(self, _batch: abi.ObservabilityBatch) -> abi.ObservabilityOutcome:
+        """Keep one batch of plugins' custom data points, for a local store.
+
+        The body is an OTLP ``ExportLogsServiceRequest`` in which every log
+        record is one point, an event named
+        ``OBSERVABILITY_DATA_POINT_EVENT`` with the dataset, ``index1``,
+        ``blob1`` onwards, ``double1`` onwards and ``_sample_interval`` as
+        attributes. Only a store overrides this; the default answers
+        ``unsupported``.
+        """
+        raise _unsupported("dataPoints")
 
 
 _OTLP_RETRYABLE_STATUSES = frozenset({408, 429, 502, 503, 504})

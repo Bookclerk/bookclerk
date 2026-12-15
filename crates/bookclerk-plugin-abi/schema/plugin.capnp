@@ -192,6 +192,11 @@ const observabilityExtraRowsRefused :Text = "extraRows";
 # writes after it answered: `after:<writer as 16 hex digits>-<sequence>`
 # skips that writer's unmerged files with this sequence or a later one.
 const observabilityHotRowsAfter :Text = "after:";
+# The event name of every log record in a `dataPoints` batch: one record
+# is one custom data point, its time the point's, its attributes
+# `bookclerk.plugin`, `bookclerk.dataset`, `index1`, `blob1` onwards,
+# `double1` onwards and `_sample_interval`.
+const observabilityDataPointEvent :Text = "bookclerk.data_point";
 # Most `GenreLabel` paths one title record carries; the host keeps the first
 # this many.
 const maxGenreLabels :UInt32 = 64;
@@ -1923,6 +1928,13 @@ interface ObservabilityDestination {
   hotRows @5 (
       request :ObservabilityHotRequest  # The tables and the time range.
   ) -> (result :ObservabilityHotReply);
+  # Keep one batch of plugins' custom data points as written
+  # (`signal = dataPoints`), for a local store: the body is an OTLP logs
+  # request in which every log record is one point, an event named
+  # `bookclerk.data_point`. Other destinations answer `unsupported`.
+  dataPoints @6 (
+      batch :ObservabilityBatch  # The points and their attempt.
+  ) -> (result :ObservabilityReply);
 }
 
 # Host-served inbound webhooks, granted through `Bindings.webhooks`.
@@ -5595,6 +5607,9 @@ enum ObservabilitySignal {
   traces @1;
   # Metric data points: built-in metrics and custom metrics.
   metrics @2;
+  # Plugins' custom data points as written (`[[metrics.datasets]]`),
+  # unaggregated, for a local store (`[observability] store = true`).
+  dataPoints @3;
 }
 
 # How `ObservabilityBatch.body` is encoded.
