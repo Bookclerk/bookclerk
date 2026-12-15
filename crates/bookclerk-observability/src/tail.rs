@@ -9,7 +9,8 @@
 //! JSON [`TailItem`] per consumer, at that consumer's redaction level.
 //! Nothing is sampled. Memory is bounded: [`TAIL_BUFFER_BYTES`] in all, the
 //! least recently touched trace dropped first, and traces idle for
-//! [`TAIL_TRACE_IDLE`] dropped.
+//! [`TAIL_TRACE_IDLE`] dropped. A dropped trace is remembered for a while,
+//! so the items of its later units of work say they are `truncated`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
@@ -44,6 +45,9 @@ const MAX_SPAN_DEPTH: usize = 256;
 
 /// Bytes a parent link is counted as.
 const PARENT_BYTES: usize = 32;
+
+/// Most dropped traces remembered at once; the oldest is forgotten first.
+const MAX_DROPPED_TRACES: usize = 4096;
 
 /// Field read as an error's kind.
 const ERROR_TYPE_FIELD: &str = "error.type";
@@ -94,17 +98,23 @@ struct State {
     traces: HashMap<[u8; 16], Trace>,
     /// Bytes held in all.
     bytes: usize,
+    /// Traces dropped while holding logs or links, to when they were
+    /// dropped: their later items lost lines and are marked `truncated`.
+    dropped: HashMap<[u8; 16], Instant>,
 }
 
 impl State {
     /// Drops idle traces, then the least recently touched ones until
     /// `incoming` more bytes fit.
     fn make_room(&mut self, now: Instant, incoming: usize) {
-        let before = self.traces.len();
-        self.traces
-            .retain(|_, trace| now.duration_since(trace.touched) < TAIL_TRACE_IDLE);
-        if self.traces.len() != before {
-            self.bytes = self.traces.values().map(|t| t.bytes).sum();
+        let idle: Vec<[u8; 16]> = self
+            .traces
+            .iter()
+            .filter(|(_, trace)| now.duration_since(trace.touched) >= TAIL_TRACE_IDLE)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in idle {
+            self.drop_trace(id, now);
         }
         while self.bytes.saturating_add(incoming) > TAIL_BUFFER_BYTES {
             let Some(oldest) = self
@@ -115,10 +125,29 @@ impl State {
             else {
                 break;
             };
-            if let Some(trace) = self.traces.remove(&oldest) {
-                self.bytes = self.bytes.saturating_sub(trace.bytes);
+            self.drop_trace(oldest, now);
+        }
+    }
+
+    /// Drops trace `id` and remembers that it lost what it held.
+    fn drop_trace(&mut self, id: [u8; 16], now: Instant) {
+        let Some(trace) = self.traces.remove(&id) else {
+            return;
+        };
+        self.bytes = self.bytes.saturating_sub(trace.bytes);
+        self.dropped
+            .retain(|_, at| now.duration_since(*at) < TAIL_TRACE_IDLE);
+        if self.dropped.len() >= MAX_DROPPED_TRACES {
+            if let Some(oldest) = self
+                .dropped
+                .iter()
+                .min_by_key(|(_, at)| **at)
+                .map(|(id, _)| *id)
+            {
+                self.dropped.remove(&oldest);
             }
         }
+        self.dropped.insert(id, now);
     }
 }
 
@@ -149,10 +178,15 @@ impl TailCollector {
         let now = Instant::now();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.make_room(now, bytes);
-        let trace = state
-            .traces
-            .entry(trace_id)
-            .or_insert_with(|| Trace::new(now));
+        if !state.traces.contains_key(&trace_id) {
+            let mut trace = Trace::new(now);
+            // A trace dropped earlier lost lines its units of work own.
+            trace.overflowed = state.dropped.remove(&trace_id).is_some();
+            state.traces.insert(trace_id, trace);
+        }
+        let Some(trace) = state.traces.get_mut(&trace_id) else {
+            return;
+        };
         trace.touched = now;
         if trace.logs.len() >= MAX_TRACE_LOGS || bytes > TAIL_BUFFER_BYTES {
             trace.overflowed = true;
@@ -186,8 +220,14 @@ impl TailCollector {
         if !unit {
             // Only a trace already holding logs can need the link: a span's
             // logs arrive before it ends.
-            if let (Some(parent), Some(trace)) = (parent, state.traces.get_mut(&trace_id)) {
-                trace.touched = Instant::now();
+            let parent = parent?;
+            if !state.traces.contains_key(&trace_id) {
+                return None;
+            }
+            let now = Instant::now();
+            state.make_room(now, PARENT_BYTES);
+            if let Some(trace) = state.traces.get_mut(&trace_id) {
+                trace.touched = now;
                 if trace.parents.insert(span, parent).is_none() {
                     trace.bytes = trace.bytes.saturating_add(PARENT_BYTES);
                     state.bytes = state.bytes.saturating_add(PARENT_BYTES);
@@ -196,7 +236,16 @@ impl TailCollector {
             return None;
         }
         let Some(trace) = state.traces.get_mut(&trace_id) else {
-            return Some(Finished::default());
+            // Nothing held: complete unless the trace was dropped.
+            let truncated = if parent.is_none() {
+                state.dropped.remove(&trace_id).is_some()
+            } else {
+                state.dropped.contains_key(&trace_id)
+            };
+            return Some(Finished {
+                logs: Vec::new(),
+                truncated,
+            });
         };
         let mut taken = Vec::new();
         let mut freed = 0usize;
@@ -249,6 +298,7 @@ impl TailCollector {
     pub fn clear(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.traces.clear();
+        state.dropped.clear();
         state.bytes = 0;
     }
 }

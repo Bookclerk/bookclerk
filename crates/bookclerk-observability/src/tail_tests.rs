@@ -286,6 +286,83 @@ fn idle_traces_are_dropped() {
 }
 
 #[test]
+fn parent_links_stay_inside_the_buffer() {
+    let collector = TailCollector::default();
+    collector.log(&log_in(1, Level::INFO, "start"));
+    {
+        let mut state = collector.state.lock().unwrap();
+        // Another trace fills the buffer to the last link's worth.
+        let full = TAIL_BUFFER_BYTES - state.bytes;
+        let mut other = Trace::new(Instant::now().checked_sub(Duration::from_secs(1)).unwrap());
+        other.bytes = full;
+        state.traces.insert([3; 16], other);
+        state.bytes += full;
+    }
+    assert!(collector.span(&span("db.query", 2, 1, vec![])).is_none());
+    assert!(collector.held_bytes() <= TAIL_BUFFER_BYTES);
+    let state = collector.state.lock().unwrap();
+    assert!(
+        !state.traces.contains_key(&[3; 16]),
+        "the least recently touched trace made room"
+    );
+    assert_eq!(state.traces[&TRACE].parents.len(), 1);
+    assert_eq!(
+        state.bytes,
+        state.traces.values().map(|t| t.bytes).sum::<usize>()
+    );
+}
+
+#[test]
+fn units_of_a_dropped_trace_are_truncated() {
+    let collector = TailCollector::default();
+    collector.log(&log_in(2, Level::INFO, "lost"));
+    collector.log(&log_in(3, Level::INFO, "also lost"));
+    {
+        let mut state = collector.state.lock().unwrap();
+        state.drop_trace(TRACE, Instant::now());
+    }
+    // A unit that finds nothing held reports the loss.
+    let call = collector
+        .span(&span("plugin.call", 2, 1, vec![]))
+        .expect("a unit of work");
+    assert!(call.logs.is_empty());
+    assert!(call.truncated);
+    // A trace held again after the drop keeps reporting it.
+    collector.log(&log_in(1, Level::INFO, "after"));
+    let request = collector
+        .span(&span("http.request", 1, 0, vec![]))
+        .expect("a unit of work");
+    assert_eq!(messages(&request), ["after"]);
+    assert!(request.truncated);
+    // The root ended: the drop is forgotten.
+    assert!(collector.state.lock().unwrap().dropped.is_empty());
+    let quiet = collector
+        .span(&span("http.request", 1, 0, vec![]))
+        .expect("a unit of work");
+    assert!(!quiet.truncated);
+}
+
+#[test]
+fn dropped_traces_are_remembered_up_to_a_cap() {
+    let mut state = State::default();
+    let now = Instant::now();
+    for n in 0..=MAX_DROPPED_TRACES {
+        let mut id = [0u8; 16];
+        id[..8].copy_from_slice(&u64::try_from(n).unwrap().to_be_bytes());
+        state.traces.insert(id, Trace::new(now));
+        state.drop_trace(id, now + Duration::from_millis(u64::try_from(n).unwrap()));
+    }
+    assert_eq!(state.dropped.len(), MAX_DROPPED_TRACES);
+    assert!(
+        !state.dropped.contains_key(&[0u8; 16]),
+        "the oldest went first"
+    );
+    // Dropping a trace that is not held remembers nothing.
+    state.drop_trace([0xff; 16], now);
+    assert!(!state.dropped.contains_key(&[0xff; 16]));
+}
+
+#[test]
 fn hex_is_lower_case() {
     assert_eq!(hex(&[0xab, 0x01]), "ab01");
 }

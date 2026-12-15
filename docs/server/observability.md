@@ -712,8 +712,8 @@ The plugin SDKs read a batch with `parseTailItems` (TypeScript),
 - The host holds at most 8 MiB of lines waiting for their unit of work
   to end, dropping the least recently active trace first, and drops a
   trace idle for 15 minutes. An item carries at most 1,000 lines and
-  fits the plugin's `max_record_bytes`; when lines are cut, its
-  `truncated` flag is set.
+  fits the plugin's `max_record_bytes`; when lines are cut, or its trace
+  was dropped before it ended, its `truncated` flag is set.
 - Redaction, batching, sleeping and retries are a destination's: see
   [Redaction](#redaction) and [Delivery](#delivery).
 
