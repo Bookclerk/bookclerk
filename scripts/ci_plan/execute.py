@@ -1479,6 +1479,16 @@ def check_commands(check: str, plan: Plan, ctx: Context, *, event: str = "", com
             *_worker_bundle("catalog", "tools/catalog", catalog),
             *_worker_startup("catalog"),
         ]
+    if check == "link_test":
+        link = str(ctx.workspace / "tools" / "link")
+        return [
+            Command("npm ci (tools/link)", ["npm", "ci"], cwd=link),
+            Command("tsc (tools/link)", ["npm", "run", "typecheck"], cwd=link),
+            Command("oxlint (tools/link)", ["npm", "run", "lint"], cwd=link),
+            _worker_test("link", "tools/link", link),
+            *_worker_bundle("link", "tools/link", link),
+            *_worker_startup("link"),
+        ]
     if check == "lint":
         # Repository-wide: Prettier formatting and markdownlint, both run from
         # the root so their root configuration and ignore files apply.

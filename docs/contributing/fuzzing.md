@@ -2812,6 +2812,35 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
     are indexed or refused, never thrown on; tampered chunks, another
     report's chunks and short reads don't decrypt.
 
+### Sign-in relay Worker
+
+The tests and corpora live in `tools/link/` (see the
+[sign-in relay ADR](../adr/sign-in-relay.md)). All three run in
+`requests.fuzz.test.ts`.
+
+- **Registration** (`parseRegistration` in `requests.ts`). It reads a
+  library's `POST /v1/sessions` body.
+  - Corpus: `corpus/registration/`.
+  - Oracle: an independent reading of the JSON. A body is accepted exactly
+    when it has only the known keys, a known provider, a 43-character
+    challenge, distinct scopes from the provider's list, and either a
+    return URL the URL oracle accepts (redirect mode) or a 97-byte
+    uncompressed P-384 point (pickup mode).
+- **Return URL** (`parseReturnUrl` in `requests.ts`). It decides where a
+  browser is sent with a code.
+  - Corpus: `corpus/return_url/`.
+  - Oracle: a character-level reading of the URL, independent of `URL`.
+    It is accepted exactly when it is already canonical, has no query,
+    fragment or credentials, its path holds the sign-in route, and it is
+    `https`, or `http` to a host the private-address oracle accepts.
+- **Callback** (`parseCallback` in `requests.ts`). It reads the query the
+  provider sends to `/v1/hardcover`.
+  - Corpus: `corpus/callback/`.
+  - Oracle: a form decoder written for the test. A query is accepted
+    exactly when no key repeats, the state is a session id, and it is
+    either a success with exactly `code`, `state` and `iss` or an error
+    with only the error fields, every value printable ASCII.
+
 ### Website Worker
 
 `tools/site/fuzz.test.ts` replays each corpus and runs seeded mutation
