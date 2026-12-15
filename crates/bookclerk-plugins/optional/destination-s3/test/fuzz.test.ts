@@ -44,7 +44,7 @@ const {
   parseS3Event,
   sqsErrorText,
 } = events;
-const config = await import("../src/aws-config.ts");
+const config = await import("@bookclerk/bucket-store/aws-config");
 const {
   AwsConfigError,
   MAX_ACCESS_KEY_ID_CHARS,

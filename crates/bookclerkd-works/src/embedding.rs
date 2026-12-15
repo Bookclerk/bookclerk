@@ -374,7 +374,7 @@ pub(crate) async fn vector_source(
 /// # Errors
 ///
 /// Fails when the node identity cannot be read or created.
-async fn this_node(state: &AppState) -> anyhow::Result<String> {
+pub(crate) async fn this_node(state: &AppState) -> anyhow::Result<String> {
     let files_dir = state.config.read().await.paths().files_dir.clone();
     Ok(
         bookclerk_library::control_plane::load_or_create_node_identity(&files_dir)

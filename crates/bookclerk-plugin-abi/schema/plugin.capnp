@@ -341,6 +341,17 @@ const maxMetadataGroupEditions :UInt32 = 64;
 # Most identifiers in one `MetadataEditionGroup.workIdentifiers` or
 # `otherIdentifiers`.
 const maxMetadataGroupIdentifiers :UInt32 = 512;
+# Most identifiers one `MetadataProvider.passages` call sends: the identifiers
+# of one work's editions and of the work itself.
+const maxPassageIds :UInt32 = 64;
+# Most language tags one `MetadataProvider.passages` call asks for.
+const maxPassageLanguages :UInt32 = 8;
+# Most passages one `MetadataProvider.passages` reply carries.
+const maxPassages :UInt32 = 8;
+# Longest passage text, in UTF-8 bytes.
+const maxPassageBytes :UInt32 = 65536;
+# Longest `MetadataPassage.sourceUrl`, `title` or `revision`, in UTF-8 bytes.
+const maxPassageFieldBytes :UInt32 = 2048;
 # Plugin `databaseMigrations` is a startup-time scalar (not a stream). Count is
 # `maxListPage`. Each SQL text is `maxScalarBytes`. Ops-per-migration, total
 # operations across the registration, and the aggregate UTF-8 bytes of ids +
@@ -2160,6 +2171,14 @@ interface MetadataProvider {
   editions @4 (
       params :MetadataEditionsParams  # Identifiers to place and carriers wanted.
   ) -> (result :MetadataEditionsReply);
+  # Free-licensed text about one work, such as an encyclopedia article's
+  # plot summary, found by the work's identifiers and never by its title.
+  # The host embeds the text into the work's narrative vector and keeps
+  # only the vector, the source URL and the revision, not the text. A
+  # provider that does not answer it keeps the default `unsupported`.
+  passages @5 (
+      params :MetadataPassagesParams  # One work's identifiers and the languages wanted.
+  ) -> (result :MetadataPassagesReply);
 }
 
 # `mediaDownload` entrypoint: downloads public media (cover images and
@@ -4463,6 +4482,66 @@ struct MetadataEditionsReply {
   union {
     # Success: the groups the provider could place.
     ok @0 :MetadataEditions;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
+# Params of `MetadataProvider.passages`.
+struct MetadataPassagesParams {
+  # Identifiers of one work: its editions' ISBNs and store ids and the
+  # work's own ids (an Open Library work id); at most `maxPassageIds`, never
+  # empty. A provider uses the schemes it can resolve and ignores the rest.
+  identifiers @0 :List(Identifier);
+  # Language tags the library reads (`en`, `de`), most preferred first; at
+  # most `maxPassageLanguages`. Empty means any language.
+  languages @1 :List(Text);
+}
+
+# What a passage tells about its work.
+enum PassageKind {
+  # Not set; the host refuses the passage.
+  unspecified @0;
+  # A summary of what happens in the work: an article's plot or synopsis
+  # section.
+  plot @1;
+}
+
+# One passage of free-licensed text about a work, with what its licence
+# needs to credit it.
+struct MetadataPassage {
+  # What the passage tells; `unspecified` is refused.
+  kind @0 :PassageKind;
+  # Language tag of the text; one of the asked languages when any were
+  # asked.
+  language @1 :Text;
+  # Plain text without markup, 1 to `maxPassageBytes` bytes.
+  text @2 :Text;
+  # `https://` address of the page the text comes from, at most
+  # `maxPassageFieldBytes` bytes.
+  sourceUrl @3 :Text;
+  # The source's id of the page version the text was read from, 1 to
+  # `maxPassageFieldBytes` bytes; another value means the text changed.
+  revision @4 :Text;
+  # SPDX identifier of the text's licence, such as `CC-BY-SA-4.0`.
+  licence @5 :Text;
+  # Title of the source page, for the credit line; at most
+  # `maxPassageFieldBytes` bytes.
+  title @6 :Text;
+}
+
+# Success payload of `MetadataProvider.passages`.
+struct MetadataPassages {
+  # Passages about the work, at most `maxPassages`, best first; empty when
+  # the provider found none.
+  passages @0 :List(MetadataPassage);
+}
+
+# Result union of `MetadataProvider.passages`.
+struct MetadataPassagesReply {
+  union {
+    # Success: the passages found.
+    ok @0 :MetadataPassages;
     # Typed failure; `code` is a `PluginErrorCode` wire string.
     err @1 :PluginError;
   }

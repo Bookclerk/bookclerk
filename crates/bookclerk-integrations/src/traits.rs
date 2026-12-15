@@ -16,7 +16,8 @@ use bookclerk_library::LibraryStore;
 use bookclerk_plugin_abi::{
     AiModelList, AiRunOk, AiRunParams, DomainEvent, EventResult, MetadataChapters,
     MetadataChaptersParams, MetadataEditions, MetadataEditionsParams, MetadataLookupParams,
-    MetadataRecord, MetadataSearchParams, QueueBatch, QueueResult,
+    MetadataPassages, MetadataPassagesParams, MetadataRecord, MetadataSearchParams, QueueBatch,
+    QueueResult,
 };
 
 use crate::brand::Brand;
@@ -351,6 +352,22 @@ pub trait Integration: Send + Sync {
         &self,
         _params: MetadataEditionsParams,
     ) -> Result<Option<MetadataEditions>> {
+        Ok(None)
+    }
+
+    /// Free-licensed text about one work (`MetadataProvider.passages`),
+    /// already checked against `params`.
+    ///
+    /// # Returns
+    ///
+    /// `None` when the provider does not answer the method (its plugin
+    /// keeps the SDK's `unsupported` default), which is not a failure.
+    ///
+    /// Default: `None`.
+    async fn metadata_passages(
+        &self,
+        _params: MetadataPassagesParams,
+    ) -> Result<Option<MetadataPassages>> {
         Ok(None)
     }
 

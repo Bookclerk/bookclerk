@@ -1,0 +1,18 @@
+{
+  "batchcomplete": true,
+  "query": {
+    "pages": [
+      {
+        "pageid": 2,
+        "ns": 0,
+        "title": "Stub",
+        "extract": "A stub.\n\n\n== Reception ==\nGood.",
+        "revisions": [
+          {
+            "revid": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -5,4 +5,4 @@
 # the same Ubuntu release (docs/contributing/fuzzing.md#run-fuzzers-image).
 # Both actions pin the same reference; the triage step in cflite-batch.yml
 # reads it from .clusterfuzzlite/actions/private-run/Dockerfile.
-FROM gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers:v1@sha256:5812d79f0deedb1382c43785d122de53860eb0294c13aeec7fb01dd2eb22c3f1
+FROM gcr.io/oss-fuzz-base/clusterfuzzlite-run-fuzzers:v1@sha256:7ff7aa0dbfe721cae4f1a64ac1742782f66d1ded4078ba4560d9f6deb1ad13df

@@ -19,7 +19,8 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use bookclerk_library::{
-    LibraryStore, NewVector, VectorSpace, WorkRecord, VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
+    LibraryStore, NewVector, VectorSpace, WorkRecord, VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT,
+    VECTOR_KIND_WORK,
 };
 use sha2::{Digest, Sha256};
 
@@ -42,6 +43,13 @@ pub const KIND_MARK: char = '\u{1e}';
 /// their own genre and twice as much let a store's first label (a space
 /// novel filed under thrillers) decide.
 const KIND_WEIGHT: f32 = 1.0;
+
+/// How much a work's plot summary counts in its vector against its own
+/// text, both at length 1 (`with_narrative`). Half: the summary says
+/// what happens in the book, which a store's blurb mostly does too, so it
+/// sharpens the vector without drowning the genres and the blurb. Not yet
+/// measured on the taste evaluation (`docs/internals/taste-evaluation.md`).
+pub const NARRATIVE_WEIGHT: f32 = 0.5;
 
 /// Version of how a book's vector is made: which fields its text holds,
 /// in what order, how much of the description, and how the model's
@@ -476,17 +484,35 @@ fn mean_of(pieces: &[Vec<f32>]) -> Vec<f32> {
 ///
 /// A vector of another length, or of no length, leaves the text's as it
 /// is.
-fn with_kind(mut text: Vec<f32>, kind: &[f32]) -> Vec<f32> {
+fn with_kind(text: Vec<f32>, kind: &[f32]) -> Vec<f32> {
+    added(text, kind, KIND_WEIGHT)
+}
+
+/// A work's vector from its text's and its plot summary's narrative
+/// vector: the two added at length 1 each (the summary times
+/// [`NARRATIVE_WEIGHT`]) and made length 1.
+///
+/// A narrative vector of another length, or of no length, leaves the
+/// text's as it is.
+#[must_use]
+pub fn with_narrative(text: Vec<f32>, narrative: &[f32]) -> Vec<f32> {
+    added(text, narrative, NARRATIVE_WEIGHT)
+}
+
+/// `base` and `other` added at length 1 each (`other` times `weight`) and
+/// made length 1; `base` as it is when `other` is of another length or
+/// either is of no length.
+fn added(mut base: Vec<f32>, other: &[f32], weight: f32) -> Vec<f32> {
     let norm = |vector: &[f32]| vector.iter().map(|x| x * x).sum::<f32>().sqrt();
-    let (of_text, of_kind) = (norm(&text), norm(kind));
-    if kind.len() != text.len() || of_text <= f32::EPSILON || of_kind <= f32::EPSILON {
-        return text;
+    let (of_base, of_other) = (norm(&base), norm(other));
+    if other.len() != base.len() || of_base <= f32::EPSILON || of_other <= f32::EPSILON {
+        return base;
     }
-    for (into, x) in text.iter_mut().zip(kind) {
-        *into = *into / of_text + KIND_WEIGHT * x / of_kind;
+    for (into, x) in base.iter_mut().zip(other) {
+        *into = *into / of_base + weight * x / of_other;
     }
-    l2_normalize(&mut text);
-    text
+    l2_normalize(&mut base);
+    base
 }
 
 /// A description as the model reads it: markup dropped (everything
@@ -639,6 +665,17 @@ pub(crate) fn work_text_stamp(text: &str) -> String {
     format!("{EMBED_TEXT_FORMAT}:{}", text_hash(text))
 }
 
+/// [`work_text_stamp`] for a work whose vector folds in a narrative
+/// vector stored with `narrative` (its language and revision): another
+/// summary, or none any more, makes the work's vector stale.
+#[must_use]
+pub(crate) fn work_stamp(text: &str, narrative: Option<&str>) -> String {
+    match narrative {
+        Some(narrative) => format!("{}+n{}", work_text_stamp(text), text_hash(narrative)),
+        None => work_text_stamp(text),
+    }
+}
+
 /// Whether a work vector stored with `stamp` was made the way this
 /// release makes vectors, whatever its text was.
 #[must_use]
@@ -750,7 +787,10 @@ pub struct EmbedPass {
 /// Returns the embedder's error, or an error when it returns another
 /// number of vectors than texts or a vector of another length than its
 /// dimensions.
-async fn embed_checked(embedder: &mut dyn Embedder, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+pub(crate) async fn embed_checked(
+    embedder: &mut dyn Embedder,
+    texts: &[String],
+) -> Result<Vec<Vec<f32>>> {
     let plan = KindPlan::of(texts);
     let texts = plan.texts();
     let mut vectors = Vec::with_capacity(texts.len());
@@ -778,7 +818,7 @@ async fn embed_checked(embedder: &mut dyn Embedder, texts: &[String]) -> Result<
 }
 
 /// The embedder's dimensions as the database stores them.
-fn stored_dims(embedder: &dyn Embedder) -> Result<i64> {
+pub(crate) fn stored_dims(embedder: &dyn Embedder) -> Result<i64> {
     i64::try_from(embedder.dimensions())
         .map_err(|_| DiscoverError::message("embedder dimensions exceed i64"))
 }
@@ -882,24 +922,41 @@ pub async fn embed_dirty_works_from(
         let stored = library
             .vector_text_hashes(VECTOR_KIND_WORK, &space, &ids)
             .await?;
+        // A work's plot summary, when a metadata provider answered one,
+        // is folded into its vector (`passage_lookup`).
+        let narratives = library
+            .stamped_vectors(VECTOR_KIND_NARRATIVE, &space, &ids)
+            .await?;
         let mut dirty_texts = Vec::new();
         let mut dirty_ids = Vec::new();
         for work in &works {
             let text = text_for_wished_work(work, wished.get(&work.id));
-            let hash = work_text_stamp(&text);
+            let narrative = narratives.get(&work.id);
+            let hash = work_stamp(&text, narrative.map(|n| n.stamp.as_str()));
             if stored.get(&work.id) == Some(&hash) {
                 continue;
             }
-            dirty_ids.push((work.id.clone(), hash));
+            dirty_ids.push((
+                work.id.clone(),
+                hash,
+                narrative.map(|n| bytes_to_vector(&n.vector)),
+            ));
             dirty_texts.push(text);
         }
         if !dirty_texts.is_empty() {
             let vectors = embed_checked(embedder, &dirty_texts).await?;
-            let bytes: Vec<Vec<u8>> = vectors.iter().map(|v| vector_to_bytes(v)).collect();
+            let bytes: Vec<Vec<u8>> = vectors
+                .into_iter()
+                .zip(&dirty_ids)
+                .map(|(vector, (_, _, narrative))| match narrative {
+                    Some(narrative) => vector_to_bytes(&with_narrative(vector, narrative)),
+                    None => vector_to_bytes(&vector),
+                })
+                .collect();
             let rows: Vec<NewVector<'_>> = dirty_ids
                 .iter()
                 .zip(&bytes)
-                .map(|((id, hash), vector)| NewVector {
+                .map(|((id, hash, _), vector)| NewVector {
                     target_id: id,
                     vector,
                     text_hash: hash,
