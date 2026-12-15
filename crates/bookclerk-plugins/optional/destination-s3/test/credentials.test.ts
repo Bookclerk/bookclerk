@@ -10,7 +10,7 @@ import { PluginError } from "./sdk.ts";
 import { FakeS3 } from "./fake-s3.ts";
 
 const { credentialChain, containerCredentialsUrl, REFRESH_BEFORE_MS } =
-  await import("../src/credentials.ts");
+  await import("@bookclerk/bucket-store/aws-credentials");
 
 let s3: FakeS3;
 
@@ -39,6 +39,7 @@ function inputs(
     hostEnv: over.hostEnv ?? {},
     hostFiles: over.hostFiles ?? {},
     fetch: s3.fetch,
+    label: "s3 destination",
     ...(over.now === undefined ? {} : { now: over.now }),
   };
 }
@@ -233,6 +234,23 @@ test("instance metadata failures say what to set", async () => {
     fetch: () => Promise.resolve(new Response("", { status: 500 })),
   });
   await rejectsWith(refused(), "unavailable", /HTTP 500/);
+  const brokenBody = credentialChain({
+    ...inputs(),
+    fetch: (url, init) =>
+      url.endsWith("/security-credentials/")
+        ? Promise.resolve(
+            new Response(
+              new ReadableStream({
+                pull(controller) {
+                  controller.error(new Error("connection reset"));
+                },
+              }),
+              { status: 200 },
+            ),
+          )
+        : s3.fetch(url, init),
+  });
+  await rejectsWith(brokenBody(), "unavailable", /broke off \(connection reset\)/);
   throwsWith(
     () => credentialChain(inputs({ hostEnv: { AWS_EC2_METADATA_DISABLED: "TRUE" } })),
     "invalid_params",

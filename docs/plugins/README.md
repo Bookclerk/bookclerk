@@ -372,7 +372,8 @@ first-party **workerd TypeScript** guests in the same tree
 `metadata-openlibrary`, `metadata-audnexus`, `metadata-wikipedia`, `media-download`, `metadata-files`,
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
 `ingress-cloudflare-dns`, `destination-b2`, `destination-r2`, `notifier-webhook`,
-`notifier-email`, `observability-otlp`, `source-chirp`, `source-libro`,
+`notifier-email`, `observability-otlp`, `observability-cloudwatch`,
+`observability-google-cloud`, `observability-azure-monitor`, `source-chirp`, `source-libro`,
 `source-graphicaudio` and `feeds-bestsellers`). The `store` observability store
 (`observability-store`) is a native Rust guest with its own Cargo package,
 like the Audible storefront and the PostgreSQL adapter.
@@ -386,7 +387,11 @@ The workerd guests have no Cargo package:
   logo and the MIME writer), which future email providers can reuse. The
   `r2` and `s3` guests bundle too, for the S3 protocol library they share,
   `packages/bucket-store` (`@bookclerk/bucket-store`: the SigV4 signer,
-  the object store and the S3 XML readers). CI's
+  the AWS credential chain, the object store and the S3 XML readers). The
+  `cloudwatch`, `google_cloud` and `azure_monitor` observability guests
+  bundle `packages/cloud-telemetry` (`@bookclerk/cloud-telemetry`: the
+  OTLP `POST` and the OAuth token reader and cache), and `cloudwatch` the
+  signer and credential chain from `@bookclerk/bucket-store`. CI's
   `workerd_guests` check rebuilds `modules/` and fails when it differs from
   the committed copy.
 - The parsing and request planning sit apart from the network call, so the
