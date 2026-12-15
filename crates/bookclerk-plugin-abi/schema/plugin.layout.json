@@ -11742,7 +11742,7 @@
       "name": "MetadataChaptersParams",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -11767,6 +11767,16 @@
             "kind": "text"
           },
           "offset": 1
+        },
+        {
+          "name": "credential",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AccountCredential"
+          },
+          "offset": 2
         }
       ]
     },
@@ -11886,7 +11896,7 @@
       "name": "MetadataEditionsParams",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -11915,6 +11925,16 @@
             }
           },
           "offset": 1
+        },
+        {
+          "name": "credential",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AccountCredential"
+          },
+          "offset": 2
         }
       ]
     },
@@ -12466,7 +12486,7 @@
       "name": "MetadataLookupParams",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -12500,6 +12520,16 @@
             "kind": "uint32"
           },
           "offset": 0
+        },
+        {
+          "name": "credential",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AccountCredential"
+          },
+          "offset": 2
         }
       ]
     },
@@ -13152,7 +13182,7 @@
       "name": "MetadataSearchParams",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 4,
+      "pointerCount": 5,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -13200,6 +13230,16 @@
             "kind": "uint32"
           },
           "offset": 0
+        },
+        {
+          "name": "credential",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AccountCredential"
+          },
+          "offset": 4
         }
       ]
     },
