@@ -1,4 +1,4 @@
-//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `metadata_editions_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply` and `observability_hot_rows` fuzz corpora in PR CI
+//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply` and `observability_hot_rows` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -412,9 +412,9 @@ const METADATA_RECORDS_SELECTOR: u8 = 119;
 /// See [`SCAN_PAGE_SELECTOR`].
 const METADATA_CHAPTERS_SELECTOR: u8 = 122;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u8 = 128;
+const COVER_FETCH_PARAMS_SELECTOR: u8 = 132;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u8 = 131;
+const COVER_IMAGES_SELECTOR: u8 = 135;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -856,11 +856,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 208;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 212;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 209;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 213;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 210;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 214;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -4357,6 +4357,154 @@ fn metadata_editions_reply_seeds_are_current() {
         );
         let mut seed = vec![count, audio_only];
         seed.extend(encode_metadata_editions_bytes(&reply).expect("encode reply"));
+        let path = dir.join(name);
+        if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+            std::fs::write(&path, &seed).expect("write seed");
+        }
+        assert_eq!(
+            std::fs::read(&path).expect("read seed"),
+            seed,
+            "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
+            path.display()
+        );
+    }
+}
+
+#[path = "../../../fuzz/oracles/metadata_passages_reply.rs"]
+mod metadata_passages_reply_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/metadata_passages_reply.rs` with the shared
+/// oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_metadata_passages_reply_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("metadata_passages_reply") {
+        metadata_passages_reply_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no metadata_passages_reply seed");
+}
+
+/// Seeds for `metadata_passages_reply`: accepted replies for each request
+/// shape and one reply breaking each rule. Refresh with
+/// `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed I/O or encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn metadata_passages_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        encode_metadata_passages_bytes, validate_metadata_passages, MetadataPassage,
+        MetadataPassages, PassageKind, MAX_PASSAGES,
+    };
+    use metadata_passages_reply_oracle::request;
+
+    let plot = |language: &str| MetadataPassage {
+        kind: PassageKind::Plot,
+        language: language.into(),
+        text: "Ryland Grace wakes alone on a spaceship.\n\nHe cannot remember why.".into(),
+        source_url: "https://en.wikipedia.org/w/index.php?title=Project_Hail_Mary&oldid=1".into(),
+        revision: "1".into(),
+        licence: "CC-BY-SA-4.0".into(),
+        title: "Project Hail Mary".into(),
+    };
+    let with = |edit: &dyn Fn(&mut MetadataPassage)| {
+        let mut passage = plot("en");
+        edit(&mut passage);
+        MetadataPassages {
+            passages: vec![passage],
+        }
+    };
+    // (name, asked languages, reply, accepted)
+    let cases: Vec<(&str, u8, MetadataPassages, bool)> = vec![
+        ("one_plot.bin", 1, with(&|_| ()), true),
+        (
+            "two_languages.bin",
+            2,
+            MetadataPassages {
+                passages: vec![plot("en"), plot("de")],
+            },
+            true,
+        ),
+        ("empty.bin", 3, MetadataPassages::default(), true),
+        (
+            "any_language.bin",
+            0,
+            with(&|p| p.language = "ja".into()),
+            true,
+        ),
+        (
+            "unasked_language.bin",
+            1,
+            with(&|p| p.language = "fr".into()),
+            false,
+        ),
+        (
+            "bad_language_tag.bin",
+            0,
+            with(&|p| p.language = "e".into()),
+            false,
+        ),
+        (
+            "unspecified_kind.bin",
+            1,
+            with(&|p| p.kind = PassageKind::Unspecified),
+            false,
+        ),
+        ("blank_text.bin", 1, with(&|p| p.text = " \n".into()), false),
+        (
+            "control_in_text.bin",
+            1,
+            with(&|p| p.text = "a\u{0}b".into()),
+            false,
+        ),
+        (
+            "http_source.bin",
+            1,
+            with(&|p| p.source_url = "http://en.wikipedia.org/wiki/X".into()),
+            false,
+        ),
+        (
+            "empty_revision.bin",
+            1,
+            with(&|p| p.revision = String::new()),
+            false,
+        ),
+        (
+            "spaced_licence.bin",
+            1,
+            with(&|p| p.licence = "CC BY-SA".into()),
+            false,
+        ),
+        (
+            "control_in_title.bin",
+            1,
+            with(&|p| p.title = "a\tb".into()),
+            false,
+        ),
+        (
+            "too_many.bin",
+            1,
+            MetadataPassages {
+                passages: vec![plot("en"); MAX_PASSAGES + 1],
+            },
+            false,
+        ),
+    ];
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/metadata_passages_reply");
+    if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
+        std::fs::create_dir_all(&dir).expect("corpus dir");
+    }
+    for (name, count, reply, accepted) in cases {
+        assert_eq!(
+            validate_metadata_passages(&reply, &request(count)).is_ok(),
+            accepted,
+            "{name}"
+        );
+        let mut seed = vec![count];
+        seed.extend(encode_metadata_passages_bytes(&reply).expect("encode reply"));
         let path = dir.join(name);
         if std::env::var_os("UPDATE_FUZZ_SEEDS").is_some() {
             std::fs::write(&path, &seed).expect("write seed");

@@ -20,7 +20,7 @@ const {
   parseInstanceCredentials,
   parseRoleList,
   resolveProfile,
-} = await import("../src/aws-config.ts");
+} = await import("@bookclerk/bucket-store/aws-config");
 
 /** Asserts a call throws an `AwsConfigError` of `kind`. */
 function throwsKind(run: () => unknown, kind: string): void {

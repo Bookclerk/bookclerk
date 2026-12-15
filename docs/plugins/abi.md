@@ -1999,6 +1999,7 @@ The typed methods on `MetadataProvider` and `MetadataEntrypoint` are:
 | `search` | `{ title, author?, language?, marketplace?, limit? }` → `MetadataRecord[]`, most relevant first |
 | `chapters` | `{ identifiers, marketplace? }` → `MetadataChapters`: `found`, chapters in pre-order with `startMs`, `lengthMs?` and `depth` (0 for top level), `brandIntroMs?`, `brandOutroMs?`, `runtimeMs?`, and `accurate` when the offsets are exact |
 | `editions` | `{ identifiers, mediaKinds }` → `MetadataEditions`: for each identifier you place, one group `{ identifier, workIdentifiers, editions, otherIdentifiers }`, naming the work its edition belongs to (an Open Library work id), the work's other editions of the asked media kinds (empty asks for any) and the identifiers of its other editions. Leave out identifiers you do not know |
+| `passages` | `{ identifiers, languages }` → `MetadataPassages`: free-licensed text about the one work the identifiers name, such as its plot summary, best first. Each passage is `{ kind, language, text, sourceUrl, revision, licence, title }`. Answer `[]` when you know no passage |
 
 A `MetadataRecord` carries the same [book record](#book-records) fields as
 a `CatalogHit` (kinds, identifiers, credits, series, language,
@@ -2019,6 +2020,34 @@ manifest flag for the method: the host calls it and reads `unsupported`
 as no answer. The host's `edition_lookup` job calls it for the ISBNs of
 store feed entries (see
 [Store feed shelves](../internals/discovery.md#store-feed-shelves)).
+
+`passages` answers text the host embeds and then drops. The identifiers
+are one work's: its editions' ISBNs, ASINs and Open Library edition ids
+and its Open Library work id, at most `MAX_PASSAGE_IDS` (64), never
+empty. `languages` lists the library's language tags, most preferred
+first, at most `MAX_PASSAGE_LANGUAGES` (8); empty means any. Find the
+text by identifier, never by title. The host refuses a reply with more
+than `MAX_PASSAGES` (8) passages, or a passage that:
+
+- has kind `unspecified` (today the one kind is `plot`);
+- has a language that is not a tag of 2 to 35 letters, digits and `-`
+  starting with a letter, or whose primary subtag was not asked when
+  languages were asked;
+- has blank text, text over `MAX_PASSAGE_BYTES` (64 KiB), or control
+  characters other than tab and line breaks;
+- has a `sourceUrl` that is not `https://` with a host, or with white
+  space, or over `MAX_PASSAGE_FIELD_BYTES` (2,048 bytes);
+- has a blank `revision`, or one with control characters or over 2,048
+  bytes. The revision names the version of the page the text was read
+  from; another value tells the host the text changed;
+- has a `licence` that is not an SPDX-style identifier (1 to 64 letters,
+  digits, `.`, `+` and `-`), such as `CC-BY-SA-4.0`;
+- has a `title` with control characters or over 2,048 bytes.
+
+The host's `passage_lookup` job calls it for each work and keeps only
+the source of the passage it embeds (see
+[Plot summaries](../internals/discovery.md#plot-summaries)). As with
+`editions`, there is no manifest flag: `unsupported` is no answer.
 
 A provider that serves only some methods leaves the others to the base
 class, which answers typed `unsupported`. Declare the catalog hosts you

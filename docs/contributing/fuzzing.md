@@ -62,6 +62,7 @@ boundary extends it.
 | `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
 | `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
 | `metadata_editions_reply` | A metadata provider's `editions` reply: how many groups it answers against the ISBNs asked, each group's asked identifier answered once, the carriers of its editions against the media kinds asked, and how many identifiers and editions each group carries, and that edition ratings are finite | `bookclerk-plugin-abi::validate_metadata_editions` |
+| `metadata_passages_reply` | A metadata provider's `passages` reply: how many passages it carries, each one's kind, its language against the languages asked, the size and control characters of its text, its `https://` source address, revision, SPDX licence and title | `bookclerk-plugin-abi::validate_metadata_passages` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `observability_reply` | An observability destination's `logs`, `traces`, `metrics` or `dataPoints` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
@@ -609,6 +610,20 @@ only that. The others check:
   control character. An accepted reply round-trips through the codec and
   is accepted again. The shared oracle is
   `fuzz/oracles/metadata_editions_reply.rs`, replayed from
+  `bookclerk-plugin-abi`.
+- **`metadata_passages_reply`**: byte 0 picks how many of three fixed
+  languages the host asked for (`byte % 4`; none means any language),
+  and the rest is the `MetadataPassages` message. The host accepts it
+  exactly when an independent check agrees: at most `MAX_PASSAGES`
+  passages, none of kind `unspecified`, each language a tag of 2 to 35
+  letters, digits and `-` starting with a letter whose primary subtag
+  was asked (when any was), text that is not blank, at most
+  `MAX_PASSAGE_BYTES` and free of control characters but tab and line
+  breaks, an `https://` source address with a host and no white space,
+  a non-blank revision, an SPDX-style licence and a title, each field
+  within `MAX_PASSAGE_FIELD_BYTES`. An accepted reply round-trips
+  through the codec and is accepted again. The shared oracle is
+  `fuzz/oracles/metadata_passages_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration
@@ -3064,7 +3079,8 @@ same S3 protocol modules from `packages/bucket-store` (`s3-xml`, `store`,
   restatement's. A credentials reply gives the same key and expiry as an
   independent walk, or the same refusal; every key part is printable
   ASCII within its cap. Files written from random models read back
-  exactly. Readers in `src/aws-config.ts`; corpus `fuzz/aws_config/`.
+  exactly. Readers in `packages/bucket-store/src/aws-config.ts` (shared with
+  the `cloudwatch` guest); corpus `fuzz/aws_config/`.
 
 ### Storefront guests
 
@@ -3179,6 +3195,38 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   lists stay within the group cap without repeats, audio records are
   narrations whose edition id is named in the body, and the groups built
   from both answers pass the host's own `editions` checks.
+
+### Wikipedia guest
+
+The `wikipedia` metadata provider reads Wikidata and Wikipedia JSON
+inside the jailed isolate. What reaches the host is a `passages` reply
+the [`metadata_passages_reply`](#rust-boundaries) target already covers,
+so these readers guard the passages the guest returns.
+`test/fuzz.test.ts` replays the corpora and runs seeded mutation fuzzing
+(on the parsed JSON tree and on the text) in `npm test` (the
+`workerd_guests` check). `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
+run. An answer with an `error` member may only throw the guest's own
+`ProviderFailure`.
+
+- **Wikidata searches** (`itemsFromSearch` in
+  `crates/bookclerk-plugins/optional/metadata-wikipedia/src/wikipedia.ts`).
+  Corpus `fuzz/search_response/`. Oracle: at most `MAX_ITEMS` distinct
+  item ids, each `Q` and 1 to 12 digits.
+- **Wikidata Query Service ISBN answers** (`itemsFromIsbnQuery`). Corpus
+  `fuzz/isbn_query_response/`. Oracle: at most `MAX_ITEMS` distinct item
+  ids, each `Q` and 1 to 12 digits.
+- **Wikidata item reads** (`factsFromEntities`). Corpus
+  `fuzz/entities_response/`. Oracle: at most `MAX_ITEMS` items, each
+  with valid item ids for the works it is an edition of, and sitelinks
+  only in the asked languages, with titles of 1 to 255 characters free of
+  control characters and of the characters a page title cannot hold.
+- **Wikipedia article reads** (`articleFromQuery` and `passageOf`).
+  Corpus `fuzz/article_response/`. Oracle: the ABI's passage rules,
+  restated: kind `plot`, the asked language, text of 1 to
+  `MAX_PASSAGE_BYTES` that encodes to UTF-8 unchanged and holds no
+  control characters but tab and line breaks, a permanent `https://`
+  link to that language's Wikipedia, a numeric revision, the
+  `CC-BY-SA-4.0` licence and a bounded title.
 
 ### Bestseller lists guest
 
@@ -3456,6 +3504,47 @@ Standard Webhooks reference secret is joined from two parts).
   seconds; a date counts exactly when `toUTCString` prints it back
   unchanged (IMF-fixdate with the right weekday). The wait is capped at
   one hour and never negative.
+
+### Cloud observability guests
+
+The `cloudwatch`, `google_cloud` and `azure_monitor` observability
+destinations read token replies from Google's token endpoint and metadata
+server, Microsoft Entra ID and the Azure instance metadata service, all
+in the shared `packages/cloud-telemetry/src/oauth.ts`, and the start of
+long OTLP export answers in `send.ts`. The Google Cloud
+guest's `test/fuzz.test.ts`
+(`crates/bookclerk-plugins/optional/observability-google-cloud`) replays
+`fuzz/oauth_token_reply/` and `fuzz/otlp_answer_prefix/` and runs seeded mutations (edits to the JSON
+tree, byte edits and splices between seeds) in `npm test` (the
+`workerd_guests` check); `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
+run. An even byte 0 reads the rest as a successful reply, an odd one as a
+failed reply's error.
+
+- **Token replies** (`parseTokenReply`). Oracle: accepted exactly when
+  the reply is at most 64 KiB of strict UTF-8, a JSON object whose
+  `access_token` is 1 to 16,384 visible ASCII characters, whose
+  `token_type`, if present, is `Bearer` in any case, and whose
+  `expires_in`, if present, is a positive whole number or a string of 1
+  to 12 digits naming one. The expiry is the clock plus `expires_in`
+  (an hour when absent), clipped to a day.
+- **Error text** (`tokenErrorText`). Oracle: the reply's `error` (or the
+  nested `error.message`) and `error_description`, joined by a colon and a space, with
+  every character outside printable ASCII made a space, trimmed and
+  clipped to 200 characters; empty when the reply is over 64 KiB, not a
+  JSON object, or names nothing.
+- **Long export answers** (`rejectedInPrefix` in
+  `packages/cloud-telemetry/src/send.ts`, target `otlp_answer_prefix`).
+  A `2xx` answer over 64 KiB is read only that far; its rejected count is
+  read from the bytes read. Oracle: on a whole, well-formed answer the
+  count equals a strict reference reader's (the last field 1 varint of
+  the first `partial_success`), and every cut of a generated answer that
+  keeps the count reads it while every shorter cut reads none. Any input
+  gives no count or a whole number up to 2^53 - 1.
+
+The CloudWatch guest reads the AWS shared files and instance credentials
+with the `s3` guest's readers, fuzzed by its `aws_config` target. The
+Google Cloud guest's other inputs, the service account key and the
+host's export request, come from the operator and the host.
 
 ### Email notifier guest
 

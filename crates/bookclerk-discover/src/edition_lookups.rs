@@ -264,6 +264,7 @@ mod tests {
                     vec![ProviderFailure {
                         provider: "other".into(),
                         message: "unavailable".into(),
+                        retry_after: None,
                     }]
                 } else {
                     Vec::new()

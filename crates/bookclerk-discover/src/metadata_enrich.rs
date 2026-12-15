@@ -449,6 +449,7 @@ mod tests {
                     vec![ProviderFailure {
                         provider: "broken".into(),
                         message: "down".into(),
+                        retry_after: None,
                     }]
                 } else {
                     Vec::new()
