@@ -21,11 +21,14 @@ pub enum Table {
     Spans,
     /// Metric data points: `metrics`.
     Metrics,
+    /// Plugins' custom data points as written: `data_points`. Each
+    /// dataset is also queried by its own name, as a view of its rows.
+    DataPoints,
 }
 
 impl Table {
     /// Every table, in the order the store pages them out.
-    pub const ALL: [Self; 3] = [Self::Logs, Self::Spans, Self::Metrics];
+    pub const ALL: [Self; 4] = [Self::Logs, Self::Spans, Self::Metrics, Self::DataPoints];
 
     /// The table's name in SQL and its folder in the bucket.
     #[must_use]
@@ -34,6 +37,7 @@ impl Table {
             Self::Logs => "logs",
             Self::Spans => "spans",
             Self::Metrics => "metrics",
+            Self::DataPoints => "data_points",
         }
     }
 
@@ -50,7 +54,7 @@ impl Table {
     #[must_use]
     pub fn time_column(self) -> &'static str {
         match self {
-            Self::Logs | Self::Metrics => "time",
+            Self::Logs | Self::Metrics | Self::DataPoints => "time",
             Self::Spans => "start_time",
         }
     }
@@ -59,18 +63,20 @@ impl Table {
     #[must_use]
     pub fn schema(self) -> SchemaRef {
         /// One schema per table, built on first use.
-        static SCHEMAS: OnceLock<[SchemaRef; 3]> = OnceLock::new();
+        static SCHEMAS: OnceLock<[SchemaRef; 4]> = OnceLock::new();
         let schemas = SCHEMAS.get_or_init(|| {
             [
                 Arc::new(logs_schema()),
                 Arc::new(spans_schema()),
                 Arc::new(metrics_schema()),
+                Arc::new(data_points_schema()),
             ]
         });
         match self {
             Self::Logs => Arc::clone(&schemas[0]),
             Self::Spans => Arc::clone(&schemas[1]),
             Self::Metrics => Arc::clone(&schemas[2]),
+            Self::DataPoints => Arc::clone(&schemas[3]),
         }
     }
 }
@@ -147,6 +153,28 @@ fn metrics_schema() -> Schema {
         Field::new("monotonic", DataType::Boolean, true),
         text("temporality", true),
     ];
+    fields.extend(origin_fields());
+    Schema::new(fields)
+}
+
+/// The `blob<N>` and `double<N>` columns `data_points` carries: as many as
+/// one point may hold.
+pub const DATA_POINT_COLUMNS: usize = 20;
+
+/// Schema of `data_points`: Workers Analytics Engine's columns, `index1`,
+/// `blob1` to `blob20`, `double1` to `double20` and `_sample_interval`,
+/// after the time and the dataset.
+fn data_points_schema() -> Schema {
+    let mut fields = vec![
+        timestamp("time", false),
+        text("dataset", false),
+        text("index1", true),
+    ];
+    fields.extend((1..=DATA_POINT_COLUMNS).map(|n| text(&format!("blob{n}"), true)));
+    fields.extend(
+        (1..=DATA_POINT_COLUMNS).map(|n| Field::new(format!("double{n}"), DataType::Float64, true)),
+    );
+    fields.push(Field::new("_sample_interval", DataType::UInt32, false));
     fields.extend(origin_fields());
     Schema::new(fields)
 }

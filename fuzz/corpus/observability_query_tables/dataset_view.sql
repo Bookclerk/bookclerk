@@ -1,0 +1,1 @@
+SELECT blob1, SUM(_sample_interval * double1) FROM downloads GROUP BY blob1

@@ -114,7 +114,8 @@ pub use sockets::{
 pub use bookclerk_plugin_abi::ai;
 pub use bookclerk_plugin_abi::metrics_datasets;
 pub use bookclerk_plugin_abi::observability::{
-    EXTRA_ROWS_REFUSED, HOT_ROWS_AFTER_PREFIX, MAX_OBSERVABILITY_QUERY_COLUMN_BYTES,
+    DATA_POINT_EVENT, EXTRA_ROWS_REFUSED, HOT_ROWS_AFTER_PREFIX,
+    MAX_OBSERVABILITY_QUERY_COLUMN_BYTES,
 };
 pub use bookclerk_plugin_abi::provision;
 pub use bookclerk_plugin_abi::sign_in;

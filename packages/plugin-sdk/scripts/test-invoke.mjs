@@ -707,6 +707,11 @@ class ObservabilityDestination extends ObservabilityDestinationEntrypoint {
     return observabilityOutcome.ok();
   }
 
+  async dataPoints(batch) {
+    calls.observabilityDataPoints = batch;
+    return observabilityOutcome.ok();
+  }
+
   async query(request) {
     if (request.sql === "refuse") throw new PluginError("invalid_params", "only SELECT");
     return {
@@ -2913,6 +2918,21 @@ const jobParams = (commandType) => ({
   );
   assert.equal(traces.kind, "err");
   assert.equal(traces.value.code, "unsupported");
+
+  // A store's data points reach its `dataPoints` handler.
+  const points = decodeReply(
+    await invoke(
+      "ObservabilityDestination",
+      "dataPoints",
+      W.ObservabilityDestinationDataPointsParamsCodec,
+      {
+        batch: { ...batch("points"), signal: "dataPoints" },
+      },
+    ),
+    W.ObservabilityDestinationDataPointsResultsCodec,
+  );
+  assert.deepEqual(points, { kind: "ok", value: { kind: "ok" } });
+  assert.equal(calls.observabilityDataPoints.signal, "dataPoints");
 
   const query = async (sql, maxRows) =>
     decodeReply(

@@ -98,17 +98,12 @@ pub(crate) struct FanOut {
     pub(crate) rows_from: Vec<String>,
 }
 
-/// The tables a query's SQL may read: each of `logs`, `spans` and
-/// `metrics` it names as a word (case ignored). Naming one too many only
-/// asks for rows the query then ignores.
+/// The store tables a query's SQL reads, so other replicas send their
+/// unwritten rows of just those (see
+/// [`bookclerk_observability::query_tables::store_tables_read`]).
 pub(crate) fn tables_named(sql: &str) -> Vec<String> {
-    let words: BTreeSet<String> = sql
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .map(str::to_ascii_lowercase)
-        .collect();
-    bookclerk_plugin_abi::observability::OBSERVABILITY_STORE_TABLES
+    bookclerk_observability::query_tables::store_tables_read(sql)
         .into_iter()
-        .filter(|table| words.contains(*table))
         .map(str::to_string)
         .collect()
 }
@@ -586,16 +581,11 @@ mod tests {
     }
 
     #[test]
-    fn tables_are_the_words_a_query_names() {
+    fn tables_are_the_ones_a_query_reads() {
         assert_eq!(
-            tables_named("SELECT * FROM Logs l JOIN spans s ON l.trace_id = s.trace_id"),
-            ["logs", "spans"]
+            tables_named("SELECT * FROM logs, downloads WHERE a IN (1, 2)"),
+            ["logs", "data_points"]
         );
-        assert_eq!(
-            tables_named("SELECT count(*) FROM \"metrics\""),
-            ["metrics"]
-        );
-        assert!(tables_named("SELECT 1 FROM logsx").is_empty());
     }
 
     #[tokio::test]

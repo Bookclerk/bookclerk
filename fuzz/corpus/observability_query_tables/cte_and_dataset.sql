@@ -1,0 +1,1 @@
+WITH x AS (SELECT * FROM metrics) SELECT * FROM x JOIN errors e ON true
