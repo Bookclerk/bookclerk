@@ -255,15 +255,16 @@ export function parseClerkCallback(search: string): ClerkCallback | null {
 }
 
 /**
- * Whether a failed callback may be sent again with the same code: only
- * when the request got no answer, so the daemon may still hold the
- * sign-in. Every answer from the daemon ends the pending sign-in.
+ * Whether a failed callback may be sent again with the same code: when
+ * the request got no answer, or the daemon could not check the session
+ * yet (`session_check_unavailable`, answered before the callback runs),
+ * so the daemon still holds the sign-in. Every other answer ends it.
  *
  * @param error - What the callback request threw.
  * @returns True when Try again can help.
  */
 export function clerkCallbackRetryable(error: unknown): boolean {
-  return !(error instanceof ApiError);
+  return !(error instanceof ApiError) || error.code === "session_check_unavailable";
 }
 
 /**

@@ -2775,9 +2775,10 @@ queue order; Discover personalizes the feed (including wishlist items).
 
 ### Picks from linked installs
 
-A person bound on linked installs (a branch and its library, or a
-library card's clerk and its library) gets the other side's Discover
-picks too ([ADR](../adr/person-state.md#linked-recommendations)). The
+A person bound on linked installs (a branch and its library, a branch
+patron's [patron link](../server/sign-in.md#patron-links) and the
+library, or a library card's clerk and its library) gets the other
+side's Discover picks too ([ADR](../adr/person-state.md#linked-recommendations)). The
 dialing side trades stored feeds at most once every 30 minutes per link
 (`person_links.feed_at`), and `bookclerk_discover::linked_feed_for`
 builds what it sends: the person's stored feed as it stands, flattened

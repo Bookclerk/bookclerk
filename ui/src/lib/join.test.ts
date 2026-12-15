@@ -69,6 +69,12 @@ describe("join pages", () => {
     expect(joinPage("/clerk/callback/")).toBe("clerk-callback");
     expect(isConsentPage("clerk-callback")).toBe(false);
   });
+
+  it("include a patron's linked-library callback", () => {
+    expect(isAppPath("/linked-libraries/callback")).toBe(true);
+    expect(joinPage("/linked-libraries/callback/")).toBe("link-callback");
+    expect(isConsentPage("link-callback")).toBe(false);
+  });
 });
 
 describe("approve return", () => {
@@ -88,6 +94,10 @@ describe("approve return", () => {
     expect(takeApproveReturn()).toBe("/join/approve?client_id=bookclerk-branch");
     rememberApproveReturn("/clerk/approve/?client_id=bookclerk-clerk");
     expect(takeApproveReturn()).toBe("/clerk/approve/?client_id=bookclerk-clerk");
+    rememberApproveReturn("/linked-libraries/callback?code=c&state=s");
+    expect(takeApproveReturn()).toBe("/linked-libraries/callback?code=c&state=s");
+    rememberApproveReturn("/linked-libraries/callbacks?code=c");
+    expect(takeApproveReturn()).toBeNull();
     rememberApproveReturn("/clerk/approver?client_id=bookclerk-clerk");
     expect(takeApproveReturn()).toBeNull();
     rememberApproveReturn("/settings?x=1");

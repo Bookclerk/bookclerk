@@ -39,6 +39,13 @@
 //! card that no longer names that person closes the socket. Nothing on it
 //! claims work, names a node, or reads another person's books.
 //!
+//! **Patron links.** A branch patron's link
+//! ([`bookclerk_node_proto::PERSON_SYNC_SCOPE`]) is admitted the same way
+//! and serves only that person's own state: `person.push`, `person.pull`
+//! and `discover.feed` are answered as for a card, while `books` and
+//! `copy.grant` get `error` `out_of_scope`. A card checked again with
+//! another scope closes the socket as one naming another person does.
+//!
 //! The card is checked again every [`crate::live::REAUTH_INTERVAL`]: an
 //! ended, expired or disabled card, or one that now names another person,
 //! closes the socket with [`CLOSE_UNAUTHORIZED`]. The daemon pings every
@@ -61,8 +68,8 @@ use bookclerk_library::control_plane::{
     changed_topics, person_books_page, CopyListing, LiveTopic, OpenedCopy,
 };
 use bookclerk_node_proto::{
-    parse_clerk_frame, ClerkFrame, ClerkSocketError, ClerkTopic, LibraryFrame, CLERK_CONNECT_PATH,
-    CLERK_SUBPROTOCOL, MAX_CLERK_FRAME_BYTES,
+    parse_clerk_frame, ClerkFrame, ClerkScope, ClerkSocketError, ClerkTopic, LibraryFrame,
+    CLERK_CONNECT_PATH, CLERK_SUBPROTOCOL, MAX_CLERK_FRAME_BYTES,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use serde_json::json;
@@ -155,8 +162,8 @@ pub async fn get_clerk_connect(State(state): State<Arc<AppState>>, request: Requ
     let Some(token) = token else {
         return refusal(StatusCode::UNAUTHORIZED, "unauthorized");
     };
-    let person = match resolve_card(&state, &token, CLERK_CONNECT_PATH).await {
-        CardLookup::Person(user_id) => user_id,
+    let (person, scope) = match resolve_card(&state, &token, CLERK_CONNECT_PATH).await {
+        CardLookup::Person(user_id, scope) => (user_id, scope),
         CardLookup::SignedOut => return refusal(StatusCode::UNAUTHORIZED, "unauthorized"),
         CardLookup::Unavailable => return crate::auth::session_check_unavailable(),
         CardLookup::Refused(denied) => return denied,
@@ -186,10 +193,9 @@ pub async fn get_clerk_connect(State(state): State<Arc<AppState>>, request: Requ
         .max_message_size(MAX_CLERK_FRAME_BYTES)
         .max_frame_size(MAX_CLERK_FRAME_BYTES)
         .on_upgrade(move |socket| {
-            run(state, socket, token, person, permit).instrument(bookclerk_config::root_span!(
-                "ws.connection",
-                route = "clerk"
-            ))
+            run(state, socket, token, person, scope, permit).instrument(
+                bookclerk_config::root_span!("ws.connection", route = "clerk"),
+            )
         })
 }
 
@@ -236,13 +242,22 @@ impl From<LibraryFrame> for Answer {
 /// * `state` - The library to read.
 /// * `token` - The library card.
 /// * `person` - The card's person when the socket opened.
+/// * `scope` - What the card was approved for when the socket opened: a
+///   patron link ([`ClerkScope::PersonSync`]) is answered `out_of_scope`
+///   for `books` and `copy.grant`.
 /// * `frame` - The frame's bytes.
 ///
 /// # Returns
 ///
 /// The frame to send, or `None` when the card no longer names `person`
-/// and the socket must close.
-async fn answer(state: &AppState, token: &str, person: i64, frame: &[u8]) -> Option<Answer> {
+/// with `scope` and the socket must close.
+async fn answer(
+    state: &AppState,
+    token: &str,
+    person: i64,
+    scope: ClerkScope,
+    frame: &[u8],
+) -> Option<Answer> {
     let Some(asked) = parse_clerk_frame(frame) else {
         return Some(
             LibraryFrame::Error {
@@ -253,7 +268,7 @@ async fn answer(state: &AppState, token: &str, person: i64, frame: &[u8]) -> Opt
     };
     let library = state.library_snapshot().await;
     match resolve_card_in(state, &library, token, CLERK_CONNECT_PATH).await {
-        CardLookup::Person(user_id) if user_id == person => {}
+        CardLookup::Person(user_id, now) if user_id == person && now == scope => {}
         CardLookup::Unavailable => {
             return Some(
                 LibraryFrame::Error {
@@ -262,7 +277,15 @@ async fn answer(state: &AppState, token: &str, person: i64, frame: &[u8]) -> Opt
                 .into(),
             )
         }
-        CardLookup::Person(_) | CardLookup::SignedOut | CardLookup::Refused(_) => return None,
+        CardLookup::Person(..) | CardLookup::SignedOut | CardLookup::Refused(_) => return None,
+    }
+    if !scope.allows(&asked) {
+        return Some(
+            LibraryFrame::Error {
+                code: ClerkSocketError::OutOfScope,
+            }
+            .into(),
+        );
     }
     let frame = match asked {
         ClerkFrame::Books { after } => match person_books_page(&library, person, &after).await {
@@ -323,13 +346,15 @@ where
     )
 }
 
-/// Serves one socket until it closes. `_permit` holds its place under
+/// Serves one socket until it closes, for the card's `person` with the
+/// `scope` it was approved for. `_permit` holds its place under
 /// [`MAX_CLERK_SOCKETS`].
 async fn run(
     state: Arc<AppState>,
     socket: WebSocket,
     token: Zeroizing<String>,
     person: i64,
+    scope: ClerkScope,
     _permit: OwnedSemaphorePermit,
 ) {
     let (mut tx, mut rx) = socket.split();
@@ -340,8 +365,9 @@ async fn run(
     // waiting (`person`).
     let mut person_commits = commit_signal::subscribe(CommitTopic::Person);
     let mut seen = read_revisions(&state).await;
+    let heard = scope.heard_topics();
     let hello = LibraryFrame::Hello {
-        topics: ClerkTopic::ALL.into_iter().collect(),
+        topics: heard.clone(),
     };
     if !send(&mut tx, text(&hello)).await {
         return;
@@ -382,16 +408,16 @@ async fn run(
                 // A refusal is checked once more before the socket closes,
                 // as on the live socket.
                 let mut card = resolve_card(&state, &token, CLERK_CONNECT_PATH).await;
-                if !matches!(card, CardLookup::Person(_) | CardLookup::Unavailable) {
+                if !matches!(card, CardLookup::Person(..) | CardLookup::Unavailable) {
                     tokio::time::sleep(REAUTH_RETRY_DELAY).await;
                     card = resolve_card(&state, &token, CLERK_CONNECT_PATH).await;
                 }
                 match card {
-                    CardLookup::Person(user_id) if user_id == person => {}
+                    CardLookup::Person(user_id, now) if user_id == person && now == scope => {}
                     // The library could not say: keep the socket and check
                     // again on the next tick.
                     CardLookup::Unavailable => {}
-                    CardLookup::Person(_) | CardLookup::SignedOut | CardLookup::Refused(_) => {
+                    CardLookup::Person(..) | CardLookup::SignedOut | CardLookup::Refused(_) => {
                         let _ = send(&mut tx, close(CLOSE_UNAUTHORIZED, "signed out")).await;
                         return;
                     }
@@ -412,7 +438,7 @@ async fn run(
                 match incoming {
                     Some(Ok(Message::Text(frame))) => {
                         last_heard = tokio::time::Instant::now();
-                        let Some(reply) = answer(&state, &token, person, frame.as_bytes()).await
+                        let Some(reply) = answer(&state, &token, person, scope, frame.as_bytes()).await
                         else {
                             let _ = send(&mut tx, close(CLOSE_UNAUTHORIZED, "signed out")).await;
                             return;
@@ -435,7 +461,11 @@ async fn run(
                 }
             }
         };
-        let topics: BTreeSet<ClerkTopic> = changed.into_iter().filter_map(clerk_topic).collect();
+        let topics: BTreeSet<ClerkTopic> = changed
+            .into_iter()
+            .filter_map(clerk_topic)
+            .filter(|topic| heard.contains(topic))
+            .collect();
         if topics.is_empty() {
             continue;
         }

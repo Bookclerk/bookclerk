@@ -613,13 +613,8 @@ impl LibraryStore {
             batch::exec(
                 "INSERT INTO person_outbox (link_id, user_id, kind, record_key, created_at) \
                  SELECT ?, user_id, kind, record_key, ? FROM person_records \
-                 WHERE user_id = ? AND via_link <> ?",
-                vec![
-                    batch::text(link_id),
-                    batch::text(&now),
-                    batch::int(user_id),
-                    batch::text(link_id),
-                ],
+                 WHERE user_id = ?",
+                vec![batch::text(link_id), batch::text(&now), batch::int(user_id)],
             ),
         ];
         let mut statements = statements;
@@ -2270,6 +2265,88 @@ impl LibraryStore {
                 .await?;
         }
         Ok(rows.len())
+    }
+
+    /// Queues every record of `user_id` on `link_id` again, including the
+    /// ones that came over the link itself and the ones queued already.
+    ///
+    /// For a clerk that pulls from the start (cursor 0): a new patron link
+    /// of a branch may reuse the link of an earlier patron of the same
+    /// branch, who already took and confirmed what was queued, and who
+    /// may have sent some of the person's records itself. The new rows
+    /// come after every row the earlier patron can have been sent, so a
+    /// confirmation of theirs still on its way takes none of them; a
+    /// record that arrives twice is dropped as not newer.
+    ///
+    /// # Returns
+    ///
+    /// How many records were queued.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn replay_person_link(&self, link_id: &str, user_id: i64) -> Result<u64> {
+        let statements = vec![batch::exec(
+            "INSERT INTO person_outbox (link_id, user_id, kind, record_key, created_at) \
+             SELECT ?, user_id, kind, record_key, ? FROM person_records \
+             WHERE user_id = ? \
+             AND EXISTS (SELECT 1 FROM person_links WHERE link_id = ? AND user_id = ?)",
+            vec![
+                batch::text(link_id),
+                batch::text(&now_str()),
+                batch::int(user_id),
+                batch::text(link_id),
+                batch::int(user_id),
+            ],
+        )];
+        let operation_id = format!("person-link-replay-{}", uuid::Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0))
+    }
+
+    /// Makes the links whose ids start with `prefix` due for
+    /// [`Self::reconcile_person_links`] on its next pass, so their other
+    /// side is sent every record again soon. Nothing is dropped: queued
+    /// records stay, and a record the other side already holds is dropped
+    /// there as not newer.
+    ///
+    /// Used when a person signs a new patron link in: the branch forgot
+    /// what came over the link before, and the outbox already let go of
+    /// what it confirmed then.
+    ///
+    /// # Arguments
+    ///
+    /// * `prefix` - The links' common start, such as `clerk:7:`.
+    ///
+    /// # Returns
+    ///
+    /// How many links were made due.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn reconcile_person_links_soon(&self, prefix: &str) -> Result<u64> {
+        // The ids from `prefix` up to the next prefix of the same length.
+        let mut end = prefix.to_string();
+        let Some(last) = end.pop() else {
+            return Ok(0);
+        };
+        end.push(char::from_u32(u32::from(last) + 1).unwrap_or(char::MAX));
+        let statements = vec![batch::exec(
+            "UPDATE person_links SET reconciled_at = ? WHERE link_id >= ? AND link_id < ?",
+            vec![
+                batch::text(&stamp(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)),
+                batch::text(prefix),
+                batch::text(&end),
+            ],
+        )];
+        let operation_id = format!("person-link-reconcile-soon-{}", uuid::Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0))
     }
 
     /// Queues every record of each link's person on the link again, once

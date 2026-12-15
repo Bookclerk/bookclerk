@@ -401,7 +401,11 @@ pub async fn join_with_sign_in(
             .map_err(join_failed)?;
             // The CLI runs as the operator: the person is the install's only
             // Owner, as for the connections brought along.
-            bookclerk_node_client::bind_join_person(store, None, &redeemed).await;
+            if let Some(person) =
+                bookclerk_node_client::bind_join_person(store, None, &redeemed).await
+            {
+                retire_bound_patron_link(store, &redeemed.link.parent_library_id, person).await;
+            }
             if let Some(bundle) = &redeemed.accounts {
                 report_brought_connections(keep_brought_connections(store, None, bundle).await);
             }
@@ -563,6 +567,50 @@ fn default_branch_name() -> String {
         .map(|name| name.trim().chars().take(64).collect::<String>())
         .filter(|name| bookclerk_node_proto::is_branch_name(name))
         .unwrap_or_else(|| "branch".into())
+}
+
+/// Signs out the patron link of the person the branch's own link now
+/// binds: the branch link keeps their state in step, so the patron link
+/// stops here at once, and its session at the library is ended too (when
+/// the library answers within ten seconds; otherwise it idles out there,
+/// or the patron revokes it).
+async fn retire_bound_patron_link(
+    store: &bookclerk_library::LibraryStore,
+    library_id: &str,
+    person: i64,
+) {
+    use bookclerk_library::control_plane::{
+        load_library_link, load_patron_card, load_patron_link, sign_out_patron_link,
+    };
+    let link = match load_patron_link(store, library_id, person).await {
+        Ok(Some(link)) if link.is_active() => link,
+        Ok(_) => return,
+        Err(err) => {
+            tracing::warn!(%library_id, error = %err, "could not read the bound person's patron link");
+            return;
+        }
+    };
+    // Read before the sign-out deletes the token.
+    let card = load_patron_card(store, &link).await.ok();
+    let branch = load_library_link(store, library_id).await.ok().flatten();
+    match sign_out_patron_link(store, library_id, person, &link.created_at).await {
+        Ok(Some(_)) => {}
+        // A newer link took its place: its token is not this one's to end.
+        Ok(None) => return,
+        Err(err) => {
+            tracing::warn!(%library_id, error = %err, "could not sign out the bound person's patron link");
+            return;
+        }
+    }
+    if let (Some(card), Some(branch)) = (card, branch) {
+        bookclerk_node_client::end_clerk_session(
+            library_id,
+            &branch.owner_origin,
+            branch.spki_pin.as_deref(),
+            &card,
+        )
+        .await;
+    }
 }
 
 #[cfg(test)]

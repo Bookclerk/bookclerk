@@ -43,13 +43,13 @@ use crate::entities::{
     notifications, notify_deliveries, notify_destinations, notify_inbox, notify_inbox_routes,
     notify_patron_offers, notify_patron_prefs, notify_patron_targets, notify_route_revisions,
     notify_routes, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
-    operator_sessions, patron_controls, patron_follows, patron_scope_keys, patron_scopes,
-    pending_joins, person_changes, person_held_works, person_links, person_notified_works,
-    person_outbox, person_records, playback_progress, playback_sessions, player_card_tokens,
-    player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors, plugin_deployments,
-    plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv, plugin_placements,
-    plugin_schemas, plugin_versions, plugin_webhooks, portal_identities, portal_sessions,
-    recovery_codes, recovery_notices, recovery_policy, remote_plugin_consents,
+    operator_sessions, patron_controls, patron_follows, patron_links, patron_scope_keys,
+    patron_scopes, pending_joins, person_changes, person_held_works, person_links,
+    person_notified_works, person_outbox, person_records, playback_progress, playback_sessions,
+    player_card_tokens, player_cards, player_passwords, plugin_artifacts, plugin_cron_cursors,
+    plugin_deployments, plugin_installs, plugin_instance_defaults, plugin_instances, plugin_kv,
+    plugin_placements, plugin_schemas, plugin_versions, plugin_webhooks, portal_identities,
+    portal_sessions, recovery_codes, recovery_notices, recovery_policy, remote_plugin_consents,
     resolution_conflicts, resolution_overrides, saved_filters, security_audit_events, series,
     series_entries, series_identifiers, store_listings, title_request_sources, title_requests,
     user_invites, user_preferences, user_title_state, user_work_tags, users, webauthn_challenges,
@@ -391,6 +391,7 @@ macro_rules! copied_entities {
         $each!(remote_plugin_consents);
         $each!(library_links);
         $each!(clerk_links);
+        $each!(patron_links);
         $each!(pending_joins);
         $each!(link_copy_files);
         $each!(link_imports);

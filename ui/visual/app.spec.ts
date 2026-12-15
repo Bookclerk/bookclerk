@@ -131,6 +131,18 @@ const PAGES: AppPage[] = [
   // The one page with the elevation banner: the Owner elevated to the
   // operator, on the tab where they end it.
   { name: "settings-account-elevated", viewer: "owner", path: "/settings", scenario: "elevated" },
+  // A branch patron's linked libraries: one linked, one not.
+  {
+    name: "settings-account-linked-libraries",
+    viewer: "owner",
+    path: "/settings",
+    scenario: "patron-links",
+    prepare: async (page) => {
+      const heading = page.getByRole("heading", { name: "Linked libraries" });
+      await expect(heading).toBeVisible();
+      await heading.evaluate((el) => el.scrollIntoView({ block: "start" }));
+    },
+  },
   {
     name: "settings-users",
     viewer: "owner",
@@ -338,6 +350,13 @@ const PAGES: AppPage[] = [
     viewer: "owner",
     path: "/clerk/approve?client_id=clerk&state=s1&code_challenge=c1",
   },
+  // A branch asking to link a patron's account (`person:sync`).
+  {
+    name: "patron-link-approve",
+    viewer: "owner",
+    path: "/clerk/approve?client_id=bookclerk-clerk&scope=person%3Async&state=s1&code_challenge=c1",
+    scenario: "patron-links",
+  },
   {
     name: "player-approve",
     viewer: "owner",
@@ -345,6 +364,7 @@ const PAGES: AppPage[] = [
   },
   { name: "join-callback", viewer: "operator", path: "/join/callback?code=c1&state=s1" },
   { name: "clerk-callback", viewer: "operator", path: "/clerk/callback?code=c1&state=s1" },
+  { name: "link-callback", viewer: "owner", path: "/linked-libraries/callback?code=c1&state=s1" },
   {
     name: "verify-email",
     viewer: "signed-out",

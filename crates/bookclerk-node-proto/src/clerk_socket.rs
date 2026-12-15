@@ -58,9 +58,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    copy_grant_problem, copy_granted_problem, window_page_problem, CopyFile, CopyGrantedFrame,
-    LinkedCard, PersonRecord, WindowCopy, WindowCursor, WindowWork, MAX_FRAME_BYTES,
-    MAX_LINKED_CARDS, MAX_PERSON_RECORDS,
+    copy_grant_problem, copy_granted_problem, window_page_problem, ClerkScope, CopyFile,
+    CopyGrantedFrame, LinkedCard, PersonRecord, WindowCopy, WindowCursor, WindowWork,
+    MAX_FRAME_BYTES, MAX_LINKED_CARDS, MAX_PERSON_RECORDS,
 };
 
 /// Path of the clerk socket.
@@ -160,6 +160,10 @@ pub enum ClerkSocketError {
     /// `person.push` only: a record breaks a rule of
     /// [`crate::person_records_problem`].
     Refused,
+    /// `books` or `copy.grant` over a patron link
+    /// ([`crate::PERSON_SYNC_SCOPE`]), which may exchange only the
+    /// person's own records and Discover picks.
+    OutOfScope,
 }
 
 /// A copy token as a clerk socket frame carries it: the bearer of the
@@ -239,6 +243,47 @@ impl ClerkCopy {
                 files: &self.files,
             })
         })
+    }
+}
+
+impl ClerkScope {
+    /// Whether a socket approved for this scope may ask `asked`: a library
+    /// card anything, a patron link only its person's own records and
+    /// Discover picks. Every frame is named, so a new one is placed
+    /// deliberately. A library answers a frame outside it `out_of_scope`.
+    ///
+    /// # Arguments
+    ///
+    /// * `asked` - The clerk's frame.
+    ///
+    /// # Returns
+    ///
+    /// True when the library answers it for this scope.
+    #[must_use]
+    pub fn allows(self, asked: &ClerkFrame) -> bool {
+        match self {
+            Self::Member => true,
+            Self::PersonSync => match asked {
+                ClerkFrame::PersonPush { .. }
+                | ClerkFrame::PersonPull { .. }
+                | ClerkFrame::DiscoverFeed { .. } => true,
+                ClerkFrame::Books { .. } | ClerkFrame::CopyGrant { .. } => false,
+            },
+        }
+    }
+
+    /// The topics a socket approved for this scope hears about: a library
+    /// card every topic, a patron link only its person's state.
+    ///
+    /// # Returns
+    ///
+    /// The topics its `hello` names and its `changed` frames may carry.
+    #[must_use]
+    pub fn heard_topics(self) -> BTreeSet<ClerkTopic> {
+        match self {
+            Self::Member => ClerkTopic::ALL.into_iter().collect(),
+            Self::PersonSync => BTreeSet::from([ClerkTopic::Person]),
+        }
     }
 }
 

@@ -42,7 +42,8 @@
 //!   of at most 16 strings, each 1 to 32 bytes of lowercase ASCII letters,
 //!   digits, `_` and `.`, and then carry the names `library`, `discover`
 //!   and `person` among them and nothing else. `error` parses exactly when
-//!   `code` is `invalid`, `unavailable`, `not_found` or `refused`.
+//!   `code` is `invalid`, `unavailable`, `not_found`, `refused` or
+//!   `out_of_scope`.
 //!   `person.applied` parses exactly when `applied` and `stale` are
 //!   integers from 0 to 2^32 - 1. `person.records` parses exactly when
 //!   `records` is a list of at most 500 records, `cursor` a non-negative
@@ -61,6 +62,12 @@
 //!   exactly one of them the primary audio, and only the primary audio
 //!   (track 1, when stated) and parts numbered, every one of them 1 to n
 //!   when the copy has parts.
+//! - Which scope may ask an accepted clerk frame, decided by
+//!   `ClerkScope::allows` (the library's `out_of_scope` check), follows its
+//!   wire `type`: a library card (`library:member`) any frame, a patron
+//!   link (`person:sync`) only `person.push`, `person.pull` and
+//!   `discover.feed`. A card hears the topics `library`, `discover` and
+//!   `person`, a patron link only `person`.
 //! - Every accepted frame encodes to text that parses back to the same
 //!   frame, unless the text is over the size limit (encoding writes out a
 //!   probe's defaults, so a `copy.granted` just under 1 MiB can grow past
@@ -69,8 +76,8 @@
 use std::collections::BTreeSet;
 
 use bookclerk_node_proto::{
-    parse_clerk_frame, parse_library_frame, ClerkCopy, ClerkFrame, ClerkSocketError, ClerkTopic,
-    CopyFile, CopyRole, CopyToken, LibraryFrame, LinkedCard, PersonRecord, WindowCopy,
+    parse_clerk_frame, parse_library_frame, ClerkCopy, ClerkFrame, ClerkScope, ClerkSocketError,
+    ClerkTopic, CopyFile, CopyRole, CopyToken, LibraryFrame, LinkedCard, PersonRecord, WindowCopy,
     WindowCursor, WindowWork, MAX_WINDOW_WORKS,
 };
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
@@ -111,6 +118,7 @@ pub fn check(data: &[u8]) -> bool {
         return false;
     };
     if pick % 2 == 0 {
+        check_heard_topics();
         check_clerk(frame)
     } else {
         check_library(frame)
@@ -149,8 +157,53 @@ fn check_clerk(frame: &[u8]) -> bool {
             parse_clerk_frame(frame.encode().as_bytes()),
             Some(frame.clone())
         );
+        check_scope(&frame, frame_type(frame.encode().as_bytes()).as_deref());
     }
     accepted
+}
+
+/// The `type` of an accepted clerk frame, read as untyped JSON.
+fn frame_type(frame: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(frame).ok()?;
+    value.get("type")?.as_str().map(str::to_owned)
+}
+
+/// Checks which scopes may ask an accepted frame, by its wire `type`: a
+/// library card anything; a patron link only `person.push`,
+/// `person.pull` and `discover.feed`, never `books` or `copy.grant`.
+fn check_scope(frame: &ClerkFrame, wire_type: Option<&str>) {
+    assert!(
+        wire_type.is_some(),
+        "an accepted clerk frame names its type"
+    );
+    let wire_type = wire_type.unwrap_or_default();
+    assert!(
+        ClerkScope::Member.allows(frame),
+        "a card may ask {wire_type}"
+    );
+    let patron = matches!(wire_type, "person.push" | "person.pull" | "discover.feed");
+    assert_eq!(
+        ClerkScope::PersonSync.allows(frame),
+        patron,
+        "a patron link asking {wire_type}"
+    );
+}
+
+/// Checks the topics each scope hears: a library card every topic, a
+/// patron link only `person`.
+fn check_heard_topics() {
+    let names = |scope: ClerkScope| -> BTreeSet<&'static str> {
+        scope
+            .heard_topics()
+            .into_iter()
+            .map(ClerkTopic::as_str)
+            .collect()
+    };
+    assert_eq!(
+        names(ClerkScope::Member),
+        BTreeSet::from(["library", "discover", "person"])
+    );
+    assert_eq!(names(ClerkScope::PersonSync), BTreeSet::from(["person"]));
 }
 
 /// The records list of a person frame, read from the frame's own bytes
@@ -543,6 +596,9 @@ fn check_library(frame: &[u8]) -> bool {
                 }),
                 Some("refused") => Some(LibraryFrame::Error {
                     code: ClerkSocketError::Refused,
+                }),
+                Some("out_of_scope") => Some(LibraryFrame::Error {
+                    code: ClerkSocketError::OutOfScope,
                 }),
                 _ => None,
             };

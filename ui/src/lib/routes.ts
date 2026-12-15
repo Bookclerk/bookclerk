@@ -12,6 +12,9 @@ export const JOIN_CALLBACK_PATH = "/join/callback";
 /** Where a library sends the browser back after a library card sign-in. */
 export const CLERK_CALLBACK_PATH = "/clerk/callback";
 
+/** Where a library sends a patron's browser back after they link their account on it. */
+export const LINK_CALLBACK_PATH = "/linked-libraries/callback";
+
 /** The library's consent page for a player app's browser sign-in. */
 export const PLAYER_APPROVE_PATH = "/apps/approve";
 
@@ -44,6 +47,8 @@ const APP_PATHS = new Set([
   // callback.
   CLERK_APPROVE_PATH,
   CLERK_CALLBACK_PATH,
+  // A patron linking their account on a library: this branch's callback.
+  LINK_CALLBACK_PATH,
   // A player app's browser sign-in: the library's consent page.
   PLAYER_APPROVE_PATH,
   // Mailed links that verify an email address, reset a password or
@@ -57,10 +62,11 @@ const APP_PATHS = new Set([
  * A page that sign-in flows from other installs own: a branch's consent
  * (`approve`), a clerk's consent (`clerk-approve`), the joining install's
  * callback (`callback`), this install's library card callback
- * (`clerk-callback`), or a player app's consent (`player-approve`).
+ * (`clerk-callback`), a patron's linked-library callback
+ * (`link-callback`), or a player app's consent (`player-approve`).
  */
 export type JoinPage =
-  "approve" | "clerk-approve" | "callback" | "clerk-callback" | "player-approve";
+  "approve" | "clerk-approve" | "callback" | "clerk-callback" | "link-callback" | "player-approve";
 
 /**
  * True for a consent page, which keeps its address across a sign-in.
@@ -73,11 +79,23 @@ export function isConsentPage(page: JoinPage | null): boolean {
 }
 
 /**
+ * True for a page whose address an SSO sign-in (which leaves the SPA and
+ * comes back to `/`) must bring back: a consent page, or a patron link's
+ * callback, whose code is still waiting to be redeemed.
+ *
+ * @param page - The page, from {@link joinPage}.
+ * @returns Whether its address is kept across a sign-in.
+ */
+export function keepsAddressAcrossSignIn(page: JoinPage | null): boolean {
+  return isConsentPage(page) || page === "link-callback";
+}
+
+/**
  * Which Join a library page this document is, if any.
  *
  * @param pathname - Document pathname.
  * @returns `approve`, `clerk-approve`, `callback`, `clerk-callback`,
- *   `player-approve`, or `null`.
+ *   `link-callback`, `player-approve`, or `null`.
  */
 export function joinPage(pathname: string = window.location.pathname): JoinPage | null {
   switch (normalizePathname(pathname)) {
@@ -89,6 +107,8 @@ export function joinPage(pathname: string = window.location.pathname): JoinPage 
       return "callback";
     case CLERK_CALLBACK_PATH:
       return "clerk-callback";
+    case LINK_CALLBACK_PATH:
+      return "link-callback";
     case PLAYER_APPROVE_PATH:
       return "player-approve";
     default:

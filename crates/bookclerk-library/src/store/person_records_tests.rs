@@ -1481,6 +1481,26 @@ async fn a_daily_reconcile_queues_every_record_again_under_every_profile() {
             0,
             "{name}"
         );
+        // A new patron link makes the person's links due at once; other
+        // prefixes are left alone.
+        assert_eq!(
+            branch.reconcile_person_links_soon("clerk:").await.unwrap(),
+            0,
+            "{name}"
+        );
+        assert_eq!(
+            branch
+                .reconcile_person_links_soon("library:")
+                .await
+                .unwrap(),
+            1,
+            "{name}"
+        );
+        assert_eq!(
+            branch.reconcile_person_links(now).await.unwrap(),
+            1,
+            "{name}"
+        );
         let next_day = now + chrono::Duration::hours(PERSON_RECONCILE_INTERVAL_HOURS + 1);
         assert_eq!(
             branch.reconcile_person_links(next_day).await.unwrap(),
@@ -1493,6 +1513,74 @@ async fn a_daily_reconcile_queues_every_record_again_under_every_profile() {
             .await
             .unwrap();
         assert_eq!(queued.records.len(), 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_clerk_pulling_from_the_start_is_sent_what_came_over_its_own_link_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, _) = library(profile, "B0PERSON36").await;
+        let (lib, l_user, _, _) = library(profile, "B0PERSON36").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        let link = format!("clerk:{l_user}:branch-b");
+        lib.bind_person_link(&link, l_user).await.unwrap();
+        // One patron of the branch sends a record.
+        let sent = sent_progress(&branch, b_user, &b_edition, 120_000).await;
+        deliver(&lib, "lib-l", &link, l_user, &[sent])
+            .await
+            .unwrap();
+        let first = outgoing(&lib, "lib-l", &link).await;
+        let after = first.next;
+        let echoed = lib.person_outbox_page(&link, after).await.unwrap();
+        assert!(
+            !echoed
+                .records
+                .iter()
+                .any(|r| r.record.kind() == PersonKind::Progress),
+            "{name}: not sent back over the link it came from"
+        );
+        // The daily pass leaves it out too.
+        let later =
+            chrono::Utc::now() + chrono::Duration::hours(PERSON_RECONCILE_INTERVAL_HOURS + 1);
+        lib.reconcile_person_links(later).await.unwrap();
+        let daily = lib.person_outbox_page(&link, after).await.unwrap();
+        assert!(
+            !daily
+                .records
+                .iter()
+                .any(|r| r.record.kind() == PersonKind::Progress),
+            "{name}: {daily:?}"
+        );
+        // A clerk pulling from the start is queued the record. Another
+        // patron of the same branch pulls from the start while the first
+        // one's confirmation of that page is still on its way: the second
+        // replay comes after that page.
+        lib.replay_person_link(&link, l_user).await.unwrap();
+        let seen = lib.person_outbox_page(&link, after).await.unwrap();
+        assert!(
+            seen.records
+                .iter()
+                .any(|r| r.record.kind() == PersonKind::Progress),
+            "{name}: {seen:?}"
+        );
+        assert!(
+            lib.replay_person_link(&link, l_user).await.unwrap() >= 1,
+            "{name}"
+        );
+        // The first patron's confirmation lands.
+        lib.person_outbox_page(&link, seen.next).await.unwrap();
+        let fresh = lib.person_outbox_page(&link, 0).await.unwrap();
+        assert!(
+            fresh
+                .records
+                .iter()
+                .any(|r| r.record.kind() == PersonKind::Progress),
+            "{name}: {fresh:?}"
+        );
     }
 }
 

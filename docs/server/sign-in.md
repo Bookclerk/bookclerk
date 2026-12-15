@@ -272,6 +272,7 @@ than the OS hint alone:
 | Operator cookie | `bookclerk_operator_session` (`Path=/`), also used by elevated Owners |
 | Portal cookie | `bookclerk_portal_session` (`Path=/`), the session of a first-party user |
 | Library card | A clerk's session, sent as `Authorization: Bookclerk-Clerk <token>`, never as a cookie (see [Library cards](#library-cards)) |
+| Patron link | A branch patron's `person_sync` session, sent the same way, good only for the patron's own state on the clerk socket (see [Patron links](#patron-links)) |
 | Player card | A player app's sign-in at `/player`, sent as `Authorization: Bearer <token>` or `?token=`, made from a player password or a browser approval, never the account password (see [Player apps](player-apps.md)) |
 | Config | `[daemon.auth]` |
 | Preferences | Stored in the database (`user_preferences`), not `config.toml` |
@@ -318,7 +319,7 @@ The clerk then sends `Authorization: Bookclerk-Clerk <token>`:
 - It is never a cookie, and a browser's session token is never a library
   card.
 - Each use keeps it signed in for another 90 days. Sign-out
-  (`POST /api/auth/logout`) ends it, and so does **Revoke** in the
+  (`POST /api/clerk/v1/sign-out`, or `POST /api/auth/logout`) ends it, and so does **Revoke** in the
   person's sessions or disabling the user. When the library can't end the
   card's session, sign-out answers 503 `sign_out_failed` and the card stays
   signed in.
@@ -438,6 +439,91 @@ frame within 10 seconds, and a library serves at most 512 clerk sockets at
 once (more get 503 `clerk_sockets_busy`). A frame from the clerk is at
 most 64 KiB.
 
+### Patron links
+
+A branch's link to its library binds one person on each side: the Owner
+who joined. Any other patron of the branch links their own account on the
+library with a **patron link**, so their own state follows them too
+([State that follows the person](../adr/person-state.md)).
+
+A patron link is a library card sign-in with the scope `person:sync`
+instead of `library:member`:
+
+1. On the branch, the patron opens **Settings → Account → Linked
+   libraries** and picks **Link my account** beside a library the branch
+   joined. The branch sends the browser to the library's `/oidc/authorize`
+   with `bookclerk-clerk`, the scope `person:sync`, the branch's address
+   as `clerk_name`, and the redirect `/linked-libraries/callback` on the
+   branch.
+2. The library's `/clerk/approve` signs the patron in there and asks
+   "Link your account on *branch* to *library*?". It says what syncs
+   (listening, bookmarks, finished books, ratings, tags, follows, wishes,
+   left-out works, which books the person's store accounts hold, and
+   Discover picks), that whoever runs each server can
+   read them, that the link can't show or copy books or change anything
+   else, and how to unlink.
+3. The branch redeems the code as a clerk does and seals the token
+   (`encrypted_secrets`, kind `patron_card`, keyed by the library id and
+   the patron's user id). The library lists it in the patron's sessions
+   as **Linked account**, a session of kind `person_sync`.
+
+A `person_sync` token:
+
+- Opens no HTTP route, not even the routes a library card may use. It
+  works only on the clerk socket, and `POST /api/clerk/v1/sign-out` ends
+  it.
+- On the socket, gets `hello` with only the `person` topic, and answers
+  only `person.push`, `person.pull` and `discover.feed` for its own
+  person. `books` and `copy.grant` get `error` with code `out_of_scope`.
+- Is checked again every 30 seconds like a card, and keeps working for 90
+  days after its last use.
+
+The branch keeps one clerk socket open per linked patron, to the
+library's address and pinned certificate from the branch's own link. A
+patron can't link:
+
+- a library the branch is not joined to (`409 not_linkable`);
+- a library whose branch link already binds them (the list shows it as
+  already following them);
+- a library they are linked to already (`409 already_linked`; unlink
+  first);
+- an account on the library that another patron of the branch holds a
+  live link to (a signed-out one gives way);
+- while they are disabled.
+
+A patron disabled on the branch exchanges nothing, but keeps what
+crossed until they are active again. A link whose patron the branch's own
+link comes to bind is retired, since that link now carries their state.
+
+**Unlink** first deletes the token and, on the branch, what crossed from
+the library. It then ends the link's session at the library when it can
+be reached (`library_signed_out` is true only when the library confirms
+it).
+
+A session the library still holds stays in the patron's session list
+there until it idles out or they sign it out. The library keeps the
+patron's own state there.
+
+A sign-out ends only the link it was meant for: a newer link made
+meanwhile stays, and the branch finishes any sign-out a restart cut
+short. Linking again later brings the patron's state on the library over
+anew within minutes, including what an earlier link from the same branch
+sent.
+
+The link also ends when the library revokes its session (the list then
+offers **Link again**), when the branch leaves the library, and when the
+patron is deleted.
+
+Routes on the branch, for the signed-in patron (the operator gets `403
+user_required`):
+
+| Route | Does |
+| --- | --- |
+| `GET /api/me/linked-libraries` | The libraries the branch joined, each `linked`, `signed_out`, `not_linked` or `this_branch` |
+| `POST /api/me/linked-libraries/start` `{ library_id }` | Reads the library and answers the authorize URL; the verifier stays in the daemon for 10 minutes |
+| `POST /api/me/linked-libraries/callback` `{ code, state, error? }` | Redeems the code; only the patron who started the link finishes it |
+| `POST /api/me/linked-libraries/unlink` `{ library_id }` | Unlinks; `library_signed_out` says whether the library ended its session too |
+
 ### Signing in with a library card
 
 On the clerk, the operator or an Owner signs this install in to a
@@ -517,7 +603,7 @@ answer:
 | 503 `library_busy` | The library's job queue is full. |
 
 `GET /api/config/clerk` lists the cards. `POST /api/config/clerk/sign-out`
-`{ library_id }` ends the card at the library (`POST /api/auth/logout`
+`{ library_id }` ends the card at the library (`POST /api/clerk/v1/sign-out`
 with the card) when it can be reached, then drops the card, its books
 and the library from the list. The answer's `library_signed_out` says
 whether the library ended its session too; when it is `false`, the
@@ -579,8 +665,9 @@ A branch in Settings → Library has **Use a library card instead**. See
 | Second-factor policy | `GET`/`PUT /api/auth/mfa-policy` `{ require_second_factor }` (Owner or operator reads, operator changes) |
 | Preferences | `GET`/`PATCH /api/preferences`: `default_view`, `disabled_shelves`, `theme`, `taste_chart` (subject `user:{id}`, `portal:{identity_id}` or `operator`) |
 | Portal | `/api/portal/*` (Accounts, invite claims) |
-| Library cards | `GET`/`POST /api/auth/clerk-consent` (the consent page, any signed-in user), `POST /api/clerk/v1/token` (the clerk redeems its code), `GET /api/clerk/v1/connect` (the clerk socket) |
+| Library cards | `GET`/`POST /api/auth/clerk-consent` (the consent page, any signed-in user), `POST /api/clerk/v1/token` (the clerk redeems its code), `GET /api/clerk/v1/connect` (the clerk socket), `POST /api/clerk/v1/sign-out` (ends the card or patron link sent) |
 | Library cards (clerk side) | `GET /api/config/clerk`, `POST /api/config/clerk/inspect`, `/start`, `/callback`, `/sign-out` (operator or Owner) |
+| Patron links (branch side) | `GET /api/me/linked-libraries`, `POST /api/me/linked-libraries/start`, `/callback`, `/unlink` (the signed-in patron; see [Patron links](#patron-links)) |
 
 `GET /api/auth/me` returns
 `{ authenticated, role, default_view, can_acquire, elevated, administers_nodes, impersonating?, portal?, user?, second_factor? }`:
@@ -626,6 +713,7 @@ The web app keeps the address bar in step with the screen:
 | `/cancel-recovery` | Cancel a pending recovery from the link in its notice (`?token=`; see [Recovery without a second factor](#recovery-without-a-second-factor)) |
 | `/clerk/approve` | Give a clerk a library card (see [Library cards](#library-cards)) |
 | `/clerk/callback` | Finish this install's library card sign-in (see [Signing in with a library card](#signing-in-with-a-library-card)) |
+| `/linked-libraries/callback` | Finish a patron's link to their account on a library (see [Patron links](#patron-links)) |
 
 `bookclerkd` serves `index.html` for these paths, so a hard refresh on
 `/library` loads the app instead of a 404. Assets still come from
@@ -729,9 +817,12 @@ the store unlisted and logs why.
   Owner elevation.
 - **Player apps**: player passwords for phone and car apps, each shown
   once (see [Player apps](player-apps.md)).
-- **Sessions**: browsers, desktop windows, library cards and player apps,
-  each with **Revoke**. A library card shows the name its clerk gave
-  itself; a player app shows a **Player app** badge; a desktop window shows
+- **Linked libraries** (on a branch): link or unlink your own account on
+  each library the branch joined (see [Patron links](#patron-links)).
+- **Sessions**: browsers, desktop windows, library cards, linked accounts
+  and player apps, each with **Revoke**. A library card shows the name its
+  clerk gave itself; a branch's patron link shows a **Linked account**
+  badge; a player app shows a **Player app** badge; a desktop window shows
   **Desktop app on <computer>**, and revoking it signs that window out at
   its next launch.
 

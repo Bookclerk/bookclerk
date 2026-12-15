@@ -596,6 +596,14 @@ paths = [
 
 [[test_input]]
 package = "bookclerk-node-proto"
+# The patron link body oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/patron_link_request/**",
+  "fuzz/oracles/patron_link_request.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
 # The library card answer oracle is shared with the replay test through `#[path]`.
 paths = [
   "fuzz/corpus/clerk_token_answer/**",

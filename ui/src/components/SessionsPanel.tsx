@@ -67,6 +67,9 @@ function SessionBadges({ row }: { row: ListedSession }) {
       {row.channel === "player" ? (
         <Badge className="bg-ink/10 text-ink normal-case tracking-normal">Player app</Badge>
       ) : null}
+      {row.channel === "person_sync" ? (
+        <Badge className="bg-ink/10 text-ink normal-case tracking-normal">Linked account</Badge>
+      ) : null}
       {row.elevated ? (
         <Badge className="bg-teal/15 text-ink normal-case tracking-normal">Elevated</Badge>
       ) : null}

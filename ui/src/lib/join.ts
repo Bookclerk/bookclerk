@@ -1001,6 +1001,11 @@ export interface ClerkConsentView {
   redirect_origin: string;
   /** The signed-in user the clerk would sign in as. */
   user: { id: number; display_name?: string | null };
+  /**
+   * What is asked for: `member` for a library card, `person_sync` for a
+   * branch linking the user's account (their own state only).
+   */
+  scope: "member" | "person_sync";
 }
 
 /**
@@ -1356,11 +1361,12 @@ export function joinErrorMessage(error: unknown, fallback: string): string {
 const APPROVE_RETURN = "bookclerk.joinApproveReturn";
 
 /**
- * Keeps the consent page's address (path and authorize query: no secret)
- * for the length of this tab, so an SSO sign-in that comes back to `/`
- * can return to it.
+ * Keeps the consent page's address (path and authorize query: no secret),
+ * or a patron link callback's (its code is useless without the verifier
+ * only the daemon holds), for the length of this tab, so an SSO sign-in
+ * that comes back to `/` can return to it.
  *
- * @param location - `pathname + search` of `/join/approve`.
+ * @param location - `pathname + search` of the page.
  */
 export function rememberApproveReturn(location: string): void {
   try {
@@ -1371,16 +1377,19 @@ export function rememberApproveReturn(location: string): void {
 }
 
 /**
- * Takes the remembered consent page address once, if it is one.
+ * Takes the remembered page address once, if it is one.
  *
- * @returns `/join/approve?…` or `/clerk/approve?…` (with or without a
- *   slash before the query, as {@link joinPage} accepts both), or `null`.
+ * @returns `/join/approve?…`, `/clerk/approve?…` or
+ *   `/linked-libraries/callback?…` (with or without a slash before the
+ *   query, as {@link joinPage} accepts both), or `null`.
  */
 export function takeApproveReturn(): string | null {
   try {
     const value = sessionStorage.getItem(APPROVE_RETURN);
     sessionStorage.removeItem(APPROVE_RETURN);
-    return value && /^\/(?:join|clerk)\/approve\/?\?/.test(value) ? value : null;
+    return value && /^\/(?:(?:join|clerk)\/approve|linked-libraries\/callback)\/?\?/.test(value)
+      ? value
+      : null;
   } catch {
     return null;
   }
