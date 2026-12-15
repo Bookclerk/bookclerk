@@ -1677,3 +1677,24 @@ async fn title_meta_takes_the_stored_cover_and_keeps_a_found_one() {
     );
     assert_eq!(ids.len(), 3);
 }
+
+#[test]
+fn every_identifier_scheme_has_its_wire_name() {
+    for (scheme, wire) in [
+        (IdentifierScheme::Isbn, "isbn"),
+        (IdentifierScheme::Asin, "asin"),
+        (IdentifierScheme::OpenLibraryEdition, "openlibrary_edition"),
+        (IdentifierScheme::OpenLibraryWork, "openlibrary_work"),
+    ] {
+        let json = serde_json::to_value(EditionIdentifierJson::from(EditionIdentifier {
+            scheme,
+            value: "v".into(),
+            marketplace: None,
+        }))
+        .expect("json");
+        assert_eq!(json["scheme"], wire);
+        // The wire name is the stored one.
+        assert_eq!(scheme.as_str(), wire);
+        assert!(json["marketplace"].is_null());
+    }
+}

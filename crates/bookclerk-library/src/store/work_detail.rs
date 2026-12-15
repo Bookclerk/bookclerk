@@ -471,16 +471,18 @@ impl LibraryStore {
                 });
         }
         let mut identifiers_by_edition: HashMap<String, Vec<EditionIdentifier>> = HashMap::new();
-        for row in find_chunked::<edition_identifiers::Entity, _>(self, &edition_ids, |part| {
-            edition_identifiers::Entity::find()
-                .filter(edition_identifiers::Column::EditionId.is_in(part.iter().cloned()))
-        })
-        .await?
+        let identifier_rows =
+            find_chunked::<edition_identifiers::Entity, _>(self, &edition_ids, |part| {
+                edition_identifiers::Entity::find()
+                    .filter(edition_identifiers::Column::EditionId.is_in(part.iter().cloned()))
+            })
+            .await?;
+        // The table's CHECK admits only known schemes; one this build cannot
+        // parse is left out rather than guessed.
+        for (scheme, row) in identifier_rows
+            .into_iter()
+            .filter_map(|row| Some((IdentifierScheme::parse(&row.scheme)?, row)))
         {
-            // A scheme this build does not know is left out, not guessed.
-            let Some(scheme) = IdentifierScheme::parse(&row.scheme) else {
-                continue;
-            };
             identifiers_by_edition
                 .entry(row.edition_id)
                 .or_default()
@@ -490,15 +492,10 @@ impl LibraryStore {
                     marketplace: Some(row.marketplace).filter(|m| !m.trim().is_empty()),
                 });
         }
+        // Rows come back in chunk order; the primary key makes each unique.
         for identifiers in identifiers_by_edition.values_mut() {
-            identifiers.sort_by(|a, b| {
-                (a.scheme.as_str(), &a.value, &a.marketplace).cmp(&(
-                    b.scheme.as_str(),
-                    &b.value,
-                    &b.marketplace,
-                ))
-            });
-            identifiers.dedup();
+            identifiers
+                .sort_by(|a, b| (a.scheme.as_str(), &a.value).cmp(&(b.scheme.as_str(), &b.value)));
         }
         // Stored text, so an unknown status (skipped) stays apart from no
         // acquire row at all (never acquired).
