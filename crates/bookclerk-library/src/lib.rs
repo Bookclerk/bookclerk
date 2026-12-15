@@ -17,10 +17,32 @@
     clippy::unwrap_used
 )]
 
+/// Declares crate-private modules that the `test-support` feature makes public.
+///
+/// The store's unit tests run as integration-test targets under `tests/` (so
+/// the crate's own test compile stays small). With `test-support` the modules
+/// they reach are `pub` and `#[doc(hidden)]`; without it they stay
+/// `pub(crate)`, so no product build can name them.
+macro_rules! test_visible_mod {
+    ($($(#[$attr:meta])* mod $name:ident;)*) => {$(
+        $(#[$attr])*
+        #[cfg(not(feature = "test-support"))]
+        pub(crate) mod $name;
+        $(#[$attr])*
+        #[cfg(feature = "test-support")]
+        #[doc(hidden)]
+        pub mod $name;
+    )*};
+}
+
 mod atomic_ops;
 mod atomic_txn;
 mod backend_migrate;
+#[cfg(not(feature = "test-support"))]
 mod backup;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod backup;
 mod binding_schema;
 pub mod column_read;
 pub mod commit_signal;

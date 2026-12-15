@@ -1027,7 +1027,3 @@ impl LibraryStore {
         }))
     }
 }
-
-#[cfg(test)]
-#[path = "follows_tests.rs"]
-mod tests;

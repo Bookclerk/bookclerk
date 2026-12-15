@@ -157,6 +157,21 @@ daemon. In a test build the daemon names a moved module through its test folder
 `bookclerkd_auth::auth` and adds its `tests`), so tests elsewhere in the
 daemon keep their paths.
 
+`bookclerk-library` keeps most of its store and schema tests out of its own
+unit-test build, so that compile stays small: they run as two integration-test
+targets of the same crate, `tests/store` (the store's tests) and
+`tests/schema` (host schema, migrations, configuration documents, backups and
+the SQL plan). Each target mirrors the crate's module tree. Its crate root
+re-exports the library (`pub use bookclerk_library::*;`), and a small file per
+module re-exports that module and declares its tests beside it, so a moved
+test file keeps its name, its `use super::*` and its test path
+(`store::tests::...`). The targets depend on the library with its
+`test-support` feature, which turns the crate-private modules these tests
+reach into hidden public ones (the `test_visible_mod!` list in `lib.rs`) and
+turns on the test hooks they set, gated like the daemon's on
+`cfg(any(test, feature = "test-support"))`. A test that needs a private field
+or a type no module path reaches stays in the library's unit tests.
+
 ## Files directory layout
 
 `$BOOKCLERK_FILES_DIR` (env or `--bookclerk-files`) is the unit of state.

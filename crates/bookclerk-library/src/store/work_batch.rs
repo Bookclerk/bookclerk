@@ -32,7 +32,7 @@ const CREDIT_ROLES: [&str; 4] = ["author", "host", "narrator", "publisher"];
 
 /// What one top-level work's derived rows are built from.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct WorkModel {
+pub struct WorkModel {
     /// The work's editions, listings, holdings, first authors and series.
     pub inputs: WorkRowInputs,
     /// Every author, narrator, series and publisher name of the work.

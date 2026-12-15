@@ -1436,7 +1436,3 @@ impl fmt::Display for ChapterSourceKind {
         f.write_str(self.as_str())
     }
 }
-
-#[cfg(test)]
-#[path = "chapters_tests.rs"]
-mod tests;
