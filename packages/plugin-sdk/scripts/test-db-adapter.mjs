@@ -11,7 +11,10 @@ const root = dirname(fileURLToPath(import.meta.url));
 const dist = join(root, "../dist");
 const fixture = JSON.parse(
   readFileSync(
-    join(root, "../../../crates/bookclerk-library-schema/fixtures/guest_receipt/isolate_adapter.json"),
+    join(
+      root,
+      "../../../crates/bookclerk-library-schema/fixtures/guest_receipt/isolate_adapter.json",
+    ),
     "utf8",
   ),
 );
