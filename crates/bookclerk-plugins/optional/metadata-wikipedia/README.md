@@ -21,8 +21,8 @@ and reaches only `www.wikidata.org`, `query.wikidata.org` and
   subsections, headings dropped and cut at a paragraph end at 64 KiB. A
   section under 200 characters is left out.
 - Each passage carries the revision id, a permanent link to that revision
-  and the licence (`CC-BY-SA-4.0`). The host keeps the vector, the link and
-  the revision, not the text.
+  and the licence (`CC-BY-SA-4.0`). The host keeps the text with the
+  link, revision and licence, and embeds it.
 - Requests go one after another, half a second apart, with `maxlag=5` as
   Wikimedia's API etiquette asks. HTTP 429 and 503 and the `maxlag` and
   `ratelimited` errors are reported as rate limited, with the

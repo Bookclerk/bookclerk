@@ -5,23 +5,37 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 
-/// A made sample handed over in `parts`.
-fn chunks(parts: Vec<Vec<u8>>) -> SampleChunks {
-    Box::pin(futures::stream::iter(parts.into_iter().map(Ok)))
+/// A made sample of unstated size handed over in `parts`.
+fn chunks(parts: Vec<Vec<u8>>) -> SampleCut {
+    cut_of(parts.into_iter().map(Ok).collect())
+}
+
+/// A cut of unstated size made of `parts`, failures included.
+fn cut_of(parts: Vec<Result<Vec<u8>, SampleFailure>>) -> SampleCut {
+    SampleCut {
+        len: None,
+        chunks: Box::pin(futures::stream::iter(parts)),
+    }
 }
 
 /// A sample's bytes, read to the end.
 async fn drain(body: SampleBody) -> std::io::Result<Vec<u8>> {
     match body {
         SampleBody::Whole(bytes) => Ok(bytes),
-        SampleBody::Live(mut rx) => {
-            let mut out = Vec::new();
-            while let Some(part) = rx.recv().await {
-                out.extend_from_slice(&part?);
-            }
-            Ok(out)
-        }
+        SampleBody::Live(live) => read_all(live.read(0, None)).await,
     }
+}
+
+/// Everything a live read hands out, or its error.
+async fn read_all(
+    stream: impl Stream<Item = std::io::Result<Vec<u8>>>,
+) -> std::io::Result<Vec<u8>> {
+    futures::pin_mut!(stream);
+    let mut out = Vec::new();
+    while let Some(part) = stream.next().await {
+        out.extend_from_slice(&part?);
+    }
+    Ok(out)
 }
 
 /// Whether `dir` holds a kept sample.
@@ -236,9 +250,9 @@ async fn a_failed_cut_is_answered_and_not_kept() {
     let service = SampleService::open(samples.clone()).unwrap();
     let early = service
         .sample("edition\nearly", || async {
-            let parts: Vec<Result<Vec<u8>, SampleFailure>> =
-                vec![Err(SampleFailure::Refused("not audio".into()))];
-            Ok(Box::pin(futures::stream::iter(parts)) as SampleChunks)
+            Ok(cut_of(vec![Err(SampleFailure::Refused(
+                "not audio".into(),
+            ))]))
         })
         .await;
     assert_eq!(
@@ -247,11 +261,10 @@ async fn a_failed_cut_is_answered_and_not_kept() {
     );
     let late = service
         .sample("edition\nlate", || async {
-            let parts: Vec<Result<Vec<u8>, SampleFailure>> = vec![
+            Ok(cut_of(vec![
                 Ok(vec![1; 16]),
                 Err(SampleFailure::Refused("broken frame".into())),
-            ];
-            Ok(Box::pin(futures::stream::iter(parts)) as SampleChunks)
+            ]))
         })
         .await
         .unwrap();
@@ -320,7 +333,7 @@ async fn a_sample_is_made_once_and_kept() {
         assert_eq!(matches!(body, SampleBody::Live(_)), round == 0);
         assert_eq!(drain(body).await.unwrap(), vec![1, 2, 3]);
         eventually("the sample was never kept", || {
-            service.flights.lock().unwrap().is_empty()
+            service.flights.lock().unwrap().is_empty() && service.live.lock().unwrap().is_empty()
         })
         .await;
     }
@@ -352,15 +365,97 @@ async fn a_sample_is_made_once_and_kept() {
             .await
             .unwrap();
         assert_eq!(drain(body).await.unwrap(), vec![1]);
+        eventually("the cut never ended", || {
+            detached.live.lock().unwrap().is_empty()
+        })
+        .await;
     }
     assert_eq!(made.load(Ordering::SeqCst), 2);
+}
+
+/// A sample whose size was stated is shared while it is cut: a second
+/// request reads the same cut, and a range is answered as soon as its
+/// bytes are encoded, without waiting for the rest.
+#[tokio::test]
+async fn a_sample_being_cut_is_shared_and_read_by_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = SampleService::open(dir.path().join("samples")).unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Result<Vec<u8>, SampleFailure>>();
+    tx.send(Ok(vec![0, 1])).unwrap();
+    let key = "store\nshared";
+    let first = service
+        .sample(key, || async move {
+            Ok(SampleCut {
+                len: Some(8),
+                chunks: Box::pin(futures::stream::unfold(rx, |mut rx| async move {
+                    rx.recv().await.map(|part| (part, rx))
+                })),
+            })
+        })
+        .await
+        .unwrap();
+    let SampleBody::Live(first) = first else {
+        panic!("a new sample is live");
+    };
+    assert_eq!(first.byte_len(), Some(8));
+    let second = service
+        .sample(key, || async {
+            Err(SampleFailure::Unavailable("must share the cut".into()))
+        })
+        .await
+        .unwrap();
+    let SampleBody::Live(second) = second else {
+        panic!("a sample being cut is shared");
+    };
+    assert!(Arc::ptr_eq(&first, &second));
+    // A range past what is encoded waits for its own bytes only.
+    let range = bookclerk_config::task::spawn(read_all(Arc::clone(&second).read(4, Some(2))));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert!(!range.is_finished(), "the range waits for its bytes");
+    tx.send(Ok(vec![2, 3, 4, 5])).unwrap();
+    assert_eq!(range.await.unwrap().unwrap(), vec![4, 5]);
+    tx.send(Ok(vec![6, 7])).unwrap();
+    drop(tx);
+    assert_eq!(
+        read_all(first.read(0, None)).await.unwrap(),
+        (0..8).collect::<Vec<u8>>()
+    );
+    eventually("the shared cut was never kept", || {
+        holds_a_sample(&dir.path().join("samples")) && service.live.lock().unwrap().is_empty()
+    })
+    .await;
+    let kept = service
+        .sample(key, || async {
+            Err(SampleFailure::Unavailable(
+                "must come from the cache".into(),
+            ))
+        })
+        .await
+        .unwrap();
+    assert!(matches!(kept, SampleBody::Whole(bytes) if bytes.len() == 8));
+}
+
+/// A range of a cut that fails, or ends before the range does, ends with
+/// an error.
+#[tokio::test]
+async fn a_live_range_ends_in_an_error_when_the_cut_fails() {
+    let live = Arc::new(LiveSample::new(Some(8)));
+    live.push(&[1, 2]);
+    let range = bookclerk_config::task::spawn(read_all(Arc::clone(&live).read(4, Some(4))));
+    live.end(false);
+    assert!(range.await.unwrap().is_err());
+    let short = Arc::new(LiveSample::new(Some(8)));
+    short.push(&[1, 2, 3]);
+    short.end(true);
+    assert!(read_all(Arc::clone(&short).read(0, Some(8))).await.is_err());
+    assert_eq!(read_all(short.read(1, Some(2))).await.unwrap(), vec![2, 3]);
 }
 
 #[test]
 fn the_cache_drops_the_least_recently_served_samples_first() {
     let dir = tempfile::tempdir().unwrap();
     let old = SystemTime::now() - std::time::Duration::from_secs(3600);
-    for (name, age) in [("a.mp3", 3), ("b.mp3", 2), ("c.mp3", 1)] {
+    for (name, age) in [("a.sample", 3), ("b.sample", 2), ("c.sample", 1)] {
         let path = dir.path().join(name);
         std::fs::write(&path, vec![0u8; 100]).unwrap();
         let when = old + std::time::Duration::from_secs(60 * (10 - age));
@@ -373,8 +468,64 @@ fn the_cache_drops_the_least_recently_served_samples_first() {
     }
     std::fs::write(dir.path().join(KEY_FILE), [0u8; 32]).unwrap();
     trim(dir.path(), 200);
-    assert!(!dir.path().join("a.mp3").exists());
-    assert!(dir.path().join("b.mp3").exists());
-    assert!(dir.path().join("c.mp3").exists());
+    assert!(!dir.path().join("a.sample").exists());
+    assert!(dir.path().join("b.sample").exists());
+    assert!(dir.path().join("c.sample").exists());
     assert!(dir.path().join(KEY_FILE).exists());
+}
+
+/// A read of a downloading body waits for its bytes, and a range past the
+/// end or a failed download is an error.
+#[tokio::test]
+async fn a_downloading_body_is_read_as_its_bytes_arrive() {
+    let (body, feed) = Downloading::new(8);
+    let waiting = {
+        let body = body.clone();
+        bookclerk_config::task::spawn(async move {
+            body.read_range(ByteSpan { offset: 2, len: 3 }).await
+        })
+    };
+    feed.push(&[1, 2, 3]).unwrap();
+    tokio::task::yield_now().await;
+    assert!(!waiting.is_finished());
+    feed.push(&[4, 5]).unwrap();
+    assert_eq!(waiting.await.unwrap().unwrap(), vec![3, 4, 5]);
+    feed.end(true);
+    assert_eq!(body.finished_len().await.unwrap(), 5);
+    assert!(body
+        .read_range(ByteSpan { offset: 4, len: 2 })
+        .await
+        .is_err());
+}
+
+/// A download that passes its limit, ends badly or is dropped fails the
+/// reads still waiting, and has no size.
+#[tokio::test]
+async fn a_failed_download_fails_its_readers() {
+    let (body, feed) = Downloading::new(4);
+    feed.push(&[1, 2]).unwrap();
+    assert!(feed.push(&[3, 4, 5]).is_err());
+    assert!(body
+        .read_range(ByteSpan { offset: 0, len: 4 })
+        .await
+        .is_err());
+    assert_eq!(
+        body.read_range(ByteSpan { offset: 0, len: 2 })
+            .await
+            .unwrap(),
+        vec![1, 2]
+    );
+    assert!(body.finished_len().await.is_err());
+
+    let (body, feed) = Downloading::new(4);
+    feed.push(&[1]).unwrap();
+    feed.end(false);
+    assert!(body.finished_len().await.is_err());
+
+    let (body, feed) = Downloading::new(4);
+    drop(feed);
+    assert!(body
+        .read_range(ByteSpan { offset: 0, len: 1 })
+        .await
+        .is_err());
 }

@@ -651,6 +651,15 @@ impl Integration for OnDemandIntegration {
         guest.download_media(params).await
     }
 
+    async fn stream_media(
+        &self,
+        params: bookclerk_plugin_abi::MediaDownloadParams,
+        body: tokio::sync::mpsc::Sender<bookclerk_integrations::MediaBodyEvent>,
+    ) -> bookclerk_integrations::Result<Vec<FetchedMedia>> {
+        let (guest, _busy) = self.awake().await?;
+        guest.stream_media(params, body).await
+    }
+
     fn supports_ai(&self) -> bool {
         self.identity.supports_ai
     }

@@ -55,6 +55,9 @@ symphonia = { version = "0.6", default-features = false, features = [
 ] }
 mp3lame-encoder = "0.3"
 fdk-aac = "0.8"
+# FDK-AAC's C API directly, for the peak bit rate the safe wrapper hides
+# (constant-size frames for book samples; `src/aac_enc.rs`).
+fdk-aac-sys = "0.5"
 # libopus through its safe bindings (opusic-sys underneath, bundled build):
 # the Opus decoder behind Ogg Opus input and the encoder for Opus output.
 opusic-c = { version = "1.6", default-features = false, features = ["bundled"] }

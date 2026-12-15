@@ -5080,8 +5080,9 @@ export function editionCoverUrl(editionId: string): string {
 }
 
 /**
- * Builds the authenticated URL of a short MP3 sample the daemon cuts from
- * an edition this node can play. Hearing it records no listening progress
+ * Builds the authenticated URL of a short sample the daemon cuts from an
+ * edition this node can play, in MP3 unless `?format=` names another of the
+ * offered formats. Hearing it records no listening progress
  * and does not feed recommendations; it answers 404 or 422 (`no_sample`)
  * when there is nothing here to cut from and 503 when cutting is
  * unavailable.
@@ -6142,6 +6143,20 @@ export type TitleSample = {
    * daemon; absent when an edition sample is offered or no store offers one.
    */
   sample_path?: string | null;
+  /**
+   * The formats the sample can be served in, best first, when a path is
+   * offered; the page asks for the first one its audio element can play
+   * (`?format=<name>`). Absent means only the default MP3.
+   */
+  formats?: SampleFormat[];
+};
+
+/** One format a sample can be served in (`?format=<format>`). */
+export type SampleFormat = {
+  /** The name the sample routes take, such as `opus`, `aac` or `mp3`. */
+  format: string;
+  /** The media type the route answers with, for `canPlayType`. */
+  content_type: string;
 };
 
 /**

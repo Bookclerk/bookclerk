@@ -865,9 +865,9 @@ into the work's vector:
    recorded as having no summary.
 4. Of the passages answered, the first in the most preferred language is
    embedded with the work's title, in pieces like a description. The
-   vector is stored as the work's `narrative` row. The text is dropped;
-   `work_passages` keeps the provider, language, revision, page address,
-   licence and page title, for the credit line.
+   vector is stored as the work's `narrative` row. `work_passages` keeps
+   the text with the provider, language, revision, page address, licence
+   and page title, which its licence asks to be shown beside it.
 5. A clean answer with no passage removes the work's `narrative` rows.
    A failed answer keeps a summary already found with the same model.
 6. A job runs at most 15 batches, 2 seconds apart, and stops early when

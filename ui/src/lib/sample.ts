@@ -12,6 +12,7 @@
 import {
   editionSampleUrl,
   fetchTitleSample,
+  type SampleFormat,
   type TitleMetaQuery,
   type TitleSample,
   type TitleSampleQuery,
@@ -69,20 +70,80 @@ export type FoundSample = {
 export type SampleLookup = (query: TitleSampleQuery) => Promise<TitleSample>;
 
 /**
+ * Says whether this browser can play a media type, as
+ * `HTMLMediaElement.canPlayType` does: `""`, `"maybe"` or `"probably"`.
+ */
+export type CanPlay = (contentType: string) => string;
+
+/** A format name the sample routes may take: short, lower-case letters and digits. */
+const FORMAT_NAME = /^[a-z0-9]{1,16}$/;
+
+/**
+ * Asks a detached audio element which media types it can play; outside a
+ * browser nothing is playable, so the daemon's default is used.
+ *
+ * @param contentType - The media type to test.
+ * @returns The element's answer, or `""` where there is no `Audio`.
+ */
+export function browserCanPlay(contentType: string): string {
+  if (typeof Audio === "undefined") return "";
+  return new Audio().canPlayType(contentType);
+}
+
+/**
+ * Picks the format a sample is fetched in, the way a picture's `srcset`
+ * lets the browser choose: the first offered format, best first, that the
+ * audio element says it can play. The daemon re-encodes every format at a
+ * constant bit rate, so each has an exact size and seeks by byte range.
+ *
+ * @param formats - The offered formats, best first.
+ * @param canPlay - The browser's answer for a media type.
+ * @returns The format's name, or `null` to take the daemon's default (MP3).
+ */
+export function chooseSampleFormat(
+  formats: readonly SampleFormat[] | undefined,
+  canPlay: CanPlay = browserCanPlay,
+): string | null {
+  for (const offered of formats ?? []) {
+    if (!FORMAT_NAME.test(offered.format)) continue;
+    if (canPlay(offered.content_type) !== "") return offered.format;
+  }
+  return null;
+}
+
+/**
+ * Adds the chosen format to a sample URL.
+ *
+ * @param url - The sample's same-origin URL, without a query.
+ * @param format - The chosen format, or `null` for the default.
+ * @returns The URL to load.
+ */
+function withFormat(url: string, format: string | null): string {
+  return format ? `${url}?format=${format}` : url;
+}
+
+/**
  * Reads a title-sample answer: the held edition's sample when one was
  * offered for that edition, else a same-origin store sample, else none.
- * Paths are rebuilt or checked here, never loaded as given.
+ * Paths are rebuilt or checked here, never loaded as given; the format is
+ * the first offered one the browser can play.
  *
  * @param answer - The daemon's answer.
  * @param editionId - The edition that was asked about, when any.
+ * @param canPlay - The browser's answer for a media type.
  * @returns The sample to offer, or `null`.
  */
-export function readSample(answer: TitleSample, editionId?: string | null): FoundSample | null {
+export function readSample(
+  answer: TitleSample,
+  editionId?: string | null,
+  canPlay: CanPlay = browserCanPlay,
+): FoundSample | null {
+  const format = chooseSampleFormat(answer.formats, canPlay);
   if (editionId && answer.edition_sample_path?.trim()) {
-    return { url: editionSampleUrl(editionId), kind: "edition" };
+    return { url: withFormat(editionSampleUrl(editionId), format), kind: "edition" };
   }
   const path = answer.sample_path?.trim();
-  if (path && isStoreSamplePath(path)) return { url: path, kind: "store" };
+  if (path && isStoreSamplePath(path)) return { url: withFormat(path, format), kind: "store" };
   return null;
 }
 
