@@ -28,7 +28,8 @@ use crate::node_api::uploads::{owner_destinations, OwnerDestination};
 
 /// Folder under the download cache that holds each alignment's copy while
 /// it runs; the scratch sweep clears what a crash leaves.
-pub(crate) const SCRATCH_DIR: &str = "chapter-align";
+#[doc(hidden)]
+pub const SCRATCH_DIR: &str = "chapter-align";
 
 /// Queues the alignment of `edition_id`'s chapters.
 ///
@@ -88,7 +89,8 @@ pub(crate) async fn enqueue_chapter_align(
 ///
 /// Fails when the job is cancelled, the library cannot be read, or the
 /// copy cannot be read from its destination.
-pub(crate) async fn run_chapter_align(
+#[doc(hidden)]
+pub async fn run_chapter_align(
     state: &AppState,
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,

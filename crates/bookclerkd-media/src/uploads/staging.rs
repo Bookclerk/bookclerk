@@ -27,7 +27,8 @@ pub(crate) fn root(files_dir: &Path) -> PathBuf {
 }
 
 /// The staging folder of batch `id`.
-pub(crate) fn batch_dir(files_dir: &Path, id: &IngestBatchId) -> PathBuf {
+#[doc(hidden)]
+pub fn batch_dir(files_dir: &Path, id: &IngestBatchId) -> PathBuf {
     root(files_dir).join(id.as_str())
 }
 

@@ -30,7 +30,8 @@ type ChapterError = (StatusCode, Json<ErrorMessage>);
 
 /// The chapters an edition plays.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct EditionChaptersJson {
+#[doc(hidden)]
+pub struct EditionChaptersJson {
     /// The edition.
     #[schema(example = "6c1f2e8a-4b3d-4f5e-8a9b-0c1d2e3f4a5b")]
     edition_id: String,
@@ -92,7 +93,8 @@ pub(crate) struct ChapterClaimJson {
 
 /// Every chapter claim for an edition.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct ChapterClaimsJson {
+#[doc(hidden)]
+pub struct ChapterClaimsJson {
     /// The claims, most recently changed first.
     claims: Vec<ChapterClaimJson>,
 }
@@ -263,7 +265,8 @@ async fn claim_json(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-pub(crate) async fn get_edition_chapters(
+#[doc(hidden)]
+pub async fn get_edition_chapters(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -313,7 +316,8 @@ pub(crate) async fn get_edition_chapters(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-pub(crate) async fn list_chapter_claims(
+#[doc(hidden)]
+pub async fn list_chapter_claims(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -363,7 +367,8 @@ pub(crate) async fn list_chapter_claims(
         (status = 500, description = "The chapters could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-pub(crate) async fn put_edition_chapters(
+#[doc(hidden)]
+pub async fn put_edition_chapters(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -404,7 +409,8 @@ pub(crate) async fn put_edition_chapters(
         (status = 500, description = "The edit could not be removed.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-pub(crate) async fn delete_edition_chapters(
+#[doc(hidden)]
+pub async fn delete_edition_chapters(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -439,7 +445,8 @@ pub(crate) async fn delete_edition_chapters(
         (status = 500, description = "The pin could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-pub(crate) async fn put_chapter_pin(
+#[doc(hidden)]
+pub async fn put_chapter_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -477,7 +484,8 @@ pub(crate) async fn put_chapter_pin(
         (status = 500, description = "The pin could not be removed.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-pub(crate) async fn delete_chapter_pin(
+#[doc(hidden)]
+pub async fn delete_chapter_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -495,7 +503,8 @@ pub(crate) async fn delete_chapter_pin(
 
 /// A queued chapter alignment.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct ChapterAlignJson {
+#[doc(hidden)]
+pub struct ChapterAlignJson {
     /// The `chapter_align` job that does the work; it answers through the
     /// jobs API. An alignment already queued for the edition is returned
     /// rather than a second one.
@@ -528,7 +537,8 @@ pub(crate) struct ChapterAlignJson {
         (status = 500, description = "The job could not be queued.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-pub(crate) async fn post_chapter_realign(
+#[doc(hidden)]
+pub async fn post_chapter_realign(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -584,7 +594,3 @@ pub(crate) async fn post_chapter_realign(
     tracing::info!(edition_id = %id, ?user_id, %job_id, "chapter alignment queued");
     Ok((StatusCode::ACCEPTED, Json(ChapterAlignJson { job_id })))
 }
-
-#[cfg(test)]
-#[path = "library_chapters_tests.rs"]
-mod tests;

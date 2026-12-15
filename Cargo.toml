@@ -158,6 +158,7 @@ bookclerk-tray = { path = "crates/bookclerk-tray" }
 # feature crates join this table when code first moves into them (an unused
 # entry is a Cargo warning).
 bookclerkd-core = { path = "crates/bookclerkd-core" }
+bookclerkd-media = { path = "crates/bookclerkd-media" }
 bookclerkd-works = { path = "crates/bookclerkd-works" }
 bookclerk-tls = { path = "crates/bookclerk-tls" }
 bookclerk-player-api = { path = "crates/bookclerk-player-api" }

@@ -15,7 +15,7 @@
 //!   no path and no network: mono MP3 at 64 kbit/s. The bytes served are
 //!   never the stored file's or the store's own bytes.
 //! - **Own samples.** An edition's sample starts at its second chapter when
-//!   its first is shorter than [`OPENING_MAX_MS`] (opening credits, a
+//!   its first is shorter than `OPENING_MAX_MS` (opening credits, a
 //!   store's announcement), else at its start, and runs
 //!   [`SAMPLE_LENGTH_MS`]. Anyone who may see the edition may hear it, as
 //!   with streaming; the worker reads the file from the destination one
@@ -38,7 +38,7 @@
 //!   digest of what they were cut from (for an edition, the files the
 //!   playback plan lists), so a changed file gets a new sample. The least
 //!   recently served are removed once the folder passes
-//!   [`CACHE_BUDGET_BYTES`].
+//!   `CACHE_BUDGET_BYTES`.
 
 use std::sync::Arc;
 
@@ -59,7 +59,7 @@ use crate::library_works::read_failed;
 use crate::node_api::uploads::owner_destinations;
 use crate::playback::{edition_in_scope, listener, playable_here};
 
-pub(crate) use bookclerkd_core::samples::*;
+pub use bookclerkd_core::samples::*;
 
 /// A sample as a response: a kept one whole or by range
 /// ([`mp3_response`]), a live one as it is made. A live answer has no
@@ -82,7 +82,8 @@ fn sample_response(body: SampleBody, range: Option<&HeaderValue>, cache: &'stati
 
 /// An MP3 sample as a response: whole, or the one byte range a `Range`
 /// header asks for.
-fn mp3_response(bytes: Vec<u8>, range: Option<&HeaderValue>, cache: &'static str) -> Response {
+#[doc(hidden)]
+pub fn mp3_response(bytes: Vec<u8>, range: Option<&HeaderValue>, cache: &'static str) -> Response {
     let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let range = range
         .and_then(|value| value.to_str().ok())
@@ -146,7 +147,8 @@ fn mp3_response(bytes: Vec<u8>, range: Option<&HeaderValue>, cache: &'static str
         (status = 503, description = "No confined media worker or storage is available; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-pub(crate) async fn get_edition_sample(
+#[doc(hidden)]
+pub async fn get_edition_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -245,7 +247,8 @@ async fn cut_stored(
 /// `POST /api/discover/title-sample` request: the title as title-meta
 /// sees it, and the edition this library holds of it, when it holds one.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub(crate) struct TitleSampleQuery {
+#[doc(hidden)]
+pub struct TitleSampleQuery {
     /// The title, its identifiers and the stores that list it.
     #[serde(flatten)]
     title: bookclerk_discover::TitleMetaQuery,
@@ -261,7 +264,8 @@ pub(crate) struct TitleSampleQuery {
 /// none means no sample can be played here, so the app shows no sample
 /// control.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct TitleSampleJson {
+#[doc(hidden)]
+pub struct TitleSampleJson {
     /// Same-origin path of a sample cut from the held edition
     /// (`GET /api/library/editions/{id}/sample`); present when the caller
     /// may hear that edition and this node reaches its audio.
@@ -311,7 +315,8 @@ async fn edition_sample_here(state: &AppState, headers: &HeaderMap, id: &str) ->
         (status = 400, description = "The query is malformed or too large.", body = String, content_type = "text/plain", example = json!("title, asin, or isbn is required")),
     ),
 )]
-pub(crate) async fn post_title_sample(
+#[doc(hidden)]
+pub async fn post_title_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<TitleSampleQuery>,
@@ -361,7 +366,8 @@ pub(crate) async fn post_title_sample(
         (status = 503, description = "No `mediaDownload` plugin or confined media worker is available; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-pub(crate) async fn get_store_sample(
+#[doc(hidden)]
+pub async fn get_store_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(token): AxumPath<String>,
@@ -438,7 +444,3 @@ async fn download(
     }
     Err(failure)
 }
-
-#[cfg(test)]
-#[path = "samples_tests.rs"]
-mod tests;
