@@ -3546,6 +3546,29 @@ with the `s3` guest's readers, fuzzed by its `aws_config` target. The
 Google Cloud guest's other inputs, the service account key and the
 host's export request, come from the operator and the host.
 
+### Records observability guests
+
+The `loki`, `splunk_hec`, `syslog` and `gelf` observability destinations
+read only the answers of the servers they send to; their batches come
+from the host. Loki, a GELF HTTP input and every non-`2xx` HEC answer
+are judged by status and `Retry-After` alone, in the shared
+`packages/cloud-telemetry/src/http.ts` (`httpOutcome`, whose message is
+the answer's text as one clipped line), and syslog and GELF over TCP get
+no answer. The Splunk HEC guest's `test/fuzz.test.ts`
+(`crates/bookclerk-plugins/optional/observability-splunk-hec`) replays
+`fuzz/hec_answer/` and runs seeded mutations in `npm test` (the
+`workerd_guests` check); `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
+run. Byte 0 picks the status, byte 1 the batch size less one, and the
+rest is the answer's body.
+
+- **HEC answers** (`hecOutcome`, through `httpOutcome`). Oracle: a `400`
+  whose body is a JSON object with a whole `invalid-event-number` from 1
+  to one less than the batch size is a partial success rejecting the
+  events from that one on; else a whole `code` of 9 or 23 with a status
+  of 400 or more is a retry; else `2xx` is ok, `408`, `429`, `500`,
+  `502`, `503` and `504` are retries and anything else fails. Every
+  message fits the ABI's 1 KiB and carries no control characters.
+
 ### Email notifier guest
 
 The `email` notifier reads the operator's mail server's replies, a

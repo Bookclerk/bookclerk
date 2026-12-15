@@ -461,7 +461,7 @@ entrypoints = ["observabilityDestination"]
 
 [observability]
 signals = ["logs", "traces", "metrics"]
-encoding = "otlp-protobuf"      # or "otlp-json" (the default)
+encoding = "otlp-protobuf"      # "otlp-json" (the default) or "records"
 temporality = "cumulative"      # or "delta": metrics sums and histograms
 max_batch_bytes = 491520        # 64 KiB to 480 KiB (the default)
 max_batch_records = 10000       # 1 to 100000; default 10000
@@ -475,7 +475,11 @@ store = false                   # true: a local store (see below)
   `data_points`, the [custom metric](abi.md#metrics-datasets) points as
   plugins wrote them. Each is a grant the operator approves (see
   [Plugins that receive observability data](capabilities.md#plugins-that-receive-observability-data)).
-- `encoding`: how the host encodes each batch's OTLP export request.
+- `encoding`: how the host encodes each batch: an OTLP export request in
+  `otlp-json` or `otlp-protobuf`, or `records`, one JSON document of log
+  records for a platform that does not speak OTLP (see
+  [Records batches](abi.md#records-batches)). `records` carries logs
+  only: its `signals` must be `["logs"]`, and a store may not use it.
 - `temporality`: what the plugin's platform expects for metrics, when the
   observability settings do not choose for a destination.
 - `max_batch_bytes`, `max_batch_records`: the platform's request limits;

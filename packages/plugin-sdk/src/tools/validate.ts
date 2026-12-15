@@ -1048,11 +1048,18 @@ function validateObservability(m: Manifest): void {
   if (
     table.encoding != null &&
     table.encoding !== "otlp-json" &&
-    table.encoding !== "otlp-protobuf"
+    table.encoding !== "otlp-protobuf" &&
+    table.encoding !== "records"
   ) {
     throw new Error(
-      'plugin.toml: `[observability].encoding` must be "otlp-json" or "otlp-protobuf"',
+      'plugin.toml: `[observability].encoding` must be "otlp-json", "otlp-protobuf" or "records"',
     );
+  }
+  if (
+    table.encoding === "records" &&
+    (table.store === true || signals.length !== 1 || signals[0] !== "logs")
+  ) {
+    throw new Error('plugin.toml: `encoding = "records"` carries only `logs`, and not to a store');
   }
   if (
     table.temporality != null &&
@@ -1953,15 +1960,17 @@ export function validateManifest(m: Manifest): void {
       'plugin.toml: capabilities.network.domains is only valid for runtime = "workerd" (native guests use capabilities.network.tcp for mediated connect(); omit domains)',
     );
   }
-  // `fetch` needs `domains`; a host-held `tls://` stream needs `tcp`.
+  // `fetch` needs `domains`, a host-held `tls://` stream `tcp`; a network
+  // setting names its own server.
   if (
     runtime === "workerd" &&
     network?.mode === "outbound" &&
     domains.length === 0 &&
-    (network.tcp ?? []).length === 0
+    (network.tcp ?? []).length === 0 &&
+    !(m.settings ?? []).some((setting) => (setting as { network?: unknown }).network != null)
   ) {
     throw new Error(
-      'plugin.toml: capabilities.network.domains or tcp is required when runtime = "workerd" and mode = "outbound"',
+      'plugin.toml: capabilities.network.domains, tcp or a network setting is required when runtime = "workerd" and mode = "outbound"',
     );
   }
   validateNetworkGrants(m);
