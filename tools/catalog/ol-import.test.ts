@@ -236,9 +236,9 @@ function authorsText(count: number, seed: number): string {
 
 /**
  * A works dump: works with titles, authors and subjects, plus junk lines.
- * Every fifth work has a description; works 10, 20 and 30 are copies of
- * one book (same author and title), and works 50 to 55 share an author
- * and a title too, too many to be taken for copies.
+ * Every fifth work has a description; works 10, 20 and 30 look alike
+ * (same author and title), and works 50 to 55 share an author and a
+ * title too, too many to be linked.
  *
  * @param count - Lines.
  * @param seed - PRNG seed.
@@ -296,7 +296,7 @@ async function expectedRecords(text: string): Promise<NameEntry[]> {
           kind: 5,
           cid,
         });
-      // Copies meet by author and title, ignoring case and a leading "the".
+      // Look-alikes meet by author and title, ignoring case and a leading "the".
       const same = `${r.authors.join()}|${r.title.toLowerCase().replace(/^the /, "")}`;
       sameWorks.set(same, [...(sameWorks.get(same) ?? []), cid]);
     } else if (r.type === "edition") {
@@ -307,14 +307,12 @@ async function expectedRecords(text: string): Promise<NameEntry[]> {
       if (work !== undefined) out.push({ key: recordKey(work.bytes), name: "~", kind: 4, cid });
     }
   }
-  // Two to four copies merge into the one with the lowest id.
+  // Two to four look-alikes each link to the others.
   for (const works of sameWorks.values()) {
     if (works.length < 2 || works.length > 4) continue;
-    const [keep, ...rest] = [...works].sort((a, b) => (recordKey(a) < recordKey(b) ? -1 : 1));
-    for (const dup of rest) {
-      out.push({ key: recordKey(dup), name: "~", kind: 7, cid: keep! });
-      out.push({ key: recordKey(keep!), name: "~", kind: 8, cid: dup });
-    }
+    for (const a of works)
+      for (const b of works)
+        if (a !== b) out.push({ key: recordKey(a), name: "~", kind: 7, cid: b });
   }
   // At most 64 links per work, the first in sort order.
   const links = new Map<string, number>();
@@ -515,9 +513,9 @@ describe("Open Library import", () => {
       assert.deepEqual(await publishedNames(store, set), expectedSets[set], set);
     const records = await expectedRecords(text + authors + works);
     assert.ok(records.some((e) => e.kind === 4) && records.some((e) => e.kind === 3));
-    assert.equal(records.filter((e) => e.kind === 7).length, 2, "two copies merge");
+    assert.equal(records.filter((e) => e.kind === 7).length, 6, "three look-alikes link");
     assert.ok(records.some((e) => e.kind === 5 && e.name.includes("About\\nwork")));
-    assert.ok(names.includes("duplicate works 0") && names.includes("plan works"));
+    assert.ok(names.includes("look-alike works 0") && names.includes("plan works"));
     assert.deepEqual(await publishedNames(store, "records"), records, "records");
     assert.ok(names.includes("partition records 0"));
     assert.ok(names.includes("plan sounds") && names.includes("partition names 1"));

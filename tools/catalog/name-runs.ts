@@ -32,13 +32,13 @@ export type NameSet = "names" | "sounds";
 
 /**
  * Every sorted set an import writes: the autocomplete sets, the works
- * keyed for finding duplicates (records.ts workSameKey), and the records.
+ * keyed for finding look-alikes (records.ts workSameKey), and the records.
  */
 export type RunSet = NameSet | "works" | "records";
 
 /**
  * Every set, in the order an import processes them: the works before the
- * records, because finding duplicate works adds record runs.
+ * records, because finding look-alike works adds record runs.
  */
 export const RUN_SETS: readonly RunSet[] = ["names", "sounds", "works", "records"];
 

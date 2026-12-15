@@ -17,7 +17,7 @@
 // Steps are plain functions over a Store, like ol-import.ts's.
 
 import { MERGE_BYTES, MERGE_GROUP, type Store } from "./ol-import.ts";
-import { capLinks, LINK_NAME, MAX_MERGE, RECORD_KINDS, recordKey } from "./records.ts";
+import { capLinks, LINK_NAME, MAX_LOOKALIKES, RECORD_KINDS, recordKey } from "./records.ts";
 import { NAME_LAYOUT, RECORD_LAYOUT, streamNameFiles, type NameFile } from "./name-files.ts";
 import {
   buildNameRun,
@@ -322,12 +322,13 @@ export async function namePartitionStep(
 }
 
 /**
- * One duplicate-works step: reads its part of the works set, where each
+ * One look-alike works step: reads its part of the works set, where each
  * work is keyed by its authors and normalized title, and writes one
- * record run of merge links for the groups of two to MAX_MERGE works
- * that share a key. The work with the lowest id stays; each other work
- * gets a `mergedInto` link to it, and it gets a `merged` link to each.
- * A larger group is left alone: so many works under one title and author
+ * record run of `maybeSame` links for the groups of two to MAX_LOOKALIKES
+ * works that share a key, each work linked to every other. Nothing is
+ * merged: a title is never proof of identity, so the links only flag the
+ * works for a strong identifier or a node's contribution to confirm. A
+ * larger group is left alone: so many works under one title and author
  * are more likely different books ("Poems") than copies of one.
  *
  * @param store - The bucket.
@@ -335,11 +336,11 @@ export async function namePartitionStep(
  * @param part - The works plan's part.
  * @param step - The record run's number: after every decoding step's.
  * @param partBytes - Bytes of slices held at once; PART_BYTES unless a test needs less.
- * @returns The record run's size in bytes; 0 when it found no duplicates
+ * @returns The record run's size in bytes; 0 when it found no look-alikes
  *   (then no run is written).
  * @throws Error when the plan or a slice is missing.
  */
-export async function workMergeStep(
+export async function lookalikeStep(
   store: Store,
   generation: string,
   part: number,
@@ -348,17 +349,16 @@ export async function workMergeStep(
 ): Promise<number> {
   const links: NameEntry[] = [];
   const flush = (works: Uint8Array[]): void => {
-    if (works.length < 2 || works.length > MAX_MERGE) return;
-    const [keep, ...rest] = works as [Uint8Array, ...Uint8Array[]];
-    for (const dup of rest) {
-      links.push({
-        key: recordKey(dup),
-        name: LINK_NAME,
-        kind: RECORD_KINDS.mergedInto,
-        cid: keep,
-      });
-      links.push({ key: recordKey(keep), name: LINK_NAME, kind: RECORD_KINDS.merged, cid: dup });
-    }
+    if (works.length < 2 || works.length > MAX_LOOKALIKES) return;
+    for (const work of works)
+      for (const other of works)
+        if (other !== work)
+          links.push({
+            key: recordKey(work),
+            name: LINK_NAME,
+            kind: RECORD_KINDS.maybeSame,
+            cid: other,
+          });
   };
   let key: string | undefined;
   let works: Uint8Array[] = [];

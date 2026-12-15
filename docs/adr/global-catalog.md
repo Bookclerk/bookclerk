@@ -302,7 +302,7 @@ The data behind each id sits in record files that share the autocomplete
 files' layout: one sorted set whose key is the id as 32 hex digits, whose
 name column holds the record as JSON, and whose kind is the record's kind
 (edition, work, person, a work's link to one of its editions, a work's or
-edition's description, or a merge link between duplicate works). A work
+edition's description, or a link between look-alike works). A work
 lists its editions through link entries because imported editions keep
 ids of their own, outside their work's bucket.
 
@@ -321,12 +321,14 @@ ids of their own, outside their work's bucket.
   are the first source; a description is kept whole, up to 8,000
   characters, or not at all. The records route returns it as the
   answer's `description`.
-- Open Library sometimes splits one book across several works. Works
-  with the same authors and the same normalized title meet under one key
-  in the import, and a group of two to four is merged into the one with
-  the lowest id: each copy's answer carries `mergedInto`, and the kept
-  work's `merged` lists the copies, whose editions are its too. A larger
-  group (an author's many works titled "Poems") is left alone.
+- Open Library sometimes splits one book across several works. Work
+  identity comes from strong identifiers, never from titles, so these
+  are not merged on their title. Works with the same authors and the same
+  normalized title meet under one key in the import, and in a group of
+  two to four each work's answer lists the others as `maybeSame`. A
+  shared identifier or a node's contribution (a store item that names
+  both works' ISBNs) confirms a merge later. A larger group (an author's
+  many works titled "Poems") is left alone.
 - Texts are cut to 500 characters and lists to 16 items (32
   identifiers). The whole JSON must also fit in 32 KB; a record whose text
   escapes or encodes longer has its lists halved until it does.
@@ -337,7 +339,7 @@ ids of their own, outside their work's bucket.
 - A node reads records with `POST /catalog/v1/records` and a lookup body
   whose prefixes are the first 20 bits of catalog ids. The Worker answers
   with every record under each prefix, links folded into their works'
-  `editions` (and descriptions and merge links into theirs), so like a lookup it learns a hundred or so records a node
+  `editions` (and descriptions and look-alike links into theirs), so like a lookup it learns a hundred or so records a node
   may want, not which one. Each prefix reads at most two row groups, a
   budget of its own, so its answer does not depend on the other prefixes
   in the batch. The answer's `truncated` lists any prefix whose read
@@ -470,8 +472,8 @@ editions' runs. It runs in these phases:
    autocomplete and record files (see [Name index](#name-index) and
    [Records](#records)). Before the records, the works keyed by authors
    and normalized title are merged and split into 16 parts; each part's
-   step writes a record run of merge links for the duplicate works it
-   finds, which the records' merge then reads with the decoding steps'
+   step writes a record run of `maybeSame` links for the look-alike works
+   it finds, which the records' merge then reads with the decoding steps'
    runs.
 5. **Publish.** The manifest is rewritten to name the new generation and
    list its files, then the scratch objects are deleted.

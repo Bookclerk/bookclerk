@@ -102,7 +102,7 @@ describe("records", () => {
   it("keys records by id hex and tells record kinds from name kinds", () => {
     assert.equal(recordKey(Uint8Array.of(0, 15, 255)), "000fff");
     for (const code of Object.values(RECORD_KINDS)) assert.ok(isRecordKind(code));
-    for (const code of [0, 9, 1.5, ...Object.values(NAME_KINDS)])
+    for (const code of [0, 8, 1.5, ...Object.values(NAME_KINDS)])
       assert.equal(isRecordKind(code), false, String(code));
   });
 
@@ -205,7 +205,7 @@ describe("records", () => {
     ]);
   });
 
-  it("keeps descriptions, merge links and links on the answer for their key", () => {
+  it("keeps descriptions, look-alike links and links on the answer for their key", () => {
     const work = new Uint8Array(16).fill(1);
     const copy = new Uint8Array(16).fill(3);
     const edition = new Uint8Array(16).fill(2);
@@ -215,7 +215,7 @@ describe("records", () => {
     const answers = recordAnswers([
       { key: recordKey(work), name: text!, kind: RECORD_KINDS.workDescription, cid: work },
       { key: recordKey(work), name: '{"title":"W"}', kind: RECORD_KINDS.work, cid: work },
-      { key: recordKey(work), name: LINK_NAME, kind: RECORD_KINDS.merged, cid: copy },
+      { key: recordKey(work), name: LINK_NAME, kind: RECORD_KINDS.maybeSame, cid: copy },
       { key: recordKey(edition), name: text!, kind: RECORD_KINDS.editionDescription, cid: edition },
       {
         key: recordKey(edition),
@@ -223,7 +223,7 @@ describe("records", () => {
         kind: RECORD_KINDS.editionDescription,
         cid: edition,
       },
-      { key: recordKey(copy), name: LINK_NAME, kind: RECORD_KINDS.mergedInto, cid: work },
+      { key: recordKey(copy), name: LINK_NAME, kind: RECORD_KINDS.maybeSame, cid: work },
     ]);
     const description = { text: "It was not his war.", source: "openlibrary" };
     assert.deepEqual(answers, [
@@ -232,13 +232,13 @@ describe("records", () => {
         type: "work",
         data: { title: "W" },
         description,
-        merged: [formatId({ kind: "work", bytes: copy })],
+        maybeSame: [formatId({ kind: "work", bytes: copy })],
       },
       { id: formatId({ kind: "edition", bytes: edition }), type: "edition", description },
       {
         id: formatId({ kind: "work", bytes: copy }),
         type: "work",
-        mergedInto: formatId({ kind: "work", bytes: work }),
+        maybeSame: [formatId({ kind: "work", bytes: work })],
       },
     ]);
   });

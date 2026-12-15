@@ -37,10 +37,11 @@ export const RECORD_KINDS = {
   workDescription: 5,
   /** An edition's description, keyed by the edition. */
   editionDescription: 6,
-  /** A work's link to the work it duplicates and was merged into. */
-  mergedInto: 7,
-  /** A work's link to a duplicate merged into it. */
-  merged: 8,
+  /**
+   * A work's link to another with the same authors and normalized title:
+   * possibly a copy of the same book, never merged on that alone.
+   */
+  maybeSame: 7,
 } as const;
 
 /** A record entry's kind code. */
@@ -64,17 +65,18 @@ export const RECORD_TEXT = 500;
 /** Most items of any list kept in a record. */
 export const RECORD_ITEMS = 16;
 
-/** Most works merged into one: a larger group of look-alikes is left alone. */
-export const MAX_MERGE = 4;
+/** Most works linked as look-alikes: a larger group is left alone. */
+export const MAX_LOOKALIKES = 4;
 
 /** Most authors in a work's duplicate key; a work with more has no key. */
 export const SAME_KEY_AUTHORS = 8;
 
 /**
- * The key under which duplicate works meet in the works set: the work's
+ * The key under which look-alike works meet in the works set: the work's
  * author ids sorted, then its normalized title, so two works by the same
  * people with the same title (as Open Library sometimes splits one book)
- * share it.
+ * share it. Sharing it only flags works as possibly the same: work
+ * identity comes from strong identifiers, never from titles.
  *
  * @param record - The parsed work.
  * @returns The key, or undefined for a work with no author, more than
@@ -326,7 +328,6 @@ export const RECORD_KIND_OF: Readonly<Record<RecordKindCode, CatalogKind>> = {
   5: "work",
   6: "edition",
   7: "work",
-  8: "work",
 };
 
 /** One record as the records route answers it. */
@@ -342,12 +343,10 @@ export interface RecordAnswer {
   /** Its description, when the import kept one. */
   readonly description?: DescriptionData;
   /**
-   * The work this one duplicates: a reader shows that work instead and
-   * finds this one's editions under `merged` there.
+   * Works with the same authors and normalized title: possibly the same
+   * book, until an identifier or a node's contribution shows it is.
    */
-  readonly mergedInto?: string;
-  /** Duplicate works merged into this one, whose editions are its too. */
-  readonly merged?: string[];
+  readonly maybeSame?: string[];
 }
 
 /**
@@ -358,7 +357,7 @@ export interface RecordAnswer {
  *
  * - a work's link entries become its `editions`;
  * - a description entry becomes `description`;
- * - merge links become `mergedInto` and `merged`.
+ * - look-alike links become `maybeSame`.
  *
  * @param entries - Entries in key order: id bytes, kind code and payload.
  * @returns The answers, in id order; entries whose payload is not valid
@@ -374,15 +373,14 @@ export function recordAnswers(
     data?: EditionData | WorkData | PersonData;
     editions: string[];
     description?: DescriptionData;
-    mergedInto?: string;
-    merged: string[];
+    maybeSame: string[];
   }
   const drafts = new Map<string, Draft>();
   const draft = (key: string, type: RecordAnswer["type"]): Draft => {
     const slot = `${type}:${key}`;
     let d = drafts.get(slot);
     if (d === undefined) {
-      d = { id: formatId({ kind: type, bytes: keyBytes(key) }), type, editions: [], merged: [] };
+      d = { id: formatId({ kind: type, bytes: keyBytes(key) }), type, editions: [], maybeSame: [] };
       drafts.set(slot, d);
     }
     return d;
@@ -394,11 +392,8 @@ export function recordAnswers(
       case RECORD_KINDS.editionOf:
         draft(e.key, type).editions.push(formatId({ kind: "edition", bytes: e.cid }));
         continue;
-      case RECORD_KINDS.merged:
-        draft(e.key, type).merged.push(formatId({ kind: "work", bytes: e.cid }));
-        continue;
-      case RECORD_KINDS.mergedInto:
-        draft(e.key, type).mergedInto = formatId({ kind: "work", bytes: e.cid });
+      case RECORD_KINDS.maybeSame:
+        draft(e.key, type).maybeSame.push(formatId({ kind: "work", bytes: e.cid }));
         continue;
       case RECORD_KINDS.edition:
       case RECORD_KINDS.work:
@@ -432,8 +427,7 @@ export function recordAnswers(
       ...(d.data === undefined ? {} : { data: d.data }),
       ...(d.editions.length === 0 ? {} : { editions: d.editions }),
       ...(d.description === undefined ? {} : { description: d.description }),
-      ...(d.mergedInto === undefined ? {} : { mergedInto: d.mergedInto }),
-      ...(d.merged.length === 0 ? {} : { merged: d.merged }),
+      ...(d.maybeSame.length === 0 ? {} : { maybeSame: d.maybeSame }),
     });
   return out.sort((a, b) =>
     a.id.slice(1) < b.id.slice(1) ? -1 : a.id.slice(1) > b.id.slice(1) ? 1 : 0,
@@ -447,7 +441,7 @@ export function recordAnswers(
  * @returns True for a RECORD_KINDS code.
  */
 export function isRecordKind(kind: number): kind is RecordKindCode {
-  return kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.merged && Number.isInteger(kind);
+  return kind >= RECORD_KINDS.edition && kind <= RECORD_KINDS.maybeSame && Number.isInteger(kind);
 }
 
 /**

@@ -57,7 +57,7 @@ import {
   namePlanStep,
   nameScratchPath,
   WORK_PARTITIONS,
-  workMergeStep,
+  lookalikeStep,
 } from "./name-import.ts";
 import type { NameFile } from "./name-files.ts";
 import { buildNameRun, RUN_SETS, type NameEntry, type NameSet, type RunSet } from "./name-runs.ts";
@@ -199,7 +199,7 @@ export interface StepCounts {
  * @returns The number of steps.
  */
 export function stepsNeeded(counts: StepCounts): number {
-  // The duplicate-works steps add up to WORK_PARTITIONS record runs, which
+  // The look-alike works steps add up to WORK_PARTITIONS record runs, which
   // the records' merge may need this many more groups for.
   const extraGroups = Math.ceil(WORK_PARTITIONS / MERGE_GROUP);
   const names = counts.nameGroups.reduce((n, groups, s) => {
@@ -506,7 +506,7 @@ interface LineRows {
   readonly names: NameEntry[];
   /** Its entries for the set sorted by phonetic code. */
   readonly sounds: NameEntry[];
-  /** Its entry for the set that finds duplicate works (records.ts workSameKey). */
+  /** Its entry for the set that finds look-alike works (records.ts workSameKey). */
   readonly works: NameEntry[];
   /** Its record entries (records.ts). */
   readonly records: NameEntry[];
@@ -1114,7 +1114,7 @@ export async function runImport(
     sizes.push(await step.do(`partition ${p}`, () => partitionStep(store, generation, p, merged)));
   }
   const names: Partial<Record<RunSet, NameFile[]>> = {};
-  // Record runs of the duplicate-works steps, numbered after the decoding steps'.
+  // Record runs of the look-alike works steps, numbered after the decoding steps'.
   const workRuns: number[] = [];
   for (const [s, set] of RUN_SETS.entries()) {
     const sizes = nameSizes.map((n) => n[s] ?? 0);
@@ -1139,7 +1139,7 @@ export async function runImport(
       for (let p = 0; p < parts; p++) {
         const run = runs.length + p;
         workRuns.push(
-          await step.do(`duplicate works ${p}`, () => workMergeStep(store, generation, p, run)),
+          await step.do(`look-alike works ${p}`, () => lookalikeStep(store, generation, p, run)),
         );
       }
       continue;
