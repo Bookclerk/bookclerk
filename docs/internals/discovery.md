@@ -802,7 +802,12 @@ node whose plugin serves the model. It is queued when:
   router reports a change);
 - a ranking finds that the node's model does not serve yet;
 - a ranking runs and the node has not looked for changed works for an
-  hour.
+  hour;
+- a catalog fill pools new store works. Without this, a large fill (for
+  example the first fill after a big library scan) left so many works
+  without a vector that the model no longer covered nearly all of them,
+  and the radar and search by meaning answered `embedding` until the
+  next hourly look or restart.
 
 The job walks `works` in id order, 128 at a time. Each page costs one
 read of the works, one read of their stored text hashes, and model runs

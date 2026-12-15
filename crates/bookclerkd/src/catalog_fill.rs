@@ -431,6 +431,9 @@ pub(crate) async fn run_catalog_fill(
             // it, so a long fill is covered to its end.
             if report.books > 0 {
                 crate::follows::queue_check(state, crate::follows::CHECK_DEBOUNCE).await;
+                // The pooled works need vectors before the radar and search
+                // by meaning can read the model's space again.
+                crate::embedding::embed_added_works(state).await;
             }
             library
                 .add_catalog_fill_calls(&scheme, &day, report.calls)

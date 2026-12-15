@@ -519,6 +519,28 @@ pub(crate) async fn embed_if_needed(
     }
 }
 
+/// Called when an intake added works to the library outside a scan (a
+/// catalog fill): queues the embedding of the library when this node has
+/// a model, so the new works get vectors now rather than at the next
+/// model change or hourly recheck. Without it a large fill left so many
+/// works without a vector that the model's space no longer covered
+/// nearly all of them, and the radar and search by meaning answered
+/// "embedding" until the daemon restarted. A job already waiting takes
+/// this one's place. Does nothing on a node without a model.
+///
+/// # Arguments
+///
+/// * `state` - The daemon.
+pub(crate) async fn embed_added_works(state: &AppState) {
+    let router = Arc::clone(&state.deployment_runtime().ai);
+    if ModelEmbedder::current(&router).await.is_none() {
+        return;
+    }
+    if let Err(err) = enqueue_discover_embed(state, JobTrigger::Scheduler).await {
+        tracing::warn!(error = %err, "could not queue the embedding of the added works");
+    }
+}
+
 /// Runs a `discover_embed` job: embeds every work whose vector is missing
 /// or stale with this node's model, then ranks every stored feed again
 /// when the vectors rankings read changed.
@@ -1225,6 +1247,29 @@ pub(crate) mod tests {
         let err = embedder.embed(&[String::from("Dune")]).await.unwrap_err();
         assert!(err.to_string().contains("changed while it was embedding"));
         assert!(library.work_vector_spaces().await.unwrap().is_empty());
+    }
+
+    /// Works a catalog fill added queue the embedding at once on a node
+    /// with a model, one job however many fills ask; a node without a
+    /// model queues none.
+    #[tokio::test]
+    async fn added_works_queue_the_embedding_only_with_a_model() {
+        let files = tempfile::tempdir().unwrap();
+        let (state, library) = daemon(&files, &["Dune"], None).await;
+        embed_added_works(&state).await;
+        assert_eq!(pending(&library, JobKind::DiscoverEmbed).await, 0);
+
+        let files = tempfile::tempdir().unwrap();
+        let model = FakeModel::new();
+        let (state, library) = daemon(&files, &["Dune"], Some(&model)).await;
+        let before = pending(&library, JobKind::DiscoverEmbed).await;
+        embed_added_works(&state).await;
+        embed_added_works(&state).await;
+        assert_eq!(
+            pending(&library, JobKind::DiscoverEmbed).await,
+            before.max(1),
+            "one waiting job covers every fill"
+        );
     }
 
     #[tokio::test]
