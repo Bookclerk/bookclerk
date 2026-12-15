@@ -1122,7 +1122,8 @@ impl<'a> FeedBuilder<'a> {
     /// being the wish's work when known.
     ///
     /// Two lists take turns: the titles the stores related to the wish
-    /// (their expansion of it, best score first) and the [`WISH_NEAR`]
+    /// (their expansion of it, nearest the wish first, then best score)
+    /// and the [`WISH_NEAR`]
     /// titles nearest the wish's work by meaning
     /// ([`Recommendation::wish_fits`]) that are nearer than the middle
     /// title is. A store's related titles are often mostly more by the
@@ -1139,11 +1140,6 @@ impl<'a> FeedBuilder<'a> {
                 && !self.fills_up(&k)
                 && (work.is_none() || r.work_id.as_deref() != work)
         };
-        let related = self.sorted(
-            |r| open(r) && seeded_by_wish(r, wish),
-            &|r| r.score,
-            Ties::Kept,
-        );
         let closeness = |r: &Recommendation| {
             work.and_then(|work| {
                 r.wish_fits
@@ -1152,6 +1148,11 @@ impl<'a> FeedBuilder<'a> {
                     .map(|(_, cosine)| f64::from(*cosine))
             })
         };
+        let related = self.sorted(
+            |r| open(r) && seeded_by_wish(r, wish),
+            &|r| closeness(r).unwrap_or(f64::MIN),
+            Ties::ByScore,
+        );
         let measured = self.sorted(
             |r| open(r) && closeness(r).is_some(),
             &|r| closeness(r).unwrap_or(f64::MIN),

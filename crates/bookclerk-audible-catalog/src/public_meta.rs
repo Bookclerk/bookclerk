@@ -1127,6 +1127,45 @@ pub async fn search_similar_products_at(
         .collect())
 }
 
+/// The best-selling titles filed in one Audible category node, such as a
+/// leaf genre (*Alternate History*) a title's ladder ends in.
+///
+/// # Arguments
+///
+/// * `http` - Client from [`public_http_client`].
+/// * `origin` - Catalog origin without a trailing slash
+///   ([`catalog_origin`]).
+/// * `category_id` - Audible's category node id ([`GenreRung::id`]).
+/// * `num_results` - Most titles to ask for (1 to 50).
+///
+/// # Returns
+///
+/// The titles in the store's best-seller order; none when `category_id`
+/// is blank.
+///
+/// # Errors
+///
+/// Returns an error when the request fails or the answer is not JSON.
+pub async fn search_category_bestsellers_at(
+    http: &Client,
+    origin: &str,
+    category_id: &str,
+    num_results: usize,
+) -> Result<Vec<CatalogProduct>> {
+    let category_id = category_id.trim();
+    if category_id.is_empty() {
+        return Ok(Vec::new());
+    }
+    let num = num_results.clamp(1, 50).to_string();
+    let req = http.get(format!("{origin}/1.0/catalog/products")).query(&[
+        ("category_id", category_id),
+        ("num_results", num.as_str()),
+        ("products_sort_by", "BestSellers"),
+        ("response_groups", CATALOG_RESPONSE_GROUPS),
+    ]);
+    catalog_products_from_response(req).await
+}
+
 /// The public catalog's origin for a marketplace, without a trailing slash
 /// (`https://api.audible.co.uk` for `uk`).
 ///
