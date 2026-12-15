@@ -105,6 +105,44 @@ or PostgreSQL 16+
 | Integrations framework + portal | `bookclerk-integrations` (traits / registry / portal; ABS lives in its plugin) |
 | External plugin host | `bookclerk-plugin-host` |
 | Libation migrate/export | `bookclerk-migrate` |
+| Daemon | `bookclerkd` on `bookclerkd-core` and the feature crates `bookclerkd-auth`, `-works`, `-media`, `-node`, `-link` (see [Daemon crates](#daemon-crates)) |
+
+## Daemon crates
+
+The daemon is split into crates so no one crate's compile needs more memory
+than a small machine has. Each crate may depend only on crates before it in
+this order; nothing calls upward:
+
+```text
+bookclerkd-core < bookclerkd-auth < bookclerkd-works < bookclerkd-media
+  < bookclerkd-node < bookclerkd-link < bookclerkd
+```
+
+| Crate | Holds |
+| --- | --- |
+| `bookclerkd-core` | What every feature needs: `AppState` and the types of its fields, caller resolution and the auth middleware, job admission (`admit`, `queue_limits`, `job_cancelled`), `JobExecCtx` and `JobCommand`, the OpenAPI helpers, HTTP error shapes, cross-origin and CSRF layers, the cover, sample and vector caches, the live socket, the node transport gate and session table |
+| `bookclerkd-auth` | Sign-in, OIDC, passkeys, second factors, recovery, profiles, account mail and notifications |
+| `bookclerkd-works` | Works, the library index, search, collections, follows and Discover (taste, embeddings, wish intake) |
+| `bookclerkd-media` | Playback, the player, samples, uploads, intake, chapters and file probes |
+| `bookclerkd-node` | The node API and the relay ingress |
+| `bookclerkd-link` | Library links, clerk links and the branch and download requests |
+| `bookclerkd` | The router, the job dispatcher, the workers and schedulers, configuration, observability and the binary |
+
+The feature crates start empty and fill as their modules move down. Moved
+code keeps its paths: `bookclerkd-core` names its modules after the daemon
+modules they came from, and the daemon module re-exports them
+(`pub use bookclerkd_core::jobs::*;`), so callers still write `crate::jobs::admit`.
+
+Where core code must start something only the daemon can do, it calls
+through `bookclerkd_core::hooks::DaemonHooks`, which the daemon installs on
+`AppState` when it builds the state: reconciling deployments, taking an
+offered branch copy, and starting stored-copy jobs. A state without the hooks
+fails these softly (an error, a refused take, or a warning).
+
+Tests travel with their code. A test that drives the router stays in
+`bookclerkd` under `src/router_tests/<area>/`, since only the daemon builds the
+router; shared test state comes from `bookclerkd_core::test_support` behind the
+`test-support` feature.
 
 ## Files directory layout
 

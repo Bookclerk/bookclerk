@@ -398,7 +398,7 @@ FORBIDDEN_PLUGIN_HOST_LOWERING = (
 )
 
 # Schema/SQL packs must stay already-separate statements. Cookie/header
-# `split(';')` lives outside these globs (bookclerkd, media, OIDC).
+# `split(';')` lives outside these globs (the bookclerkd crates, media, OIDC).
 SCHEMA_SPLIT_GLOBS = (
     "crates/bookclerk-plugins/platform/database-*/src/**/*.rs",
     "crates/bookclerk-plugins/optional/database-*/src/**/*.rs",

@@ -1045,7 +1045,7 @@ Built in the first H-4 slice:
 - `bookclerk nodes revoke <node>` (or the node's own owner) sets
   `node_credentials.revoked_at` and publishes `node.revoked` to every node
   queue; the shared node holding that host's socket closes it with 4403.
-- `classify_transport` in `bookclerkd` (`node_api/transport.rs`), a pure
+- `classify_transport` in `bookclerkd-core` (`node_transport.rs`), a pure
   function of the connection, headers, and the bootstrap `[daemon.node_api]`
   table (`mode`, `acme_contact`, `tls_listen`). `POST /api/node/v1/enroll`
   runs it first and sits outside the cookie and auth layers. The ACME and

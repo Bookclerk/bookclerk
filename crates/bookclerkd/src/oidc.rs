@@ -1919,6 +1919,7 @@ mod tests {
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),
+            hooks: std::sync::OnceLock::new(),
         });
         let user = library
             .create_user_with_login(UserRole::Member, Some("Abs User"), Some("absuser"), None)
@@ -2105,6 +2106,7 @@ mod tests {
             library_swaps: tokio::sync::watch::Sender::new(0),
             covers: Arc::new(crate::covers::CoverService::detached()),
             samples: Arc::new(crate::samples::SampleService::detached()),
+            hooks: std::sync::OnceLock::new(),
         });
         (state, library)
     }
