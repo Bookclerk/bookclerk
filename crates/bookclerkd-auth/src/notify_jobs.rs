@@ -25,7 +25,9 @@ use bookclerk_library::notifications::{
     link_for, DeliveryState, FailedAttempt, FailureEffect, SendWork, StallOutcome,
     MAX_SEND_ATTEMPTS,
 };
-use bookclerk_library::{JobPayload, NotifyQueueLimits};
+use bookclerk_library::JobPayload;
+#[cfg(test)]
+use bookclerk_library::NotifyQueueLimits;
 use bookclerk_plugin_abi::notifications::{check_send_params, classify_send_reply, SendOutcome};
 use bookclerk_plugin_abi::{NotifyDestination, NotifySendParams};
 use tracing::{info, warn};
@@ -70,14 +72,9 @@ pub fn retry_backoff(attempts: i64) -> Duration {
         .min(RETRY_MAX)
 }
 
-/// The queue limits a send job is admitted under: the live `[jobs]` ones.
-pub async fn notify_queue_limits(state: &AppState) -> NotifyQueueLimits {
-    let (max_pending, max_attempts) = crate::jobs::queue_limits(state).await;
-    NotifyQueueLimits {
-        max_pending,
-        max_attempts,
-    }
-}
+/// The queue limits a send job is admitted under: the live `[jobs]` ones
+/// (defined in core, where other crates admit notification sends too).
+pub use bookclerkd_core::jobs::notify_queue_limits;
 
 /// Runs one `notify_send` job: sends the delivery its payload names.
 ///

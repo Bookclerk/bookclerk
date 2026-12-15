@@ -8,7 +8,62 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# Local-folder stand-ins for the destination and drop folder guests, which
+# the daemon's router tests use; never enabled by product builds.
+test-support = []
+
 [dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+# `ws`: the player's live socket.
+axum = { workspace = true, features = ["ws"] }
+base64.workspace = true
+bookclerkd-core.workspace = true
+bookclerkd-works.workspace = true
+bookclerk-acquire.workspace = true
+# Upload ingest: archive caps, resolver drafts and tag evidence.
+bookclerk-archive.workspace = true
+bookclerk-config.workspace = true
+bookclerk-cover.workspace = true
+bookclerk-discover.workspace = true
+bookclerk-intake.workspace = true
+bookclerk-integrations.workspace = true
+bookclerk-library.workspace = true
+bookclerk-media.workspace = true
+bookclerk-node-proto.workspace = true
+bookclerk-player-api.workspace = true
+bookclerk-plugin-abi.workspace = true
+bookclerk-plugin-host.workspace = true
+bookclerk-resolve.workspace = true
+bookclerk-sandbox.workspace = true
+bookclerk-source.workspace = true
+bookclerk-storage.workspace = true
+bookclerk-tags.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+hex.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+utoipa.workspace = true
+utoipa-axum.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+bookclerkd-core = { workspace = true, features = ["test-support"] }
+bookclerk-library = { workspace = true, features = ["test-support"] }
+bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
+# Tagged audio fixtures for the probe tests.
+bookclerk-tags = { workspace = true, features = ["fixtures"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
