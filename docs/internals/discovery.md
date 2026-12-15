@@ -666,15 +666,18 @@ every row of `embeddings` is stamped with:
 | `model` | `@<plugin>/<model>`, or `local-hash-v1` |
 | `revision` | The digest the model listed when it made the vector (empty for the stand-in) |
 | `packs` | The language packs loaded then; recorded, not part of the space |
-| `text_hash` | SHA-256 of the text the vector was made from. A work's row carries the text format before it (`3:` and the hash): a work's vector is written over in place, so while a release that changed the format embeds the library again, both formats sit in one space, and a [taste profile](#the-taste-profile) uses only works stamped with the current one |
+| `text_hash` | SHA-256 of the text the vector was made from. A work's row carries the text format before it (`4:` and the hash): a work's vector is written over in place, so while a release that changed the format embeds the library again, both formats sit in one space, and a [taste profile](#the-taste-profile) uses only works stamped with the current one. A work whose vector folds in a [plot summary](#plot-summaries) adds `+n` and the hash of the summary's stamp. A `narrative` row holds the summary's provider, language and revision instead (`wikipedia en:1234`) |
 
-A row is one of two kinds:
+A row is one of three kinds:
 
 - `work`: the vector of a library work, keyed by the work's id.
 - `text`: the vector of a text that is not a work (a store candidate or a
   wishlist entry), keyed by the hash of the text. Everyone whose ranking
   meets the same text reads the same row, so a candidate is embedded
   once for the whole library.
+- `narrative`: the vector of a work's plot summary, keyed by the work's
+  id. It is folded into the work's own vector (see
+  [Plot summaries](#plot-summaries)).
 
 The text of a work and of a candidate is built the same way (text
 format 4): title, genres and the whole description, with its markup
@@ -838,9 +841,53 @@ embedded by a later ranking.
 The CLI runs no model plugin: `bookclerk discover embed` and
 `bookclerk discover recommend` make and rank on the stand-in's vectors.
 
+### Plot summaries
+
+A store's blurb sells a book, and blurbs of one kind of book read alike.
+A plot summary says what happens in it. When a metadata provider answers
+`MetadataProvider.passages` (see
+[Metadata providers](../plugins/abi.md#metadata-providers)), such as the
+optional `wikipedia` plugin, each work's summary is embedded and folded
+into the work's vector:
+
+1. A sweep every 30 minutes, on each node that serves a text embedding
+   model, admits a `passage_lookup` job pinned to that node when a
+   metadata provider is deployed and a work is due. The stand-in embeds
+   no summaries.
+2. A work is due when it has no row in `work_passages`, when its answer
+   is 30 days old, when its last failure's backoff has passed (5 minutes,
+   doubling per failure, up to a day), or when its summary was embedded
+   with another model or revision than the node's.
+3. Each batch takes 8 due works in id order. A work is asked about by its
+   editions' identifiers and its own Open Library work id (at most 64),
+   never by its title, in its expressions' languages, then the model's
+   languages, then English (at most 8). A work with no identifier is
+   recorded as having no summary.
+4. Of the passages answered, the first in the most preferred language is
+   embedded with the work's title, in pieces like a description. The
+   vector is stored as the work's `narrative` row. The text is dropped;
+   `work_passages` keeps the provider, language, revision, page address,
+   licence and page title, for the credit line.
+5. A clean answer with no passage removes the work's `narrative` rows.
+   A failed answer keeps a summary already found with the same model.
+6. A job runs at most 15 batches, 2 seconds apart, and stops early when
+   a whole batch fails. A provider that asks to be called less often ends
+   the batch at that work: the works it did not answer stay due, no further
+   batch runs, and the provider registry keeps the provider paused for its
+   wait, so a later sweep asks nothing of it until then. When it found or
+   dropped a summary, it admits the node's `discover_embed`.
+
+The embedding job then folds each work's narrative vector into its
+vector: the work's text vector and the narrative vector, each at length
+1, the narrative at half weight, added and made length 1. A work whose
+summary changed, appeared or went away has another stamp, so it is
+embedded again. The half weight is a first choice, not yet measured on
+the [taste evaluation](taste-evaluation.md).
+
 ### Removing vectors
 
-- A work's vectors go when the work goes.
+- A work's vectors, its narrative vector included, and its
+  `work_passages` row go when the work goes.
 - A `text` vector no ranking has read for 14 days is removed.
 - Once a model's space serves, vectors of every other space that were
   not written for a day are removed. That includes the stand-in's, and

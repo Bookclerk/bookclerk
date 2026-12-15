@@ -361,15 +361,15 @@ Audible, Libro.fm, Chirp, GraphicAudio and Audiobookshelf ship as
   display alias from a different PluginKey on the same host is invalid
   (fail closed).
 
-The Audiobookshelf integration, the Open Library and Audnexus metadata
-providers, the `media_download` downloader, the `metadata_files` reader, the
+The Audiobookshelf integration, the Open Library, Audnexus and Wikipedia
+metadata providers, the `media_download` downloader, the `metadata_files` reader, the
 `cloudflare_relay`, `ngrok`, `cloudflare_tunnel` and `cloudflare_dns`
 ingresses, the `b2` and `r2` destinations, the
 `webhook` and `email` notifiers, the `chirp`, `libro` and `graphicaudio`
 storefronts and the `bestsellers` list storefront are
 first-party **workerd TypeScript** guests in the same tree
 (`crates/bookclerk-plugins/optional/integration-audiobookshelf`,
-`metadata-openlibrary`, `metadata-audnexus`, `media-download`, `metadata-files`,
+`metadata-openlibrary`, `metadata-audnexus`, `metadata-wikipedia`, `media-download`, `metadata-files`,
 `ingress-cloudflare`, `ingress-ngrok`, `ingress-cloudflare-tunnel`,
 `ingress-cloudflare-dns`, `destination-b2`, `destination-r2`, `notifier-webhook`,
 `notifier-email`, `observability-otlp`, `observability-cloudwatch`,

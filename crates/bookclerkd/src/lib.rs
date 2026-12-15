@@ -66,6 +66,7 @@ mod oidc_verify;
 mod openapi;
 #[cfg(test)]
 mod openapi_contract;
+mod passage_lookup;
 mod passkeys;
 mod password_reset;
 mod placement;
