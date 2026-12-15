@@ -335,11 +335,34 @@ FORBIDDEN_LIBRARY_DIALECT_SQL = (
 )
 
 
+TEST_HELPER_GATE = re.compile(
+    r'#\[cfg\((?:test|any\(\s*test\s*,\s*feature\s*=\s*"test-support"\s*\))\)\]\s*'
+    r"(?:pub(?:\(crate\))?\s+)?mod\s+test_support\s*;"
+)
+
+
 def is_test_helper(path: Path) -> bool:
-    """Whether `path` is a crate's test-helper module (`test_support.rs` or a
-    file under `test_support/`), compiled only for tests or behind the
-    crate's `test-support` feature, never into a release build."""
-    return path.name == "test_support.rs" or "test_support" in path.parts
+    """Whether `path` is a crate's gated test-helper module.
+
+    That is `src/test_support.rs` or a file under `src/test_support/`, and
+    only when the crate root declares `mod test_support;` behind
+    `#[cfg(test)]` or `#[cfg(any(test, feature = "test-support"))]`, so the
+    module never compiles into a release build. Such files are skipped by
+    every library/host production scan here, like `tests.rs`.
+    """
+    parts = path.parts
+    if "src" not in parts:
+        return False
+    src = Path(*parts[: len(parts) - 1 - parts[::-1].index("src") + 1])
+    rel = path.relative_to(src).parts
+    if not (rel == ("test_support.rs",) or (len(rel) > 1 and rel[0] == "test_support")):
+        return False
+    root = ROOT / src if not src.is_absolute() else src
+    for name in ("lib.rs", "main.rs"):
+        lib = root / name
+        if lib.is_file() and TEST_HELPER_GATE.search(lib.read_text(encoding="utf-8")):
+            return True
+    return False
 
 
 def iter_library_sources() -> list[Path]:

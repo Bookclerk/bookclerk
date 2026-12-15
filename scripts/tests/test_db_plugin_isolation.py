@@ -116,11 +116,18 @@ class DbPluginIsolationTests(unittest.TestCase):
         for production in (
             "crates/bookclerk-library/src/store_support/live.rs",
             "crates/bookclerk-control-plane/src/support.rs",
+            # Named like a helper, but no crate root gates such a module.
+            "crates/bookclerk-db-exec/src/test_support.rs",
         ):
             self.assertFalse(mod.is_test_helper(Path(production)), production)
         scanned = {p.relative_to(ROOT).as_posix() for p in mod.iter_library_sources()}
         self.assertIn("crates/bookclerk-control-plane/src/identity.rs", scanned)
         self.assertNotIn("crates/bookclerk-library/src/test_support/postgres.rs", scanned)
+        gate = mod.TEST_HELPER_GATE
+        self.assertTrue(gate.search('#[cfg(test)]\nmod test_support;'))
+        self.assertTrue(gate.search('#[cfg(any(test, feature = "test-support"))]\npub mod test_support;'))
+        self.assertFalse(gate.search("pub mod test_support;"))
+        self.assertFalse(gate.search('#[cfg(feature = "other")]\npub mod test_support;'))
 
     def test_store_transaction_bodies_run_sql_only(self) -> None:
         mod = _load_isolation_module()

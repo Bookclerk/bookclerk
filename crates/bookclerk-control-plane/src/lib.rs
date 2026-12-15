@@ -24,7 +24,9 @@
 
 #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 // Pre-existing sites that moved here from `bookclerk-library`, grandfathered
-// there until fixed: https://github.com/Bookclerk/bookclerk/issues/284
+// there until fixed: https://github.com/Bookclerk/bookclerk/issues/284.
+// They cover only the moved sites: no new site may be added under them
+// (AGENTS.md, "Types"); new code uses a narrow allow with its reason.
 #![allow(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
