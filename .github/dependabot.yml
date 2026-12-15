@@ -134,6 +134,7 @@ updates:
       - "/tools/demo"
       - "/tools/site"
       - "/tools/catalog"
+      - "/tools/link"
       - "/tools/site/audit"
       - "/tools/lint"
       - "/tools/codecov"
