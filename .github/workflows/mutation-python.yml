@@ -110,7 +110,7 @@ jobs:
 
       # tests/test_testkit.py drives the bookclerk-db-testkit binary. Build it
       # once here, as CI's python_sdk check does, so mutmut's baseline run
-      # does not try to build it (that needs capnp for bookclerk-plugin-abi's
+      # does not try to build it (that needs capnp for bookclerk-plugin-abi-wire's
       # build script) and each mutant reuses the same binary.
       - name: Install Rust toolchain
         if: steps.select.outputs.mutate == 'true'

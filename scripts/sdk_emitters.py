@@ -550,7 +550,7 @@ def rust_generated_decls(capnp_text: str) -> list[cs.Decl]:
     """Structs and enums declared between the ``rust-generated`` markers.
 
     Rust DTOs and Cap'n codecs for these are emitted into
-    ``crates/bookclerk-plugin-abi/src/generated.rs``; everything else in the
+    ``crates/bookclerk-plugin-abi-wire/src/generated.rs``; everything else in the
     schema keeps its hand-written Rust projection in ``rpc_types.rs`` /
     ``rpc.rs``.
     """
@@ -1621,7 +1621,7 @@ def emit_py_wire(capnp_text: str, layout: Layout) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Rust: crates/bookclerk-plugin-abi/src/generated.rs (DTOs + Cap'n codecs)
+# Rust: crates/bookclerk-plugin-abi-wire/src/generated.rs (DTOs + Cap'n codecs)
 # ---------------------------------------------------------------------------
 
 _RS_SCALAR = {
@@ -2151,7 +2151,7 @@ def _rs_struct_codec(ctx: _RsCtx, st: cs.Struct) -> list[str]:
 
 
 def emit_rust_generated(capnp_text: str) -> str:
-    """`crates/bookclerk-plugin-abi/src/generated.rs` — typed DTOs and Cap'n codecs.
+    """`crates/bookclerk-plugin-abi-wire/src/generated.rs` — typed DTOs and Cap'n codecs.
 
     Covers every struct and enum between the ``rust-generated`` markers in
     ``plugin.capnp``. Plain structs become owned Rust structs (``$optional``

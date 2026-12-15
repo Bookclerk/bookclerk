@@ -199,6 +199,13 @@ they leave out (#1228, #1229). The `test-os` job runs the whole
   (`CARGO_BIN_EXE_*`, the helpers beside it) is where the build left it.
   A build-only `main` push runs `test-os-build` the usual way, compiling
   everything and saving the macOS `debug-tests` cache, and runs no parts.
+  `test-os-build` sets `CARGO_BUILD_JOBS=2` on macOS: one compile of
+  bookclerkd's or bookclerk-library's unit tests peaks at 5 to 7 GB, so
+  three at once swap. Measured on the full test build from a warm cache,
+  two jobs took 29 and 35 minutes against 52 and 55 for three, with peak
+  swap down from about 3 GB to 0.6 GB. It sets the variable after the
+  cache step, so the cache key (which hashes every `CARGO*` variable)
+  stays the same.
   A larger macOS runner (5-core M2 Pro, 14 GB) would avoid the swapping
   but is billed per minute even for public repositories; that was
   declined in December 2026.
@@ -1343,7 +1350,7 @@ These run outside `CI Gate`:
   `node-domexception`, which reaches them only through wrangler's
   Cloudflare SDK, with an `effectiveUntil` review date.
 - **SQL-v1 property** (`.github/workflows/sql-v1-proptest.yml`) runs a
-  longer `proptest` suite (`PROPTEST_CASES=256`) on `bookclerk-plugin-abi`
+  longer `proptest` suite (`PROPTEST_CASES=256`) on `bookclerk-plugin-abi-sql`
   and `bookclerk-db-exec`: grammar-aware sqlite admission, plus a
   PostgreSQL 16 differential (normalized `DbValue` / `DbErrorClass`). It
   runs on `workflow_dispatch` and weekly. Pull-request CI keeps the modest
