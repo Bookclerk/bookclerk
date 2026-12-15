@@ -573,10 +573,6 @@ pub struct PortalSessionView {
 }
 
 /// Validates the operator token (throttled, constant-time) and issues a hashed session cookie.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/login",
@@ -589,6 +585,7 @@ pub struct PortalSessionView {
         (status = 500, description = "The library could not be read."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn login(
     State(state): State<Arc<AppState>>,
     ClientIp(client_key): ClientIp,
@@ -1436,10 +1433,6 @@ pub struct ImpersonateRequest {
 }
 
 /// Owner portal session + password re-auth → short-lived elevated operator cookie.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/auth/elevate",
@@ -1456,6 +1449,7 @@ pub struct ImpersonateRequest {
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn elevate(
     State(state): State<Arc<AppState>>,
     ClientIp(client_key): ClientIp,
@@ -1725,10 +1719,6 @@ pub async fn issue_portal_session(
 }
 
 /// End elevation by revoking the elevated operator session cookie.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     delete,
     path = "/api/auth/elevate",
@@ -1740,6 +1730,7 @@ pub async fn issue_portal_session(
         (status = 400, description = "The session is not an elevated one."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn elevate_end(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1776,10 +1767,6 @@ pub async fn elevate_end(
 }
 
 /// Operator (or elevated) session starts impersonating a User.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/impersonate",
@@ -1793,6 +1780,7 @@ pub async fn elevate_end(
         (status = 500, description = "The user could not be read, or the session could not be stored."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn impersonate(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1887,10 +1875,6 @@ pub async fn impersonate(
 }
 
 /// Clear impersonation on the current operator session.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     delete,
     path = "/api/auth/impersonate",
@@ -1901,6 +1885,7 @@ pub async fn impersonate(
         (status = 500, description = "The session could not be updated."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn impersonate_end(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1997,10 +1982,6 @@ const USER_LIST_LISTENING_WITHIN: ChronoDuration = ChronoDuration::minutes(30);
 /// Includes presence extras: non-expired portal sessions (`online` /
 /// `last_active_at`), durable `last_seen_at` (survives logout), unfinished
 /// listening within the last 30 minutes, and linked storefront accounts.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     get,
     path = "/api/users",
@@ -2012,6 +1993,7 @@ const USER_LIST_LISTENING_WITHIN: ChronoDuration = ChronoDuration::minutes(30);
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn list_users(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2126,10 +2108,6 @@ fn last_owner_response() -> Response {
 
 /// Patch role/status/display/login/email for a first-party user
 /// (provisioner).
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     patch,
     path = "/api/users/{id}",
@@ -2146,6 +2124,7 @@ fn last_owner_response() -> Response {
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn patch_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2271,10 +2250,6 @@ pub async fn patch_user(
 }
 
 /// Mint a fresh local claim ticket for an active first-party user.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/users/{id}/claim-ticket",
@@ -2288,6 +2263,7 @@ pub async fn patch_user(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn create_user_claim_ticket(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2332,10 +2308,6 @@ pub async fn create_user_claim_ticket(
 /// Mails a user a new invite through account mail. The invite's ticket is
 /// minted when the mail is sent and voids the user's other unredeemed
 /// tickets, so only the newest invite works.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/users/{id}/invite-email",
@@ -2350,6 +2322,7 @@ pub async fn create_user_claim_ticket(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_user_invite_email(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2392,10 +2365,6 @@ pub async fn post_user_invite_email(
 }
 
 /// Invalidate a user's password, revoke sessions, and mint a claim ticket for reset.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/users/{id}/reset-password",
@@ -2409,6 +2378,7 @@ pub async fn post_user_invite_email(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn reset_user_password(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2463,10 +2433,6 @@ pub async fn reset_user_password(
 ///
 /// Operators/administrators may delete any user. Portal callers may delete
 /// only their own account (self-service).
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     delete,
     path = "/api/users/{id}",
@@ -2481,6 +2447,7 @@ pub async fn reset_user_password(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn delete_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2584,10 +2551,6 @@ pub struct BootstrapRequest {
 }
 
 /// Operator-only bootstrap of the first Owner when none exist.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/bootstrap",
@@ -2601,6 +2564,7 @@ pub struct BootstrapRequest {
         (status = 500, description = "The library could not be read or written."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn bootstrap(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2723,10 +2687,6 @@ fn default_true() -> bool {
 }
 
 /// Owner/admin or operator creates a user and optional invite magic link.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/users",
@@ -2741,6 +2701,7 @@ fn default_true() -> bool {
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn create_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2844,10 +2805,6 @@ pub struct PasswordLoginRequest {
 }
 
 /// Local password login → portal session cookie, or a TOTP challenge when enabled.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/password",
@@ -2863,6 +2820,7 @@ pub struct PasswordLoginRequest {
         (status = 500, description = "The user or password hash could not be read, or the session could not be stored."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn password_login(
     State(state): State<Arc<AppState>>,
     ClientIp(client_key): ClientIp,
@@ -2940,10 +2898,6 @@ pub struct SetPasswordRequest {
 }
 
 /// Set password for self (portal) or target user (operator/admin); revokes sessions.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     put,
     path = "/api/auth/password",
@@ -2960,6 +2914,7 @@ pub struct SetPasswordRequest {
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn set_password(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3336,10 +3291,6 @@ pub struct UserDeletedResponse {
 }
 
 /// List sessions for the current principal only (not every operator session).
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     get,
     path = "/api/auth/sessions",
@@ -3350,6 +3301,7 @@ pub struct UserDeletedResponse {
         (status = 500, description = "The sessions could not be read."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn list_sessions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -3446,10 +3398,6 @@ async fn portal_session_rows(
 
 /// Revoke a session by id. Operators may revoke any operator session;
 /// portal users may only revoke their own.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     delete,
     path = "/api/auth/sessions/{id}",
@@ -3461,6 +3409,7 @@ async fn portal_session_rows(
         (status = 500, description = "The session could not be deleted."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn revoke_session(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

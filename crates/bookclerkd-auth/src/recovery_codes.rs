@@ -122,10 +122,6 @@ pub async fn caller(state: &AppState, headers: &HeaderMap) -> Result<i64, Caller
 /// How many recovery codes the caller has left.
 ///
 /// Access: any signed-in user, for their own account.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     get,
     path = "/api/auth/recovery-codes",
@@ -138,6 +134,7 @@ pub async fn caller(state: &AppState, headers: &HeaderMap) -> Result<i64, Caller
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_recovery_codes(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -156,10 +153,6 @@ pub async fn get_recovery_codes(
 ///
 /// Access: any signed-in user with a second factor, for their own account;
 /// a sign-in older than fifteen minutes must send `current_password`.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/auth/recovery-codes",
@@ -175,6 +168,7 @@ pub async fn get_recovery_codes(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_recovery_codes(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

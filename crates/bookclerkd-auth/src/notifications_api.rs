@@ -351,10 +351,6 @@ async fn catalog(
 /// installed `notifier` plugins.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     get,
     path = "/api/notifications/catalog",
@@ -366,6 +362,7 @@ async fn catalog(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_catalog(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -524,10 +521,6 @@ pub async fn channel(library: &LibraryStore, id: &str) -> Result<Destination, Ap
 /// Lists the library's channels.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     get,
     path = "/api/notifications/channels",
@@ -539,6 +532,7 @@ pub async fn channel(library: &LibraryStore, id: &str) -> Result<Destination, Ap
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn list_channels(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -557,10 +551,6 @@ pub async fn list_channels(
 /// Makes a library channel on a notifier instance.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/notifications/channels",
@@ -574,6 +564,7 @@ pub async fn list_channels(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_channel(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -608,10 +599,6 @@ pub async fn post_channel(
 /// Renames a channel.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     patch,
     path = "/api/notifications/channels/{id}",
@@ -627,6 +614,7 @@ pub async fn post_channel(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn patch_channel(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -646,10 +634,6 @@ pub async fn patch_channel(
 /// Deletes a channel with its routes and delivery-log rows.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     delete,
     path = "/api/notifications/channels/{id}",
@@ -663,6 +647,7 @@ pub async fn patch_channel(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn delete_channel(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -683,10 +668,6 @@ pub async fn delete_channel(
 /// count.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/notifications/channels/{id}/resume",
@@ -700,6 +681,7 @@ pub async fn delete_channel(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_channel_resume(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -732,10 +714,6 @@ pub struct TestSent {
 /// The send runs as a job; its outcome lands in the delivery log.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/notifications/channels/{id}/test",
@@ -750,6 +728,7 @@ pub struct TestSent {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_channel_test(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -929,10 +908,6 @@ impl From<NotifyDeliverabilityReport> for DeliverabilityReportJson {
 /// sends on that notifier wait behind it.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/notifications/notifiers/{id}/deliverability",
@@ -948,6 +923,7 @@ impl From<NotifyDeliverabilityReport> for DeliverabilityReportJson {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_notifier_deliverability(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1144,10 +1120,6 @@ pub fn replaceable_type(
 /// Lists every routing rule.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     get,
     path = "/api/notifications/routes",
@@ -1159,6 +1131,7 @@ pub fn replaceable_type(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_routes(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1190,10 +1163,6 @@ pub async fn get_routes(
 /// Replaces the routes of one operational type.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     put,
     path = "/api/notifications/routes/{type}",
@@ -1209,6 +1178,7 @@ pub async fn get_routes(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn put_routes(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1278,10 +1248,6 @@ pub struct OffersBody {
 /// Lists which notifiers patrons may pick for each patron type.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     get,
     path = "/api/notifications/offers",
@@ -1293,6 +1259,7 @@ pub struct OffersBody {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_offers(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1323,10 +1290,6 @@ pub fn offer_json(o: PatronOffer) -> OfferJson {
 /// Replaces which notifiers patrons may pick for one patron type.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     put,
     path = "/api/notifications/offers/{type}",
@@ -1341,6 +1304,7 @@ pub fn offer_json(o: PatronOffer) -> OfferJson {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn put_offers(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1477,10 +1441,6 @@ pub struct DeliveryPage {
 /// Pages the delivery log, newest first.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     get,
     path = "/api/notifications/deliveries",
@@ -1497,6 +1457,7 @@ pub struct DeliveryPage {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn list_deliveries(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1588,10 +1549,6 @@ pub struct PatronSettings {
 /// Access: any signed-in library user, for their own settings, or an
 /// operator session acting as a library user; a plain operator session or
 /// the operator token has none.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     get,
     path = "/api/me/notifications",
@@ -1604,6 +1561,7 @@ pub struct PatronSettings {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_my_settings(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
@@ -1699,10 +1657,6 @@ pub struct ChoiceBody {
 /// Access: any signed-in library user, for their own settings, or an
 /// operator session acting as a library user; a plain operator session or
 /// the operator token has none.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     put,
     path = "/api/me/notifications/choices/{type}",
@@ -1719,6 +1673,7 @@ pub struct ChoiceBody {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn put_my_choice(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
@@ -1751,10 +1706,6 @@ pub async fn put_my_choice(
 /// Access: any signed-in library user, for their own settings, or an
 /// operator session acting as a library user; a plain operator session or
 /// the operator token has none.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     delete,
     path = "/api/me/notifications/choices/{type}",
@@ -1768,6 +1719,7 @@ pub async fn put_my_choice(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn delete_my_choice(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
@@ -1832,10 +1784,6 @@ pub fn personal_address(
 /// Access: any signed-in library user, for their own settings, or an
 /// operator session acting as a library user; a plain operator session or
 /// the operator token has none.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/me/notifications/destinations",
@@ -1852,6 +1800,7 @@ pub fn personal_address(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_my_destination(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
@@ -2035,10 +1984,6 @@ pub fn notifier_label_fits(label: &str) -> bool {
 /// Access: any signed-in library user, for their own settings, or an
 /// operator session acting as a library user; a plain operator session or
 /// the operator token has none.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     delete,
     path = "/api/me/notifications/destinations/{id}",
@@ -2053,6 +1998,7 @@ pub fn notifier_label_fits(label: &str) -> bool {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn delete_my_destination(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
@@ -2081,10 +2027,6 @@ pub async fn delete_my_destination(
 /// Access: any signed-in library user, for their own settings, or an
 /// operator session acting as a library user; a plain operator session or
 /// the operator token has none.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/me/notifications/destinations/{id}/resume",
@@ -2099,6 +2041,7 @@ pub async fn delete_my_destination(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_my_destination_resume(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
@@ -2230,10 +2173,6 @@ pub struct InboxPage {
 /// Access: any signed-in library user, for their own settings, or an
 /// operator session acting as a library user; a plain operator session or
 /// the operator token has none.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     get,
     path = "/api/me/notifications/inbox",
@@ -2251,6 +2190,7 @@ pub struct InboxPage {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_my_inbox(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,
@@ -2308,10 +2248,6 @@ pub struct ReadMarked {
 /// Access: any signed-in library user, for their own settings, or an
 /// operator session acting as a library user; a plain operator session or
 /// the operator token has none.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/me/notifications/inbox/read",
@@ -2326,6 +2262,7 @@ pub struct ReadMarked {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_my_inbox_read(
     State(state): State<Arc<AppState>>,
     Extension(caller): Extension<UserCaller>,

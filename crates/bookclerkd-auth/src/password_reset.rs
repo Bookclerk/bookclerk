@@ -338,10 +338,6 @@ pub async fn link_user(
 /// Whether self-service password reset is on, for the sign-in page.
 ///
 /// Access: anyone.
-///
-/// # Errors
-///
-/// Returns the error response (status and JSON body) when the caller is refused, the request is invalid or the store fails.
 #[utoipa::path(
     get,
     path = "/api/auth/password-reset",
@@ -351,6 +347,7 @@ pub async fn link_user(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_password_reset(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<PasswordResetAvailability>, axum::response::ErrorResponse> {

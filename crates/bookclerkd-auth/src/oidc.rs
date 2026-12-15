@@ -168,10 +168,6 @@ pub struct AuthorizeQuery {
 }
 
 /// Starts the authorization-code flow; unauthenticated users are sent to SPA login.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     get,
     path = "/oidc/authorize",
@@ -195,6 +191,7 @@ pub struct AuthorizeQuery {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn authorize(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -283,10 +280,6 @@ pub struct ConsentBody {
 }
 
 /// Completes consent: deny redirects with `access_denied`, grant issues a code.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     post,
     path = "/oidc/authorize",
@@ -313,6 +306,7 @@ pub struct ConsentBody {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn authorize_consent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -529,10 +523,6 @@ pub struct TokenResponse {
 /// Dispatches token grants. Every refusal is an RFC 6749 §5.2 JSON body
 /// ([`TokenError`]), never the branded error page, so a client library can
 /// tell `invalid_grant` from `invalid_client`.
-///
-/// # Errors
-///
-/// Returns the RFC 6749 token error the endpoint answers with when the client, grant or code is invalid.
 #[utoipa::path(
     post,
     path = "/oidc/token",
@@ -549,6 +539,7 @@ pub struct TokenResponse {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn token(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -918,10 +909,6 @@ impl IntoResponse for TokenError {
 }
 
 /// Returns `sub` / `name` / `preferred_username` for a valid access JWT.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     get,
     path = "/oidc/userinfo",
@@ -934,6 +921,7 @@ impl IntoResponse for TokenError {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn userinfo(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1728,10 +1716,6 @@ fn default_true() -> bool {
 }
 
 /// Owner/operator list of Bookclerk-as-IdP clients (secrets never included).
-///
-/// # Errors
-///
-/// Returns the error response (status and JSON body) when the caller is refused, the request is invalid or the store fails.
 #[utoipa::path(
     get,
     path = "/api/auth/oidc/clients",
@@ -1746,6 +1730,7 @@ fn default_true() -> bool {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn list_clients(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<OidcClientsResponse>, Response> {
@@ -1760,10 +1745,6 @@ pub async fn list_clients(
 }
 
 /// Create a client; confidential clients return the generated secret once.
-///
-/// # Errors
-///
-/// Returns the error response (status and JSON body) when the caller is refused, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/oidc/clients",
@@ -1776,6 +1757,7 @@ pub async fn list_clients(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn create_client(
     State(state): State<Arc<AppState>>,
     Json(body): Json<OidcClientWrite>,
@@ -1824,10 +1806,6 @@ pub async fn create_client(
 }
 
 /// Update redirects, name, scopes, and public/confidential mode; switching a public client to confidential mints its secret, shown once.
-///
-/// # Errors
-///
-/// Returns the error response (status and JSON body) when the caller is refused, the request is invalid or the store fails.
 #[utoipa::path(
     put,
     path = "/api/auth/oidc/clients/{client_id}",
@@ -1841,6 +1819,7 @@ pub async fn create_client(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn update_client(
     State(state): State<Arc<AppState>>,
     Path(client_id): Path<String>,
@@ -1889,10 +1868,6 @@ pub async fn update_client(
 }
 
 /// Delete a registered client.
-///
-/// # Errors
-///
-/// Returns the error response (status and JSON body) when the caller is refused, the request is invalid or the store fails.
 #[utoipa::path(
     delete,
     path = "/api/auth/oidc/clients/{client_id}",
@@ -1905,6 +1880,7 @@ pub async fn update_client(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn delete_client(
     State(state): State<Arc<AppState>>,
     Path(client_id): Path<String>,
@@ -1935,10 +1911,6 @@ pub async fn delete_client(
 }
 
 /// Mint a new secret for a confidential client; plaintext is returned once.
-///
-/// # Errors
-///
-/// Returns the error response (status and JSON body) when the caller is refused, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/oidc/clients/{client_id}/rotate-secret",
@@ -1950,6 +1922,7 @@ pub async fn delete_client(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn rotate_client_secret(
     State(state): State<Arc<AppState>>,
     Path(client_id): Path<String>,

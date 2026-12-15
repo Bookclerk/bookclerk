@@ -219,10 +219,6 @@ pub async fn load_user(
 
 /// Reads what an Administrator may do: the library's default, their own
 /// overrides, and what applies. An Administrator may read their own.
-///
-/// # Errors
-///
-/// Returns the switch error when the caller may not change admin controls, the control is unknown or the store fails.
 #[utoipa::path(
     get,
     path = "/api/users/{id}/admin-controls",
@@ -237,6 +233,7 @@ pub async fn load_user(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_user_admin_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -259,10 +256,6 @@ pub async fn get_user_admin_controls(
 /// not name keeps what it had. Only an Owner or the operator
 /// may, and switches stored for someone who is not an Administrator apply
 /// only if their role changes to Administrator.
-///
-/// # Errors
-///
-/// Returns the switch error when the caller may not change admin controls, the control is unknown or the store fails.
 #[utoipa::path(
     patch,
     path = "/api/users/{id}/admin-controls",
@@ -280,6 +273,7 @@ pub async fn get_user_admin_controls(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn patch_user_admin_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -308,10 +302,6 @@ pub async fn patch_user_admin_controls(
 }
 
 /// Reads the library's default Administrator switches.
-///
-/// # Errors
-///
-/// Returns the switch error when the caller may not change admin controls, the control is unknown or the store fails.
 #[utoipa::path(
     get,
     path = "/api/users/default-admin-controls",
@@ -324,6 +314,7 @@ pub async fn patch_user_admin_controls(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_default_admin_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -341,10 +332,6 @@ pub async fn get_default_admin_controls(
 /// their stored value. Every Administrator follows the change at once,
 /// except in the switches set for them alone. Only an Owner or the
 /// operator may.
-///
-/// # Errors
-///
-/// Returns the switch error when the caller may not change admin controls, the control is unknown or the store fails.
 #[utoipa::path(
     patch,
     path = "/api/users/default-admin-controls",
@@ -360,6 +347,7 @@ pub async fn get_default_admin_controls(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn patch_default_admin_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

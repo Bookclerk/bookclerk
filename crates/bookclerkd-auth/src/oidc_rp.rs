@@ -886,10 +886,6 @@ pub async fn get_oidc_config(
 }
 
 /// Operator-only PUT: writes next-generation sealed secrets, then publishes config.toml.
-///
-/// # Errors
-///
-/// Returns the error response (status and JSON body) when the caller is refused, the request is invalid or the store fails.
 #[utoipa::path(
     put,
     path = "/api/auth/oidc/config",
@@ -901,6 +897,7 @@ pub async fn get_oidc_config(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn put_oidc_config(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1134,10 +1131,6 @@ pub async fn put_oidc_config(
 }
 
 /// Lists OIDC portal identities for the cookie-authenticated caller.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     get,
     path = "/api/auth/oidc/identities",
@@ -1150,6 +1143,7 @@ pub async fn put_oidc_config(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn list_identities(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1174,10 +1168,6 @@ pub async fn list_identities(
 }
 
 /// Starts an OIDC login authorize redirect, honoring login throttle.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     get,
     path = "/api/auth/oidc/login",
@@ -1207,6 +1197,7 @@ pub async fn list_identities(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn login_start(
     State(state): State<Arc<AppState>>,
     ClientIp(client_key): ClientIp,
@@ -1236,10 +1227,6 @@ pub async fn login_start(
 }
 
 /// Starts an Owner re-auth elevate flow against a linked IdP (`prompt=login`).
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     get,
     path = "/api/auth/oidc/elevate",
@@ -1281,6 +1268,7 @@ pub async fn login_start(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn elevate_start(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1445,10 +1433,6 @@ pub struct CallbackParams {
 }
 
 /// GET callback (most IdPs); finishes the code exchange.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     get,
     path = "/api/auth/oidc/callback",
@@ -1478,6 +1462,7 @@ pub struct CallbackParams {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn callback_get(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -1487,10 +1472,6 @@ pub async fn callback_get(
 }
 
 /// POST callback (Apple `form_post`); finishes the code exchange.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/oidc/callback",
@@ -1520,6 +1501,7 @@ pub async fn callback_get(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn callback_post(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

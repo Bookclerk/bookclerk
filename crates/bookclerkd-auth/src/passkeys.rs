@@ -317,10 +317,6 @@ pub async fn require_user(
 }
 
 /// Lists this user's stored passkeys as `{ id, credential_id }` rows.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     get,
     path = "/api/auth/passkeys",
@@ -333,6 +329,7 @@ pub async fn require_user(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn list_passkeys(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -366,10 +363,6 @@ pub struct ReauthBody {
 }
 
 /// Starts passkey registration (skips reauth only for first local-only setup).
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/auth/passkeys/register/begin",
@@ -385,6 +378,7 @@ pub struct ReauthBody {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn register_begin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -564,10 +558,6 @@ pub struct PasskeyRegistered {
 }
 
 /// Completes registration, stores the passkey, and revokes elevated operator sessions.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/auth/passkeys/register/finish",
@@ -584,6 +574,7 @@ pub struct PasskeyRegistered {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn register_finish(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -641,10 +632,6 @@ pub async fn register_finish(
 
 /// Deletes one passkey after recent reauth; 404 when the id is not this
 /// user's. The recovery codes go too when it was the last second factor.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     delete,
     path = "/api/auth/passkeys/{id}",
@@ -661,6 +648,7 @@ pub async fn register_finish(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn delete_passkey(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -694,10 +682,6 @@ pub struct LoginBegin {
 }
 
 /// Rate-limits and starts passkey login; records a failure on any error.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/passkeys/login/begin",
@@ -713,6 +697,7 @@ pub struct LoginBegin {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn login_begin(
     State(state): State<Arc<AppState>>,
     ClientIp(client_key): ClientIp,
@@ -804,10 +789,6 @@ pub async fn login_begin_inner(
 }
 
 /// Verifies the assertion, updates the credential counter, and issues a portal session.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/passkeys/login/finish",
@@ -821,6 +802,7 @@ pub async fn login_begin_inner(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn login_finish(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -877,10 +859,6 @@ pub async fn login_finish(
 }
 
 /// Starts Owner elevation; 403 unless the signed-in user is an Owner with passkeys.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/auth/passkeys/elevate/begin",
@@ -896,6 +874,7 @@ pub async fn login_finish(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn elevate_begin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -937,10 +916,6 @@ pub async fn elevate_begin(
 }
 
 /// Completes Owner elevation only when the assertion is user-verified.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/auth/passkeys/elevate/finish",
@@ -956,6 +931,7 @@ pub async fn elevate_begin(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn elevate_finish(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,

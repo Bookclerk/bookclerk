@@ -319,10 +319,6 @@ pub(crate) async fn require_self_user_id(
 }
 
 /// Updates the caller's display name and/or email.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     patch,
     path = "/api/auth/profile",
@@ -342,6 +338,7 @@ pub(crate) async fn require_self_user_id(
         (status = 500, description = "The library could not be read or written."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn patch_profile(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -500,10 +497,6 @@ async fn active_libraries(library: &bookclerk_library::LibraryStore) -> Result<u
 
 /// Reads whether the caller's books are listed to the libraries this
 /// install is a branch of.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     get,
     path = "/api/auth/profile/catalog-listing",
@@ -514,6 +507,7 @@ async fn active_libraries(library: &bookclerk_library::LibraryStore) -> Result<u
         (status = 500, description = "The library could not be read."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_catalog_listing(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -530,10 +524,6 @@ pub async fn get_catalog_listing(
 
 /// Sets whether the caller's books are listed to the libraries this install
 /// is a branch of.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     put,
     path = "/api/auth/profile/catalog-listing",
@@ -545,6 +535,7 @@ pub async fn get_catalog_listing(
         (status = 500, description = "The library could not be written."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn put_catalog_listing(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -571,10 +562,6 @@ pub async fn put_catalog_listing(
 }
 
 /// Accepts a JPEG/PNG/WebP upload and stores it under `files_dir/avatars`.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     put,
     path = "/api/auth/profile/avatar",
@@ -588,6 +575,7 @@ pub async fn put_catalog_listing(
         (status = 500, description = "The files directory is unknown, or the image could not be written."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn put_avatar(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -656,10 +644,6 @@ pub async fn put_avatar(
 }
 
 /// Removes the caller's stored avatar, if any.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     delete,
     path = "/api/auth/profile/avatar",
@@ -670,6 +654,7 @@ pub async fn put_avatar(
         (status = 500, description = "The files directory is unknown."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn delete_avatar(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -701,10 +686,6 @@ pub async fn delete_avatar(
 }
 
 /// Serves a stored avatar JPEG for any authenticated household member.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     get,
     path = "/api/users/{id}/avatar",
@@ -720,6 +701,7 @@ pub async fn delete_avatar(
         (status = 500, description = "The user could not be read."),
     ),
 )]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_avatar(
     State(state): State<Arc<AppState>>,
     AxumPath(user_id): AxumPath<i64>,

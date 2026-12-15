@@ -624,10 +624,6 @@ fn not_ready(why: NotReady) -> ApiError {
 /// Reads account mail's settings and whether it can be sent.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     get,
     path = "/api/notifications/account-mail",
@@ -639,6 +635,7 @@ fn not_ready(why: NotReady) -> ApiError {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn get_account_mail(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -662,10 +659,6 @@ pub(crate) struct AccountMailSettingsBody {
 /// off. Choosing another instance clears the last test.
 ///
 /// Access: the operator, an Owner or an Administrator.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     put,
     path = "/api/notifications/account-mail",
@@ -680,6 +673,7 @@ pub(crate) struct AccountMailSettingsBody {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn put_account_mail(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -708,10 +702,6 @@ pub async fn put_account_mail(
 /// self-service password reset requires.
 ///
 /// Access: an Owner or an Administrator with an email address.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/notifications/account-mail/test",
@@ -724,6 +714,7 @@ pub async fn put_account_mail(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_account_mail_test(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -755,10 +746,6 @@ pub async fn post_account_mail_test(
 /// last one. A patron may ask once every five minutes.
 ///
 /// Access: any signed-in library user, for themselves.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/profile/email/verification",
@@ -772,6 +759,7 @@ pub async fn post_account_mail_test(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_my_email_verification(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -856,10 +844,6 @@ pub(crate) struct VerifyEmailBody {
 /// has the address it was sent to.
 ///
 /// Access: anyone holding the link.
-///
-/// # Errors
-///
-/// Returns the API error (status and JSON body) when the caller may not do this, the request is invalid or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/verify-email",
@@ -872,6 +856,7 @@ pub(crate) struct VerifyEmailBody {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn post_verify_email(
     State(state): State<Arc<AppState>>,
     body: Result<Json<VerifyEmailRequest>, JsonRejection>,

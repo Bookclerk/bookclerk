@@ -348,10 +348,6 @@ pub struct ReauthBody {
 }
 
 /// GET `/api/auth/totp` — whether TOTP is confirmed for this user.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     get,
     path = "/api/auth/totp",
@@ -364,6 +360,7 @@ pub struct ReauthBody {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn totp_status(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -375,10 +372,6 @@ pub async fn totp_status(
 }
 
 /// Starts TOTP enrollment: new pending secret, otpauth URL, and QR SVG.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/auth/totp/enroll/begin",
@@ -394,6 +387,7 @@ pub async fn totp_status(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn enroll_begin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -432,10 +426,6 @@ pub struct EnrollFinish {
 }
 
 /// Confirms the pending secret with a valid code and sets `users.totp_enabled`.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     post,
     path = "/api/auth/totp/enroll/finish",
@@ -454,6 +444,7 @@ pub struct EnrollFinish {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn enroll_finish(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -494,10 +485,6 @@ pub async fn enroll_finish(
 
 /// Disables TOTP after recent reauth and deletes sealed secrets; the
 /// recovery codes go too when no passkey remains.
-///
-/// # Errors
-///
-/// Returns the caller refusal (`401`, or `403` when the caller is known but not allowed), or the failure status it carries, when the request is not served.
 #[utoipa::path(
     delete,
     path = "/api/auth/totp",
@@ -512,6 +499,7 @@ pub async fn enroll_finish(
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn disable_totp(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -544,10 +532,6 @@ pub struct LoginVerify {
 }
 
 /// Completes password+TOTP login and issues a portal session cookie.
-///
-/// # Errors
-///
-/// Returns the HTTP status the route answers with when the caller is not allowed, the request is malformed or the store fails.
 #[utoipa::path(
     post,
     path = "/api/auth/totp/login",
@@ -563,6 +547,7 @@ pub struct LoginVerify {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn login_verify(
     State(state): State<Arc<AppState>>,
     ClientIp(client_key): ClientIp,
@@ -677,10 +662,6 @@ pub struct MfaPolicyPut {
 }
 
 /// Persists `daemon.auth.require_second_factor` to `config.toml`.
-///
-/// # Errors
-///
-/// Returns the error response (status and JSON body) when the caller is refused, the request is invalid or the store fails.
 #[utoipa::path(
     put,
     path = "/api/auth/mfa-policy",
@@ -691,6 +672,7 @@ pub struct MfaPolicyPut {
     ),
 )]
 #[doc(hidden)]
+#[allow(clippy::missing_errors_doc)] // Its doc comment is the route's OpenAPI description.
 pub async fn put_mfa_policy(
     State(state): State<Arc<AppState>>,
     Json(body): Json<MfaPolicyPut>,
