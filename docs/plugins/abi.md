@@ -2021,7 +2021,7 @@ as no answer. The host's `edition_lookup` job calls it for the ISBNs of
 store feed entries (see
 [Store feed shelves](../internals/discovery.md#store-feed-shelves)).
 
-`passages` answers text the host embeds and then drops. The identifiers
+`passages` answers text the host embeds and keeps with its credit. The identifiers
 are one work's: its editions' ISBNs, ASINs and Open Library edition ids
 and its Open Library work id, at most `MAX_PASSAGE_IDS` (64), never
 empty. `languages` lists the library's language tags, most preferred
@@ -2044,8 +2044,8 @@ than `MAX_PASSAGES` (8) passages, or a passage that:
   digits, `.`, `+` and `-`), such as `CC-BY-SA-4.0`;
 - has a `title` with control characters or over 2,048 bytes.
 
-The host's `passage_lookup` job calls it for each work and keeps only
-the source of the passage it embeds (see
+The host's `passage_lookup` job calls it for each work and keeps the
+passage it embeds with its title, address, revision and licence (see
 [Plot summaries](../internals/discovery.md#plot-summaries)). As with
 `editions`, there is no manifest flag: `unsupported` is no answer.
 
