@@ -226,12 +226,6 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
         {axes.map((axis, i) => {
           const active = i === shownIndex;
           const [dotX, dotY] = shape[i]!;
-          const [labelX, labelY] = point(i * step, LABEL_RADIUS);
-          const anchor =
-            Math.abs(labelX - WIDTH / 2) < 1 ? "middle" : labelX > WIDTH / 2 ? "start" : "end";
-          const lines = labelLines(axis.name);
-          // Two lines sit around the label's point, not under it.
-          const firstLineY = labelY - ((lines.length - 1) * LABEL_LINE_HEIGHT) / 2;
           // The wedge reaches half a step to each side of its axis and out to
           // the chart's edge, so the whole slice answers a pointer.
           const [left, tip, right] = [i - 1, i, i + 1].map((at) => point(at * step, RADIUS));
@@ -290,7 +284,26 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
                   strokeWidth={1.5}
                 />
               ) : null}
+            </g>
+          );
+        })}
+        {/*
+         * The labels sit outside the wedges' buttons: a long name is cut
+         * short on the chart, and a button's name must hold the text it
+         * shows. Each button already says its axis's whole name.
+         */}
+        <g aria-hidden="true" className="pointer-events-none">
+          {axes.map((axis, i) => {
+            const active = i === shownIndex;
+            const [labelX, labelY] = point(i * step, LABEL_RADIUS);
+            const anchor =
+              Math.abs(labelX - WIDTH / 2) < 1 ? "middle" : labelX > WIDTH / 2 ? "start" : "end";
+            const lines = labelLines(axis.name);
+            // Two lines sit around the label's point, not under it.
+            const firstLineY = labelY - ((lines.length - 1) * LABEL_LINE_HEIGHT) / 2;
+            return (
               <text
+                key={axis.id}
                 x={labelX}
                 y={firstLineY}
                 textAnchor={anchor}
@@ -307,9 +320,9 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
                   </tspan>
                 ))}
               </text>
-            </g>
-          );
-        })}
+            );
+          })}
+        </g>
       </svg>
       <div className="w-full min-w-0 space-y-2 sm:mt-6 sm:flex-1">
         <div
