@@ -8,9 +8,12 @@ and each goes to the **destinations** you name.
 
 A destination is an instance of a plugin that exports the
 `observabilityDestination` entrypoint. The first-party `otlp` plugin
-covers every platform that takes OTLP over HTTP, through a preset per
-platform or a custom endpoint. Nothing is sent anywhere until you turn
-observability on and name a destination.
+covers every platform that takes OTLP over HTTP with a token, through a
+preset per platform or a custom endpoint. Three more first-party plugins
+cover the cloud platforms that sign in their own way:
+[`cloudwatch`](#amazon-cloudwatch), [`google_cloud`](#google-cloud) and
+[`azure_monitor`](#azure-monitor). Nothing is sent anywhere until you
+turn observability on and name a destination.
 
 > [!NOTE]
 > Elsewhere in Bookclerk a "destination" is where books are stored. On
@@ -175,6 +178,96 @@ Each preset's paths and header come from that platform's OTLP/HTTP
 ingest documentation. A preset that does not take a signal fails that
 signal's batches, so leave the destination out of that signal's list.
 For a receiver missing from the table, use `custom`.
+
+## Cloud platforms
+
+Amazon CloudWatch, Google Cloud and Azure Monitor take OTLP too, but
+sign requests with the cloud's own credentials rather than a fixed
+token. Each has its own plugin. Set one up as in
+[Set up a destination](#set-up-a-destination), using its id in place of
+`otlp`. All three send every signal as gzipped OTLP protobuf in one
+`POST` per batch, and answer as the `otlp` plugin does: `408`, `429`,
+`502`, `503`, `504` and network failures are retried, anything else
+fails the batch.
+
+An access token a plugin gets from the cloud is kept in the plugin's
+memory only, never in the database, and is replaced shortly before it
+expires. A batch refused with `401` drops the token, so the next batch
+signs in again.
+
+### Amazon CloudWatch
+
+The `cloudwatch` plugin sends logs to CloudWatch Logs, spans to X-Ray
+and metrics to CloudWatch, through each service's OTLP endpoint in
+`region`.
+
+| Setting | Meaning |
+| --- | --- |
+| `region` | Required. The AWS region, such as `us-east-1` |
+| `log_group`, `log_stream` | Where logs go. The group must exist; needed for logs. The stream defaults to `bookclerk` |
+| `traces_log_group`, `traces_log_stream` | A log group of your own for spans. Empty uses X-Ray's default, `aws/spans` |
+| `access_key_id`, `secret_access_key`, `session_token` | Secrets. An IAM access key to sign with |
+| `logs_api_key`, `traces_api_key`, `metrics_api_key` | Secrets. A CloudWatch API key (bearer token) for one signal, sent instead of signing |
+
+Without an access key or an API key, the plugin signs with the AWS
+credentials the host shares, found the way the `s3` plugin finds them:
+`BOOKCLERK_PLUGIN_CLOUDWATCH_AWS_*` variables, the `~/.aws/credentials`
+and `~/.aws/config` files, then the ECS or EC2 role. The host hands
+these over only after you approve the plugin's host values.
+
+The identity needs `cloudwatch:PutMetricData` for metrics, and the
+permissions in AWS's `CloudWatchAgentServerPolicy` for logs and spans.
+Spans also need X-Ray's Transaction Search turned on in the account.
+
+### Google Cloud
+
+The `google_cloud` plugin sends to Google Cloud's Telemetry API
+(`telemetry.googleapis.com`): logs to Cloud Logging, spans to Cloud
+Trace and metrics to Cloud Monitoring.
+
+| Setting | Meaning |
+| --- | --- |
+| `credentials` | Secret. A service account's JSON key file, pasted whole |
+| `project_id` | The project to write to. Defaults to the key's project; required without a key |
+| `quota_project` | The project billed for the calls. Defaults to `project_id` |
+| `region` | Sends to the regional endpoint, such as `europe-west1`, and labels metrics with it |
+
+The plugin signs a token request with the key. Without a key it asks
+the metadata server of the Compute Engine, GKE or Cloud Run instance
+Bookclerk runs on for its service account's token. The account needs
+the Cloud Telemetry Writer role (`roles/telemetry.writer`) on the
+project, and Service Usage Consumer on the quota project.
+
+The Telemetry API files data by resource attributes, so the plugin adds
+`gcp.project_id` to every resource, and `cloud.region` (`global`
+without a region) and `service.instance.id` to metric resources, where
+the batch does not already carry them. It takes at most 200 data points
+per metrics request, so batches are capped there.
+
+### Azure Monitor
+
+The `azure_monitor` plugin sends through a data collection rule (DCR)
+set up for OpenTelemetry: logs and spans to its logs ingestion
+endpoint, metrics to its metrics ingestion endpoint.
+
+| Setting | Meaning |
+| --- | --- |
+| `dcr_id` | Required. The rule's immutable ID (`dcr-` and 32 hex digits) |
+| `logs_endpoint` | The logs ingestion endpoint, such as `https://my-dce-a1b2.eastus-1.ingest.monitor.azure.com`. Needed for logs and spans |
+| `metrics_endpoint` | The metrics ingestion endpoint, under `metrics.ingest.monitor.azure.com`. Needed for metrics |
+| `metrics_stream` | The rule's stream for metrics (default `Custom-Metrics-Otel`) |
+| `tenant_id`, `client_id`, `client_secret` | An app registration (`client_secret` is a secret) |
+
+Logs go to the `Microsoft-OTLP-Logs` stream and spans to
+`Microsoft-OTLP-Traces`. Metrics are sent as deltas, which Application
+Insights requires.
+
+With an app registration the plugin gets its token from Microsoft Entra
+ID. Without one it asks the instance metadata service of the Azure VM
+or cluster for the managed identity's token; set only `client_id` to
+pick a user-assigned identity. The identity needs the Monitoring
+Metrics Publisher role on the rule. The plugin signs in to Azure's
+public cloud only.
 
 ## The local store
 
@@ -587,8 +680,9 @@ See [Observability destinations](../plugins/abi.md#observability-destinations)
 for the entrypoint and [`[observability]`](../plugins/manifest.md#observability-observability-destinations)
 for the manifest table. Deploying a destination runs its `health`
 method, as for other plugins: answer not ok, with a detail naming the
-setting to fix, when the settings cannot reach the platform. The `otlp`
-plugin checks its settings this way without sending a request.
+setting to fix, when the settings cannot reach the platform. The
+first-party plugins check their settings this way without sending a
+request.
 
 ## Next steps
 

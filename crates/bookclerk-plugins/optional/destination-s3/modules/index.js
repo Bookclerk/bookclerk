@@ -14,7 +14,7 @@ import {
   QueueFeed
 } from "@bookclerk/plugin-sdk/workerd";
 
-// src/credentials.ts
+// node_modules/@bookclerk/bucket-store/src/aws-credentials.ts
 import { PluginError as PluginError2 } from "@bookclerk/plugin-sdk/workerd";
 
 // node_modules/@bookclerk/bucket-store/src/body.ts
@@ -267,7 +267,7 @@ async function discard(body2) {
   if (body2 !== null) await body2.cancel().catch(() => void 0);
 }
 
-// src/aws-config.ts
+// node_modules/@bookclerk/bucket-store/src/aws-config.ts
 var MAX_INI_BYTES = 64 * 1024;
 var MAX_INI_SECTIONS = 256;
 var MAX_INI_KEYS = 256;
@@ -454,7 +454,7 @@ function parseRoleList(text3) {
   return role;
 }
 
-// src/credentials.ts
+// node_modules/@bookclerk/bucket-store/src/aws-credentials.ts
 var IMDS_ORIGIN = "http://169.254.169.254";
 var ECS_ORIGIN = "http://169.254.170.2";
 var REFRESH_BEFORE_MS = 5 * 60 * 1e3;
@@ -462,7 +462,10 @@ var METADATA_DEADLINE_MS = 2e3;
 var IMDS_TOKEN_TTL_SECONDS = 21600;
 var CREDENTIALS_FILE = "~/.aws/credentials";
 var CONFIG_FILE = "~/.aws/config";
-var invalid = (message) => PluginError2.fromWire("invalid_params", `s3 destination: ${message}`);
+function labelled(label, err) {
+  return err instanceof PluginError2 ? PluginError2.fromWire(err.wireCode, `${label}: ${err.message}`) : err;
+}
+var invalid = (message) => PluginError2.fromWire("invalid_params", message);
 function text(value) {
   const trimmed = value?.trim();
   return trimmed === void 0 || trimmed === "" ? void 0 : trimmed;
@@ -492,14 +495,14 @@ async function call(fetcher, url, init, what) {
   } catch (err) {
     throw PluginError2.fromWire(
       "unavailable",
-      `s3 destination: ${what}: ${signal.aborted ? "no reply before the deadline" : String(err)}`
+      `${what}: ${signal.aborted ? "no reply before the deadline" : String(err)}`
     );
   }
 }
 async function body(reply, what) {
   const bytes = await readReply(reply, MAX_INSTANCE_REPLY_BYTES);
   if (!reply.ok) {
-    throw PluginError2.fromWire("unavailable", `s3 destination: ${what}: HTTP ${reply.status}`);
+    throw PluginError2.fromWire("unavailable", `${what}: HTTP ${reply.status}`);
   }
   return bytes;
 }
@@ -509,7 +512,7 @@ function instanceKey(bytes, what) {
   } catch (err) {
     throw PluginError2.fromWire(
       "unavailable",
-      `s3 destination: ${what}: ${err instanceof Error ? err.message : String(err)}`
+      `${what}: ${err instanceof Error ? err.message : String(err)}`
     );
   }
 }
@@ -622,7 +625,7 @@ async function imdsKey(fetcher) {
   }
   const token2 = new TextDecoder().decode(await body(tokenReply, what)).trim();
   if (!/^[\x21-\x7e]{1,4096}$/.test(token2)) {
-    throw PluginError2.fromWire("unavailable", `s3 destination: ${what}: unusable session token`);
+    throw PluginError2.fromWire("unavailable", `${what}: unusable session token`);
   }
   const headers = { "x-aws-ec2-metadata-token": token2 };
   const base = `${IMDS_ORIGIN}/latest/meta-data/iam/security-credentials/`;
@@ -642,7 +645,15 @@ async function imdsKey(fetcher) {
   return instanceKey(await body(reply, what), what);
 }
 function credentialChain(inputs) {
-  const fetchKey = pick(inputs);
+  let pickedKey;
+  try {
+    pickedKey = pick(inputs);
+  } catch (err) {
+    throw labelled(inputs.label, err);
+  }
+  const fetchKey = () => pickedKey().catch((err) => {
+    throw labelled(inputs.label, err);
+  });
   const now = inputs.now ?? Date.now;
   let cached = null;
   let pending = null;
@@ -2698,7 +2709,8 @@ function destinationFrom(env, fetcher = isolateFetch) {
     secrets: env.SECRETS ?? {},
     hostEnv: env.HOST_ENV ?? {},
     hostFiles: env.HOST_FILES ?? {},
-    fetch: fetcher
+    fetch: fetcher,
+    label: "s3 destination"
   });
   const addressing = endpoint.custom || flag(config["force_path_style"]) ? "path" : "virtual";
   let store;

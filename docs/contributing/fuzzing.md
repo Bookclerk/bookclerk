@@ -3048,7 +3048,8 @@ same S3 protocol modules from `packages/bucket-store` (`s3-xml`, `store`,
   restatement's. A credentials reply gives the same key and expiry as an
   independent walk, or the same refusal; every key part is printable
   ASCII within its cap. Files written from random models read back
-  exactly. Readers in `src/aws-config.ts`; corpus `fuzz/aws_config/`.
+  exactly. Readers in `packages/bucket-store/src/aws-config.ts` (shared with
+  the `cloudwatch` guest); corpus `fuzz/aws_config/`.
 
 ### Storefront guests
 
@@ -3440,6 +3441,38 @@ Standard Webhooks reference secret is joined from two parts).
   seconds; a date counts exactly when `toUTCString` prints it back
   unchanged (IMF-fixdate with the right weekday). The wait is capped at
   one hour and never negative.
+
+### Cloud observability guests
+
+The `cloudwatch`, `google_cloud` and `azure_monitor` observability
+destinations read token replies from Google's token endpoint and metadata
+server, Microsoft Entra ID and the Azure instance metadata service, all
+in the shared `packages/cloud-telemetry/src/oauth.ts`. The Google Cloud
+guest's `test/fuzz.test.ts`
+(`crates/bookclerk-plugins/optional/observability-google-cloud`) replays
+`fuzz/oauth_token_reply/` and runs seeded mutations (edits to the JSON
+tree, byte edits and splices between seeds) in `npm test` (the
+`workerd_guests` check); `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
+run. An even byte 0 reads the rest as a successful reply, an odd one as a
+failed reply's error.
+
+- **Token replies** (`parseTokenReply`). Oracle: accepted exactly when
+  the reply is at most 64 KiB of strict UTF-8, a JSON object whose
+  `access_token` is 1 to 16,384 visible ASCII characters, whose
+  `token_type`, if present, is `Bearer` in any case, and whose
+  `expires_in`, if present, is a positive whole number or a string of 1
+  to 12 digits naming one. The expiry is the clock plus `expires_in`
+  (an hour when absent), clipped to a day.
+- **Error text** (`tokenErrorText`). Oracle: the reply's `error` (or the
+  nested `error.message`) and `error_description`, joined by a colon and a space, with
+  every character outside printable ASCII made a space, trimmed and
+  clipped to 200 characters; empty when the reply is over 64 KiB, not a
+  JSON object, or names nothing.
+
+The CloudWatch guest reads the AWS shared files and instance credentials
+with the `s3` guest's readers, fuzzed by its `aws_config` target. The
+Google Cloud guest's other inputs, the service account key and the
+host's export request, come from the operator and the host.
 
 ### Email notifier guest
 

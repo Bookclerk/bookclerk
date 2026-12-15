@@ -10,7 +10,7 @@ import { PluginError } from "./sdk.ts";
 import { FakeS3 } from "./fake-s3.ts";
 
 const { credentialChain, containerCredentialsUrl, REFRESH_BEFORE_MS } =
-  await import("../src/credentials.ts");
+  await import("@bookclerk/bucket-store/aws-credentials");
 
 let s3: FakeS3;
 
@@ -39,6 +39,7 @@ function inputs(
     hostEnv: over.hostEnv ?? {},
     hostFiles: over.hostFiles ?? {},
     fetch: s3.fetch,
+    label: "s3 destination",
     ...(over.now === undefined ? {} : { now: over.now }),
   };
 }

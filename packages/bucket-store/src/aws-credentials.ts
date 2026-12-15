@@ -1,6 +1,7 @@
 /**
- * Where the S3 guest's access key comes from: the AWS default credential
- * chain, run inside the isolate over what the host hands it.
+ * Where an AWS guest's access key comes from: the AWS default credential
+ * chain, run inside the isolate over what the host hands it. The S3
+ * destination and the CloudWatch observability destination share it.
  *
  * The sources, in order (the first that answers wins, as in the AWS SDKs):
  *
@@ -8,7 +9,7 @@
  *    `session_token` secrets.
  * 2. `HOST_ENV` `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` /
  *    `AWS_SESSION_TOKEN` (the host reads them from
- *    `BOOKCLERK_PLUGIN_S3_<NAME>`, never from the bare AWS names).
+ *    `BOOKCLERK_PLUGIN_<ID>_<NAME>`, never from the bare AWS names).
  * 3. The profile `HOST_ENV.AWS_PROFILE` names (else `default`) in
  *    `HOST_FILES` `~/.aws/credentials` and `~/.aws/config`. A profile that
  *    `AWS_PROFILE` names must exist.
@@ -26,7 +27,7 @@
 
 import { PluginError } from "@bookclerk/plugin-sdk/workerd";
 
-import { readReply } from "@bookclerk/bucket-store/body";
+import { readReply } from "./body.ts";
 import {
   AwsConfigError,
   MAX_INSTANCE_REPLY_BYTES,
@@ -39,8 +40,8 @@ import {
   type AwsKey,
   type IniFile,
 } from "./aws-config.ts";
-import type { S3Credentials } from "@bookclerk/bucket-store/sigv4";
-import type { Fetcher } from "@bookclerk/bucket-store/store";
+import type { S3Credentials } from "./sigv4.ts";
+import type { Fetcher } from "./store.ts";
 
 /** The EC2 instance metadata service. */
 export const IMDS_ORIGIN = "http://169.254.169.254";
@@ -69,11 +70,30 @@ export interface ChainInputs {
   fetch: Fetcher;
   /** The clock expiry is judged by; `Date.now` when absent. */
   now?: () => number;
+  /**
+   * What every error message starts with, naming the plugin (for example
+   * `s3 destination`), so the operator sees which plugin's credentials
+   * failed.
+   */
+  label: string;
+}
+
+/**
+ * Prefixes a plugin error's message with the chain's label.
+ *
+ * @param label - {@link ChainInputs.label}.
+ * @param err - What was thrown.
+ * @returns The labelled error, or `err` itself when it is not a plugin
+ *   error.
+ */
+function labelled(label: string, err: unknown): unknown {
+  return err instanceof PluginError
+    ? PluginError.fromWire(err.wireCode, `${label}: ${err.message}`)
+    : err;
 }
 
 /** Builds the error the destination reports for missing or broken credentials. */
-const invalid = (message: string): PluginError =>
-  PluginError.fromWire("invalid_params", `s3 destination: ${message}`);
+const invalid = (message: string): PluginError => PluginError.fromWire("invalid_params", message);
 
 /**
  * A setting's text, trimmed, when it is set and not empty.
@@ -145,7 +165,7 @@ async function call(
   } catch (err) {
     throw PluginError.fromWire(
       "unavailable",
-      `s3 destination: ${what}: ${signal.aborted ? "no reply before the deadline" : String(err)}`,
+      `${what}: ${signal.aborted ? "no reply before the deadline" : String(err)}`,
     );
   }
 }
@@ -160,7 +180,7 @@ async function call(
 async function body(reply: Response, what: string): Promise<Uint8Array> {
   const bytes = await readReply(reply, MAX_INSTANCE_REPLY_BYTES);
   if (!reply.ok) {
-    throw PluginError.fromWire("unavailable", `s3 destination: ${what}: HTTP ${reply.status}`);
+    throw PluginError.fromWire("unavailable", `${what}: HTTP ${reply.status}`);
   }
   return bytes;
 }
@@ -179,7 +199,7 @@ function instanceKey(bytes: Uint8Array, what: string): AwsKey {
     // The reader fails only with an `AwsConfigError` (its fuzz target checks).
     throw PluginError.fromWire(
       "unavailable",
-      `s3 destination: ${what}: ${err instanceof Error ? err.message : String(err)}`,
+      `${what}: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 }
@@ -329,7 +349,7 @@ async function imdsKey(fetcher: Fetcher): Promise<AwsKey> {
   }
   const token = new TextDecoder().decode(await body(tokenReply, what)).trim();
   if (!/^[\x21-\x7e]{1,4096}$/.test(token)) {
-    throw PluginError.fromWire("unavailable", `s3 destination: ${what}: unusable session token`);
+    throw PluginError.fromWire("unavailable", `${what}: unusable session token`);
   }
   const headers = { "x-aws-ec2-metadata-token": token };
   const base = `${IMDS_ORIGIN}/latest/meta-data/iam/security-credentials/`;
@@ -364,7 +384,16 @@ async function imdsKey(fetcher: Fetcher): Promise<AwsKey> {
  *   missing source.
  */
 export function credentialChain(inputs: ChainInputs): () => Promise<S3Credentials> {
-  const fetchKey = pick(inputs);
+  let pickedKey: Fetch;
+  try {
+    pickedKey = pick(inputs);
+  } catch (err) {
+    throw labelled(inputs.label, err);
+  }
+  const fetchKey = (): Promise<AwsKey> =>
+    pickedKey().catch((err: unknown) => {
+      throw labelled(inputs.label, err);
+    });
   const now = inputs.now ?? Date.now;
   let cached: AwsKey | null = null;
   let pending: Promise<AwsKey> | null = null;

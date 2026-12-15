@@ -742,8 +742,15 @@ checks = ["workerd_guests"]
 
 [[check_input]]
 # The shared bucket library (`@bookclerk/bucket-store`) is bundled into the
-# R2 and S3 guests and tested by the R2 guest's suite.
+# R2, S3 and CloudWatch guests and tested by the R2 and S3 guests' suites.
 paths = ["packages/bucket-store/**"]
+checks = ["workerd_guests"]
+
+[[check_input]]
+# The shared cloud telemetry library (`@bookclerk/cloud-telemetry`) is
+# bundled into the CloudWatch, Google Cloud and Azure Monitor guests and
+# tested by the Google Cloud guest's suite.
+paths = ["packages/cloud-telemetry/**"]
 checks = ["workerd_guests"]
 
 [[check_input]]
