@@ -44,9 +44,9 @@ REPO_ROOT = next(
 )
 
 FIXTURE = json.loads(
-    (REPO_ROOT / "crates/bookclerk-library-schema/fixtures/guest_receipt/isolate_adapter.json").read_text(
-        encoding="utf-8"
-    )
+    (
+        REPO_ROOT / "crates/bookclerk-library-schema/fixtures/guest_receipt/isolate_adapter.json"
+    ).read_text(encoding="utf-8")
 )
 SOURCE = "sqlite_txn"
 LIMITS = ExecuteStreamLimits(
