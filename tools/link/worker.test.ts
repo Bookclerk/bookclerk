@@ -299,6 +299,26 @@ describe("relay", () => {
       body: "{}",
     });
     assert.equal(huge.status, 413);
+    // A streamed body has no Content-Length: the cap stops it while reading.
+    let sent = 0;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        sent += 1024;
+        controller.enqueue(new Uint8Array(1024).fill(0x20));
+      },
+    });
+    const streamed = await call("/v1/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: endless,
+    });
+    assert.equal(streamed.status, 413);
+    const empty = await call("/v1/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    assert.equal(empty.status, 400);
+    assert.ok(sent <= 4 * 4096 + 2048, `read ${sent} bytes`);
     assert.equal((await call("/v1/sessions")).status, 405);
     const unset: Env = { ...env, HARDCOVER_CLIENT_ID: "" };
     const off = await handle(

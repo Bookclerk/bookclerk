@@ -228,6 +228,38 @@ export function authorizeUrl(env: Env, session: SessionRecord, clientId: string)
 }
 
 /**
+ * Reads a request body as text, stopping once it passes a cap, so a body
+ * without a Content-Length is never buffered whole.
+ *
+ * @param request - The request.
+ * @param cap - Most bytes read.
+ * @returns The body, or undefined when it is longer than cap.
+ */
+async function readCapped(request: Request, cap: number): Promise<string | undefined> {
+  if (request.body === null) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.length;
+    if (length > cap) {
+      await reader.cancel();
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/**
  * POST /v1/sessions: registers a sign-in.
  *
  * @param request - The request.
@@ -244,7 +276,9 @@ async function register(request: Request, env: Env, ip: string): Promise<Respons
     return json({ error: "content_type" }, 415);
   const length = Number(request.headers.get("Content-Length") ?? "0");
   if (length > MAX_REGISTRATION * 4) return json({ error: "too_long" }, 413);
-  const parsed = parseRegistration(await request.text());
+  const body = await readCapped(request, MAX_REGISTRATION * 4);
+  if (body === undefined) return json({ error: "too_long" }, 413);
+  const parsed = parseRegistration(body);
   if (!parsed.ok) return json({ error: parsed.reason }, 400);
   const id = randomText(16);
   const pickupSecret = parsed.value.mode.kind === "pickup" ? randomText(32) : undefined;
