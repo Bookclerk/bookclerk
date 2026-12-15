@@ -23,7 +23,7 @@ pub struct OwnerDestination {
 #[cfg(any(test, feature = "test-support"))]
 // Test fixtures only (never in a product build): a poisoned lock or a bad
 // id is a broken test, which may panic.
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::missing_panics_doc)]
 mod test_destinations {
     //! Local-filesystem stand-ins for the destination guests, by owner
     //! files dir, for tests that cannot spawn guests.
