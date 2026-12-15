@@ -166,7 +166,8 @@ fn without_comments_or_strings(sql: &str) -> String {
 }
 
 /// Whether `sql` reads from a name that is not one of the store's tables:
-/// the first name after `FROM`, `JOIN` or a comma in a `FROM` list. A
+/// the first name after `FROM`, `JOIN` or a comma in a `FROM` list (also
+/// one that continues after a parenthesized subquery). A
 /// common table expression's name counts too, which only over-asks.
 fn reads_a_dataset(sql: &str) -> bool {
     /// Words that end a `FROM` list.
@@ -188,6 +189,8 @@ fn reads_a_dataset(sql: &str) -> bool {
     ];
     let mut in_list = false;
     let mut expect_name = false;
+    // Whether each enclosing parenthesis was opened inside a `FROM` list.
+    let mut outer: Vec<bool> = Vec::new();
     let mut word = String::new();
     // A trailing space flushes the last word.
     for c in sql.chars().chain(std::iter::once(' ')) {
@@ -213,8 +216,15 @@ fn reads_a_dataset(sql: &str) -> bool {
         }
         match c {
             ',' if in_list => expect_name = true,
-            '(' | ')' => {
+            // A parenthesis opens a new scope (a subquery, a call); the
+            // enclosing `FROM` list, if any, resumes when it closes.
+            '(' => {
+                outer.push(in_list);
                 in_list = false;
+                expect_name = false;
+            }
+            ')' => {
+                in_list = outer.pop().unwrap_or(false);
                 expect_name = false;
             }
             _ => {}
@@ -727,6 +737,15 @@ mod tests {
             ["data_points"]
         );
         assert_eq!(tables_named("SELECT 1 FROM logs /* unterminated"), ["logs"]);
+        // A subquery in the FROM list doesn't end it.
+        assert_eq!(
+            tables_named("SELECT COUNT(*) FROM (SELECT * FROM logs) l, downloads d"),
+            ["logs", "data_points"]
+        );
+        assert_eq!(
+            tables_named("SELECT * FROM logs WHERE level IN ('a', 'b') AND f(x, y) > 1"),
+            ["logs"]
+        );
     }
 
     #[tokio::test]
