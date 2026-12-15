@@ -1960,16 +1960,21 @@ def validate_manifest(m: dict[str, Any]) -> None:
             'plugin.toml: capabilities.network.domains is only valid for runtime = "workerd" '
             "(native guests use capabilities.network.tcp for mediated connect(); omit domains)"
         )
-    # `fetch` needs `domains`; a host-held `tls://` stream needs `tcp`.
+    # `fetch` needs `domains`, a host-held `tls://` stream `tcp`; a network
+    # setting names its own server.
     if (
         runtime == "workerd"
         and net.get("mode") == "outbound"
         and not domains
         and not net.get("tcp")
+        and not any(
+            isinstance(setting, dict) and setting.get("network") is not None
+            for setting in (m.get("settings") or [])
+        )
     ):
         raise ValueError(
-            'plugin.toml: capabilities.network.domains or tcp is required when runtime = "workerd" '
-            'and mode = "outbound"'
+            "plugin.toml: capabilities.network.domains, tcp or a network setting is required "
+            'when runtime = "workerd" and mode = "outbound"'
         )
     _validate_network_grants(net)
     _validate_own_user_agent(net)

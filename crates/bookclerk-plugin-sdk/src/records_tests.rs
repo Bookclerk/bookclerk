@@ -41,7 +41,11 @@ fn documents() -> Vec<&'static str> {
         cases: Vec<Case<'a>>,
     }
     let fixture: Fixture<'static> = serde_json::from_str(FIXTURE).unwrap();
-    fixture.cases.into_iter().map(|c| c.document.get()).collect()
+    fixture
+        .cases
+        .into_iter()
+        .map(|c| c.document.get())
+        .collect()
 }
 
 /// JSON bytes of `value`.
@@ -175,7 +179,10 @@ fn repeated_attributes_keep_the_last_value_at_the_first_place() {
 #[test]
 fn helpers_frame_limit_and_name() {
     assert_eq!(syslog_frame("é ok"), "5 é ok".as_bytes());
-    assert_eq!(hec_body(&[json!({"a": 1}), json!({"b": 2})]), "{\"a\":1}\n{\"b\":2}");
+    assert_eq!(
+        hec_body(&[json!({"a": 1}), json!({"b": 2})]),
+        "{\"a\":1}\n{\"b\":2}"
+    );
     let fixture: Value = serde_json::from_str(FIXTURE).unwrap();
     let doc = parse_records(&bytes(&fixture["cases"][0]["document"])).unwrap();
     let record = &doc.records[0];
@@ -206,10 +213,24 @@ fn helpers_frame_limit_and_name() {
     assert_eq!(syslog_sd_name(""), "_");
     assert_eq!(syslog_timestamp(0), "1970-01-01T00:00:00.000000Z");
     assert_eq!(
-        [json!(null), json!(true), json!(3), json!(1.0), json!(0.5), json!([1])]
-            .iter()
-            .map(value_text)
-            .collect::<Vec<_>>(),
-        [None, Some("true".into()), Some("3".into()), Some("1".into()), Some("0.5".into()), Some("[1]".into())]
+        [
+            json!(null),
+            json!(true),
+            json!(3),
+            json!(1.0),
+            json!(0.5),
+            json!([1])
+        ]
+        .iter()
+        .map(value_text)
+        .collect::<Vec<_>>(),
+        [
+            None,
+            Some("true".into()),
+            Some("3".into()),
+            Some("1".into()),
+            Some("0.5".into()),
+            Some("[1]".into())
+        ]
     );
 }

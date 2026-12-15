@@ -43,7 +43,8 @@ Wrangler file says what is recorded, and named destinations receive it.
 2. **Destinations are plugins.** A destination is a named instance of a
    plugin that exports the `observabilityDestination` entrypoint and
    declares an `[observability]` table: the signals it carries, the
-   encoding it wants (`otlp-json` or `otlp-protobuf`), its metrics
+   encoding it wants (`otlp-json` or `otlp-protobuf`, or `records` for
+   a logs-only platform that does not speak OTLP), its metrics
    temporality and its batch limits. The entrypoint has one handler per
    signal, `logs(batch)`, `traces(batch)` and `metrics(batch)`, and each
    answers `ok`, `partial` (some records refused, never retried), `retry`
@@ -125,8 +126,8 @@ The plan lands in six pull requests:
    entrypoint and `[observability]` table in the ABI and all three SDKs,
    the reply fuzz target, and the `otlp` plugin with presets and custom.
    **Done.**
-2. The local store and the Settings and Observability pages (this is also
-   where the `records` encoding lands). The bucket binding and the
+2. The local store and the Settings and Observability pages (the
+   `records` encoding, planned here, landed with step 5). The bucket binding and the
    single-node store, with its query routes and CLI, are **done**. The
    store keeps no manifest table: each file's key carries its table, hour
    and time range, so a query lists only the days it reads. Asking other
@@ -149,8 +150,18 @@ The plan lands in six pull requests:
    the dataset's name, as Analytics Engine does. A `downloads` dataset
    from the first-party storefronts is not done: most storefronts hand
    the transfer to the host, so they never see a download finish.
-4. Cloud plugins: `cloudwatch`, `google-cloud`, `azure-monitor`.
-5. Other plugins: `loki`, `splunk-hec`, `syslog`, `gelf`.
+4. Cloud plugins: `cloudwatch`, `google_cloud`, `azure_monitor`.
+   **Done.** Access tokens stay in the isolate's memory only.
+5. Other plugins: `loki`, `splunk_hec`, `syslog`, `gelf`. **Done.** They
+   take the `records` encoding: one JSON document of the batch's log
+   records (resource, then each record's times, severity, body,
+   attributes, trace and span IDs and scope), sized as OTLP JSON, which
+   the SDKs' record helpers turn into Loki pushes, HEC events, RFC 5424
+   messages and GELF messages alike in all three languages. `records`
+   carries logs only; spans and metrics stay OTLP-only. `syslog` and
+   `gelf` over TCP use the SDK's `connect()`, and every server comes
+   from a network setting the operator approves rather than a wide
+   grant.
 6. Tail consumers.
 
 Not in the first step: gauges, plugin CPU and memory metrics, and

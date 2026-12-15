@@ -3715,16 +3715,21 @@ impl PluginManifest {
                  (native guests use capabilities.network.tcp for mediated connect(); omit domains)",
             ));
         }
-        // A workerd guest reaches the network through `fetch` (`domains`) or
-        // a host-held `tls://` stream (`tcp`); outbound needs one of them.
+        // A workerd guest reaches the network through `fetch` (`domains`), a
+        // host-held `tls://` stream (`tcp`) or the server a network setting
+        // names; outbound needs one of them.
         if self.runtime == PluginRuntimeKind::Workerd
             && self.capabilities.network.mode == NetworkMode::Outbound
             && self.capabilities.network.domains.is_empty()
             && self.capabilities.network.tcp.is_empty()
+            && !self
+                .settings
+                .iter()
+                .any(|setting| setting.network.is_some())
         {
             return Err(Error::message(
-                "plugin.toml: capabilities.network.domains or tcp is required when \
-                 runtime = \"workerd\" and mode = \"outbound\"",
+                "plugin.toml: capabilities.network.domains, tcp or a network setting is \
+                 required when runtime = \"workerd\" and mode = \"outbound\"",
             ));
         }
         for domain in &self.capabilities.network.domains {
@@ -5228,8 +5233,12 @@ main_module = "index.js"
 mode = "outbound"
 "#,
         )
-        .expect_err("domains or tcp required for workerd outbound");
-        assert!(err.to_string().contains("domains or tcp"), "{err}");
+        .expect_err("domains, tcp or a network setting required for workerd outbound");
+        assert!(
+            err.to_string()
+                .contains("domains, tcp or a network setting"),
+            "{err}"
+        );
     }
 
     #[test]

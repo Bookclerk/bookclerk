@@ -54,10 +54,7 @@ const { body: _body, ...bodiless } = record;
 assert.throws(() => R.parseRecords(bytes({ resource: {}, records: [bodiless] })), /body/);
 
 // Framing counts bytes, not characters.
-assert.deepEqual(
-  new TextDecoder().decode(R.syslogFrame("é ok")),
-  "5 é ok",
-);
+assert.deepEqual(new TextDecoder().decode(R.syslogFrame("é ok")), "5 é ok");
 assert.equal(R.hecBody([{ a: 1 }, { b: 2 }]), '{"a":1}\n{"b":2}');
 
 // Out-of-range options are refused.
@@ -68,19 +65,14 @@ assert.throws(() => R.syslogLine(doc.records[0], {}, { maxBytes: 100 }), RangeEr
 // Structured data that cannot fit is left out; the message never passes the limit.
 const wide = {
   ...record,
-  attributes: Object.fromEntries(
-    Array.from({ length: 40 }, (_, n) => [`k${n}`, "v".repeat(20)]),
-  ),
+  attributes: Object.fromEntries(Array.from({ length: 40 }, (_, n) => [`k${n}`, "v".repeat(20)])),
 };
 const line = R.syslogLine(wide, {}, { maxBytes: 480 });
 assert.match(line, /^<\d+>1 \S+ - - - - - /);
 assert.ok(new TextEncoder().encode(line).length <= 480);
 
 // Severity mapping and names.
-assert.deepEqual(
-  [0, 1, 5, 9, 13, 17, 21, 24].map(R.syslogSeverity),
-  [6, 7, 7, 6, 4, 3, 2, 2],
-);
+assert.deepEqual([0, 1, 5, 9, 13, 17, 21, 24].map(R.syslogSeverity), [6, 7, 7, 6, 4, 3, 2, 2]);
 assert.equal(R.lokiLabelName("9.x-y"), "_9_x_y");
 assert.equal(R.lokiLabelName(""), "_");
 assert.equal(R.gelfFieldName("id"), "_id_");

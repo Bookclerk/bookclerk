@@ -2664,8 +2664,9 @@ The typed methods on `ObservabilityDestination` and
 A handler for a signal the manifest does not list is never called; the
 defaults answer `unsupported`.
 
-An `ObservabilityBatch` carries `signal`, `encoding` (`otlp-json` or
-`otlp-protobuf`, as declared), `body` (the redacted request, at most
+An `ObservabilityBatch` carries `signal`, `encoding` (`otlp-json`,
+`otlp-protobuf` or `records`, as declared; see
+[Records batches](#records-batches)), `body` (the redacted request, at most
 `MAX_OBSERVABILITY_BATCH_BYTES`, 480 KiB, so the call fits a workerd
 guest's 512 KiB call limit, or the declared `max_batch_bytes`), `recordCount`, `attempt` (1 for the first send,
 higher on a retry), `droppedRecords` (records of this signal the host
@@ -2729,6 +2730,57 @@ fuzz target (`observability_reply`), and the SDKs' reading of a
 receiver's answer has one too (`otlp_response`). For a complete destination, see the
 first-party `otlp` plugin under
 `crates/bookclerk-plugins/optional/observability-otlp`.
+
+#### Records batches
+
+A destination for a platform that does not speak OTLP declares
+`encoding = "records"`, which carries logs only (see
+[`[observability]`](manifest.md#observability-observability-destinations)).
+Its `logs` batches then hold one JSON document instead of an OTLP
+request, sized as the same logs in OTLP JSON:
+
+```json
+{
+  "resource": { "service.name": "bookclerkd", "host.name": "node-1" },
+  "records": [
+    {
+      "timeUnixNano": "1700000000000000001",
+      "observedTimeUnixNano": "1700000000000000001",
+      "severityNumber": 9,
+      "severityText": "INFO",
+      "body": "scan finished",
+      "attributes": { "bookclerk.plugin": "audible", "books": 12 },
+      "traceId": "5b8efff798038103d269b633813fc60c",
+      "spanId": "eee19b7ec3c1b174",
+      "scope": "bookclerk::scan",
+      "eventName": "scan.finished"
+    }
+  ]
+}
+```
+
+Times are decimal strings of nanoseconds since the Unix epoch (`"0"`
+when unknown). `body` and attribute values are strings, numbers,
+booleans, `null`, arrays or objects; integers past 2^53 and doubles that
+are not finite arrive as strings and bytes as hex. An attribute key the
+log repeats keeps its last value. `traceId`, `spanId` and `eventName`
+appear only when set.
+
+Each SDK parses the document and formats records for four platforms,
+with the same output in all three (a shared fixture checks it):
+
+| Purpose | TypeScript | Python | Rust (`records`) |
+| --- | --- | --- | --- |
+| Parse a batch body | `parseRecords` | `parse_records` | `parse_records` |
+| Body or value as text, syslog severity, level name, time | `bodyText`, `valueText`, `syslogSeverity`, `levelName`, `recordTime`, `epochSeconds` | `body_text`, `value_text`, `syslog_severity`, `level_name`, `record_time`, `epoch_seconds` | `body_text`, `value_text`, `syslog_severity`, `level_name`, `record_time`, `epoch_seconds` |
+| Loki push API | `lokiPush`, `lokiLabelName` | `loki_push`, `loki_label_name` | `loki_push`, `loki_label_name` |
+| Splunk HTTP Event Collector | `hecEvents`, `hecBody` | `hec_events`, `hec_body` | `hec_events`, `hec_body` |
+| RFC 5424 syslog, octet-counted | `syslogLine`, `syslogFrame`, `syslogSdName`, `syslogTimestamp` | `syslog_line`, `syslog_frame`, `syslog_sd_name`, `syslog_timestamp` | `syslog_line`, `syslog_frame`, `syslog_sd_name`, `syslog_timestamp` |
+| GELF 1.1 | `gelfMessage`, `gelfFieldName` | `gelf_message`, `gelf_field_name` | `gelf_message`, `gelf_field_name` |
+
+The TypeScript helpers are also exported as `@bookclerk/plugin-sdk/records`.
+The first-party `loki`, `splunk_hec`, `syslog` and `gelf` plugins under
+`crates/bookclerk-plugins/optional/` use them.
 
 #### Local stores
 

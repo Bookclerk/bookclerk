@@ -476,8 +476,12 @@ jobs:
             crates/bookclerk-plugins/optional/notifier-webhook/package-lock.json
             crates/bookclerk-plugins/optional/observability-azure-monitor/package-lock.json
             crates/bookclerk-plugins/optional/observability-cloudwatch/package-lock.json
+            crates/bookclerk-plugins/optional/observability-gelf/package-lock.json
             crates/bookclerk-plugins/optional/observability-google-cloud/package-lock.json
+            crates/bookclerk-plugins/optional/observability-loki/package-lock.json
             crates/bookclerk-plugins/optional/observability-otlp/package-lock.json
+            crates/bookclerk-plugins/optional/observability-splunk-hec/package-lock.json
+            crates/bookclerk-plugins/optional/observability-syslog/package-lock.json
             crates/bookclerk-plugins/optional/source-chirp/package-lock.json
             crates/bookclerk-plugins/optional/source-graphicaudio/package-lock.json
             crates/bookclerk-plugins/optional/source-libro/package-lock.json

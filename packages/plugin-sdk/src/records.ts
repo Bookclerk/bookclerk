@@ -17,12 +17,7 @@ import { MAX_OBSERVABILITY_BATCH_BYTES } from "./abi.js";
 
 /** A plain JSON value, as attributes and bodies carry them. */
 export type RecordValue =
-  | string
-  | number
-  | boolean
-  | null
-  | RecordValue[]
-  | { [key: string]: RecordValue };
+  string | number | boolean | null | RecordValue[] | { [key: string]: RecordValue };
 
 /** One log record of a `records` batch. */
 export interface LogRecordEntry {
@@ -103,7 +98,8 @@ export function parseRecords(body: Uint8Array): RecordsDocument {
  * @throws Error when a field is missing or has the wrong type.
  */
 function parseRecord(value: unknown, index: number): LogRecordEntry {
-  const bad = (field: string): Error => new Error(`records: record ${index} has a bad \`${field}\``);
+  const bad = (field: string): Error =>
+    new Error(`records: record ${index} has a bad \`${field}\``);
   if (!isObject(value)) throw bad("record");
   for (const field of ["timeUnixNano", "observedTimeUnixNano"]) {
     const time = value[field];

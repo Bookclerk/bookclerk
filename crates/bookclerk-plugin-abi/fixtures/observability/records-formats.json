@@ -35,10 +35,7 @@
               "id": "x",
               "a b=c]\"": "q\"u]o\\te",
               "none": null,
-              "list": [
-                "a",
-                1
-              ]
+              "list": ["a", 1]
             },
             "scope": "bookclerkd::api"
           }
@@ -46,9 +43,7 @@
       },
       "options": {
         "loki": {
-          "labels": [
-            "bookclerk.plugin"
-          ]
+          "labels": ["bookclerk.plugin"]
         },
         "hec": {
           "index": "main"
@@ -232,24 +227,14 @@
                 "service_name": "library",
                 "level": "debug"
               },
-              "values": [
-                [
-                  "1700000000000000000",
-                  "{\"k\":\"v\"}"
-                ]
-              ]
+              "values": [["1700000000000000000", "{\"k\":\"v\"}"]]
             },
             {
               "stream": {
                 "service_name": "library",
                 "level": "unknown"
               },
-              "values": [
-                [
-                  "1700000000000000000",
-                  ""
-                ]
-              ]
+              "values": [["1700000000000000000", ""]]
             }
           ]
         },

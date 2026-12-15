@@ -61,7 +61,10 @@ impl Attributes {
     /// The value, or `None` when the attributes do not carry `key`.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&Value> {
-        self.0.iter().find(|(name, _)| name == key).map(|(_, value)| value)
+        self.0
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
     }
 
     /// The text of `key` when it is set and not empty.
@@ -370,7 +373,13 @@ fn seconds_value(nanos: u64) -> Value {
 pub fn loki_label_name(name: &str) -> String {
     let mut out: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     if out.is_empty() || out.starts_with(|c: char| c.is_ascii_digit()) {
         out.insert(0, '_');
@@ -808,7 +817,10 @@ pub fn gelf_message(
         Value::String(if first.is_empty() { "-" } else { first }.to_string()),
     );
     message.insert("timestamp".into(), seconds_value(record_time(record)));
-    message.insert("level".into(), Value::from(syslog_severity(record.severity_number)));
+    message.insert(
+        "level".into(),
+        Value::from(syslog_severity(record.severity_number)),
+    );
     if body.contains('\n') {
         message.insert("full_message".into(), Value::String(body.clone()));
     }

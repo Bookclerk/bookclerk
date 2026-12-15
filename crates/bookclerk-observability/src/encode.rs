@@ -150,9 +150,7 @@ where
         ObservabilityEncodingKind::OtlpProtobuf => Ok(request.encode_to_vec()),
         // Manifest validation lets only logs destinations ask for records,
         // and logs are encoded by [`logs_body`].
-        ObservabilityEncodingKind::Records => {
-            Err("the records encoding carries only logs".into())
-        }
+        ObservabilityEncodingKind::Records => Err("the records encoding carries only logs".into()),
     }
 }
 
