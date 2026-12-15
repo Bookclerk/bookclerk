@@ -116,6 +116,9 @@ export const CLEANUP_BATCH = 1000;
 /** Scratch objects each decoding step writes: its run, a run per set and its state. */
 const DECODE_OBJECTS = 2 + RUN_SETS.length;
 
+/** Look-alike record runs the step count allows for (stepsNeeded). */
+export const LOOKALIKE_RUNS = 1024;
+
 /** Most runs merged into one by a merge step. */
 export const MERGE_GROUP = 16;
 
@@ -199,9 +202,11 @@ export interface StepCounts {
  * @returns The number of steps.
  */
 export function stepsNeeded(counts: StepCounts): number {
-  // The look-alike works steps add up to WORK_PARTITIONS record runs, which
-  // the records' merge may need this many more groups for.
-  const extraGroups = Math.ceil(WORK_PARTITIONS / MERGE_GROUP);
+  // The look-alike works steps add record runs of LOOKALIKE_RUN_LINKS links
+  // each, which the records' merge reads in more groups. Their number is
+  // not known while decoding; LOOKALIKE_RUNS (20 million links) bounds it
+  // well above what the dumps give.
+  const extraGroups = Math.ceil(LOOKALIKE_RUNS / MERGE_GROUP);
   const names = counts.nameGroups.reduce((n, groups, s) => {
     const set = RUN_SETS[s];
     const parts = set === "works" ? WORK_PARTITIONS : NAME_PARTITIONS;
@@ -211,7 +216,7 @@ export function stepsNeeded(counts: StepCounts): number {
     DECODE_OBJECTS * counts.decode +
     counts.indexGroups +
     counts.nameGroups.reduce((n, groups) => n + 2 * groups + 1, 0) +
-    WORK_PARTITIONS +
+    LOOKALIKE_RUNS +
     2 * extraGroups;
   // The last cleanup step finds nothing left and ends the loop.
   const cleanup = Math.ceil(objects / CLEANUP_BATCH) + 1;
@@ -1137,9 +1142,11 @@ export async function runImport(
     );
     if (set === "works") {
       for (let p = 0; p < parts; p++) {
-        const run = runs.length + p;
+        const first = runs.length + workRuns.length;
         workRuns.push(
-          await step.do(`look-alike works ${p}`, () => lookalikeStep(store, generation, p, run)),
+          ...(await step.do(`look-alike works ${p}`, () =>
+            lookalikeStep(store, generation, p, first),
+          )),
         );
       }
       continue;

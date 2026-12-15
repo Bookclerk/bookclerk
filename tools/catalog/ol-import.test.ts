@@ -51,6 +51,7 @@ import { readIndexFooter, type IndexRow } from "./parquet-index.ts";
 import { parquetReadObjects } from "hyparquet";
 import { indexPath, MANIFEST_KEY, parseManifest } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
+import { lookalikeStep, nameMergeStep, namePlanStep, nameScratchPath } from "./name-import.ts";
 
 /** Step sizes small enough to spread the test dump over many steps. */
 const SMALL: DecodeLimits = { inputFetch: 65_536, maxOutput: 8_192, maxCarry: 4_096 };
@@ -775,5 +776,31 @@ describe("Open Library import", () => {
     calls = 0;
     while (!(await cleanupStep(store, "g"))) calls++;
     assert.equal(calls, 3);
+  });
+
+  it("writes look-alike links in bounded runs and leaves large groups alone", async () => {
+    const store = new MemoryStore();
+    const id = (n: number): Uint8Array => new Uint8Array(16).fill(n);
+    const entries: NameEntry[] = [];
+    // Three pairs of look-alikes, then one key shared by six works.
+    for (const [key, ids] of [
+      ["a", [1, 2]],
+      ["b", [3, 4]],
+      ["c", [5, 6]],
+      ["d", [7, 8, 9, 10, 11, 12]],
+    ] as const)
+      for (const n of ids) entries.push({ key, name: "", kind: 2, cid: id(n) });
+    const run = buildNameRun(entries);
+    await store.put(nameScratchPath("g", "works", "run", 0), run);
+    const merged = await nameMergeStep(store, "g", "works", 0, 0, [run.length]);
+    assert.equal(await namePlanStep(store, "g", "works", [merged], 1), 1);
+    const sizes = await lookalikeStep(store, "g", 0, 40, undefined, 4);
+    assert.equal(sizes.length, 2, "six links in runs of at most four");
+    const links = sizes.flatMap((_, i) =>
+      decodeNameRun(store.objects.get(nameScratchPath("g", "records", "run", 40 + i))!),
+    );
+    assert.equal(links.length, 6);
+    assert.ok(links.every((e) => e.kind === 7 && e.cid[0]! <= 6));
+    assert.deepEqual(await lookalikeStep(store, "g", 0, 50, undefined, 4), sizes, "retry");
   });
 });

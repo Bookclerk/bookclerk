@@ -472,9 +472,10 @@ editions' runs. It runs in these phases:
    autocomplete and record files (see [Name index](#name-index) and
    [Records](#records)). Before the records, the works keyed by authors
    and normalized title are merged and split into 16 parts; each part's
-   step writes a record run of `maybeSame` links for the look-alike works
-   it finds, which the records' merge then reads with the decoding steps'
-   runs.
+   step writes the `maybeSame` links for the look-alike works it finds
+   as record runs of at most 20,000 links (so a step's memory stays a few
+   tens of MB), which the records' merge then reads with the decoding
+   steps' runs.
 5. **Publish.** The manifest is rewritten to name the new generation and
    list its files, then the scratch objects are deleted.
 

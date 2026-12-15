@@ -39,6 +39,13 @@ export const NAME_PARTITIONS = 128;
 /** Parts the works set is split into: it is small, and writes no files. */
 export const WORK_PARTITIONS = 16;
 
+/**
+ * Most links one record run of the look-alike step holds: its links,
+ * their encoding and the sort stay a few tens of MB, whatever the part
+ * holds. A part with more writes several runs.
+ */
+export const LOOKALIKE_RUN_LINKS = 20_000;
+
 /** Name slices a partition step fetches at once. */
 const FETCH_CONCURRENCY = 16;
 
@@ -334,10 +341,12 @@ export async function namePartitionStep(
  * @param store - The bucket.
  * @param generation - The generation being built.
  * @param part - The works plan's part.
- * @param step - The record run's number: after every decoding step's.
+ * @param step - The number of its first record run, after every decoding
+ *   step's and every earlier look-alike run's.
  * @param partBytes - Bytes of slices held at once; PART_BYTES unless a test needs less.
- * @returns The record run's size in bytes; 0 when it found no look-alikes
- *   (then no run is written).
+ * @param runLinks - Most links in one run; LOOKALIKE_RUN_LINKS unless a test needs fewer.
+ * @returns The size in bytes of each record run it wrote, numbered from
+ *   `step`; empty when it found no look-alikes.
  * @throws Error when the plan or a slice is missing.
  */
 export async function lookalikeStep(
@@ -346,9 +355,18 @@ export async function lookalikeStep(
   part: number,
   step: number,
   partBytes: number = PART_BYTES,
-): Promise<number> {
-  const links: NameEntry[] = [];
-  const flush = (works: Uint8Array[]): void => {
+  runLinks: number = LOOKALIKE_RUN_LINKS,
+): Promise<number[]> {
+  const sizes: number[] = [];
+  let links: NameEntry[] = [];
+  const write = async (): Promise<void> => {
+    if (links.length === 0) return;
+    const run = buildNameRun(links);
+    links = [];
+    await store.put(nameScratchPath(generation, "records", "run", step + sizes.length), run);
+    sizes.push(run.length);
+  };
+  const flush = async (works: Uint8Array[]): Promise<void> => {
     if (works.length < 2 || works.length > MAX_LOOKALIKES) return;
     for (const work of works)
       for (const other of works)
@@ -359,24 +377,28 @@ export async function lookalikeStep(
             kind: RECORD_KINDS.maybeSame,
             cid: other,
           });
+    if (links.length >= runLinks) await write();
   };
   let key: string | undefined;
   let works: Uint8Array[] = [];
   for await (const entry of await partEntries(store, generation, "works", part, partBytes)) {
     if (entry.key !== key) {
-      flush(works);
+      await flush(works);
       key = entry.key;
       works = [];
     }
-    // Entries sort by id within a key; a repeated id is one work.
+    // Entries sort by id within a key; a repeated id is one work. Past
+    // MAX_LOOKALIKES the group is left alone, so no more need be held.
     const last = works[works.length - 1];
-    if (last === undefined || recordKey(last) !== recordKey(entry.cid)) works.push(entry.cid);
+    if (
+      works.length <= MAX_LOOKALIKES &&
+      (last === undefined || recordKey(last) !== recordKey(entry.cid))
+    )
+      works.push(entry.cid);
   }
-  flush(works);
-  if (links.length === 0) return 0;
-  const run = buildNameRun(links);
-  await store.put(nameScratchPath(generation, "records", "run", step), run);
-  return run.length;
+  await flush(works);
+  await write();
+  return sizes;
 }
 
 /**
