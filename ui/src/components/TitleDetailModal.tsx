@@ -1005,14 +1005,12 @@ export function TitleDetailModal({
                 prev.map((r) => r.id?.trim() || `${r.author_name}|${r.title}|${r.body}`),
               );
               const merged = [...prev];
-              let added = 0;
               for (const review of page.reviews) {
                 const key =
                   review.id?.trim() || `${review.author_name}|${review.title}|${review.body}`;
                 if (seen.has(key)) continue;
                 seen.add(key);
                 merged.push(review);
-                added += 1;
               }
               // Keep paging while Audible reports more, even if this chunk was
               // all duplicates of the MostHelpful seed.
