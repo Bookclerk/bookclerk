@@ -285,6 +285,37 @@ To turn one on:
 Each call makes at most one request to Open Library, or one per ASIN (up
 to five) to Audnexus. Their health checks make no request at all.
 
+## Wikipedia plot summaries
+
+The optional `wikipedia` metadata provider gives Discover each book's
+plot summary, from the plot section of its Wikipedia article. A store's
+blurb sells a book; a summary says what happens in it, so books whose
+blurbs read alike are told apart. It finds the article through
+Wikidata, by the book's ISBNs and Open Library ids, never by its title,
+in the languages of your books and of your embedding model, then
+English. It answers nothing for a book Wikidata does not link to an
+article with a plot section.
+
+Bookclerk embeds the summary with your text embedding model and keeps
+the vector, the article's address and revision, and its licence, but not
+the text. Summaries are read only on a node that serves a text
+embedding model, and asked again every 30 days. Wikipedia text is
+licensed [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
+| Plugin | Answers | Reaches |
+| --- | --- | --- |
+| `wikipedia` | Plot summaries by ISBN or Open Library id | `www.wikidata.org`, `*.wikipedia.org` |
+
+The plugin makes one request at a time, half a second apart, and waits
+when Wikimedia asks it to slow down. Wikimedia asks API users to name
+themselves, so set a contact address:
+
+```sh
+bookclerk plugins approve wikipedia --yes
+bookclerk plugins config set wikipedia contact_email you@example.com
+bookclerk plugins deploy wikipedia
+```
+
 ## Cover images and samples
 
 The optional `media_download` plugin downloads cover art and storefronts'

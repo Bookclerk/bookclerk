@@ -1614,6 +1614,12 @@ pub enum JobKind {
     /// `MetadataProvider.editions` about the due rows of the lookup queue,
     /// a batch at a time. One job serves the library.
     EditionLookup,
+    /// Read the plot summaries of works from the metadata providers'
+    /// `MetadataProvider.passages` and embed them into the works'
+    /// narrative vectors (`passage_lookup`). It embeds with the model one
+    /// node serves, so only the node named by [`JobPayload::node_id`]
+    /// claims it.
+    PassageLookup,
     /// Terminal placeholder after an unreadable persisted command is rejected.
     Invalid,
 }
@@ -1621,7 +1627,7 @@ pub enum JobKind {
 impl JobKind {
     /// Every kind, in declaration order; the SQL plans derive their kind
     /// lists from it so a new kind cannot be left unclaimable.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Scan,
         Self::Acquire,
         Self::ListenSync,
@@ -1644,6 +1650,7 @@ impl JobKind {
         Self::ChapterAlign,
         Self::FileProbe,
         Self::EditionLookup,
+        Self::PassageLookup,
         Self::Invalid,
     ];
 
@@ -1673,6 +1680,7 @@ impl JobKind {
             Self::ChapterAlign => "chapter_align",
             Self::FileProbe => "file_probe",
             Self::EditionLookup => "edition_lookup",
+            Self::PassageLookup => "passage_lookup",
             Self::Invalid => "invalid",
         }
     }
@@ -1703,6 +1711,7 @@ impl JobKind {
             "chapter_align" => Some(Self::ChapterAlign),
             "file_probe" => Some(Self::FileProbe),
             "edition_lookup" => Some(Self::EditionLookup),
+            "passage_lookup" => Some(Self::PassageLookup),
             "invalid" => Some(Self::Invalid),
             _ => None,
         }
@@ -1828,6 +1837,12 @@ impl JobKind {
             // One waiting lookup for the library: ISBNs queued while one
             // waits are read by it.
             Self::EditionLookup => "edition_lookup".into(),
+            // One queued or running lookup per node: works that come due
+            // while one waits are read by it.
+            Self::PassageLookup => format!(
+                "passage_lookup:node={}",
+                payload.node_id.as_deref().unwrap_or("-")
+            ),
             // One queued or running embedding per node: a second model
             // change folds into the pass already waiting.
             Self::DiscoverEmbed => format!(

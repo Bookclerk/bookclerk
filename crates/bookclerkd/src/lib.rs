@@ -77,6 +77,7 @@ mod openapi;
 #[cfg(test)]
 mod openapi_contract;
 mod origin;
+mod passage_lookup;
 mod passkeys;
 mod password_reset;
 mod patron_scopes;

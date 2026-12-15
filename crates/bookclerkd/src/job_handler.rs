@@ -247,6 +247,9 @@ impl JobTransport for InProcessJobTransport {
             JobKind::EditionLookup => {
                 crate::edition_lookup::run_edition_lookup(&self.state, Some(&ctx)).await
             }
+            JobKind::PassageLookup => {
+                crate::passage_lookup::run_passage_lookup(&self.state, Some(&ctx)).await
+            }
             // Only its branch takes a request, over `requests.claim`; no
             // claim path of this library hands it to a worker.
             JobKind::BranchRequest => {

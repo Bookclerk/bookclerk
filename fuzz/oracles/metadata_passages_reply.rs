@@ -15,8 +15,8 @@
 
 use bookclerk_plugin_abi::{
     decode_metadata_passages_bytes, encode_metadata_passages_bytes, validate_metadata_passages,
-    Identifier, IdentifierScheme, MetadataPassage, MetadataPassages, MetadataPassagesParams,
-    PassageKind, MAX_PASSAGES, MAX_PASSAGE_BYTES, MAX_PASSAGE_FIELD_BYTES,
+    Identifier, IdentifierScheme, MetadataPassage, MetadataPassagesParams, PassageKind,
+    MAX_PASSAGES, MAX_PASSAGE_BYTES, MAX_PASSAGE_FIELD_BYTES,
 };
 
 /// Largest input worth decoding: a reply at every cap is about 600 KiB.
