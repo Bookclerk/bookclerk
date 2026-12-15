@@ -686,7 +686,15 @@ async fn proxy(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_owned();
-    // reqwest has already decompressed the body, so we don't forward an encoding.
+    // The request asked for `identity`, and the client under the plugin
+    // decodes nothing, so a body that still carries an encoding would reach
+    // the browser as raw compressed bytes (the host keeps no
+    // `Content-Encoding`). Refuse it instead of serving garbage.
+    if let Some(encoding) = foreign_content_encoding(response.headers()) {
+        return Err(LoginError::LoginFailed(format!(
+            "Amazon answered with content encoding {encoding:?} despite Accept-Encoding: identity"
+        )));
+    }
     let bytes = response.bytes().await?;
 
     let out = if content_type.contains("text/html") {
@@ -703,10 +711,41 @@ async fn proxy(
         .expect("valid response"))
 }
 
+/// The `Content-Encoding` of an upstream answer when it is anything but
+/// `identity` (or absent), trimmed and lowercased.
+///
+/// # Arguments
+///
+/// * `headers` - The upstream response headers.
+fn foreign_content_encoding(headers: &HeaderMap) -> Option<String> {
+    let encoding = headers
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|coding| coding.trim().to_ascii_lowercase())
+        .filter(|coding| !coding.is_empty() && coding != "identity")
+        .collect::<Vec<_>>();
+    if encoding.is_empty() {
+        None
+    } else {
+        Some(encoding.join(", "))
+    }
+}
+
 /// Forwards the browser's request headers to Amazon, dropping ones that must be
 /// recomputed or that would leak the proxy/browser transport state.
+///
+/// The browser's `Accept-Encoding` is replaced with `identity`: the client
+/// under the plugin decodes no content coding, and Amazon compresses a
+/// request that looks like a browser navigation (`Sec-Fetch-*`, client
+/// hints) even when it names no encoding at all.
 fn forward_headers(incoming: &hyper::HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::new();
+    out.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_static("identity"),
+    );
     for (name, value) in incoming {
         let drop = matches!(
             name.as_str(),
@@ -1128,6 +1167,45 @@ mod tests {
         );
         assert_eq!(code_from_query(Some("a=1")), None);
         assert_eq!(code_from_query(None), None);
+    }
+
+    #[test]
+    fn forwarded_requests_ask_amazon_for_no_compression() {
+        let mut incoming = hyper::HeaderMap::new();
+        incoming.insert(
+            "accept-encoding",
+            "gzip, deflate, br, zstd".parse().unwrap(),
+        );
+        incoming.insert("sec-fetch-mode", "navigate".parse().unwrap());
+        incoming.insert("cookie", "library=secret".parse().unwrap());
+        let out = forward_headers(&incoming);
+        let codings: Vec<_> = out.get_all(header::ACCEPT_ENCODING).iter().collect();
+        assert_eq!(codings, ["identity"]);
+        assert_eq!(out.get("sec-fetch-mode").unwrap(), "navigate");
+        assert!(out.get(header::COOKIE).is_none());
+        // A browser that sends no Accept-Encoding still gets identity.
+        let out = forward_headers(&hyper::HeaderMap::new());
+        assert_eq!(out.get(header::ACCEPT_ENCODING).unwrap(), "identity");
+    }
+
+    #[test]
+    fn encoded_upstream_answers_are_spotted() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(foreign_content_encoding(&headers), None);
+        headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static("Identity"),
+        );
+        assert_eq!(foreign_content_encoding(&headers), None);
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(" GZIP "));
+        assert_eq!(foreign_content_encoding(&headers).as_deref(), Some("gzip"));
+        headers.insert(
+            header::CONTENT_ENCODING,
+            HeaderValue::from_static("identity, br"),
+        );
+        assert_eq!(foreign_content_encoding(&headers).as_deref(), Some("br"));
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(" , "));
+        assert_eq!(foreign_content_encoding(&headers), None);
     }
 
     #[test]
