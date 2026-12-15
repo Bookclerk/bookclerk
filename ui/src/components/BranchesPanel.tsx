@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { AddBranchDialog } from "@/components/AddBranchDialog";
 import { Button } from "@/components/ui/button";
 import { isApiError } from "@/lib/api";
@@ -14,6 +14,7 @@ import {
   type BranchRowView,
   type BranchSettingsView,
 } from "@/lib/join";
+import { useLoad } from "@/lib/hooks";
 
 /** Props for {@link BranchesPanel}. */
 export interface BranchesPanelProps {
@@ -109,9 +110,7 @@ export function BranchesPanel({ onSessionExpired, canAddOwn }: BranchesPanelProp
     }
   }, [onSessionExpired]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  useLoad(refresh);
 
   async function onRemove(nodeId?: string) {
     if (

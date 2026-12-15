@@ -122,7 +122,10 @@ pub fn check(data: &[u8]) -> bool {
         && map["response_type"] == "code"
         && get("code_challenge_method").as_deref() == Some("S256")
         && challenge_ok(&map["code_challenge"])
-        && get("scope").as_deref().map(str::trim) == Some("library:member")
+        && matches!(
+            get("scope").as_deref().map(str::trim),
+            Some("library:member" | "person:sync")
+        )
         && redirect_ok(&map["redirect_uri"])
         && get("clerk_name").as_deref().is_some_and(name_ok)
         && get("state")

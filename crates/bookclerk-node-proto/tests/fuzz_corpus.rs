@@ -2,6 +2,7 @@
 //! `linked_feed`,
 //! `shared_branch_bootstrap`,
 //! `clerk_authorization`, `clerk_authorize`, `clerk_token_request`,
+//! `patron_link_request`,
 //! `clerk_token_answer`, `clerk_socket_frame`, `copy_range`, `copy_answer`
 //! `upload_part` and `tunnel_policy` fuzz corpora
 //! in PR CI (no libFuzzer required), through the same oracles the targets
@@ -44,6 +45,10 @@ mod clerk_authorize_oracle;
 /// The `clerk_token_request` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/clerk_token_request.rs"]
 mod clerk_token_oracle;
+
+/// The `patron_link_request` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/patron_link_request.rs"]
+mod patron_link_oracle;
 
 /// The `copy_range` oracle, shared with the fuzz target.
 #[path = "../../../fuzz/oracles/copy_range.rs"]
@@ -315,6 +320,27 @@ fn fuzz_corpus_clerk_token_request_replays() {
     }
     assert!(accepted > 0, "no clerk_token_request seed was accepted");
     assert!(refused > 0, "every clerk_token_request seed was accepted");
+}
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_patron_link_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("patron_link_request") {
+        let data = std::fs::read(&path).expect("read");
+        let ok = patron_link_oracle::check(&data);
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        // Seeds say which side they are on in their name.
+        assert_eq!(ok, name.starts_with("accepted"), "seed {name}");
+        if ok {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    assert!(accepted > 0, "no patron_link_request seed was accepted");
+    assert!(refused > 0, "every patron_link_request seed was accepted");
 }
 
 #[test]

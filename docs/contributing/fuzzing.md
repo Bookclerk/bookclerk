@@ -64,13 +64,14 @@ boundary extends it.
 | `metadata_editions_reply` | A metadata provider's `editions` reply: how many groups it answers against the ISBNs asked, each group's asked identifier answered once, the carriers of its editions against the media kinds asked, and how many identifiers and editions each group carries, and that edition ratings are finite | `bookclerk-plugin-abi::validate_metadata_editions` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
-| `observability_reply` | An observability destination's `logs`, `traces` or `metrics` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
+| `observability_reply` | An observability destination's `logs`, `traces`, `metrics` or `dataPoints` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
 | `observability_hot_rows` | Another node's local observability store answering `hotRows` during a query fan-out: its rows as one Parquet file per table, or that it paged its window out, and the keys of files the asker must skip | `bookclerk-plugin-abi::observability::checked_hot_rows` |
 | `observability_query_reply` | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps and the truncated flag, before the web API and CLI show it | `bookclerk-plugin-abi::observability::checked_query_rows` |
 | `observability_store_file` | A Parquet file a local observability store reads back from its `FILES` bucket to answer a query: its columns, time column and values | `bookclerk-plugin-observability-store::files::read_parquet` |
 | `observability_store_key` | An object key a local observability store's `FILES` bucket lists back: the table, row range, writer and sequence it trusts to admit files to a query, delete them past retention and skip files it holds in memory | `bookclerk-plugin-observability-store::files::parse_key` |
 | `observability_store_query` | The SQL an operator sends a local observability store through `POST /api/observability/query`: the tables it may name, the read-only refusal and the answer's columns and rows | `bookclerk-plugin-observability-store::query::referenced_tables`, `run` |
 | `observability_attribute` | The JSON text and key a query hands a local observability store's `attribute(attributes, key)` SQL function: the value it reads out of the object | `bookclerk-plugin-observability-store::functions::attribute_value` |
+| `observability_query_tables` | The SQL an operator sends to `POST /api/observability/query`, read to choose which store tables the other replicas send their unwritten rows of | `bookclerk-observability::query_tables::store_tables_read` |
 | `observability_settings` | The library's `observability` settings document an operator sends to `PUT /api/config/domains/core.observability`: its tables, options, rates, levels, destination names and routes | `bookclerk-observability::parse_settings` |
 | `otlp_response` | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers | `bookclerk-plugin-sdk::otlp::otlp_outcome` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
@@ -125,12 +126,13 @@ boundary extends it.
 | `clerk_authorization` | A clerk's library card, the `Authorization: Bookclerk-Clerk <token>` header value that signs a request in as a person | `bookclerk-node-proto::parse_clerk_authorization` |
 | `clerk_authorize` | A clerk's authorization request, the `/oidc/authorize` query that decides whether the library shows its library card consent page and where it sends the code | `bookclerk-node-proto::parse_clerk_query`, `clerk_request_problem` |
 | `clerk_token_request` | A library card's token exchange, the body of `POST /api/clerk/v1/token` and its match against the code the library stored | `bookclerk-node-proto::parse_clerk_token_request`, `clerk_exchange_matches` |
+| `patron_link_request` | What a patron's browser sends a branch's patron link routes, the bodies of `POST /api/me/linked-libraries/start`, `/callback` (what the library put on the browser's address) and `/unlink` | `bookclerk-node-proto::parse_patron_link_library`, `parse_patron_link_callback` |
 | `clerk_token_answer` | A library's answer to a clerk's token exchange, read on the clerk before it seals the library card and records the library | `bookclerk-node-proto::parse_clerk_token_answer` |
 | `copy_range` | The `Range` header of a copy download, `GET /api/copies/v1/{copy_id}/files/{n}`, and of the book-sample routes (`/api/library/editions/{id}/sample`, `/api/samples/{token}`), which decides which bytes are sent | `bookclerk-node-proto::parse_copy_range` |
 | `upload_part` | The `Content-Range` header of an upload `PUT`, `/api/node/v1/uploads/{upload_id}/files/{n}`, which decides which bytes of a declared file the body is, or that it only asks where the owner is | `bookclerk-node-proto::parse_upload_range` |
 | `tunnel_policy` | Paths of requests a relay ingress plugin carries from the public internet on the `tunnel` transport, which reach the router unless refused as operator-only or outside the exposure the operator chose | `bookclerk-node-proto::normalize_tunnel_path`, `tunnel_refusal` |
 | `copy_answer` | A library's answer to a copy download, read on the branch or clerk that took the copy: where its head ends, how many bytes follow and where in the file they are written | `bookclerk-node-proto::copy_answer_head_end`, `parse_copy_answer` |
-| `clerk_socket_frame` | The clerk socket's frames, `GET /api/clerk/v1/connect`: what a library reads from a clerk, and what a clerk reads back (changed topics, pages of the library's books with the person's marked, the grant of a copy with its download token, and the person's own records both ways) | `bookclerk-node-proto::parse_clerk_frame`, `parse_library_frame` |
+| `clerk_socket_frame` | The clerk socket's frames, `GET /api/clerk/v1/connect`: what a library reads from a clerk, and what a clerk reads back (changed topics, pages of the library's books with the person's marked, the grant of a copy with its download token, and the person's own records both ways) | `bookclerk-node-proto::parse_clerk_frame`, `parse_library_frame`, `ClerkScope::allows` |
 | `instance_config` | A plugin instance's settings, table rows included: the `settings` object of `PUT /api/config/plugin-instances/{id}/config` and the row text of `bookclerk plugins config set` | `bookclerk-control-plane::PluginInstanceConfigV1::validate`, `parse_setting_text` |
 | `job_cap_request` | A branch's job cap for one library, the body of `POST /api/config/join/capacity` | `bookclerk-control-plane::parse_job_cap_request` |
 | `sharing_request` | A branch's sharing and work settings for one library, the body of `POST /api/config/join/sharing` | `bookclerk-control-plane::parse_sharing_request` |
@@ -741,7 +743,8 @@ only that. The others check:
   replayed from `bookclerk-plugin-observability-store`.
 - **`observability_store_query`**: the bytes of a query (UTF-8, lossily
   decoded, at most the ABI's SQL limit). The store admits it only when it
-  is one statement naming `logs`, `spans` or `metrics` alone, then runs it
+  is one statement naming `logs`, `spans`, `metrics`, `data_points` or
+  lower-case dataset names (views of `data_points`) alone, then runs it
   over empty tables of the real schemas. A statement that `sqlparser`
   reads as anything but a query, `EXPLAIN` of a read or `DESCRIBE` must be
   refused, and an answer must carry 1 to the column cap of names without
@@ -760,6 +763,13 @@ only that. The others check:
   `null`, must answer each value it holds and nothing for a key it does
   not. The shared oracle is `fuzz/oracles/observability_attribute.rs`,
   replayed from `bookclerk-plugin-observability-store`.
+- **`observability_query_tables`**: the bytes of a query (UTF-8, lossily
+  decoded, at most the ABI's SQL limit). Every table the store's own
+  reading (`referenced_tables`, which also maps dataset names to
+  `data_points`) finds in it must be among the tables the host asks other
+  replicas for, so an accepted query never runs without their rows. The
+  shared oracle is `fuzz/oracles/observability_query_tables.rs`, replayed
+  from `bookclerk-observability`.
 - **`observability_settings`**: the bytes of a settings document. It is
   accepted exactly when an independent reading of the JSON value agrees:
   the document, every signal block, the destinations table and each of its
@@ -1199,7 +1209,8 @@ only that. The others check:
   each field is the decoded value sent. It is accepted exactly when the
   client is `bookclerk-clerk`, the response type is `code`, the
   challenge is S256 with 43 base64url characters, the scope is
-  `library:member`, the redirect URI is `https` with a host or `http` on
+  `library:member` or `person:sync` (exactly one, surrounding whitespace
+  trimmed), the redirect URI is `https` with a host or `http` on
   a loopback address or `localhost` (no user info, no fragment), the
   clerk name is 1 to 64 bytes, not blank and without control
   characters, and any state is at most 512 bytes without control
@@ -1215,6 +1226,16 @@ only that. The others check:
   verifier is not empty and hashes to the stored challenge (checked
   against RFC 7636's example pair). The shared oracle is
   `fuzz/oracles/clerk_token_request.rs`, replayed from
+  `bookclerk-node-proto`.
+- **`patron_link_request`**: the first byte picks the body (`l` for
+  start or unlink, `c` for the callback), checked against the body read
+  as an untyped JSON value. Each must be at most 4 KiB and one object
+  with no key written twice. A start or unlink body has only
+  `library_id`, a string whose trimmed text is 1 to 128 ASCII letters,
+  digits, `-`, `_`, `.` or `:`, and the trimmed text is kept. A
+  callback body has no keys besides `code` and `state` (strings) and
+  `error` (a string or `null`), each kept as sent. The shared oracle is
+  `fuzz/oracles/patron_link_request.rs`, replayed from
   `bookclerk-node-proto`.
 - **`clerk_token_answer`**: the input is the answer body, checked
   against the body read as an untyped JSON value. It parses exactly when
@@ -1310,7 +1331,11 @@ only that. The others check:
   names and exactly one primary audio, in a well-formed playing order
   (only the primary audio and parts numbered, 1 to n). Every accepted frame
   round-trips through its encoder, unless the encoded text is over the
-  size limit. The shared oracle is
+  size limit. Which scope may ask an accepted clerk frame
+  (`ClerkScope::allows`, the library's `out_of_scope` check) follows its
+  `type`: a library card any frame, a patron link only `person.push`,
+  `person.pull` and `discover.feed`; a patron link hears only the
+  `person` topic. The shared oracle is
   `fuzz/oracles/clerk_socket_frame.rs`, replayed from
   `bookclerk-node-proto`.
 - **`instance_config`**: the first byte picks the path, against a fixed

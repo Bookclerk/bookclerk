@@ -11,6 +11,7 @@ import { navLinksForRole } from "@/lib/nav";
 import { Button } from "@/components/ui/button";
 import { pathForView } from "@/lib/routes";
 import { cn } from "@/lib/utils";
+import { useKeyChanged } from "@/lib/hooks";
 
 /**
  * Shared authenticated page header (nav, actions, sign-out).
@@ -56,9 +57,9 @@ export function AppTopBar({
     };
   }, [menuOpen]);
 
-  useEffect(() => {
-    setMenuOpen(false);
-  }, [nav.view]);
+  // Moving to another view closes the menu.
+  const viewChanged = useKeyChanged(nav.view);
+  if (viewChanged && menuOpen) setMenuOpen(false);
 
   function closeMenu() {
     setMenuOpen(false);

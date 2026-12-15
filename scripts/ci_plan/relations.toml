@@ -204,6 +204,8 @@ package = "bookclerk-observability"
 paths = [
     "fuzz/corpus/observability_settings/**",
     "fuzz/oracles/observability_settings.rs",
+    "fuzz/corpus/observability_query_tables/**",
+    "fuzz/oracles/observability_query_tables.rs",
 ]
 
 # The email notifier's end-to-end test spawns its committed bundle.
@@ -597,6 +599,14 @@ package = "bookclerk-node-proto"
 paths = [
   "fuzz/corpus/clerk_token_request/**",
   "fuzz/oracles/clerk_token_request.rs",
+]
+
+[[test_input]]
+package = "bookclerk-node-proto"
+# The patron link body oracle is shared with the replay test through `#[path]`.
+paths = [
+  "fuzz/corpus/patron_link_request/**",
+  "fuzz/oracles/patron_link_request.rs",
 ]
 
 [[test_input]]

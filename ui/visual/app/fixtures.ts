@@ -1849,6 +1849,17 @@ function signedIn(viewer: "owner" | "operator"): Routes {
         clerk_name: "Bookclerk on iPhone",
         redirect_origin: "https://clerk.example.org",
         user: { id: 1, display_name: "Robin Reader" },
+        scope: "member",
+      },
+    }),
+    "GET /api/me/linked-libraries": () => ({ json: { libraries: [] } }),
+    "POST /api/me/linked-libraries/callback": () => ({
+      json: {
+        library_id: "lib-ana",
+        name: "ana.example.net",
+        state: "linked",
+        display_name: "Robin",
+        linked_at: ago(0),
       },
     }),
     "GET /api/discover/search": () => ({
@@ -2414,6 +2425,41 @@ export const SCENARIOS = {
         secret: "JBSWY3DPEHPK3PXP",
         otpauth_url: "otpauth://totp/Bookclerk:robin?secret=JBSWY3DPEHPK3PXP&issuer=Bookclerk",
         qr_svg: QR_SVG,
+      },
+    }),
+  },
+  /**
+   * A branch patron's linked libraries, and a library's consent page for
+   * a patron link (`person:sync`).
+   */
+  "patron-links": {
+    "GET /api/me/linked-libraries": () => ({
+      json: {
+        libraries: [
+          {
+            library_id: "lib-ana",
+            name: "ana.example.net",
+            state: "linked",
+            display_name: "Robin",
+            linked_at: ago(12 * DAY),
+          },
+          {
+            library_id: "lib-sam",
+            name: "books.sam.example.org",
+            state: "not_linked",
+            display_name: null,
+            linked_at: null,
+          },
+        ],
+      },
+    }),
+    "GET /api/auth/clerk-consent": () => ({
+      json: {
+        library_name: "Robin's library",
+        clerk_name: "living-room.example.net",
+        redirect_origin: "https://living-room.example.net",
+        user: { id: 1, display_name: "Robin Reader" },
+        scope: "person_sync",
       },
     }),
   },

@@ -4,7 +4,8 @@
 //! A clerk signs in as the person, never as a machine. It uses the same
 //! OAuth 2.0 authorization code flow with PKCE as a joining branch
 //! ([`crate::BRANCH_CLIENT_ID`]), through a second built-in public client,
-//! [`CLERK_CLIENT_ID`], with the scope [`CLERK_SCOPE`]:
+//! [`CLERK_CLIENT_ID`], with the scope [`CLERK_SCOPE`] (a library card)
+//! or [`PERSON_SYNC_SCOPE`] (a patron link, see [`ClerkScope`]):
 //!
 //! 1. The clerk's daemon reads [`crate::INFO_PATH`].
 //! 2. It sends the browser to the library's `/oidc/authorize` with
@@ -22,7 +23,9 @@
 //! [`parse_clerk_authorization`]). The library accepts it only on routes a
 //! library session may use for the person's own books, never on
 //! administration, and never as a cookie. No node row, node key or node
-//! socket is involved.
+//! socket is involved. A [`PERSON_SYNC_SCOPE`] session is narrower still:
+//! the library takes it only on its clerk socket, and there only for the
+//! person's own records and Discover picks.
 
 use serde::{Deserialize, Serialize};
 
@@ -32,15 +35,68 @@ use crate::is_branch_redirect_uri;
 /// is never stored in the library's clients table.
 pub const CLERK_CLIENT_ID: &str = "bookclerk-clerk";
 
-/// The only scope [`CLERK_CLIENT_ID`] may ask for.
+/// The scope of a library card: [`CLERK_CLIENT_ID`] signs in as the
+/// person to show their books.
 pub const CLERK_SCOPE: &str = "library:member";
+
+/// The scope of a patron link: a branch keeps one of its patrons' own
+/// state in step with that patron's account on the library, and nothing
+/// else (`docs/adr/person-state.md`).
+pub const PERSON_SYNC_SCOPE: &str = "person:sync";
+
+/// What a [`CLERK_CLIENT_ID`] sign-in asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ClerkScope {
+    /// [`CLERK_SCOPE`]: a library card, which shows the person's books,
+    /// grants copies and keeps their own state in step.
+    Member,
+    /// [`PERSON_SYNC_SCOPE`]: a patron link, which only keeps the person's
+    /// own state and Discover picks in step.
+    PersonSync,
+}
+
+impl ClerkScope {
+    /// The OAuth `scope` value.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Member => CLERK_SCOPE,
+            Self::PersonSync => PERSON_SYNC_SCOPE,
+        }
+    }
+
+    /// Reads an OAuth `scope` value: exactly one of the two scopes,
+    /// surrounding whitespace ignored.
+    ///
+    /// # Returns
+    ///
+    /// The scope, or `None` for anything else.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            CLERK_SCOPE => Some(Self::Member),
+            PERSON_SYNC_SCOPE => Some(Self::PersonSync),
+            _ => None,
+        }
+    }
+}
 
 /// `POST`: redeem an approved clerk sign-in for a session token.
 pub const CLERK_TOKEN_PATH: &str = "/api/clerk/v1/token";
 
+/// `POST`: end the session of the `Authorization: Bookclerk-Clerk` token
+/// sent, a library card's or a patron link's. A patron link opens no other
+/// route, so this is how its branch ends it.
+pub const CLERK_SIGN_OUT_PATH: &str = "/api/clerk/v1/sign-out";
+
 /// The clerk's own web app page a clerk sign-in's redirect comes back to
 /// (`<clerk origin>/clerk/callback?code=…&state=…`).
 pub const CLERK_CALLBACK_PATH: &str = "/clerk/callback";
+
+/// The branch's own web app page a patron link's redirect comes back to
+/// (`<branch origin>/linked-libraries/callback?code=…&state=…`).
+pub const PATRON_CALLBACK_PATH: &str = "/linked-libraries/callback";
 
 /// The `Authorization` scheme a clerk sends its session token under.
 pub const CLERK_AUTH_SCHEME: &str = "Bookclerk-Clerk";
@@ -132,7 +188,8 @@ pub struct ClerkAuthorizeParams {
     /// Must be `code`.
     #[schema(example = "code")]
     pub response_type: String,
-    /// Must be [`CLERK_SCOPE`].
+    /// `library:member` ([`CLERK_SCOPE`], a library card) or `person:sync`
+    /// ([`PERSON_SYNC_SCOPE`], a patron link).
     #[serde(default)]
     #[schema(example = "library:member")]
     pub scope: Option<String>,
@@ -152,6 +209,15 @@ pub struct ClerkAuthorizeParams {
     #[serde(default)]
     #[schema(example = "Riley's laptop")]
     pub clerk_name: Option<String>,
+}
+
+impl ClerkAuthorizeParams {
+    /// The scope the request asks for, or `None` when it names neither
+    /// [`CLERK_SCOPE`] nor [`PERSON_SYNC_SCOPE`].
+    #[must_use]
+    pub fn requested_scope(&self) -> Option<ClerkScope> {
+        self.scope.as_deref().and_then(ClerkScope::parse)
+    }
 }
 
 /// Parses an authorize query string (the raw query `/oidc/authorize`
@@ -205,8 +271,8 @@ pub fn clerk_request_problem(params: &ClerkAuthorizeParams) -> Option<&'static s
     {
         return Some("an S256 code challenge is required");
     }
-    if params.scope.as_deref().map(str::trim) != Some(CLERK_SCOPE) {
-        return Some("scope must be library:member");
+    if params.requested_scope().is_none() {
+        return Some("scope must be library:member or person:sync");
     }
     if !is_branch_redirect_uri(&params.redirect_uri) {
         return Some("the redirect URI must be a loopback or https URL");
@@ -357,6 +423,29 @@ mod tests {
         assert!(!is_clerk_token(&TOKEN[1..]));
         assert!(!is_clerk_token(&format!("{}+", &TOKEN[1..])));
         assert!(!is_clerk_token(&format!("{}=", &TOKEN[1..])));
+    }
+
+    #[test]
+    fn a_sign_in_asks_for_one_of_two_scopes() {
+        assert_eq!(
+            ClerkScope::parse("library:member"),
+            Some(ClerkScope::Member)
+        );
+        assert_eq!(
+            ClerkScope::parse(" person:sync "),
+            Some(ClerkScope::PersonSync)
+        );
+        for refused in [
+            "",
+            "node:enroll",
+            "library:member person:sync",
+            "PERSON:SYNC",
+        ] {
+            assert_eq!(ClerkScope::parse(refused), None, "{refused}");
+        }
+        for scope in [ClerkScope::Member, ClerkScope::PersonSync] {
+            assert_eq!(ClerkScope::parse(scope.as_str()), Some(scope));
+        }
     }
 
     #[test]

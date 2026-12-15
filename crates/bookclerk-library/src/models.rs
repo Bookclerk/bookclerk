@@ -482,6 +482,11 @@ pub enum PortalSessionKind {
     /// `/player` API. Its tokens live in `player_card_tokens`; the row's
     /// own token hash is never handed out.
     Player,
+    /// A patron link: a branch keeps the user's own state in step with
+    /// this library over the clerk socket, and may do nothing else with it
+    /// ([`bookclerk_node_proto::PERSON_SYNC_SCOPE`]).
+    #[serde(rename = "person_sync")]
+    PersonSync,
 }
 
 impl PortalSessionKind {
@@ -492,6 +497,7 @@ impl PortalSessionKind {
             Self::Browser => "browser",
             Self::Clerk => "clerk",
             Self::Player => "player",
+            Self::PersonSync => "person_sync",
         }
     }
 
@@ -502,6 +508,7 @@ impl PortalSessionKind {
             "browser" => Some(Self::Browser),
             "clerk" => Some(Self::Clerk),
             "player" => Some(Self::Player),
+            "person_sync" => Some(Self::PersonSync),
             _ => None,
         }
     }

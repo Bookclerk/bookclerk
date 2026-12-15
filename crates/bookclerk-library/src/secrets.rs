@@ -88,6 +88,11 @@ pub mod secret_kind {
     /// library's id, `account_id` = the same). Deleted when the card
     /// is signed out.
     pub const CLERK_CARD: &str = "clerk_card";
+    /// On a branch: one patron's link to their account on a library this
+    /// branch joined (`provider` = the library's id, `account_id` = the
+    /// local user id, `account_type` = `user`). Deleted when the link is
+    /// signed out.
+    pub const PATRON_CARD: &str = "patron_card";
     /// On a desktop branch: the portal session of the patron its window is
     /// signed in as (`provider` and `account_id` = this node's id, so
     /// branches sharing one database keep their own). Replaced at every

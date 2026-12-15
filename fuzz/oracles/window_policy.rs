@@ -55,8 +55,12 @@ pub const MAX_INPUT_BYTES: usize = 4096;
 /// The two app origins, written out rather than read from the policy.
 const APP: [&[u8]; 2] = [b"bookclerk://localhost", b"http://bookclerk.localhost"];
 
-/// The join and library card callback paths, written out.
-const CALLBACKS: [&str; 2] = ["/join/callback", "/clerk/callback"];
+/// The join, library card and patron link callback paths, written out.
+const CALLBACKS: [&str; 3] = [
+    "/join/callback",
+    "/clerk/callback",
+    "/linked-libraries/callback",
+];
 
 /// One decoded input.
 struct Case<'a> {

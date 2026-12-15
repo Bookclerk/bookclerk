@@ -1598,12 +1598,14 @@ fn plan_delete_user(user_id: i64) -> AtomicPlan {
         batches_p,
     ));
 
+    // Their second factor and the tokens of their patron links (the
+    // links' rows go with the user's row).
     let mut totp_p = vec![j_str(&user_id.to_string())];
     totp_p.extend(allow_p.clone());
     statements.push(sql(
         &format!(
-            "DELETE FROM encrypted_secrets WHERE kind = 'totp' AND account_type = 'user' \
-             AND account_id = ? AND {allow}"
+            "DELETE FROM encrypted_secrets WHERE kind IN ('totp', 'patron_card') \
+             AND account_type = 'user' AND account_id = ? AND {allow}"
         ),
         totp_p,
     ));

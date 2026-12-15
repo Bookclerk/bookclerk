@@ -108,6 +108,7 @@ mod keys;
 mod linked_feed;
 mod lookup;
 mod origin;
+mod patron_link;
 mod person;
 mod requests;
 mod sealed;
@@ -136,11 +137,11 @@ pub use catalog::{
 pub use clerk::{
     clerk_exchange_matches, clerk_request_problem, is_clerk_name, is_clerk_token,
     is_s256_challenge, parse_clerk_authorization, parse_clerk_query, parse_clerk_token_answer,
-    parse_clerk_token_request, ClerkAuthorizeParams, ClerkTokenAnswer, ClerkTokenRequest,
-    ClerkUser, StoredClerkCode, CLERK_AUTH_SCHEME, CLERK_CALLBACK_PATH, CLERK_CLIENT_ID,
-    CLERK_CODE_TTL_SECS, CLERK_IDLE_DAYS, CLERK_SCOPE, CLERK_TOKEN_LEN, CLERK_TOKEN_PATH,
-    MAX_CLERK_ANSWER_BYTES, MAX_CLERK_DISPLAY_NAME_BYTES, MAX_CLERK_NAME_BYTES,
-    MAX_CLERK_STATE_BYTES,
+    parse_clerk_token_request, ClerkAuthorizeParams, ClerkScope, ClerkTokenAnswer,
+    ClerkTokenRequest, ClerkUser, StoredClerkCode, CLERK_AUTH_SCHEME, CLERK_CALLBACK_PATH,
+    CLERK_CLIENT_ID, CLERK_CODE_TTL_SECS, CLERK_IDLE_DAYS, CLERK_SCOPE, CLERK_SIGN_OUT_PATH,
+    CLERK_TOKEN_LEN, CLERK_TOKEN_PATH, MAX_CLERK_ANSWER_BYTES, MAX_CLERK_DISPLAY_NAME_BYTES,
+    MAX_CLERK_NAME_BYTES, MAX_CLERK_STATE_BYTES, PATRON_CALLBACK_PATH, PERSON_SYNC_SCOPE,
 };
 pub use clerk_socket::{
     is_clerk_id, is_topic_name, parse_clerk_frame, parse_library_frame, ClerkCopy, ClerkFrame,
@@ -189,6 +190,10 @@ pub use lookup::{
     MAX_LOOKUP_IDENTIFIERS, MAX_LOOKUP_WORKS, MAX_WORK_REF_BYTES,
 };
 pub use origin::{BranchOrigin, MAX_BRANCH_ORIGIN_BYTES};
+pub use patron_link::{
+    parse_patron_link_callback, parse_patron_link_library, PatronLinkCallback,
+    MAX_PATRON_LINK_BODY_BYTES,
+};
 pub use person::{
     is_catalog_id, is_hlc_origin, parse_person_records, person_records_problem, BookmarkState,
     EntityIdentifier, EntityKind, EntityRef, FollowState, Hlc, ItemRef, PersonBatchError,

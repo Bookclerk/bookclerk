@@ -503,7 +503,10 @@ pub(crate) async fn rebuild(state: &AppState, subject: &DiscoverSubject) {
     path = "/api/discover/taste",
     responses(
         (status = 200, description = "The caller's taste, or why there is none to show.", body = MyTaste),
-        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 401, description = "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).", content(
+            (String = "text/plain", example = json!("Unauthorized")),
+            (ErrorMessage = "application/json", example = json!({"error": "sign in again"})),
+        )),
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
@@ -525,7 +528,10 @@ pub(crate) async fn get_my_taste(
     request_body = TasteSettingsBody,
     responses(
         (status = 200, description = "The caller's taste after the change.", body = MyTaste),
-        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 401, description = "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).", content(
+            (String = "text/plain", example = json!("Unauthorized")),
+            (ErrorMessage = "application/json", example = json!({"error": "sign in again"})),
+        )),
         (status = 415, description = "The request did not declare a JSON body.", body = String, content_type = "text/plain", example = json!("Expected request with `Content-Type: application/json`")),
         (status = 422, description = "The JSON does not fit the body.", body = String, content_type = "text/plain", example = json!("Failed to deserialize the JSON body into the target type: library_prior: unknown variant `maybe`, expected `on` or `off` at line 1 column 25")),
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
@@ -560,7 +566,10 @@ pub(crate) async fn patch_my_taste(
     responses(
         (status = 200, description = "The caller's taste after the change.", body = MyTaste),
         (status = 400, description = "The name is empty, too long or holds control characters.", body = ErrorMessage, example = json!({"error": "an axis name has at most 60 characters"})),
-        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 401, description = "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).", content(
+            (String = "text/plain", example = json!("Unauthorized")),
+            (ErrorMessage = "application/json", example = json!({"error": "sign in again"})),
+        )),
         (status = 404, description = "No such axis on the caller's taste.", body = ErrorMessage, example = json!({"error": "no such axis on your taste"})),
         (status = 415, description = "The request did not declare a JSON body.", body = String, content_type = "text/plain", example = json!("Expected request with `Content-Type: application/json`")),
         (status = 422, description = "The JSON does not fit the body.", body = String, content_type = "text/plain", example = json!("Failed to deserialize the JSON body into the target type: importance: unknown variant `lots`, expected one of `less`, `usual`, `more` at line 1 column 21")),
@@ -624,7 +633,10 @@ pub(crate) async fn patch_taste_axis(
     responses(
         (status = 200, description = "The caller's taste after the change.", body = MyTaste),
         (status = 400, description = "The caller already leaves out as many works as a taste may.", body = ErrorMessage, example = json!({"error": "a taste leaves out at most 500 works"})),
-        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 401, description = "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).", content(
+            (String = "text/plain", example = json!("Unauthorized")),
+            (ErrorMessage = "application/json", example = json!({"error": "sign in again"})),
+        )),
         (status = 404, description = "No such work on the caller's taste.", body = ErrorMessage, example = json!({"error": "no such work on your taste"})),
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
@@ -693,7 +705,10 @@ pub(crate) async fn put_taste_exclusion(
     params(("work_id" = String, Path, description = "The work to take back.", example = "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f")),
     responses(
         (status = 200, description = "The caller's taste after the change.", body = MyTaste),
-        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 401, description = "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).", content(
+            (String = "text/plain", example = json!("Unauthorized")),
+            (ErrorMessage = "application/json", example = json!({"error": "sign in again"})),
+        )),
         (status = 404, description = "The id is not a work id.", body = ErrorMessage, example = json!({"error": "no such work on your taste"})),
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
@@ -730,7 +745,10 @@ pub(crate) async fn delete_taste_exclusion(
     path = "/api/discover/taste/choices",
     responses(
         (status = 200, description = "The caller's taste after the reset.", body = MyTaste),
-        (status = 401, description = "The caller has no portal identity, or their session ended.", body = String, content_type = "text/plain", example = json!("Unauthorized")),
+        (status = 401, description = "The caller has no portal identity (plain text), or their session ended since the request was admitted (the standard error body).", content(
+            (String = "text/plain", example = json!("Unauthorized")),
+            (ErrorMessage = "application/json", example = json!({"error": "sign in again"})),
+        )),
         (status = 500, description = "The library could not be read or written.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]

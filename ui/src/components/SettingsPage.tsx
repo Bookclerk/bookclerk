@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, RefreshCw } from "lucide-react";
 import { AccountSettingsPanel } from "@/components/AccountSettingsPanel";
 import type { AppNavProps } from "@/components/AppNav";
@@ -58,6 +58,7 @@ import { storeIconSrc } from "@/lib/catalogTitle";
 import { showStatusNav } from "@/lib/nav";
 import { inexactNumberSetting, parseRows, rowsProblem } from "@/lib/settingsTable";
 import { cn, pageWidthClass } from "@/lib/utils";
+import { useKeyChanged, useLoadOn } from "@/lib/hooks";
 
 const FAMILY_LABELS: Record<string, string> = {
   source: "Sources",
@@ -316,9 +317,9 @@ function pluginLogoCandidates(plugin: PluginSettingsGroup): string[] {
 function PluginLogo({ plugin }: { plugin: PluginSettingsGroup }) {
   const candidates = pluginLogoCandidates(plugin);
   const [index, setIndex] = useState(0);
-  useEffect(() => {
-    setIndex(0);
-  }, [plugin.family, plugin.id, plugin.logo]);
+  // Another plugin, or a new logo, tries its first candidate again.
+  const logoChanged = useKeyChanged(`${plugin.family}|${plugin.id}|${plugin.logo}`);
+  if (logoChanged) setIndex(0);
   const src = candidates[index];
   if (!src) {
     return (
@@ -556,36 +557,25 @@ export function SettingsPage({
     setActiveTab(tab);
   }
 
-  useEffect(() => {
-    if (!loading && !tabInitialized) {
-      setActiveTab(resolveDefaultTab());
-      setTabInitialized(true);
-    }
-  }, [loading, tabInitialized]);
+  // Once the first read ends, the default tab opens unless the reader
+  // already chose one. Both adjustments run while rendering, so a tab never
+  // paints before it is replaced.
+  if (!loading && !tabInitialized) {
+    setActiveTab(resolveDefaultTab());
+    setTabInitialized(true);
+  }
 
-  useEffect(() => {
-    if (!showUserAdmin && activeTab === "users") {
-      setActiveTab("account");
-    }
-    if (
-      !showSignInSettings &&
-      (activeTab === "signin" || activeTab === "branches" || activeTab === "shared_branches")
-    ) {
-      setActiveTab("account");
-    }
-    if (
-      !showOperatorChrome &&
-      (activeTab === "server" || activeTab === "plugins" || activeTab === "output")
-    ) {
-      setActiveTab("account");
-    }
-    if (!showLibrary && activeTab === "libraries") {
-      setActiveTab("account");
-    }
-    if (!showNodes && activeTab === "nodes") {
-      setActiveTab("account");
-    }
-  }, [showUserAdmin, showSignInSettings, showOperatorChrome, showLibrary, showNodes, activeTab]);
+  // A tab this reader may not see (a role change, a setting turned off)
+  // falls back to Account.
+  const tabHidden =
+    (!showUserAdmin && activeTab === "users") ||
+    (!showSignInSettings &&
+      (activeTab === "signin" || activeTab === "branches" || activeTab === "shared_branches")) ||
+    (!showOperatorChrome &&
+      (activeTab === "server" || activeTab === "plugins" || activeTab === "output")) ||
+    (!showLibrary && activeTab === "libraries") ||
+    (!showNodes && activeTab === "nodes");
+  if (tabHidden) setActiveTab("account");
 
   function buildPluginValues(nextSettings: SettingsResponse): Record<string, string> {
     const out: Record<string, string> = {};
@@ -772,12 +762,7 @@ export function SettingsPage({
     upgradeQuality,
   ]);
 
-  const refresh = useCallback(async () => {
-    setError(null);
-    setOperatorLoadError(null);
-    setUsersError(null);
-    setSessionsError(null);
-    setLoading(true);
+  const read = useCallback(async () => {
     try {
       if (!canManageOperator) {
         setSettings(null);
@@ -877,9 +862,29 @@ export function SettingsPage({
     }
   }, [canManageOperator, onSessionExpired, prefetchConsentCoverage, showUserAdmin]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  /** Shows a read as in progress, with no earlier errors. */
+  const startRead = useCallback(() => {
+    setError(null);
+    setOperatorLoadError(null);
+    setUsersError(null);
+    setSessionsError(null);
+    setLoading(true);
+  }, []);
+
+  /** Reads everything again (Retry, Refresh). */
+  const refresh = useCallback(() => {
+    startRead();
+    return read();
+  }, [startRead, read]);
+
+  // The page mounts loading. When what the read covers changes (the
+  // reader's role, say), it shows as loading again while rendering, and
+  // the effect reads. The key names what the read covers rather than the
+  // `read` callback, whose identity also changes with its helpers.
+  const readKey = `${canManageOperator}|${showUserAdmin}`;
+  const readChanged = useKeyChanged(readKey);
+  if (readChanged) startRead();
+  useLoadOn(readKey, read);
 
   /**
    * Writes changed instance documents through the control-plane API.

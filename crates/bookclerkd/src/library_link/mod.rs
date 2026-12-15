@@ -762,6 +762,8 @@ async fn purge_departed_link_state(
         {
             tracing::warn!(%library_id, error = %err, "could not forget a departed library's person link; retrying at the next start");
         }
+        // And every patron's own link to it.
+        crate::clerk_link::patrons::retire_patron_links_of(library, library_id).await;
     }
     let files_dir = state.config.read().await.paths().files_dir.clone();
     let purged = bookclerk_config::task::spawn_blocking(move || {

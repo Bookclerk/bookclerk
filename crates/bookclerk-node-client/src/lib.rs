@@ -69,7 +69,8 @@ pub use branch::{
     BranchRedeem, BroughtConnections, InspectedLibrary, RedeemedBranch,
 };
 pub use clerk::{
-    authorize_clerk, exchange_clerk_code, ClerkAuthorization, ClerkRedeem, ExchangedCard,
+    authorize_clerk, authorize_patron_link, end_clerk_session, exchange_clerk_code,
+    ClerkAuthorization, ClerkRedeem, ExchangedCard,
 };
 pub use client::{
     CatalogBatchAccepted, CatalogSession, ClientExit, ClientTiming, HeartbeatSource, HostClient,

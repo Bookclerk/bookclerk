@@ -255,7 +255,9 @@ A clerk's library card uses the same authorization server with a
 second built-in public client, `bookclerk-clerk` (scope
 `library:member`). Its code is redeemed at `POST /api/clerk/v1/token`
 for a session token, not at the node API, and no node row is made. See
-[Library cards](sign-in.md#library-cards).
+[Library cards](sign-in.md#library-cards). A branch patron's
+[patron link](sign-in.md#patron-links) uses the same client with the
+scope `person:sync`.
 
 ### Store connections that follow the person
 
@@ -491,8 +493,10 @@ tables. The join page says so; joining is the consent, and there is no
 separate switch.
 
 - **Who.** The branch's user the link is bound to and the library user
-  who owns the branch's node. Other members of the branch are not
-  linked yet.
+  who owns the branch's node. Any other patron of the branch links their
+  own account on the library with a
+  [patron link](sign-in.md#patron-links): a `person:sync` sign-in that
+  carries only their own state, over the clerk socket.
 - **How it travels.** Each change becomes a person record with a version
   (milliseconds, a counter and the library that made it). The branch
   pushes its records over its socket (`person.push`) and pulls the
@@ -531,7 +535,9 @@ separate switch.
 - **Leaving.** Leaving the library or revoking the branch stops the
   exchange and deletes, on each side, what came over that link: its
   records, and any progress, bookmark, mark, follow or choice still as the
-  other side wrote it.
+  other side wrote it. Leaving also ends every patron link to the library,
+  and deletes on the branch what came over each. A patron's **Unlink**
+  does the same for their own link.
 - **Who can read it.** Each server's operator runs its database and could
   read the rows there.
 

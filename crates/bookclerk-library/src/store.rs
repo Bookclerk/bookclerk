@@ -1421,8 +1421,12 @@ impl LibraryStore {
             .exec(txn)
             .await
             .map_err(LibraryError::Orm)?;
+        // Their second factor, and the tokens of their patron links.
         encrypted_secrets::Entity::delete_many()
-            .filter(encrypted_secrets::Column::Kind.eq(crate::secret_kind::TOTP))
+            .filter(
+                encrypted_secrets::Column::Kind
+                    .is_in([crate::secret_kind::TOTP, crate::secret_kind::PATRON_CARD]),
+            )
             .filter(encrypted_secrets::Column::AccountType.eq(crate::secret_account_type::USER))
             .filter(encrypted_secrets::Column::AccountId.eq(id.to_string()))
             .exec(txn)
@@ -2509,6 +2513,8 @@ impl LibraryStore {
     ///   ([`Self::get_clerk_session_identity`]).
     /// * `label` - The name the clerk gave itself, shown in the
     ///   user's session list.
+    /// * `scope` - What the person approved: a library card
+    ///   (`clerk` session) or a patron link (`person_sync` session).
     ///
     /// # Returns
     ///
@@ -2523,8 +2529,10 @@ impl LibraryStore {
         identity_id: i64,
         expires_at: chrono::DateTime<Utc>,
         label: &str,
+        scope: bookclerk_node_proto::ClerkScope,
     ) -> Result<i64> {
         let now = now_str();
+        let kind = card_session_kind(scope);
         let am = portal_sessions::ActiveModel {
             id: NotSet,
             token_hash: Set(token_hash.to_string()),
@@ -2535,15 +2543,16 @@ impl LibraryStore {
             user_agent: Set(None),
             device_type: Set(Some(String::from("clerk"))),
             client_label: Set(Some(label.to_string())),
-            kind: Set(crate::models::PortalSessionKind::Clerk.as_str().to_string()),
+            kind: Set(kind.as_str().to_string()),
         };
         let row = am.insert(&self.db).await.map_err(LibraryError::Orm)?;
         Self::set_last_seen_for_identity_on(&self.db, identity_id, &now).await?;
         Ok(row.id)
     }
 
-    /// Deletes a clerk sign-in session by token hash (the clerk signing
-    /// itself out). A browser session with that hash is left alone.
+    /// Deletes a clerk sign-in session (a library card or a patron link)
+    /// by token hash: the clerk signing itself out. A browser session with
+    /// that hash is left alone.
     ///
     /// # Errors
     ///
@@ -2551,9 +2560,10 @@ impl LibraryStore {
     pub async fn delete_clerk_session(&self, token_hash: &str) -> Result<bool> {
         let result = portal_sessions::Entity::delete_many()
             .filter(portal_sessions::Column::TokenHash.eq(token_hash))
-            .filter(
-                portal_sessions::Column::Kind.eq(crate::models::PortalSessionKind::Clerk.as_str()),
-            )
+            .filter(portal_sessions::Column::Kind.is_in([
+                crate::models::PortalSessionKind::Clerk.as_str(),
+                crate::models::PortalSessionKind::PersonSync.as_str(),
+            ]))
             .exec(&self.db)
             .await
             .map_err(LibraryError::Orm)?;
@@ -2701,6 +2711,33 @@ impl LibraryStore {
         self.session_identity(
             token_hash,
             crate::models::PortalSessionKind::Clerk,
+            Some(idle),
+        )
+        .await
+    }
+
+    /// Resolves a live patron link session (`person_sync`) to its
+    /// identity, sliding its expiry as [`Self::get_clerk_session_identity`]
+    /// does for a library card. Only the clerk socket takes a patron link;
+    /// every other route a card may use resolves with
+    /// [`Self::get_clerk_session_identity`], which never answers one.
+    ///
+    /// # Arguments
+    ///
+    /// * `token_hash` - SHA-256 hex of the token.
+    /// * `idle` - How long the session stays signed in from this use.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read or the touch fails.
+    pub async fn get_person_sync_session_identity(
+        &self,
+        token_hash: &str,
+        idle: chrono::Duration,
+    ) -> Result<Option<crate::models::PortalIdentity>> {
+        self.session_identity(
+            token_hash,
+            crate::models::PortalSessionKind::PersonSync,
             Some(idle),
         )
         .await
@@ -8021,3 +8058,13 @@ mod recovery_codes_tests;
 mod recovery_requests_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// The `portal_sessions.kind` a clerk sign-in of `scope` is stored as.
+fn card_session_kind(scope: bookclerk_node_proto::ClerkScope) -> crate::models::PortalSessionKind {
+    match scope {
+        bookclerk_node_proto::ClerkScope::Member => crate::models::PortalSessionKind::Clerk,
+        bookclerk_node_proto::ClerkScope::PersonSync => {
+            crate::models::PortalSessionKind::PersonSync
+        }
+    }
+}

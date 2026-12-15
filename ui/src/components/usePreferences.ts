@@ -1,4 +1,5 @@
-import { useContext, useEffect, useRef } from "react";
+import { useContext, useEffect } from "react";
+import { useLatest } from "@/lib/hooks";
 import {
   PreferencesContext,
   ShelvesChangeRegistrationContext,
@@ -27,12 +28,11 @@ export function usePreferences(): PreferencesContextValue {
  */
 export function useRegisterShelvesChangeListener(listener: ShelvesListener | null) {
   const setOnShelvesChange = useContext(ShelvesChangeRegistrationContext);
-  const listenerRef = useRef(listener);
-  listenerRef.current = listener;
+  const listenerRef = useLatest(listener);
 
   useEffect(() => {
     if (!setOnShelvesChange) return;
     setOnShelvesChange(() => listenerRef.current?.());
     return () => setOnShelvesChange(null);
-  }, [setOnShelvesChange]);
+  }, [setOnShelvesChange, listenerRef]);
 }

@@ -82,6 +82,7 @@ pub(crate) use bookclerk_library::store_support::node_queue;
 mod node_status;
 mod output;
 mod ownership;
+mod patron_links;
 use bookclerk_library::config_documents::patron_scope;
 mod pending_joins;
 mod placement;
@@ -337,6 +338,12 @@ pub use output::{
     OUTPUT_SCHEMA_VERSION, OUTPUT_SETTING_ALIASES, OUTPUT_SETTING_KEYS,
 };
 pub use ownership::{nodes_owned_by, set_node_owner, verify_node_owner};
+pub use patron_links::{
+    finish_signed_out_patron_links, forget_patron_link, hold_patron_links, list_patron_links,
+    load_patron_card, load_patron_link, patron_link_refusal, patron_links_of, patron_person_link,
+    record_patron_link, sign_out_patron_link, NewPatronLink, PatronLink, PatronLinkHold,
+    PatronLinkState, PATRON_CARD_NAME,
+};
 pub use patron_scope::{
     assigned_patron_scope, default_patron_scope, default_work_scope, load_default_patron_scope,
     parse_default_scope_request, parse_user_scope_request, replace_default_patron_scope,

@@ -458,6 +458,9 @@ pub(crate) enum Replacing {
     Card,
     /// A branch becoming a library card for the branch's library.
     Branch,
+    /// A patron of the branch linking their own account on the branch's
+    /// library.
+    PatronLink,
 }
 
 /// Why a sign-in may not replace a card or branch held for `library_id`
@@ -484,6 +487,10 @@ pub(crate) fn refuse_other_library(
         Replacing::Branch => (
             "the library at this branch's address is not the library it joined",
             "the library's certificate changed since this install joined it; sign in with a library card from its address and confirm the new fingerprint",
+        ),
+        Replacing::PatronLink => (
+            "the library at this branch's address is not the library it joined",
+            "the library's certificate changed since this branch joined it; ask whoever runs this branch to join it again",
         ),
     };
     if library.info.library_id != library_id {
@@ -1122,7 +1129,10 @@ pub async fn post_join_callback(
     let elevated = crate::auth::resolve_operator_session(&state, &auth, &headers)
         .await
         .and_then(|session| session.elevated_from_user_id);
-    bookclerk_node_client::bind_join_person(&store, elevated, &redeemed).await;
+    let bound = bookclerk_node_client::bind_join_person(&store, elevated, &redeemed).await;
+    if let Some(person) = bound {
+        retire_bound_patron_link(&store, &redeemed.link.parent_library_id, person).await;
+    }
     let link = redeemed.link;
     let connections = match &redeemed.accounts {
         Some(bundle) => {
@@ -2121,6 +2131,32 @@ pub async fn get_join_window(
         axum::http::HeaderValue::from_static("no-store"),
     );
     answer
+}
+
+/// Retires the patron link `person` held to `library_id`, now that the
+/// branch's own link binds them: it keeps their state in step, so the
+/// patron link's reader, token and session at the library end at once
+/// rather than on its next dial.
+async fn retire_bound_patron_link(
+    store: &bookclerk_library::LibraryStore,
+    library_id: &str,
+    person: i64,
+) {
+    let link = match bookclerk_control_plane::load_patron_link(store, library_id, person).await {
+        Ok(Some(link)) => link,
+        Ok(None) => return,
+        Err(err) => {
+            tracing::warn!(%library_id, error = %err, "could not read the bound person's patron link");
+            return;
+        }
+    };
+    match crate::clerk_link::patrons::retire_patron_link(store, &link).await {
+        Ok(Some(pending)) => pending.spawn(),
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!(%library_id, error = %err, "could not retire the bound person's patron link");
+        }
+    }
 }
 
 #[cfg(test)]

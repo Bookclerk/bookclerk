@@ -1,0 +1,14 @@
+api_version = 3
+id = "otlp_points"
+name = "OTLP destination asking for data points"
+version = "0.1.0"
+runtime = "native"
+command = "./otlp-points"
+entrypoints = ["observabilityDestination"]
+
+[observability]
+signals = ["logs", "data_points"]
+encoding = "otlp-protobuf"
+
+[capabilities.network]
+mode = "deny"

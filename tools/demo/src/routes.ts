@@ -131,6 +131,7 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["POST", "/api/download-requests", "deny"],
   ["POST", "/api/clerk/v1/token", "deny"],
   ["GET", "/api/clerk/v1/connect", "deny"],
+  ["POST", "/api/clerk/v1/sign-out", "deny"],
   // A copy's files are a branch's or clerk's to download: never the demo's.
   ["GET", "/api/copies/v1/{copy_id}/files/{index}", "deny"],
   ["GET", "/api/config/shared-branches", "allow"],
@@ -363,6 +364,12 @@ export const OPERATIONS: ReadonlyArray<readonly [string, string, Verdict]> = Obj
   ["GET", "/api/notifications/offers", "allow"],
   ["PUT", "/api/notifications/offers/{type}", "allow"],
   ["GET", "/api/notifications/deliveries", "allow"],
+  // Patron links to a joined library: the demo joins none, so the list
+  // (empty) shows and linking or unlinking is refused.
+  ["GET", "/api/me/linked-libraries", "allow"],
+  ["POST", "/api/me/linked-libraries/start", "deny"],
+  ["POST", "/api/me/linked-libraries/callback", "deny"],
+  ["POST", "/api/me/linked-libraries/unlink", "deny"],
   ["GET", "/api/me/notifications", "allow"],
   ["PUT", "/api/me/notifications/choices/{type}", "allow"],
   ["DELETE", "/api/me/notifications/choices/{type}", "allow"],

@@ -1303,7 +1303,7 @@ _OBSERVABILITY_KEYS = (
 )
 """Keys an ``[observability]`` table may carry."""
 
-_OBSERVABILITY_SIGNALS = ("logs", "traces", "metrics")
+_OBSERVABILITY_SIGNALS = ("logs", "traces", "metrics", "data_points")
 """Signals an ``[observability]`` table may list."""
 
 _MAX_OBSERVABILITY_BATCH_BYTES = 491520
@@ -1368,7 +1368,7 @@ def _validate_observability(m: dict[str, Any]) -> None:
     signals = table.get("signals")
     if not isinstance(signals, list) or not all(str(s) in _OBSERVABILITY_SIGNALS for s in signals):
         raise ValueError(
-            "plugin.toml: `[observability].signals` must list `logs`, `traces` or `metrics`"
+            "plugin.toml: `[observability].signals` must list `logs`, `traces`, `metrics` or `data_points`"
         )
     if not signals:
         raise ValueError("plugin.toml: `[observability].signals` is empty")
@@ -1446,6 +1446,10 @@ def _validate_observability(m: dict[str, Any]) -> None:
     if store is True and (not m.get("buckets") or reaches_network):
         raise ValueError(
             "plugin.toml: an observability store binds a bucket and reaches no network"
+        )
+    if store is not True and "data_points" in signals:
+        raise ValueError(
+            "plugin.toml: only an observability store (`store = true`) takes `data_points`"
         )
 
 

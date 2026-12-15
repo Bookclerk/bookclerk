@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { NodeMeters } from "@/components/NodesPanel";
@@ -14,6 +14,7 @@ import {
 import { useLiveRefresh } from "@/lib/live";
 import { age, cores, ownerName, relationshipLabel, size } from "@/lib/nodeFormat";
 import { cn, pageWidthClass } from "@/lib/utils";
+import { useLatest, useLoad } from "@/lib/hooks";
 
 /**
  * How often the page re-reads library status while the live socket is
@@ -105,8 +106,7 @@ export function StatusPage({
 }) {
   const [status, setStatus] = useState<LibraryStatusResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const logout = useRef(onLogout);
-  logout.current = onLogout;
+  const logout = useLatest(onLogout);
 
   const refresh = useCallback(async () => {
     try {
@@ -119,11 +119,9 @@ export function StatusPage({
       }
       setError(err instanceof Error ? err.message : "Failed to load library status");
     }
-  }, []);
+  }, [logout]);
 
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  useLoad(refresh);
   useLiveRefresh(["nodes", "jobs", "deliveries"], refresh, {
     pollMs: REFRESH_MS,
     openPollMs: OPEN_REFRESH_MS,

@@ -521,9 +521,11 @@ search queries.
 An [observability destination](abi.md#observability-destinations) asks
 for one grant per signal it lists under
 [`[observability].signals`](manifest.md#observability-observability-destinations):
-`observability:logs`, `observability:traces` and
-`observability:metrics`, shown in the consent summary as observability
-signals. Without the grant the host sends that signal nothing.
+`observability:logs`, `observability:traces`,
+`observability:metrics` and, for a local store only,
+`observability:data_points` (plugins' custom metric points as written),
+shown in the consent summary as observability signals. Without the grant
+the host sends that signal nothing.
 
 What it receives is the host's own logs, spans and metrics after
 redaction (registered secrets and email addresses are always removed;

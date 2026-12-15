@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Play } from "lucide-react";
 import { CoverThumb } from "@/components/CoverThumb";
 import { fetchWork } from "@/lib/api";
@@ -7,6 +7,7 @@ import { fetchPlaybackProgress } from "@/lib/playback";
 import { formatRemaining } from "@/lib/playerTimeline";
 import { percentDone, readShelf, type ShelfItem } from "@/lib/playTarget";
 import { usePlayerState, webPlayer } from "@/lib/webPlayer";
+import { useLoad } from "@/lib/hooks";
 
 /**
  * The Continue listening shelf: the books the listener is part way
@@ -23,9 +24,7 @@ export function ContinueListening() {
       // The shelf is a convenience: a failed read leaves what it showed.
     }
   }, []);
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  useLoad(refresh);
   useLiveRefresh(["playback"], refresh, { pollMs: 120_000 });
 
   if (items.length === 0) return null;

@@ -860,7 +860,10 @@ pub struct PortalSessionView {
     /// How the session is used: `browser` for a browser session, `clerk`
     /// for a library card, whose `client_label` is the name the clerk gave
     /// itself, `player` for a player app's card (`/player`), whose
-    /// `client_label` is the player password's label or the app's name.
+    /// `client_label` is the player password's label or the app's name,
+    /// `person_sync` for a branch's link to the user's account here, which
+    /// only keeps the user's own state in step and whose `client_label`
+    /// is the branch's name.
     #[schema(example = "browser")]
     pub channel: bookclerk_library::PortalSessionKind,
 }
@@ -2723,8 +2726,9 @@ async fn clerk_identity_from_token(
 /// else ([`resolve_card`]).
 #[derive(Debug)]
 pub(crate) enum CardLookup {
-    /// A live card of this user, who is not disabled and may use it.
-    Person(i64),
+    /// A live card (or patron link, by its scope) of this user, who is not
+    /// disabled and may use it.
+    Person(i64, bookclerk_node_proto::ClerkScope),
     /// An unknown, expired or ended card, a disabled user, or a card that
     /// names no user.
     SignedOut,
@@ -2739,7 +2743,8 @@ pub(crate) enum CardLookup {
 /// Resolves a library card's token for a route that admits only cards
 /// (the clerk socket), with the same checks the routes a card may use
 /// apply: a live clerk session, a user who is not disabled, and the
-/// second-factor enrollment rule. Each successful check keeps the card
+/// second-factor enrollment rule. A patron link's token resolves here too,
+/// with its scope; no other route takes one. Each successful check keeps the card
 /// signed in for another [`bookclerk_node_proto::CLERK_IDLE_DAYS`].
 ///
 /// # Arguments
@@ -2784,19 +2789,74 @@ pub(crate) async fn resolve_card_in(
     value.set_sensitive(true);
     let mut headers = HeaderMap::new();
     headers.insert(header::AUTHORIZATION, value);
-    match portal_lookup_from_headers(library, &headers).await {
-        PortalLookup::SignedIn(identity) => {
-            let Some(user_id) = identity.user_id else {
-                return CardLookup::SignedOut;
-            };
-            match reject_if_enrollment_required(state, library, user_id, path).await {
-                Some(denied) => CardLookup::Refused(denied),
-                None => CardLookup::Person(user_id),
+    let (identity, scope) = match portal_lookup_from_headers(library, &headers).await {
+        PortalLookup::SignedIn(identity) => (identity, bookclerk_node_proto::ClerkScope::Member),
+        PortalLookup::Unavailable => return CardLookup::Unavailable,
+        // Not a library card: maybe a patron link, which no other route
+        // takes, so it is looked up here only.
+        PortalLookup::SignedOut => match patron_link_identity(library, token).await {
+            PortalLookup::SignedIn(identity) => {
+                (identity, bookclerk_node_proto::ClerkScope::PersonSync)
+            }
+            PortalLookup::SignedOut => return CardLookup::SignedOut,
+            PortalLookup::Unavailable => return CardLookup::Unavailable,
+        },
+    };
+    let Some(user_id) = identity.user_id else {
+        return CardLookup::SignedOut;
+    };
+    match reject_if_enrollment_required(state, library, user_id, path).await {
+        Some(denied) => CardLookup::Refused(denied),
+        None => CardLookup::Person(user_id, scope),
+    }
+}
+
+/// Resolves a patron link's token ([`bookclerk_node_proto::PERSON_SYNC_SCOPE`])
+/// to its identity, keeping it signed in for another
+/// [`bookclerk_node_proto::CLERK_IDLE_DAYS`], with the checks
+/// [`portal_lookup_from_headers`] makes of a library card: a live session
+/// whose user, if any, is not disabled.
+async fn patron_link_identity(
+    library: &bookclerk_library::LibraryStore,
+    token: &str,
+) -> PortalLookup {
+    let lookup = timeout(
+        AUTH_DB_TIMEOUT,
+        library.get_person_sync_session_identity(
+            &hash_token(token),
+            ChronoDuration::days(bookclerk_node_proto::CLERK_IDLE_DAYS),
+        ),
+    )
+    .await;
+    let identity = match lookup {
+        Ok(Ok(Some(identity))) => identity,
+        Ok(Ok(None)) => return PortalLookup::SignedOut,
+        Ok(Err(err)) => {
+            tracing::warn!(error = %err, "patron link lookup failed");
+            return PortalLookup::Unavailable;
+        }
+        Err(_) => {
+            tracing::warn!("patron link lookup timed out");
+            return PortalLookup::Unavailable;
+        }
+    };
+    if let Some(user_id) = identity.user_id {
+        match timeout(AUTH_DB_TIMEOUT, library.get_user(user_id)).await {
+            Ok(Ok(Some(user))) if matches!(user.status, UserStatus::Disabled) => {
+                return PortalLookup::SignedOut;
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(error = %err, user_id, "patron link user lookup failed");
+                return PortalLookup::Unavailable;
+            }
+            Err(_) => {
+                tracing::warn!(user_id, "patron link user lookup timed out");
+                return PortalLookup::Unavailable;
             }
         }
-        PortalLookup::SignedOut => CardLookup::SignedOut,
-        PortalLookup::Unavailable => CardLookup::Unavailable,
     }
+    PortalLookup::SignedIn(identity)
 }
 
 /// Seconds a browser is told to wait before retrying when its session

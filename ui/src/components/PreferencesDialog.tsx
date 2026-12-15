@@ -28,10 +28,12 @@ import {
   ShelvesChangeRegistrationContext,
   type ShelvesListener,
 } from "@/components/preferencesContext";
-import { ThemePreferenceControl, useTheme } from "@/components/ThemeProvider";
+import { ThemePreferenceControl } from "@/components/ThemeProvider";
+import { useTheme } from "@/components/useTheme";
 import { CHART_LABEL } from "@/lib/tasteChart";
 import { useTasteChartState, type TasteChartState } from "@/components/tasteChartState";
 import type { ThemePreference } from "@/lib/theme";
+import { useKeyChanged } from "@/lib/hooks";
 
 const LANG_BROWSER = "__browser__";
 
@@ -97,7 +99,8 @@ function PreferencesDialog({
 }) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const [loading, setLoading] = useState(false);
+  // Each opening reads the preferences again.
+  const [loading, setLoading] = useState(open);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [prefsView, setPrefsView] = useState<AppView>(defaultView);
@@ -111,12 +114,16 @@ function PreferencesDialog({
   const { preference: themePref, setPreference: setThemePreference } = useTheme();
   const [theme, setTheme] = useState<ThemePreference>(themePref);
 
+  const opened = useKeyChanged(open);
+  if (opened && open) {
+    setLoading(true);
+    setError(null);
+  }
+
   const loadTasteChart = tasteChart.load;
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
     void (async () => {
       try {
         const [prefs, feed, sources] = await Promise.all([

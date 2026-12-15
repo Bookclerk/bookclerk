@@ -28,7 +28,7 @@
 //! card ([`retire_card_for_branch`]): the card is signed out as below, and
 //! when that fails it stays listed for the person to sign out.
 //! - `POST /api/config/clerk/sign-out` `{library_id}`: ends the card at the
-//!   library (`POST /api/auth/logout` with the card) when it can be
+//!   library (`POST /api/clerk/v1/sign-out` with the card) when it can be
 //!   reached, then drops the card and the books read with it, and removes
 //!   the library from the list, whatever the library answered.
 //!
@@ -50,10 +50,9 @@ use bookclerk_control_plane::{
 };
 use bookclerk_library::hash_token;
 use bookclerk_node_client::{
-    authorize_clerk, exchange_clerk_code, inspect_library, ClerkRedeem, InspectedLibrary,
-    JoinError, OwnerEndpoint,
+    authorize_clerk, exchange_clerk_code, inspect_library, ClerkRedeem, InspectedLibrary, JoinError,
 };
-use bookclerk_node_proto::{CLERK_AUTH_SCHEME, CLERK_CALLBACK_PATH};
+use bookclerk_node_proto::CLERK_CALLBACK_PATH;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -67,10 +66,6 @@ use crate::node_api::branch::{no_store, require_branch_admin};
 
 /// How long a started sign-in waits for the browser to come back.
 pub const PENDING_CLERK_TTL: Duration = Duration::from_secs(600);
-
-/// The library's sign-out route, which ends the session of the card it is
-/// sent with.
-const LOGOUT_PATH: &str = "/api/auth/logout";
 
 /// Most sign-ins pending at once; starting another drops the oldest.
 pub(crate) const MAX_PENDING_CLERKS: usize = 16;
@@ -705,7 +700,7 @@ pub(super) fn rejoin_pending_branches(node_id: &str) {
 }
 
 /// The answer for a card sign-in that failed at or after the library.
-fn redeem_failed(err: &JoinError) -> Response {
+pub(super) fn redeem_failed(err: &JoinError) -> Response {
     match err {
         JoinError::Refused => join_error(
             StatusCode::FORBIDDEN,
@@ -739,10 +734,7 @@ pub struct ClerkSignedOut {
     pub library_signed_out: bool,
 }
 
-/// How long sign-out waits for the library to end the card's session.
-const LIBRARY_SIGN_OUT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Ends `link`'s card at the library (`POST /api/auth/logout` with the
+/// Ends `link`'s card at the library (`POST /api/clerk/v1/sign-out` with the
 /// card). Answers whether the library confirmed it; a failure is logged.
 async fn end_card_at_library(store: &bookclerk_library::LibraryStore, link: &ClerkLink) -> bool {
     if !link.is_active() {
@@ -755,35 +747,25 @@ async fn end_card_at_library(store: &bookclerk_library::LibraryStore, link: &Cle
             return false;
         }
     };
-    bookclerk_config::register_secret(card.expose());
-    let endpoint = match OwnerEndpoint::new(&link.origin, link.spki_pin.as_deref()) {
-        Ok(endpoint) => endpoint,
-        Err(err) => {
-            tracing::warn!(library_id = %link.library_id, error = %err, "could not reach the library to end the library card");
-            return false;
-        }
-    };
-    let authorization = Zeroizing::new(format!("{CLERK_AUTH_SCHEME} {}", card.expose()));
-    let ended = tokio::time::timeout(
-        LIBRARY_SIGN_OUT_TIMEOUT,
-        endpoint.post_json_authorized(LOGOUT_PATH, &authorization, b"{}"),
+    end_session_at_library(
+        &link.library_id,
+        &link.origin,
+        link.spki_pin.as_deref(),
+        &card,
     )
-    .await;
-    match ended {
-        Ok(Ok((status, _))) if (200..300).contains(&status) => true,
-        Ok(Ok((status, _))) => {
-            tracing::warn!(library_id = %link.library_id, status, "the library did not end the library card");
-            false
-        }
-        Ok(Err(err)) => {
-            tracing::warn!(library_id = %link.library_id, error = %err, "could not reach the library to end the library card");
-            false
-        }
-        Err(_) => {
-            tracing::warn!(library_id = %link.library_id, "the library did not answer in time to end the library card");
-            false
-        }
-    }
+    .await
+}
+
+/// Ends the session of `card` (a library card or a patron link) at the
+/// library at `origin` (`POST /api/clerk/v1/sign-out` with it). Answers whether
+/// the library confirmed it; a failure is logged.
+pub(crate) async fn end_session_at_library(
+    library_id: &str,
+    origin: &str,
+    spki_pin: Option<&str>,
+    card: &bookclerk_control_plane::LibraryCard,
+) -> bool {
+    bookclerk_node_client::end_clerk_session(library_id, origin, spki_pin, card).await
 }
 
 /// Signs `link`'s card out: ends it at the library when it can be reached,

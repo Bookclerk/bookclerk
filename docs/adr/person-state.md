@@ -1,10 +1,10 @@
 # ADR: State that follows the person across libraries
 
-- **Status:** Accepted (2026-12-09). Person records over branch links
-  and library cards (progress, bookmarks, finished marks, ratings, tags,
-  follows, taste exclusions, wishes, held evidence and follow notices)
-  and linked recommendations are implemented. Patron links are planned
-  and listed under [Consequences](#consequences).
+- **Status:** Accepted (2026-12-09). Implemented: person records over
+  branch links and library cards (progress, bookmarks, finished marks,
+  ratings, tags, follows, taste exclusions, wishes, held evidence and
+  follow notices), linked recommendations, and patron links for every
+  other patron of a branch.
 - **Date:** 2026-12-09
 - **Related:** [Library catalog network](library-catalog-network.md)
   (libraries are boundaries), [Event delivery model](event-delivery-model.md),
@@ -48,10 +48,19 @@ as their store connections already do.
   signed in on the clerk (or its only active Owner) to the card's person
   on the library, over the clerk socket: one link per person and clerk
   install (`clerk:<user>:<clerk>`) on the library, `card:<library>` on
-  the clerk. Other patrons of a branch (a per-person sign-in) bind the
-  same way in a later step.
+  the clerk.
+- Any other patron of a branch binds themselves with a **patron link**:
+  a library card sign-in with the scope `person:sync`, approved by the
+  person on the library, whose token the branch seals for that patron
+  (`patron:<library>:<user>` on the branch, `clerk:<user>:<branch>` on
+  the library). The token opens no HTTP route; on the clerk socket it
+  hears only `person` and gets `out_of_scope` for books and copies. One
+  account on the library is linked by one patron of a branch at most,
+  so no two readers split its queue. A patron already bound by the
+  branch's own link has nothing to link.
 - **Linking is the consent.** There is no separate switch. The join pages
-  say that the person's activity is kept in step with the other library.
+  and the patron link's consent page say that the person's activity is
+  kept in step with the other library, and who can read it.
 - A library card's link that exchanges nothing for 30 days is let go on
   the library without taking anything back: what the clerk sent is the
   person's own state there. It is bound again, with everything queued,
@@ -215,6 +224,8 @@ as their store connections already do.
   frames. The library sends `changed` for `person` on each commit to the
   person tables, and the clerk runs a pass then, on connecting, on its
   own commits and every five minutes, at most once every two seconds.
+  A branch runs one such exchange per patron link, to the library's
+  address and pinned certificate from its own link.
 - The frames are an untrusted-input boundary with the `person_records`
   fuzz target, and on the clerk socket the `clerk_socket_frame` target
   ([fuzzing](../contributing/fuzzing.md)).
@@ -256,6 +267,10 @@ as their store connections already do.
   again, except the ones that came over it and the ones already queued.
   A record the other side lost reaches it on the next exchange; one it
   already holds is dropped there as not newer.
+- A new link, and a clerk's first pull on a library's link to its
+  branch (cursor 0), is queued every record of the person, including the
+  ones that came over that link: the patron pulling may not be the one
+  who sent them, and only their own pull confirms what is queued.
 - A removal record (a tombstone) is kept 180 days after its last write,
   then dropped. An install offline for longer may keep a row the person
   removed elsewhere.
@@ -298,6 +313,7 @@ as their store connections already do.
   then; when they learn of it within the same 10 minutes and neither
   record arrives in time, each may send one. A linked person's notices
   come 10 minutes after the title is known.
-- Planned steps:
-  - patron links: any patron of a branch binds themselves through a
-    `person:sync` sign-in.
+- Every patron of a branch can keep their own state in step with their
+  account on the library; unlinking, the library ending the session, or
+  the branch leaving deletes on the branch what came over the patron's
+  link.

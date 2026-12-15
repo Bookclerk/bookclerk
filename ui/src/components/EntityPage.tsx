@@ -37,6 +37,7 @@ import { recordingLabel } from "@/lib/recording";
 import { pathForEntity, type EntityRoute } from "@/lib/routes";
 import type { TitleDetail } from "@/lib/titleDetail";
 import { cn, pageWidthClass } from "@/lib/utils";
+import { useLoad } from "@/lib/hooks";
 
 /** A page as read, by kind. */
 type Loaded =
@@ -339,9 +340,7 @@ export function EntityPage({
 
   // The app mounts a new page for each route, so a load here is either the
   // first or a change of track; the shown page stays until the new one reads.
-  useEffect(() => {
-    void load();
-  }, [load]);
+  useLoad(load);
 
   // While a catalog fill for this page runs, read again when jobs change.
   const filling = loaded?.page.store.filling ?? false;

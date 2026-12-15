@@ -359,7 +359,7 @@ fn query_admission_refuses_unknown_tables_and_writes() {
     use bookclerk_plugin_observability_store::query::referenced_tables;
     assert!(referenced_tables("SELECT * FROM information_schema.tables").is_err());
     assert!(referenced_tables("SELECT * FROM public.logs").is_err());
-    assert!(referenced_tables("SELECT * FROM users").is_err());
+    assert!(referenced_tables(r#"SELECT * FROM "Users""#).is_err());
     assert!(referenced_tables("SELECT 1; SELECT 2").is_err());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()

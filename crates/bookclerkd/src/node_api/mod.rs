@@ -478,6 +478,9 @@ pub(crate) fn node_routes() -> OpenApiRouter<Arc<AppState>> {
         // A clerk sign-in's redeem of its approved code (code + PKCE
         // verifier) for a session token.
         .routes(routes!(clerk::post_clerk_token))
+        // A clerk or a branch ending a card's or patron link's session:
+        // the token is the credential, after the transport policy.
+        .routes(routes!(clerk::post_clerk_session_sign_out))
         // A clerk's live link: its library card is the credential, after
         // the transport policy.
         .routes(routes!(clerk_socket::get_clerk_connect))

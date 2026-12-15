@@ -193,11 +193,13 @@ fn only_declared_blobs_leave_the_machine() {
                 DataPointValue::Text("someone@example.com".into()),
             ],
             doubles: vec![1.0],
-            indexes: Vec::new(),
+            indexes: vec![DataPointValue::Text("acct-7".into())],
         }],
         Instant::now(),
     );
     assert_eq!(kept[0].blobs, vec![Some("libro".to_string())]);
+    // The index travels for a local store, which keeps points as written.
+    assert_eq!(kept[0].index.as_deref(), Some("acct-7"));
 }
 
 #[test]
@@ -250,13 +252,13 @@ fn the_consent_summary_names_each_dataset_and_its_attributes() {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("`DOWNLOADS`") && line.ends_with("attributes: store")),
+            .any(|line| line.contains("`DOWNLOADS`") && line.contains("attributes: store;")),
         "{lines:?}"
     );
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("`ERRORS`") && line.ends_with("attributes: none named")),
+            .any(|line| line.contains("`ERRORS`") && line.contains("attributes: none named;")),
         "{lines:?}"
     );
 }

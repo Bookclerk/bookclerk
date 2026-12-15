@@ -125,6 +125,7 @@ async fn member_with_card(store: &LibraryStore, name: &str) -> (i64, String) {
             identity.id,
             chrono::Utc::now() + chrono::Duration::days(1),
             "laptop",
+            bookclerk_node_proto::ClerkScope::Member,
         )
         .await
         .unwrap();
@@ -832,4 +833,87 @@ async fn a_card_downloads_the_librarys_copy_until_it_is_signed_out() {
         !logged.contains(&hash_token(&token)),
         "the card's hash reached a log"
     );
+}
+
+/// A patron link is admitted and keeps its person's own records, but
+/// `books` and `copy.grant` are out of its scope.
+#[tokio::test]
+async fn a_patron_link_exchanges_only_its_persons_records() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (_state, store, addr) = served(&files).await;
+    let user = store
+        .create_user(UserRole::Member, Some("Pat"), None)
+        .await
+        .unwrap()
+        .id;
+    let identity = store
+        .ensure_local_portal_identity(user, None)
+        .await
+        .unwrap();
+    let token: String = std::iter::repeat_n('p', 43).collect();
+    store
+        .insert_clerk_session(
+            &hash_token(&token),
+            identity.id,
+            chrono::Utc::now() + chrono::Duration::days(1),
+            "branch.example",
+            bookclerk_node_proto::ClerkScope::PersonSync,
+        )
+        .await
+        .unwrap();
+    hold(&store, user, "acct-pat", "B0PATRON01").await;
+    let link = card(&token);
+    let mut socket = open(
+        addr,
+        &[
+            ("authorization", &link),
+            ("sec-websocket-protocol", CLERK_SUBPROTOCOL),
+        ],
+    )
+    .await
+    .expect("admitted");
+    // It hears only about its person's state, never the library's books.
+    assert_eq!(
+        next(&mut socket, Duration::from_secs(10)).await,
+        Next::Frame(LibraryFrame::Hello {
+            topics: std::collections::BTreeSet::from([ClerkTopic::Person]),
+        })
+    );
+    let out_of_scope = Next::Frame(LibraryFrame::Error {
+        code: ClerkSocketError::OutOfScope,
+    });
+    assert_eq!(
+        ask(
+            &mut socket,
+            &ClerkFrame::Books {
+                after: bookclerk_node_proto::WindowCursor::start(),
+            },
+        )
+        .await,
+        out_of_scope
+    );
+    assert_eq!(
+        ask(
+            &mut socket,
+            &ClerkFrame::CopyGrant {
+                store: "audible".into(),
+                marketplace: "us".into(),
+                product_id: "B0PATRON01".into(),
+            },
+        )
+        .await,
+        out_of_scope
+    );
+    assert!(matches!(
+        ask(
+            &mut socket,
+            &ClerkFrame::PersonPull {
+                clerk: "branch-1".into(),
+                cursor: 0,
+            },
+        )
+        .await,
+        Next::Frame(LibraryFrame::PersonRecords { .. })
+    ));
 }

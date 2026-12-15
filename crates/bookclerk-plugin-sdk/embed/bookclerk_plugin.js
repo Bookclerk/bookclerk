@@ -541,6 +541,7 @@ var MAX_DATA_POINT_INDEXES = 1;
 var MAX_DATA_POINT_BLOB_BYTES = 16384;
 var MAX_DATA_POINT_INDEX_BYTES = 96;
 var MAX_DATA_POINTS_PER_INVOCATION = 250;
+var OBSERVABILITY_DATA_POINT_EVENT = "bookclerk.data_point";
 var MAX_KV_KEY_BYTES = 512;
 var MAX_SOCKET_FRAME_BYTES = 262144;
 var MAX_SOCKET_ATTACHMENT_BYTES = 2048;
@@ -594,7 +595,7 @@ var NOTIFY_CHECK_OUTCOMES = ["passed", "warning", "failed", "skipped"];
 var AI_TASKS = ["textEmbeddings"];
 var AI_TEXT_ROLES = ["document", "query"];
 var PROVISION_GRANT_KINDS = ["none", "apiToken", "oauthAccessToken"];
-var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics"];
+var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints"];
 var OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf"];
 var METRICS_TEMPORALITYS = ["cumulative", "delta"];
 var DB_TYPES = ["unspecified", "bool", "int64", "float64", "text", "bytes"];
@@ -11023,6 +11024,34 @@ var ObservabilityDestinationHotRowsResultsCodec = {
     };
   }
 };
+var ObservabilityDestinationDataPointsParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationDataPointsResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var WebhookHandlerDeliveredParamsCodec = {
   dataWords: 0,
   pointerCount: 1,
@@ -16337,6 +16366,7 @@ var METHODS = {
     logs: observabilitySpec("logs", ObservabilityDestinationLogsParamsCodec, ObservabilityDestinationLogsResultsCodec),
     traces: observabilitySpec("traces", ObservabilityDestinationTracesParamsCodec, ObservabilityDestinationTracesResultsCodec),
     metrics: observabilitySpec("metrics", ObservabilityDestinationMetricsParamsCodec, ObservabilityDestinationMetricsResultsCodec),
+    dataPoints: observabilitySpec("dataPoints", ObservabilityDestinationDataPointsParamsCodec, ObservabilityDestinationDataPointsResultsCodec),
     query: spec({
       params: ObservabilityDestinationQueryParamsCodec,
       results: ObservabilityDestinationQueryResultsCodec,
@@ -19569,7 +19599,8 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
     "traces",
     "metrics",
     "query",
-    "hotRows"
+    "hotRows",
+    "dataPoints"
   ]);
   /**
    * Reports whether the platform can be reached with the current settings.
@@ -19630,6 +19661,20 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
    */
   hotRows(_request) {
     return Promise.reject(unsupported("hotRows"));
+  }
+  /**
+   * Keeps one batch of plugins' custom data points as written, for a local
+   * store: the body is an OTLP `ExportLogsServiceRequest` in which every
+   * log record is one point, an event named `OBSERVABILITY_DATA_POINT_EVENT`
+   * with the dataset, `index1`, `blob1` onwards, `double1` onwards and
+   * `_sample_interval` as attributes. Other destinations keep this default,
+   * which answers `unsupported`.
+   *
+   * @param _batch - The points and their attempt.
+   * @returns What became of the batch.
+   */
+  dataPoints(_batch) {
+    return Promise.reject(unsupported("dataPoints"));
   }
 };
 var observabilityOutcome = Object.freeze({
@@ -23866,6 +23911,7 @@ export {
   NO_FEED_CURSOR,
   NamedEntrypoint,
   NotifierEntrypoint,
+  OBSERVABILITY_DATA_POINT_EVENT,
   OTLP_JSON_CONTENT_TYPE,
   OTLP_PROTOBUF_CONTENT_TYPE,
   ObjectStoreDestination,

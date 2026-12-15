@@ -9,7 +9,8 @@ use axum::http::{header, Request, StatusCode};
 use axum::routing::{get, post};
 use bookclerk_library::{hash_token, PortalSessionKind, UserRole};
 use bookclerk_node_proto::{
-    pkce_challenge, BRANCH_CLIENT_ID, CLERK_CLIENT_ID, CLERK_SCOPE, CLERK_TOKEN_LEN,
+    pkce_challenge, ClerkScope, BRANCH_CLIENT_ID, CLERK_CLIENT_ID, CLERK_SCOPE, CLERK_TOKEN_LEN,
+    PERSON_SYNC_SCOPE,
 };
 use http_body_util::BodyExt as _;
 use serde_json::{json, Value};
@@ -267,7 +268,11 @@ async fn consent_refuses_malformed_requests_and_plain_http_from_afar() {
     let good = params(&verifier('f'));
     for (field, value, detail) in [
         ("client_id", "bookclerk-branch", "unknown client"),
-        ("scope", "node:enroll", "scope must be library:member"),
+        (
+            "scope",
+            "node:enroll",
+            "scope must be library:member or person:sync",
+        ),
         (
             "code_challenge_method",
             "plain",
@@ -441,6 +446,7 @@ async fn clerk_card(store: &bookclerk_library::LibraryStore) -> String {
             identity.id,
             chrono::Utc::now() + chrono::Duration::days(1),
             "Riley's laptop",
+            bookclerk_node_proto::ClerkScope::Member,
         )
         .await
         .unwrap();
@@ -536,16 +542,19 @@ fn the_built_in_client_id_cannot_be_registered() {
 
 #[test]
 fn the_stored_scope_carries_the_name_and_the_approving_identity() {
-    for identity_id in [None, Some(42)] {
-        let scope = super::consented_scope("Riley's laptop", identity_id);
-        assert_eq!(
-            super::consented(&scope),
-            Some(super::Consent {
-                name: "Riley's laptop".to_string(),
-                identity_id,
-            }),
-            "{scope}"
-        );
+    for scope in [ClerkScope::Member, ClerkScope::PersonSync] {
+        for identity_id in [None, Some(42)] {
+            let stored = super::consented_scope(scope, "Riley's laptop", identity_id);
+            assert_eq!(
+                super::consented(&stored),
+                Some(super::Consent {
+                    scope,
+                    name: "Riley's laptop".to_string(),
+                    identity_id,
+                }),
+                "{stored}"
+            );
+        }
     }
     assert_eq!(super::consented(CLERK_SCOPE), None);
     assert_eq!(
@@ -630,4 +639,127 @@ async fn a_card_joins_the_sign_in_that_approved_it() {
         .await
         .unwrap();
     assert!(rows.iter().any(|row| row.kind == PortalSessionKind::Clerk));
+}
+
+#[tokio::test]
+async fn a_patron_link_consent_redeems_for_a_person_sync_session() {
+    let _dek = crate::auth::tests::process_dek_lock().await;
+    let files = tempfile::tempdir().unwrap();
+    let (state, store, member) = library(&files).await;
+    let app = routes(&state, UserCaller::User { user_id: member }, LOOPBACK);
+    let sync = |verifier: &str| {
+        let mut params = params(verifier);
+        params["scope"] = json!(PERSON_SYNC_SCOPE);
+        params
+    };
+
+    let (status, _, page) = call(
+        &app,
+        "GET",
+        &format!("/api/auth/clerk-consent?{}", query(&sync(&verifier('a')))),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["scope"], "person_sync");
+    let (_, _, page) = call(
+        &app,
+        "GET",
+        &format!("/api/auth/clerk-consent?{}", query(&params(&verifier('a')))),
+        None,
+    )
+    .await;
+    assert_eq!(page["scope"], "member");
+
+    let verifier = verifier('p');
+    let mut body = sync(&verifier);
+    body["approve"] = json!(true);
+    let (status, _, answer) = call(&app, "POST", "/api/auth/clerk-consent", Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let redirect = url::Url::parse(answer["redirect"].as_str().unwrap()).unwrap();
+    let code = redirect
+        .query_pairs()
+        .find(|(name, _)| name == "code")
+        .map(|(_, code)| code.into_owned())
+        .expect("a code");
+    let (status, _, answer) = call(
+        &app,
+        "POST",
+        "/api/clerk/v1/token",
+        Some(redeem(&code, &verifier)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let token = answer["token"].as_str().unwrap();
+
+    // A patron link is not a library card: only the clerk socket takes it.
+    assert!(store
+        .get_clerk_session_identity(&hash_token(token), chrono::Duration::days(90))
+        .await
+        .unwrap()
+        .is_none());
+    let identity = store
+        .get_person_sync_session_identity(&hash_token(token), chrono::Duration::days(90))
+        .await
+        .unwrap()
+        .expect("a patron link session");
+    assert_eq!(identity.user_id, Some(member));
+    let rows = store
+        .list_portal_session_records_for_identity(identity.id)
+        .await
+        .unwrap();
+    assert!(rows
+        .iter()
+        .any(|row| row.kind == PortalSessionKind::PersonSync));
+    // Signing out ends it like a card.
+    assert!(store
+        .delete_clerk_session(&hash_token(token))
+        .await
+        .unwrap());
+}
+
+#[tokio::test]
+async fn a_patron_link_opens_no_library_route() {
+    let (_state, app, store) = crate::auth::tests::phase2_harness("operator-token").await;
+    let identity = store
+        .get_portal_identity("test", "member-ext")
+        .await
+        .unwrap()
+        .expect("member identity");
+    let token = "UGF0cm9ubGlua3Rva2VuZm9ydGhlc3luY29ubHl4eHg".to_owned();
+    store
+        .insert_clerk_session(
+            &hash_token(&token),
+            identity.id,
+            chrono::Utc::now() + chrono::Duration::days(1),
+            "Riley's branch",
+            bookclerk_node_proto::ClerkScope::PersonSync,
+        )
+        .await
+        .unwrap();
+    let app = served(app, LOOPBACK);
+    let link = (header::AUTHORIZATION, format!("Bookclerk-Clerk {token}"));
+    for uri in [
+        "/api/library/works",
+        "/api/auth/sessions",
+        "/api/discover/taste",
+        "/api/me/notifications",
+    ] {
+        let (status, body) = with_header(&app, "GET", uri, link.clone()).await;
+        assert!(
+            status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN,
+            "{uri}: {status} {body}"
+        );
+    }
+    // Its branch ends it at the clerk sign-out route, with auth on.
+    let (status, body) = with_header(&app, "POST", "/api/clerk/v1/sign-out", link.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(store
+        .get_person_sync_session_identity(&hash_token(&token), chrono::Duration::days(90))
+        .await
+        .unwrap()
+        .is_none());
+    // Ending it again answers the same.
+    let (status, _) = with_header(&app, "POST", "/api/clerk/v1/sign-out", link).await;
+    assert_eq!(status, StatusCode::OK);
 }

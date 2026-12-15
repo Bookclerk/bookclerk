@@ -8,7 +8,9 @@
 //! - `/oidc/authorize` sends a [`CLERK_CLIENT_ID`] request (checked by
 //!   [`clerk_request_problem`]) to the SPA page `/clerk/approve`, which
 //!   signs the user in and asks "Let *clerk* show your books from
-//!   *library*?".
+//!   *library*?", or, for a patron link (scope
+//!   [`bookclerk_node_proto::PERSON_SYNC_SCOPE`]), "Keep your listening
+//!   in step with *branch*?".
 //! - `GET|POST /api/auth/clerk-consent` ([`get_clerk_consent`],
 //!   [`post_clerk_consent`]): the consent page's API. Approving needs an
 //!   active signed-in user and a connection the node API transport policy
@@ -17,13 +19,20 @@
 //!   a clerk adds no machine to the library.
 //! - `POST /api/clerk/v1/token` ([`post_clerk_token`]): the clerk's daemon
 //!   redeems the code with its PKCE verifier for a `clerk` session
-//!   ([`bookclerk_library::PortalSessionKind::Clerk`]) in the user's
+//!   ([`bookclerk_library::PortalSessionKind::Clerk`]), or a
+//!   `person_sync` session for a patron link
+//!   ([`bookclerk_library::PortalSessionKind::PersonSync`]), in the user's
 //!   session list. Each use keeps it signed in for another
 //!   [`CLERK_IDLE_DAYS`] days.
+//! - `POST /api/clerk/v1/sign-out` ([`post_clerk_session_sign_out`]): ends the
+//!   session of the token sent, a card's or a patron link's. It is how a
+//!   branch ends a patron link, whose token no other route takes.
 //!
 //! The token is accepted only as `Authorization: Bookclerk-Clerk` and only
 //! on the route group a library session may use for the person's own
-//! books (see [`crate::clerk_token`]).
+//! books (see [`crate::clerk_token`]). A patron link's token is accepted
+//! only on the clerk socket, and there only for the person's own records
+//! and Discover picks ([`super::clerk_socket`]).
 
 use std::sync::Arc;
 
@@ -34,8 +43,8 @@ use axum::{Extension, Json};
 use base64::Engine as _;
 use bookclerk_library::hash_token;
 use bookclerk_node_proto::{
-    canonical_origin, is_clerk_name, ClerkAuthorizeParams, ClerkTokenAnswer, ClerkTokenRequest,
-    ClerkUser, CLERK_CLIENT_ID, CLERK_CODE_TTL_SECS, CLERK_IDLE_DAYS, CLERK_SCOPE,
+    canonical_origin, is_clerk_name, ClerkAuthorizeParams, ClerkScope, ClerkTokenAnswer,
+    ClerkTokenRequest, ClerkUser, CLERK_CLIENT_ID, CLERK_CODE_TTL_SECS, CLERK_IDLE_DAYS,
 };
 pub(crate) use bookclerk_node_proto::{clerk_request_problem, parse_clerk_query};
 use serde::{Deserialize, Serialize};
@@ -56,7 +65,7 @@ const MAX_CONSENT_BODY_BYTES: usize = 8 * 1024;
 /// Largest `POST /api/clerk/v1/token` body.
 const MAX_TOKEN_BODY_BYTES: usize = 8 * 1024;
 
-/// What the stored scope of an approved code adds after [`CLERK_SCOPE`]
+/// What the stored scope of an approved code adds after the OAuth scope
 /// for the approving sign-in: the portal identity id, so the card's session
 /// sits beside the browser session that approved it (an integration user's
 /// Sessions list shows and revokes it there).
@@ -67,10 +76,12 @@ const CONSENTED_IDENTITY_MARK: &str = " identity:";
 /// name the user saw whatever the redeem says.
 const CONSENTED_NAME_MARK: &str = " name:";
 
-/// What an approved code was consented for: the clerk name and the portal
-/// identity the card's session belongs to.
+/// What an approved code was consented for: the scope, the clerk name and
+/// the portal identity the card's session belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Consent {
+    /// What the user approved: a library card or a patron link.
+    scope: ClerkScope,
     /// The clerk name the user approved.
     name: String,
     /// The approving portal identity, or `None` when the card gets the
@@ -78,20 +89,24 @@ struct Consent {
     identity_id: Option<i64>,
 }
 
-/// The scope stored with an approved code: [`CLERK_SCOPE`], the approving
-/// portal identity when there is one, and the consented clerk name.
-fn consented_scope(clerk_name: &str, identity_id: Option<i64>) -> String {
+/// The scope stored with an approved code: the OAuth scope approved, the
+/// approving portal identity when there is one, and the consented clerk
+/// name.
+fn consented_scope(scope: ClerkScope, clerk_name: &str, identity_id: Option<i64>) -> String {
     let name = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(clerk_name.as_bytes());
     let identity = identity_id
         .map(|id| format!("{CONSENTED_IDENTITY_MARK}{id}"))
         .unwrap_or_default();
-    format!("{CLERK_SCOPE}{identity}{CONSENTED_NAME_MARK}{name}")
+    let scope = scope.as_str();
+    format!("{scope}{identity}{CONSENTED_NAME_MARK}{name}")
 }
 
 /// What [`consented_scope`] wrote, or `None` when the scope is not a clerk
 /// consent.
-fn consented(scope: &str) -> Option<Consent> {
-    let rest = scope.strip_prefix(CLERK_SCOPE)?;
+fn consented(stored: &str) -> Option<Consent> {
+    let (scope, rest) = [ClerkScope::Member, ClerkScope::PersonSync]
+        .into_iter()
+        .find_map(|scope| Some((scope, stored.strip_prefix(scope.as_str())?)))?;
     let (identity_id, rest) = match rest.strip_prefix(CONSENTED_IDENTITY_MARK) {
         Some(tail) => {
             let (id, tail) = tail.split_once(' ')?;
@@ -104,7 +119,11 @@ fn consented(scope: &str) -> Option<Consent> {
         .decode(encoded)
         .ok()?;
     let name = String::from_utf8(bytes).ok()?;
-    is_clerk_name(&name).then_some(Consent { name, identity_id })
+    is_clerk_name(&name).then_some(Consent {
+        scope,
+        name,
+        identity_id,
+    })
 }
 
 /// The portal identity a card approved by this request belongs to: the
@@ -185,6 +204,9 @@ pub struct ClerkConsentPage {
     pub redirect_origin: String,
     /// The signed-in user the clerk would sign in as.
     pub user: ConsentingUser,
+    /// What the clerk asks for: a library card (`member`), or a patron
+    /// link that only keeps the user's own state in step (`person_sync`).
+    pub scope: ClerkScope,
 }
 
 /// `GET /api/auth/clerk-consent?<authorize params>`: what the consent page
@@ -222,6 +244,9 @@ pub async fn get_clerk_consent(
     if let Some(problem) = clerk_request_problem(&params) {
         return consent_error(StatusCode::BAD_REQUEST, "invalid_request", problem);
     }
+    let Some(scope) = params.requested_scope() else {
+        return consent_error(StatusCode::BAD_REQUEST, "invalid_request", "unknown scope");
+    };
     let user = match consenting_user(&state, caller).await {
         Ok(user) => user,
         Err(refused) => return refused,
@@ -238,6 +263,7 @@ pub async fn get_clerk_consent(
             id: user.id,
             display_name: user.display_name,
         },
+        scope,
     })
     .into_response()
 }
@@ -301,6 +327,9 @@ pub async fn post_clerk_consent(
     if let Some(problem) = clerk_request_problem(&params) {
         return consent_error(StatusCode::BAD_REQUEST, "invalid_request", problem);
     }
+    let Some(scope) = params.requested_scope() else {
+        return consent_error(StatusCode::BAD_REQUEST, "invalid_request", "unknown scope");
+    };
     let user = match consenting_user(&state, caller).await {
         Ok(user) => user,
         Err(refused) => return refused,
@@ -340,7 +369,7 @@ pub async fn post_clerk_consent(
             &params.redirect_uri,
             &params.code_challenge,
             "S256",
-            &consented_scope(clerk_name, identity_id),
+            &consented_scope(scope, clerk_name, identity_id),
             expires,
         )
         .await
@@ -350,6 +379,7 @@ pub async fn post_clerk_consent(
     }
     let detail = json!({
         "client_id": CLERK_CLIENT_ID,
+        "scope": scope.as_str(),
         "clerk_name": clerk_name,
         "redirect_origin": canonical_origin(&params.redirect_uri),
     })
@@ -385,6 +415,58 @@ fn random_token() -> Zeroizing<String> {
 /// A `POST /api/clerk/v1/token` refusal: `{error}`.
 fn token_error(status: StatusCode, error: &'static str) -> Response {
     no_store((status, Json(crate::http_error::ErrorMessage::new(error))).into_response())
+}
+
+/// `POST /api/clerk/v1/sign-out`: ends the session of the
+/// `Authorization: Bookclerk-Clerk` token sent, a library card's or a
+/// patron link's. An unknown or already ended token is answered the same,
+/// so the caller learns nothing about other tokens.
+#[utoipa::path(
+    post,
+    path = "/api/clerk/v1/sign-out",
+    responses(
+        (status = 200, description = "The token's session is gone (or never was).", body = crate::auth::OkResponse),
+        (status = 401, description = "No well-formed `Authorization: Bookclerk-Clerk` token was sent (`card_required`).", body = crate::http_error::ErrorMessage, example = json!({"error": "card_required"})),
+        (status = 403, description = "The connection failed the transport policy (`transport_insecure`, with the check in `reason`).", body = crate::http_error::NodeRefusal, example = json!({"error": "transport_insecure", "reason": "plain_http"})),
+        (status = 404, description = "The node API is not mounted on this listener (`node_api_unmounted`).", body = crate::http_error::ErrorMessage, example = json!({"error": "node_api_unmounted"})),
+        (status = 503, description = "The session could not be ended; try again (`unavailable`).", body = crate::http_error::ErrorMessage, example = json!({"error": "unavailable"})),
+    ),
+    security(("clerkToken" = [])),
+)]
+pub async fn post_clerk_session_sign_out(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+) -> Response {
+    let (mut parts, _body) = request.into_parts();
+    if let Err(refused) = check_transport(&state, &mut parts, "clerk_sign_out").await {
+        return refused;
+    }
+    // The daemon's stack holds the card out of the headers until a route
+    // takes it; this route takes it here.
+    let token = parts
+        .extensions
+        .get::<crate::clerk_token::HeldClerkToken>()
+        .map(|held| held.token().to_owned())
+        .or_else(|| crate::clerk_token::clerk_token_from_headers(&parts.headers).map(str::to_owned))
+        .map(Zeroizing::new);
+    let Some(token) = token else {
+        return token_error(StatusCode::UNAUTHORIZED, "card_required");
+    };
+    let library = state.library_snapshot().await;
+    match library.delete_clerk_session(&hash_token(&token)).await {
+        Ok(ended) => {
+            if ended {
+                let _ = library
+                    .insert_security_audit_event("clerk", "clerk_sign_out", None)
+                    .await;
+            }
+            no_store(Json(crate::auth::OkResponse::OK).into_response())
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "a clerk session could not be ended");
+            token_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable")
+        }
+    }
 }
 
 /// `POST /api/clerk/v1/token`: redeem an approved clerk sign-in for a
@@ -442,7 +524,12 @@ pub async fn post_clerk_token(State(state): State<Arc<AppState>>, request: Reque
         challenge: &challenge,
     };
     let matches = consent.is_some() && bookclerk_node_proto::clerk_exchange_matches(&stored, &body);
-    let Some(Consent { name, identity_id }) = consent.filter(|_| matches) else {
+    let Some(Consent {
+        scope: approved,
+        name,
+        identity_id,
+    }) = consent.filter(|_| matches)
+    else {
         // Another OAuth client's code is spent too, as any failed exchange is: the
         // branch client's codes are redeemed only at enroll/oauth, and a
         // registered client's only at the token endpoint.
@@ -490,13 +577,25 @@ pub async fn post_clerk_token(State(state): State<Arc<AppState>>, request: Reque
             identity.id,
             chrono::Utc::now() + idle,
             &name,
+            approved,
         )
         .await
     {
         tracing::warn!(error = %err, "clerk sign-in could not record its session");
         return token_error(StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     }
-    let detail = json!({ "clerk_name": name }).to_string();
+    // A new patron link starts from nothing on its branch, and the queue
+    // here let go of what an earlier link of the person confirmed: the
+    // person's links are sent everything again on the next pass.
+    if approved == ClerkScope::PersonSync {
+        if let Err(err) = library
+            .reconcile_person_links_soon(&super::host_person::clerk_link(user.id, ""))
+            .await
+        {
+            tracing::warn!(error = %err, "patron link could not queue the person's records again");
+        }
+    }
+    let detail = json!({ "clerk_name": name, "scope": approved.as_str() }).to_string();
     let _ = library
         .insert_security_audit_event(&format!("user:{}", user.id), "clerk_sign_in", Some(&detail))
         .await;
