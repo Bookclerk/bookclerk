@@ -1169,10 +1169,15 @@ impl<'a> FeedBuilder<'a> {
         // The wish's own related titles first: the stores found them from
         // the wish itself. Titles near it by meaning follow; in a pool
         // gathered for the whole taste the nearest are often only of the
-        // same broad kind.
+        // same broad kind. A related title no nearer than the middle (a
+        // store's broad genre list reaches far) waits until after them.
+        let (close, far): (Vec<&Recommendation>, Vec<&Recommendation>) = related
+            .iter()
+            .copied()
+            .partition(|r| middle.is_none() || closeness(r).is_none() || closeness(r) >= middle);
         let mut turns: Vec<&Recommendation> = Vec::with_capacity(related.len() + near.len());
         let mut seen: HashSet<String> = HashSet::new();
-        for r in related.iter().chain(&near) {
+        for r in close.iter().chain(&near).chain(&far) {
             if seen.insert(recommendation_map_key(r)) {
                 turns.push(r);
             }
@@ -2091,12 +2096,26 @@ mod tests {
         ] {
             recs.push(card(title, author, 1.0, fit));
         }
+        // A store's broad genre list: related, but far from the wish.
+        recs.push(Recommendation {
+            seed_title: Some("Castle".into()),
+            ..card("Staycation", "Ivy", 5.0, 0.1)
+        });
         let feed = build_discover_feed(&recs, &taste, 20, &[]);
         assert_eq!(
             titles(&feed, "wish:castle"),
             vec![
-                "Dick 1", "Dick 2", "Dick 3", "Near A", "Near B", "Near C", "Near D", "Dick 4",
-                "Dick 5", "Dick 6"
+                "Dick 1",
+                "Dick 2",
+                "Dick 3",
+                "Near A",
+                "Near B",
+                "Near C",
+                "Near D",
+                "Staycation",
+                "Dick 4",
+                "Dick 5",
+                "Dick 6"
             ]
         );
         assert_eq!(feed.shelves[0].seeds, vec!["w-castle".to_string()]);
