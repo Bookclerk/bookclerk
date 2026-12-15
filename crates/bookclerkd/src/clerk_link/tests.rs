@@ -2501,9 +2501,12 @@ async fn an_unlink_ends_the_link_here_when_the_library_never_answers() {
     // A library address that takes the connection and never answers.
     let stalled = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = stalled.local_addr().unwrap().port();
+    let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = Arc::clone(&accepted);
     let held = bookclerk_config::task::spawn(async move {
         let mut open = Vec::new();
         while let Ok((socket, _)) = stalled.accept().await {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             open.push(socket);
         }
     });
@@ -2588,6 +2591,10 @@ async fn an_unlink_ends_the_link_here_when_the_library_never_answers() {
     .await;
     assert_eq!(status, StatusCode::OK, "{out}");
     assert_eq!(out["library_signed_out"], false);
+    assert!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the unlink never tried to end the session at the library"
+    );
     assert!(load_patron_link(&branch_store, "stalled", pat)
         .await
         .unwrap()

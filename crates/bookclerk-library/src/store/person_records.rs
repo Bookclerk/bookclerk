@@ -613,13 +613,8 @@ impl LibraryStore {
             batch::exec(
                 "INSERT INTO person_outbox (link_id, user_id, kind, record_key, created_at) \
                  SELECT ?, user_id, kind, record_key, ? FROM person_records \
-                 WHERE user_id = ? AND via_link <> ?",
-                vec![
-                    batch::text(link_id),
-                    batch::text(&now),
-                    batch::int(user_id),
-                    batch::text(link_id),
-                ],
+                 WHERE user_id = ?",
+                vec![batch::text(link_id), batch::text(&now), batch::int(user_id)],
             ),
         ];
         let mut statements = statements;
@@ -2280,7 +2275,9 @@ impl LibraryStore {
     ///
     /// Used when a person signs a new patron link in: the branch forgot
     /// what came over the link before, and the outbox already let go of
-    /// what it confirmed then.
+    /// what it confirmed then. The records that came over these links
+    /// themselves, which the daily pass leaves out, are queued at once:
+    /// the new sign-in may be another patron of the same branch.
     ///
     /// # Arguments
     ///
@@ -2300,14 +2297,34 @@ impl LibraryStore {
             return Ok(0);
         };
         end.push(char::from_u32(u32::from(last) + 1).unwrap_or(char::MAX));
-        let statements = vec![batch::exec(
-            "UPDATE person_links SET reconciled_at = ? WHERE link_id >= ? AND link_id < ?",
-            vec![
-                batch::text(&stamp(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)),
-                batch::text(prefix),
-                batch::text(&end),
-            ],
-        )];
+        let statements = vec![
+            batch::exec(
+                "UPDATE person_links SET reconciled_at = ? WHERE link_id >= ? AND link_id < ?",
+                vec![
+                    batch::text(&stamp(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)),
+                    batch::text(prefix),
+                    batch::text(&end),
+                ],
+            ),
+            // The daily pass leaves out what came over a link itself. A new
+            // sign-in on the link may be another patron of the same branch,
+            // who never held those records: queue them here once.
+            batch::exec(
+                "INSERT INTO person_outbox (link_id, user_id, kind, record_key, created_at) \
+                 SELECT l.link_id, r.user_id, r.kind, r.record_key, ? \
+                 FROM person_links l JOIN person_records r \
+                 ON r.user_id = l.user_id AND r.via_link = l.link_id \
+                 WHERE l.link_id >= ? AND l.link_id < ? AND NOT EXISTS (\
+                 SELECT 1 FROM person_outbox o WHERE o.link_id = l.link_id \
+                 AND o.user_id = r.user_id AND o.kind = r.kind \
+                 AND o.record_key = r.record_key)",
+                vec![
+                    batch::text(&now_str()),
+                    batch::text(prefix),
+                    batch::text(&end),
+                ],
+            ),
+        ];
         let operation_id = format!("person-link-reconcile-soon-{}", uuid::Uuid::new_v4());
         let reply = self
             .execute_host_batch(batch::request(&operation_id, statements))

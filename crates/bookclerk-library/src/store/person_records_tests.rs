@@ -1516,6 +1516,65 @@ async fn a_daily_reconcile_queues_every_record_again_under_every_profile() {
     }
 }
 
+#[tokio::test]
+async fn a_new_patron_sign_in_is_sent_what_came_over_its_own_link_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (branch, b_user, b_edition, _) = library(profile, "B0PERSON36").await;
+        let (lib, l_user, _, _) = library(profile, "B0PERSON36").await;
+        branch
+            .bind_person_link("library:lib-l", b_user)
+            .await
+            .unwrap();
+        let link = format!("clerk:{l_user}:branch-b");
+        lib.bind_person_link(&link, l_user).await.unwrap();
+        // One patron of the branch sends a record.
+        let sent = sent_progress(&branch, b_user, &b_edition, 120_000).await;
+        deliver(&lib, "lib-l", &link, l_user, &[sent])
+            .await
+            .unwrap();
+        let first = outgoing(&lib, "lib-l", &link).await;
+        let after = first.next;
+        let echoed = lib.person_outbox_page(&link, after).await.unwrap();
+        assert!(
+            !echoed
+                .records
+                .iter()
+                .any(|r| r.record.kind() == PersonKind::Progress),
+            "{name}: not sent back over the link it came from"
+        );
+        // The daily pass leaves it out too.
+        let later =
+            chrono::Utc::now() + chrono::Duration::hours(PERSON_RECONCILE_INTERVAL_HOURS + 1);
+        lib.reconcile_person_links(later).await.unwrap();
+        let daily = lib.person_outbox_page(&link, after).await.unwrap();
+        assert!(
+            !daily
+                .records
+                .iter()
+                .any(|r| r.record.kind() == PersonKind::Progress),
+            "{name}: {daily:?}"
+        );
+        // Another patron of the same branch signs in on the link: it is
+        // sent the record the first one brought.
+        assert_eq!(
+            lib.reconcile_person_links_soon(&format!("clerk:{l_user}:"))
+                .await
+                .unwrap(),
+            1,
+            "{name}"
+        );
+        let fresh = lib.person_outbox_page(&link, after).await.unwrap();
+        assert!(
+            fresh
+                .records
+                .iter()
+                .any(|r| r.record.kind() == PersonKind::Progress),
+            "{name}: {fresh:?}"
+        );
+    }
+}
+
 /// The open wishes of `user`'s identities, as (work, status).
 async fn wishes_of(store: &LibraryStore, user: i64) -> Vec<(String, String)> {
     let rows = bookclerk_db_exec::query_canonical(

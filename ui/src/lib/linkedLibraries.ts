@@ -198,8 +198,9 @@ export interface LinkRedeemOutcome {
  *
  * A request with no answer, or one the daemon's own deadline cut off
  * (504), may have linked the library and used the code: the outcome is
- * unknown at once, it can be tried again, and a later refusal is no sign
- * the link failed.
+ * unknown at once, it can be tried again, and no later answer short of
+ * success settles it: neither a refusal nor a check the library could
+ * not make yet.
  *
  * @param error - What the redeem threw.
  * @param earlierLost - Whether an earlier try on this page got no answer.
@@ -208,5 +209,5 @@ export interface LinkRedeemOutcome {
 export function linkRedeemOutcome(error: unknown, earlierLost: boolean): LinkRedeemOutcome {
   const lost = !(error instanceof ApiError) || error.status === 504;
   const retry = lost || clerkCallbackRetryable(error);
-  return { lost, retry, unknown: lost || (earlierLost && !retry) };
+  return { lost, retry, unknown: lost || earlierLost };
 }

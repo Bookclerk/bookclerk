@@ -28,7 +28,8 @@ describe("linkRedeemOutcome", () => {
 
   it("retries a session check the library could not make", () => {
     const busy = new ApiError(503, "x", { code: "session_check_unavailable" });
-    expect(linkRedeemOutcome(busy, true)).toEqual({ lost: false, retry: true, unknown: false });
+    expect(linkRedeemOutcome(busy, true)).toEqual({ lost: false, retry: true, unknown: true });
+    expect(linkRedeemOutcome(busy, false)).toEqual({ lost: false, retry: true, unknown: false });
   });
 });
 

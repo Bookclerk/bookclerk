@@ -417,6 +417,26 @@ async fn record_held(
                 batch::text(&now),
             ],
         ))?,
+        // Each statement reads the guard afresh, so a patron disabled
+        // between the token and the row leaves a token with no link:
+        // take it back in the same batch. A link that is active keeps
+        // its token, whichever callback wrote it.
+        batch::exec(
+            "DELETE FROM encrypted_secrets \
+             WHERE kind = ? AND provider = ? AND account_type = ? \
+               AND account_id = ? AND name = ? \
+               AND NOT EXISTS (SELECT 1 FROM patron_links \
+               WHERE library_id = ? AND user_id = ? AND state = 'active')",
+            vec![
+                batch::text(&record.kind),
+                batch::text_opt(record.provider.as_deref()),
+                batch::text(&record.account_type),
+                batch::text_opt(record.account_id.as_deref()),
+                batch::text(&record.name),
+                batch::text(&link.library_id),
+                batch::int(link.user_id),
+            ],
+        ),
         bump(LiveTopic::Libraries),
     ];
     let operation_id = format!("patron-link-record-{}", uuid::Uuid::new_v4());
