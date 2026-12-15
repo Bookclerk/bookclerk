@@ -2008,9 +2008,9 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    The Audible plugin asks, in order, for the seed's series, more by its
    author (at most a third of the requested size), the best sellers of the
    narrowest genre of each of the seed's genre ladders (*Alternate
-   History*; at most three genres, deepest first, never a *Tie-Ins*
-   category, and a third of the requested size, without the seed's
-   author), the titles Audible lists as similar to the
+   History*; at most three genres, deepest first, taking turns, never a
+   *Tie-Ins* category, and a third of the requested size, without the
+   seed's author), the titles Audible lists as similar to the
    seed (`/1.0/catalog/products/{asin}/sims`, its "listeners also
    enjoyed"), and then more by its narrator, and keeps that order when it
    cuts the list to the requested size. A prolific author's catalog alone
@@ -2987,7 +2987,7 @@ retired `chirp_deals` preference still hides Chirp's two deal feeds.
 | Finish these series | `finish_series` | Incomplete series + next index; series take turns |
 | From what you follow | `follows` | Unheld books of the series and people the person [follows](#follows); series take turns |
 | Pick up where you left off | `keep_listening` | Active / multi-book listening in a series; series take turns |
-| Because you wishlisted {Title} | `wish` (`wish:dune`, …) | One of the person's own open wishes (newest three): the titles the stores related to it (nearest the wish by meaning first) take turns with the titles nearest its work by meaning (up to 20, nearer than the middle candidate; needs a model's vectors). At most three by one author and two of one series lead the row; titles held back for that follow them, so a wish known only through its author's books keeps its shelf |
+| Because you wishlisted {Title} | `wish` (`wish:dune`, …) | One of the person's own open wishes (newest three): the titles the stores related to it (nearest the wish by meaning first), then the titles nearest its work by meaning (up to 20, nearer than the middle candidate; needs a model's vectors). At most three by one author and two of one series lead the row; titles held back for that follow them, so a wish known only through its author's books keeps its shelf |
 | More from {Author} | `author` | Liked-author overlap (top authors) |
 | If you like {Author} | `because` | Related/similar titles **not** by that author |
 | Narrated by {Narrator} | `narrator` | Liked-narrator overlap |

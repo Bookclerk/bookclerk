@@ -319,6 +319,10 @@ async fn narrator_matches(
 /// they bring by how close it is to the seed.
 const GENRE_LEAVES: usize = 3;
 
+/// Extra best sellers asked of each genre beyond those an expansion keeps,
+/// to make up for the seed's own author's books, which are left out.
+const GENRE_SPARE: usize = 10;
+
 /// Whether an Audible category files books by what they are tied to
 /// (*Movie, TV & Video Game Tie-Ins*) rather than what they are about:
 /// its best sellers are franchise books whatever the seed is.
@@ -357,8 +361,9 @@ fn genre_leaves(product: &CatalogProduct) -> Vec<(String, String)> {
 /// The best sellers of the seed's narrowest genres ([`genre_leaves`]) that
 /// are not by its first author and are not the seed: books like it by other
 /// people, which neither the author search nor, for an author whose
-/// listeners stay with them, the similar titles give. Each comes with its
-/// origin; a failed listing is skipped.
+/// listeners stay with them, the similar titles give. At most `per_genre`
+/// from each genre, the genres taking turns; each comes with its origin,
+/// and a failed listing is skipped.
 async fn genre_neighbours(
     http: &bookclerk_plugin_sdk::http::Client,
     origin: &str,
@@ -367,9 +372,12 @@ async fn genre_neighbours(
     per_genre: usize,
 ) -> Vec<(CatalogProduct, String)> {
     let author = primary_person(seed.authors.as_deref()).map(str::to_lowercase);
-    let mut out = Vec::new();
+    let mut lists: Vec<std::collections::VecDeque<(CatalogProduct, String)>> = Vec::new();
     for (id, name) in genre_leaves(seed_product) {
-        match search_category_bestsellers_at(http, origin, &id, per_genre + 1).await {
+        // The seed's own author often sells best in its genre: ask for
+        // enough that their books can be left out.
+        let ask = per_genre.saturating_add(GENRE_SPARE);
+        match search_category_bestsellers_at(http, origin, &id, ask).await {
             Ok(products) => {
                 let found = products
                     .into_iter()
@@ -386,14 +394,24 @@ async fn genre_neighbours(
                     })
                     .take(per_genre)
                     .map(|p| (p, format!("audible related genre ({name})")));
-                out.extend(found);
+                lists.push(found.collect());
             }
             Err(err) => {
                 tracing::debug!(category = %id, error = %err, "audible genre listing failed");
             }
         }
     }
-    out
+    // The genres take turns, so a cut keeps some of each.
+    let mut out = Vec::new();
+    loop {
+        let before = out.len();
+        for list in &mut lists {
+            out.extend(list.pop_front());
+        }
+        if out.len() == before {
+            return out;
+        }
+    }
 }
 
 /// Whether a title filed under `roots` shares a top-level genre with a
@@ -546,7 +564,10 @@ pub async fn expand_candidates(
             let room = limit
                 .div_ceil(GENRE_SHARE)
                 .min(limit.saturating_sub(by_asin.len()));
-            let per_genre = room.div_ceil(GENRE_LEAVES).max(1);
+            // Each genre may fill the room alone (a seed may have one
+            // useful genre); taking turns keeps some of each when it has
+            // several.
+            let per_genre = room.max(1);
             let found = genre_neighbours(&http, &origin, seed, product, per_genre).await;
             let start = by_asin.len();
             for (p, why) in found {
@@ -1913,7 +1934,7 @@ mod tests {
 
     /// A seed's genre neighbours are the best sellers of the narrowest genre
     /// of each of its ladders, without the seed and without its author's
-    /// books, at most `per_genre` from each.
+    /// books, at most `per_genre` from each, the genres taking turns.
     #[tokio::test]
     async fn genre_neighbours_are_other_authors_best_sellers_of_its_narrowest_genres() {
         let server = MockServer::start().await;
@@ -1939,7 +1960,13 @@ mod tests {
             .await;
         Mock::given(method("GET"))
             .and(query_param("category_id", "18574621011"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "products": [] })))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({ "products": [
+                    { "asin": "B0LITFIC01", "authors": [{ "name": "Taylor Jenkins Reid" }] },
+                    { "asin": "B0LITFIC02", "authors": [{ "name": "Ann Patchett" }] },
+                    { "asin": "B0LITFIC03", "authors": [{ "name": "Ann Patchett" }] }
+                ]})),
+            )
             .mount(&server)
             .await;
         let rung = |id: Option<&str>, name: &str| GenreRung {
@@ -1995,7 +2022,9 @@ mod tests {
         assert_eq!(
             found,
             vec![
+                ("B0LITFIC01", "audible related genre (Literary Fiction)"),
                 ("B0OTHER001", "audible related genre (Alternate History)"),
+                ("B0LITFIC02", "audible related genre (Literary Fiction)"),
                 ("B0OTHER002", "audible related genre (Alternate History)"),
             ]
         );

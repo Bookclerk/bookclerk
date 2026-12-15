@@ -1121,14 +1121,13 @@ impl<'a> FeedBuilder<'a> {
     /// The titles of the "Because you wishlisted `wish`" shelf, `work`
     /// being the wish's work when known.
     ///
-    /// Two lists take turns: the titles the stores related to the wish
-    /// (their expansion of it, nearest the wish first, then best score)
-    /// and the [`WISH_NEAR`]
-    /// titles nearest the wish's work by meaning
-    /// ([`Recommendation::wish_fits`]) that are nearer than the middle
-    /// title is. A store's related titles are often mostly more by the
-    /// same author; the near ones are books like the wish by anyone. In
-    /// that order no author has more than [`WISH_AUTHOR_CAP`] titles and no
+    /// Two lists, one after the other: the titles the stores related to
+    /// the wish (their expansion of it, nearest the wish first, then best
+    /// score), then the [`WISH_NEAR`] titles nearest the wish's work by
+    /// meaning ([`Recommendation::wish_fits`]) that are nearer than the
+    /// middle title is. A store's related titles are often mostly more by
+    /// the same author; the near ones fill the shelf when the stores found
+    /// little else. In that order no author has more than [`WISH_AUTHOR_CAP`] titles and no
     /// series more than [`SERIES_CAP`] while other titles are left; the
     /// titles held back for that follow them, so a wish the stores and the
     /// vectors know only its author's books for still has its shelf.
@@ -1167,18 +1166,15 @@ impl<'a> FeedBuilder<'a> {
             .take_while(|r| closeness(r) > middle)
             .take(WISH_NEAR)
             .collect();
+        // The wish's own related titles first: the stores found them from
+        // the wish itself. Titles near it by meaning follow; in a pool
+        // gathered for the whole taste the nearest are often only of the
+        // same broad kind.
         let mut turns: Vec<&Recommendation> = Vec::with_capacity(related.len() + near.len());
         let mut seen: HashSet<String> = HashSet::new();
-        let (mut a, mut b) = (related.iter(), near.iter());
-        loop {
-            let (x, y) = (a.next(), b.next());
-            if x.is_none() && y.is_none() {
-                break;
-            }
-            for r in [x, y].into_iter().flatten() {
-                if seen.insert(recommendation_map_key(r)) {
-                    turns.push(r);
-                }
+        for r in related.iter().chain(&near) {
+            if seen.insert(recommendation_map_key(r)) {
+                turns.push(r);
             }
         }
         let kept = cap_series_authors(&turns, WISH_AUTHOR_CAP);
@@ -2056,9 +2052,9 @@ mod tests {
         assert_eq!(titles(&feed, "from_audible"), vec!["Unrelated", "Dune"]);
     }
 
-    /// A wish's shelf leads with a few of its author's books and titles
-    /// like it by meaning taking turns, not with every book its author
-    /// wrote; the author's other books follow.
+    /// A wish's shelf leads with a few of its author's books, then titles
+    /// like it by meaning, not with every book its author wrote; the
+    /// author's other books follow.
     #[test]
     fn a_wish_shelf_mixes_its_author_with_titles_like_it() {
         let taste = ShelfTaste {
@@ -2099,7 +2095,7 @@ mod tests {
         assert_eq!(
             titles(&feed, "wish:castle"),
             vec![
-                "Dick 1", "Near A", "Dick 2", "Near B", "Dick 3", "Near C", "Near D", "Dick 4",
+                "Dick 1", "Dick 2", "Dick 3", "Near A", "Near B", "Near C", "Near D", "Dick 4",
                 "Dick 5", "Dick 6"
             ]
         );
