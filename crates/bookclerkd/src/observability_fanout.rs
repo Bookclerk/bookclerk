@@ -170,15 +170,15 @@ fn without_comments_or_strings(sql: &str) -> String {
 /// one that continues after a parenthesized subquery). A
 /// common table expression's name counts too, which only over-asks.
 fn reads_a_dataset(sql: &str) -> bool {
-    /// Words that end a `FROM` list.
-    const ENDS_LIST: [&str; 14] = [
+    /// Words that end a `FROM` list. A join's `ON` or `USING` doesn't:
+    /// a comma after its condition, outside parentheses, still starts the
+    /// next item of the list.
+    const ENDS_LIST: [&str; 12] = [
         "where",
         "group",
         "order",
         "limit",
         "having",
-        "on",
-        "using",
         "union",
         "except",
         "intersect",
@@ -737,6 +737,17 @@ mod tests {
             ["data_points"]
         );
         assert_eq!(tables_named("SELECT 1 FROM logs /* unterminated"), ["logs"]);
+        // Nor does a join condition.
+        assert_eq!(
+            tables_named(
+                "SELECT COUNT(*) FROM logs l JOIN spans s ON l.trace_id = s.trace_id, downloads d"
+            ),
+            ["logs", "spans", "data_points"]
+        );
+        assert_eq!(
+            tables_named("SELECT * FROM logs l JOIN spans s USING (trace_id, span_id)"),
+            ["logs", "spans"]
+        );
         // A subquery in the FROM list doesn't end it.
         assert_eq!(
             tables_named("SELECT COUNT(*) FROM (SELECT * FROM logs) l, downloads d"),
