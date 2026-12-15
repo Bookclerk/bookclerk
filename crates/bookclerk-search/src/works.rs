@@ -684,7 +684,7 @@ mod tests {
     /// A library with an account and `books` scanned onto it; returns the
     /// works in the same order.
     async fn library_with(books: &[(&str, &str, &str)]) -> (LibraryStore, Vec<String>) {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library

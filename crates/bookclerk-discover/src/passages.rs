@@ -460,7 +460,7 @@ mod tests {
 
     /// A library of two works, one book each.
     async fn library() -> LibraryStore {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .expect("store");
         store

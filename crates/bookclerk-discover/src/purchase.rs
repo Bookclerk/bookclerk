@@ -2159,7 +2159,7 @@ mod tests {
     /// stays.
     #[tokio::test]
     async fn prices_for_another_recording_are_dropped() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let hit = |product: &str, kind| bookclerk_source::CatalogHit {
@@ -2501,7 +2501,7 @@ mod tests {
         // With a pool: the card is a narration the pool already lists at
         // another store; a record with no shared identifier is kept because
         // the pool places it in that narration, and the dramatisation goes.
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let card = sunlit_record("L1", ExpressionKind::Narration, None, 0);

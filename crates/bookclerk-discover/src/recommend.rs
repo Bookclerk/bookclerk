@@ -3203,7 +3203,7 @@ mod tests {
     /// A store holding one unfinished book rated 5 by "Ada Author", and the
     /// household's titles.
     async fn rated_library() -> (LibraryStore, Vec<TasteTitle>) {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         store
@@ -3243,7 +3243,7 @@ mod tests {
     /// library with no books.
     #[tokio::test]
     async fn another_edition_of_an_owned_book_is_not_a_candidate() {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let candidate = |source: &str, product: &str, title: &str| {
@@ -3336,7 +3336,7 @@ mod tests {
     /// sequel, so a wish for the sequel reaches the queue and the shelves.
     #[tokio::test]
     async fn owning_a_series_namesake_does_not_own_its_sequel() {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         store
@@ -3526,7 +3526,7 @@ mod tests {
         use crate::taste_profile::{
             vector_stamp, AxisDraft, Evidence, ProfileMember, SeedCoverage,
         };
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let space = bookclerk_library::VectorSpace {
@@ -3678,7 +3678,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_taste_with_axes_ranks_a_book_by_its_best_axis() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let space = bookclerk_library::VectorSpace {
@@ -3832,7 +3832,7 @@ mod tests {
     /// gets no similarity points in any of them.
     #[tokio::test]
     async fn a_texts_similarity_does_not_depend_on_the_pool() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let model = bookclerk_library::VectorSpace {

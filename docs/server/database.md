@@ -915,9 +915,12 @@ method is an `async fn` returning `Result<…>`.
 
 - Production opens go through `bookclerk_plugin_host::open_library_store`
   (an external guest is required).
-- Tests may use `bookclerk_plugin_database_sqlite::open_memory` or
-  `open_store_memory` (a dev-dependency on the plugin crate), then
-  `LibraryStore::from_connection` when needed.
+- Tests may use `bookclerk_plugin_database_sqlite::open_memory` (a
+  dev-dependency on the plugin crate with `host-helpers`) for a bare
+  connection with the host schema, or
+  `bookclerk_db_testkit_store::sqlite::open_store_memory` /
+  `open_store` (a dev-dependency on `bookclerk-db-testkit-store`) for a
+  `LibraryStore`.
 
 CRUD runs on typed **SeaORM entities** (see
 [`crate::entities`](../../crates/bookclerk-library-schema/src/entities)): one

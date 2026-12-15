@@ -3134,7 +3134,10 @@ mod tests {
     fn stamp_req(
         req: ExecuteRequest,
     ) -> std::result::Result<AdapterExecuteRequest, bookclerk_plugin_abi::PluginError> {
-        stamp_req_env(req, &bookclerk_library::migrations::host_sql_type_env())
+        stamp_req_env(
+            req,
+            &bookclerk_library_schema::migrations::host_sql_type_env(),
+        )
     }
 
     fn stamp_req_env(
@@ -3152,7 +3155,7 @@ mod tests {
     }
 
     fn stamp_txn_req(req: ExecuteRequest, extra_ddl: &str) -> AdapterExecuteRequest {
-        let mut env = bookclerk_library::migrations::host_sql_type_env();
+        let mut env = bookclerk_library_schema::migrations::host_sql_type_env();
         env.merge(&bookclerk_plugin_abi::sql_type_env_from_canonical_ddl(
             extra_ddl,
         ));
@@ -3529,7 +3532,7 @@ mod tests {
         let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
             .await
             .expect("open library file");
-        bookclerk_library::apply_host_schema(&db)
+        bookclerk_library_schema::apply_host_schema(&db)
             .await
             .expect("host schema");
         (dir, db)
@@ -4054,7 +4057,7 @@ mod tests {
         use bookclerk_plugin_abi::PluginErrorCode;
         let _lock = SESSION_LOCK.lock().await;
         let db = postgres_test_pool().await;
-        bookclerk_library::apply_host_schema(&db)
+        bookclerk_library_schema::apply_host_schema(&db)
             .await
             .expect("host postgres schema");
         set_connection(db).await;
@@ -4164,7 +4167,7 @@ mod tests {
         let mut req = typed_select("wide-batch", "SELECT v FROM wide_batch WHERE id = 1");
         let one = req.statements[0].clone();
         req.statements = vec![one; 12];
-        let mut env = bookclerk_library::migrations::host_sql_type_env();
+        let mut env = bookclerk_library_schema::migrations::host_sql_type_env();
         env.merge(&bookclerk_plugin_abi::sql_type_env_from_canonical_ddl(ddl));
         let stamped = stamp_req_env(req, &env).expect("stamp proofs");
         let conn = connection().await.unwrap();
@@ -4203,7 +4206,7 @@ mod tests {
         .await;
         let mut req = typed_select("pg-wide", "SELECT v FROM wide_rows");
         req.statements[0].max_rows = 600;
-        let mut env = bookclerk_library::migrations::host_sql_type_env();
+        let mut env = bookclerk_library_schema::migrations::host_sql_type_env();
         env.merge(&bookclerk_plugin_abi::sql_type_env_from_canonical_ddl(ddl));
         let stamped = stamp_req_env(req, &env).expect("stamp proofs");
         // The read streams, so the budget fails it in the frames.
@@ -4262,7 +4265,7 @@ mod tests {
             &format!("SELECT {} FROM null_cells", columns.join(", ")),
         );
         req.statements[0].max_rows = 250_000;
-        let mut env = bookclerk_library::migrations::host_sql_type_env();
+        let mut env = bookclerk_library_schema::migrations::host_sql_type_env();
         env.merge(&bookclerk_plugin_abi::sql_type_env_from_canonical_ddl(&ddl));
         let stamped = stamp_req_env(req, &env).expect("stamp proofs");
         // The read streams, so the budget fails it in the frames.
@@ -4505,7 +4508,7 @@ mod tests {
             "CREATE TABLE nested_receipt (id INTEGER PRIMARY KEY, v TEXT)",
         );
         let policy = GuestSqlPolicy::allow_tables(["nested_receipt"]).with_sql_types(env);
-        let reply = bookclerk_library::execute_guest_atomic_with(
+        let reply = bookclerk_library_schema::execute_guest_atomic_with(
             ExecuteRequest {
                 operation_id: "nested-receipt-op".into(),
                 request_hash: String::new(),
@@ -4747,7 +4750,7 @@ mod tests {
             operation_id: "ledger-create".into(),
             request_hash: String::new(),
             statements: vec![TypedDbStatement {
-                sql: bookclerk_library::SCHEMA_MIGRATIONS_DDL.into(),
+                sql: bookclerk_library_schema::SCHEMA_MIGRATIONS_DDL.into(),
                 parameters: vec![],
                 kind: DbPlanStatementKind::Execute,
                 max_rows: 0,

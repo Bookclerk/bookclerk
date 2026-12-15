@@ -65,7 +65,7 @@ root = "objects"
     )
     .unwrap();
 
-    let store = bookclerk_plugin_database_sqlite::open_store(&files.join("library.db"))
+    let store = bookclerk_db_testkit_store::sqlite::open_store(&files.join("library.db"))
         .await
         .unwrap_or_else(|err| panic!("open library: {err}"));
     seed_books(&store).await;

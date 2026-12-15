@@ -484,11 +484,13 @@ it covers, and each earlier batch is safe to apply twice.
 
 A plain in-memory SQLite connection accepts `begin()` and never hits a cap,
 so a test that passes on one can still fail on an external adapter. The
-`bookclerk-db-testkit` crate opens an in-memory library that behaves like
-the adapter instead:
+`bookclerk-db-testkit-store` crate opens an in-memory library that behaves
+like the adapter instead (it re-exports `bookclerk-db-testkit`, which holds
+the profiles, fixtures, binding database and adapter suite and does not
+depend on the store):
 
 ```rust
-use bookclerk_db_testkit::{fixtures, Profile, TestDatabase};
+use bookclerk_db_testkit_store::{fixtures, Profile, TestDatabase};
 
 let db = TestDatabase::open(Profile::Minimum).await?;
 let store = db.store(); // a LibraryStore: begin() is refused, batches are checked

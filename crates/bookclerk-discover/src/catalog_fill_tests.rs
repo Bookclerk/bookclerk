@@ -185,7 +185,7 @@ fn target(kind: StoreEntityKindKey, value: &str) -> FillTarget {
 
 #[tokio::test]
 async fn a_series_is_listed_to_its_last_page_and_pooled() {
-    let library = bookclerk_plugin_database_sqlite::open_store_memory()
+    let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
         .await
         .unwrap();
     let store = store(true, false);
@@ -219,7 +219,7 @@ async fn a_series_is_listed_to_its_last_page_and_pooled() {
 
 #[tokio::test]
 async fn a_fill_stops_at_its_budget_a_rate_limit_or_an_unlisted_kind() {
-    let library = bookclerk_plugin_database_sqlite::open_store_memory()
+    let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
         .await
         .unwrap();
     let series = target(StoreEntityKindKey::Series, "SERIES1");
@@ -275,7 +275,7 @@ async fn a_fill_stops_at_its_budget_a_rate_limit_or_an_unlisted_kind() {
 /// not asked.
 #[tokio::test]
 async fn a_related_list_is_pooled_and_kept_in_order() {
-    let library = bookclerk_plugin_database_sqlite::open_store_memory()
+    let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
         .await
         .unwrap();
     let now = chrono::Utc::now();

@@ -7960,7 +7960,7 @@ mod tests {
         let book_uuid;
         let job_id;
         {
-            let store = bookclerk_plugin_database_sqlite::open_store(&db_path)
+            let store = bookclerk_db_testkit_store::sqlite::open_store(&db_path)
                 .await
                 .unwrap();
             store
@@ -8051,7 +8051,7 @@ mod tests {
                 .unwrap());
         }
 
-        let store = bookclerk_plugin_database_sqlite::open_store(&db_path)
+        let store = bookclerk_db_testkit_store::sqlite::open_store(&db_path)
             .await
             .unwrap();
         assert_eq!(store.reclaim_expired_leases().await.unwrap(), 1);

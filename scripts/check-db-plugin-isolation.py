@@ -29,8 +29,8 @@ FORBIDDEN_IMPORTS = (
     re.compile(r"use\s+bookclerk_library::entities"),
     re.compile(r"bookclerk_library::sql_plan"),
     re.compile(r"bookclerk_library::migrations"),
-    # The schema crate under the store: entities, SQL plans and migrations.
-    re.compile(r"\bbookclerk_library_schema\b"),
+    # The same modules in the schema crate under the store.
+    re.compile(r"bookclerk_library_schema::(entities|sql_plan|migrations)"),
     re.compile(r"\bDbAtomicParams\b"),
     re.compile(r"\batomic_status\b"),
     # Host semantic frontend — adapters must not rerun it.
@@ -134,6 +134,108 @@ def check_cargo_metadata() -> list[str]:
                     "bookclerk-plugin-sdk::database_adapter for author helpers, "
                     "optional host-helpers, or a dev-dependency)"
                 )
+    return hits
+
+
+# Crates below the library store: no dependency of any kind (normal,
+# optional, build or dev) on the store or the store-side test kit, so a store
+# change never rebuilds them.
+STORE_FREE_PACKAGES = (
+    "bookclerk-plugin-database-sqlite",
+    "bookclerk-db-guest",
+    "bookclerk-db-testkit",
+)
+
+STORE_SIDE_DEPS = (
+    "bookclerk-library",
+    "bookclerk-db-testkit-store",
+)
+
+# Shipped binaries and helpers: their normal and build graphs never reach an
+# in-process database engine (a database plugin crate, whose `host-helpers`
+# open sqlite in process) or a database test kit.
+SHIPPED_ROOTS = (
+    "bookclerkd",
+    "bookclerk-cli",
+    "bookclerk-desktop",
+    "bookclerk-media-worker",
+    "bookclerk-jail",
+    "bookclerk-workerd",
+)
+
+TEST_DB_PACKAGES = (
+    "bookclerk-db-testkit",
+    "bookclerk-db-testkit-store",
+    "bookclerk-plugin-database-sqlite",
+    "bookclerk-plugin-database-postgres",
+)
+
+
+def store_side_hits(packages: list[dict]) -> list[str]:
+    """Names each dependency a store-free package takes on the store side.
+
+    Args:
+        packages: The `packages` list of `cargo metadata`.
+    """
+    hits: list[str] = []
+    for pkg in packages:
+        if pkg.get("name") not in STORE_FREE_PACKAGES:
+            continue
+        for dep in pkg.get("dependencies", []):
+            if dep.get("name") in STORE_SIDE_DEPS:
+                kind = dep.get("kind") or "normal"
+                hits.append(
+                    f"{pkg['name']}: {kind} dependency on {dep['name']} "
+                    "(store-side code belongs in bookclerk-db-testkit-store or the library)"
+                )
+    return hits
+
+
+def shipped_tree_hits(root: str, tree: str) -> list[str]:
+    """Names each test database crate in a shipped root's dependency tree.
+
+    Args:
+        root: The shipped package the tree was printed for.
+        tree: `cargo tree -p <root> -e normal,build --prefix none --format {p}`
+            output: one `name vX.Y.Z (...)` line per package.
+    """
+    found = {line.split(" ", 1)[0] for line in tree.splitlines() if line.strip()}
+    return [
+        f"{root}: normal/build graph reaches {name}"
+        for name in TEST_DB_PACKAGES
+        if name in found
+    ]
+
+
+def check_test_db_graphs() -> list[str]:
+    """Runs `store_side_hits` and `shipped_tree_hits` on this workspace.
+
+    The shipped graphs come from `cargo tree -p`, which resolves features for
+    that package alone; `cargo metadata` unifies them across the workspace
+    (a dev-dependency's `test-support` would show up as a normal edge).
+    """
+    proc = subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return [f"cargo metadata failed: {proc.stderr.strip() or proc.stdout.strip()}"]
+    hits = store_side_hits(json.loads(proc.stdout).get("packages", []))
+    for root in SHIPPED_ROOTS:
+        tree = subprocess.run(
+            ["cargo", "tree", "-p", root, "-e", "normal,build", "--prefix", "none", "--format", "{p}"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if tree.returncode != 0:
+            hits.append(f"cargo tree -p {root} failed: {tree.stderr.strip()}")
+            continue
+        hits.extend(shipped_tree_hits(root, tree.stdout))
     return hits
 
 
@@ -810,6 +912,7 @@ def main() -> int:
     for path in files:
         hits.extend(check_file(path))
     hits.extend(check_cargo_metadata())
+    hits.extend(check_test_db_graphs())
     library_files = iter_library_sources()
     for path in library_files:
         hits.extend(check_library_bootstrap_isolation(path))

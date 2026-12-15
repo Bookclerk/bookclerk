@@ -36,9 +36,8 @@ utoipa.workspace = true
 
 [dev-dependencies]
 # Test fixtures such as backdating a cached store call.
+bookclerk-db-testkit-store.workspace = true
 bookclerk-library = { workspace = true, features = ["test-support"] }
-bookclerk-db-testkit.workspace = true
-bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 sea-orm.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"] }

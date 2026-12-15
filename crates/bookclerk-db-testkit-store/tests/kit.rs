@@ -4,7 +4,7 @@
 // Test code: unwrap/expect are fine here.
 #![allow(clippy::unwrap_used)]
 
-use bookclerk_db_testkit::{
+use bookclerk_db_testkit_store::{
     fixtures, uncapped, Profile, TestDatabase, INTERACTIVE_TRANSACTIONS_REFUSED,
 };
 use bookclerk_plugin_abi::{

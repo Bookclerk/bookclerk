@@ -2869,7 +2869,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_pass_ledger_keeps_holdings_in_step_with_the_account() {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let scope = store.scope("path:file:///plugins/echo", "echo");
@@ -2957,7 +2957,7 @@ mod tests {
     async fn refreshed_credentials_go_where_the_credentials_came_from() {
         let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
         shared_test_master_key();
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let scope = store.scope("path:file:///plugins/echo", "echo");
@@ -3131,7 +3131,7 @@ mod tests {
     async fn scan_credentials_only_from_this_scope() {
         let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
         shared_test_master_key();
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let echo = store.scope("path:file:///plugins/echo", "echo");
@@ -3166,7 +3166,7 @@ mod tests {
     async fn scan_credentials_skips_scan_disabled_unless_explicit() {
         let _guard = crate::PROCESS_DEK_TEST_LOCK.lock().await;
         shared_test_master_key();
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let echo = store.scope("path:file:///plugins/echo", "echo");

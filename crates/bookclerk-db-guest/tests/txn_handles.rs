@@ -20,7 +20,7 @@ use bookclerk_plugin_abi::{
 fn stamp(req: ExecuteRequest) -> AdapterExecuteRequest {
     bookclerk_db_exec::stamp_adapter_execute(
         req,
-        &bookclerk_library::migrations::host_sql_type_env(),
+        &bookclerk_library_schema::migrations::host_sql_type_env(),
     )
     .expect("stamp host proofs")
 }
@@ -103,10 +103,13 @@ async fn begin(scope: &SessionScope, ms: u32) -> DbUnitHandle {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn transaction_and_snapshot_handles_on_the_sqlite_library() {
     let dir = std::env::temp_dir().join(format!("bookclerk-txn-{}", uuid::Uuid::new_v4()));
-    let store = bookclerk_plugin_database_sqlite::open_store(&dir.join("library.db"))
+    let db = bookclerk_plugin_database_sqlite::open(&dir.join("library.db"))
         .await
         .expect("open library");
-    set_connection(store.db().clone()).await;
+    bookclerk_library_schema::apply_host_schema(&db)
+        .await
+        .expect("host schema");
+    set_connection(db.clone()).await;
 
     two_handles_in_one_session_are_independent().await;
     rollback_and_close_discard_the_writes().await;
@@ -117,7 +120,7 @@ async fn transaction_and_snapshot_handles_on_the_sqlite_library() {
     a_lost_commit_reply_is_outcome_unknown().await;
     dropping_a_session_rolls_back_its_handles().await;
 
-    drop(store);
+    drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -41,8 +41,10 @@ rand.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+# The profile executor's in-crate tests use the begin gate.
+bookclerk-db-exec = { workspace = true, features = ["test-support"] }
 # The in-module tests open an in-memory library through the sqlite plugin
-# (which links this crate again through `bookclerk-library`; the tests pass
+# (which links this crate again through its `host-helpers`; the tests pass
 # only SeaORM connections across).
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 rusqlite.workspace = true

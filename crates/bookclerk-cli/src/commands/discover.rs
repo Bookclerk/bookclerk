@@ -300,7 +300,7 @@ mod tests {
     /// a similar title names a new catalog work of its own.
     #[tokio::test]
     async fn a_wish_records_the_work_it_resolves_to() {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         store
