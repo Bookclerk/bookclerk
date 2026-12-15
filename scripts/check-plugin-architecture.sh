@@ -430,7 +430,7 @@ else
   ok "DatabasePluginKind::parse is bare kind tokens only"
 fi
 
-if grep -n 'adapter_plugin_key' crates/bookclerk-library/src/migrations/unreleased_ops.rs >/dev/null; then
+if grep -n 'adapter_plugin_key' crates/bookclerk-library-schema/src/migrations/unreleased_ops.rs >/dev/null; then
   ok "plugin_databases persists adapter PluginKey"
 else
   fail "plugin_databases is missing adapter_plugin_key"

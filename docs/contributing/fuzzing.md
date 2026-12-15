@@ -84,7 +84,7 @@ boundary extends it.
 | `browse_revision` | The `since` token on `GET /api/library/works` and the revisions eligible for a conditional response | `bookclerk_library::reconcile_browse_revision` |
 | `linked_works_page` | The `q` search grammar and matching, `after` cursor, sorted linked holdings and `work_ids` attachment selector of `GET /api/config/join/window` | `bookclerk_control_plane::WindowSearch::parse`, `matches`, `WindowSnapshot::page`, `attachments` |
 | `unsubscribe_token` | The token in the unsigned `/unsubscribe/{token}` routes and the one-click `POST` body: which patron, address and notification type one click turns off | `bookclerk-library::unsubscribe::open` and `is_one_click_body` |
-| `local_wake_request` | The body of the daemon's local wake route, `POST /api/local/wake`: which topics' workers a local CLI command wakes | `bookclerk-library::commit_signal::parse_wake_request` |
+| `local_wake_request` | The body of the daemon's local wake route, `POST /api/local/wake`: which topics' workers a local CLI command wakes | `bookclerk-library-schema::commit_signal::parse_wake_request` |
 | `entity_browse_cursor` | The `cursor` query parameter of the Library's series, authors and narrators lists: a token the caller sends back | `bookclerk-library::EntityBrowseCursor::decode` |
 | `notify_cursor` | The `cursor` query parameter of the notification delivery log and a patron's inbox: a token the caller sends back | `bookclerk-library::NotifyCursor::decode` |
 | `event_read` | A plugin's request to read past events (`EVENTS.read`): the `/events/read` JSON body, its cursor, the Cap'n Proto request and page codecs, and the consent, page and time bounds | `bookclerk-plugin-abi::validate_event_read_request` |
@@ -98,7 +98,7 @@ boundary extends it.
 | `webhook_route` | A workerd plugin's `env.WEBHOOKS` calls on the granted reverse channel: the `POST /webhooks/<op>` JSON body for `url`, `pull` and `ack` | `bookclerk-workerd::granted_webhooks` |
 | `webhook_message` | The Cap'n Proto `Webhooks` messages a native plugin sends the host (pull and ack requests) and the deliveries the host hands out | `bookclerk-plugin-abi::webhooks` |
 | `webhook_request` | A request on the public webhook route `POST /hooks/<token>/<name>` from anyone on the Internet: its body, headers and HMAC-SHA256 signature | `bookclerk-workerd::webhook_request` |
-| `guest_read_relay` | A plugin binding read relayed frame by frame: each adapter frame checked against the receipt-wrapped request before the plugin sees it | `bookclerk-library::GuestReadRelay` |
+| `guest_read_relay` | A plugin binding read relayed frame by frame: each adapter frame checked against the receipt-wrapped request before the plugin sees it | `bookclerk-library-schema::GuestReadRelay` |
 | `guest_sql_authz` | Guest SQL authorization, every host-issued policy shape | `bookclerk-plugin-abi::GuestSqlPolicy` |
 | `mux_peer` | Peer frames on the multiplexed byte link | `bookclerk-plugin-sdk::mux` |
 | `library_resolve` | Store listings resolved into works, expressions and editions | `bookclerk-resolve` |
@@ -910,7 +910,7 @@ only that. The others check:
   naming a topic (`jobs`, `events`, `deliveries`, `control`, `links`, `person`), as
   an untyped reading of the JSON and the oracle's own name table agree;
   an accepted body yields exactly the named topics. The shared oracle is
-  `fuzz/oracles/local_wake_request.rs`, replayed from `bookclerk-library`.
+  `fuzz/oracles/local_wake_request.rs`, replayed from `bookclerk-library-schema`.
 - **`entity_browse_cursor`**: the input is the token. It is accepted
   exactly when it is at most 2048 bytes of unpadded base64url whose bytes
   are one JSON object with the key `id` and at most `name_key` besides
@@ -1097,7 +1097,7 @@ only that. The others check:
   it inline accepts it, and give the same guest reply; where a clean
   stream is refused both report the same code, except that the relay may
   report a conflicting prior receipt first. The shared oracle is
-  `fuzz/oracles/guest_read_relay.rs`, replayed from `bookclerk-library`.
+  `fuzz/oracles/guest_read_relay.rs`, replayed from `bookclerk-library-schema`.
 - **`guest_sql_authz`**: every table, column, function and schema action
   that SQLite's own authorizer reports for an admitted statement is inside
   the policy. The shared oracle is `fuzz/oracles/guest_sql_authz.rs`,

@@ -618,6 +618,8 @@ class ScenarioTests(unittest.TestCase):
         )
         control_plane = plan("crates/bookclerk-control-plane/src/identity.rs")
         self.assertIn("control_plane_queue", control_plane.params("postgres")["steps"])
+        schema = plan("crates/bookclerk-library-schema/src/sql_plan/mod.rs")
+        self.assertIn("library_schema_queue", schema.params("postgres")["steps"])
         self.assertNotIn("library_totp", control_plane.params("postgres")["steps"])
         self.assertNotIn("binding_schema", lib.params("postgres")["steps"])
         pg = plan("crates/bookclerk-plugins/optional/database-postgres/src/main.rs")

@@ -1078,7 +1078,7 @@ pool.
 ## Adding a job kind
 
 1. Add a `JobKind` variant, envelope fields, and dedup-key rule in
-   [`crates/bookclerk-library/src/models.rs`](../../crates/bookclerk-library/src/models.rs).
+   [`crates/bookclerk-library-schema/src/models.rs`](../../crates/bookclerk-library-schema/src/models.rs).
 2. Add a `JobCommand` arm on [`InProcessJobTransport`](../../crates/bookclerkd/src/job_handler.rs).
 3. Enqueue from the API and/or scheduler with the same `EnqueueJobSpec`.
 4. Reserve scratch paths via `LibraryStore::reserve_job_temp_path` when the

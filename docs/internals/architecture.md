@@ -95,6 +95,7 @@ or PostgreSQL 16+
 | Branch-node protocol | `bookclerk-node-proto` (node socket frames, handshake signatures, key checks) |
 | Branch-node client | `bookclerk-node-client` (enrollment, pinned owner socket, claimed work, write-back, wakes, resume) |
 | Library DB | `bookclerk-library` (SeaORM plugins + rusqlite store) |
+| Library schema | `bookclerk-library-schema` (host schema and migrations, entities, the canonical SQL plans and named atomic operations, the backup format; works on a bare connection, below the store, which re-exports it at the old `bookclerk_library` paths) |
 | Control plane | `bookclerk-control-plane` (identity, enrollment, branches and links, deployments, configuration and the planners above the store; depends on `bookclerk-library`, never the reverse) |
 | Search | `bookclerk-search` |
 | Discovery / recommendations | `bookclerk-discover` (via registered `ContentSource` catalog APIs) |
@@ -171,6 +172,18 @@ reach into hidden public ones (the `test_visible_mod!` list in `lib.rs`) and
 turns on the test hooks they set, gated like the daemon's on
 `cfg(any(test, feature = "test-support"))`. A test that needs a private field
 or a type no module path reaches stays in the library's unit tests.
+
+The schema layer lives one crate lower, in `bookclerk-library-schema`:
+migrations, host schema, entities, the SQL plans, named atomic operations,
+backups and the record types and statement builders they need (live-topic
+bumps, lease rows, the plugin database registry). It depends on the ABI and
+the database executor only and never names the store; `bookclerk-library`
+depends on it and re-exports each module and item at its old path, so
+dependents keep writing `bookclerk_library::migrations` and so on. Its
+`test-support` feature follows the library's. Schema tests that need the
+store or its domain types (the schema check-constraint tests, the
+column-read tests) run in the library's `tests/schema` target; the rest stay
+in the schema crate.
 
 ## Files directory layout
 

@@ -20,3 +20,5 @@ use std::sync::OnceLock;
 pub mod engine;
 /// The library's `plugin` module, re-exported with its tests beside it.
 pub mod plugin;
+/// The library's `unreleased_ops` module, re-exported with its tests beside it.
+pub mod unreleased_ops;

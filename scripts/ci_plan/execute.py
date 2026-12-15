@@ -186,6 +186,10 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
             "--nocapture",
         ],
     ),
+    "library_schema_queue": (
+        "Postgres schema tests",
+        ["cargo", "test", "-p", "bookclerk-library-schema", "--lib", "postgres_", "--", "--ignored", "--nocapture"],
+    ),
     "control_plane_queue": (
         "Postgres control-plane tests",
         ["cargo", "test", "-p", "bookclerk-control-plane", "--lib", "postgres_", "--", "--ignored", "--nocapture"],

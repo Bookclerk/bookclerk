@@ -4,16 +4,16 @@
 //!
 //! A plugin's read on its database binding reaches it frame by frame: the
 //! host decodes the adapter's frames and checks each against the
-//! receipt-wrapped request (`bookclerk_library::GuestReadRelay`) before
+//! receipt-wrapped request (`bookclerk_library_schema::GuestReadRelay`) before
 //! passing it on. The input's first byte picks the guest request (how many
 //! statements and their row cap), the second the chunk size the frame bytes
 //! are fed in, and the rest is the adapter's stream. The invariant: the
 //! relay accepts exactly what the inline path accepts (decoding the whole
-//! stream, then `bookclerk_library::check_guest_read_reply`), and hands out
+//! stream, then `bookclerk_library_schema::check_guest_read_reply`), and hands out
 //! the same guest reply; where both refuse, the codes agree except that the
 //! relay may report a conflicting or malformed receipt first.
 
-use bookclerk_library::{check_guest_read_reply, GuestReadRelay, RelayedFrame};
+use bookclerk_library_schema::{check_guest_read_reply, GuestReadRelay, RelayedFrame};
 use bookclerk_plugin_abi::{
     decode_execute_stream, DbCapabilities, DbPlanStatementKind, DbResultSelection, DbTiming,
     DbValue, ExecuteReply, ExecuteRequest, ExecuteStreamDecoder, ExecuteStreamFrame,
