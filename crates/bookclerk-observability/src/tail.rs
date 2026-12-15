@@ -392,7 +392,8 @@ pub fn tail_item(
         InvocationKind::Job => event.job_kind = text("job_kind"),
         InvocationKind::Event => {
             event.event_type = text("event_type");
-            event.plugin = text("plugin");
+            // `event.deliver` names the receiving instance `plugin_id`.
+            event.plugin = text("plugin_id").or_else(|| text("plugin"));
         }
         InvocationKind::Scheduled => {
             event.service = text("service").or_else(|| Some(data.name.to_string()));

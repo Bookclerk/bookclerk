@@ -215,6 +215,27 @@ fn plugin_calls_name_the_plugin_and_method() {
     )
     .unwrap();
     assert_eq!(pass.event.service.as_deref(), Some("service.pass"));
+    // Attributes as `event.deliver` records them in the event worker.
+    let delivery: TailItem = serde_json::from_slice(
+        &tail_item(
+            &span(
+                "event.deliver",
+                2,
+                0,
+                vec![
+                    KeyValue::new("plugin_id", "abs"),
+                    KeyValue::new("event_type", "book.added"),
+                ],
+            ),
+            &Finished::default(),
+            Redaction::Secrets,
+            4096,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(delivery.event.plugin.as_deref(), Some("abs"));
+    assert_eq!(delivery.event.event_type.as_deref(), Some("book.added"));
     assert!(tail_item(
         &span("db.batch", 2, 0, vec![]),
         &Finished::default(),
