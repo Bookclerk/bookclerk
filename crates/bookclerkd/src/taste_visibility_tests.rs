@@ -11,6 +11,7 @@ use super::*;
 use crate::embedding::tests::FakeModel;
 use crate::library_meaning::Standing;
 use crate::taste_radar::tests::{embed, library, work};
+use crate::taste_radar::RadarPick;
 use crate::taste_radar::{caller_profile, taste_radar, RadarState, TasteRadar};
 
 /// The route the test reads are logged under.
@@ -421,7 +422,11 @@ async fn patrons_of_one_library_see_by_their_own_scopes_and_tastes() {
     assert_eq!(names(&page(&state, &bo).await), ["Beta starships"]);
     assert_eq!(names(&page(&state, &ada).await), ["Alpha dragons"]);
     let radar = radar_of(&state, &library, &bo, "Dragon Song").await;
-    assert!(radar.axes.iter().all(|axis| axis.name == "Beta starships"));
+    assert!(radar
+        .axes
+        .iter()
+        .filter(|axis| axis.picked != RadarPick::Genre)
+        .all(|axis| axis.name == "Beta starships"));
     // A name one gives is theirs alone.
     let axis = page(&state, &ada).await.axes[0].id.clone();
     let Json(renamed) = patch_taste_axis(

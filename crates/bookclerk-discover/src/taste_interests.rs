@@ -27,7 +27,7 @@
 //! interests. See `docs/internals/discovery.md`, *Taste axes*, and the
 //! measurements in `docs/internals/taste-evaluation.md`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::taste_axes::{
     apart, cohesion, count, dot, settle, splits, unit, AxisSeed, AXIS_MIN_WORKS, MAX_TASTE_AXES,
@@ -815,6 +815,120 @@ pub fn broad_split(centres: &[Vec<f32>], masses: &[f64]) -> Vec<usize> {
     compact(&assigned)
 }
 
+/// The cosine of two label profiles (weight by lowercase label key); 0
+/// when either is empty.
+fn label_cosine(a: &HashMap<String, f64>, b: &HashMap<String, f64>) -> f64 {
+    let norm = |of: &HashMap<String, f64>| of.values().map(|w| w * w).sum::<f64>().sqrt();
+    let (na, nb) = (norm(a), norm(b));
+    if na <= 0.0 || nb <= 0.0 {
+        return 0.0;
+    }
+    a.iter()
+        .filter_map(|(key, wa)| b.get(key).map(|wb| wa * wb))
+        .sum::<f64>()
+        / (na * nb)
+}
+
+/// `split` with each interest moved to the broad group it is most like
+/// by where it points and by its genres together, where that is another
+/// group than the merge step gave it.
+///
+/// Where interests point is one reading of them; the genre ladders their
+/// works carry are another, and a store's labels can tell apart what an
+/// embedding puts side by side (science fiction technothrillers sit
+/// closer to mysteries than to space opera, though every one of them is
+/// shelved under Science Fiction). An interest's likeness to a group is
+/// its mean cosine to the group's other interests, by their weight, plus
+/// the cosine of its genre profile to theirs. Every interest is judged
+/// against the split as given, then all move at once; an interest alone
+/// in its group stays, and so does every interest when no genres are
+/// known.
+///
+/// # Arguments
+///
+/// * `split` - A group number per interest ([`broad_split`]).
+/// * `centres` - Where each interest points, in the same order.
+/// * `masses` - How much each interest weighs.
+/// * `labels` - Each interest's genre profile: by label key, the weight
+///   of its works carrying it, each label weighed by how rare it is in
+///   the taste. Empty when the profile is built without them.
+///
+/// # Returns
+///
+/// A group number per interest, consecutive from 0 in the order of the
+/// interests.
+#[must_use]
+pub fn regroup_by_labels(
+    split: &[usize],
+    centres: &[Vec<f32>],
+    masses: &[f64],
+    labels: &[HashMap<String, f64>],
+) -> Vec<usize> {
+    let n = split.len();
+    if labels.len() != n || centres.len() != n || labels.iter().all(HashMap::is_empty) {
+        return compact(split);
+    }
+    let units: Vec<Option<Vec<f32>>> = centres.iter().map(|centre| unit(centre)).collect();
+    let weight = |at: usize| {
+        masses
+            .get(at)
+            .copied()
+            .filter(|m| m.is_finite())
+            .unwrap_or(0.0)
+            .max(0.0)
+    };
+    let groups = split.iter().copied().max().map_or(0, |most| most + 1);
+    let mut moved = split.to_vec();
+    for at in 0..n {
+        let Some(own) = units[at].as_ref() else {
+            continue;
+        };
+        let alone = split
+            .iter()
+            .enumerate()
+            .all(|(other, group)| other == at || *group != split[at]);
+        if alone {
+            continue;
+        }
+        // (group, likeness) of each group with interests besides this one.
+        let likeness = (0..groups).filter_map(|group| {
+            let rest: Vec<usize> = (0..n)
+                .filter(|other| *other != at && split[*other] == group)
+                .collect();
+            let mut pointed = 0.0_f64;
+            let mut weighed = 0.0_f64;
+            let mut genres: HashMap<String, f64> = HashMap::new();
+            for other in &rest {
+                let Some(theirs) = units[*other].as_ref() else {
+                    continue;
+                };
+                let w = weight(*other);
+                pointed += w * f64::from(dot(own, theirs));
+                weighed += w;
+                for (key, value) in &labels[*other] {
+                    *genres.entry(key.clone()).or_insert(0.0) += value;
+                }
+            }
+            (weighed > 0.0).then(|| {
+                (
+                    group,
+                    pointed / weighed + label_cosine(&labels[at], &genres),
+                )
+            })
+        });
+        if let Some((best, _)) = likeness.max_by(|(a, like_a), (b, like_b)| {
+            like_a
+                .total_cmp(like_b)
+                // The group it is in wins a tie, then the lower number.
+                .then((*a == split[at]).cmp(&(*b == split[at])))
+                .then(b.cmp(a))
+        }) {
+            moved[at] = best;
+        }
+    }
+    compact(&moved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1132,5 +1246,44 @@ mod tests {
         let split = broad_split(&centres, &[1.0; 12]);
         assert!(groups_in(&split) >= BROAD_LEAST);
         assert!(groups_in(&split) <= MAX_TASTE_AXES);
+    }
+
+    #[test]
+    fn an_interest_joins_the_group_its_genres_and_direction_are_most_like() {
+        let genres = |pairs: &[(&str, f64)]| -> HashMap<String, f64> {
+            pairs.iter().map(|(k, v)| ((*k).to_string(), *v)).collect()
+        };
+        // Two mysteries and two space operas; the technothriller points a
+        // little nearer the mysteries but is shelved with science fiction.
+        let centres = vec![
+            toward(4, 0, 1, 0.1),
+            toward(4, 0, 1, 0.2),
+            toward(4, 2, 3, 0.1),
+            toward(4, 2, 3, 0.2),
+            toward(4, 0, 2, 0.9),
+        ];
+        let masses = [1.0, 1.0, 1.0, 1.0, 1.0];
+        let labels = vec![
+            genres(&[("mystery", 2.0), ("cozy", 1.5)]),
+            genres(&[("mystery", 2.0), ("crime", 1.5)]),
+            genres(&[("science fiction", 1.0), ("space opera", 2.0)]),
+            genres(&[("science fiction", 1.0), ("military", 2.0)]),
+            genres(&[("science fiction", 1.0), ("technothrillers", 2.5)]),
+        ];
+        let split = [0, 0, 1, 1, 0];
+        assert_eq!(
+            regroup_by_labels(&split, &centres, &masses, &labels),
+            [0, 0, 1, 1, 1]
+        );
+        // Without genres the merge step's split stands.
+        assert_eq!(
+            regroup_by_labels(&split, &centres, &masses, &[]),
+            [0, 0, 1, 1, 0]
+        );
+        // An interest alone in its group stays there.
+        assert_eq!(
+            regroup_by_labels(&[0, 0, 1, 1, 2], &centres, &masses, &labels),
+            [0, 0, 1, 1, 2]
+        );
     }
 }

@@ -4499,7 +4499,7 @@ export interface TasteRadarAxis {
    * in the viewer's taste, on every book's radar; `book` for an interest
    * the book is near that those do not show.
    */
-  picked: "taste" | "book";
+  picked: "taste" | "book" | "genre";
 }
 
 /** What {@link fetchTasteRadar} reports. */

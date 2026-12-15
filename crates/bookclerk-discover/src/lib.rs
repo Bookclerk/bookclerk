@@ -125,10 +125,11 @@ pub use shelves::{
 };
 pub use stored_feed::ScoringContext;
 pub use taste_axes::{
-    axis_centroid, cluster, name_axes, taste_fit, AxisBook, AxisScale, AxisSeed, AXIS_MIN_WORKS,
-    MAX_AXIS_SEEDS, MAX_TASTE_AXES, MIN_TASTE_AXES, RADAR_MIN_AXES, WISH_SEED_WEIGHT,
+    axis_centroid, cluster, genre_keys, genre_rungs, name_axes, narrowest_genres, taste_fit,
+    AxisBook, AxisScale, AxisSeed, GenreRung, AXIS_MIN_WORKS, MAX_AXIS_SEEDS, MAX_TASTE_AXES,
+    MIN_TASTE_AXES, RADAR_MIN_AXES, WISH_SEED_WEIGHT,
 };
-pub use taste_interests::{broad_split, interests, MAX_FINE_INTERESTS};
+pub use taste_interests::{broad_split, interests, regroup_by_labels, MAX_FINE_INTERESTS};
 pub use taste_profile::{
     stored_profile, vector_stamp, AxisCalibration, AxisDraft, AxisFit, BookFit, Evidence,
     FitUnavailable, ProfileAxis, ProfileGroup, ProfileMember, ProfileSeed, ProfileSpace, Reference,

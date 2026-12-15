@@ -82922,7 +82922,7 @@
       },
       "RadarAxis": {
         "type": "object",
-        "description": "One axis of a radar, with the book placed on it: a broad group of the\ncaller's fine interests ([`bookclerk_discover::ProfileGroup`]), or one\ninterest. The numbers of a group are those of its interest the book\nadds most to (`interest`).",
+        "description": "One spoke of a radar, with the book placed on it: one of the caller's\nfine interests, or one of the book's genres no interest carries\n(`picked` `genre`).",
         "required": [
           "id",
           "interest",
@@ -82944,23 +82944,23 @@
         "properties": {
           "id": {
             "type": "string",
-            "description": "What identifies the axis in the caller's profile, and across\nrevisions of it while the interest it is made of (for a broad\ngroup, its heaviest interest) keeps its id: `gr_` and ten hex\ndigits for a broad group (any taste of more than six interests,\neven a group of one), an interest's `ax_` id for one interest.",
+            "description": "What identifies the spoke: the interest's `ax_` id, stable across\nrevisions of the caller's profile while the interest keeps it, or\nfor a genre spoke `genre:` and the genre in lower case.",
             "example": "ax_3f9c1d2e4a"
           },
           "interest": {
             "type": "string",
-            "description": "The id of the fine interest of the axis the book adds most to, as\nMy Taste lists it: the one whose numbers are given.",
+            "description": "The same as `id`: the fine interest whose numbers are given.",
             "example": "ax_3f9c1d2e4a"
           },
           "interest_name": {
             "type": "string",
-            "description": "What that interest is called, as My Taste names it.",
+            "description": "What that interest is called, as My Taste names it: the same as\n`name`.",
             "example": "Cosy mysteries"
           },
           "interests": {
             "type": "integer",
-            "description": "How many fine interests the axis joins, 1 or more.",
-            "example": 3,
+            "description": "How many fine interests the spoke is: 1, or 0 for a genre spoke.",
+            "example": 1,
             "minimum": 0
           },
           "name": {
@@ -82977,7 +82977,7 @@
           "position": {
             "type": "number",
             "format": "float",
-            "description": "Where the book sits on the axis's scale before `score` clamps it\nto 0 to 1: 0 where a fit starts, 1 as close as the axis's own\nworks, below 0 the further the book's closeness falls below where\na fit starts. What the radar draws the book's shape with, so\na book that fits one axis still shows which of the others it leans\ntowards; nothing is ranked by it. For a broad group, the highest of\nits interests', while `score` is that of the interest the book adds\nmost to, so a group's `score` need not be its `position` clamped.",
+            "description": "Where the book sits on the axis's scale before `score` clamps it\nto 0 to 1: 0 where a fit starts, 1 as close as the axis's own\nworks, below 0 the further the book's closeness falls below where\na fit starts. What the radar draws the book's shape with, so\na book that fits one axis still shows which of the others it leans\ntowards; nothing is ranked by it. 1 on a genre spoke.",
             "example": -0.35
           },
           "importance_factor": {
@@ -83074,7 +83074,8 @@
         "description": "Why a spoke is on a book's radar.",
         "enum": [
           "taste",
-          "book"
+          "book",
+          "genre"
         ]
       },
       "RadarRequest": {
@@ -87351,7 +87352,7 @@
             "items": {
               "$ref": "#/components/schemas/RadarAxis"
             },
-            "description": "One to six axes. A taste of no more than six interests draws each.\nA larger one draws four parts that weigh most in it (`picked`\n`taste`): its broad groups shared out by weight, a heavy group\nshown as its heaviest interests when it earns more than one\nspoke. Then up to two interests the book is nearest that those\nleave out (`picked` `book`): the one the book ranks by first, and\nothers only where its `position` is above 0.\nSpokes of one broad group sit together, the heaviest group's\nfirst. Empty unless `state` is `ready`."
+            "description": "One to six spokes, each one interest or one of the book's genres.\nFour show the parts that weigh most in the caller's taste\n(`picked` `taste`): its broad groups shared out by weight, each\ngroup's spokes its interests that carry the book's genres first,\nthen its heaviest. Then what the book is that those leave out\n(`picked` `book`): the interest it ranks by, interests that carry\nits genres; up to two of its genres no interest carries (`picked`\n`genre`); then interests where its `position` is above 0. An\ninterest named after one work is a spoke only while the caller\nfinished or rated that work. Spokes of one broad group sit\ntogether, the heaviest group's first, genre spokes last. Empty\nunless `state` is `ready`."
           },
           "ranked_by": {
             "type": "string",

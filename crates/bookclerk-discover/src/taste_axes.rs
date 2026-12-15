@@ -83,6 +83,17 @@ const NAME_NEAR: f64 = 0.05;
 /// works less its share among the person's other works.
 const NAME_MIN_DISTINCT: f64 = 0.2;
 
+/// The share of a genre's weight in an axis that a narrower genre under it
+/// must carry to name the axis instead, as (numerator, denominator): a
+/// store files every technothriller under "Thriller & Suspense" too, and
+/// the narrower rung says more of what the axis's works share.
+const NARROWER_NAME_SHARE: (usize, usize) = (2, 3);
+
+/// Genre rungs that say only that a book is fiction, lowercase: a store's
+/// catch-alls under "Literature & Fiction". They never name an axis, as
+/// the labels in [`BROAD_GENRES`] do not.
+pub(crate) const CATCH_ALL_GENRES: [&str; 2] = ["literary fiction", "genre fiction"];
+
 /// Words a description phrase may not hold.
 const STOPWORDS: [&str; 62] = [
     "a", "an", "the", "of", "and", "or", "in", "on", "to", "for", "with", "by", "from", "at", "is",
@@ -861,31 +872,124 @@ fn description_phrases(description: &str) -> Vec<(String, String)> {
     phrases
 }
 
+/// One genre label a work carries, as a radar or a name reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenreRung {
+    /// The label as shown, in title case.
+    pub label: String,
+    /// The label in lower case: what two works' labels are compared by.
+    pub key: String,
+    /// The keys of the rungs above it in any of the work's ladders,
+    /// broadest first, without those that say only that it is a book.
+    pub above: Vec<String>,
+}
+
+/// The genre labels of a work's genre line that say what it is about,
+/// each once, with the rungs above each ([`GenreRung`]). Labels that say
+/// only that it is a book or fiction ("Fiction", "Literary Fiction") are
+/// left out.
+///
+/// # Arguments
+///
+/// * `genres` - The work's genres, categories or subjects as one line:
+///   ladders split by `;`, rungs by `>`, or labels split by commas.
+#[must_use]
+pub fn genre_rungs(genres: &str) -> Vec<GenreRung> {
+    axis_labels(genres)
+        .into_iter()
+        .map(|(label, key, above)| GenreRung {
+            label,
+            key,
+            above: above.into_iter().filter(|key| names_genre(key)).collect(),
+        })
+        .collect()
+}
+
+/// The narrowest of a work's genre labels: those no other label of it
+/// sits under, in the order the line names them.
+///
+/// # Arguments
+///
+/// * `genres` - As [`genre_rungs`] takes it.
+#[must_use]
+pub fn narrowest_genres(genres: &str) -> Vec<GenreRung> {
+    let rungs = genre_rungs(genres);
+    rungs
+        .iter()
+        .filter(|rung| !rungs.iter().any(|other| other.above.contains(&rung.key)))
+        .cloned()
+        .collect()
+}
+
+/// Every genre key a work carries, each rung of each ladder once, without
+/// those that say only that it is a book or fiction.
+///
+/// # Arguments
+///
+/// * `genres` - As [`genre_rungs`] takes it.
+#[must_use]
+pub fn genre_keys(genres: &str) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for rung in genre_rungs(genres) {
+        for key in rung.above.into_iter().chain(std::iter::once(rung.key)) {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
+/// Whether a lowercase genre key says what a book is about: not one of
+/// [`BROAD_GENRES`] or [`CATCH_ALL_GENRES`].
+pub(crate) fn names_genre(key: &str) -> bool {
+    !BROAD_GENRES.contains(&key) && !CATCH_ALL_GENRES.contains(&key)
+}
+
 /// The genre labels of one work as an axis may be named, each once, as
-/// (label as shown by [`phrase_display`], lowercase key), without the empty ones and those in
-/// [`BROAD_GENRES`].
+/// (label as shown by [`phrase_display`], lowercase key, the lowercase
+/// keys of the rungs above it), without the empty ones and those in
+/// [`BROAD_GENRES`] or [`CATCH_ALL_GENRES`].
 ///
 /// A line that lists its labels with `;` or `>` is split on those alone,
 /// so a store category with a comma in it ("Mystery, Thriller &
-/// Suspense") stays one label; any other line is split on commas.
-fn axis_labels(genres: &str) -> Vec<(String, String)> {
-    let parts: Vec<&str> = if genres.contains([';', '>']) {
-        genres.split([';', '>']).collect()
+/// Suspense") stays one label; any other line is split on commas. Each
+/// `;` part is one ladder, its `>` rungs broadest first, so a rung's
+/// ancestors are the rungs before it in any ladder that names it.
+pub(crate) fn axis_labels(genres: &str) -> Vec<(String, String, Vec<String>)> {
+    let ladders: Vec<Vec<&str>> = if genres.contains([';', '>']) {
+        genres
+            .split(';')
+            .map(|ladder| ladder.split('>').map(str::trim).collect())
+            .collect()
     } else {
-        genres.split(',').collect()
+        genres.split(',').map(|label| vec![label.trim()]).collect()
     };
-    let mut labels: Vec<(String, String)> = Vec::new();
-    for label in parts.into_iter().map(str::trim) {
-        let key = label.to_lowercase();
-        if key.is_empty()
-            || BROAD_GENRES.contains(&key.as_str())
-            || labels.iter().any(|(_, seen)| *seen == key)
-        {
-            continue;
+    let mut labels: Vec<(String, String, Vec<String>)> = Vec::new();
+    for ladder in ladders {
+        let mut above: Vec<String> = Vec::new();
+        for label in ladder {
+            let key = label.to_lowercase();
+            if key.is_empty() || !names_genre(&key) {
+                if !key.is_empty() {
+                    above.push(key);
+                }
+                continue;
+            }
+            match labels.iter_mut().find(|(_, seen, _)| *seen == key) {
+                Some((_, _, ancestors)) => {
+                    for parent in &above {
+                        if !ancestors.contains(parent) {
+                            ancestors.push(parent.clone());
+                        }
+                    }
+                }
+                // A store that writes its labels in lower case ("science
+                // fiction") is shown in the title case the others use.
+                None => labels.push((phrase_display(label), key.clone(), above.clone())),
+            }
+            above.push(key);
         }
-        // A store that writes its labels in lower case ("science fiction")
-        // is shown in the title case the others use.
-        labels.push((phrase_display(label), key));
     }
     labels
 }
@@ -902,6 +1006,11 @@ struct Candidate {
     weights: Vec<f64>,
     /// The weight of the works carrying it in all.
     total: f64,
+    /// The lowercase keys of the genre rungs above it in any work's
+    /// ladder; empty for a series or a phrase.
+    ancestors: Vec<String>,
+    /// Its lowercase key.
+    key: String,
 }
 
 /// Whether the weight `part` is at least the share `of` (numerator,
@@ -929,7 +1038,11 @@ pub(crate) fn count(count: usize) -> f64 {
 /// winning over a phrase unless the phrase is clearly more distinctive
 /// (`PHRASE_HANDICAP`), and among names about as distinctive as the best
 /// the one with the most words, so a longer phrase wins over the shorter
-/// one inside it. A group with nothing distinctive enough is named after its first
+/// one inside it. A genre that qualifies gives way to a narrower genre
+/// under it in a store's ladder that qualifies too and carries at least
+/// [`NARROWER_NAME_SHARE`] of its weight in the group, so an axis of
+/// technothrillers is "Technothrillers" and not the "Thriller &
+/// Suspense" a store files them under. A group with nothing distinctive enough is named after its first
 /// work, "Like *title*". No two groups share a name.
 ///
 /// # Arguments
@@ -950,14 +1063,14 @@ pub fn name_axes(groups: &[Vec<usize>], books: &[AxisBook]) -> Vec<String> {
             let Some(book) = books.get(*member) else {
                 continue;
             };
-            let mut found: Vec<(bool, String, String)> = Vec::new();
-            for (label, key) in book.genres.as_deref().map(axis_labels).unwrap_or_default() {
-                found.push((false, label, key));
+            let mut found: Vec<(bool, String, String, Vec<String>)> = Vec::new();
+            for (label, key, above) in book.genres.as_deref().map(axis_labels).unwrap_or_default() {
+                found.push((false, label, key, above));
             }
             for series in &book.series {
                 let key = series.trim().to_lowercase();
-                if !key.is_empty() && !found.iter().any(|(_, _, seen)| *seen == key) {
-                    found.push((false, series.trim().to_string(), key));
+                if !key.is_empty() && !found.iter().any(|(_, _, seen, _)| *seen == key) {
+                    found.push((false, series.trim().to_string(), key, Vec::new()));
                 }
             }
             for (phrase, key) in book
@@ -966,19 +1079,26 @@ pub fn name_axes(groups: &[Vec<usize>], books: &[AxisBook]) -> Vec<String> {
                 .map(description_phrases)
                 .unwrap_or_default()
             {
-                found.push((true, phrase, key));
+                found.push((true, phrase, key, Vec::new()));
             }
-            for (phrase, display, key) in found {
-                let at = *by_key.entry((phrase, key)).or_insert_with(|| {
+            for (phrase, display, key, above) in found {
+                let at = *by_key.entry((phrase, key.clone())).or_insert_with(|| {
                     candidates.push(Candidate {
                         display,
                         phrase,
                         works: vec![0; groups.len()],
                         weights: vec![0.0; groups.len()],
                         total: 0.0,
+                        ancestors: Vec::new(),
+                        key,
                     });
                     candidates.len() - 1
                 });
+                for parent in above {
+                    if !candidates[at].ancestors.contains(&parent) {
+                        candidates[at].ancestors.push(parent);
+                    }
+                }
                 candidates[at].works[group] += 1;
                 candidates[at].weights[group] += book.weight.max(0.0);
                 candidates[at].total += book.weight.max(0.0);
@@ -1018,8 +1138,8 @@ pub fn name_axes(groups: &[Vec<usize>], books: &[AxisBook]) -> Vec<String> {
     let mut taken: Vec<String> = Vec::new();
     let mut names = Vec::with_capacity(groups.len());
     for (group, members) in groups.iter().enumerate() {
-        // (score, words, display) of every name that qualifies.
-        let mut qualified: Vec<(f64, usize, &str)> = Vec::new();
+        // (score, words, candidate) of every name that qualifies.
+        let mut qualified: Vec<(f64, usize, &Candidate)> = Vec::new();
         let whole: f64 = members
             .iter()
             .filter_map(|member| books.get(*member))
@@ -1063,8 +1183,28 @@ pub fn name_axes(groups: &[Vec<usize>], books: &[AxisBook]) -> Vec<String> {
                 .split_whitespace()
                 .filter(|word| word.chars().any(char::is_alphanumeric))
                 .count();
-            qualified.push((score, words, candidate.display.as_str()));
+            qualified.push((score, words, candidate));
         }
+        // A genre gives way to a narrower one under it that most of its
+        // weight in the axis also carries: the rung every member shares
+        // because a store files the narrower one under it says less.
+        let narrowed: Vec<(f64, usize, &str)> = qualified
+            .iter()
+            .filter(|(_, _, broader)| {
+                broader.phrase
+                    || !qualified.iter().any(|(_, _, narrower)| {
+                        !narrower.phrase
+                            && narrower.ancestors.contains(&broader.key)
+                            && at_least(
+                                narrower.weights[group],
+                                broader.weights[group],
+                                NARROWER_NAME_SHARE,
+                            )
+                    })
+            })
+            .map(|(score, words, candidate)| (*score, *words, candidate.display.as_str()))
+            .collect();
+        let qualified = narrowed;
         // Names about as distinctive as the best are as good as it: among
         // them the one that says most wins, so a light work beside the
         // axis's own does not decide between labels all of those share.
@@ -1574,9 +1714,62 @@ mod tests {
         // A line without `;` or `>` lists its labels with commas.
         let labels: Vec<String> = axis_labels("Fantasy, Epic, Fiction")
             .into_iter()
-            .map(|(label, _)| label)
+            .map(|(label, _, _)| label)
             .collect();
         assert_eq!(labels, ["Fantasy", "Epic"]);
+    }
+
+    #[test]
+    fn a_narrower_rung_most_of_an_axis_carries_names_it() {
+        let ladder = |leaf: &str| {
+            format!(
+                "Mystery, Thriller & Suspense > Thriller & Suspense > {leaf}; \
+                 Science Fiction & Fantasy > Science Fiction"
+            )
+        };
+        let mut books: Vec<AxisBook> = (0..6)
+            .map(|at| book(&format!("Techno {at}"), &ladder("Technothrillers"), &[], ""))
+            .collect();
+        books.push(book("Suspense 1", &ladder("Suspense"), &[], ""));
+        books.push(book("Suspense 2", &ladder("Suspense"), &[], ""));
+        // Science fiction mysteries of the other axis: science fiction
+        // tells the two apart no more than the top rung does.
+        for at in 0..4 {
+            books.push(book(
+                &format!("Mystery {at}"),
+                "Mystery, Thriller & Suspense > Mystery > Cozy; \
+                 Science Fiction & Fantasy > Science Fiction; \
+                 Literature & Fiction > Literary Fiction",
+                &[],
+                "",
+            ));
+        }
+        // Six of eight carry the leaf: it names the axis over the rung
+        // every one of them carries.
+        let names = name_axes(&[(0..8).collect(), (8..12).collect()], &books);
+        assert_eq!(names[0], "Technothrillers");
+        // A catch-all rung never names an axis, though all of its works
+        // carry it and no other.
+        assert_eq!(names[1], "Cozy");
+        let keys: Vec<(String, Vec<String>)> = axis_labels(&ladder("Technothrillers"))
+            .into_iter()
+            .map(|(_, key, above)| (key, above))
+            .collect();
+        assert_eq!(
+            keys[2],
+            (
+                "technothrillers".to_string(),
+                vec![
+                    "mystery, thriller & suspense".to_string(),
+                    "thriller & suspense".to_string()
+                ]
+            )
+        );
+        assert!(
+            axis_labels("Literature & Fiction > Genre Fiction > Westerns")
+                .iter()
+                .all(|(_, key, _)| key == "westerns")
+        );
     }
 
     #[test]

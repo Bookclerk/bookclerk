@@ -1042,7 +1042,17 @@ six.
    interest shares one. The split kept is the one of at least three groups
    that holds together best, with an interest alone in its group counting
    0; when no split keeps three groups of that weight, the splits are
-   compared unjoined. A taste of six interests or fewer is drawn one
+   compared unjoined. Then each interest moves to the group it is most
+   like by direction and genres together (`regroup_by_labels`): its mean
+   cosine to the group's other interests, by their weight, plus the
+   cosine of its genre profile to theirs. A genre profile counts every
+   rung of every ladder its works carry, by their weight, each rung
+   weighed by how rare it is in the taste (the log of the taste's weight
+   over the weight carrying it), so the rung every book is filed under
+   says nothing. Science-fiction technothrillers point a little nearer
+   mysteries than space opera, but every one of them is shelved under
+   Science Fiction, and they join the science fiction. An interest alone
+   in its group stays. A taste of six interests or fewer is drawn one
    interest per spoke.
 
 The number of interests so follows from the books and grows with them. A
@@ -1121,7 +1131,8 @@ read with the genres, series and description its wish holds.
 | Phrase against genre or series | The phrase must be 0.15 more distinctive |
 | Works that count | Only works that carry a name of that kind at all: a work with no genre or series has no say in a genre, one with no description none in a phrase. They must make up half of the axis's weight for that kind of name to be used |
 | Names within 0.05 of the most distinctive | The one with more words, then the more distinctive, then by name |
-| Genre labels | The parts of a work's genre line, split on `;` or `>` when it has either (so "Mystery, Thriller & Suspense" stays one label), else on commas; broad labels such as "Fiction" are left out |
+| Genre labels | The parts of a work's genre line, split on `;` or `>` when it has either (so "Mystery, Thriller & Suspense" stays one label), else on commas; broad labels such as "Fiction" and catch-alls such as "Literary Fiction" and "Genre Fiction" are left out |
+| A narrower genre | A genre that qualifies gives way to a narrower one under it in a store's ladder (`A > B`) that qualifies too and carries at least two thirds of its weight in the axis: an axis of technothrillers is "Technothrillers", not the "Thriller & Suspense" every one of them is also filed under |
 | Nothing qualifies | "Like" and the title of the work nearest the axis's centroid |
 
 No two axes of a taste share a name.
@@ -1690,38 +1701,48 @@ taste, as a radar: `POST /api/discover/taste/radar`
 [taste profile](#the-taste-profile): the same ones their shelves are
 ranked against, so the chart explains the shelves. They are the
 viewer's books and open wishes grouped by meaning, one to six of them.
-A taste of no more than six fine interests draws each, the one that
-weighs most first. A larger one draws six spokes picked for the book
-(`picked`):
+Each spoke is one fine interest, never a whole broad group, or one of
+the book's own genres. Up to six are picked for the book (`picked`):
 
-1. Four spokes (`taste`) show the parts that weigh most in the taste,
-   the same for every book. They are shared out among the broad groups
-   ([Grouping](#taste-axes)) by weight: each group gets its whole share
-   rounded down, then the largest remainders get one more, and no group
-   gets more spokes than it has interests. A group with one spoke is
-   drawn whole; a group with more is drawn as its heaviest interests,
-   one spoke each. A taste of science fiction twice as heavy as its
-   mysteries draws three science-fiction interests and the mysteries
-   whole.
-2. The other spokes (`book`) are the interests those leave out that the
-   book is nearest: first the one it ranks by on the shelves, then the
-   highest `position` above 0, so a radar draws five spokes when the book
-   sits inside no other fit. A book of a kind the taste holds little of still
-   shows where it belongs.
-3. Spokes of one broad group sit side by side, the heaviest group's
-   first.
+1. Four spokes (`taste`) show the parts that weigh most in the taste.
+   They are shared out among the broad groups ([Grouping](#taste-axes))
+   by weight: each group gets its whole share rounded down, then the
+   largest remainders get one more, and no group gets more spokes than
+   it has interests. A taste of six interests or fewer is a group per
+   interest. The book's narrowest genres pick which of a group's
+   interests fill its spokes: first those whose works carry one of them
+   (at least a third of the interest's weight), the closest match
+   first, then the heaviest. A taste of science fiction twice as heavy
+   as its thrillers shows its technothrillers for a technothriller and
+   its heaviest thriller interest for anything else.
+2. The other spokes (`book`) are what the book is that those leave out:
+   the interest it ranks by on the shelves, then interests that carry
+   its genres.
+3. Then up to two of the book's narrowest genres that no interest
+   carries are spokes of their own (`genre`, id `genre:` and the genre
+   in lower case). The book sits on such a spoke in full (`position` and
+   `score` 1), and its share is how much of the caller's taste carries
+   the genre, other than the book itself, often none, so a book of a
+   kind the reader does not hold shows the gap. It has no examples, adds
+   nothing to a ranking and is never `ranked_by`.
+4. Any room left goes to interests where the book's `position` is above
+   0, the highest first, so a radar draws fewer than six spokes when the
+   book sits inside no other fit.
+5. Spokes of one broad group sit side by side, the heaviest group's
+   first, and genre spokes last.
 
-A whole group carries the id of its group (`gr_` and ten hex digits),
-and its score, contribution and examples are those of the group's
-interest the book adds most to, named in `interest` and
-`interest_name`. `interests` says how many interests it joins, `books`
-counts the works of all of them, and its strength and confidence are
-the highest of theirs. A one-interest spoke carries the interest's `ax_`
-id. Every spoke's share is of the heaviest group's weight, so an
-interest and a whole group read on one scale. The web app draws three
-or more axes as a radar and one or two as a row each, says which
-interest of a group the book is closest to, and marks a spoke shown
-because the book is near it.
+An interest named after one work ("Like *title*", when its works share
+no genre or words) is a spoke only while that work is one the caller
+finished or rated: otherwise nothing says what the spoke is about.
+Every spoke's share is of the heaviest group's weight. The web app
+draws three or more axes as a radar and one or two as a row each, and
+marks a spoke shown because the book is near it and a spoke that is a
+genre of the book.
+
+A library work the library knows only the title of (no genres,
+description or series) is measured by the store listing's text when the
+request sends one, as its own vector, embedded from the title alone,
+says nothing; it is still left out of its own examples.
 
 **Score.** A book's score on an axis is its fit on
 [the axis's scale](#the-scale-of-an-axis), before the axis's strength.
@@ -1733,11 +1754,8 @@ the score clamps it to 0 to 1 (`AxisScale::position`): 0 where a fit
 starts, 1 as close as the axis's own works, and below 0 the further
 the book's closeness falls below where a fit starts (the scale's lower
 end). A book that fits one axis scores 0 on the others, and its
-positions still say which of them it is nearer. A group's position is
-the highest of its interests', and its score is that of the interest
-the book adds most to, so a group's score need not be its position
-clamped. The radar draws the book's shape with
-it; nothing is ranked by it.
+positions still say which of them it is nearer. Nothing is ranked by
+it.
 
 **Contribution.** What an axis adds to the book's place on the
 viewer's shelves is `contribution`: the score times the axis's pull
@@ -1775,11 +1793,11 @@ the book has little overlap with every part the chart is nearly empty,
 and a line under it says that this is how alike the book is to their
 books and wishes, not a guess at whether they would enjoy it.
 
-**Drawing.** The book's shape is drawn by position, from -1.25 at the
-centre to 1 at the rim, so a book that fits one part and none of the
-others still draws as a shape leaning towards the parts it is nearer;
-a darker ring marks a position of 0, where a fit starts. The taste's
-dashed outline uses the same scale. Each axis answers a pointer, focus
+**Drawing.** The book's shape is drawn by position, from 0 at the
+centre, where a fit starts, to 1 at the rim; a book further from a part
+than that sits at the centre. The spokes the book picks (its genres and
+the interests it reaches) keep its shape a shape. The taste's dashed
+outline uses the same scale. Each axis answers a pointer, focus
 or tap over its whole wedge, out to the chart's edge, so an axis near
 the centre is as easy to reach as one at the rim. The axis names are drawn outside the
 wedges' buttons, since a long name is cut short on the chart; each
