@@ -53,7 +53,6 @@ mod oidc_verify;
 mod openapi;
 #[cfg(test)]
 mod openapi_contract;
-mod passage_lookup;
 mod passkeys;
 mod password_reset;
 mod placement;
@@ -92,7 +91,7 @@ pub(crate) use bookclerkd_core::{
 pub(crate) use bookclerkd_works::{
     catalog_fill, collections, discover_events, discover_jobs, edition_lookup, embedding,
     entity_pages, follows, library_index, library_meaning, library_overrides, library_works,
-    my_taste, search_index, search_rerank, taste_radar, wish_intake, work_tags,
+    my_taste, passage_lookup, search_index, search_rerank, taste_radar, wish_intake, work_tags,
 };
 
 use bookclerk_config::task::JoinSetExt as _;
