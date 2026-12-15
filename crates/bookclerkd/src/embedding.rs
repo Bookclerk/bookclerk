@@ -536,8 +536,16 @@ pub(crate) async fn embed_added_works(state: &AppState) {
     if ModelEmbedder::current(&router).await.is_none() {
         return;
     }
-    if let Err(err) = enqueue_discover_embed(state, JobTrigger::Scheduler).await {
-        tracing::warn!(error = %err, "could not queue the embedding of the added works");
+    match enqueue_discover_embed(state, JobTrigger::Scheduler).await {
+        Ok(AdmitJob::Created(_) | AdmitJob::Duplicate(_)) => {}
+        // The next fill that pools books asks again, and a ranking's
+        // hourly recheck ([`embed_if_needed`]) catches up besides.
+        Ok(AdmitJob::QueueFull) => {
+            tracing::warn!("job queue full: the embedding of the added works waits for a later fill or recheck");
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, "could not queue the embedding of the added works");
+        }
     }
 }
 

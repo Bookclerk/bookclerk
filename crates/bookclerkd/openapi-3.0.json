@@ -82961,7 +82961,7 @@
           "position": {
             "type": "number",
             "format": "float",
-            "description": "Where the book sits on the axis's scale before `score` clamps it\nto 0 to 1: 0 where a fit starts, 1 as close as the axis's own\nworks, below 0 the further the book is from the axis than books\nthat do not fit it. What the radar draws the book's shape with, so\na book that fits one axis still shows which of the others it leans\ntowards; nothing is ranked by it. For a broad group, the highest of\nits interests'.",
+            "description": "Where the book sits on the axis's scale before `score` clamps it\nto 0 to 1: 0 where a fit starts, 1 as close as the axis's own\nworks, below 0 the further the book's closeness falls below where\na fit starts. What the radar draws the book's shape with, so\na book that fits one axis still shows which of the others it leans\ntowards; nothing is ranked by it. For a broad group, the highest of\nits interests', while `score` is that of the interest the book adds\nmost to, so a group's `score` need not be its `position` clamped.",
             "example": -0.35
           },
           "importance_factor": {

@@ -1694,10 +1694,12 @@ book for the same `profile_revision`, which the answer carries.
 **Position.** `position` is the same point on the axis's scale before
 the score clamps it to 0 to 1 (`AxisScale::position`): 0 where a fit
 starts, 1 as close as the axis's own works, and below 0 the further
-the book sits from the axis than nine in ten of the taste's books of
-other kinds. A book that fits one axis scores 0 on the others, and its
+the book's closeness falls below where a fit starts (the scale's lower
+end). A book that fits one axis scores 0 on the others, and its
 positions still say which of them it is nearer. A group's position is
-the highest of its interests'. The radar draws the book's shape with
+the highest of its interests', and its score is that of the interest
+the book adds most to, so a group's score need not be its position
+clamped. The radar draws the book's shape with
 it; nothing is ranked by it.
 
 **Contribution.** What an axis adds to the book's place on the

@@ -156,11 +156,12 @@ pub(crate) struct RadarAxis {
     score: f32,
     /// Where the book sits on the axis's scale before `score` clamps it
     /// to 0 to 1: 0 where a fit starts, 1 as close as the axis's own
-    /// works, below 0 the further the book is from the axis than books
-    /// that do not fit it. What the radar draws the book's shape with, so
+    /// works, below 0 the further the book's closeness falls below where
+    /// a fit starts. What the radar draws the book's shape with, so
     /// a book that fits one axis still shows which of the others it leans
     /// towards; nothing is ranked by it. For a broad group, the highest of
-    /// its interests'.
+    /// its interests', while `score` is that of the interest the book adds
+    /// most to, so a group's `score` need not be its `position` clamped.
     #[schema(example = -0.35)]
     position: f32,
     /// What the caller asked of the axis, as the factor a ranking applies:
