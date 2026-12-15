@@ -39,7 +39,10 @@ datafusion = { version = "56", default-features = false, features = ["sql", "dat
 bookclerk-db-exec = { path = "../crates/bookclerk-db-exec" }
 bookclerk-mp4 = { path = "../crates/bookclerk-mp4" }
 bookclerk-workerd = { path = "../crates/bookclerk-workerd" }
-bookclerk-plugin-sdk = { path = "../crates/bookclerk-plugin-sdk" }
+bookclerk-plugin-sdk = { path = "../crates/bookclerk-plugin-sdk", features = ["http"] }
+# content_coding holds the SDK's streaming decoders to whole-buffer readers.
+brotli-decompressor = "5"
+flate2 = "1"
 bookclerk-resolve = { path = "../crates/bookclerk-resolve" }
 bookclerk-node-proto = { path = "../crates/bookclerk-node-proto" }
 bookclerk-cover = { path = "../crates/bookclerk-cover" }
@@ -277,6 +280,13 @@ bench = false
 [[bin]]
 name = "observability_query_tables"
 path = "fuzz_targets/observability_query_tables.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content_coding"
+path = "fuzz_targets/content_coding.rs"
 test = false
 doc = false
 bench = false

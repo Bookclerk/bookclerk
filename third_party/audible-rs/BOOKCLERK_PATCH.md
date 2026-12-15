@@ -77,13 +77,14 @@ This vendored tree is identical to the pinned upstream revision except:
     back to the library instead of a terminal. `Authenticator::customer_name`
     returns the account holder's name from `customer_info`, which the
     plugin uses as the account's label.
-13. The login proxy asks Amazon for `Accept-Encoding: identity` in place
-    of the browser's value, and answers with its "could not reach Amazon"
-    page when Amazon still sends a content coding. The plugin's HTTP client
-    decodes no content coding and the Bookclerk host keeps no
-    `Content-Encoding` on sign-in answers, while Amazon gzips a request that
-    looks like a browser navigation (`Sec-Fetch-*`, client hints) even when
-    it names no encoding, which showed the sign-in page as raw bytes.
+13. The login proxy refuses (with its "could not reach Amazon" page) an
+    Amazon answer that still carries a `Content-Encoding`, that is, one in
+    a coding the Bookclerk plugin SDK's HTTP client did not decode. The
+    host keeps no `Content-Encoding` on sign-in answers, so such a body
+    would reach the browser as raw compressed bytes. The client itself
+    offers and decodes `gzip`, `deflate` and `br`; Amazon compresses a
+    request that looks like a browser navigation even when it names no
+    encoding.
 
 Re-vendor when bumping the `audible-rs` git rev in the workspace
 `Cargo.toml`, then re-apply these patches.

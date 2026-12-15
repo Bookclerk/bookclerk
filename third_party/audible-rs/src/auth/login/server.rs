@@ -686,13 +686,13 @@ async fn proxy(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_owned();
-    // The request asked for `identity`, and the client under the plugin
-    // decodes nothing, so a body that still carries an encoding would reach
-    // the browser as raw compressed bytes (the host keeps no
-    // `Content-Encoding`). Refuse it instead of serving garbage.
+    // The HTTP client decodes the codings it offered and drops their
+    // `Content-Encoding`; one it could not decode would reach the browser as
+    // raw compressed bytes (the host keeps no `Content-Encoding` on sign-in
+    // answers), so refuse it instead of serving garbage.
     if let Some(encoding) = foreign_content_encoding(response.headers()) {
         return Err(LoginError::LoginFailed(format!(
-            "Amazon answered with content encoding {encoding:?} despite Accept-Encoding: identity"
+            "Amazon answered in a content coding the client does not decode: {encoding:?}"
         )));
     }
     let bytes = response.bytes().await?;
@@ -711,8 +711,9 @@ async fn proxy(
         .expect("valid response"))
 }
 
-/// The `Content-Encoding` of an upstream answer when it is anything but
-/// `identity` (or absent), trimmed and lowercased.
+/// The `Content-Encoding` left on an upstream answer the client did not
+/// decode, when it is anything but `identity` (or absent), trimmed and
+/// lowercased.
 ///
 /// # Arguments
 ///
@@ -736,16 +737,10 @@ fn foreign_content_encoding(headers: &HeaderMap) -> Option<String> {
 /// Forwards the browser's request headers to Amazon, dropping ones that must be
 /// recomputed or that would leak the proxy/browser transport state.
 ///
-/// The browser's `Accept-Encoding` is replaced with `identity`: the client
-/// under the plugin decodes no content coding, and Amazon compresses a
-/// request that looks like a browser navigation (`Sec-Fetch-*`, client
-/// hints) even when it names no encoding at all.
+/// The browser's `Accept-Encoding` is dropped: the HTTP client offers the
+/// codings it decodes itself.
 fn forward_headers(incoming: &hyper::HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::new();
-    out.insert(
-        header::ACCEPT_ENCODING,
-        HeaderValue::from_static("identity"),
-    );
     for (name, value) in incoming {
         let drop = matches!(
             name.as_str(),
@@ -1170,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn forwarded_requests_ask_amazon_for_no_compression() {
+    fn forwarded_requests_leave_the_codings_to_the_client() {
         let mut incoming = hyper::HeaderMap::new();
         incoming.insert(
             "accept-encoding",
@@ -1179,13 +1174,9 @@ mod tests {
         incoming.insert("sec-fetch-mode", "navigate".parse().unwrap());
         incoming.insert("cookie", "library=secret".parse().unwrap());
         let out = forward_headers(&incoming);
-        let codings: Vec<_> = out.get_all(header::ACCEPT_ENCODING).iter().collect();
-        assert_eq!(codings, ["identity"]);
+        assert!(out.get(header::ACCEPT_ENCODING).is_none());
         assert_eq!(out.get("sec-fetch-mode").unwrap(), "navigate");
         assert!(out.get(header::COOKIE).is_none());
-        // A browser that sends no Accept-Encoding still gets identity.
-        let out = forward_headers(&hyper::HeaderMap::new());
-        assert_eq!(out.get(header::ACCEPT_ENCODING).unwrap(), "identity");
     }
 
     #[test]

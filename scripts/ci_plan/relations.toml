@@ -356,6 +356,9 @@ paths = [
   "fuzz/corpus/otlp_response/**",
   "fuzz/oracles/otlp_response.rs",
   "packages/plugin-sdk/scripts/fixtures/otlp-response-vectors.json",
+  # The socket-proxy client's content-coding decoder.
+  "fuzz/corpus/content_coding/**",
+  "fuzz/oracles/content_coding.rs",
 ]
 
 [[test_input]]
