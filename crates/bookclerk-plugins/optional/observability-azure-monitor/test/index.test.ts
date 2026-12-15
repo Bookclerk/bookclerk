@@ -198,3 +198,13 @@ test("the plugin describes itself", async () => {
     displayName: "Azure Monitor",
   });
 });
+
+test("a bug, not a setting, propagates rather than becoming an outcome", async () => {
+  const secrets = Object.defineProperty({}, "client_secret", {
+    get: (): never => {
+      throw new RangeError("bug");
+    },
+  });
+  await assert.rejects(async () => destination({}, secrets).health(), RangeError);
+  await assert.rejects(destination({}, secrets).logs(batch("logs")), RangeError);
+});

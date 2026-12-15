@@ -210,3 +210,18 @@ test("describe names the plugin", async () => {
     displayName: "Amazon CloudWatch",
   });
 });
+
+test("a bug, not a setting, propagates rather than becoming an outcome", async () => {
+  const broken = (): never => {
+    throw new RangeError("bug");
+  };
+  const hostEnv = Object.defineProperty({}, "AWS_PROFILE", { enumerable: true, get: broken });
+  const config = Object.defineProperty({ region: "us-east-1" }, "log_group", { get: broken });
+  await assert.rejects(async () => destination({}, {}, hostEnv).health(), RangeError);
+  await assert.rejects(
+    new ObservabilityDestination({} as never, { CONFIG: config, SECRETS: {} } as never).logs(
+      batch("logs"),
+    ),
+    RangeError,
+  );
+});
