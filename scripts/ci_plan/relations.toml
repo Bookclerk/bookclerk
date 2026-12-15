@@ -364,6 +364,9 @@ paths = [
   "fuzz/corpus/otlp_response/**",
   "fuzz/oracles/otlp_response.rs",
   "packages/plugin-sdk/scripts/fixtures/otlp-response-vectors.json",
+  # The socket-proxy client's content-coding decoder.
+  "fuzz/corpus/content_coding/**",
+  "fuzz/oracles/content_coding.rs",
 ]
 
 [[test_input]]
@@ -946,9 +949,9 @@ paths = [
     "crates/bookclerk-library/tests/envelope_seed.rs",
     "crates/bookclerk-library/src/store/library_index.rs",
     "crates/bookclerkd/src/api.rs",
-    "crates/bookclerkd/src/library_works.rs",
-    "crates/bookclerkd/src/library_index.rs",
-    "crates/bookclerkd/src/search_index.rs",
+    "crates/bookclerkd-works/src/library_works.rs",
+    "crates/bookclerkd-works/src/library_index.rs",
+    "crates/bookclerkd-works/src/search_index.rs",
     "crates/bookclerk-search/src/index_dir.rs",
     "crates/bookclerk-search/src/works.rs",
 ]

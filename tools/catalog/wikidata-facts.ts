@@ -20,6 +20,7 @@ import { compareBytes, indexKey, type Identifier } from "./identifiers.ts";
 import type { NameFile } from "./name-files.ts";
 import type { NameEntry } from "./name-runs.ts";
 import { RECORD_BYTES, RECORD_KINDS, recordKey } from "./records.ts";
+import type { MediaKind } from "./ol-dump.ts";
 import type { WikidataEntity } from "./wikidata-dump.ts";
 
 /** Object key of the facts manifest. */
@@ -75,6 +76,14 @@ export interface BookFacts {
   readonly awards: readonly LinkedFact[];
   /** First publication date. */
   readonly published?: string;
+  /**
+   * How the edition is published, for an edition item. Where it differs
+   * from the Open Library edition's `media` for the same ISBN, readers
+   * take this one (docs/adr/global-catalog.md#wikidata-import).
+   */
+  readonly format?: MediaKind;
+  /** The edition's page count. */
+  readonly pages?: number;
 }
 
 /** What the catalog keeps of a person from Wikidata. */
@@ -129,6 +138,8 @@ export function bookFacts(
     genres: book.genres.map(at),
     awards: book.awards.map(at),
     ...(book.published === undefined ? {} : { published: book.published }),
+    ...(book.format === undefined ? {} : { format: book.format }),
+    ...(book.pages === undefined ? {} : { pages: book.pages }),
   };
 }
 

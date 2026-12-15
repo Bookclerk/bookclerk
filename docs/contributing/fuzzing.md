@@ -74,6 +74,7 @@ boundary extends it.
 | `observability_attribute` | The JSON text and key a query hands a local observability store's `attribute(attributes, key)` SQL function: the value it reads out of the object | `bookclerk-plugin-observability-store::functions::attribute_value` |
 | `observability_query_tables` | The SQL an operator sends to `POST /api/observability/query`, read to choose which store tables the other replicas send their unwritten rows of | `bookclerk-observability::query_tables::store_tables_read` |
 | `observability_settings` | The library's `observability` settings document an operator sends to `PUT /api/config/domains/core.observability`: its tables, options, rates, levels, destination names and routes | `bookclerk-observability::parse_settings` |
+| `content_coding` | A compressed answer an origin sends a native plugin over the socket proxy: the `Content-Encoding` and the gzip, zlib or brotli body, decoded chunk by chunk as it streams in | `bookclerk-plugin-sdk::http::content_coding::Decoder` |
 | `otlp_response` | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers | `bookclerk-plugin-sdk::otlp::otlp_outcome` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
@@ -798,6 +799,15 @@ only that. The others check:
   instance that carries the signal. The shared oracle is
   `fuzz/oracles/observability_settings.rs`, replayed from
   `bookclerk-observability`.
+- **`content_coding`**: a byte choosing the coding (`gzip`, `deflate`,
+  `br` or `X-Gzip`), a byte of chunk size, then the encoded body. The
+  decoder must give the same answer, bytes or failure, whether the body
+  arrives whole or in chunks of that size, and must decode exactly what
+  `flate2`'s or `brotli-decompressor`'s whole-buffer reader decodes when
+  that reader used the whole gzip or zlib body (for `br`, whenever both
+  decode). Bodies that expand past 8 MiB are not compared. The shared
+  oracle is `fuzz/oracles/content_coding.rs`, replayed from
+  `bookclerk-plugin-sdk`.
 - **`otlp_response`**: two bytes of status (little endian, modulo 600),
   a byte choosing the content type, a byte of `Retry-After` length (`0xFF`
   for none) and that header, then the body. The outcome equals a
@@ -2422,22 +2432,28 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: an independent reading of the result. The id matches the
     line's key, text is trimmed and within its cap without a cut surrogate
     pair, lists are within their cap without duplicates, and every
-    identifier is already in its normalized spelling.
+    identifier is already in its normalized spelling. A kept description
+    has the raw text's characters (spacing and control characters aside),
+    plain lines and no more than its cap; a dropped one was empty or
+    longer than the cap.
 - **Identifier normalization** (`normalize` in `identifiers.ts`).
   - Test and corpus: `identifiers.fuzz.test.ts`, `corpus/identifiers/`.
   - Oracle: an accepted value is a fixed point of normalization and passes
     an independent check of its scheme (ISBN-13s recompute their check
     digit by the weighted sum; the rest match their published patterns).
-- **Name normalization** (`normalizeName` and `kindName` in `names.ts`).
-  It turns a title, person or series name from the dump or a node's search
-  into the spelling the name index hashes.
+- **Name normalization** (`normalizeName`, `kindName` and `seriesPart` in
+  `names.ts`). It turns a title, person or series name from the dump or a
+  node's search into the spelling the name index hashes, and splits a
+  series statement into the series' name and the book's place.
   - Test and corpus: `names.fuzz.test.ts`, `corpus/names/`.
   - Oracle: independent properties of the result. Only letters, digits
     and single spaces, no combining marks, lowercase, within its cap, and
     a fixed point of normalization; the phonetic form keeps the word count
     and codes ASCII words in a small alphabet. A person's or series'
     spelling keeps the charset and cap, and a person's leaves no two
-    single-letter words side by side.
+    single-letter words side by side. A series statement's name is a
+    trimmed piece of the input that still normalizes, and its place is a
+    plain number the input wrote in digits or as a word.
 - **Import parameters** (`parseImportParams` in `ol-import.ts`). It reads
   the Workflow payload that names the dumps an import fetches.
   - Test and corpus: `import-params.fuzz.test.ts`, `corpus/import_params/`.
@@ -2513,7 +2529,9 @@ The tests and corpora live in `tools/catalog/` (see the
   and the Wikidata import filter.
   - Test and corpus: `wikidata-line.fuzz.test.ts`, `corpus/wikidata_line/`.
   - Oracle: a separate walk of the same JSON re-derives the id, the
-    authors and the normalized identifiers; every string and list stays
+    authors, the normalized identifiers, the format (only when every
+    known one agrees) and the page count (only when there is one); every
+    string and list stays
     within its cap and every other value has its one spelling; the text
     checks never name another id than the parser or keep a line that is
     not a book.
