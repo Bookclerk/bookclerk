@@ -844,5 +844,6 @@ pub fn gelf_message(
 }
 
 #[cfg(test)]
+#[allow(clippy::missing_panics_doc)]
 #[path = "records_tests.rs"]
 mod tests;
