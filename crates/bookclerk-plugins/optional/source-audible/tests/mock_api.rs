@@ -394,7 +394,7 @@ async fn a_resumed_page_sends_its_continuation_token() {
 }
 
 #[tokio::test]
-async fn library_rows_carry_the_titles_summary() {
+async fn library_rows_carry_the_titles_summary_and_skip_series_placeholders() {
     use bookclerk_plugin_source_audible::{fetch_library_page, LibraryPageRequest};
 
     let mut with_publisher_summary = library_item("B00SUM1", "Red Rising");
@@ -403,6 +403,9 @@ async fn library_rows_carry_the_titles_summary() {
     let mut merchandising_only = library_item("B00SUM2", "Golden Son");
     merchandising_only["publisher_summary"] = "  ".into();
     merchandising_only["merchandising_summary"] = "<p>Darrow rises.</p>".into();
+    // A series placeholder Audible files ahead of a real edition is no title.
+    let mut placeholder = library_item("B073FFWWWS", "The Hero of Ages");
+    placeholder["publisher_name"] = "ZZZ \u{2013} Series Advisor Placeholder".into();
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/1.0/library"))
@@ -411,6 +414,7 @@ async fn library_rows_carry_the_titles_summary() {
                 with_publisher_summary,
                 merchandising_only,
                 library_item("B00SUM3", "Morning Star"),
+                placeholder,
             ],
         })))
         .expect(1)
