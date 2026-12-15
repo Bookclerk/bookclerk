@@ -36,7 +36,7 @@ package = "bookclerk-plugin-sdk"
 crate_manifest = "crates/bookclerk-plugin-sdk/Cargo.toml"
 
 [targets.sql_parse]
-crate = "bookclerk-plugin-abi"
+crate = "bookclerk-plugin-abi-sql"
 boundary = "SQL-v1 lexer, packer, grammar and TEXT admission"
 input_from = "guest"
 side = "host"
@@ -464,7 +464,7 @@ side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
 
 [targets.execute_many_admission]
-crate = "bookclerk-plugin-abi"
+crate = "bookclerk-plugin-abi-sql"
 boundary = "Execute-many statements a guest sends (DbStatement.parameterSets): shape, bind-type template, set cap and the guest SQL gate"
 input_from = "guest"
 side = "host"
@@ -548,7 +548,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.guest_sql_authz]
-crate = "bookclerk-plugin-abi"
+crate = "bookclerk-plugin-abi-sql"
 boundary = "Guest SQL authorization under every host-issued policy shape"
 input_from = "guest"
 side = "host"
@@ -562,7 +562,7 @@ side = "host"
 artifacts = ["bookclerk", "rust-sdk"]
 
 [targets.abi_roundtrip]
-crate = "bookclerk-plugin-abi"
+crate = "bookclerk-plugin-abi-wire"
 boundary = "Generated Cap'n Proto read_* / write_* codec pairs"
 input_from = "guest"
 side = "host"

@@ -1,5 +1,4 @@
-//! Replays the checked-in `sql_parse`, `abi_decode`, `abi_roundtrip`,
-//! `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `metadata_editions_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply` and `observability_hot_rows` fuzz corpora in PR CI
+//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `metadata_editions_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply` and `observability_hot_rows` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -28,25 +27,6 @@ fn corpus_files(target: &str) -> Vec<PathBuf> {
     files.sort();
     assert!(!files.is_empty(), "empty corpus for {target}");
     files
-}
-
-#[test]
-fn fuzz_corpus_sql_parse_does_not_panic() {
-    for path in corpus_files("sql_parse") {
-        let sql = std::fs::read_to_string(&path).expect("read");
-        let _ = bookclerk_plugin_abi::sql_v1_pack_statements(&sql);
-        let _ = bookclerk_plugin_abi::validate_sql_v1_grammar(&sql, false);
-        let _ = bookclerk_plugin_abi::validate_sql_v1_grammar(&sql, true);
-        let _ = bookclerk_plugin_abi::require_portable_text(&sql);
-        let _ = bookclerk_plugin_abi::desugar_canonical_sql(&sql);
-        let _ = bookclerk_plugin_abi::like_pattern_sources(&sql);
-        let _ = bookclerk_plugin_abi::require_like_patterns_within(
-            &sql,
-            &[],
-            bookclerk_plugin_abi::HOST_MIN_PATTERN_BYTES,
-        );
-        let _ = bookclerk_plugin_abi::require_function_args_within(&sql, 32);
-    }
 }
 
 /// Hand-written decoders `abi_decode` puts ahead of the generated table;

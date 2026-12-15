@@ -104,6 +104,7 @@ or PostgreSQL 16+
 | Catalog enrichment | `bookclerk-enrich` (matches other stores' titles to an ASIN; re-exports `bookclerk-audible-catalog`) |
 | Integrations framework + portal | `bookclerk-integrations` (traits / registry / portal; ABS lives in its plugin) |
 | External plugin host | `bookclerk-plugin-host` |
+| Plugin ABI | `bookclerk-plugin-abi` (hand-written DTOs and the Cap'n Proto RPC glue; re-exports the two crates below at their old paths, so dependents name only this one), `bookclerk-plugin-abi-sql` (BookclerkSQL types, grammar and guest admission), `bookclerk-plugin-abi-wire` (the `capnpc` output and `generated.rs`; it compiles the schemas in `bookclerk-plugin-abi/schema/` and changes only with them) |
 | Libation migrate/export | `bookclerk-migrate` |
 
 ## Files directory layout

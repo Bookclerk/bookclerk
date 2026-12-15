@@ -2024,9 +2024,10 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "bookclerk-plugin-abi-sql",
+ "bookclerk-plugin-abi-wire",
  "capnp",
  "capnp-rpc",
- "capnpc",
  "chrono",
  "futures",
  "hex",
@@ -2043,6 +2044,32 @@ dependencies = [
  "tokio-util",
  "toml",
  "url",
+]
+
+[[package]]
+name = "bookclerk-plugin-abi-sql"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-plugin-abi-wire",
+ "hex",
+ "proptest",
+ "sea-query",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
+name = "bookclerk-plugin-abi-wire"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "capnp",
+ "capnpc",
+ "html-escape",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

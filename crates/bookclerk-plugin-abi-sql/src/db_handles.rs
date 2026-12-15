@@ -168,29 +168,4 @@ mod tests {
         assert!(validate_handle_id("bad\nid").is_err());
         assert!(validate_handle_id("ünïcode").is_err());
     }
-
-    #[test]
-    fn handle_replies_round_trip_and_refuse_bad_ids() {
-        let handle = crate::DbUnitHandle {
-            id: "txn-1".into(),
-            replaces_in_place: false,
-        };
-        let bytes = crate::encoded_unit_handle_reply_bytes(Ok(handle.clone())).expect("encode");
-        assert_eq!(
-            crate::decode_unit_handle_reply_bytes(&bytes).expect("decodes"),
-            handle
-        );
-        let bad = crate::encoded_unit_handle_reply_bytes(Ok(crate::DbUnitHandle {
-            id: "has space".into(),
-            replaces_in_place: false,
-        }))
-        .expect("encode");
-        assert!(crate::decode_unit_handle_reply_bytes(&bad).is_err());
-        let refused =
-            crate::encoded_unit_handle_reply_bytes(Err(PluginError::transaction_aborted("busy")))
-                .expect("encode");
-        let err = crate::decode_unit_handle_reply_bytes(&refused).expect_err("refusal");
-        assert_eq!(err.code, crate::PluginErrorCode::TransactionAborted);
-        assert!(crate::decode_unit_handle_reply_bytes(b"not a message").is_err());
-    }
 }

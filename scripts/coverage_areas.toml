@@ -26,7 +26,7 @@ patch_target = 80
 # `.github/codecov.yml` ignores the same list, and a test fails when a file
 # an area owns carries a generated-file header but is missing here.
 generated = [
-  "crates/bookclerk-plugin-abi/src/generated.rs",
+  "crates/bookclerk-plugin-abi-wire/src/generated.rs",
   "crates/bookclerk-workerd/src/pin.rs",
   "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_abi.py",
   "packages/plugin-sdk-python/src/bookclerk_plugin_sdk/_wire.py",
