@@ -31,7 +31,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tar = "0.4"
 toml.workspace = true
-walkdir = "2"
+walkdir = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
