@@ -301,10 +301,15 @@ async fn kept_profile(
         .works_by_ids(&ids)
         .await
         .map_err(|err| read_failed(ROUTE, &err).into_response())?;
+    let wished = wish_texts(library).await?;
     let mut titles = HashMap::with_capacity(works.len());
     let mut genres = HashMap::with_capacity(works.len());
     for (id, work) in works {
-        let keys = genres_of(&work)
+        // Read as the profile was named: a work only a wish names
+        // carries the wish's genres.
+        let keys = bookclerk_discover::AxisBook::of_wished(&work, wished.get(&id), 1.0)
+            .genres
+            .as_deref()
             .map(bookclerk_discover::genre_paths)
             .unwrap_or_default();
         if !keys.is_empty() {
@@ -324,13 +329,27 @@ async fn kept_profile(
     Ok(kept)
 }
 
-/// A library work's genre line, as naming reads it: its categories, else
-/// its subjects.
-fn genres_of(work: &bookclerk_library::WorkRecord) -> Option<&str> {
-    [&work.categories, &work.subjects]
-        .into_iter()
-        .filter_map(|text| text.as_deref())
-        .find(|text| !text.trim().is_empty())
+/// What each open wish knows of its book, by work id: what a profile is
+/// named and a wished work embedded from where the work has none of it.
+///
+/// # Errors
+///
+/// A 500 when the wishlist cannot be read.
+async fn wish_texts(
+    library: &LibraryStore,
+) -> Result<HashMap<String, bookclerk_discover::WishText>, Response> {
+    Ok(library
+        .list_global_request_queue()
+        .await
+        .map_err(|err| read_failed(ROUTE, &err).into_response())?
+        .iter()
+        .map(|entry| {
+            (
+                entry.work_id.clone(),
+                bookclerk_discover::WishText::of(entry),
+            )
+        })
+        .collect())
 }
 
 /// The caller's taste profile, for a route that only orders by it.
@@ -1351,18 +1370,30 @@ pub(crate) async fn taste_radar(
             .remove(id),
         None => None,
     };
-    let bare = record
+    // What the work was embedded from: its own fields, and what an open
+    // wish for it knows where it has none.
+    let known = match (&record, work_id) {
+        (Some(work), Some(id)) => {
+            let plain = bookclerk_discover::AxisBook::of(work);
+            if plain.says_something() {
+                Some(plain)
+            } else {
+                let wished = wish_texts(&library).await?;
+                Some(bookclerk_discover::AxisBook::of_wished(
+                    work,
+                    wished.get(id),
+                    1.0,
+                ))
+            }
+        }
+        _ => None,
+    };
+    let bare = known.as_ref().is_some_and(|book| !book.says_something());
+    let book_genres = known
         .as_ref()
-        .is_some_and(|work| !bookclerk_discover::AxisBook::of(work).says_something());
-    let book_genres = record
-        .as_ref()
-        .and_then(genres_of)
-        .or_else(|| {
-            request
-                .genres
-                .as_deref()
-                .filter(|text| !text.trim().is_empty())
-        })
+        .and_then(|book| book.genres.as_deref())
+        .or(request.genres.as_deref())
+        .filter(|text| !text.trim().is_empty())
         .map(bookclerk_discover::narrowest_genres)
         .unwrap_or_default();
     let (book, fit): (Arc<Vec<f32>>, _) = match work_id {
