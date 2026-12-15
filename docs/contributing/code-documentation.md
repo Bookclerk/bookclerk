@@ -27,7 +27,8 @@ CI runs the same script, and the docs must build cleanly.
 ## Why
 
 - **crates.io and docs.rs:** the guest SDK crates
-  (`bookclerk-plugin-sdk`, `bookclerk-plugin-abi`,
+  (`bookclerk-plugin-sdk`, `bookclerk-plugin-abi` with
+  `bookclerk-plugin-abi-sql` and `bookclerk-plugin-abi-wire`,
   `bookclerk-plugin-manifest`) render from rustdoc.
 - **npm and PyPI:** `@bookclerk/plugin-sdk` (TypeDoc) and
   `bookclerk-plugin-sdk` (pdoc) mirror the same contract.

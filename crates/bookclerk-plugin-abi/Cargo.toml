@@ -12,6 +12,8 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+bookclerk-plugin-abi-sql.workspace = true
+bookclerk-plugin-abi-wire.workspace = true
 async-trait.workspace = true
 capnp.workspace = true
 capnp-rpc.workspace = true
@@ -38,9 +40,6 @@ toml.workspace = true
 regex.workspace = true
 tokio = { workspace = true, features = ["io-util", "io-std", "macros", "rt", "sync", "time", "rt-multi-thread"] }
 
-[build-dependencies]
-capnpc.workspace = true
-
 [package.metadata.docs.rs]
 all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
@@ -48,7 +47,11 @@ rustdoc-args = ["--cfg", "docsrs"]
 [features]
 default = []
 # Host-only wire surfaces (receipt envelopes, interactive txn Cap'n roles).
-host = ["dep:sea-query"]
+host = [
+    "dep:sea-query",
+    "bookclerk-plugin-abi-sql/host",
+    "bookclerk-plugin-abi-wire/host",
+]
 
 [lints]
 workspace = true

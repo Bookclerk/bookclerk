@@ -13,7 +13,7 @@ may be used. The reasons behind these choices are in
 | Part | License |
 | --- | --- |
 | Everything not listed below: the hosts, helpers, built-in plugins, web app, tools and docs | [AGPL-3.0-or-later](../../LICENSE) |
-| `bookclerk-plugin-sdk`, `bookclerk-plugin-abi` (including `plugin.capnp`) and `bookclerk-plugin-manifest` | MIT OR Apache-2.0 |
+| `bookclerk-plugin-sdk`, `bookclerk-plugin-abi` (including `plugin.capnp`), `bookclerk-plugin-abi-sql`, `bookclerk-plugin-abi-wire` and `bookclerk-plugin-manifest` | MIT OR Apache-2.0 |
 | The TypeScript and Python SDKs under `packages/` | MIT OR Apache-2.0 |
 | The example plugins under `examples/` | MIT |
 | `bookclerk-naming`, ported from Libation | GPL-3.0-only |

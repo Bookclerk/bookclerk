@@ -79,6 +79,8 @@ FUZZ_ORACLE_PREFIX = "fuzz/oracles/"
 PUBLISH_CRATES = frozenset(
     {
         "bookclerk-plugin-abi",
+        "bookclerk-plugin-abi-sql",
+        "bookclerk-plugin-abi-wire",
         "bookclerk-plugin-manifest",
         "bookclerk-plugin-sdk",
     }

@@ -22,7 +22,7 @@ exclude_globs = [
   # Generated files: tests exercise their generator, not each line it
   # writes. The same Rust files as `generated` in
   # scripts/coverage_areas.toml (a test checks that the two agree).
-  "crates/bookclerk-plugin-abi/src/generated.rs",
+  "crates/bookclerk-plugin-abi-wire/src/generated.rs",
   "crates/bookclerk-workerd/src/pin.rs",
 ]
 
