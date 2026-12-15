@@ -39,6 +39,7 @@ crates/bookclerk-plugins/optional/ingress-cloudflare/src/relay-source.ts
 crates/bookclerk-plugins/optional/integration-audiobookshelf/modules/
 crates/bookclerk-plugins/optional/metadata-audnexus/modules/
 crates/bookclerk-plugins/optional/metadata-files/modules/
+crates/bookclerk-plugins/optional/metadata-hardcover/modules/
 crates/bookclerk-plugins/optional/metadata-openlibrary/modules/
 crates/bookclerk-plugins/optional/metadata-wikipedia/modules/
 crates/bookclerk-plugins/optional/notifier-email/modules/
