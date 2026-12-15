@@ -3,7 +3,7 @@
 //! A store orders its results by its own relevance. When this node has the
 //! library's embedding model, `GET /api/discover/search` also asks how
 //! close each result on the page is to the query in meaning, and returns
-//! the page in an order that blends the two ([`blended_order`]); the
+//! the page in an order that blends the two (`blended_order`); the
 //! searcher's taste decides between results the blend ranks equal. The page
 //! is ordered before it is returned, so nothing moves after a client shows
 //! it.
@@ -11,7 +11,7 @@
 //! What was searched for comes first: the taste never passes a better
 //! match of the query. A result's fit to the taste is the one its shelf
 //! card and its radar show: it is read from the vector stored for the
-//! text a candidate is embedded from ([`taste_text`]), measured against
+//! text a candidate is embedded from (`taste_text`), measured against
 //! the searcher's stored profile. No model is asked for it. A result
 //! with no such vector has no known fit and keeps the store's order.
 //!
@@ -22,7 +22,7 @@
 //! in memory ([`crate::work_vectors::WorkVectors::cached_hits`]) and a
 //! result seen again costs nothing.
 //!
-//! The model gets a short time ([`RERANK_BUDGET`]) inside the search's own
+//! The model gets a short time (`RERANK_BUDGET`) inside the search's own
 //! budget. When it misses it, has no model here or fails, the page keeps
 //! the store's order: a search never fails or waits long for this.
 //!

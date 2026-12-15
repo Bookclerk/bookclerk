@@ -264,7 +264,7 @@ const DRAIN_LEASE_SECS: u64 = 60;
 
 /// Handles a claimed delivery for this node's search index consumer,
 /// together with the consumer's other deliveries that are ready now (up to
-/// [`DRAIN_BATCH`]): refreshes the documents they touched, each work once,
+/// `DRAIN_BATCH`): refreshes the documents they touched, each work once,
 /// then acks them; retries them shortly when the index is busy;
 /// dead-letters a body this consumer cannot read.
 ///

@@ -46,7 +46,7 @@ pub const OWNER_DEBOUNCE: Duration = Duration::from_secs(2);
 /// How long an owner's wish waits before it is tried again when the fetch
 /// it needs had already started (it may have read the wishlist before the
 /// wish). Shorter than [`EVENT_DEBOUNCE`], so a wish clicked during a fetch
-/// gets its own fetch soon after; [`MAX_RETRIES`] of these still outlast a
+/// gets its own fetch soon after; `MAX_RETRIES` of these still outlast a
 /// slow fetch (a store's 20 s deadline plus the ranking).
 pub const OWNER_RETRY: Duration = Duration::from_secs(5);
 

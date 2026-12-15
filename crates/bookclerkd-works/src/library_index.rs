@@ -219,7 +219,7 @@ const DRAIN_LEASE_SECS: u64 = 60;
 
 /// Handles a claimed delivery for the page index consumer, together with
 /// the consumer's other deliveries that are ready now (up to
-/// [`DRAIN_BATCH`]): refreshes every work they touched once, then acks
+/// `DRAIN_BATCH`): refreshes every work they touched once, then acks
 /// them; retries them all when the refresh fails; dead-letters a body this
 /// consumer cannot read.
 ///
