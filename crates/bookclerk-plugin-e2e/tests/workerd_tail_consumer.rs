@@ -285,7 +285,7 @@ async fn a_tail_consumer_receives_finished_work_with_its_logs() {
     assert_eq!(
         summary,
         json!([{
-            "script": "bookclerkd",
+            "script": bookclerk_plugin_abi::tail::TAIL_HOST_SCRIPT_NAME,
             "kind": "job",
             "job": "library.scan",
             "outcome": "ok",
