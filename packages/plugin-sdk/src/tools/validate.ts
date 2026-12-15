@@ -1048,10 +1048,19 @@ function validateObservability(m: Manifest): void {
   if (
     table.encoding != null &&
     table.encoding !== "otlp-json" &&
-    table.encoding !== "otlp-protobuf"
+    table.encoding !== "otlp-protobuf" &&
+    table.encoding !== "records"
   ) {
     throw new Error(
-      'plugin.toml: `[observability].encoding` must be "otlp-json" or "otlp-protobuf"',
+      'plugin.toml: `[observability].encoding` must be "otlp-json", "otlp-protobuf" or "records"',
+    );
+  }
+  if (
+    table.encoding === "records" &&
+    (table.store === true || signals.length !== 1 || signals[0] !== "logs")
+  ) {
+    throw new Error(
+      'plugin.toml: `encoding = "records"` carries only `logs`, and not to a store',
     );
   }
   if (

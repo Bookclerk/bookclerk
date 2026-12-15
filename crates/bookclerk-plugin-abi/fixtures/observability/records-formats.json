@@ -1,0 +1,377 @@
+{
+  "cases": [
+    {
+      "name": "two records, ids, attributes",
+      "document": {
+        "resource": {
+          "service.name": "bookclerkd",
+          "service.version": "1.2.3",
+          "service.instance.id": "node-1"
+        },
+        "records": [
+          {
+            "timeUnixNano": "1700000000123456789",
+            "observedTimeUnixNano": "1700000000123456789",
+            "severityNumber": 13,
+            "severityText": "WARN",
+            "body": "scan slow",
+            "attributes": {
+              "bookclerk.plugin": "audible",
+              "books": 12,
+              "cached": true,
+              "ratio": 0.5
+            },
+            "traceId": "0af7651916cd43dd8448eb211c80319c",
+            "spanId": "b7ad6b7169203331",
+            "scope": "bookclerk_library::scan"
+          },
+          {
+            "timeUnixNano": "0",
+            "observedTimeUnixNano": "1700000001000000000",
+            "severityNumber": 17,
+            "severityText": "",
+            "body": "first line\nsecond line",
+            "attributes": {
+              "id": "x",
+              "a b=c]\"": "q\"u]o\\te",
+              "none": null,
+              "list": [
+                "a",
+                1
+              ]
+            },
+            "scope": "bookclerkd::api"
+          }
+        ]
+      },
+      "options": {
+        "loki": {
+          "labels": [
+            "bookclerk.plugin"
+          ]
+        },
+        "hec": {
+          "index": "main"
+        },
+        "syslog": {
+          "facility": 16
+        },
+        "gelf": {}
+      },
+      "expected": {
+        "loki": {
+          "streams": [
+            {
+              "stream": {
+                "service_name": "bookclerkd",
+                "level": "warn",
+                "bookclerk_plugin": "audible"
+              },
+              "values": [
+                [
+                  "1700000000123456789",
+                  "scan slow",
+                  {
+                    "books": "12",
+                    "cached": "true",
+                    "ratio": "0.5",
+                    "trace_id": "0af7651916cd43dd8448eb211c80319c",
+                    "span_id": "b7ad6b7169203331",
+                    "scope_name": "bookclerk_library::scan"
+                  }
+                ]
+              ]
+            },
+            {
+              "stream": {
+                "service_name": "bookclerkd",
+                "level": "error"
+              },
+              "values": [
+                [
+                  "1700000001000000000",
+                  "first line\nsecond line",
+                  {
+                    "id": "x",
+                    "a_b_c__": "q\"u]o\\te",
+                    "list": "[\"a\",1]",
+                    "scope_name": "bookclerkd::api"
+                  }
+                ]
+              ]
+            }
+          ]
+        },
+        "hec": [
+          {
+            "time": 1700000000.123,
+            "sourcetype": "bookclerk:log",
+            "event": "scan slow",
+            "fields": {
+              "bookclerk.plugin": "audible",
+              "books": "12",
+              "cached": "true",
+              "ratio": "0.5",
+              "severity": "warn",
+              "trace_id": "0af7651916cd43dd8448eb211c80319c",
+              "span_id": "b7ad6b7169203331",
+              "scope": "bookclerk_library::scan"
+            },
+            "host": "node-1",
+            "source": "bookclerkd",
+            "index": "main"
+          },
+          {
+            "time": 1700000001,
+            "sourcetype": "bookclerk:log",
+            "event": "first line\nsecond line",
+            "fields": {
+              "id": "x",
+              "a b=c]\"": "q\"u]o\\te",
+              "list": "[\"a\",1]",
+              "severity": "error",
+              "scope": "bookclerkd::api"
+            },
+            "host": "node-1",
+            "source": "bookclerkd",
+            "index": "main"
+          }
+        ],
+        "syslog": [
+          "<132>1 2023-11-14T22:13:20.123456Z node-1 bookclerkd - - [bookclerk@32473 trace_id=\"0af7651916cd43dd8448eb211c80319c\" span_id=\"b7ad6b7169203331\" scope=\"bookclerk_library::scan\" bookclerk.plugin=\"audible\" books=\"12\" cached=\"true\" ratio=\"0.5\"] scan slow",
+          "<131>1 2023-11-14T22:13:21.000000Z node-1 bookclerkd - - [bookclerk@32473 scope=\"bookclerkd::api\" id=\"x\" a_b_c__=\"q\\\"u\\]o\\\\te\" list=\"[\\\"a\\\",1\\]\"] first line\nsecond line"
+        ],
+        "gelf": [
+          {
+            "version": "1.1",
+            "host": "node-1",
+            "short_message": "scan slow",
+            "timestamp": 1700000000.123,
+            "level": 4,
+            "_bookclerk.plugin": "audible",
+            "_books": 12,
+            "_cached": "true",
+            "_ratio": 0.5,
+            "_severity": "warn",
+            "_trace_id": "0af7651916cd43dd8448eb211c80319c",
+            "_span_id": "b7ad6b7169203331",
+            "_scope": "bookclerk_library::scan"
+          },
+          {
+            "version": "1.1",
+            "host": "node-1",
+            "short_message": "first line",
+            "timestamp": 1700000001,
+            "level": 3,
+            "full_message": "first line\nsecond line",
+            "_id_": "x",
+            "_a_b_c__": "q\"u]o\\te",
+            "_list": "[\"a\",1]",
+            "_severity": "error",
+            "_scope": "bookclerkd::api"
+          }
+        ]
+      }
+    },
+    {
+      "name": "host name, no metadata, explicit options",
+      "document": {
+        "resource": {
+          "service.name": "library",
+          "host.name": "shelf-1"
+        },
+        "records": [
+          {
+            "timeUnixNano": "1700000000000000000",
+            "observedTimeUnixNano": "1700000000000000000",
+            "severityNumber": 5,
+            "severityText": "DEBUG",
+            "body": {
+              "k": "v"
+            },
+            "attributes": {},
+            "scope": "x",
+            "eventName": "bookclerk.thing"
+          },
+          {
+            "timeUnixNano": "1700000000000000000",
+            "observedTimeUnixNano": "1700000000000000000",
+            "severityNumber": 0,
+            "severityText": "",
+            "body": null,
+            "attributes": {},
+            "scope": "x"
+          }
+        ]
+      },
+      "options": {
+        "loki": {
+          "structuredMetadata": false
+        },
+        "hec": {
+          "host": "h",
+          "source": "s",
+          "sourcetype": "t"
+        },
+        "syslog": {
+          "hostname": "my host",
+          "appName": "app",
+          "msgid": "ID1",
+          "structuredDataId": "meta@1",
+          "bom": true
+        },
+        "gelf": {
+          "host": "g"
+        }
+      },
+      "expected": {
+        "loki": {
+          "streams": [
+            {
+              "stream": {
+                "service_name": "library",
+                "level": "debug"
+              },
+              "values": [
+                [
+                  "1700000000000000000",
+                  "{\"k\":\"v\"}"
+                ]
+              ]
+            },
+            {
+              "stream": {
+                "service_name": "library",
+                "level": "unknown"
+              },
+              "values": [
+                [
+                  "1700000000000000000",
+                  ""
+                ]
+              ]
+            }
+          ]
+        },
+        "hec": [
+          {
+            "time": 1700000000,
+            "sourcetype": "t",
+            "event": "{\"k\":\"v\"}",
+            "fields": {
+              "severity": "debug",
+              "scope": "x"
+            },
+            "host": "h",
+            "source": "s"
+          },
+          {
+            "time": 1700000000,
+            "sourcetype": "t",
+            "event": "",
+            "fields": {
+              "severity": "unknown",
+              "scope": "x"
+            },
+            "host": "h",
+            "source": "s"
+          }
+        ],
+        "syslog": [
+          "<15>1 2023-11-14T22:13:20.000000Z myhost app - ID1 [meta@1 scope=\"x\"] ﻿{\"k\":\"v\"}",
+          "<14>1 2023-11-14T22:13:20.000000Z myhost app - ID1 [meta@1 scope=\"x\"] ﻿"
+        ],
+        "gelf": [
+          {
+            "version": "1.1",
+            "host": "g",
+            "short_message": "{\"k\":\"v\"}",
+            "timestamp": 1700000000,
+            "level": 7,
+            "_severity": "debug",
+            "_scope": "x"
+          },
+          {
+            "version": "1.1",
+            "host": "g",
+            "short_message": "-",
+            "timestamp": 1700000000,
+            "level": 6,
+            "_severity": "unknown",
+            "_scope": "x"
+          }
+        ]
+      }
+    },
+    {
+      "name": "long message is cut",
+      "document": {
+        "resource": {},
+        "records": [
+          {
+            "timeUnixNano": "1700000000000000000",
+            "observedTimeUnixNano": "1700000000000000000",
+            "severityNumber": 21,
+            "severityText": "FATAL",
+            "body": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+            "attributes": {},
+            "scope": "s"
+          }
+        ]
+      },
+      "options": {
+        "loki": {},
+        "hec": {},
+        "syslog": {
+          "maxBytes": 480
+        },
+        "gelf": {}
+      },
+      "expected": {
+        "loki": {
+          "streams": [
+            {
+              "stream": {
+                "level": "fatal"
+              },
+              "values": [
+                [
+                  "1700000000000000000",
+                  "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+                  {
+                    "scope_name": "s"
+                  }
+                ]
+              ]
+            }
+          ]
+        },
+        "hec": [
+          {
+            "time": 1700000000,
+            "sourcetype": "bookclerk:log",
+            "event": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+            "fields": {
+              "severity": "fatal",
+              "scope": "s"
+            }
+          }
+        ],
+        "syslog": [
+          "<10>1 2023-11-14T22:13:20.000000Z - - - - [bookclerk@32473 scope=\"s\"] ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+        ],
+        "gelf": [
+          {
+            "version": "1.1",
+            "host": "bookclerk",
+            "short_message": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+            "timestamp": 1700000000,
+            "level": 2,
+            "_severity": "fatal",
+            "_scope": "s"
+          }
+        ]
+      }
+    }
+  ]
+}

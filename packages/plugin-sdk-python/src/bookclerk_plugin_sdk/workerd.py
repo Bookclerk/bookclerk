@@ -107,6 +107,7 @@ from ._abi import (  # noqa: E402  (re-export)
     MAX_DATA_POINT_INDEXES,
     MAX_DATA_POINTS_PER_INVOCATION,
     MAX_LIST_PAGE,
+    MAX_OBSERVABILITY_BATCH_BYTES,
     MAX_OBSERVABILITY_MESSAGE_BYTES,
     MAX_OBSERVABILITY_RETRY_AFTER_MS,
     MAX_PLUGIN_MIGRATION_OPS,
@@ -191,6 +192,26 @@ __all__ = [
     "outcome_from_otlp_response",
     "parse_partial_success",
     "parse_retry_after",
+    "SYSLOG_DEFAULT_MAX_BYTES",
+    "SYSLOG_DEFAULT_SD_ID",
+    "SYSLOG_MIN_MAX_BYTES",
+    "body_text",
+    "epoch_seconds",
+    "gelf_field_name",
+    "gelf_message",
+    "hec_body",
+    "hec_events",
+    "level_name",
+    "loki_label_name",
+    "loki_push",
+    "parse_records",
+    "record_time",
+    "syslog_frame",
+    "syslog_line",
+    "syslog_sd_name",
+    "syslog_severity",
+    "syslog_timestamp",
+    "value_text",
     "NotifyBinding",
     "pack_embedding_vectors",
     "unpack_embedding_vectors",
@@ -4615,6 +4636,568 @@ def _clip_message(message: str) -> str:
     if len(raw) <= MAX_OBSERVABILITY_MESSAGE_BYTES:
         return message
     return raw[:MAX_OBSERVABILITY_MESSAGE_BYTES].decode("utf-8", errors="ignore")
+
+
+# --- records encoding: Loki, Splunk HEC, syslog (RFC 5424) and GELF ---------
+#
+# A ``records`` batch body (``[observability] encoding = "records"``) is one
+# JSON document: a ``resource`` object and a ``records`` array, each record
+# mirroring the OTLP log data model with plain JSON values. These helpers
+# match the TypeScript (``@bookclerk/plugin-sdk/records``) and Rust
+# (``bookclerk_plugin_sdk::records``) ones, which the shared fixture
+# ``records-formats.json`` checks.
+
+#: Default ``max_bytes`` of :func:`syslog_line`, what RFC 5425 receivers should take.
+SYSLOG_DEFAULT_MAX_BYTES = 8192
+#: Smallest ``max_bytes`` of :func:`syslog_line`: room for the header.
+SYSLOG_MIN_MAX_BYTES = 480
+#: Default SD-ID (32473 is the private enterprise number for documentation).
+SYSLOG_DEFAULT_SD_ID = "bookclerk@32473"
+
+_TIME_TEXT = re.compile(r"[0-9]{1,20}")
+_LOKI_UNSAFE = re.compile(r"[^A-Za-z0-9_]")
+_HEADER_UNSAFE = re.compile(r"[^\x21-\x7e]")
+_SD_NAME_UNSAFE = re.compile(r"[^\x21-\x7e]|[= \]\"]")
+_SD_VALUE_ESCAPE = re.compile(r"[\"\\\]]")
+_GELF_UNSAFE = re.compile(r"[^A-Za-z0-9_.\-]")
+
+
+def parse_records(body: bytes) -> dict[str, Any]:
+    """Parse a ``records`` batch body.
+
+    Args:
+        body: The batch's ``body``, at most ``MAX_OBSERVABILITY_BATCH_BYTES``.
+
+    Returns:
+        ``{"resource": {...}, "records": [...]}``; each record has
+        ``timeUnixNano`` and ``observedTimeUnixNano`` (decimal text),
+        ``severityNumber``, ``severityText``, ``body``, ``attributes``,
+        ``scope`` and, when set, ``traceId``, ``spanId`` and ``eventName``.
+
+    Raises:
+        ValueError: The body is larger than a batch may be or is not a
+            records document.
+    """
+    if len(body) > MAX_OBSERVABILITY_BATCH_BYTES:
+        raise ValueError("records: the body is larger than a batch may be")
+    try:
+        parsed = json.loads(body.decode("utf-8", errors="replace"))
+    except ValueError as err:
+        raise ValueError("records: the body is not JSON") from err
+    if not isinstance(parsed, dict):
+        raise ValueError("records: the body is not an object")
+    resource = parsed.get("resource")
+    records = parsed.get("records")
+    if not isinstance(resource, dict):
+        raise ValueError("records: `resource` is not an object")
+    if not isinstance(records, list):
+        raise ValueError("records: `records` is not an array")
+    for index, record in enumerate(records):
+        _check_record(record, index)
+    return {"resource": resource, "records": records}
+
+
+def _check_record(value: object, index: int) -> None:
+    """Check one record's shape.
+
+    Args:
+        value: The parsed record.
+        index: Its place in the batch, for the error.
+
+    Raises:
+        ValueError: A field is missing or has the wrong type.
+    """
+
+    def bad(name: str) -> ValueError:
+        return ValueError(f"records: record {index} has a bad `{name}`")
+
+    if not isinstance(value, dict):
+        raise bad("record")
+    for name in ("timeUnixNano", "observedTimeUnixNano"):
+        time_text = value.get(name)
+        if (
+            not isinstance(time_text, str)
+            or not _TIME_TEXT.fullmatch(time_text)
+            or int(time_text) >= 1 << 64
+        ):
+            raise bad(name)
+    number = value.get("severityNumber")
+    if isinstance(number, bool) or not isinstance(number, int | float) or number != int(number):
+        raise bad("severityNumber")
+    if not isinstance(value.get("severityText"), str):
+        raise bad("severityText")
+    if not isinstance(value.get("attributes"), dict):
+        raise bad("attributes")
+    if not isinstance(value.get("scope"), str):
+        raise bad("scope")
+    for name in ("traceId", "spanId", "eventName"):
+        if name in value and not isinstance(value[name], str):
+            raise bad(name)
+    if "body" not in value:
+        raise bad("body")
+
+
+def _number_text(value: float) -> str:
+    """A number as JavaScript's ``String`` writes it, for the common cases.
+
+    Args:
+        value: An int or float from JSON.
+
+    Returns:
+        A whole number without a decimal point, anything else as ``repr``.
+    """
+    if isinstance(value, int):
+        return str(value)
+    if value.is_integer() and abs(value) < 1e21:
+        return str(int(value))
+    return repr(value)
+
+
+def value_text(value: Any) -> str | None:
+    """A value as text.
+
+    Args:
+        value: A plain JSON value.
+
+    Returns:
+        A string as it is, ``true``/``false``, a number in its shortest form,
+        arrays and objects as compact JSON, or ``None`` for ``null``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float):
+        return _number_text(value)
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def body_text(record: Mapping[str, Any]) -> str:
+    """The text of a record's body; an absent body is empty.
+
+    Args:
+        record: The record.
+
+    Returns:
+        The message text.
+    """
+    return value_text(record.get("body")) or ""
+
+
+def syslog_severity(severity_number: int) -> int:
+    """The syslog severity (RFC 5424) of an OTel severity number.
+
+    Args:
+        severity_number: The OTel severity number.
+
+    Returns:
+        7 for TRACE and DEBUG, 6 for INFO or unset, 4 for WARN, 3 for ERROR,
+        2 for FATAL.
+    """
+    if severity_number >= 21:
+        return 2
+    if severity_number >= 17:
+        return 3
+    if severity_number >= 13:
+        return 4
+    if severity_number >= 9 or severity_number <= 0:
+        return 6
+    return 7
+
+
+def level_name(record: Mapping[str, Any]) -> str:
+    """The lower-case level name of a record.
+
+    Args:
+        record: The record.
+
+    Returns:
+        Its severity text in lower case, else ``trace``, ``debug``, ``info``,
+        ``warn``, ``error``, ``fatal`` or ``unknown`` from its number.
+    """
+    text = record["severityText"]
+    if text:
+        return str(text).lower()
+    n = record["severityNumber"]
+    for floor, name in ((21, "fatal"), (17, "error"), (13, "warn"), (9, "info"), (5, "debug")):
+        if n >= floor:
+            return name
+    return "trace" if n >= 1 else "unknown"
+
+
+def record_time(record: Mapping[str, Any]) -> int:
+    """A record's time in nanoseconds: its own, else when the host saw it.
+
+    Args:
+        record: The record.
+
+    Returns:
+        Nanoseconds since the Unix epoch; 0 when neither is set.
+    """
+    time_nanos = int(record["timeUnixNano"])
+    return time_nanos if time_nanos != 0 else int(record["observedTimeUnixNano"])
+
+
+def epoch_seconds(nanos: int) -> float:
+    """Seconds since the Unix epoch with millisecond precision (HEC, GELF).
+
+    Args:
+        nanos: Nanoseconds since the Unix epoch.
+
+    Returns:
+        Seconds, with three decimals at most.
+    """
+    return (nanos // 1_000_000) / 1000
+
+
+def _resource_text(resource: Mapping[str, Any], key: str) -> str | None:
+    """The text of a resource attribute, when it is set and not empty."""
+    if key not in resource:
+        return None
+    return value_text(resource[key]) or None
+
+
+def loki_label_name(name: str) -> str:
+    """A name made safe for a Loki label or structured metadata key.
+
+    Args:
+        name: The attribute name.
+
+    Returns:
+        Characters outside ``[A-Za-z0-9_]`` as ``_``, with a ``_`` before a
+        leading digit; ``_`` for an empty name.
+    """
+    out = _LOKI_UNSAFE.sub("_", name)
+    if out == "" or out[0].isascii() and out[0].isdigit():
+        out = f"_{out}"
+    return out
+
+
+def loki_push(
+    doc: Mapping[str, Any],
+    labels: Sequence[str] = (),
+    structured_metadata: bool = True,
+) -> dict[str, Any]:
+    """Turn a records document into a Loki push request (JSON).
+
+    Each record becomes one line (its body text) in the stream of its
+    labels: ``service_name`` from the resource, ``level`` and any of
+    ``labels`` the record or resource carries. Other attributes,
+    ``trace_id``, ``span_id`` and ``scope_name`` go into structured metadata.
+
+    Args:
+        doc: The parsed batch.
+        labels: Attribute names to send as stream labels; keep them few.
+        structured_metadata: Whether to send structured metadata (Loki 3).
+
+    Returns:
+        ``{"streams": [...]}``, streams in order of their first record.
+    """
+    streams: dict[tuple[tuple[str, str], ...], dict[str, Any]] = {}
+    service = _resource_text(doc["resource"], "service.name")
+    for record in doc["records"]:
+        stream_labels: dict[str, str] = {}
+        if service is not None:
+            stream_labels["service_name"] = service
+        stream_labels["level"] = level_name(record)
+        promoted: set[str] = set()
+        for name in labels:
+            value = record["attributes"].get(name)
+            if value is None:
+                value = doc["resource"].get(name)
+            text = value_text(value)
+            if not text:
+                continue
+            stream_labels[loki_label_name(name)] = text
+            promoted.add(name)
+        key = tuple(sorted(stream_labels.items()))
+        stream = streams.setdefault(key, {"stream": stream_labels, "values": []})
+        time_text = str(record_time(record))
+        line = body_text(record)
+        if not structured_metadata:
+            stream["values"].append([time_text, line])
+            continue
+        metadata: dict[str, str] = {}
+        for name, value in record["attributes"].items():
+            if name in promoted:
+                continue
+            text = value_text(value)
+            if text is not None:
+                metadata[loki_label_name(name)] = text
+        if "traceId" in record:
+            metadata["trace_id"] = record["traceId"]
+        if "spanId" in record:
+            metadata["span_id"] = record["spanId"]
+        metadata["scope_name"] = record["scope"]
+        stream["values"].append([time_text, line, metadata])
+    return {"streams": list(streams.values())}
+
+
+def hec_events(
+    doc: Mapping[str, Any],
+    index: str | None = None,
+    host: str | None = None,
+    source: str | None = None,
+    sourcetype: str = "bookclerk:log",
+) -> list[dict[str, Any]]:
+    """Turn a records document into Splunk HEC events, one per record.
+
+    Args:
+        doc: The parsed batch.
+        index: The index; the token's default when ``None``.
+        host: ``host``; default the resource's ``host.name``, else
+            ``service.instance.id``.
+        source: ``source``; default the resource's ``service.name``.
+        sourcetype: ``sourcetype``.
+
+    Returns:
+        Events with ``time``, ``event`` (body text) and ``fields``
+        (``severity``, ``trace_id``, ``span_id``, ``scope`` and every
+        attribute that is not ``null``, as text); see :func:`hec_body`.
+    """
+    resource = doc["resource"]
+    if host is None:
+        host = _resource_text(resource, "host.name") or _resource_text(
+            resource, "service.instance.id"
+        )
+    if source is None:
+        source = _resource_text(resource, "service.name")
+    events = []
+    for record in doc["records"]:
+        fields: dict[str, str] = {}
+        for name, value in record["attributes"].items():
+            text = value_text(value)
+            if text is not None:
+                fields[name] = text
+        fields["severity"] = level_name(record)
+        if "traceId" in record:
+            fields["trace_id"] = record["traceId"]
+        if "spanId" in record:
+            fields["span_id"] = record["spanId"]
+        fields["scope"] = record["scope"]
+        event: dict[str, Any] = {
+            "time": epoch_seconds(record_time(record)),
+            "sourcetype": sourcetype,
+            "event": body_text(record),
+            "fields": fields,
+        }
+        if host is not None:
+            event["host"] = host
+        if source is not None:
+            event["source"] = source
+        if index is not None:
+            event["index"] = index
+        events.append(event)
+    return events
+
+
+def hec_body(events: Sequence[Mapping[str, Any]]) -> str:
+    """Join HEC events into one request body, one JSON object per line."""
+    return "\n".join(json.dumps(e, separators=(",", ":"), ensure_ascii=False) for e in events)
+
+
+def _header_field(text: str | None, limit: int) -> str:
+    """Text cut to printable US-ASCII and ``limit`` characters, or ``-``."""
+    kept = _HEADER_UNSAFE.sub("", text or "")[:limit]
+    return kept or "-"
+
+
+def syslog_sd_name(name: str) -> str:
+    """An SD-NAME: printable US-ASCII except ``=``, space, ``]``, ``"``; 32 at most.
+
+    Args:
+        name: The name.
+
+    Returns:
+        The name with other characters as ``_``; ``_`` for an empty name.
+    """
+    return _SD_NAME_UNSAFE.sub("_", name)[:32] or "_"
+
+
+def syslog_timestamp(nanos: int) -> str:
+    """An RFC 3339 UTC time with microseconds, as RFC 5424 takes it.
+
+    Args:
+        nanos: Nanoseconds since the Unix epoch.
+
+    Returns:
+        ``YYYY-MM-DDTHH:MM:SS.ffffffZ``.
+    """
+    seconds, rest = divmod(nanos, 1_000_000_000)
+    stamp = datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+    return f"{stamp}.{rest // 1000:06d}Z"
+
+
+def _cut_utf8(text: str, limit: int) -> str:
+    """Cut ``text`` to at most ``limit`` UTF-8 bytes on a character boundary."""
+    raw = text.encode("utf-8", errors="replace")
+    if len(raw) <= limit:
+        return text
+    if limit <= 0:
+        return ""
+    return raw[:limit].decode("utf-8", errors="ignore")
+
+
+def syslog_line(
+    record: Mapping[str, Any],
+    resource: Mapping[str, Any],
+    facility: int = 1,
+    hostname: str | None = None,
+    app_name: str | None = None,
+    msgid: str | None = None,
+    structured_data_id: str = SYSLOG_DEFAULT_SD_ID,
+    bom: bool = False,
+    max_bytes: int = SYSLOG_DEFAULT_MAX_BYTES,
+) -> str:
+    """Format one record as an RFC 5424 syslog message.
+
+    ``<PRI>1 TIMESTAMP HOSTNAME APP-NAME - MSGID [SD] MSG``: one structured
+    data element with ``trace_id``, ``span_id``, ``scope`` and each
+    attribute; MSG the body text. A message longer than ``max_bytes`` loses
+    the end of MSG, then the structured data if the header leaves no room.
+
+    Args:
+        record: The record.
+        resource: The batch's resource attributes.
+        facility: Facility, 0 to 23 (1, user-level, by default).
+        hostname: HOSTNAME; default the resource's ``host.name``, else
+            ``service.instance.id``.
+        app_name: APP-NAME; default the resource's ``service.name``.
+        msgid: MSGID; default ``-``.
+        structured_data_id: The SD-ID.
+        bom: Whether MSG starts with a byte order mark.
+        max_bytes: Longest message in bytes, at least
+            ``SYSLOG_MIN_MAX_BYTES``.
+
+    Returns:
+        The message, without framing (see :func:`syslog_frame`).
+
+    Raises:
+        ValueError: ``facility`` is not 0 to 23 or ``max_bytes`` is too small.
+    """
+    if isinstance(facility, bool) or not 0 <= facility <= 23:
+        raise ValueError("syslog: facility must be 0 to 23")
+    if max_bytes < SYSLOG_MIN_MAX_BYTES:
+        raise ValueError(f"syslog: maxBytes must be at least {SYSLOG_MIN_MAX_BYTES}")
+    pri = facility * 8 + syslog_severity(record["severityNumber"])
+    when = record_time(record)
+    host = _header_field(
+        hostname
+        if hostname is not None
+        else _resource_text(resource, "host.name")
+        or _resource_text(resource, "service.instance.id"),
+        255,
+    )
+    app = _header_field(
+        app_name if app_name is not None else _resource_text(resource, "service.name"), 48
+    )
+    stamp = "-" if when == 0 else syslog_timestamp(when)
+    header = f"<{pri}>1 {stamp} {host} {app} - {_header_field(msgid, 32)}"
+
+    def escape(value: str) -> str:
+        return _SD_VALUE_ESCAPE.sub(lambda m: "\\" + m.group(0), value)
+
+    params: list[str] = []
+    if "traceId" in record:
+        params.append(f'trace_id="{escape(record["traceId"])}"')
+    if "spanId" in record:
+        params.append(f'span_id="{escape(record["spanId"])}"')
+    params.append(f'scope="{escape(record["scope"])}"')
+    for name, value in record["attributes"].items():
+        text = value_text(value)
+        if text is not None:
+            params.append(f'{syslog_sd_name(name)}="{escape(text)}"')
+    sd = f"[{syslog_sd_name(structured_data_id)} {' '.join(params)}]"
+    if len(f"{header} {sd} ".encode(errors="replace")) > max_bytes:
+        sd = "-"
+    head = f"{header} {sd} "
+    message = ("﻿" if bom else "") + body_text(record)
+    return head + _cut_utf8(message, max_bytes - len(head.encode(errors="replace")))
+
+
+def syslog_frame(line: str) -> bytes:
+    """Frame a syslog message for a stream (RFC 6587 octet counting).
+
+    Args:
+        line: The message.
+
+    Returns:
+        Its length in bytes, a space and the message.
+    """
+    raw = line.encode("utf-8", errors="replace")
+    return f"{len(raw)} ".encode() + raw
+
+
+def gelf_field_name(name: str) -> str:
+    """A GELF additional field name for an attribute, with its leading ``_``.
+
+    Args:
+        name: The attribute name.
+
+    Returns:
+        Characters outside ``[A-Za-z0-9_.-]`` as ``_``; ``id`` (GELF reserves
+        ``_id``) as ``id_``.
+    """
+    out = _GELF_UNSAFE.sub("_", name)
+    if out == "id":
+        out = "id_"
+    return f"_{out}"
+
+
+def gelf_message(
+    record: Mapping[str, Any],
+    resource: Mapping[str, Any],
+    host: str | None = None,
+) -> dict[str, Any]:
+    """Format one record as a GELF 1.1 message.
+
+    Args:
+        record: The record.
+        resource: The batch's resource attributes.
+        host: ``host``; default the resource's ``host.name``, then
+            ``service.instance.id``, ``service.name``, then ``bookclerk``.
+
+    Returns:
+        The message, with ``_trace_id``, ``_span_id``, ``_scope``,
+        ``_severity`` and each attribute (numbers as numbers, anything else
+        as text) as additional fields.
+    """
+    body = body_text(record)
+    first = body.split("\n", 1)[0]
+    if first.endswith("\r"):
+        first = first[:-1]
+    if host is None:
+        host = (
+            _resource_text(resource, "host.name")
+            or _resource_text(resource, "service.instance.id")
+            or _resource_text(resource, "service.name")
+            or "bookclerk"
+        )
+    message: dict[str, Any] = {
+        "version": "1.1",
+        "host": host,
+        "short_message": first or "-",
+        "timestamp": epoch_seconds(record_time(record)),
+        "level": syslog_severity(record["severityNumber"]),
+    }
+    if "\n" in body:
+        message["full_message"] = body
+    for name, value in record["attributes"].items():
+        if value is None:
+            continue
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            message[gelf_field_name(name)] = value
+        else:
+            message[gelf_field_name(name)] = value_text(value) or ""
+    message["_severity"] = level_name(record)
+    if "traceId" in record:
+        message["_trace_id"] = record["traceId"]
+    if "spanId" in record:
+        message["_span_id"] = record["spanId"]
+    message["_scope"] = record["scope"]
+    return message
 
 
 class ProvisioningEntrypoint(NamedEntrypoint):

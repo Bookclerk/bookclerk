@@ -775,7 +775,7 @@ Observability separates them.
 Ordinal-ordered ``ObservabilitySignal`` wire names (index = Cap'n Proto ordinal).
 """
 
-OBSERVABILITY_ENCODINGS: tuple[str, ...] = ("otlpJson", "otlpProtobuf")
+OBSERVABILITY_ENCODINGS: tuple[str, ...] = ("otlpJson", "otlpProtobuf", "records")
 """How `ObservabilityBatch.body` is encoded.
 
 Ordinal-ordered ``ObservabilityEncoding`` wire names (index = Cap'n Proto ordinal).

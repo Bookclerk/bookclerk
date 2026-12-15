@@ -22180,7 +22180,8 @@
       "file": "plugin.capnp",
       "enumerants": [
         "otlpJson",
-        "otlpProtobuf"
+        "otlpProtobuf",
+        "records"
       ]
     },
     "ObservabilitySignal": {

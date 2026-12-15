@@ -452,6 +452,10 @@ pub enum ObservabilityEncodingKind {
     OtlpJson,
     /// OTLP/HTTP binary protobuf.
     OtlpProtobuf,
+    /// Bookclerk's records document: logs as plain JSON records mirroring
+    /// the OTLP log data model, for destinations that speak another
+    /// protocol (Loki, Splunk HEC, syslog, GELF). Logs only.
+    Records,
 }
 
 impl ObservabilityEncodingKind {
@@ -461,6 +465,7 @@ impl ObservabilityEncodingKind {
         match self {
             Self::OtlpJson => "otlp-json",
             Self::OtlpProtobuf => "otlp-protobuf",
+            Self::Records => "records",
         }
     }
 }
@@ -3284,6 +3289,13 @@ impl PluginManifest {
         if !table.signals.iter().all(|signal| seen.insert(*signal)) {
             return Err(Error::message(
                 "plugin.toml: `[observability].signals` names a signal twice",
+            ));
+        }
+        if table.encoding == ObservabilityEncodingKind::Records
+            && (table.store || table.signals != [ObservabilitySignalKind::Logs])
+        {
+            return Err(Error::message(
+                "plugin.toml: `encoding = \"records\"` carries only `logs`, and not to a store",
             ));
         }
         let cap = bookclerk_plugin_abi::MAX_OBSERVABILITY_BATCH_BYTES;

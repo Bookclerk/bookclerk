@@ -55,6 +55,7 @@ mod manifest_caps;
 pub mod mux;
 pub mod net;
 pub mod otlp;
+pub mod records;
 mod pass_fd;
 pub mod protocol;
 pub mod resume;

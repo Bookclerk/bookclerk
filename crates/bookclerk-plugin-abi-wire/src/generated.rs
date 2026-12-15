@@ -2184,6 +2184,12 @@ pub enum ObservabilityEncoding {
     OtlpJson,
     /// OTLP/HTTP binary protobuf (`application/x-protobuf`).
     OtlpProtobuf,
+    /// Bookclerk's records document (`application/json`), logs only: a
+    /// `resource` object of string attributes and a `records` array, each
+    /// record mirroring the OTLP log data model with plain JSON values, for
+    /// destinations that speak another protocol (Loki, Splunk HEC, syslog,
+    /// GELF). The SDKs parse it and format it for those protocols.
+    Records,
 }
 
 impl ObservabilityEncoding {
@@ -2193,6 +2199,7 @@ impl ObservabilityEncoding {
         match self {
             Self::OtlpJson => "otlpJson",
             Self::OtlpProtobuf => "otlpProtobuf",
+            Self::Records => "records",
         }
     }
 
@@ -2202,6 +2209,7 @@ impl ObservabilityEncoding {
         match name {
             "otlpJson" => Some(Self::OtlpJson),
             "otlpProtobuf" => Some(Self::OtlpProtobuf),
+            "records" => Some(Self::Records),
             _ => None,
         }
     }
@@ -2212,6 +2220,7 @@ impl From<ObservabilityEncoding> for plugin_capnp::ObservabilityEncoding {
         match value {
             ObservabilityEncoding::OtlpJson => Self::OtlpJson,
             ObservabilityEncoding::OtlpProtobuf => Self::OtlpProtobuf,
+            ObservabilityEncoding::Records => Self::Records,
         }
     }
 }
@@ -2221,6 +2230,7 @@ impl From<plugin_capnp::ObservabilityEncoding> for ObservabilityEncoding {
         match value {
             plugin_capnp::ObservabilityEncoding::OtlpJson => Self::OtlpJson,
             plugin_capnp::ObservabilityEncoding::OtlpProtobuf => Self::OtlpProtobuf,
+            plugin_capnp::ObservabilityEncoding::Records => Self::Records,
         }
     }
 }
@@ -5747,7 +5757,7 @@ pub struct ObservabilityBatch {
     pub encoding: ObservabilityEncoding,
     /// One OTLP export request (`ExportLogsServiceRequest`,
     /// `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-    /// `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+    /// `encoding`, or a records document for `records`, already redacted. At most `maxObservabilityBatchBytes`.
     #[serde(default, with = "crate::json_bytes::b64")]
     pub body: Vec<u8>,
     /// Log records, spans or metric data points in `body`.

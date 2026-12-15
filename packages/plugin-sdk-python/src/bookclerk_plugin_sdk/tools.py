@@ -1374,9 +1374,14 @@ def _validate_observability(m: dict[str, Any]) -> None:
         raise ValueError("plugin.toml: `[observability].signals` is empty")
     if len(set(signals)) != len(signals):
         raise ValueError("plugin.toml: `[observability].signals` names a signal twice")
-    if table.get("encoding") not in (None, "otlp-json", "otlp-protobuf"):
+    if table.get("encoding") not in (None, "otlp-json", "otlp-protobuf", "records"):
         raise ValueError(
-            'plugin.toml: `[observability].encoding` must be "otlp-json" or "otlp-protobuf"'
+            "plugin.toml: `[observability].encoding` must be "
+            '"otlp-json", "otlp-protobuf" or "records"'
+        )
+    if table.get("encoding") == "records" and (table.get("store") is True or signals != ["logs"]):
+        raise ValueError(
+            'plugin.toml: `encoding = "records"` carries only `logs`, and not to a store'
         )
     if table.get("temporality") not in (None, "cumulative", "delta"):
         raise ValueError(

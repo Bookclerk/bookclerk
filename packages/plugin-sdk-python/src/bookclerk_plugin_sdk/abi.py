@@ -243,7 +243,7 @@ ObservabilitySignal = Literal["logs", "traces", "metrics", "dataPoints"]
 Observability separates them.
 """
 
-ObservabilityEncoding = Literal["otlpJson", "otlpProtobuf"]
+ObservabilityEncoding = Literal["otlpJson", "otlpProtobuf", "records"]
 """How `ObservabilityBatch.body` is encoded."""
 
 MetricsTemporality = Literal["cumulative", "delta"]
@@ -8867,7 +8867,8 @@ class ObservabilityBatch(TypedDict):
         encoding: How the body is encoded: the plugin's `[observability] encoding`.
         body: One OTLP export request (`ExportLogsServiceRequest`,
             `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in `encoding`,
-            already redacted. At most `maxObservabilityBatchBytes`.
+            or a records document for `records`, already redacted. At most
+            `maxObservabilityBatchBytes`.
         recordCount: Log records, spans or metric data points in `body`.
         attempt: Which send of this batch this is: 1 for the first, higher on a retry.
         droppedRecords: Records of this signal the host dropped for this destination

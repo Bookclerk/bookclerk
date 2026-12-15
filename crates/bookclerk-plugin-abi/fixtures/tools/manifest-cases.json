@@ -1521,6 +1521,24 @@
       "error": "plugin.toml: an observability destination takes no events, queues, jobs, crons, webhooks, sockets, notifications or model calls"
     },
     {
+      "name": "observability records encoding",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\"]\nencoding = \"records\"\n",
+      "error": null
+    },
+    {
+      "name": "observability records encoding with traces",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"traces\"]\nencoding = \"records\"\n",
+      "error": "plugin.toml: `encoding = \"records\"` carries only `logs`, and not to a store"
+    },
+    {
+      "name": "observability store taking records",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\"]\nencoding = \"records\"\nstore = true\n[[buckets]]\nbinding = \"FILES\"\n",
+      "error": "plugin.toml: `encoding = \"records\"` carries only `logs`, and not to a store"
+    },
+    {
       "name": "observability store",
       "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
       "tables": "[observability]\nsignals = [\"logs\", \"traces\", \"metrics\"]\nstore = true\n[[buckets]]\nbinding = \"FILES\"\n",

@@ -52,7 +52,8 @@ chrono = { workspace = true, features = ["serde"] }
 # Character references for the store-page reader (`html`).
 html-escape.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# `raw_value` keeps a records body's attribute order (`records`).
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "io-std", "macros", "rt", "sync", "time", "net"] }
 sha2.workspace = true

@@ -5618,6 +5618,12 @@ enum ObservabilityEncoding {
   otlpJson @0;
   # OTLP/HTTP binary protobuf (`application/x-protobuf`).
   otlpProtobuf @1;
+  # Bookclerk's records document (`application/json`), logs only: a
+  # `resource` object of string attributes and a `records` array, each
+  # record mirroring the OTLP log data model with plain JSON values, for
+  # destinations that speak another protocol (Loki, Splunk HEC, syslog,
+  # GELF). The SDKs parse it and format it for those protocols.
+  records @2;
 }
 
 # Aggregation temporality of the sums and histograms in a metrics batch.
@@ -5637,7 +5643,7 @@ struct ObservabilityBatch {
   encoding @1 :ObservabilityEncoding;
   # One OTLP export request (`ExportLogsServiceRequest`,
   # `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-  # `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+  # `encoding`, or a records document for `records`, already redacted. At most `maxObservabilityBatchBytes`.
   body @2 :Data;
   # Log records, spans or metric data points in `body`.
   recordCount @3 :UInt32;
