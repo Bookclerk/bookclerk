@@ -86,6 +86,20 @@ export const ThreeAxesFarFromAll: Story = {
   },
 };
 
+/**
+ * Three axes, with a book that fits one in full and the others not at
+ * all: the shape is a wedge from the inner ring, not a single line.
+ */
+export const ThreeAxesFitsOne: Story = {
+  args: {
+    axes: [
+      axis("Science Fiction & Fantasy", 0.92, 11, ["Ender's Game", "Dune", "Hyperion"]),
+      axis("Like Atomic Habits", 0, 4, ["Atomic Habits", "Deep Work"]),
+      axis("Like And Then There Were None", 0, 3, ["And Then There Were None"]),
+    ],
+  },
+};
+
 /** Two axes, too few for a radar: a row for each, the second made of the library's books. */
 export const TwoAxesAsRows: Story = {
   render: () => (

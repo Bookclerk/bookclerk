@@ -1673,7 +1673,10 @@ adds most to, named in `interest` and `interest_name`. `interests` says
 how many interests it joins, `books` counts the works of all of them,
 and its strength and confidence are the highest of theirs. The web app
 draws three or more axes as a radar and one or two as a row each, and
-says which interest of a group the book is closest to.
+says which interest of a group the book is closest to. On the radar a
+score of 0 sits on a small inner ring rather than at the centre, so a
+book that fits one axis and none of the others draws as a wedge, not a
+single line.
 
 **Score.** A book's score on an axis is its fit on
 [the axis's scale](#the-scale-of-an-axis), before the axis's strength.

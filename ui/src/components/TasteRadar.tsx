@@ -34,14 +34,26 @@ const LABEL_LINE_HEIGHT = 12;
 /** Distance from the centre to a score of 1. */
 const RADIUS = 78;
 
+/**
+ * Distance from the centre to a score of 0: the inner ring. A book that
+ * fits one axis and none of the others still draws as a shape, a wedge
+ * from the inner ring, rather than a single line from the centre.
+ */
+const INNER = 14;
+
 /** Distance from the centre to an axis label. */
 const LABEL_RADIUS = 96;
 
 /** Distance from the centre a wedge answers a pointer to: the chart's edge. */
 const REACH = HEIGHT / 2 - 2;
 
-/** The rings drawn behind the shape, as scores. */
+/** The rings drawn behind the shape, as scores, besides the inner ring of 0. */
 const RINGS = [0.25, 0.5, 0.75, 1];
+
+/** How far from the centre `score` (0 to 1) is drawn: from the inner ring out to `RADIUS`. */
+function reach(score: number): number {
+  return INNER + (RADIUS - INNER) * clamp(score);
+}
 
 /** A point `distance` from the centre toward `turn` (0 is up, 1 a full turn). */
 function point(turn: number, distance: number): [number, number] {
@@ -143,8 +155,9 @@ export interface TasteRadarChartProps {
 /**
  * The radar itself: one wedge for each axis of a person's taste (their
  * books and wishes, grouped by meaning), the filled shape reaching further
- * out where the book lands closer to that group. A fit of 0 sits at the
- * centre. A dashed outline shows how much each axis weighs in the
+ * out where the book lands closer to that group. A fit of 0 sits on the
+ * small inner ring, not at the centre, so a book that fits one group and
+ * none of the others still draws as a shape. A dashed outline shows how much each axis weighs in the
  * person's taste; it belongs to the taste, not the book, so the book need
  * not fill it to be a good match and the gap between the two is no score.
  * Pointing at a wedge, focusing it or tapping it shows that axis's tile:
@@ -162,9 +175,9 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
   const shownIndex = hovered ?? pinned ?? strongest;
   const shown = axes[Math.min(shownIndex, axes.length - 1)]!;
   const step = 1 / axes.length;
-  // A fit of 0 is the centre: nothing is drawn where nothing was found.
-  const shape = axes.map((axis, i) => point(i * step, RADIUS * clamp(axis.score)));
-  const weights = axes.map((axis, i) => point(i * step, RADIUS * clamp(axis.strength)));
+  // A fit of 0 is the inner ring, so the shape stays a shape.
+  const shape = axes.map((axis, i) => point(i * step, reach(axis.score)));
+  const weights = axes.map((axis, i) => point(i * step, reach(axis.strength)));
   return (
     <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
       <svg
@@ -173,10 +186,10 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
         role="group"
         aria-label="How close this book is to each part of your taste"
       >
-        {RINGS.map((ring) => (
+        {[0, ...RINGS].map((ring) => (
           <polygon
             key={ring}
-            points={polygon(axes.map((_, i) => point(i * step, RADIUS * ring)))}
+            points={polygon(axes.map((_, i) => point(i * step, reach(ring))))}
             className="fill-none stroke-ink/15"
             strokeWidth={1}
           />
