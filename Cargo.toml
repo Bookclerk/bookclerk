@@ -213,7 +213,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Reads which tables an observability query names (the host's fan-out);
 # the same version DataFusion parses with.
-sqlparser = { version = "0.63", default-features = false, features = ["std", "visitor"] }
+sqlparser = { version = "0.64", default-features = false, features = ["std", "visitor"] }
 toml = "1.1"
 directories = "6"
 dunce = "1"
@@ -285,7 +285,7 @@ semver = "1"
 sha2 = "0.11"
 hmac = "0.13"
 zip = { version = "9", default-features = false, features = ["deflate"] }
-walkdir = "2"
+walkdir = "3"
 # Whether two paths name one file (device + inode, or volume + file index on
 # Windows), so a local destination never copies a file onto a link to itself.
 same-file = "1"
