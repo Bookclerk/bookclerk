@@ -251,6 +251,28 @@ impl AxisScale {
             0.0
         }
     }
+
+    /// Where a book at cosine `closeness` sits on the axis's scale before
+    /// [`Self::fit`] clamps it: 0 where a fit starts, 1 as close as the
+    /// axis's own works, below 0 the further the book sits from the
+    /// axis than books that do not fit it, and above 1 closer than its
+    /// own. Drawn by the taste radar, so a book that fits one axis still
+    /// shows which of the others it leans towards; nothing is ranked by
+    /// it.
+    ///
+    /// # Returns
+    ///
+    /// The position, or 0 when it is not a finite number.
+    #[must_use]
+    pub fn position(&self, closeness: f32) -> f32 {
+        let band = (self.near - self.far).max(AXIS_MIN_BAND);
+        let position = (closeness - self.far) / band;
+        if position.is_finite() {
+            position
+        } else {
+            0.0
+        }
+    }
 }
 
 /// How well a book fits a whole taste, from its fit on each axis: its

@@ -4455,6 +4455,13 @@ export interface TasteRadarAxis {
    * that the viewer would dislike the book.
    */
   score: number;
+  /**
+   * Where the book sits on the axis's scale before `score` clamps it: 0
+   * where a fit starts, 1 as close as the axis's own works, below 0 the
+   * further it is from the axis than books that do not fit it. The radar
+   * draws the book's shape with it; nothing is ranked by it.
+   */
+  position: number;
   /** What the viewer asked of the axis, as the factor a ranking applies (0.5, 1 or 1.5). */
   importance_factor: number;
   /**

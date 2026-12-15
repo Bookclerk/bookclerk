@@ -1673,15 +1673,21 @@ adds most to, named in `interest` and `interest_name`. `interests` says
 how many interests it joins, `books` counts the works of all of them,
 and its strength and confidence are the highest of theirs. The web app
 draws three or more axes as a radar and one or two as a row each, and
-says which interest of a group the book is closest to. On the radar a
-score of 0 sits on a small inner ring rather than at the centre, so a
-book that fits one axis and none of the others draws as a wedge, not a
-single line.
+says which interest of a group the book is closest to.
 
 **Score.** A book's score on an axis is its fit on
 [the axis's scale](#the-scale-of-an-axis), before the axis's strength.
 It is read from the profile, so it is the fit a ranking gives the same
 book for the same `profile_revision`, which the answer carries.
+
+**Position.** `position` is the same point on the axis's scale before
+the score clamps it to 0 to 1 (`AxisScale::position`): 0 where a fit
+starts, 1 as close as the axis's own works, and below 0 the further
+the book sits from the axis than nine in ten of the taste's books of
+other kinds. A book that fits one axis scores 0 on the others, and its
+positions still say which of them it is nearer. A group's position is
+the highest of its interests'. The radar draws the book's shape with
+it; nothing is ranked by it.
 
 **Contribution.** What an axis adds to the book's place on the
 viewer's shelves is `contribution`: the score times the axis's pull
@@ -1715,12 +1721,13 @@ the book has little overlap with every part the chart is nearly empty,
 and a line under it says that this is how alike the book is to their
 books and wishes, not a guess at whether they would enjoy it.
 
-**Drawing.** A fit of 0 is drawn on a small inner ring, not at the
-centre, so a book that fits one part and none of the others draws as
-a wedge rather than a single line; the taste's dashed outline uses the
-same scale. Each axis answers a pointer, focus or tap over its whole
-wedge, out to the chart's edge, so an axis on the inner ring is as
-easy to reach as one at the rim. The axis names are drawn outside the
+**Drawing.** The book's shape is drawn by position, from -1.25 at the
+centre to 1 at the rim, so a book that fits one part and none of the
+others still draws as a shape leaning towards the parts it is nearer;
+a darker ring marks a position of 0, where a fit starts. The taste's
+dashed outline uses the same scale. Each axis answers a pointer, focus
+or tap over its whole wedge, out to the chart's edge, so an axis near
+the centre is as easy to reach as one at the rim. The axis names are drawn outside the
 wedges' buttons, since a long name is cut short on the chart; each
 button says the whole name.
 

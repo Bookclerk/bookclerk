@@ -154,6 +154,15 @@ pub(crate) struct RadarAxis {
     /// was found, not that the caller would dislike the book.
     #[schema(example = 0.72)]
     score: f32,
+    /// Where the book sits on the axis's scale before `score` clamps it
+    /// to 0 to 1: 0 where a fit starts, 1 as close as the axis's own
+    /// works, below 0 the further the book is from the axis than books
+    /// that do not fit it. What the radar draws the book's shape with, so
+    /// a book that fits one axis still shows which of the others it leans
+    /// towards; nothing is ranked by it. For a broad group, the highest of
+    /// its interests'.
+    #[schema(example = -0.35)]
+    position: f32,
     /// What the caller asked of the axis, as the factor a ranking applies:
     /// 0.5 for less, 1 for usual, 1.5 for more.
     #[schema(example = 1.0)]
@@ -746,7 +755,16 @@ fn grouped(
                 .filter_map(|at| profile.axes.get(*at))
                 .map(ProfileAxis::confidence)
                 .fold(0.0_f32, f32::max);
+            let position = group
+                .axes
+                .iter()
+                .filter_map(|at| interests.get(*at)?.as_ref())
+                .map(|axis| axis.position)
+                .fold(f32::NEG_INFINITY, f32::max);
             let mut axis = interests.get_mut(lead)?.take()?;
+            if position.is_finite() {
+                axis.position = position;
+            }
             // A stored group keeps its own id and name, as My Taste lists
             // it, even when it holds one interest.
             if !profile.groups.is_empty() {
@@ -815,6 +833,7 @@ fn placed(
                 interests: 1,
                 name,
                 score: fit.fit,
+                position: axis.scale().position(fit.closeness),
                 importance_factor: weighed.importance,
                 contribution: fit.fit * weighed.pull(),
                 strength: axis.strength,
@@ -1302,6 +1321,18 @@ pub(crate) mod tests {
             .iter()
             .filter(|axis| axis.name != "Cooking")
             .all(|axis| axis.score.abs() < 1e-3));
+        // Its positions keep what the scores clamp: no further fit than
+        // none, and the position of a fit inside the scale is the fit.
+        for axis in &bread.axes {
+            assert!(axis.position <= axis.score + 1e-6, "{}", axis.name);
+            if axis.score > 1e-3 && axis.score < 1.0 - 1e-3 {
+                assert!((axis.position - axis.score).abs() < 1e-5, "{}", axis.name);
+            }
+        }
+        assert!(
+            bread.axes.iter().any(|axis| axis.position < 0.0),
+            "a cooking book sits below where a fit starts on another axis"
+        );
     }
 
     /// A library with no book has no taste: a taste stored with nothing
@@ -1489,6 +1520,7 @@ pub(crate) mod tests {
             interests: 1,
             name: format!("{id} books"),
             score: contribution,
+            position: contribution,
             importance_factor: 1.0,
             contribution,
             strength: 0.5,
@@ -1528,11 +1560,13 @@ pub(crate) mod tests {
                 axes: vec![0],
             },
         ];
-        let interests = vec![
+        let mut interests = vec![
             placed_on("ax_dragons", 0.2),
             placed_on("ax_spies", 0.1),
             placed_on("ax_heists", 0.3),
         ];
+        // The spies sit nearer than the heists the book adds most to.
+        interests[1].position = 0.6;
 
         let axes = grouped(&profile, interests, &HashSet::new(), &HashMap::new());
 
@@ -1555,6 +1589,9 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(axes[1].interest_name, "ax_dragons books");
+        // A group's position is the highest of its interests'.
+        assert!((axes[0].position - 0.6).abs() < f32::EPSILON);
+        assert!((axes[1].position - 0.2).abs() < f32::EPSILON);
         assert_eq!(
             axes[0].books,
             profile.axes[1].support() + profile.axes[2].support()

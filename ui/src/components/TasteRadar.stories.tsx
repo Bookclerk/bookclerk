@@ -9,7 +9,8 @@ import { TasteAxisRows, TasteRadarChart } from "./TasteRadar";
 /**
  * An axis named `name` with `score`, made by `books` books and wishes: the
  * viewer's own unless `provenance` says the library's. Its strength grows
- * with its books unless `strength` is given.
+ * with its books unless `strength` is given. A score of 0 has the
+ * position `below` (where the book sits before clamping), else the score.
  */
 function axis(
   name: string,
@@ -18,6 +19,7 @@ function axis(
   examples: string[],
   provenance: TasteAxisProvenance = "own",
   strength: number = Math.min(1, Math.sqrt(books / 14)),
+  below: number = -0.4,
 ): TasteRadarAxis {
   return {
     id: `ax_${name}`,
@@ -25,7 +27,8 @@ function axis(
     interest_name: name,
     interests: 1,
     name,
-    score,
+    score: Math.max(score, 0),
+    position: score > 0 ? score : below,
     importance_factor: 1,
     contribution: score * (0.5 + 0.5 * strength),
     strength,
@@ -88,14 +91,22 @@ export const ThreeAxesFarFromAll: Story = {
 
 /**
  * Three axes, with a book that fits one in full and the others not at
- * all: the shape is a wedge from the inner ring, not a single line.
+ * all: its positions still lean towards the nearer of the two.
  */
 export const ThreeAxesFitsOne: Story = {
   args: {
     axes: [
       axis("Science Fiction & Fantasy", 0.92, 11, ["Ender's Game", "Dune", "Hyperion"]),
-      axis("Like Atomic Habits", 0, 4, ["Atomic Habits", "Deep Work"]),
-      axis("Like And Then There Were None", 0, 3, ["And Then There Were None"]),
+      axis("Like Atomic Habits", 0, 4, ["Atomic Habits", "Deep Work"], "own", undefined, -0.9),
+      axis(
+        "Like And Then There Were None",
+        0,
+        3,
+        ["And Then There Were None"],
+        "own",
+        undefined,
+        -0.35,
+      ),
     ],
   },
 };

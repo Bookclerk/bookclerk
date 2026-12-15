@@ -35,11 +35,12 @@ const LABEL_LINE_HEIGHT = 12;
 const RADIUS = 78;
 
 /**
- * Distance from the centre to a score of 0: the inner ring. A book that
- * fits one axis and none of the others still draws as a shape, a wedge
- * from the inner ring, rather than a single line from the centre.
+ * The position at the centre. A book's position on an axis is not clamped
+ * at 0 like its score, so a book that fits one axis still shows how far
+ * it sits from the others; anything further out than this sits at the
+ * centre. Measured positions of books of another kind reach about -1.2.
  */
-const INNER = 14;
+const LOWEST = -1.25;
 
 /** Distance from the centre to an axis label. */
 const LABEL_RADIUS = 96;
@@ -47,12 +48,12 @@ const LABEL_RADIUS = 96;
 /** Distance from the centre a wedge answers a pointer to: the chart's edge. */
 const REACH = HEIGHT / 2 - 2;
 
-/** The rings drawn behind the shape, as scores, besides the inner ring of 0. */
-const RINGS = [0.25, 0.5, 0.75, 1];
+/** The rings drawn behind the shape, as positions, besides the ring of 0 where a fit starts. */
+const RINGS = [-1, -0.5, 0.5, 1];
 
-/** How far from the centre `score` (0 to 1) is drawn: from the inner ring out to `RADIUS`. */
-function reach(score: number): number {
-  return INNER + (RADIUS - INNER) * clamp(score);
+/** How far from the centre a position is drawn: `LOWEST` at the centre, 1 at `RADIUS`. */
+function reach(position: number): number {
+  return (RADIUS * (Math.min(Math.max(position, LOWEST), 1) - LOWEST)) / (1 - LOWEST);
 }
 
 /** A point `distance` from the centre toward `turn` (0 is up, 1 a full turn). */
@@ -155,9 +156,11 @@ export interface TasteRadarChartProps {
 /**
  * The radar itself: one wedge for each axis of a person's taste (their
  * books and wishes, grouped by meaning), the filled shape reaching further
- * out where the book lands closer to that group. A fit of 0 sits on the
- * small inner ring, not at the centre, so a book that fits one group and
- * none of the others still draws as a shape. A dashed outline shows how much each axis weighs in the
+ * out where the book lands closer to that group. It is drawn by the book's
+ * position, its score before clamping: the darker ring is where a fit
+ * starts, and inside it the book sits further from that group than the
+ * viewer's books of other kinds, so a book that fits one group still
+ * draws as a shape leaning towards the others it is nearer. A dashed outline shows how much each axis weighs in the
  * person's taste; it belongs to the taste, not the book, so the book need
  * not fill it to be a good match and the gap between the two is no score.
  * Pointing at a wedge, focusing it or tapping it shows that axis's tile:
@@ -175,8 +178,8 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
   const shownIndex = hovered ?? pinned ?? strongest;
   const shown = axes[Math.min(shownIndex, axes.length - 1)]!;
   const step = 1 / axes.length;
-  // A fit of 0 is the inner ring, so the shape stays a shape.
-  const shape = axes.map((axis, i) => point(i * step, reach(axis.score)));
+  // Positions, not scores, so the shape stays a shape.
+  const shape = axes.map((axis, i) => point(i * step, reach(axis.position)));
   const weights = axes.map((axis, i) => point(i * step, reach(axis.strength)));
   return (
     <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
@@ -186,7 +189,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
         role="group"
         aria-label="How close this book is to each part of your taste"
       >
-        {[0, ...RINGS].map((ring) => (
+        {RINGS.map((ring) => (
           <polygon
             key={ring}
             points={polygon(axes.map((_, i) => point(i * step, reach(ring))))}
@@ -194,6 +197,12 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
             strokeWidth={1}
           />
         ))}
+        {/* Where a fit starts: a score of 0. */}
+        <polygon
+          points={polygon(axes.map((_, i) => point(i * step, reach(0))))}
+          className="fill-none stroke-ink/40"
+          strokeWidth={1.25}
+        />
         {axes.map((axis, i) => {
           const [x, y] = point(i * step, RADIUS);
           return (
@@ -275,7 +284,7 @@ export function TasteRadarChart({ axes }: TasteRadarChartProps) {
                 className={cn("lit", active ? "fill-teal/10" : "fill-transparent")}
                 strokeWidth={1.5}
               />
-              {axis.score > 0 ? (
+              {axis.position > LOWEST ? (
                 <circle
                   cx={dotX}
                   cy={dotY}
