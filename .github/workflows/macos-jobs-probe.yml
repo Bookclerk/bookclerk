@@ -1,0 +1,94 @@
+# TEMPORARY measurement workflow: does the macOS workspace test build
+# finish sooner with two parallel compiles instead of three? Removed before
+# any pull request from this branch leaves draft.
+name: macOS jobs probe
+
+on:
+  push:
+    branches: [claude/project-thread-bx3q27]
+    paths: [.github/workflows/macos-jobs-probe.yml]
+
+permissions:
+  contents: read
+
+# The same environment as ci.yml, so the cache key's environment digest
+# matches main's macOS `debug-tests` cache and the restore is warm.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUSTFLAGS: "-D warnings"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CI_BUILD_PLAN_LINT: "f64806193881fd7e"
+  CI_BUILD_PLAN_DEBUG: "26d41841a10828f4"
+  CI_BUILD_PLAN_RELEASE: "065d3a2b38c07a3a"
+  RUST_BACKTRACE: "1"
+  RUST_LIB_BACKTRACE: "0"
+  CARGO_TERM_QUIET: "false"
+  BOOKCLERK_SANDBOX_REQUIRE_SPAWN_ENFORCEMENT: "1"
+  CI_OS_SUITE: "1"
+
+jobs:
+  probe:
+    name: probe jobs=${{ matrix.jobs }} (${{ matrix.round }})
+    runs-on: macos-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      # Two at a time (one of each setting), so each pair meets similar
+      # runner load, and the merge queue keeps three macOS runners.
+      max-parallel: 2
+      matrix:
+        include:
+          - { round: a, jobs: "3" }
+          - { round: a, jobs: "2" }
+          - { round: b, jobs: "3" }
+          - { round: b, jobs: "2" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Read tool pins
+        id: pins
+        shell: bash
+        run: python scripts/tool_versions.py github-output >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ steps.pins.outputs.rust }}
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
+      - run: echo "BOOKCLERK_SANDBOX_REQUIRE_ENFORCEMENT=1" >> "$GITHUB_ENV"
+      - name: Cache cargo
+        uses: ./.github/actions/cargo-cache
+        with:
+          name: debug-tests
+          env-vars: RUSTFLAGS CARGO_PROFILE_DEV_DEBUG CI_BUILD_PLAN_DEBUG
+      - run: brew install capnp
+      - name: Hardware
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize || true
+          sysctl vm.swapusage; uptime
+      - name: Start sampler
+        run: |
+          nohup bash -c 'while true; do echo "$(date -u +%H:%M:%S) load=$(sysctl -n vm.loadavg) $(sysctl -n vm.swapusage) comp=$(vm_stat | awk "/occupied by compressor/ {print \$5}") swapouts=$(vm_stat | awk "/Swapouts/ {print \$2}") top=$(ps -Ao rss=,comm= -r | head -3 | awk "{print int(\$1/1024)\"M\"}" | tr "\\n" " ")"; sleep 30; done' > "$RUNNER_TEMP/samples.txt" 2>&1 &
+      # The workspace's own units are never cached, so this compiles every
+      # workspace test binary, as each pull request and queue run does.
+      - name: Build every test binary (timed)
+        env:
+          CARGO_BUILD_JOBS: ${{ matrix.jobs }}
+        run: |
+          start=$(date +%s)
+          cargo test --tests --workspace --exclude bookclerk-plugin-e2e --no-run --timings 2>&1 | grep -E 'Finished|error' || true
+          echo "build seconds: $(( $(date +%s) - start ))"
+      - name: Samples
+        if: always()
+        run: |
+          cat "$RUNNER_TEMP/samples.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: timings-jobs${{ matrix.jobs }}-${{ matrix.round }}
+          path: target/cargo-timings/cargo-timing.html
+          retention-days: 7
