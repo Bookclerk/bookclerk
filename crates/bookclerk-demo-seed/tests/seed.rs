@@ -852,3 +852,85 @@ async fn deploys_a_default_instance_on_the_node_once() {
         .unwrap();
     assert_eq!(flipped.desired, DesiredState::operator(true));
 }
+
+#[tokio::test]
+async fn the_store_gets_its_demo_settings_and_observability_turns_on() {
+    use bookclerk_demo_seed::{configure_store, STORE_SETTINGS};
+    use bookclerk_library::control_plane::{
+        default_instance_for_key, ensure_plugin_instance, import_instance_config_if_absent,
+        load_instance_config, load_observability_settings, parse_setting_text, pin_plugin_schema,
+        ConfigActor, PluginInstanceConfigV1, SchemaPin,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = fresh(dir.path()).await;
+    let key = "path:file:///opt/bookclerk/plugins/store#store";
+    // The store's real manifest, so a renamed or retyped setting fails here.
+    let manifest = bookclerk_plugin_manifest::parse(include_str!(
+        "../../bookclerk-plugins/optional/observability-store/plugin.toml"
+    ))
+    .unwrap();
+    let schema = manifest.settings_schema();
+    pin_plugin_schema(
+        &store,
+        &SchemaPin {
+            plugin_key: key,
+            manifest_id: "store",
+            package_version: "0.1.0",
+            schema: &schema,
+            families: &[],
+            node_id: "node-a",
+        },
+    )
+    .await
+    .unwrap();
+    // What enrollment writes: the default instance with an empty document.
+    let instance = ensure_plugin_instance(&store, &ConfigActor::Bootstrap, key)
+        .await
+        .unwrap();
+    import_instance_config_if_absent(
+        &store,
+        &ConfigActor::Bootstrap,
+        &instance.id,
+        &schema,
+        &PluginInstanceConfigV1::empty(),
+        "test-store-config",
+    )
+    .await
+    .unwrap();
+
+    configure_store(&store, key).await.unwrap();
+    let found = default_instance_for_key(&store, key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.id, instance.id);
+    // Each setting holds exactly the demo's value.
+    let assert_settings = |body: &PluginInstanceConfigV1| {
+        for (setting, value) in STORE_SETTINGS {
+            let expected = parse_setting_text(&schema, setting, value).unwrap();
+            assert_eq!(body.settings.get(setting), Some(&expected), "{setting}");
+        }
+    };
+    assert_settings(
+        &load_instance_config(&store, &instance.id)
+            .await
+            .unwrap()
+            .body,
+    );
+    let observability = load_observability_settings(&store)
+        .await
+        .unwrap()
+        .unwrap()
+        .body;
+    assert!(observability.enabled);
+    assert!(observability.traces.enabled);
+    assert!(observability.logs.persist && observability.traces.persist);
+    // Running it again (a reseed) changes nothing it already set.
+    configure_store(&store, key).await.unwrap();
+    assert_settings(
+        &load_instance_config(&store, &instance.id)
+            .await
+            .unwrap()
+            .body,
+    );
+}

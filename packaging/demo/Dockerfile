@@ -69,7 +69,9 @@ ARG RELEASE_CODEGEN_UNITS=1
 # --print` lists it), where every dependency is already fresh and only the
 # seed itself compiles. The storefronts, which share none of the library
 # stack, build in their own invocation; stage-plugins then only lays out
-# what was built.
+# what was built. The observability store comes along so the demo keeps its
+# own logs, traces and metrics; the seed sets it to `memory_only`, so it
+# needs no files destination and acquire still fails closed.
 RUN set -eu; \
     export CARGO_PROFILE_RELEASE_LTO="$RELEASE_LTO" \
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$RELEASE_CODEGEN_UNITS"; \
@@ -78,11 +80,12 @@ RUN set -eu; \
     platform="$(printf '%s\n' "$packages" | sed 's/^/-p /')"; \
     cargo build --release $platform -p bookclerk-demo-seed; \
     cargo build --release \
-      -p bookclerk-plugin-source-audible; \
-    cargo stage-plugins --release --skip-build --plugin audible --plugin libro --plugin chirp --plugin graphicaudio --plugin media_download \
+      -p bookclerk-plugin-source-audible \
+      -p bookclerk-plugin-observability-store; \
+    cargo stage-plugins --release --skip-build --plugin audible --plugin libro --plugin chirp --plugin graphicaudio --plugin media_download --plugin store \
     && mkdir -p /out \
     && cp -a target/plugin-artifacts/. /out/ \
-    && test "$(find /out -mindepth 2 -maxdepth 2 -name plugin.toml | wc -l)" -eq 5 \
+    && test "$(find /out -mindepth 2 -maxdepth 2 -name plugin.toml | wc -l)" -eq 6 \
     && install -m 0755 target/release/bookclerk-demo-seed /bookclerk-demo-seed
 
 FROM ${RUNTIME} AS demo-base

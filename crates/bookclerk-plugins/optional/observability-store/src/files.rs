@@ -42,7 +42,9 @@ use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use parquet::arrow::ArrowWriter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::errors::ParquetError;
+use parquet::file::metadata::RowGroupMetaData;
 use parquet::file::properties::WriterProperties;
+use parquet::file::statistics::Statistics;
 
 use crate::schema::Table;
 
@@ -526,10 +528,19 @@ pub fn declared_pages(
     budget: usize,
 ) -> Result<crate::pages::DeclaredPages, FileError> {
     let builder = ParquetRecordBatchReaderBuilder::try_new(file.clone())?;
-    crate::pages::check_pages(file, builder.metadata(), budget).map_err(FileError::Pages)
+    let every: Vec<usize> = (0..builder.metadata().num_row_groups()).collect();
+    crate::pages::check_pages(file, builder.metadata(), &every, budget).map_err(FileError::Pages)
 }
 
-/// Encodes one batch as a zstd-compressed Parquet file.
+/// Decoded bytes the store aims to keep one row group of a file under, so
+/// a query that reads a few rows of a large hour decodes only the row
+/// groups that hold them, within the smallest `query_memory_mib`.
+pub const ROW_GROUP_BYTES: usize = 2 * 1024 * 1024;
+
+/// Encodes one batch as a zstd-compressed Parquet file, in row groups of
+/// at most [`ROW_GROUP_BYTES`] of values each, measured row by row (text
+/// lengths plus fixed widths; a row larger than that gets a group of its
+/// own).
 ///
 /// # Errors
 ///
@@ -540,7 +551,20 @@ pub fn write_parquet(batch: &RecordBatch) -> Result<Vec<u8>, FileError> {
         .build();
     let mut out = Vec::new();
     let mut writer = ArrowWriter::try_new(&mut out, batch.schema(), Some(properties))?;
-    writer.write(batch)?;
+    let mut start = 0;
+    let mut group_bytes = 0usize;
+    for (row, size) in row_sizes(batch).into_iter().enumerate() {
+        if row > start && group_bytes.saturating_add(size) > ROW_GROUP_BYTES {
+            writer.write(&batch.slice(start, row - start))?;
+            writer.flush()?;
+            start = row;
+            group_bytes = 0;
+        }
+        group_bytes = group_bytes.saturating_add(size);
+    }
+    if batch.num_rows() > start {
+        writer.write(&batch.slice(start, batch.num_rows() - start))?;
+    }
     writer.close()?;
     Ok(out)
 }
@@ -576,10 +600,13 @@ pub fn read_parquet(
 }
 
 /// [`read_parquet`], keeping only the rows whose time is in `keep`
-/// (`[start, end)` in nanoseconds; `None` keeps every row). Each batch is
-/// cut to its kept rows before it counts against `budget`, so a narrow
-/// query over a file of many large rows holds only what it keeps (one
-/// batch at a time is decoded whole).
+/// (`[start, end)` in nanoseconds; `None` keeps every row). Row groups
+/// whose time statistics lie outside `keep` are not read at all, and the
+/// page check covers only the row groups read, so a narrow query over a
+/// large file decodes only the row groups that may hold its rows. Each
+/// batch is cut to its kept rows before it counts against `budget`, so
+/// the query holds only what it keeps (one batch at a time is decoded
+/// whole).
 ///
 /// # Errors
 ///
@@ -609,15 +636,26 @@ pub fn read_parquet_in(
             }
         }
     }
-    let declared =
-        crate::pages::check_pages(&bytes, builder.metadata(), *budget).map_err(FileError::Pages)?;
+    let row_groups: Vec<usize> = builder
+        .metadata()
+        .row_groups()
+        .iter()
+        .enumerate()
+        .filter(|(_, group)| keep.is_none_or(|range| may_hold(table, group, range)))
+        .map(|(index, _)| index)
+        .collect();
+    let declared = crate::pages::check_pages(&bytes, builder.metadata(), &row_groups, *budget)
+        .map_err(FileError::Pages)?;
     // Each column may repeat its whole dictionary in every row, so the
     // rows of one batch, times every dictionary together, fit the budget.
     let batch_rows = match declared.dictionary_bytes {
         0 => BATCH_ROWS,
         dictionaries => (*budget / dictionaries).clamp(1, BATCH_ROWS),
     };
-    let reader = builder.with_batch_size(batch_rows).build()?;
+    let reader = builder
+        .with_row_groups(row_groups)
+        .with_batch_size(batch_rows)
+        .build()?;
     let mut batches = Vec::new();
     for batch in reader {
         let mut batch = batch?;
@@ -637,6 +675,54 @@ pub fn read_parquet_in(
         )?);
     }
     Ok(batches)
+}
+
+/// Bytes of values each row of `batch` holds: a text or binary value's
+/// length, and a fixed-width value's width (8 bytes for any other type,
+/// which the store's tables do not have).
+fn row_sizes(batch: &RecordBatch) -> Vec<usize> {
+    let mut sizes = vec![0usize; batch.num_rows()];
+    for column in batch.columns() {
+        let width = column.data_type().primitive_width().unwrap_or(8);
+        if let Some(text) = column.as_string_opt::<i32>() {
+            for (size, value) in sizes.iter_mut().zip(text.offsets().windows(2)) {
+                let len = usize::try_from(value[1] - value[0]).unwrap_or(0);
+                *size = size.saturating_add(len);
+            }
+        } else if let Some(bytes) = column.as_binary_opt::<i32>() {
+            for (size, value) in sizes.iter_mut().zip(bytes.offsets().windows(2)) {
+                let len = usize::try_from(value[1] - value[0]).unwrap_or(0);
+                *size = size.saturating_add(len);
+            }
+        } else {
+            for size in &mut sizes {
+                *size = size.saturating_add(width);
+            }
+        }
+    }
+    sizes
+}
+
+/// Whether row group `group` of a `table` file may hold rows whose time
+/// is in `[start, end)`: `false` only when its time column's statistics
+/// say every row lies outside. A file whose statistics are missing (or
+/// lie) is read and filtered row by row as before; a lie can only hide
+/// that file's own rows from a query.
+fn may_hold(table: Table, group: &RowGroupMetaData, (start, end): (i64, i64)) -> bool {
+    let Some(column) = group
+        .columns()
+        .iter()
+        .find(|column| column.column_path().string() == table.time_column())
+    else {
+        return true;
+    };
+    let Some(Statistics::Int64(stats)) = column.statistics() else {
+        return true;
+    };
+    match (stats.min_opt(), stats.max_opt()) {
+        (Some(&min), Some(&max)) => max >= start && min < end,
+        _ => true,
+    }
 }
 
 /// Whether a column chunk lies inside a file of `file_len` bytes.
