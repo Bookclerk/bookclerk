@@ -791,8 +791,8 @@ only that. The others check:
   entries are objects, no object writes a key twice, no unknown key
   appears, rates lie in 0 to 1, levels and redaction modes are known
   words, the metrics interval lies in 10 to 3600 seconds, each signal
-  routes to at most 16 names and the destinations table holds at most 64
-  entries. An accepted document reads the same values the oracle reads,
+  (tail consumers, `{"service": name}` objects, included) routes to at
+  most 16 names and the destinations table holds at most 64 entries. An accepted document reads the same values the oracle reads,
   round-trips through serialisation, and passes the routing check against
   a fixed set of installed destinations exactly when every route names one
   instance that carries the signal. The shared oracle is
