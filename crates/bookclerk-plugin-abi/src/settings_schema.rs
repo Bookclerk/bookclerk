@@ -487,7 +487,8 @@ impl SettingsSchema {
             return Err(format!("at most {MAX_SETTINGS} settings may be declared"));
         }
         let mut seen = std::collections::HashSet::new();
-        let mut account_setting: Option<&str> = None;
+        // Key of the first `type = "account"` entry, to name it when a second one appears.
+        let mut first_picker: Option<&str> = None;
         for spec in &self.settings {
             let key = &spec.key;
             if !is_valid_setting_key(key) {
@@ -502,12 +503,12 @@ impl SettingsSchema {
             spec.validate_columns()?;
             spec.validate_network()?;
             if spec.kind == SettingKind::Account {
-                if let Some(first) = account_setting {
+                if let Some(first) = first_picker {
                     return Err(format!(
                         "account setting `{key}` duplicates `{first}`: declare at most one"
                     ));
                 }
-                account_setting = Some(key);
+                first_picker = Some(key);
                 if spec.default.is_some() {
                     return Err(format!("account setting `{key}` may not declare a default"));
                 }
