@@ -9,7 +9,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     batch_exists, batch_members, cancel_batch, create_upload_batch, delete_finished_before,
     final_batches_on, first_active_owner, idle_upload_batches, load_batch,
     load_or_create_node_identity, mark_committed, parse_upload_manifest, parse_upload_offset,

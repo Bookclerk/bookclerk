@@ -1064,7 +1064,7 @@ pub fn guest_reservation(
     manifest: &bookclerk_plugin_manifest::PluginManifest,
     grant: Option<&PluginGrant>,
     jail: &bookclerk_config::PluginsJailConfig,
-) -> bookclerk_library::control_plane::GuestReservation {
+) -> bookclerk_control_plane::GuestReservation {
     use crate::consent::{effective_cpu_rate_percent, effective_memory_mib};
 
     let isolate = manifest.runtime == PluginRuntimeKind::Workerd;
@@ -1085,15 +1085,15 @@ pub fn guest_reservation(
         cpu_rate_percent: Some(cpu_rate),
     };
     apply_global_jail_resource_overrides(&mut limits, jail, runtime);
-    bookclerk_library::control_plane::GuestReservation {
+    bookclerk_control_plane::GuestReservation {
         memory_bytes: limits
             .memory_bytes
             .and_then(|bytes| i64::try_from(bytes).ok())
-            .unwrap_or(bookclerk_library::control_plane::DEFAULT_GUEST_MEMORY_BYTES),
+            .unwrap_or(bookclerk_control_plane::DEFAULT_GUEST_MEMORY_BYTES),
         cpu_millicores: limits
             .cpu_rate_percent
             .map(|percent| i64::from(percent).saturating_mul(10))
-            .unwrap_or(bookclerk_library::control_plane::DEFAULT_GUEST_CPU_MILLICORES),
+            .unwrap_or(bookclerk_control_plane::DEFAULT_GUEST_CPU_MILLICORES),
     }
 }
 

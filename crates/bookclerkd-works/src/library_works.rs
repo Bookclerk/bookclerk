@@ -836,10 +836,10 @@ pub async fn caller_scope(
         None => None,
     };
     match user {
-        Some(user) => bookclerk_library::control_plane::work_scope_for_user(library, &user)
+        Some(user) => bookclerk_control_plane::work_scope_for_user(library, &user)
             .await
             .map_err(|err| read_failed(route, &err)),
-        None => bookclerk_library::control_plane::default_work_scope(library)
+        None => bookclerk_control_plane::default_work_scope(library)
             .await
             .map_err(|err| read_failed(route, &err)),
     }

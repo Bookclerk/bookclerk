@@ -17,7 +17,7 @@ use anyhow::{anyhow, bail};
 use bookclerk_acquire::{storage_key_with_contexts, NamingContext};
 use bookclerk_archive::{ArchiveFormat, EntryPath, Limits, RefusalReason, StopReason, SNIFF_BYTES};
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     add_expanded_members, batch_members, finish_batch, load_batch, load_or_create_node_identity,
     patron_holding_id, record_ingest_acquired, set_member_outcomes, start_batch, ExpandedEntry,
     IngestBatch, IngestBatchId, IngestMember, IngestSource, IngestState, MemberOutcome,

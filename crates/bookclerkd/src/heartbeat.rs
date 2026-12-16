@@ -36,7 +36,7 @@
 use std::sync::Arc;
 use tracing::Instrument as _;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_cache_settings_cached, load_node, load_node_runtime_cached, load_or_create_node_identity,
     record_node_heartbeat, NodeRuntimeSettingsV1, NodeSampler, NodeStatus, NODE_HEARTBEAT_INTERVAL,
 };
@@ -178,7 +178,7 @@ async fn refuse_removed_node(library: &LibraryStore, node_id: &str) -> anyhow::R
 async fn record_removable_heartbeat(
     library: &LibraryStore,
     node_id: &str,
-    heartbeat: &bookclerk_library::control_plane::NodeHeartbeat,
+    heartbeat: &bookclerk_control_plane::NodeHeartbeat,
 ) -> anyhow::Result<NodeStatus> {
     match record_node_heartbeat(library, node_id, heartbeat).await {
         Ok(recorded) => Ok(recorded),
@@ -219,7 +219,7 @@ pub(crate) async fn cache_limits(
 
 #[cfg(test)]
 mod tests {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         update_cache_settings, update_node_runtime, ConfigActor, DEFAULT_CACHE_BUDGET_BYTES,
     };
 
@@ -239,7 +239,7 @@ mod tests {
             .expect("schema");
         let store = LibraryStore::from_connection(db);
         let files = tempfile::tempdir().expect("files");
-        let session = bookclerk_library::control_plane::bootstrap_control_plane(
+        let session = bookclerk_control_plane::bootstrap_control_plane(
             &store,
             files.path(),
             &files.path().join("cache"),
@@ -278,7 +278,7 @@ mod tests {
             .expect_err("a removed node's beat is refused");
         assert!(err.to_string().contains("removed"), "{err}");
         assert!(
-            bookclerk_library::control_plane::load_node_status(&store, &node_id)
+            bookclerk_control_plane::load_node_status(&store, &node_id)
                 .await
                 .expect("status")
                 .is_none(),

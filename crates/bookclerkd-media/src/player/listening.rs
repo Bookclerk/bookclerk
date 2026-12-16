@@ -17,7 +17,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_or_create_node_identity, plan_playback, user_may, LiveTopic, MemberControl, PlaybackPlan,
 };
 use bookclerk_library::{

@@ -11,7 +11,6 @@ use sea_orm::{
 use uuid::Uuid;
 
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
-use crate::control_plane::{bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 use crate::entities::{edition_acquisitions, job_temp_paths, jobs};
 use crate::error::{LibraryError, Result};
 use crate::models::{
@@ -19,6 +18,7 @@ use crate::models::{
     JobClaimPage, JobFence, JobKind, JobPayload, JobRecord, JobResourceClass, JobState,
     JobTempPath, JobTrigger, JOB_PAYLOAD_VERSION,
 };
+use crate::store_support::{bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 
 impl LibraryStore {
     /// When the next waiting job of `resource_class` comes due: the
@@ -2292,7 +2292,7 @@ impl JobClaimWrite<'_> {
     ///
     /// Returns [`LibraryError`] when the batch fails.
     async fn run(&self, store: &LibraryStore) -> Result<u64> {
-        use crate::control_plane::batch::{exec, int, request, rows_affected, text};
+        use crate::store_support::batch::{exec, int, request, rows_affected, text};
         let mut sets = String::from(
             "state = 'running', attempt_count = ?, lease_owner = ?, lease_expires_at = ?, \
              lease_generation = ?, started_at = ?, updated_at = ?, error_kind = NULL, \
@@ -2323,7 +2323,7 @@ impl JobClaimWrite<'_> {
         );
         let statements = vec![
             claim,
-            crate::control_plane::bump_if_stamped(LiveTopic::Jobs, self.now)?,
+            crate::store_support::bump_if_stamped(LiveTopic::Jobs, self.now)?,
         ];
         let reply = store
             .execute_host_batch_with(

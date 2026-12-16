@@ -25,7 +25,7 @@
 
 use std::collections::BTreeSet;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     parse_default_controls_patch, parse_user_controls_patch, ControlChanges, ControlOverrides,
     MemberControl,
 };

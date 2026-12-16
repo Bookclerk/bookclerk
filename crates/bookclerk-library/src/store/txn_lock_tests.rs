@@ -391,7 +391,7 @@ async fn postgres_concurrent_last_owner_demotions_keep_one_owner() {
 #[tokio::test]
 #[ignore = "requires BOOKCLERK_TEST_POSTGRES_URL and a disposable Postgres"]
 async fn postgres_a_batch_waits_for_a_transaction_holding_its_lock() {
-    use crate::control_plane::batch::{exec, request, text};
+    use crate::store_support::batch::{exec, request, text};
     let store = planned_store().await;
     let lock = crate::sql_plan::job_queue_lock();
     #[allow(clippy::disallowed_methods)]

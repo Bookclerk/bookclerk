@@ -22,11 +22,11 @@ use super::playback::{
 use super::user_title_state::{title_state_edit_statements_at, FieldEdit, UserStateEdit};
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
-use crate::control_plane::batch;
 use crate::entities::{
     playback_progress, store_personal_baseline, store_personal_sync, user_reviews, user_title_state,
 };
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 
 /// Titles read per page of [`LibraryStore::personal_sync_titles`].
 const TITLES_PAGE: u32 = 200;

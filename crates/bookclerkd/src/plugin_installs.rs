@@ -15,7 +15,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     activate_version, approve_version_grant, clear_install, list_installs,
     list_plugin_instances_for_key, list_versions, load_install, load_or_create_node_identity,
     load_plugin_schema, load_version, undeploy_instance, ConfigActor, PluginInstall, PluginVersion,
@@ -674,7 +674,7 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use axum::routing::{get, post, put};
     use bookclerk_config::Config;
-    use bookclerk_library::control_plane::{bootstrap_control_plane, load_active_version};
+    use bookclerk_control_plane::{bootstrap_control_plane, load_active_version};
     use http_body_util::BodyExt;
     use serde_json::{json, Value};
     use tower::ServiceExt;

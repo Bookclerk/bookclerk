@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     activate_version, approve_version_grant, clear_install, list_installs,
     list_plugin_instances_for_key, list_plugin_schemas, list_versions, load_active_version,
     load_version, undeploy_instance, ConfigActor, PluginVersion,

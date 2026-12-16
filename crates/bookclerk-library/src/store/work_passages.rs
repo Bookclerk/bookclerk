@@ -19,9 +19,9 @@ use super::keyset::{read_keyset_limit, KeyOrder};
 use super::library_model::find_chunked;
 use super::vectors::{VectorSpace, VECTOR_KIND_NARRATIVE};
 use super::LibraryStore;
-use crate::control_plane::{batch, identifiers_of};
 use crate::entities::{expressions, work_passages, works};
 use crate::error::Result;
+use crate::store_support::{batch, identifiers_of};
 use bookclerk_node_proto::LookupIdentifier;
 use bookclerk_plugin_abi::TypedDbStatement;
 

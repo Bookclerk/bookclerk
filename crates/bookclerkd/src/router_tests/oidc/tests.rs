@@ -273,7 +273,7 @@ fn abs_oidc_sync() -> PluginOidcSync {
 /// document, pinning a minimal schema first: that document is where the
 /// OIDC sync reads the server origin from.
 async fn set_abs_base_url(library: &bookclerk_library::LibraryStore, base_url: &str) {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         ensure_plugin_instance, import_instance_config_if_absent, load_instance_config,
         pin_plugin_schema, replace_instance_config, set_setting, ConfigActor,
         PluginInstanceConfigV1, SchemaPin, SettingValue,

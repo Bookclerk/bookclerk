@@ -176,7 +176,7 @@ impl LibraryStore {
         }
         self.ensure_scope_keys(query.scope.as_ref()).await?;
         let matches = matching_facet_query(query, facet, text);
-        let values = crate::control_plane::read_shrinking_with_tail(
+        let values = crate::store_support::paging::read_shrinking_with_tail(
             self.result_row_cap(),
             Some(limit),
             |_, previous: Option<&Group>, size| {
@@ -621,8 +621,8 @@ impl LibraryStore {
             return Ok((Vec::new(), total));
         }
         let select = select.order_by_desc(S::StartedAt).order_by_desc(S::Id);
-        let page = u64::try_from(crate::control_plane::result_page(self)).unwrap_or(1);
-        let rows = crate::control_plane::read_shrinking(page, Some(limit), |at, n| {
+        let page = u64::try_from(crate::store_support::paging::result_page(self)).unwrap_or(1);
+        let rows = crate::store_support::paging::read_shrinking(page, Some(limit), |at, n| {
             let select = select.clone();
             async move {
                 select
@@ -651,11 +651,13 @@ impl LibraryStore {
         let select = bookmarks::Entity::find()
             .filter(bookmarks::Column::UserId.eq(user_id))
             .order_by_asc(bookmarks::Column::CreatedAt);
-        Ok(crate::control_plane::read_paged(self, select, Some(cap))
-            .await?
-            .into_iter()
-            .map(super::playback::map_bookmark)
-            .collect())
+        Ok(
+            crate::store_support::paging::read_paged(self, select, Some(cap))
+                .await?
+                .into_iter()
+                .map(super::playback::map_bookmark)
+                .collect(),
+        )
     }
 }
 

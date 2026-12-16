@@ -15,12 +15,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bookclerk_config::Config;
-use bookclerk_integrations::IntegrationRegistry;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     bootstrap_control_plane, default_instance_for_key, list_present_deployments_for_node,
     load_plugin_instance, overlay_core_documents, ControlPlaneSession, PluginDeployment,
     PluginInstance,
 };
+use bookclerk_integrations::IntegrationRegistry;
 use bookclerk_library::LibraryStore;
 use bookclerk_source::SourceRegistry;
 

@@ -23,7 +23,6 @@ use sea_orm::{
 use uuid::Uuid;
 
 use crate::atomic_txn::AtomicTxnBackend;
-use crate::control_plane::{batch, Bump, LiveTopic};
 use crate::entities::{
     account_links, accounts, claim_tickets, encrypted_secrets, ignored_titles, library_work_rows,
     listening_progress, oidc_auth_codes, oidc_clients, oidc_refresh_tokens, oidc_rp_states,
@@ -38,6 +37,7 @@ use crate::models::{
     StoredPasskey, TasteChart, TitleRequestRecord, TitleRequestSourceRecord, UserPreferences,
     UserRecord, UserRole, UserStatus,
 };
+use crate::store_support::{batch, Bump, LiveTopic};
 use crate::wishlist_merge::apply_merged_sources;
 use library_model::{holding_from_book, listing_from_book, WorkEnrichment};
 
@@ -80,8 +80,9 @@ pub struct LibraryStore {
     /// A gap (another node, scope change or eviction) requires a fresh page.
     browse_changes: Arc<std::sync::Mutex<library_index::BrowseHistory>>,
     /// Latest transitive merge of linked books, shared by this open store and its clones.
-    pub(crate) window_snapshot:
-        Arc<tokio::sync::Mutex<Option<Arc<crate::control_plane::WindowSnapshot>>>>,
+    #[doc(hidden)]
+    pub window_snapshot:
+        Arc<tokio::sync::Mutex<Option<Arc<crate::store_support::window_snapshot::WindowSnapshot>>>>,
     /// Where the last bounded delivery-expiry scan stopped, as the
     /// `(created_at, id)` of the last delivery it examined. The next scan
     /// resumes after it, so deliveries that cannot expire yet do not keep a
@@ -142,8 +143,9 @@ impl LibraryStore {
     ///
     /// The SDK infers sqlite vs postgres from the opened connection. Production
     /// plugin-host must not call this — leftover SQL stays canonical on the proxy.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
+    #[doc(hidden)]
     pub fn with_in_process_sql(mut self) -> Self {
         self.sql_exec = bookclerk_db_exec::SqlExecTarget::InProcess;
         self
@@ -151,7 +153,8 @@ impl LibraryStore {
 
     /// True when leftover SQL is physically lowered on this store's connection.
     #[must_use]
-    pub(crate) fn leftover_in_process(&self) -> bool {
+    #[doc(hidden)]
+    pub fn leftover_in_process(&self) -> bool {
         self.sql_exec.lowers()
     }
 
@@ -2746,7 +2749,7 @@ impl LibraryStore {
     /// disabled.
     ///
     /// A copy download asks this on every request
-    /// ([`crate::control_plane::authorize_copy`]); it does not keep the
+    /// (`bookclerk_control_plane::authorize_copy`); it does not keep the
     /// card signed in, which only the card's own use does
     /// ([`Self::get_clerk_session_identity`]).
     ///
@@ -3520,7 +3523,7 @@ impl LibraryStore {
                 vec![batch::int(user_id), batch::int(user_id)],
             ));
         }
-        statements.push(crate::control_plane::bump_if_any(
+        statements.push(crate::store_support::bump_if_any(
             LiveTopic::Users,
             batch::query(
                 "SELECT 1 FROM users WHERE id = ?",
@@ -4863,9 +4866,9 @@ impl LibraryStore {
             &now,
         )
         .into_iter()
-        .map(|(sql, binds)| crate::control_plane::batch::exec(&sql, binds))
+        .map(|(sql, binds)| crate::store_support::batch::exec(&sql, binds))
         .collect();
-        self.execute_host_batch(crate::control_plane::batch::request(
+        self.execute_host_batch(crate::store_support::batch::request(
             &format!("pdf-status-{}", Uuid::new_v4()),
             statements,
         ))
@@ -7336,7 +7339,8 @@ fn now_str() -> String {
 /// The caller's W3C `traceparent` as the text a `trace_parent` column keeps
 /// (empty outside any trace), so a queued job, event or delivery continues
 /// the trace of the code that wrote it.
-pub(crate) fn current_trace_parent() -> String {
+#[doc(hidden)]
+pub fn current_trace_parent() -> String {
     bookclerk_config::trace_context::TraceParent::to_stored(
         bookclerk_config::trace_context::current_traceparent().as_ref(),
     )
@@ -7888,7 +7892,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns an error when typecheck, transport, or the engine rejects the batch.
-    pub(crate) async fn execute_host_batch(
+    #[doc(hidden)]
+    pub async fn execute_host_batch(
         &self,
         req: bookclerk_plugin_abi::ExecuteRequest,
     ) -> Result<bookclerk_plugin_abi::ExecuteReply> {
@@ -7903,7 +7908,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns an error when typecheck, transport, or the engine rejects the batch.
-    pub(crate) async fn execute_host_batch_limited(
+    #[doc(hidden)]
+    pub async fn execute_host_batch_limited(
         &self,
         req: bookclerk_plugin_abi::ExecuteRequest,
         max_result_rows: u32,
@@ -7962,11 +7968,13 @@ impl LibraryStore {
 }
 
 pub(crate) mod account_mail;
-pub(crate) mod acquire_state_sql;
+#[doc(hidden)]
+pub mod acquire_state_sql;
 pub(crate) mod acquire_title;
 pub(crate) mod acquired_keys;
 pub(crate) mod catalog_intake;
-pub(crate) mod catalog_listings;
+#[doc(hidden)]
+pub mod catalog_listings;
 pub(crate) mod chapters;
 pub(crate) mod chapters_request;
 pub(crate) mod destination_objects;
@@ -7975,13 +7983,18 @@ pub(crate) mod edition_copies;
 pub(crate) mod edition_enrichment;
 pub(crate) mod edition_files;
 pub(crate) mod entity_pages;
-pub(crate) mod event_outbox;
+#[doc(hidden)]
+pub mod event_outbox;
 mod follow_request;
 pub(crate) mod follows;
-pub(crate) mod holdings;
-pub(crate) mod keyset;
-pub(crate) mod library_index;
-pub(crate) mod library_model;
+#[doc(hidden)]
+pub mod holdings;
+#[doc(hidden)]
+pub mod keyset;
+#[doc(hidden)]
+pub mod library_index;
+#[doc(hidden)]
+pub mod library_model;
 pub(crate) mod listening;
 pub(crate) mod listing_reads;
 pub(crate) mod notifications;
@@ -8009,7 +8022,8 @@ pub(crate) mod store_entities;
 pub(crate) mod store_feeds;
 pub(crate) mod store_personal;
 pub(crate) mod taste_choices;
-pub(crate) mod taste_inputs;
+#[doc(hidden)]
+pub mod taste_inputs;
 mod taste_request;
 pub(crate) mod taste_rows;
 pub(crate) mod taste_titles;
@@ -8022,7 +8036,8 @@ pub(crate) mod work_search;
 pub(crate) mod work_split;
 pub(crate) mod work_tags;
 pub(crate) mod work_texts;
-pub(crate) mod write_batches;
+#[doc(hidden)]
+pub mod write_batches;
 pub use acquire_title::{AcquireTitle, AcquireTitlePage};
 pub use destination_objects::{
     ChangedObject, DestinationFeed, FeedState, LostCopies, SeenObject, OBJECT_TOMBSTONE_DAYS,

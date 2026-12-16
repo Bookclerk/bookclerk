@@ -63,7 +63,7 @@ impl<'de> Deserialize<'de> for ChapterEditEntry {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let fields: ChapterEditEntryFields = crate::control_plane::from_object(
+        let fields: ChapterEditEntryFields = crate::store_support::json::from_object(
             deserializer,
             "a JSON object with title and start_ms",
         )?;
@@ -102,7 +102,7 @@ impl<'de> Deserialize<'de> for ChapterEditBody {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let fields: ChapterEditFields =
-            crate::control_plane::from_object(deserializer, "a JSON object with chapters")?;
+            crate::store_support::json::from_object(deserializer, "a JSON object with chapters")?;
         Ok(Self {
             chapters: fields.chapters,
         })
@@ -187,8 +187,10 @@ impl<'de> Deserialize<'de> for ChapterPinBody {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let fields: ChapterPinFields =
-            crate::control_plane::from_object(deserializer, "a JSON object with source_kind")?;
+        let fields: ChapterPinFields = crate::store_support::json::from_object(
+            deserializer,
+            "a JSON object with source_kind",
+        )?;
         Ok(Self {
             source_kind: fields.source_kind,
             source_id: fields.source_id,

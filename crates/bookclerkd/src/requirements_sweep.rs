@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument as _;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     acquire_lease, load_or_create_node_identity, sweep_job_requirements, RequirementsSweepReport,
     REQUIREMENTS_GRACE, REQUIREMENTS_SWEEP_LEASE, REQUIREMENTS_SWEEP_LEASE_TTL,
 };
@@ -174,7 +174,7 @@ mod tests {
     use std::time::Duration;
 
     use bookclerk_config::Config;
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         acquire_lease, bootstrap_control_plane, create_plugin_instance, ensure_plugin_deployment,
         load_deployment_for_node, release_lease, replace_plugin_deployment, ConfigActor,
         DesiredState, REQUIREMENTS_SWEEP_LEASE,

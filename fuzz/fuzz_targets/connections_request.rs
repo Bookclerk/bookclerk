@@ -1,5 +1,5 @@
 //! Coverage-guided checks of a branch's store-connection requests
-//! (`bookclerk-library::control_plane::parse_add_connections_request` and
+//! (`bookclerk-control-plane::parse_add_connections_request` and
 //! `parse_disconnect_request`): the bodies of
 //! `POST /api/config/join/connections` and
 //! `POST /api/config/join/connections/disconnect`. The oracle in

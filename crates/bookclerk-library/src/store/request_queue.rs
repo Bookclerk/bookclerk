@@ -17,9 +17,9 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use super::discover::DISCOVER_READ_PAGE;
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
-use crate::control_plane::batch;
 use crate::entities::discover_request_queue;
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 
 /// Most taste reasons one stored row keeps, so a row stays small whatever
 /// the ranking explains.

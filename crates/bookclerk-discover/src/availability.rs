@@ -2,7 +2,7 @@
 //! a catalog lookup for a work, shown on Discover cards and search hits.
 //!
 //! Branch answers are `branch:<node>` listings in the shared listing pool
-//! (see `bookclerk_library::control_plane::branch_offers_for_works`). They
+//! (see `bookclerk_control_plane::branch_offers_for_works`). They
 //! hang off an edition the library already has, so a card or hit is matched
 //! to them through its work: the card's own work id, or the work of a store
 //! listing the pool holds for one of its store editions. Titles are never
@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use bookclerk_library::control_plane::{branch_offers_for_works, works_of_listings, BranchOffer};
+use bookclerk_control_plane::{branch_offers_for_works, works_of_listings, BranchOffer};
 use bookclerk_library::LibraryStore;
 
 use crate::catalog_search::CatalogSearchHit;

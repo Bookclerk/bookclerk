@@ -845,7 +845,7 @@ pub struct SessionServices {
     /// binding. The session hands the binding out only when the manifest
     /// declares `[[webhooks]]`, the covering grant has the `webhooks` token
     /// and the library store is attached; `None` never exposes `WEBHOOKS`.
-    pub webhooks: Option<bookclerk_library::control_plane::PluginInstanceId>,
+    pub webhooks: Option<bookclerk_control_plane::PluginInstanceId>,
     /// The node's storage destinations, behind `[[buckets]]` bindings.
     ///
     /// The session hands a binding out only when the manifest declares it,

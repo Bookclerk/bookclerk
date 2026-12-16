@@ -29,13 +29,13 @@ use super::catalog_listings::cell_room;
 use super::keyset::{read_keyset_limit, KeyOrder};
 use super::library_model::{find_chunked, find_chunked_paged, find_chunked_paged_by};
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{
     catalog_fill_calls, contributor_identifiers, contributors, credits, editions, expressions,
     holdings, listing_relations, series, series_entries, series_identifiers, store_entities,
     store_listings, title_request_sources, title_requests,
 };
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 use crate::RequestStatus;
 
 /// Trimmed store prose cut to `room` bytes at a character boundary; blank
@@ -339,7 +339,7 @@ impl LibraryStore {
             )
         };
         let fits = |part: &[StoreEntityKey]| {
-            crate::control_plane::sea_exec(&insert(part))
+            crate::store_support::sea_exec(&insert(part))
                 .map_or(true, |stmt| self.admits_read(&stmt))
         };
         for chunk in super::holdings::fitting_chunks(&keys, self.wide_lookup_chunk() / 6, fits) {

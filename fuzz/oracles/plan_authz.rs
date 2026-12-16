@@ -2,7 +2,7 @@
 //! corpus replay test (`docs/adr/untrusted-input-fuzzing.md`).
 //!
 //! The boundary is the scan and acquire planners
-//! (`bookclerk_library::control_plane::plan_scan` / `plan_acquire`) acting
+//! (`bookclerk_control_plane::plan_scan` / `plan_acquire`) acting
 //! for a Member: the request body a signed-in Member sends to
 //! `POST /api/library/scan` or `POST /api/library/acquire`, or a scan their
 //! Host asks for. The input decodes into a small library (store accounts on
@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     create_plugin_instance, plan_acquire, plan_scan, ConfigActor, ScanRequester,
 };
 use bookclerk_library::{LibraryError, LibraryStore, NewBook, UserRole};

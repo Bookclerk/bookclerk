@@ -11,9 +11,9 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::keyset::read_keyset;
 use super::{parse_dt, LibraryStore};
-use crate::control_plane::batch;
 use crate::entities::{store_feed_lists, store_feeds};
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 
 /// One feed a storefront publishes in one marketplace.
 #[derive(Debug, Clone, PartialEq, Eq)]

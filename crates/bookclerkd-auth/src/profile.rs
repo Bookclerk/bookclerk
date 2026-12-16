@@ -477,7 +477,7 @@ async fn catalog_listing_view(
     user_id: i64,
     listed: bool,
 ) -> Result<CatalogListingView, StatusCode> {
-    let always_listed = bookclerk_library::control_plane::catalog_listing_always(library, user_id)
+    let always_listed = bookclerk_control_plane::catalog_listing_always(library, user_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(CatalogListingView {
@@ -489,7 +489,7 @@ async fn catalog_listing_view(
 
 /// The number of libraries this install is currently a branch of.
 async fn active_libraries(library: &bookclerk_library::LibraryStore) -> Result<u32, StatusCode> {
-    let links = bookclerk_library::control_plane::list_library_links(library)
+    let links = bookclerk_control_plane::list_library_links(library)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(u32::try_from(links.iter().filter(|l| l.state == "active").count()).unwrap_or(u32::MAX))
@@ -514,7 +514,7 @@ pub async fn get_catalog_listing(
 ) -> Result<Json<CatalogListingView>, auth::CallerRefusal> {
     let user_id = require_self_user_id(&state, &headers).await?;
     let library = state.library_snapshot().await;
-    let opted_out = bookclerk_library::control_plane::catalog_listing_opted_out(&library, user_id)
+    let opted_out = bookclerk_control_plane::catalog_listing_opted_out(&library, user_id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(
@@ -543,7 +543,7 @@ pub async fn put_catalog_listing(
 ) -> Result<Json<CatalogListingView>, auth::CallerRefusal> {
     let user_id = require_self_user_id(&state, &headers).await?;
     let library = state.library_snapshot().await;
-    bookclerk_library::control_plane::set_catalog_listing_opt_out(&library, user_id, !body.listed)
+    bookclerk_control_plane::set_catalog_listing_opt_out(&library, user_id, !body.listed)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let _ = library

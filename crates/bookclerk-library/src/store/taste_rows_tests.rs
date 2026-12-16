@@ -4,11 +4,11 @@
 use sea_orm::EntityTrait;
 
 use super::TASTE_ROWS_LAYOUT_KEY;
-use crate::control_plane::batch;
-use crate::control_plane::LiveTopic;
 use crate::entities::{taste_work_row_parts, taste_work_rows};
 use crate::store::holdings::HoldingSelection;
 use crate::store::{LibraryStore, NewBook};
+use crate::store_support::batch;
+use crate::store_support::LiveTopic;
 use crate::test_support::{uncapped, Profile};
 
 /// A store under the kit with `profile`'s capability advertisement,

@@ -27,7 +27,7 @@ reviews:
       instructions: >-
         Security surface (secrets). Apply the Review guidelines in AGENTS.md as
         blocking.
-    - path: "crates/bookclerk-library/src/{control_plane/secret,entities/encrypted_secrets}.rs"
+    - path: "crates/bookclerk-library/src/entities/encrypted_secrets.rs"
       instructions: >-
         Security surface (secrets). Apply the Review guidelines in AGENTS.md as
         blocking.

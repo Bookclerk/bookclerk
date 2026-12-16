@@ -14,9 +14,9 @@ use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::{parse_dt, parse_dt_opt, LibraryStore};
-use crate::control_plane::batch;
 use crate::entities::account_scan_state;
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 
 /// Longest time since the last complete pass before the host asks for a full
 /// pass again, so a store whose deltas miss edits or removals is corrected.

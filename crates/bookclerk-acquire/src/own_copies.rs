@@ -15,7 +15,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use bookclerk_library::control_plane::{stored_copy_files, StoredCopyFile};
+use bookclerk_control_plane::{stored_copy_files, StoredCopyFile};
 use bookclerk_library::{FileProbe, FileRole, LibraryStore};
 use bookclerk_storage::StorageBackend;
 

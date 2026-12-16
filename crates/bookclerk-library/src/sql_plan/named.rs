@@ -18,7 +18,7 @@ use crate::atomic_ops::DbAtomicResult;
 use serde_json::json;
 
 use super::{AtomicSelection, CompiledAtomic};
-use crate::control_plane::{bump, bump_if_any, bump_if_stamped, LiveTopic};
+use crate::store_support::{bump, bump_if_any, bump_if_stamped, LiveTopic};
 
 /// One statement in a planned batch (SQL, binds, and structural kind).
 #[derive(Clone, Debug)]

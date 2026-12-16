@@ -13,7 +13,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::Stdio;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_library_link_keys, load_remote_plugin_consent, record_library_link,
     record_remote_plugin_request, LibraryLinkKeys, NewLibraryLink, RemoteArtifactRef,
 };
@@ -243,7 +243,7 @@ async fn list_approve_revoke_and_leave() {
         &[],
     ));
     assert_eq!(left["library"]["state"], "left");
-    let link = bookclerk_library::control_plane::load_library_link(&store, LIBRARY)
+    let link = bookclerk_control_plane::load_library_link(&store, LIBRARY)
         .await
         .unwrap()
         .unwrap();
@@ -371,7 +371,7 @@ async fn join_takes_the_link_only_from_stdin_and_refuses_a_non_link() {
     assert!(!stdout(&bad).contains(secret));
 
     let store = open_store(files).await;
-    assert!(bookclerk_library::control_plane::list_library_links(&store)
+    assert!(bookclerk_control_plane::list_library_links(&store)
         .await
         .unwrap()
         .is_empty());

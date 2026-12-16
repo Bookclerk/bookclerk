@@ -576,7 +576,7 @@ pub(crate) async fn take_offered_copy(
     if title.status == bookclerk_library::AcquireStatus::Acquired {
         return Err(TakeRefused::EditionAcquired);
     }
-    let Some(session) = bookclerk_library::control_plane::load_upload(library, upload_id)
+    let Some(session) = bookclerk_control_plane::load_upload(library, upload_id)
         .await
         .map_err(|err| fail("could not read the offer's upload", &err))?
         .filter(|session| session.state == "open")
@@ -594,7 +594,7 @@ pub(crate) async fn take_offered_copy(
     }
     // The fence checked at the commit may have lapsed while this take
     // waited: nothing is written under a lost fence.
-    let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
+    let live = bookclerk_control_plane::upload_fence_live(library, &session)
         .await
         .map_err(|err| fail("could not check the offer's fence", &err))?;
     if !live {
@@ -628,12 +628,10 @@ pub(crate) async fn take_offered_copy(
         .iter()
         .map(|dest| dest.id.as_str().to_string())
         .collect();
-    let filters = bookclerk_library::control_plane::destination_filters(
-        library,
-        ids.iter().map(String::as_str),
-    )
-    .await
-    .map_err(|err| fail("could not read the destination filters", &err))?;
+    let filters =
+        bookclerk_control_plane::destination_filters(library, ids.iter().map(String::as_str))
+            .await
+            .map_err(|err| fail("could not read the destination filters", &err))?;
     destinations.set_filters(&filters);
     if !offered_pdf {
         for item in &mut destinations.items {
@@ -647,7 +645,7 @@ pub(crate) async fn take_offered_copy(
     // Checked again after the reads above, just before the acquire writes.
     // A fence lost after this check leaves the copy written, as one lost
     // mid-acquire does: the library keeps it and the commit answers lost.
-    let live = bookclerk_library::control_plane::upload_fence_live(library, &session)
+    let live = bookclerk_control_plane::upload_fence_live(library, &session)
         .await
         .map_err(|err| fail("could not check the offer's fence", &err))?;
     if !live {
@@ -858,7 +856,7 @@ pub async fn run_acquire(
     let lacking = if mode.force || mode.pdf_only {
         None
     } else {
-        let filters = bookclerk_library::control_plane::destination_filters(
+        let filters = bookclerk_control_plane::destination_filters(
             &library,
             destination_ids.iter().map(String::as_str),
         )
@@ -1048,7 +1046,7 @@ pub async fn run_acquire(
         // and the set stays fixed through this title's retries. A stored
         // filter that cannot be read fails the job rather than writing where
         // it said not to.
-        let filters = bookclerk_library::control_plane::destination_filters(
+        let filters = bookclerk_control_plane::destination_filters(
             &library,
             destination_ids.iter().map(String::as_str),
         )
@@ -1378,7 +1376,7 @@ pub async fn run_convert(
         .iter()
         .map(|dest| dest.id.as_str().to_string())
         .collect();
-    let filters = bookclerk_library::control_plane::destination_filters(
+    let filters = bookclerk_control_plane::destination_filters(
         &library,
         destination_ids.iter().map(String::as_str),
     )
@@ -2016,8 +2014,7 @@ async fn record_unreachable_copies(
     }
     let mut filters = std::collections::BTreeMap::new();
     for (id, _) in unreachable {
-        let one =
-            bookclerk_library::control_plane::destination_filters(library, [id.as_str()]).await?;
+        let one = bookclerk_control_plane::destination_filters(library, [id.as_str()]).await?;
         filters.extend(one);
     }
     let copies = library
@@ -3143,7 +3140,7 @@ mod tests {
     /// counts as node-bound.
     #[tokio::test]
     async fn acquire_routes_to_local_outputs_from_the_instance_list() {
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             create_plugin_instance, ensure_plugin_deployment, resolve_job_requirements,
             ConfigActor, DesiredState,
         };

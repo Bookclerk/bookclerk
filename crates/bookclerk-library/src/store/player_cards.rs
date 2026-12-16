@@ -21,10 +21,10 @@ use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
-use crate::control_plane::{batch, read_paged};
 use crate::entities::{player_card_tokens, player_passwords, portal_sessions};
 use crate::error::{LibraryError, Result};
 use crate::models::{PortalIdentity, PortalSessionKind};
+use crate::store_support::{batch, read_paged};
 
 /// Lifetime of a player card's access token.
 pub const PLAYER_ACCESS_TTL_SECS: i64 = 60 * 60;

@@ -20,7 +20,7 @@
 //!
 //! **One check.** Whether a person may play an edition, and which files
 //! that means, is decided in one place
-//! ([`bookclerk_library::control_plane::plan_playback`], the rule a copy
+//! ([`bookclerk_control_plane::plan_playback`], the rule a copy
 //! grant uses). The manifest, a new session and every stream request run
 //! it, so a right that ends stops the next request rather than waiting for
 //! a session to close.
@@ -44,7 +44,7 @@ use axum::extract::{FromRequest, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     authorize_playback, load_or_create_node_identity, plan_playback, PlaybackPlan, PlaybackTrack,
 };
 use bookclerk_library::{
@@ -619,7 +619,7 @@ pub async fn post_session(
             )
             .await;
     }
-    crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
+    crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
     tracing::info!(session_id = %session.id, edition_id = %edition.edition_id, "opened a play session");
     let duration = progress
         .and_then(|progress| progress.duration)
@@ -723,7 +723,7 @@ async fn report(
             .await;
     }
     if close || became_finished {
-        crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
+        crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
     }
     if let Some(work_id) = work_id.as_deref() {
         let reason = if close || became_finished {
@@ -1064,7 +1064,7 @@ pub async fn put_progress(
             )
             .await;
     }
-    crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
+    crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
     if let Some(work_id) = edition.work_id.as_deref() {
         crate::personal_sync::queue_personal_sync(
             &state,
@@ -1106,7 +1106,7 @@ pub async fn delete_progress(
         .delete_playback_progress(user_id, &edition_id)
         .await
         .map_err(|err| write_failed(ROUTE, &err))?;
-    crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
+    crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1193,7 +1193,7 @@ pub async fn post_edition_bookmark(
                 ),
             )
         })?;
-    crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
+    crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
     Ok(Json(bookmark_json(bookmark)))
 }
 
@@ -1240,7 +1240,7 @@ pub async fn put_bookmark(
         .await
         .map_err(|err| write_failed(ROUTE, &err))?
         .ok_or_else(no_bookmark)?;
-    crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
+    crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
     Ok(Json(bookmark_json(bookmark)))
 }
 
@@ -1273,6 +1273,6 @@ pub async fn delete_bookmark(
     {
         return Err(no_bookmark());
     }
-    crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
+    crate::live::poke(bookclerk_control_plane::LiveTopic::Playback);
     Ok(StatusCode::NO_CONTENT)
 }

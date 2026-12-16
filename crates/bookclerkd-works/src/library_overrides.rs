@@ -118,7 +118,7 @@ async fn administrator(
     headers: &HeaderMap,
     fixes: bool,
 ) -> Result<Option<i64>, OverrideError> {
-    let control = fixes.then_some(bookclerk_library::control_plane::AdminControl::FixCatalog);
+    let control = fixes.then_some(bookclerk_control_plane::AdminControl::FixCatalog);
     crate::auth::library_administrator(state, headers, control)
         .await
         .map_err(|refusal| {

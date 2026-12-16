@@ -757,6 +757,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-control-plane"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "bookclerk-archive",
+ "bookclerk-config",
+ "bookclerk-db-exec",
+ "bookclerk-intake",
+ "bookclerk-library",
+ "bookclerk-naming",
+ "bookclerk-node-proto",
+ "bookclerk-observability",
+ "bookclerk-plugin-abi",
+ "bookclerk-plugin-manifest",
+ "bookclerk-resolve",
+ "bookclerk-sandbox",
+ "bookclerk-storefront",
+ "chrono",
+ "hex",
+ "rand 0.10.2",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tokio",
+ "tracing",
+ "utoipa",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "bookclerk-cover"
 version = "0.1.0"
 dependencies = [
@@ -813,6 +846,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bookclerk-config",
+ "bookclerk-control-plane",
  "bookclerk-enrich",
  "bookclerk-genres",
  "bookclerk-library",
@@ -860,6 +894,7 @@ dependencies = [
  "bookclerk-archive",
  "bookclerk-audible-catalog",
  "bookclerk-config",
+ "bookclerk-control-plane",
  "bookclerk-cover",
  "bookclerk-db-exec",
  "bookclerk-discover",
@@ -957,19 +992,13 @@ dependencies = [
  "argon2",
  "async-trait",
  "base64 0.23.1",
- "bookclerk-archive",
  "bookclerk-config",
  "bookclerk-db-exec",
  "bookclerk-genres",
- "bookclerk-intake",
  "bookclerk-keystore",
- "bookclerk-naming",
  "bookclerk-node-proto",
- "bookclerk-observability",
  "bookclerk-plugin-abi",
- "bookclerk-plugin-manifest",
  "bookclerk-resolve",
- "bookclerk-sandbox",
  "bookclerk-storefront",
  "bookclerk-tags",
  "chacha20poly1305",

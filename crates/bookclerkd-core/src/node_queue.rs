@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 use tracing::Instrument as _;
 
-use bookclerk_library::control_plane::{node_consumer_id, node_queue_name, NodeMessage};
+use bookclerk_control_plane::{node_consumer_id, node_queue_name, NodeMessage};
 use bookclerk_library::{
     DomainEventRecord, EventCatalogSubscription, EventDeliveryRecord, LibraryStore,
 };
@@ -123,7 +123,7 @@ pub fn node_id(files_dir: &std::path::Path) -> Option<String> {
     if let Some((_, id)) = NODE_ID.get().filter(|(path, _)| path == files_dir) {
         return Some(id.clone());
     }
-    match bookclerk_library::control_plane::load_or_create_node_identity(files_dir) {
+    match bookclerk_control_plane::load_or_create_node_identity(files_dir) {
         Ok(identity) => {
             NODE_ID.get_or_init(|| (files_dir.to_owned(), identity.node_id.clone()));
             Some(identity.node_id)
@@ -222,7 +222,7 @@ pub fn config_wait() -> WakeFuture {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bookclerk_library::control_plane::publish_node_message;
+    use bookclerk_control_plane::publish_node_message;
     use bookclerk_library::{catalog_subscribers_for_event, PublishDomainEventSpec};
 
     async fn memory_store() -> LibraryStore {

@@ -27,9 +27,9 @@ use super::listing_reads::ListingPage;
 use super::taste_rows::{mark_time, taste_mark_of_listing};
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
-use crate::control_plane::batch;
 use crate::entities::{edition_identifiers, listing_offers, store_listings};
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 
 /// How long a catalog listing counts as current: a store answer for a
 /// listing seen more recently than this refreshes only its prices, not

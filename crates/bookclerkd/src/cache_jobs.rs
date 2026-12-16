@@ -145,7 +145,7 @@ pub(crate) async fn run_cache_sweep(
     ctx: Option<&JobExecCtx>,
 ) -> anyhow::Result<String> {
     let files_dir = state.config.read().await.paths().files_dir.clone();
-    let this_node = bookclerk_library::control_plane::load_or_create_node_identity(&files_dir)
+    let this_node = bookclerk_control_plane::load_or_create_node_identity(&files_dir)
         .context("node identity")?
         .node_id;
     match payload.node_id.as_deref() {
@@ -181,7 +181,7 @@ mod tests {
         let files = tempfile::tempdir().unwrap();
         let (state, library) = crate::node_api::tests::test_state_with(&files, "").await;
         let files_dir = state.config.read().await.paths().files_dir.clone();
-        let node = bookclerk_library::control_plane::load_or_create_node_identity(&files_dir)
+        let node = bookclerk_control_plane::load_or_create_node_identity(&files_dir)
             .unwrap()
             .node_id;
 

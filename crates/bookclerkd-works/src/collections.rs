@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     library_collections, set_library_collections, verify_patron_administrator, AdminControl,
     ConfigActor, LibraryCollections,
 };

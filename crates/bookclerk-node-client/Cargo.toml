@@ -12,6 +12,7 @@ authors.workspace = true
 base64.workspace = true
 bookclerk-config.workspace = true
 bookclerk-library.workspace = true
+bookclerk-control-plane.workspace = true
 bookclerk-node-proto.workspace = true
 bookclerk-tls.workspace = true
 # Which database guests are installed, before a shared branch applies its bootstrap.

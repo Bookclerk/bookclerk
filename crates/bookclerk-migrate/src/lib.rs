@@ -189,8 +189,8 @@ pub async fn migrate(opts: MigrateOptions) -> Result<MigrateSummary> {
                         // Bootstrap imports a seed leniently (an out-of-range
                         // field becomes its default), so compare the same form.
                         let (seeded, _) =
-                            bookclerk_library::control_plane::OutputSettingsV1::from_seed_lenient(
-                                &bookclerk_library::control_plane::portable_output_seed(
+                            bookclerk_control_plane::OutputSettingsV1::from_seed_lenient(
+                                &bookclerk_control_plane::portable_output_seed(
                                     &cfg.output,
                                     &opts.dest_files_dir,
                                 ),
@@ -334,7 +334,7 @@ async fn seed_instance_setting(
     key: &str,
     value: &str,
 ) -> Result<()> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         default_instance_for_key, load_instance_config, parse_setting_text,
         replace_instance_config, require_plugin_schema, set_setting, ConfigActor,
         InstanceConfigReplace,

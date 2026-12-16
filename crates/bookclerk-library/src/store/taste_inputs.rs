@@ -31,7 +31,7 @@
 //! A write made as one atomic batch carries its bump in the batch
 //! ([`taste_input_bump`]). A write that is a single statement on the store
 //! connection bumps right after it commits
-//! ([`LibraryStore::bump_taste_inputs`]): a builder between the two can
+//! (`LibraryStore::bump_taste_inputs`): a builder between the two can
 //! publish a taste from before the write, and the bump then marks it
 //! stale for the next reader.
 
@@ -39,13 +39,14 @@ use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
 
 use super::discover::DiscoverSubject;
 use super::LibraryStore;
-use crate::control_plane::batch;
-use crate::control_plane::LiveTopic;
 use crate::error::Result;
+use crate::store_support::batch;
+use crate::store_support::LiveTopic;
 
 /// One counter of what tastes are built from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TasteInputKey<'a> {
+#[doc(hidden)]
+pub enum TasteInputKey<'a> {
     /// One subject's taste choices (works left out, the library setting,
     /// what an axis is called and how much it counts), by subject key.
     Subject(&'a str),
@@ -150,7 +151,8 @@ impl TasteInputFence {
 /// Place them after the batch's data writes, so the counter row is locked
 /// last.
 #[must_use]
-pub(crate) fn taste_input_bump(key: TasteInputKey<'_>) -> [TypedDbStatement; 2] {
+#[doc(hidden)]
+pub fn taste_input_bump(key: TasteInputKey<'_>) -> [TypedDbStatement; 2] {
     [
         batch::exec(
             "INSERT OR IGNORE INTO discover_input_revisions (fence_key, revision) VALUES (?, 0)",

@@ -114,8 +114,8 @@ impl Limits {
     /// * `library` - The library's `core.cache` document, or its defaults.
     /// * `node` - This node's runtime document, or its defaults.
     pub fn from_settings(
-        library: &bookclerk_library::control_plane::CacheSettingsV1,
-        node: &bookclerk_library::control_plane::NodeRuntimeSettingsV1,
+        library: &bookclerk_control_plane::CacheSettingsV1,
+        node: &bookclerk_control_plane::NodeRuntimeSettingsV1,
     ) -> Self {
         Self {
             budget: library.budget_for(node),
@@ -127,8 +127,8 @@ impl Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self::from_settings(
-            &bookclerk_library::control_plane::CacheSettingsV1::default(),
-            &bookclerk_library::control_plane::NodeRuntimeSettingsV1::new(),
+            &bookclerk_control_plane::CacheSettingsV1::default(),
+            &bookclerk_control_plane::NodeRuntimeSettingsV1::new(),
         )
     }
 }
@@ -1140,9 +1140,9 @@ impl CoverService {
     ///
     /// The indexed bytes, the budget in force and when the last sweep
     /// finished.
-    pub fn usage(&self) -> bookclerk_library::control_plane::CacheUsage {
+    pub fn usage(&self) -> bookclerk_control_plane::CacheUsage {
         let fit = |bytes: u64| i64::try_from(bytes).unwrap_or(i64::MAX);
-        bookclerk_library::control_plane::CacheUsage {
+        bookclerk_control_plane::CacheUsage {
             bytes: fit(lock(&self.index).total()),
             budget_bytes: fit(lock(&self.limits).budget),
             swept_ms: lock(&self.swept_at).and_then(|at| {
@@ -3083,11 +3083,11 @@ mod tests {
 
     #[test]
     fn limits_come_from_the_library_and_the_node_override() {
-        let library = bookclerk_library::control_plane::CacheSettingsV1 {
+        let library = bookclerk_control_plane::CacheSettingsV1 {
             budget_bytes: 64 << 20,
             unviewed_days: 2,
         };
-        let mut node = bookclerk_library::control_plane::NodeRuntimeSettingsV1::new();
+        let mut node = bookclerk_control_plane::NodeRuntimeSettingsV1::new();
         let limits = Limits::from_settings(&library, &node);
         assert_eq!(limits.budget, 64 << 20);
         assert_eq!(limits.unviewed, Duration::from_secs(2 * 24 * 3600));

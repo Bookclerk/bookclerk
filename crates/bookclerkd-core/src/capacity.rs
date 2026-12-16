@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     BudgetShare, LinkJobCap, NodeHeartbeat, NodeSampler, NodeStatus, DEFAULT_GUEST_CPU_MILLICORES,
     DEFAULT_GUEST_MEMORY_BYTES,
 };
@@ -536,7 +536,7 @@ mod tests {
             cpu_used_millicores: None,
             memory_available_bytes: None,
             files_dir_free_bytes: None,
-            reserved: bookclerk_library::control_plane::GuestReservation::default(),
+            reserved: bookclerk_control_plane::GuestReservation::default(),
             running_guests: 0,
             availability_ppm: 0,
             online_since_ms: 0,

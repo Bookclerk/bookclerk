@@ -11,7 +11,7 @@
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     ack_webhook_requests, pull_webhook_requests, webhook_url_token, PluginInstanceId,
 };
 use bookclerk_library::LibraryStore;

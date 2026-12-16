@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{now_str, LibraryStore};
-use crate::control_plane::batch;
 use crate::entities::{editions, resolution_conflicts, resolution_overrides, store_listings};
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 
 /// Largest conflicts page [`LibraryStore::list_resolution_conflicts`] reads.
 pub const MAX_CONFLICT_PAGE: u64 = 200;

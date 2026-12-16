@@ -4,7 +4,7 @@
 //! claim is handed back, a job whose lease goes unconfirmed (or whose
 //! client shuts down) is cancelled, and a waiting report keeps renewing.
 
-use bookclerk_library::control_plane::{LibraryLinkKeys, LIBRARY_LINK_ACTIVE};
+use bookclerk_control_plane::{LibraryLinkKeys, LIBRARY_LINK_ACTIVE};
 use bookclerk_node_proto::{box_public_key, encode_nonce, ClaimScope, SUBPROTOCOL};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};

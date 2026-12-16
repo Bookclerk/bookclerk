@@ -21,9 +21,9 @@ use super::library_model::find_chunked_paged;
 use super::person_records::{follow_ref, subject_change};
 use super::store_entities::StoreEntityKey;
 use super::{DiscoverSubject, LibraryStore};
-use crate::control_plane::batch;
 use crate::entities::{entity_merges, patron_follows, store_listings, works};
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 use bookclerk_node_proto::PersonKind;
 use bookclerk_plugin_abi::{DbValue, TypedDbStatement};
 

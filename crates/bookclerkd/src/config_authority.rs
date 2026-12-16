@@ -17,7 +17,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_events, load_library_row, load_output, overlay_events, overlay_output, replace_events,
     replace_output, ConfigActor, ConfigurationDocument, EventsReplace, EventsSettingsV1,
     OutputReplace, OutputSettingsV1, EVENTS_NAMESPACE,
@@ -73,7 +73,7 @@ pub(crate) struct LoadedEvents {
     /// `library_identity.library_id` read with the document.
     pub library_id: String,
     /// Typed document and revision.
-    pub document: bookclerk_library::control_plane::ConfigurationDocument<EventsSettingsV1>,
+    pub document: bookclerk_control_plane::ConfigurationDocument<EventsSettingsV1>,
 }
 
 // While set on this task, publication reads fail before touching the database.
@@ -346,7 +346,7 @@ pub async fn commit_cache_settings(
         return Ok(());
     }
     let library = state.library_snapshot().await;
-    bookclerk_library::control_plane::update_cache_settings(&library, &operator_actor(), |body| {
+    bookclerk_control_plane::update_cache_settings(&library, &operator_actor(), |body| {
         for (key, value) in updates {
             body.set(key, value)?;
         }
@@ -363,7 +363,7 @@ pub async fn commit_cache_settings(
 /// Copies a committed events document into the live daemon config.
 async fn publish_events(
     state: &AppState,
-    doc: &bookclerk_library::control_plane::ConfigurationDocument<EventsSettingsV1>,
+    doc: &bookclerk_control_plane::ConfigurationDocument<EventsSettingsV1>,
     library_id: &str,
 ) {
     let loaded = LoadedEvents {
@@ -695,7 +695,7 @@ pub async fn put_output_domain(
             ))))
         }
         OutputReplace::Replayed { revision } => Ok(Json(OutputDomainChange::Replayed(
-            DomainReplayed::new(bookclerk_library::control_plane::OUTPUT_NAMESPACE, revision),
+            DomainReplayed::new(bookclerk_control_plane::OUTPUT_NAMESPACE, revision),
         ))),
         OutputReplace::Conflict { current_revision } => Err(conflict(current_revision)),
     }
@@ -833,8 +833,7 @@ pub(crate) async fn reconcile_deployments(state: &AppState) -> anyhow::Result<()
     let _pass = runtime.reconcile_lock().lock().await;
     let config = state.config.read().await.clone();
     let store = state.library.read().await.clone();
-    let node =
-        bookclerk_library::control_plane::load_or_create_node_identity(&config.paths().files_dir)?;
+    let node = bookclerk_control_plane::load_or_create_node_identity(&config.paths().files_dir)?;
     let packages = bookclerk_plugin_host::load_authorized_local_packages(&config.paths().files_dir)
         .map_err(|err| anyhow::anyhow!(err))?;
     let snapshot = bookclerk_plugin_host::reconcile_deployment_catalog(
@@ -861,7 +860,7 @@ pub(crate) struct PluginDeploymentView {
     /// What the row asks the node to do: `present` / `absent` from an
     /// operator, `placed` / `unplaced` from the scheduler.
     #[schema(example = "present")]
-    pub desired: bookclerk_library::control_plane::DesiredState,
+    pub desired: bookclerk_control_plane::DesiredState,
     /// Compare-and-swap revision of the desired row.
     #[schema(example = 3)]
     pub revision: i64,
@@ -891,10 +890,9 @@ pub(crate) struct InstanceConfigView {
     pub revision: i64,
     /// Scalar settings the operator wrote.
     #[schema(example = json!({"root": "/srv/audiobooks", "multi_destination": "sync_missing"}))]
-    pub settings:
-        std::collections::BTreeMap<String, bookclerk_library::control_plane::SettingValue>,
+    pub settings: std::collections::BTreeMap<String, bookclerk_control_plane::SettingValue>,
     /// Secret refs; ciphertext stays in `encrypted_secrets`.
-    pub secret_refs: Vec<bookclerk_library::control_plane::InstanceSecretRefV1>,
+    pub secret_refs: Vec<bookclerk_control_plane::InstanceSecretRefV1>,
 }
 
 /// Scheduler placement of one instance: the operator's intent and the last
@@ -903,7 +901,7 @@ pub(crate) struct InstanceConfigView {
 pub(crate) struct PlacementView {
     /// Nodes that should run the instance.
     #[schema(schema_with = crate::openapi::replicas_schema)]
-    pub replicas: bookclerk_library::control_plane::Replicas,
+    pub replicas: bookclerk_control_plane::Replicas,
     /// Label constraints every chosen node must satisfy.
     #[schema(example = json!(["target=linux-x64-gnu", "!drain"]))]
     pub constraints: Vec<String>,
@@ -924,8 +922,8 @@ pub(crate) struct PlacementView {
     pub updated_at: String,
 }
 
-impl From<bookclerk_library::control_plane::PluginPlacement> for PlacementView {
-    fn from(p: bookclerk_library::control_plane::PluginPlacement) -> Self {
+impl From<bookclerk_control_plane::PluginPlacement> for PlacementView {
+    fn from(p: bookclerk_control_plane::PluginPlacement) -> Self {
         Self {
             replicas: p.spec.replicas,
             constraints: p.spec.constraints,
@@ -1073,7 +1071,7 @@ pub(crate) async fn list_plugin_instance_views(
     library: &LibraryStore,
     node_id: &str,
 ) -> bookclerk_library::Result<Vec<PluginInstanceView>> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         default_instance_for_key, list_all_plugin_instances, list_deployments_for_instance,
         list_plugin_placements, list_plugin_schemas, load_instance_config, load_observation,
     };
@@ -1083,14 +1081,12 @@ pub(crate) async fn list_plugin_instance_views(
             .into_iter()
             .map(|p| (p.plugin_instance_id.to_string(), PlacementView::from(p)))
             .collect();
-    let schemas: std::collections::HashMap<
-        String,
-        bookclerk_library::control_plane::PinnedPluginSchema,
-    > = list_plugin_schemas(library)
-        .await?
-        .into_iter()
-        .map(|schema| (schema.plugin_key.clone(), schema))
-        .collect();
+    let schemas: std::collections::HashMap<String, bookclerk_control_plane::PinnedPluginSchema> =
+        list_plugin_schemas(library)
+            .await?
+            .into_iter()
+            .map(|schema| (schema.plugin_key.clone(), schema))
+            .collect();
     let mut feeds: std::collections::HashMap<String, StorageSyncView> = library
         .destination_feeds()
         .await?
@@ -1172,7 +1168,7 @@ pub(crate) async fn list_plugin_instance_views(
 
 /// This node's id from `node-identity.json`.
 fn this_node_id(config: &bookclerk_config::Config) -> Result<String, Response> {
-    bookclerk_library::control_plane::load_or_create_node_identity(&config.paths().files_dir)
+    bookclerk_control_plane::load_or_create_node_identity(&config.paths().files_dir)
         .map(|node| node.node_id)
         .map_err(events_error)
 }
@@ -1262,7 +1258,7 @@ pub async fn post_plugin_instance(
     State(state): State<Arc<AppState>>,
     Json(body): Json<CreatePluginInstance>,
 ) -> Result<Json<PluginInstanceCreated>, Response> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         create_node_local_instance, create_plugin_instance, import_instance_config_if_absent,
         require_plugin_schema, PluginInstanceConfigV1,
     };
@@ -1327,7 +1323,7 @@ pub async fn delete_plugin_instance_route(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Json<PluginInstanceDeleted>, Response> {
-    use bookclerk_library::control_plane::{delete_plugin_instance, PluginInstanceId};
+    use bookclerk_control_plane::{delete_plugin_instance, PluginInstanceId};
     let instance_id = PluginInstanceId::parse(&id).map_err(events_error)?;
     let library = state.library_snapshot().await;
     delete_plugin_instance(&library, &operator_actor(), &instance_id)
@@ -1354,9 +1350,9 @@ pub(crate) struct PluginInstanceConfigResponse {
     revision: i64,
     /// Scalar settings the operator wrote.
     #[schema(example = json!({"root": "/srv/audiobooks"}))]
-    settings: std::collections::BTreeMap<String, bookclerk_library::control_plane::SettingValue>,
+    settings: std::collections::BTreeMap<String, bookclerk_control_plane::SettingValue>,
     /// Secret refs; ciphertext stays in `encrypted_secrets`.
-    secret_refs: Vec<bookclerk_library::control_plane::InstanceSecretRefV1>,
+    secret_refs: Vec<bookclerk_control_plane::InstanceSecretRefV1>,
     /// Settings as the guest sees them: schema defaults overlaid with the
     /// stored values. Empty when the plugin has no pinned schema.
     #[schema(example = json!({"root": "/srv/audiobooks", "multi_destination": "sync_missing"}))]
@@ -1382,7 +1378,7 @@ pub async fn get_plugin_instance_config(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Json<PluginInstanceConfigResponse>, Response> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         load_instance_config, load_plugin_instance, load_plugin_schema, PluginInstanceId,
     };
     let instance_id = PluginInstanceId::parse(&id).map_err(events_error)?;
@@ -1412,7 +1408,7 @@ pub async fn get_plugin_instance_config(
                 .map(|(key, value)| {
                     (
                         key.clone(),
-                        bookclerk_library::control_plane::SettingValue::to_json(value),
+                        bookclerk_control_plane::SettingValue::to_json(value),
                     )
                 })
                 .collect();
@@ -1441,13 +1437,13 @@ pub(crate) struct PutPluginInstanceConfig {
     /// Scalar settings. Secret values are not accepted here.
     #[serde(default)]
     #[schema(example = json!({"container": "m4b"}))]
-    settings: std::collections::BTreeMap<String, bookclerk_library::control_plane::SettingValue>,
+    settings: std::collections::BTreeMap<String, bookclerk_control_plane::SettingValue>,
     /// Secret refs to keep. Omitted refs are dropped from the document; the
     /// ciphertext stays sealed until the secret is overwritten.
     #[serde(default)]
     #[schema(value_type = Vec<Object>)]
     #[schema(example = json!([{"key": "password", "name": "password"}]))]
-    secret_refs: Vec<bookclerk_library::control_plane::InstanceSecretRefV1>,
+    secret_refs: Vec<bookclerk_control_plane::InstanceSecretRefV1>,
     /// Secret values to seal, keyed by the declared `secret` setting. Each
     /// is sealed into `encrypted_secrets` and referenced from the document;
     /// the plaintext is never stored in the document or echoed back.
@@ -1469,9 +1465,9 @@ pub(crate) struct PluginInstanceConfigChanged {
     revision: i64,
     /// Scalar settings now stored.
     #[schema(example = json!({"root": "/srv/audiobooks"}))]
-    settings: std::collections::BTreeMap<String, bookclerk_library::control_plane::SettingValue>,
+    settings: std::collections::BTreeMap<String, bookclerk_control_plane::SettingValue>,
     /// Secret refs now stored, the newly sealed secrets included.
-    secret_refs: Vec<bookclerk_library::control_plane::InstanceSecretRefV1>,
+    secret_refs: Vec<bookclerk_control_plane::InstanceSecretRefV1>,
 }
 
 /// `PUT /api/config/plugin-instances/{id}/config`.
@@ -1497,7 +1493,7 @@ pub async fn put_plugin_instance_config(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<PutPluginInstanceConfig>,
 ) -> Result<Json<PluginInstanceConfigChanged>, Response> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         load_instance_config, load_plugin_instance, replace_instance_config, require_plugin_schema,
         seal_instance_secret, set_secret_ref, InstanceConfigReplace, PluginInstanceConfigV1,
         PluginInstanceId,
@@ -1625,7 +1621,7 @@ pub(crate) struct ProvisionPluginInstance {
     /// stored with what the plugin returns.
     #[serde(default)]
     #[schema(example = json!({"bucket": "audiobooks"}))]
-    inputs: std::collections::BTreeMap<String, bookclerk_library::control_plane::SettingValue>,
+    inputs: std::collections::BTreeMap<String, bookclerk_control_plane::SettingValue>,
 }
 
 /// `POST /api/config/plugin-instances/{id}/provision` reply: the document
@@ -1640,9 +1636,9 @@ pub(crate) struct PluginInstanceProvisioned {
     revision: i64,
     /// Scalar settings now stored.
     #[schema(example = json!({"account_id": "3f4b7e3dcab231cbfdaa90a6a28bd548", "bucket": "audiobooks"}))]
-    settings: std::collections::BTreeMap<String, bookclerk_library::control_plane::SettingValue>,
+    settings: std::collections::BTreeMap<String, bookclerk_control_plane::SettingValue>,
     /// Secret refs now stored, the newly sealed credentials included.
-    secret_refs: Vec<bookclerk_library::control_plane::InstanceSecretRefV1>,
+    secret_refs: Vec<bookclerk_control_plane::InstanceSecretRefV1>,
     /// What the plugin did, for the setup screen.
     #[schema(example = json!(["Created bucket audiobooks", "Created an API token for the bucket"]))]
     summary: Vec<String>,
@@ -1786,7 +1782,7 @@ pub async fn post_plugin_instance_provision(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<ProvisionPluginInstance>,
 ) -> Result<Json<PluginInstanceProvisioned>, Response> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         load_instance_config, load_plugin_instance, replace_instance_config, require_plugin_schema,
         seal_instance_secret, set_secret_ref, InstanceConfigReplace, SettingValue,
     };
@@ -1931,7 +1927,7 @@ pub async fn post_plugin_instance_deprovision(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<DeprovisionPluginInstance>,
 ) -> Result<Json<PluginInstanceDeprovisioned>, Response> {
-    use bookclerk_library::control_plane::load_plugin_instance;
+    use bookclerk_control_plane::load_plugin_instance;
     let token = body
         .grant
         .as_ref()
@@ -2041,7 +2037,7 @@ pub async fn get_plugin_instance_provisioning(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Json<PluginInstanceProvisioning>, Response> {
-    use bookclerk_library::control_plane::load_plugin_instance;
+    use bookclerk_control_plane::load_plugin_instance;
     let library = state.library_snapshot().await;
     let instance_id = existing_instance(&library, &id).await?;
     let instance = load_plugin_instance(&library, &instance_id)
@@ -2095,8 +2091,8 @@ pub(crate) struct DestinationFilterResponse {
 async fn existing_instance(
     library: &bookclerk_library::LibraryStore,
     id: &str,
-) -> Result<bookclerk_library::control_plane::PluginInstanceId, Response> {
-    use bookclerk_library::control_plane::{load_plugin_instance, PluginInstanceId};
+) -> Result<bookclerk_control_plane::PluginInstanceId, Response> {
+    use bookclerk_control_plane::{load_plugin_instance, PluginInstanceId};
     let instance_id = PluginInstanceId::parse(id).map_err(events_error)?;
     if load_plugin_instance(library, &instance_id)
         .await
@@ -2130,12 +2126,10 @@ pub async fn get_destination_filter(
 ) -> Result<Json<DestinationFilterResponse>, Response> {
     let library = state.library_snapshot().await;
     let instance_id = existing_instance(&library, &id).await?;
-    let stored = bookclerk_library::control_plane::load_destination_placement(
-        &library,
-        instance_id.as_str(),
-    )
-    .await
-    .map_err(events_error)?;
+    let stored =
+        bookclerk_control_plane::load_destination_placement(&library, instance_id.as_str())
+            .await
+            .map_err(events_error)?;
     Ok(Json(match stored {
         Some(document) => DestinationFilterResponse {
             plugin_instance_id: instance_id.to_string(),
@@ -2175,7 +2169,7 @@ pub async fn put_destination_filter(
 ) -> Result<Json<DestinationFilterResponse>, Response> {
     let library = state.library_snapshot().await;
     let instance_id = existing_instance(&library, &id).await?;
-    let stored = bookclerk_library::control_plane::set_destination_filter(
+    let stored = bookclerk_control_plane::set_destination_filter(
         &library,
         &operator_actor(),
         instance_id.as_str(),
@@ -2209,11 +2203,9 @@ pub(crate) struct IntakeResponse {
 
 /// The [`IntakeResponse`] for a stored role document, or for none.
 fn intake_response(
-    instance_id: &bookclerk_library::control_plane::PluginInstanceId,
+    instance_id: &bookclerk_control_plane::PluginInstanceId,
     stored: Option<
-        bookclerk_library::control_plane::ConfigurationDocument<
-            bookclerk_library::control_plane::IntakeRoleV1,
-        >,
+        bookclerk_control_plane::ConfigurationDocument<bookclerk_control_plane::IntakeRoleV1>,
     >,
 ) -> IntakeResponse {
     match stored {
@@ -2249,7 +2241,7 @@ pub async fn get_intake(
 ) -> Result<Json<IntakeResponse>, Response> {
     let library = state.library_snapshot().await;
     let instance_id = existing_instance(&library, &id).await?;
-    let stored = bookclerk_library::control_plane::load_intake_role(&library, instance_id.as_str())
+    let stored = bookclerk_control_plane::load_intake_role(&library, instance_id.as_str())
         .await
         .map_err(events_error)?;
     Ok(Json(intake_response(&instance_id, stored)))
@@ -2287,7 +2279,7 @@ pub async fn put_intake(
 ) -> Result<Json<IntakeResponse>, Response> {
     let library = state.library_snapshot().await;
     let instance_id = existing_instance(&library, &id).await?;
-    let stored = bookclerk_library::control_plane::set_intake(
+    let stored = bookclerk_control_plane::set_intake(
         &library,
         &operator_actor(),
         &instance_id,
@@ -2320,14 +2312,10 @@ pub async fn delete_intake(
 ) -> Result<Json<IntakeResponse>, Response> {
     let library = state.library_snapshot().await;
     let instance_id = existing_instance(&library, &id).await?;
-    let stored = bookclerk_library::control_plane::set_intake(
-        &library,
-        &operator_actor(),
-        &instance_id,
-        None,
-    )
-    .await
-    .map_err(events_error)?;
+    let stored =
+        bookclerk_control_plane::set_intake(&library, &operator_actor(), &instance_id, None)
+            .await
+            .map_err(events_error)?;
     Ok(Json(intake_response(&instance_id, Some(stored))))
 }
 
@@ -2336,7 +2324,7 @@ pub async fn delete_intake(
 pub(crate) struct PutPluginDeployment {
     /// What the node should do: `present` or `absent` (the scheduler's
     /// `placed` / `unplaced` are accepted too).
-    #[schema(value_type = bookclerk_library::control_plane::DesiredState)]
+    #[schema(value_type = bookclerk_control_plane::DesiredState)]
     desired: String,
     /// Revision the caller last observed; required when the row exists and
     /// the caller wants compare-and-swap. Omitted means "replace whatever is
@@ -2361,7 +2349,7 @@ pub(crate) struct PluginDeploymentChanged {
     node_id: String,
     /// Desired state now stored.
     #[schema(example = "present")]
-    desired: bookclerk_library::control_plane::DesiredState,
+    desired: bookclerk_control_plane::DesiredState,
     /// Compare-and-swap revision after the write.
     #[schema(example = 4)]
     revision: i64,
@@ -2443,7 +2431,7 @@ pub async fn put_plugin_deployment(
     axum::extract::Path((id, node_id)): axum::extract::Path<(String, String)>,
     Json(body): Json<PutPluginDeployment>,
 ) -> Result<Json<PluginDeploymentChanged>, Response> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         ensure_plugin_deployment, list_node_ids, load_deployment_for_node, load_plugin_instance,
         replace_plugin_deployment, DeploymentReplace, PluginInstanceId,
     };
@@ -2458,7 +2446,7 @@ pub async fn put_plugin_deployment(
                 &instance_id,
             ))
         })?;
-    bookclerk_library::control_plane::ensure_hand_managed(&library, &instance_id)
+    bookclerk_control_plane::ensure_hand_managed(&library, &instance_id)
         .await
         .map_err(|err| match err {
             bookclerk_library::LibraryError::Conflict(message) => (
@@ -2481,8 +2469,8 @@ pub async fn put_plugin_deployment(
             &node_id,
         )));
     }
-    let desired = bookclerk_library::control_plane::DesiredState::parse(&body.desired)
-        .map_err(events_error)?;
+    let desired =
+        bookclerk_control_plane::DesiredState::parse(&body.desired).map_err(events_error)?;
     let existing = load_deployment_for_node(&library, &instance_id, &node_id)
         .await
         .map_err(events_error)?;
@@ -2552,13 +2540,13 @@ pub async fn put_plugin_deployment(
 async fn visible_nodes(
     library: &LibraryStore,
     caller: NodeAdminCaller,
-) -> Result<Vec<bookclerk_library::control_plane::NodeRecord>, Response> {
+) -> Result<Vec<bookclerk_control_plane::NodeRecord>, Response> {
     match caller {
-        NodeAdminCaller::Operator => bookclerk_library::control_plane::list_nodes(library)
+        NodeAdminCaller::Operator => bookclerk_control_plane::list_nodes(library)
             .await
             .map_err(events_error),
         NodeAdminCaller::NodeOwner { user_id } => {
-            bookclerk_library::control_plane::nodes_owned_by(library, user_id)
+            bookclerk_control_plane::nodes_owned_by(library, user_id)
                 .await
                 .map_err(events_error)
         }
@@ -2618,20 +2606,20 @@ pub(crate) struct NodeView {
     live: bool,
     /// The node's runtime document, or the defaults when it never wrote
     /// one.
-    runtime: bookclerk_library::control_plane::NodeRuntimeSettingsV1,
+    runtime: bookclerk_control_plane::NodeRuntimeSettingsV1,
     /// The latest heartbeat; `null` before the first one.
-    status: Option<bookclerk_library::control_plane::NodeStatus>,
+    status: Option<bookclerk_control_plane::NodeStatus>,
     /// True for the node that answered the request.
     #[schema(example = true)]
     this_node: bool,
     /// `shared` for a node sharing this library's database, `branch` for an
     /// enrolled branch.
-    kind: bookclerk_library::control_plane::NodeKind,
+    kind: bookclerk_control_plane::NodeKind,
     /// How the node relates to this library: `shared_branch` (shares its
     /// database), `remote_branch` (a branch reporting a public address in
     /// its heartbeat, `status.public_origin`) or `local_branch` (a branch
     /// with none).
-    relationship: bookclerk_library::control_plane::BranchRelationship,
+    relationship: bookclerk_control_plane::BranchRelationship,
     /// User id of the node's owner; `null` when unassigned.
     #[schema(example = 7)]
     owner_user_id: Option<i64>,
@@ -2652,7 +2640,7 @@ pub(crate) struct NodeView {
 async fn node_views(
     library: &LibraryStore,
     this_node: &str,
-    nodes: &[bookclerk_library::control_plane::NodeRecord],
+    nodes: &[bookclerk_control_plane::NodeRecord],
 ) -> Result<Vec<NodeView>, Response> {
     let statuses = node_statuses(library).await?;
     let mut out = Vec::with_capacity(nodes.len());
@@ -2666,9 +2654,9 @@ async fn node_views(
 /// its owner are read from the library.
 async fn node_view(
     library: &LibraryStore,
-    node: &bookclerk_library::control_plane::NodeRecord,
+    node: &bookclerk_control_plane::NodeRecord,
     this_node: &str,
-    status: Option<&bookclerk_library::control_plane::NodeStatus>,
+    status: Option<&bookclerk_control_plane::NodeStatus>,
 ) -> Result<NodeView, Response> {
     let runtime = node_runtime_or_default(library, &node.node_id).await?;
     let owner = match node.owner_user_id {
@@ -2694,7 +2682,7 @@ async fn node_view(
         compatible: node.compatible,
         target: node.target.clone(),
         labels: node.labels.clone(),
-        implicit_labels: bookclerk_library::control_plane::effective_node_labels(node)
+        implicit_labels: bookclerk_control_plane::effective_node_labels(node)
             .into_iter()
             .filter(|label| !node.labels.contains(label))
             .collect(),
@@ -2703,7 +2691,7 @@ async fn node_view(
         status: status.cloned(),
         this_node: node.node_id == this_node,
         kind: node.kind,
-        relationship: bookclerk_library::control_plane::BranchRelationship::of(
+        relationship: bookclerk_control_plane::BranchRelationship::of(
             node.kind,
             status.and_then(|s| s.public_origin.as_deref()),
         ),
@@ -2933,7 +2921,7 @@ pub async fn get_library_status(
     let cfg = state.config.read().await.clone();
     let this_node = this_node_id(&cfg)?;
     let library = state.library_snapshot().await;
-    let all = bookclerk_library::control_plane::list_nodes(&library)
+    let all = bookclerk_control_plane::list_nodes(&library)
         .await
         .map_err(events_error)?;
     let statuses = node_statuses(&library).await?;
@@ -2947,7 +2935,7 @@ pub async fn get_library_status(
     let mut memory_reserved = 0i64;
     let mut running_guests = 0i64;
     for node in &all {
-        if node.kind == bookclerk_library::control_plane::NodeKind::Branch {
+        if node.kind == bookclerk_control_plane::NodeKind::Branch {
             branch_nodes += 1;
         }
         let Some(status) = statuses.get(&node.node_id) else {
@@ -2973,7 +2961,7 @@ pub async fn get_library_status(
         .map_err(events_error)?;
     let visible = visible_nodes(&library, caller).await?;
     let nodes = node_views(&library, &this_node, &visible).await?;
-    let leases = bookclerk_library::control_plane::list_leases(&library)
+    let leases = bookclerk_control_plane::list_leases(&library)
         .await
         .map_err(events_error)?
         .into_iter()
@@ -3029,27 +3017,24 @@ pub async fn get_library_status(
 /// Every node's latest heartbeat, by node id.
 async fn node_statuses(
     library: &LibraryStore,
-) -> Result<std::collections::HashMap<String, bookclerk_library::control_plane::NodeStatus>, Response>
-{
-    Ok(
-        bookclerk_library::control_plane::list_node_statuses(library)
-            .await
-            .map_err(events_error)?
-            .into_iter()
-            .map(|status| (status.node_id.clone(), status))
-            .collect(),
-    )
+) -> Result<std::collections::HashMap<String, bookclerk_control_plane::NodeStatus>, Response> {
+    Ok(bookclerk_control_plane::list_node_statuses(library)
+        .await
+        .map_err(events_error)?
+        .into_iter()
+        .map(|status| (status.node_id.clone(), status))
+        .collect())
 }
 
 /// A node's runtime document, or the defaults when it never wrote one.
 async fn node_runtime_or_default(
     library: &LibraryStore,
     node_id: &str,
-) -> Result<bookclerk_library::control_plane::NodeRuntimeSettingsV1, Response> {
-    match bookclerk_library::control_plane::load_node_runtime(library, node_id).await {
+) -> Result<bookclerk_control_plane::NodeRuntimeSettingsV1, Response> {
+    match bookclerk_control_plane::load_node_runtime(library, node_id).await {
         Ok(document) => Ok(document.body),
         Err(bookclerk_library::LibraryError::NotFound(_)) => {
-            Ok(bookclerk_library::control_plane::NodeRuntimeSettingsV1::new())
+            Ok(bookclerk_control_plane::NodeRuntimeSettingsV1::new())
         }
         Err(err) => Err(events_error(err)),
     }
@@ -3057,15 +3042,13 @@ async fn node_runtime_or_default(
 
 /// The shared branch actor for a node-administration `caller`: the library's
 /// shared branch rules (an Owner reaches every shared node) are checked on it.
-fn shared_branch_actor(
-    caller: NodeAdminCaller,
-) -> bookclerk_library::control_plane::EnrollmentActor {
+fn shared_branch_actor(caller: NodeAdminCaller) -> bookclerk_control_plane::EnrollmentActor {
     match caller {
-        NodeAdminCaller::Operator => bookclerk_library::control_plane::EnrollmentActor::Operator {
+        NodeAdminCaller::Operator => bookclerk_control_plane::EnrollmentActor::Operator {
             id: "operator".into(),
         },
         NodeAdminCaller::NodeOwner { user_id } => {
-            bookclerk_library::control_plane::EnrollmentActor::User { user_id }
+            bookclerk_control_plane::EnrollmentActor::User { user_id }
         }
     }
 }
@@ -3092,12 +3075,10 @@ pub async fn get_shared_branches(
     let cfg = state.config.read().await.clone();
     let this_node = this_node_id(&cfg)?;
     let library = state.library_snapshot().await;
-    let nodes = bookclerk_library::control_plane::shared_nodes_visible_to(
-        &library,
-        &shared_branch_actor(caller),
-    )
-    .await
-    .map_err(events_error)?;
+    let nodes =
+        bookclerk_control_plane::shared_nodes_visible_to(&library, &shared_branch_actor(caller))
+            .await
+            .map_err(events_error)?;
     let nodes = node_views(&library, &this_node, &nodes).await?;
     Ok(Json(SharedBranchesResponse {
         node_id: this_node,
@@ -3152,7 +3133,7 @@ pub async fn delete_shared_node(
     let library = state.library_snapshot().await;
     let actor = shared_branch_actor(NodeAdminCaller::Operator);
     let node_id = node_id.trim().to_string();
-    bookclerk_library::control_plane::remove_shared_node(&library, &actor, &node_id, &this_node)
+    bookclerk_control_plane::remove_shared_node(&library, &actor, &node_id, &this_node)
         .await
         .map_err(events_error)?;
     Ok(Json(SharedNodeRemoved {
@@ -3172,7 +3153,7 @@ pub(crate) struct NodeRuntimeChanged {
     #[schema(example = 4)]
     revision: i64,
     /// The runtime document now stored.
-    runtime: bookclerk_library::control_plane::NodeRuntimeSettingsV1,
+    runtime: bookclerk_control_plane::NodeRuntimeSettingsV1,
 }
 
 /// `PUT /api/config/nodes/{node_id}/runtime` body: any subset of the
@@ -3242,22 +3223,19 @@ pub async fn put_node_runtime(
     let node_id = node_id.trim().to_string();
     let actor = match caller {
         NodeAdminCaller::Operator => {
-            bookclerk_library::control_plane::load_node(&library, &node_id)
+            bookclerk_control_plane::load_node(&library, &node_id)
                 .await
                 .map_err(events_error)?;
             operator_actor()
         }
         NodeAdminCaller::NodeOwner { user_id } => {
-            bookclerk_library::control_plane::verify_node_owner(&library, user_id, &node_id)
+            bookclerk_control_plane::verify_node_owner(&library, user_id, &node_id)
                 .await
                 .map_err(events_error)?
         }
     };
-    let document = bookclerk_library::control_plane::update_node_runtime(
-        &library,
-        &actor,
-        &node_id,
-        |runtime| {
+    let document =
+        bookclerk_control_plane::update_node_runtime(&library, &actor, &node_id, |runtime| {
             if let Some(label) = &body.label {
                 runtime.label.clone_from(label);
             }
@@ -3273,10 +3251,9 @@ pub async fn put_node_runtime(
             if let Some(budget) = body.cache_budget_bytes {
                 runtime.cache_budget_bytes = budget;
             }
-        },
-    )
-    .await
-    .map_err(events_error)?;
+        })
+        .await
+        .map_err(events_error)?;
     Ok(Json(NodeRuntimeChanged {
         node_id,
         revision: document.revision,
@@ -3314,7 +3291,7 @@ pub async fn put_node_labels(
     let cfg = state.config.read().await.clone();
     let this_node = this_node_id(&cfg)?;
     let library = state.library_snapshot().await;
-    let node = bookclerk_library::control_plane::set_node_labels(
+    let node = bookclerk_control_plane::set_node_labels(
         &library,
         &operator_actor(),
         node_id.trim(),
@@ -3369,7 +3346,7 @@ pub async fn put_node_owner(
     Json(body): Json<PutNodeOwner>,
 ) -> Result<Json<NodeOwnerChanged>, Response> {
     let library = state.library_snapshot().await;
-    let node = bookclerk_library::control_plane::set_node_owner(
+    let node = bookclerk_control_plane::set_node_owner(
         &library,
         &operator_actor(),
         node_id.trim(),
@@ -3389,7 +3366,7 @@ pub(crate) struct PutPluginPlacement {
     /// Nodes that should run the instance: a number (0 stops every
     /// replica) or `"all"`.
     #[schema(schema_with = crate::openapi::replicas_schema)]
-    replicas: bookclerk_library::control_plane::Replicas,
+    replicas: bookclerk_control_plane::Replicas,
     /// Label constraints (`name`, `name=value`, `!name`).
     #[serde(default)]
     #[schema(example = json!(["region=eu", "!gpu"]))]
@@ -3443,7 +3420,7 @@ pub async fn put_plugin_placement_route(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<PutPluginPlacement>,
 ) -> Result<Json<PluginPlacementChanged>, Response> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         put_plugin_placement, PlacementSpec, PlacementWrite, PluginInstanceId,
     };
     let instance_id = PluginInstanceId::parse(&id).map_err(events_error)?;
@@ -3488,7 +3465,7 @@ pub async fn delete_plugin_placement_route(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Json<PluginPlacementDeleted>, Response> {
-    use bookclerk_library::control_plane::{delete_plugin_placement, PluginInstanceId};
+    use bookclerk_control_plane::{delete_plugin_placement, PluginInstanceId};
     let instance_id = PluginInstanceId::parse(&id).map_err(events_error)?;
     let library = state.library_snapshot().await;
     let deleted = delete_plugin_placement(&library, &operator_actor(), &instance_id)
@@ -3532,7 +3509,7 @@ pub(crate) mod tests {
     /// family, so its instances count as storage instances: drop folder
     /// settings and destination filters require one.
     pub(crate) async fn pin_storage_plugin(store: &LibraryStore, plugin_key: &str) {
-        use bookclerk_library::control_plane::{pin_plugin_schema, PluginFamily, SchemaPin};
+        use bookclerk_control_plane::{pin_plugin_schema, PluginFamily, SchemaPin};
         let schema = bookclerk_plugin_abi::SettingsSchema::default();
         pin_plugin_schema(
             store,
@@ -3554,7 +3531,7 @@ pub(crate) mod tests {
         reconcile_events, EventsPublish, LoadedEvents,
     };
     use bookclerk_config::Config;
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         bootstrap_control_plane, overlay_events, replace_events, ConfigActor, EventsReplace,
         EventsSettingsV1,
     };
@@ -3656,7 +3633,7 @@ pub(crate) mod tests {
 
     pub(crate) async fn enrolled() -> (
         LibraryStore,
-        bookclerk_library::control_plane::ControlPlaneSession,
+        bookclerk_control_plane::ControlPlaneSession,
         Config,
         tempfile::TempDir,
     ) {
@@ -3742,7 +3719,7 @@ pub(crate) mod tests {
         use serde_json::{json, Value};
         let _dek = crate::auth::tests::process_dek_lock().await;
         let (state, store, _node, _files) = daemon_state().await;
-        let instance = bookclerk_library::control_plane::create_plugin_instance(
+        let instance = bookclerk_control_plane::create_plugin_instance(
             &store,
             &super::operator_actor(),
             "s3",
@@ -3812,7 +3789,7 @@ pub(crate) mod tests {
         use serde_json::{json, Value};
         let _dek = crate::auth::tests::process_dek_lock().await;
         let (state, store, _node, _files) = daemon_state().await;
-        let instance = bookclerk_library::control_plane::create_plugin_instance(
+        let instance = bookclerk_control_plane::create_plugin_instance(
             &store,
             &super::operator_actor(),
             "local",
@@ -3874,23 +3851,23 @@ pub(crate) mod tests {
         assert_eq!(after, put);
 
         // Deployed, the role is fixed.
-        let deployment = bookclerk_library::control_plane::ensure_plugin_deployment(
+        let deployment = bookclerk_control_plane::ensure_plugin_deployment(
             &store,
             &super::operator_actor(),
             &instance.id,
             "node-x",
-            bookclerk_library::control_plane::DesiredState::Present,
+            bookclerk_control_plane::DesiredState::Present,
         )
         .await
         .unwrap();
         let (status, conflict) = send(&app, "DELETE", &uri, Value::Null).await;
         assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
-        bookclerk_library::control_plane::replace_plugin_deployment(
+        bookclerk_control_plane::replace_plugin_deployment(
             &store,
             &super::operator_actor(),
             &deployment.deployment_id,
             deployment.revision,
-            bookclerk_library::control_plane::DesiredState::Absent,
+            bookclerk_control_plane::DesiredState::Absent,
             "intake-route-test-undeploy",
         )
         .await
@@ -3926,9 +3903,9 @@ pub(crate) mod tests {
             network: None,
             default_port: None,
         }]);
-        bookclerk_library::control_plane::pin_plugin_schema(
+        bookclerk_control_plane::pin_plugin_schema(
             &store,
-            &bookclerk_library::control_plane::SchemaPin {
+            &bookclerk_control_plane::SchemaPin {
                 plugin_key: key,
                 manifest_id: "guided",
                 package_version: "0.1.0",
@@ -4173,9 +4150,9 @@ type = "string"
             network: None,
             default_port: None,
         }]);
-        bookclerk_library::control_plane::pin_plugin_schema(
+        bookclerk_control_plane::pin_plugin_schema(
             &store,
-            &bookclerk_library::control_plane::SchemaPin {
+            &bookclerk_control_plane::SchemaPin {
                 plugin_key: &key,
                 manifest_id: "guided",
                 package_version: "0.1.0",
@@ -4282,9 +4259,9 @@ type = "string"
                 default_port: None,
             },
         ]);
-        bookclerk_library::control_plane::pin_plugin_schema(
+        bookclerk_control_plane::pin_plugin_schema(
             &store,
-            &bookclerk_library::control_plane::SchemaPin {
+            &bookclerk_control_plane::SchemaPin {
                 plugin_key: key,
                 manifest_id: "typed",
                 package_version: "0.1.0",
@@ -4635,7 +4612,7 @@ type = "string"
             serde_json::json!({ "error": "revision_conflict", "current_revision": 2 })
         );
         let replayed = serde_json::to_value(OutputDomainChange::Replayed(DomainReplayed::new(
-            bookclerk_library::control_plane::OUTPUT_NAMESPACE,
+            bookclerk_control_plane::OUTPUT_NAMESPACE,
             2,
         )))
         .unwrap();
@@ -4990,11 +4967,11 @@ mode = "deny"
             finish_reload_output, load_output_publication, publish_loaded_output, reconcile_output,
             LoadedOutput,
         };
-        use bookclerk_library::control_plane::{replace_output, OutputReplace};
+        use bookclerk_control_plane::{replace_output, OutputReplace};
 
         let _dek = crate::auth::tests::process_dek_lock().await;
         let (store, session, mut config, _files) = enrolled().await;
-        bookclerk_library::control_plane::overlay_core_documents(&mut config, &session);
+        bookclerk_control_plane::overlay_core_documents(&mut config, &session);
         let state = control_plane_test_state(store.clone(), config);
         let stale = load_output_publication(&store).await.unwrap();
         assert_eq!(stale.document.revision, 1);
@@ -5174,7 +5151,7 @@ mode = "deny"
         use std::path::PathBuf;
 
         use bookclerk_config::Isolation;
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             bootstrap_control_plane, create_plugin_instance, ensure_plugin_deployment,
             import_instance_config_if_absent, load_observation, ConfigActor, DeploymentStatus,
             DesiredState, PluginInstanceConfigV1, SettingValue,
@@ -5322,7 +5299,7 @@ mode = "deny"
         );
         bookclerk_plugin_host::install_version(
             store,
-            &bookclerk_library::control_plane::ConfigActor::Operator { id: "test".into() },
+            &bookclerk_control_plane::ConfigActor::Operator { id: "test".into() },
             files,
             node_id,
             bookclerk_plugin_host::InstallRequest {
@@ -5341,7 +5318,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn installed_upgrade_registers_new_events_before_replacing_the_guest() {
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             ensure_plugin_deployment, load_observation, undeploy_instance, ConfigActor,
             DeploymentStatus, DesiredState,
         };
@@ -5350,7 +5327,7 @@ mode = "deny"
         let (state, store) =
             crate::node_api::tests::test_state_with(&files, "[plugins]\nisolation = \"off\"\n")
                 .await;
-        let node = bookclerk_library::control_plane::load_or_create_node_identity(files.path())
+        let node = bookclerk_control_plane::load_or_create_node_identity(files.path())
             .unwrap()
             .node_id;
         let old = install_echo_consumer(files.path(), &store, &node, "0.1.0", "echo_old").await;
@@ -5467,7 +5444,7 @@ mode = "deny"
         use std::path::PathBuf;
 
         use bookclerk_config::Isolation;
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             bootstrap_control_plane, create_plugin_instance, ensure_plugin_deployment,
             import_instance_config_if_absent, load_deployment, load_observation, ConfigActor,
             DeploymentStatus, DesiredState, PluginInstanceConfigV1, SettingValue,
@@ -5557,11 +5534,10 @@ mode = "deny"
         assert_eq!(desired.desired, DesiredState::Present);
         // The operator package became the active library release; the node
         // runs it from the digest cache and wrote no receipt or ledger row.
-        let release =
-            bookclerk_library::control_plane::load_active_version(&store, &instance.plugin_key)
-                .await
-                .unwrap()
-                .expect("active release");
+        let release = bookclerk_control_plane::load_active_version(&store, &instance.plugin_key)
+            .await
+            .unwrap()
+            .expect("active release");
         let artifact = bookclerk_plugin_host::host_artifact(&release).unwrap();
         assert!(
             artifact.url.starts_with("file://"),
@@ -5652,7 +5628,7 @@ mode = "deny"
         use std::path::PathBuf;
 
         use bookclerk_config::Isolation;
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             bootstrap_control_plane, create_plugin_instance, ensure_plugin_deployment,
             import_instance_config_if_absent, load_observation, ConfigActor, DeploymentStatus,
             DesiredState, PluginInstanceConfigV1, SettingValue,
@@ -5792,7 +5768,7 @@ mode = "deny"
         use std::path::PathBuf;
 
         use bookclerk_config::Isolation;
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             bootstrap_control_plane, create_plugin_instance, ensure_plugin_deployment,
             import_instance_config_if_absent, load_observation, ConfigActor, DeploymentStatus,
             DesiredState, PluginInstanceConfigV1, SettingValue,

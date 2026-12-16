@@ -24,7 +24,7 @@
 use std::collections::BTreeSet;
 
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     leave_library_link, list_library_links, list_remote_plugin_consents, load_library_link,
     load_library_link_keys, revoke_remote_plugin, LibraryLink, NodeSampler, RemoteApprover,
     RemotePluginConsent,

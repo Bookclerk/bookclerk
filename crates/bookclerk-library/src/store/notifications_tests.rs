@@ -7,13 +7,13 @@ use bookclerk_plugin_abi::{
 
 use super::notifications::{NotifyCursor, NotifyQueueLimits};
 use super::LibraryStore;
-use crate::control_plane::{changed_topics, live_revisions, LiveTopic};
 use crate::error::LibraryError;
 use crate::models::{JobFence, JobKind, UserRole, UserStatus};
 use crate::notifications::{
     DeliveryState, DestinationKind, FailedAttempt, FailureEffect, NewDestination, NewNotification,
     PatronChoice, PatronOffer, Route, IN_APP_DESTINATION, MAX_ADDRESS_BYTES, PAUSE_AFTER_FAILURES,
 };
+use crate::store_support::{changed_topics, live_revisions, LiveTopic};
 use crate::test_support::{sqlite::memory, Profile};
 
 /// Room for every job these tests enqueue.
@@ -1173,11 +1173,11 @@ async fn a_stalled_send_is_cancelled_and_failed_in_one_write_under_every_profile
 /// the link write did not.
 async fn unlink(store: &LibraryStore, delivery: &str) {
     store
-        .execute_host_batch(crate::control_plane::batch::request(
+        .execute_host_batch(crate::store_support::batch::request(
             &format!("test-unlink-{delivery}"),
-            vec![crate::control_plane::batch::exec(
+            vec![crate::store_support::batch::exec(
                 "UPDATE notify_deliveries SET job_id = NULL WHERE id = ?",
-                vec![crate::control_plane::batch::text(delivery)],
+                vec![crate::store_support::batch::text(delivery)],
             )],
         ))
         .await
@@ -1187,13 +1187,13 @@ async fn unlink(store: &LibraryStore, delivery: &str) {
 /// Marks `destination` paused.
 async fn pause(store: &LibraryStore, destination: &str) {
     store
-        .execute_host_batch(crate::control_plane::batch::request(
+        .execute_host_batch(crate::store_support::batch::request(
             &format!("test-pause-{destination}"),
-            vec![crate::control_plane::batch::exec(
+            vec![crate::store_support::batch::exec(
                 "UPDATE notify_destinations SET paused_at = ?, paused_reason = 'test' WHERE id = ?",
                 vec![
-                    crate::control_plane::batch::text(&chrono::Utc::now().to_rfc3339()),
-                    crate::control_plane::batch::text(destination),
+                    crate::store_support::batch::text(&chrono::Utc::now().to_rfc3339()),
+                    crate::store_support::batch::text(destination),
                 ],
             )],
         ))

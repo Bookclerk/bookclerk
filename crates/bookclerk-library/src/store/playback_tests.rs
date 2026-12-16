@@ -1,8 +1,8 @@
 //! Progress, play sessions and bookmarks, under every database profile.
 
 use super::*;
-use crate::control_plane::{changed_topics, live_revisions};
 use crate::models::UserRole;
+use crate::store_support::{changed_topics, live_revisions};
 use crate::test_support::{sqlite::memory, Profile};
 
 /// Records `asins` on the store account `account`; answers the work id of
@@ -793,7 +793,7 @@ async fn a_deleted_person_leaves_no_listening_state() {
 async fn lists_read_whole_when_a_reply_holds_one_row() {
     let _lock = crate::master_key::master_key_test_lock_async().await;
     let dir = tempfile::tempdir().unwrap();
-    let (store, caps) = crate::control_plane::capped_store(dir.path()).await;
+    let (store, caps) = crate::test_support::sqlite::capped_store(dir.path()).await;
     let (user, first, _) = listener(&store, "B0PLAY0020").await;
     let asins: Vec<String> = (1..4).map(|n| format!("B0PLAY002{n}")).collect();
     hold(&store, user, "riley-acct", &asins).await;

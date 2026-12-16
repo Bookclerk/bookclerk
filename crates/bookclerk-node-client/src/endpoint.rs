@@ -202,7 +202,7 @@ impl OwnerEndpoint {
             .ok_or_else(|| DialError::Invalid("owner origin has no port".into()))?;
         let pin = spki_pin
             .map(|pin| {
-                bookclerk_library::control_plane::decode_spki_pin(pin)
+                bookclerk_control_plane::decode_spki_pin(pin)
                     .map_err(|_| DialError::Invalid("SPKI pin is malformed".into()))
             })
             .transpose()?;

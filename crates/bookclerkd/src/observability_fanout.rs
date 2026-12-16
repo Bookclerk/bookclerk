@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     is_node_consumer_id, list_deployments_for_instance, list_node_statuses, list_nodes,
     publish_node_message, NodeKind, NodeMessage, PluginInstanceId,
 };
@@ -604,7 +604,7 @@ mod tests {
     }
 
     use crate::observability_query::tests::{daemon, run_store};
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         ensure_plugin_deployment, record_node_heartbeat, ConfigActor, DesiredState, NodeSampler,
     };
 
@@ -772,7 +772,7 @@ mod tests {
         // other tests share.
         let asked = library.clone();
         let answers = bookclerk_config::task::spawn(async move {
-            let queue = bookclerk_library::control_plane::node_queue_name(answering);
+            let queue = bookclerk_control_plane::node_queue_name(answering);
             for _ in 0..1000 {
                 let mut asked_id = None;
                 let rows = {

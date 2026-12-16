@@ -10,7 +10,7 @@ pub struct Model {
     /// The Member (`users.id`).
     #[sea_orm(primary_key, auto_increment = false)]
     pub user_id: i64,
-    /// The overrides as JSON (`crate::control_plane::ControlOverrides`,
+    /// The overrides as JSON (`bookclerk_control_plane::ControlOverrides`,
     /// schema version 1): only the controls that differ from the default.
     pub controls_json: String,
     /// RFC 3339 time the overrides were last set.

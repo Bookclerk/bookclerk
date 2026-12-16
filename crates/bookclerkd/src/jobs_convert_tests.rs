@@ -137,7 +137,7 @@ async fn post_convert(
     let app = Router::new()
         .route("/api/library/convert", post(crate::api::trigger_convert))
         .layer(axum::Extension(
-            bookclerk_library::control_plane::ScanRequester::Operator,
+            bookclerk_control_plane::ScanRequester::Operator,
         ))
         .with_state(Arc::clone(state));
     let response = app

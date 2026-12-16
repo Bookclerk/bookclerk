@@ -12,8 +12,8 @@ use bookclerk_plugin_abi::TypedDbStatement;
 use sea_orm::Value;
 
 use super::{now_str, orm, person_change, text_col, LibraryStore, PersonKind};
-use crate::control_plane::batch;
 use crate::error::Result;
+use crate::store_support::batch;
 
 #[cfg(doc)]
 use bookclerk_node_proto::PersonState;

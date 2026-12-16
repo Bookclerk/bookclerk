@@ -16,7 +16,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     current_process_incarnation, load_or_create_node_identity, LeaseFence, SingletonDuty,
     EVENT_RETENTION_LEASE, JOB_RETENTION_LEASE, KV_EXPIRY_LEASE, RECORD_RETENTION_LEASE,
     SESSION_EXPIRY_LEASE,
@@ -202,8 +202,7 @@ async fn run_duty(
             fence.check().await?;
             // An abandoned join sign-in is otherwise purged only when the
             // next one starts.
-            removed +=
-                bookclerk_library::control_plane::purge_expired_pending_joins(library).await?;
+            removed += bookclerk_control_plane::purge_expired_pending_joins(library).await?;
             Ok(removed)
         }
         Duty::RecordRetention => {
@@ -306,7 +305,7 @@ mod tests {
     use std::time::Duration;
 
     use bookclerk_config::Config;
-    use bookclerk_library::control_plane::load_lease;
+    use bookclerk_control_plane::load_lease;
 
     use super::{
         maintenance_ticks, Duty, Maintenance, MAINTENANCE_STARTUP_DELAY, MAINTENANCE_TICK,

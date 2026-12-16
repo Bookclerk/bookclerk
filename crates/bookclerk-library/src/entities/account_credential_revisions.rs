@@ -23,12 +23,12 @@ pub struct Model {
     /// Each push a keeper sends carries a higher one than the last.
     pub revision: i64,
     /// On a keeper's `link:` row, the fingerprint of the sign-in it last
-    /// pushed ([`crate::control_plane::SignIn::fingerprint`]); a different
+    /// pushed (`bookclerk_control_plane::SignIn::fingerprint`); a different
     /// one means a new sign-in to send. 0 on a library's rows.
     pub observed: i64,
     /// On a library's `node:` row, RFC 3339 time one of the library's own
     /// guest calls found the kept sign-in expired and asked the keeper to
-    /// refresh it ([`crate::control_plane::request_keeper_refresh`]); NULL
+    /// refresh it (`bookclerk_control_plane::request_keeper_refresh`); NULL
     /// when nothing is asked. A push that applies clears it.
     pub refresh_wanted_at: Option<String>,
     /// RFC 3339 time this row was last written.

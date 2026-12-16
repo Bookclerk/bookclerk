@@ -1,5 +1,5 @@
 //! Coverage-guided checks of a branch's sharing settings request
-//! (`bookclerk-library::control_plane::parse_sharing_request`): the body of
+//! (`bookclerk-control-plane::parse_sharing_request`): the body of
 //! `POST /api/config/join/sharing`. The oracle in
 //! `fuzz/oracles/sharing_request.rs` is shared with the replay test.
 

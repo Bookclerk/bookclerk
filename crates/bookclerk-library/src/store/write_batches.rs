@@ -27,7 +27,8 @@ const SINGLE_STATEMENT_HEADROOM: usize = 256;
 /// [`BATCH_BYTES_EIGHTHS`] of its `maxRequestBytes`. A statement too large to
 /// share a batch still goes alone while it fits the plugin's limit less
 /// [`SINGLE_STATEMENT_HEADROOM`].
-pub(crate) struct WriteBatches {
+#[doc(hidden)]
+pub struct WriteBatches {
     /// Statements waiting for the next batch.
     pending: Vec<TypedDbStatement>,
     /// Summed encoded bytes of `pending` plus an empty request's framing.
@@ -65,7 +66,8 @@ impl WriteBatches {
     ///
     /// * `caps` - The database plugin's advertised limits.
     /// * `what` - What the statements write, for the oversized-row error.
-    pub(crate) fn new(caps: &DbCapabilities, what: &'static str) -> Self {
+    #[doc(hidden)]
+    pub fn new(caps: &DbCapabilities, what: &'static str) -> Self {
         let empty_bytes = encoded_len(&[]).unwrap_or(0);
         let request_cap = usize::try_from(caps.max_request_bytes).unwrap_or(usize::MAX);
         Self {
@@ -150,7 +152,8 @@ impl WriteBatches {
     /// # Errors
     ///
     /// Returns an error when the trailer cannot be encoded or leaves no slot for data.
-    pub(crate) fn with_trailer(mut self, trailer: TypedDbStatement) -> Result<Self> {
+    #[doc(hidden)]
+    pub fn with_trailer(mut self, trailer: TypedDbStatement) -> Result<Self> {
         self.reserve_statement(&trailer)?;
         self.trailer.push(trailer);
         Ok(self)
@@ -162,7 +165,8 @@ impl WriteBatches {
     /// # Errors
     ///
     /// Returns an error if the statement cannot be encoded or leaves no slot for data.
-    pub(crate) fn reserve_statement(&mut self, statement: &TypedDbStatement) -> Result<()> {
+    #[doc(hidden)]
+    pub fn reserve_statement(&mut self, statement: &TypedDbStatement) -> Result<()> {
         let size = encoded_len(std::slice::from_ref(statement))?.saturating_sub(self.empty_bytes);
         if self.max_statements < 2 {
             return Err(LibraryError::Invalid(format!(
@@ -194,7 +198,8 @@ impl WriteBatches {
     ///
     /// Returns an error when the statement alone is larger than one request
     /// may carry, or cannot be encoded.
-    pub(crate) fn push(&mut self, stmt: TypedDbStatement) -> Result<Option<Vec<TypedDbStatement>>> {
+    #[doc(hidden)]
+    pub fn push(&mut self, stmt: TypedDbStatement) -> Result<Option<Vec<TypedDbStatement>>> {
         let Some(stmt) = self.try_fold(stmt)? else {
             return Ok(None);
         };
@@ -231,7 +236,8 @@ impl WriteBatches {
     /// Returns an error when one statement alone is larger than one request
     /// may carry, when the group together cannot fit one batch, or when a
     /// statement cannot be encoded.
-    pub(crate) fn push_group(
+    #[doc(hidden)]
+    pub fn push_group(
         &mut self,
         group: Vec<TypedDbStatement>,
     ) -> Result<Option<Vec<TypedDbStatement>>> {
@@ -270,7 +276,8 @@ impl WriteBatches {
     }
 
     /// The last, partly filled batch, when anything is left.
-    pub(crate) fn finish(mut self) -> Option<Vec<TypedDbStatement>> {
+    #[doc(hidden)]
+    pub fn finish(mut self) -> Option<Vec<TypedDbStatement>> {
         (!self.pending.is_empty()).then(|| self.close())
     }
 }
@@ -279,7 +286,8 @@ impl WriteBatches {
 /// the statements whose affected-row counts the caller reads back (one row
 /// write's `UPDATE` among its group), so many rows' writes can share
 /// batches and still be counted one by one.
-pub(crate) struct CountedBatches {
+#[doc(hidden)]
+pub struct CountedBatches {
     /// The batches being cut.
     inner: WriteBatches,
     /// Statements in the open batch, as `inner` holds them.
@@ -292,7 +300,8 @@ pub(crate) struct CountedBatches {
 
 impl CountedBatches {
     /// Wraps `inner`, which must not yet hold any data statements.
-    pub(crate) fn new(inner: WriteBatches) -> Self {
+    #[doc(hidden)]
+    pub fn new(inner: WriteBatches) -> Self {
         Self {
             inner,
             open_len: 0,
@@ -317,11 +326,8 @@ impl CountedBatches {
     /// # Errors
     ///
     /// As [`WriteBatches::push_group`].
-    pub(crate) fn push_group(
-        &mut self,
-        group: Vec<TypedDbStatement>,
-        counted: usize,
-    ) -> Result<()> {
+    #[doc(hidden)]
+    pub fn push_group(&mut self, group: Vec<TypedDbStatement>, counted: usize) -> Result<()> {
         let len = group.len();
         let closed = self.inner.push_group(group)?;
         self.closed(closed);
@@ -343,7 +349,8 @@ impl CountedBatches {
     }
 
     /// Every batch, in order, with the positions of its counted statements.
-    pub(crate) fn finish(mut self) -> Vec<(Vec<TypedDbStatement>, Vec<usize>)> {
+    #[doc(hidden)]
+    pub fn finish(mut self) -> Vec<(Vec<TypedDbStatement>, Vec<usize>)> {
         let last = self.inner.finish();
         let counted = std::mem::take(&mut self.open_counted);
         let mut done = self.done;
@@ -392,7 +399,7 @@ fn encoded_len(statements: &[TypedDbStatement]) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control_plane::batch;
+    use crate::store_support::batch;
 
     /// A small execute statement carrying `text`.
     fn stmt(text: &str) -> TypedDbStatement {

@@ -17,7 +17,7 @@
 //! Enrollment is idempotent and runs in both the CLI and the daemon, so the
 //! two see the same instances and deployments.
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     current_process_incarnation, default_instance_for_key, ensure_plugin_deployment,
     ensure_plugin_instance, import_instance_config_if_absent, load_deployment_for_node,
     load_plugin_placement, pin_plugin_schema, reconcile_instance_configs_to_schema,

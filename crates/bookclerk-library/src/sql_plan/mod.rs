@@ -33,12 +33,14 @@ use bookclerk_plugin_abi::{
 pub use bookclerk_plugin_abi::DbPlanStatementKind;
 pub use host_ir::AtomicSelection;
 
+#[doc(hidden)]
+pub use exec::query_sql_on;
 pub use exec::{
     execute_compiled_on, execute_compiled_on_capped, execute_compiled_on_with_caps,
     execute_typed_on, execute_typed_on_binding, execute_typed_on_session,
     execute_typed_on_session_with, AtomicSession, TxnConcurrency,
 };
-pub(crate) use exec::{execute_sql_on, execute_typed_on_open, query_sql_on};
+pub(crate) use exec::{execute_sql_on, execute_typed_on_open};
 pub use guest_receipt::{expired_receipt_prune, RECEIPT_PRUNE_BATCH, RECEIPT_REPLAY_HOURS};
 pub(crate) use guest_receipt::{unwrap_guest_typed_reply, wrap_guest_typed_request};
 pub use guest_stream::{

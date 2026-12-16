@@ -16,7 +16,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_all_plugin_instances, load_library_row, load_observability_settings,
     load_or_create_node_identity, replace_observability_settings, ConfigActor,
     ObservabilityReplace,

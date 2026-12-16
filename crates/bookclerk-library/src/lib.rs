@@ -24,20 +24,24 @@ mod backup;
 mod binding_schema;
 pub mod column_read;
 pub mod commit_signal;
-pub mod control_plane;
+#[doc(hidden)]
+pub mod config_documents;
 pub mod database_credential;
 mod db_atomic;
 pub mod email;
 pub mod entities;
-mod error;
-mod host_schema;
+#[doc(hidden)]
+pub mod error;
+#[doc(hidden)]
+pub mod host_schema;
 mod in_process_atomic;
 pub mod library_link;
 pub mod master_key;
 pub mod master_key_recovery;
 pub mod migrations;
 /// Public library DTOs and status enums (`AcquireStatus`, prefs) re-exported from this crate.
-mod models;
+#[doc(hidden)]
+pub mod models;
 mod named_atomic;
 pub mod notifications;
 pub mod operator_token;
@@ -46,18 +50,23 @@ pub mod password;
 pub mod proxy_txn;
 pub mod quality;
 pub mod recovery_code;
-mod schema_state;
+#[doc(hidden)]
+pub mod schema_state;
 mod schema_walk;
 pub mod scope;
 pub mod secrets;
 mod session_client;
 /// Host-owned generic SQL atomic plans for database adapters.
 pub mod sql_plan;
-mod store;
+#[doc(hidden)]
+pub mod store;
+#[doc(hidden)]
+pub mod store_support;
 pub mod store_txn;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
-mod token_hash;
+#[doc(hidden)]
+pub mod token_hash;
 pub mod unsubscribe;
 mod wishlist_merge;
 

@@ -20,7 +20,6 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use super::notifications::fenced;
 use super::recovery_codes::HAS_SECOND_FACTOR;
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{
     recovery_cancels, recovery_notices, recovery_policy, recovery_requests, users,
 };
@@ -30,6 +29,7 @@ use crate::notifications::{
     MintedToken, PasswordResetToken, RecoveryCancel, RecoveryCancelToken, RecoveryPolicy,
     RecoveryRequest,
 };
+use crate::store_support::batch;
 use crate::token_hash::hash_token;
 
 /// The `completes_at` a recovery holds while one completion batch has

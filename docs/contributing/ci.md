@@ -707,7 +707,8 @@ paths):
 | `tools/link/**` | The sign-in relay Worker's tests (`link_test`) |
 | Markdown, TypeScript, JavaScript, JSON, YAML or CSS anywhere (not lockfiles) | Formatting and Markdown lint (`lint`), on top of whatever else the file selects |
 | `.prettierrc.json`, `.prettierignore`, `.markdownlint-cli2.jsonc`, `tools/lint/**` | Only `lint` |
-| Root `Cargo.toml` or `Cargo.lock`, the toolchain, `.cargo/`, workflows, the planner, `fuzz/Cargo.*`, unknown paths, planner errors | **Full suite** |
+| Root `Cargo.toml` or `Cargo.lock` changes confined to workspace members (see below) | The members whose entries changed, as if their own manifests changed |
+| Any other root `Cargo.toml` or `Cargo.lock` change, the toolchain, `.cargo/`, workflows, the planner, `fuzz/Cargo.*`, unknown paths, planner errors | **Full suite** |
 | `fuzz/corpus/<target>/**`, `fuzz/oracles/<target>.rs` | The owning crate's tests |
 | `fuzz/fuzz_targets/**`, `fuzz/dictionaries/**` | Nothing here |
 | `packaging/docker/**`, `.dockerignore` | Nothing here |
@@ -744,8 +745,22 @@ and the guest inventory are available; an unavailable diff is the usual
 case. If those inputs are missing, `ci-exec.py resolve` fails instead of
 publishing a plan with empty prerequisites.
 
-`Cargo.lock` stays a full-suite trigger for now. Precision for dependency
-updates can follow.
+On a pull request the planner reads the root `Cargo.lock` and `Cargo.toml`
+at the merge base and at the head, and selects members instead of the full
+suite when a change reaches nothing outside the workspace:
+
+- **`Cargo.lock`**: only entries without a `source` (workspace members)
+  changed, for example a new path-dependency edge or a new crate. Any
+  registry or git package added, removed or bumped, or a lockfile format
+  change, stays a full suite.
+- **Root `Cargo.toml`**: only `[workspace] members` gained entries, or
+  `[workspace.dependencies]` entries that are path dependencies on members
+  changed. A removed member, a registry or git dependency, profiles, lints,
+  patches, the resolver or any other key stays a full suite.
+
+The members found are compiled-affected like any changed package, so their
+consumers run too. A plan from `--paths` has no contents to compare and
+stays a full suite, and the merge queue always runs the full suite.
 
 ### Stage 2: prerequisites
 
@@ -857,8 +872,8 @@ when a step matches no test. Name such tests `postgres_*`.
 | `UI visual and accessibility` | A file under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or `assets/brand/` changed, `SECURITY.md` or `crates/bookclerkd/openapi.json` changed, or the full suite | `ui_visual` in the pinned Playwright image; see [UI visual job](#ui-visual-job) |
 | `CI Gate` | Always | The stable required check (see the [contract](#plan--execution-contract)) |
 
-The postgres owners are the library, the db guest, the postgres guest and
-the plugin host's RPC `LIKE`.
+The postgres owners are the library, the control plane, the db guest, the
+postgres guest and the plugin host's RPC `LIKE`.
 
 ### Tool versions
 
@@ -1131,7 +1146,7 @@ binding, and different-library rejection. Then it runs the full
 `library_secret_startup` target with the sqlite guest, the jail,
 `bookclerk-workerd` and pinned `workerd`.
 
-Its job saves no cache. Its `bookclerk-cli` and `bookclerk-library` test
+Its job saves no cache. Its `bookclerk-cli` and `bookclerk-control-plane` test
 builds unify dependency features differently from every other Windows
 command, so on a build-only `main` push the Windows `native-gateway` leg
 also compiles them (`BUILD_ONLY_HOSTED_CHECKS` in
