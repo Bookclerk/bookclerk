@@ -5750,6 +5750,7 @@ async fn trigger_acquire(
             body.account.as_deref(),
             body.plugin_instance_id.as_deref(),
             &body.editions,
+            bookclerk_library::control_plane::TitleUse::Download,
         )
         .await
         {
@@ -5836,6 +5837,7 @@ pub(crate) async fn trigger_convert(
             None,
             None,
             &body.editions,
+            bookclerk_library::control_plane::TitleUse::StoredCopy,
         )
         .await
         {

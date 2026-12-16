@@ -806,12 +806,8 @@ pub async fn run_acquire(
     )
     .await?;
 
-    // A holding whose store ended the account's access is never downloaded;
-    // an acquired copy of it may still be given to a destination that lacks
-    // one (`lacking` below).
     let wanted = |t: &AcquireTitle| {
         !mode.copies_only
-            && t.downloadable()
             && acquire_mode_includes(t, mode, options.download_pdf, cfg.library.download_episodes)
     };
     // An acquired title is visited again while a destination that takes
@@ -927,7 +923,11 @@ pub async fn run_acquire(
                 anyhow::bail!("cancelled after {idx}/{total} titles (lease fence lost)");
             }
         }
-        let content_source: Arc<dyn bookclerk_source::ContentSource> = if mode.copies_only {
+        // A title whose store ended the account's access is visited only to
+        // give a stored copy to a destination that lacks one: the store is
+        // never asked, whatever `output.multi_destination` says.
+        let stored_only = mode.copies_only || !book.downloadable();
+        let content_source: Arc<dyn bookclerk_source::ContentSource> = if stored_only {
             Arc::new(NoStoreFetch {
                 plugin_key: book.plugin_key.clone(),
             })
@@ -1063,7 +1063,7 @@ pub async fn run_acquire(
             // identity.
             // A copies-only run never reaches a store, though a copy it
             // could not make counts as a failed fetch.
-            let downloads = if mode.copies_only {
+            let downloads = if stored_only {
                 0
             } else {
                 store_downloads(&result)
@@ -1713,7 +1713,8 @@ pub async fn run_listen_sync(state: &AppState, ctx: Option<&JobExecCtx>) -> anyh
     Ok(detail)
 }
 
-/// Whether an acquire run in `mode` visits `title`.
+/// Whether an acquire run in `mode` visits `title`: never one whose store
+/// ended the holder's access.
 ///
 /// A PDF-only run visits titles whose edition's companion PDF is not
 /// acquired (every title when forced). A forced run visits every
@@ -1725,7 +1726,12 @@ fn acquire_mode_includes(
     download_pdf: bool,
     download_episodes: bool,
 ) -> bool {
-    if mode.pdf_only {
+    // A holding whose store ended the account's access is never downloaded,
+    // even when forced; an acquired copy of it may still be given to a
+    // destination that lacks one (the run's `lacking` revisit).
+    if !title.downloadable() {
+        false
+    } else if mode.pdf_only {
         mode.force || title.pdf_status != AcquireStatus::Acquired
     } else if mode.force {
         downloadable_kind(title.content_kind, download_episodes)
@@ -2992,6 +2998,12 @@ mod tests {
         let mut pending_pdf = done.clone();
         pending_pdf.pdf_status = AcquireStatus::Error;
         assert!(acquire_mode_includes(&pending_pdf, pdf_only, true, true));
+        // A title whose store ended the account's access is never fetched.
+        let mut ended = pending_pdf.clone();
+        ended.access = bookclerk_library::HoldingAccess::Ended;
+        for mode in [pdf_only, forced_pdf, forced, plain] {
+            assert!(!acquire_mode_includes(&ended, mode, true, true));
+        }
     }
 
     /// One title is found by any of its ids on the account; without a

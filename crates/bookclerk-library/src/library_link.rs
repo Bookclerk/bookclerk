@@ -479,3 +479,25 @@ impl CreditBatchParams {
             + self.events.len()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LinkHoldingRow;
+
+    /// A holding row written before access existed reads back available;
+    /// one with access keeps it.
+    #[test]
+    fn a_holding_row_without_access_is_available() {
+        let old: LinkHoldingRow =
+            serde_json::from_str(r#"{"holder":"account:a1","entitlement":"purchase"}"#).unwrap();
+        assert_eq!(old.access, "available");
+        let ended: LinkHoldingRow = serde_json::from_str(
+            r#"{"holder":"account:a1","entitlement":"plus","access":"ended"}"#,
+        )
+        .unwrap();
+        assert_eq!(ended.access, "ended");
+        let back: LinkHoldingRow =
+            serde_json::from_str(&serde_json::to_string(&ended).unwrap()).unwrap();
+        assert_eq!(back, ended);
+    }
+}

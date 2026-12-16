@@ -2297,12 +2297,25 @@ async fn an_ended_holding_stays_in_the_library_with_nothing_to_acquire() {
             None,
             None,
             std::slice::from_ref(&edition),
+            crate::control_plane::TitleUse::Download,
         )
         .await;
         assert!(
             matches!(refused, Err(crate::LibraryError::Invalid(_))),
             "{profile:?}: {refused:?}"
         );
+        // A convert of a stored copy needs no store access.
+        let stored = acquire_titles_of_editions(
+            &store,
+            ScanRequester::Operator,
+            None,
+            None,
+            std::slice::from_ref(&edition),
+            crate::control_plane::TitleUse::StoredCopy,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored, [titles[0].holding_id.clone()], "{profile:?}");
 
         // Another account that can still download it is the one acquired.
         store
@@ -2320,6 +2333,7 @@ async fn an_ended_holding_stays_in_the_library_with_nothing_to_acquire() {
             None,
             None,
             std::slice::from_ref(&edition),
+            crate::control_plane::TitleUse::Download,
         )
         .await
         .unwrap();

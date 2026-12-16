@@ -161,6 +161,7 @@ pub async fn plan_download_request(
             None,
             None,
             std::slice::from_ref(&edition),
+            super::TitleUse::Download,
         )
         .await?
         .into_iter()
