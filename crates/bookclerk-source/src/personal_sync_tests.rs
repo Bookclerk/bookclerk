@@ -462,3 +462,49 @@ async fn a_scan_syncs_the_accounts_it_read() {
     registry.scan_all(&library, named).await.expect("scan");
     assert_eq!(state.lock().unwrap().reads.len(), 2);
 }
+
+#[test]
+fn a_pulled_field_left_unwritten_keeps_its_old_baseline() {
+    use bookclerk_library::{
+        Agreed, PersonalBaseline, PersonalPull, PulledFields, Ratings, TitlePlan,
+    };
+    let old = PersonalBaseline {
+        position: Some(Agreed { value: Some(100) }),
+        ..PersonalBaseline::default()
+    };
+    let pulled = PersonalBaseline {
+        position: Some(Agreed { value: Some(200) }),
+        ratings: Some(Agreed {
+            value: Some(Ratings {
+                overall: Some(4),
+                performance: None,
+                story: None,
+            }),
+        }),
+        ..PersonalBaseline::default()
+    };
+    let mut plan = TitlePlan {
+        pull: PersonalPull {
+            position: Some(200),
+            ratings: Some(pulled.ratings.clone().and_then(|a| a.value)),
+            ..PersonalPull::default()
+        },
+        push: None,
+        baseline: pulled.clone(),
+        pushed: pulled.clone(),
+    };
+    let written = PulledFields {
+        ratings: true,
+        ..PulledFields::default()
+    };
+    super::keep_unwritten(&mut plan, Some(&old), written);
+    assert_eq!(
+        plan.baseline.position, old.position,
+        "the position merges again"
+    );
+    assert_eq!(plan.pushed.position, old.position);
+    assert_eq!(
+        plan.baseline.ratings, pulled.ratings,
+        "the written field stays"
+    );
+}

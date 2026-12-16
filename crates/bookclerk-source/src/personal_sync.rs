@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use bookclerk_library::{
     plan_title, LibraryStore, PersonalBaseline, PersonalSyncRun, PersonalSyncTarget, PersonalTitle,
-    SourceScope, TitlePlan,
+    PulledFields, SourceScope, TitlePlan,
 };
 use bookclerk_plugin_abi::{
     PersonalStateChange, PersonalStateEntry, PersonalWriteStatus, MAX_PERSONAL_STATE_BATCH,
@@ -178,12 +178,15 @@ async fn sync_account(
         plans.push((title, plan));
     }
     let mut baselines: Vec<(String, PersonalBaseline)> = Vec::new();
-    for (title, plan) in &plans {
+    for (title, plan) in &mut plans {
         if !plan.pull.is_empty() {
-            library
+            let written = library
                 .apply_personal_pull(user_id, title, &plan.pull)
                 .await
                 .map_err(library_error)?;
+            // A field the patron changed while the store was read keeps
+            // its old baseline, so the next run merges it again.
+            keep_unwritten(plan, title.baseline.as_ref(), written);
             summary.pulled += 1;
         }
         if title.baseline.as_ref() != Some(&plan.baseline) {
@@ -238,6 +241,29 @@ async fn sync_account(
         .map_err(library_error)?;
     run.pushed = true;
     Ok(summary)
+}
+
+/// Puts back the old baseline of each field `plan` pulled but the store
+/// did not write, in both the post-pull and the post-push baselines.
+fn keep_unwritten(plan: &mut TitlePlan, old: Option<&PersonalBaseline>, written: PulledFields) {
+    let pull = &plan.pull;
+    let old = old.cloned().unwrap_or_default();
+    if pull.position.is_some() && !written.position {
+        plan.baseline.position.clone_from(&old.position);
+        plan.pushed.position.clone_from(&old.position);
+    }
+    if pull.finished.is_some() && !written.finished {
+        plan.baseline.finished.clone_from(&old.finished);
+        plan.pushed.finished.clone_from(&old.finished);
+    }
+    if pull.ratings.is_some() && !written.ratings {
+        plan.baseline.ratings.clone_from(&old.ratings);
+        plan.pushed.ratings.clone_from(&old.ratings);
+    }
+    if pull.review.is_some() && !written.review {
+        plan.baseline.review.clone_from(&old.review);
+        plan.pushed.review.clone_from(&old.review);
+    }
 }
 
 /// The store's entries for `titles`, by product id, read in batches.

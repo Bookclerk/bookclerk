@@ -498,7 +498,18 @@ pub(crate) fn title_state_edit_statements(
     work_id: &str,
     edit: &UserStateEdit,
 ) -> (Vec<TypedDbStatement>, Option<usize>) {
-    let mut statements = user_title_state_edit(user_id, work_id, edit, &now_str()).to_vec();
+    title_state_edit_statements_at(user_id, work_id, edit, &now_str())
+}
+
+/// [`title_state_edit_statements`] with the change time `now` given, for a
+/// caller that must know the `updated_at` the edit stores.
+pub(crate) fn title_state_edit_statements_at(
+    user_id: i64,
+    work_id: &str,
+    edit: &UserStateEdit,
+    now: &str,
+) -> (Vec<TypedDbStatement>, Option<usize>) {
+    let mut statements = user_title_state_edit(user_id, work_id, edit, now).to_vec();
     match &edit.tags {
         FieldEdit::Keep => {}
         FieldEdit::Clear => statements.extend(user_work_tags_replace(user_id, work_id, "")),

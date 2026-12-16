@@ -284,8 +284,8 @@ pub use store::{
         FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
     },
     store_personal::{
-        PersonalSyncRun, PersonalSyncStatus, PersonalSyncTarget, PersonalTitle, UserReview,
-        MAX_USER_REVIEW_BYTES, MAX_USER_REVIEW_TITLE_BYTES,
+        LocalStamps, PersonalSyncRun, PersonalSyncStatus, PersonalSyncTarget, PersonalTitle,
+        PulledFields, UserReview, MAX_USER_REVIEW_BYTES, MAX_USER_REVIEW_TITLE_BYTES,
     },
     user_title_state::{FieldEdit, UserStateEdit},
     wish_satisfied,

@@ -52,6 +52,9 @@ Constraints:
    clears a Bookclerk position or review, and a position syncs only when
    the store reports both position and runtime and the two timelines
    agree within 1%, so a different recording never moves the patron.
+   A pulled value is written only over the row the merge read: when the
+   patron changes it while the store is being read, the patron's change
+   stays and that field merges again on the next run.
 4. **A refused write still becomes the baseline.** The host records the
    value it pushed, so on the next pull the store's own value differs
    from the baseline and comes back to Bookclerk. A patron's edit is

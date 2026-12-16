@@ -268,7 +268,8 @@ pub struct TitlePlan {
     /// The baseline once the pulls are written (pushed fields keep their
     /// old baseline until the store applies them).
     pub baseline: PersonalBaseline,
-    /// The baseline once the store applied the push.
+    /// The baseline once the store applied the push: [`Self::baseline`]
+    /// with the pushed fields at the values sent.
     pub pushed: PersonalBaseline,
 }
 
@@ -311,8 +312,11 @@ pub fn plan_title(
         pull: PersonalPull::default(),
         push: None,
         baseline: base.clone(),
-        pushed: base.clone(),
+        pushed: PersonalBaseline::default(),
     };
+    // The values the push sends, laid over the post-pull baseline once the
+    // merge is done, so settling a push keeps what this run pulled.
+    let mut sent = PersonalBaseline::default();
     let at = |t: Option<u64>| clamp_store_time(t.unwrap_or(0), now_ms);
     let mut entry = PersonalStateEntry {
         product_id: product_id.to_owned(),
@@ -345,7 +349,7 @@ pub fn plan_title(
                 entry.position_ms = Some(v);
                 entry.position_changed_at_unix_ms = Some(local.position.changed_at_ms);
                 entry.runtime_ms = local.runtime_ms;
-                plan.pushed.position = Some(Agreed { value: Some(v) });
+                sent.position = Some(Agreed { value: Some(v) });
             }
             Merge::Push(_) | Merge::Nothing => {}
         }
@@ -381,7 +385,7 @@ pub fn plan_title(
                 FinishedState::Unfinished
             };
             entry.finished_changed_at_unix_ms = Some(local.finished.changed_at_ms);
-            plan.pushed.finished = Some(Agreed { value: v });
+            sent.finished = Some(Agreed { value: v });
         }
         Merge::Push(_) | Merge::Nothing => {}
     }
@@ -422,7 +426,7 @@ pub fn plan_title(
             entry.rating_performance = Some(ratings.performance.unwrap_or(0));
             entry.rating_story = Some(ratings.story.unwrap_or(0));
             entry.ratings_changed_at_unix_ms = Some(local.ratings.changed_at_ms);
-            plan.pushed.ratings = Some(Agreed { value: v });
+            sent.ratings = Some(Agreed { value: v });
         }
         Merge::Push(_) | Merge::Nothing => {}
     }
@@ -455,7 +459,7 @@ pub fn plan_title(
             entry.review_title = v.title.clone();
             entry.review_text = Some(v.text.clone());
             entry.review_changed_at_unix_ms = Some(local.review.changed_at_ms);
-            plan.pushed.review = Some(Agreed { value: Some(v) });
+            sent.review = Some(Agreed { value: Some(v) });
         }
         Merge::Push(_) | Merge::Nothing => {}
     }
@@ -463,6 +467,12 @@ pub fn plan_title(
     if fields.position || fields.finished || fields.ratings || fields.review {
         plan.push = Some(PersonalStateChange { fields, entry });
     }
+    plan.pushed = PersonalBaseline {
+        position: sent.position.or_else(|| plan.baseline.position.clone()),
+        finished: sent.finished.or_else(|| plan.baseline.finished.clone()),
+        ratings: sent.ratings.or_else(|| plan.baseline.ratings.clone()),
+        review: sent.review.or_else(|| plan.baseline.review.clone()),
+    };
     plan
 }
 
@@ -725,6 +735,37 @@ mod tests {
             plan.baseline.position, base.position,
             "the baseline waits for the store to apply the push"
         );
+    }
+
+    #[test]
+    fn settling_a_push_keeps_what_the_same_run_pulled() {
+        let mut mine = local();
+        mine.position = seen(Some(100_000), 1_000);
+        mine.finished = seen(Some(true), 2_000);
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(100_000),
+            }),
+            finished: Some(Agreed { value: None }),
+            ratings: None,
+            review: None,
+        };
+        let mut remote = store("B01");
+        remote.position_ms = Some(200_000);
+        remote.runtime_ms = Some(36_000_000);
+        remote.finished = FinishedState::Unfinished;
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 3_000);
+        assert_eq!(plan.pull.position, Some(200_000));
+        assert!(plan.push.expect("a push").fields.finished);
+        let pulled = Some(Agreed {
+            value: Some(200_000),
+        });
+        assert_eq!(plan.baseline.position, pulled);
+        assert_eq!(
+            plan.pushed.position, pulled,
+            "the pulled position stays agreed"
+        );
+        assert_eq!(plan.pushed.finished, Some(Agreed { value: Some(true) }));
     }
 
     #[test]

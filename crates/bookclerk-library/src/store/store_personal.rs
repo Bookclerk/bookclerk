@@ -13,8 +13,12 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Value};
 use super::personal_merge::{
     LocalPersonal, Observed, PersonalBaseline, PersonalPull, Ratings, Review,
 };
-use super::playback::{PlaybackMs, PlaybackProgressEdit};
-use super::user_title_state::{FieldEdit, UserStateEdit};
+use bookclerk_node_proto::PersonKind;
+
+use super::person_records::person_change;
+use super::playback::{progress_statements, PlaybackMs, PlaybackProgressEdit, ProgressStatements};
+use super::user_title_state::{title_state_edit_statements_at, FieldEdit, UserStateEdit};
+use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::control_plane::batch;
 use crate::entities::{
@@ -24,9 +28,6 @@ use crate::error::{LibraryError, Result};
 
 /// Titles read per page of [`LibraryStore::personal_sync_titles`].
 const TITLES_PAGE: u32 = 200;
-
-/// Baselines written per batch.
-const BASELINES_PER_BATCH: usize = 100;
 
 /// Longest error text kept on a sync row.
 const MAX_SYNC_ERROR_BYTES: usize = 1024;
@@ -82,6 +83,34 @@ pub struct PersonalTitle {
     pub local: LocalPersonal,
     /// What both sides last agreed on, before the first sync `None`.
     pub baseline: Option<PersonalBaseline>,
+    /// When the rows `local` was read from last changed, so a pull writes
+    /// only over rows the patron has not changed since.
+    pub stamps: LocalStamps,
+}
+
+/// The stored `updated_at` of the rows a [`PersonalTitle`]'s local state
+/// came from; `None` where the patron had no row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalStamps {
+    /// The patron's `playback_progress` row for the edition.
+    pub progress: Option<String>,
+    /// The patron's `user_title_state` row for the work.
+    pub state: Option<String>,
+    /// The patron's `user_reviews` row for the work.
+    pub review: Option<String>,
+}
+
+/// The fields of a pull that were written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PulledFields {
+    /// The listening position.
+    pub position: bool,
+    /// The finished flag.
+    pub finished: bool,
+    /// The ratings.
+    pub ratings: bool,
+    /// The review.
+    pub review: bool,
 }
 
 /// One patron's review of one work.
@@ -473,7 +502,13 @@ impl LibraryStore {
                     post_review: review.is_some_and(|r| r.post_to_store != 0),
                     runtime_ms,
                 };
+                let stamps = LocalStamps {
+                    progress: progress.map(|p| p.updated_at.clone()),
+                    state: state.map(|s| s.updated_at.clone()),
+                    review: review.map(|r| r.updated_at.clone()),
+                };
                 PersonalTitle {
+                    stamps,
                     baseline: baselines.get(&h.product_id).cloned(),
                     product_id: h.product_id,
                     edition_id: h.edition_id,
@@ -548,12 +583,15 @@ impl LibraryStore {
         Ok(out.into_values().collect())
     }
 
-    /// Writes what a merge pulled from the store for one title as
-    /// `user_id`'s state here.
+    /// Writes the values a sync pulled from the store for one title.
     ///
-    /// Position, finished flag and ratings go through the same writes a
-    /// player or the title page makes, so they cross to linked libraries
-    /// as any other change does.
+    /// Each part (position, title state, review) is written only over the
+    /// row `title` was read from: a patron's change that landed while the
+    /// store was being read wins, and that field merges again next run.
+    ///
+    /// # Returns
+    ///
+    /// The fields that were written.
     ///
     /// # Errors
     ///
@@ -563,9 +601,13 @@ impl LibraryStore {
         user_id: i64,
         title: &PersonalTitle,
         pull: &PersonalPull,
-    ) -> Result<()> {
+    ) -> Result<PulledFields> {
+        let mut written = PulledFields::default();
         if let Some(position) = pull.position.and_then(PlaybackMs::new) {
-            self.set_playback_progress(
+            let now = now_str();
+            let ProgressStatements {
+                statements, browse, ..
+            } = progress_statements(
                 user_id,
                 &title.edition_id,
                 Some(&title.work_id),
@@ -574,8 +616,28 @@ impl LibraryStore {
                     duration: None,
                     finished: None,
                 },
-            )
-            .await?;
+                &now,
+            );
+            let mut statements = statements;
+            statements.extend(person_change(
+                user_id,
+                PersonKind::Progress,
+                &title.edition_id,
+                &now,
+            ));
+            let key = RowKey {
+                table: "playback_progress",
+                column: "edition_id",
+                user_id,
+                id: &title.edition_id,
+            };
+            if let Some(reply) = self
+                .run_unchanged(&key, title.stamps.progress.as_deref(), &now, statements)
+                .await?
+            {
+                written.position = true;
+                self.record_browse_change(&reply, browse, &title.work_id);
+            }
         }
         if pull.finished.is_some() || pull.ratings.is_some() {
             let rating = |value: Option<u32>| match value {
@@ -592,15 +654,116 @@ impl LibraryStore {
                 edit.rating_performance = rating(ratings.performance);
                 edit.rating_story = rating(ratings.story);
             }
-            self.edit_user_title_state(user_id, &title.work_id, &edit)
-                .await?;
+            let now = now_str();
+            let (mut statements, bump) =
+                title_state_edit_statements_at(user_id, &title.work_id, &edit, &now);
+            statements.extend(person_change(
+                user_id,
+                PersonKind::TitleState,
+                &title.work_id,
+                &now,
+            ));
+            let key = RowKey {
+                table: "user_title_state",
+                column: "work_id",
+                user_id,
+                id: &title.work_id,
+            };
+            if let Some(reply) = self
+                .run_unchanged(&key, title.stamps.state.as_deref(), &now, statements)
+                .await?
+            {
+                written.finished = pull.finished.is_some();
+                written.ratings = pull.ratings.is_some();
+                if let Some(bump) = bump {
+                    self.record_browse_change(&reply, bump, &title.work_id);
+                }
+            }
         }
         if let Some(review) = pull.review.as_ref() {
+            let now = now_str();
             // A pulled review keeps the patron's choice about posting.
-            self.write_user_review(user_id, &title.work_id, review.as_ref(), None)
-                .await?;
+            let statements =
+                review_statements(user_id, &title.work_id, review.as_ref(), None, &now);
+            let key = RowKey {
+                table: "user_reviews",
+                column: "work_id",
+                user_id,
+                id: &title.work_id,
+            };
+            written.review = self
+                .run_unchanged(&key, title.stamps.review.as_deref(), &now, statements)
+                .await?
+                .is_some();
         }
-        Ok(())
+        Ok(written)
+    }
+
+    /// Runs `statements` as one batch that writes only while `key`'s row
+    /// is as it was read: its `updated_at` is still `stamp` (or, with no
+    /// `stamp`, the row is still missing), or is `now`, which only this
+    /// batch writes.
+    ///
+    /// # Returns
+    ///
+    /// The batch's reply when it wrote, `None` when the row had changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    async fn run_unchanged(
+        &self,
+        key: &RowKey<'_>,
+        stamp: Option<&str>,
+        now: &str,
+        statements: Vec<bookclerk_plugin_abi::TypedDbStatement>,
+    ) -> Result<Option<bookclerk_plugin_abi::ExecuteReply>> {
+        let RowKey {
+            table,
+            column,
+            user_id,
+            id,
+        } = *key;
+        let (condition, params) = match stamp {
+            Some(stamp) => (
+                format!(
+                    "EXISTS (SELECT 1 FROM {table} WHERE user_id = ? AND {column} = ? \
+                     AND (updated_at = ? OR updated_at = ?))"
+                ),
+                vec![
+                    batch::int(user_id),
+                    batch::text(id),
+                    batch::text(stamp),
+                    batch::text(now),
+                ],
+            ),
+            None => (
+                format!(
+                    "NOT EXISTS (SELECT 1 FROM {table} WHERE user_id = ? AND {column} = ? \
+                     AND updated_at <> ?)"
+                ),
+                vec![batch::int(user_id), batch::text(id), batch::text(now)],
+            ),
+        };
+        let mut guarded = statements
+            .into_iter()
+            .map(|statement| batch::guarded(statement, &condition, &params))
+            .collect::<Result<Vec<_>>>()?;
+        let probe = guarded.len();
+        guarded.push(batch::query(
+            &format!("SELECT 1 FROM {table} WHERE user_id = ? AND {column} = ? AND updated_at = ?"),
+            vec![batch::int(user_id), batch::text(id), batch::text(now)],
+            1,
+        ));
+        let operation_id = format!("store-personal-pull-{}", uuid::Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, guarded))
+            .await?;
+        // A pulled review removal leaves no row: it wrote when the row it
+        // read is gone and no other write put one back.
+        let wrote = !batch::rows(&reply, probe).is_empty()
+            || (table == "user_reviews" && stamp.is_some() && batch::rows_affected(&reply, 0) > 0);
+        Ok(wrote.then_some(reply))
     }
 
     /// Records the baselines of several titles of one account.
@@ -615,12 +778,15 @@ impl LibraryStore {
         baselines: &[(String, PersonalBaseline)],
     ) -> Result<()> {
         let now = now_str();
-        for part in baselines.chunks(BASELINES_PER_BATCH) {
-            let mut statements = Vec::with_capacity(part.len() * 2);
-            for (product_id, baseline) in part {
-                let state = serde_json::to_string(baseline)
-                    .map_err(|err| LibraryError::Other(err.into()))?;
-                statements.push(batch::exec(
+        let mut batches = WriteBatches::new(self.db_capabilities(), "store personal baseline");
+        let mut full = Vec::new();
+        for (product_id, baseline) in baselines {
+            let state =
+                serde_json::to_string(baseline).map_err(|err| LibraryError::Other(err.into()))?;
+            // One title's delete and insert share a batch, so a failed batch
+            // never leaves a title without its baseline.
+            let group = vec![
+                batch::exec(
                     "DELETE FROM store_personal_baseline \
                      WHERE plugin_key = ? AND account_id = ? AND product_id = ?",
                     vec![
@@ -628,8 +794,8 @@ impl LibraryStore {
                         batch::text(account_id),
                         batch::text(product_id),
                     ],
-                ));
-                statements.push(batch::exec(
+                ),
+                batch::exec(
                     "INSERT INTO store_personal_baseline \
                      (plugin_key, account_id, product_id, state, synced_at) \
                      SELECT ?, ?, ?, ?, ? FROM accounts WHERE plugin_key = ? AND account_id = ?",
@@ -642,8 +808,14 @@ impl LibraryStore {
                         batch::text(plugin_key),
                         batch::text(account_id),
                     ],
-                ));
+                ),
+            ];
+            if let Some(closed) = batches.push_group(group)? {
+                full.push(closed);
             }
+        }
+        full.extend(batches.finish());
+        for statements in full {
             let operation_id = format!("store-personal-baseline-{}", uuid::Uuid::new_v4());
             self.execute_host_batch(batch::request(&operation_id, statements))
                 .await?;
@@ -735,58 +907,91 @@ impl LibraryStore {
         review: Option<&Review>,
         post_to_store: Option<bool>,
     ) -> Result<()> {
-        let now = now_str();
-        let review = review.filter(|r| !r.text.trim().is_empty());
-        let statements = match review {
-            None => vec![batch::exec(
-                "DELETE FROM user_reviews WHERE user_id = ? AND work_id = ?",
-                vec![batch::int(user_id), batch::text(work_id)],
-            )],
-            Some(review) => {
-                let title = review
-                    .title
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(|t| truncate_bytes(t, MAX_USER_REVIEW_TITLE_BYTES));
-                let body = truncate_bytes(review.text.trim(), MAX_USER_REVIEW_BYTES);
-                let post = batch::int_opt(post_to_store.map(i64::from));
-                vec![
-                    batch::exec(
-                        "UPDATE user_reviews SET title = ?, body = ?, \
-                         post_to_store = COALESCE(?, post_to_store), updated_at = ? \
-                         WHERE user_id = ? AND work_id = ?",
-                        vec![
-                            batch::text_opt(title),
-                            batch::text(body),
-                            post.clone(),
-                            batch::text(&now),
-                            batch::int(user_id),
-                            batch::text(work_id),
-                        ],
-                    ),
-                    batch::exec(
-                        "INSERT OR IGNORE INTO user_reviews \
-                         (user_id, work_id, title, body, post_to_store, updated_at) \
-                         SELECT ?, ?, ?, ?, COALESCE(?, 0), ? FROM works WHERE id = ?",
-                        vec![
-                            batch::int(user_id),
-                            batch::text(work_id),
-                            batch::text_opt(title),
-                            batch::text(body),
-                            post,
-                            batch::text(&now),
-                            batch::text(work_id),
-                        ],
-                    ),
-                ]
-            }
-        };
+        let statements = review_statements(user_id, work_id, review, post_to_store, &now_str());
         let operation_id = format!("user-review-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
         Ok(())
     }
+}
+
+/// The statements that store one patron's review of one work, or remove
+/// it when `review` is `None` or blank.
+///
+/// # Arguments
+///
+/// * `user_id` - The patron.
+/// * `work_id` - The work.
+/// * `review` - The review, `None` to remove it.
+/// * `post_to_store` - Whether the store sync may post it; `None` keeps the
+///   stored choice (off for a new review).
+/// * `now` - The change time to store.
+fn review_statements(
+    user_id: i64,
+    work_id: &str,
+    review: Option<&Review>,
+    post_to_store: Option<bool>,
+    now: &str,
+) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
+    let review = review.filter(|r| !r.text.trim().is_empty());
+    match review {
+        None => vec![batch::exec(
+            "DELETE FROM user_reviews WHERE user_id = ? AND work_id = ?",
+            vec![batch::int(user_id), batch::text(work_id)],
+        )],
+        Some(review) => {
+            let title = review
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| truncate_bytes(t, MAX_USER_REVIEW_TITLE_BYTES));
+            let body = truncate_bytes(review.text.trim(), MAX_USER_REVIEW_BYTES);
+            let post = batch::int_opt(post_to_store.map(i64::from));
+            vec![
+                batch::exec(
+                    "UPDATE user_reviews SET title = ?, body = ?, \
+                     post_to_store = COALESCE(?, post_to_store), updated_at = ? \
+                     WHERE user_id = ? AND work_id = ?",
+                    vec![
+                        batch::text_opt(title),
+                        batch::text(body),
+                        post.clone(),
+                        batch::text(now),
+                        batch::int(user_id),
+                        batch::text(work_id),
+                    ],
+                ),
+                batch::exec(
+                    "INSERT OR IGNORE INTO user_reviews \
+                     (user_id, work_id, title, body, post_to_store, updated_at) \
+                     SELECT ?, ?, ?, ?, COALESCE(?, 0), ? FROM works WHERE id = ?",
+                    vec![
+                        batch::int(user_id),
+                        batch::text(work_id),
+                        batch::text_opt(title),
+                        batch::text(body),
+                        post,
+                        batch::text(now),
+                        batch::text(work_id),
+                    ],
+                ),
+            ]
+        }
+    }
+}
+
+/// The row a guarded pull writes over.
+#[derive(Debug, Clone, Copy)]
+struct RowKey<'a> {
+    /// The table.
+    table: &'static str,
+    /// The key column next to `user_id`.
+    column: &'static str,
+    /// The patron.
+    user_id: i64,
+    /// The value of `column`.
+    id: &'a str,
 }
 
 /// One title a store account holds.

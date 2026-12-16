@@ -160,10 +160,20 @@ async fn pulls_land_in_the_patrons_state_and_baselines_read_back_under_every_pro
             })),
             review: Some(Some(review.clone())),
         };
-        store
+        let written = store
             .apply_personal_pull(user, title, &pull)
             .await
             .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(
+            written,
+            PulledFields {
+                position: true,
+                finished: true,
+                ratings: true,
+                review: true,
+            },
+            "{name}"
+        );
         let baseline = PersonalBaseline {
             position: Some(super::super::personal_merge::Agreed {
                 value: Some(600_000),
@@ -263,6 +273,126 @@ async fn a_review_keeps_the_posting_choice_and_blank_text_removes_it_under_every
             store.user_review(user, &work).await.unwrap().is_none(),
             "{name}"
         );
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0004").await;
+        let store = kit.store();
+        let titles = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        let [stale] = titles.as_slice() else {
+            panic!("{name}: one held title");
+        };
+        // The patron acts while the store is being read.
+        store
+            .set_playback_progress(
+                user,
+                &stale.edition_id,
+                Some(&work),
+                &PlaybackProgressEdit {
+                    position: PlaybackMs::new(120_000),
+                    duration: None,
+                    finished: None,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .edit_user_title_state(
+                user,
+                &work,
+                &UserStateEdit {
+                    rating_overall: FieldEdit::Set(2.0),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mine = Review {
+            title: None,
+            text: "Mine.".into(),
+        };
+        store
+            .write_user_review(user, &work, Some(&mine), Some(true))
+            .await
+            .unwrap();
+
+        let pull = PersonalPull {
+            position: Some(900_000),
+            finished: None,
+            ratings: Some(Some(Ratings {
+                overall: Some(5),
+                performance: None,
+                story: None,
+            })),
+            review: Some(Some(Review {
+                title: None,
+                text: "The store's.".into(),
+            })),
+        };
+        let written = store
+            .apply_personal_pull(user, stale, &pull)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(written, PulledFields::default(), "{name}: nothing written");
+        let now = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        let [now] = now.as_slice() else {
+            panic!("{name}: one held title");
+        };
+        assert_eq!(now.local.position.value, Some(120_000), "{name}");
+        assert_eq!(
+            now.local.ratings.value.as_ref().and_then(|r| r.overall),
+            Some(2),
+            "{name}"
+        );
+        assert_eq!(now.local.review.value, Some(mine), "{name}");
+
+        // Read again, the same pull writes.
+        let written = store.apply_personal_pull(user, now, &pull).await.unwrap();
+        assert!(
+            written.position && written.ratings && written.review,
+            "{name}: {written:?}"
+        );
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn many_baselines_fit_the_databases_batch_limits_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0005").await;
+        let store = kit.store();
+        let agreed = |ms: u64| PersonalBaseline {
+            position: Some(super::super::personal_merge::Agreed { value: Some(ms) }),
+            ..PersonalBaseline::default()
+        };
+        let mut baselines: Vec<(String, PersonalBaseline)> = (0..150u64)
+            .map(|i| (format!("B0MANY{i:04}"), agreed(i)))
+            .collect();
+        baselines.push(("B0SYNC0005".to_owned(), agreed(42)));
+        store
+            .record_personal_baselines("audible", "riley-acct", &baselines)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let titles = store
+            .personal_sync_titles("audible", "riley-acct", user, Some(&work))
+            .await
+            .unwrap();
+        let [title] = titles.as_slice() else {
+            panic!("{name}: one held title");
+        };
+        assert_eq!(title.baseline, Some(agreed(42)), "{name}");
         assert_eq!(kit.refused_begins(), 0, "{name}");
     }
 }
