@@ -642,10 +642,9 @@ def cmd_fetch(args: argparse.Namespace) -> int:
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(state, indent=1, sort_keys=True), encoding="utf-8")
-    print(
-        f"open alerts: {len(scanning)} code scanning, {len(dependabot)} Dependabot; "
-        f"advisories: {len(groups)}; release published: {'yes' if release_tag else 'no'}"
-    )
+    # A fixed line: the log is public, and alert counts would say that an
+    # advisory is open. The counts are in the state file and the sealed report.
+    print("alerts, releases and advisories on record read")
     return 0
 
 

@@ -681,8 +681,8 @@ on the repository can read it:
 
 Each download is written to the dashboard's access log.
 
-Logs print fixed lines, never counts of affected advisories or filed
-drafts, and the upload step prints the same line whether or not the report
+Logs print fixed lines, never counts of open alerts, affected advisories
+or filed drafts, and the upload step prints the same line whether or not the report
 was kept. A new shipped artifact, or a new lockfile, goes
 into `shipped-artifacts.toml` in the pull request that adds it. Cutting the
 fix release automatically is a documented future goal, not built yet (see

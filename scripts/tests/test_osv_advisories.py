@@ -3,7 +3,11 @@
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import importlib.util
+import io
+import os
 import json
 import re
 import subprocess
@@ -15,6 +19,7 @@ from email.message import Message
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 import tomllib
 import yaml
@@ -927,6 +932,31 @@ class WorkflowTest(unittest.TestCase):
         for step in steps:
             run = step.get("run", "")
             self.assertNotRegex(run, r"\b(cargo|npm|npx|vite)\b", step.get("name"))
+
+
+
+class FetchLogTests(unittest.TestCase):
+    """`fetch` prints a fixed line: the log is public."""
+
+    def test_fetch_prints_no_counts(self) -> None:
+        gh = mock.MagicMock()
+        alert = {"number": 1, "state": "open", "rule": {"id": "GHSA-aaaa-bbbb-cccc"}}
+        gh.code_scanning_alerts.return_value = [alert, alert]
+        gh.dependabot_alerts.return_value = []
+        gh.latest_release_tag.return_value = None
+        gh.advisory_markers.return_value = set()
+        gh.drafts.return_value = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t"}),
+                mock.patch.object(adv, "GitHub", return_value=gh),
+                mock.patch.object(adv, "fetch_record", return_value=None),
+                contextlib.redirect_stdout(out),
+            ):
+                code = adv.cmd_fetch(argparse.Namespace(ref="refs/heads/main", out=str(Path(tmp, "state.json"))))
+            self.assertEqual(code, 0)
+            self.assertEqual(out.getvalue(), "alerts, releases and advisories on record read\n")
 
 
 if __name__ == "__main__":

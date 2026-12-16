@@ -27,7 +27,8 @@
 #   diagnostics collector as a sealed `osv-advisories-report` report, which
 #   only repository maintainers can download (docs/adr/sealed-ci-reports.md);
 #   it keeps the newest one, and only while something needs a maintainer.
-# Logs print fixed lines, never counts of affected advisories or drafts. See docs/contributing/automation.md#osv-advisories.
+# Logs print fixed lines, never counts of open alerts, affected advisories
+# or drafts. See docs/contributing/automation.md#osv-advisories.
 
 name: OSV advisories
 
