@@ -75,7 +75,9 @@ a public issue would point at it before a fix ships.
 
 What stays visible is that the batch job kept crash files, and whether
 the seal and triage steps ran. That is how the workflow decides to spend
-a triage build, and it names no target.
+a triage build, and it names no target. The OSV workflow likewise shows
+whether its web bundle and call-analysis steps ran, which follows from
+whether an open alert needs them, and names no advisory.
 
 ### 3. Each kind has its own lifetime and cap
 

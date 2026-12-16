@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, beforeEach, describe, it } from "vitest";
 import { ACTIONS_JWKS_URL, bearerToken, forgetKeys, verifyCiToken } from "./ci-identity.ts";
+import { Budget, metered } from "./dashboard/budget.ts";
 import { all, first, run } from "./dashboard/db.ts";
 import { clearTokenCache } from "./dashboard/github.ts";
 import { isSealedPath, sealedFetch, sealedFileName } from "./dashboard/sealed.ts";
@@ -817,6 +818,24 @@ describe("lifetimes", () => {
     listed = [adv("GHSA-2222-3333-4444", [sigA], NOW), adv("GHSA-5555-6666-7777", [sigB], null)];
     assert.equal(await trackSealedRecords(env.DASHBOARD_DB, list, later + 2 * RECORD_CHECK_MS), 1);
     assert.equal((await row())?.expires_at, expires_at);
+  });
+
+  it("refreshes every due report in two D1 calls", async () => {
+    const env = makeEnv();
+    const store = memoryStore();
+    for (const c of ["c", "d", "e"]) {
+      const res = await send(
+        env,
+        store,
+        "fuzz-triage",
+        JSON.stringify({ actionable: true, signatures: [c.repeat(64)] }),
+      );
+      assert.equal(res.status, 201);
+    }
+    const budget = new Budget(2);
+    const list = async () => ({ advisories: [], complete: true });
+    assert.equal(await trackSealedRecords(metered(env.DASHBOARD_DB, budget), list, NOW), 3);
+    assert.equal(budget.used, 2);
   });
 });
 

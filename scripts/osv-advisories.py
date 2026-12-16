@@ -958,9 +958,9 @@ def cmd_plan(args: argparse.Namespace) -> int:
     bundle = bundle_needed(groups, config)
     out = {"entries": evidence, "call_analysis": calls}
     Path(args.out).write_text(json.dumps(out, indent=1, sort_keys=True), encoding="utf-8")
-    print(
-        f"shipped entries: {len(evidence)}; call analysis: {calls}; web bundle: {'needed' if bundle else 'not needed'}"
-    )
+    # A fixed line: the decisions follow from open alerts, so they go only
+    # to the plan file and the step outputs.
+    print("shipped evidence and call-analysis plan written")
     if args.github_output:
         with Path(args.github_output).open("a", encoding="utf-8") as fh:
             fh.write(f"call-analysis={'true' if calls == 'run' else 'false'}\n")

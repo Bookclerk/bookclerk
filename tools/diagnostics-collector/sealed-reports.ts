@@ -691,7 +691,10 @@ export async function trackSealedRecords(
   });
   if (tracked.length === 0) return 0;
   const { advisories, complete } = await listAdvisories();
-  for (const { row, days } of tracked) {
+  // One batch, one D1 request: the cron's other tasks share the
+  // invocation's query limit, so the refresh costs two calls whatever the
+  // number of reports.
+  const updates = tracked.map(({ row, days }) => {
     const meta = parseSealedMeta(
       JSON.stringify({ actionable: true, signatures: parseJson(row.signatures) }),
     );
@@ -703,15 +706,18 @@ export async function trackSealedRecords(
       Number(row.created_at) + days * 86_400_000,
       RECORD_GRACE_MS,
     );
-    await run(
-      db,
-      "UPDATE sealed_reports SET records = ?, records_checked_at = ?, expires_at = ? WHERE id = ?",
-      JSON.stringify(decided.records),
-      now,
-      complete ? decided.expiresAt : Number(row.expires_at),
-      row.id,
-    );
-  }
+    return db
+      .prepare(
+        "UPDATE sealed_reports SET records = ?, records_checked_at = ?, expires_at = ? WHERE id = ?",
+      )
+      .bind(
+        JSON.stringify(decided.records),
+        now,
+        complete ? decided.expiresAt : Number(row.expires_at),
+        row.id,
+      );
+  });
+  await db.batch(updates);
   return tracked.length;
 }
 
