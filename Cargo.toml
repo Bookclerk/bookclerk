@@ -172,6 +172,8 @@ bookclerkd-core = { path = "crates/bookclerkd-core" }
 bookclerkd-auth = { path = "crates/bookclerkd-auth" }
 bookclerkd-media = { path = "crates/bookclerkd-media" }
 bookclerkd-works = { path = "crates/bookclerkd-works" }
+bookclerkd-node = { path = "crates/bookclerkd-node" }
+bookclerkd-link = { path = "crates/bookclerkd-link" }
 bookclerk-tls = { path = "crates/bookclerk-tls" }
 bookclerk-player-api = { path = "crates/bookclerk-player-api" }
 bookclerk-plugin-abi = { path = "crates/bookclerk-plugin-abi" }
