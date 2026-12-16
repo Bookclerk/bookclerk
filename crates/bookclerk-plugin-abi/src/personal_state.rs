@@ -607,4 +607,37 @@ mod tests {
         let err: PluginError = PersonalStateReplyError::CursorRepeats.into();
         assert!(err.message.contains("repeats"));
     }
+
+    #[test]
+    fn every_refusal_names_what_broke() {
+        let fields = [
+            PersonalStateField::ProductId,
+            PersonalStateField::Timeline,
+            PersonalStateField::Rating,
+            PersonalStateField::ReviewTitle,
+            PersonalStateField::ReviewText,
+        ];
+        for field in fields {
+            let text = PersonalStateReplyError::Entry { index: 2, field }.to_string();
+            assert!(
+                text.contains("entry 2") && text.contains(field.as_str()),
+                "{text}"
+            );
+        }
+        let cases = [
+            (PersonalStateReplyError::TooMany { count: 51 }, "51 items"),
+            (PersonalStateReplyError::Unasked { index: 1 }, "not asked"),
+            (PersonalStateReplyError::Duplicate { index: 3 }, "repeats"),
+            (
+                PersonalStateReplyError::OutcomeText { index: 0 },
+                "over-long",
+            ),
+            (PersonalStateReplyError::CursorTooLong, "sync token"),
+            (PersonalStateReplyError::CursorRepeats, "nextCursor"),
+            (PersonalStateReplyError::CredentialsTooLong, "credentials"),
+        ];
+        for (err, words) in cases {
+            assert!(err.to_string().contains(words), "{err}");
+        }
+    }
 }

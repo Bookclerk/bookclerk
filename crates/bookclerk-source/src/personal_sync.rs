@@ -283,3 +283,7 @@ async fn read_remote(
     }
     Ok(remote)
 }
+
+#[cfg(test)]
+#[path = "personal_sync_tests.rs"]
+mod tests;
