@@ -237,6 +237,7 @@ const INTERFACES: &[InterfaceEntry] = &[
             "query",
             "hotRows",
             "dataPoints",
+            "tail",
         ],
     },
     InterfaceEntry {

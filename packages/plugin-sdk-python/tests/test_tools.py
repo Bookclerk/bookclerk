@@ -501,7 +501,7 @@ def test_format_omits_module_path_when_absent():
 
 
 def test_check_outbound_needs_domains_or_tcp():
-    with pytest.raises(ValueError, match="domains or tcp is required"):
+    with pytest.raises(ValueError, match="domains, tcp or a network setting is required"):
         check_plugin(FIXTURES / "invalid-outbound-no-domains")
     check_plugin(FIXTURES / "valid-outbound-tcp-only")
 
@@ -2487,3 +2487,41 @@ def test_canonical_datetime_matches_the_host(token: str, want: str) -> None:
     from bookclerk_plugin_sdk._toml_exact import canonical_datetime
 
     assert canonical_datetime(token) == want
+
+
+def test_metadata_table_and_its_call_units_must_be_tables():
+    from bookclerk_plugin_sdk.tools import validate_manifest
+
+    base = {
+        "api_version": 3,
+        "id": "lookup",
+        "runtime": "native",
+        "command": "./lookup",
+        "entrypoints": ["metadata", "storefront"],
+        "capabilities": {"network": {"mode": "deny"}},
+        "vars": {},
+        "media": {"works": ["book"], "lists": ["ebook"]},
+        "settings": [{"key": "lookup_account", "type": "account", "label": "Account"}],
+    }
+    budget = {"account": "lookup", "units_per_day": 5000}
+    validate_manifest({**base, "metadata": {**budget, "call_units": {"search": 3}}})
+    with pytest.raises(ValueError, match=r"`\[metadata\].account` must be `lookup`"):
+        validate_manifest({**base, "metadata": {"account": "patron"}})
+    with pytest.raises(ValueError, match=r"`\[metadata\]` must be a table"):
+        validate_manifest({**base, "metadata": "lookup"})
+    with pytest.raises(ValueError, match=r"`\[metadata.call_units\]` must be a table"):
+        validate_manifest({**base, "metadata": {**budget, "call_units": 3}})
+
+
+def test_an_account_value_is_an_account_id_without_control_characters():
+    from bookclerk_plugin_sdk.tools import _setting_value_error
+
+    entry = {"key": "lookup_account", "type": "account"}
+    assert _setting_value_error(entry, "") is None
+    assert _setting_value_error(entry, "hardcover-42") is None
+    assert (
+        _setting_value_error(entry, 42) == "setting `lookup_account` must be an account id string"
+    )
+    for bad in ("line\nbreak", "x" * 5000):
+        err = _setting_value_error(entry, bad)
+        assert err is not None and "must name an account" in err

@@ -3881,7 +3881,7 @@ export class MetadataEntrypoint<
    * never by its title. Answer only in `params.languages` (any when empty),
    * as plain text, with the page's `https://` address, its revision id and
    * the text's SPDX licence. The host embeds the text into the work's
-   * narrative vector and keeps only the vector, the address and the revision.
+   * narrative vector and keeps the text with its address, revision and licence.
    *
    * @param _params - One work's identifiers (up to `MAX_PASSAGE_IDS`) and the wanted languages.
    * @returns Up to `MAX_PASSAGES` passages, best first (`{ passages: [] }` when none).
@@ -4159,6 +4159,7 @@ export class ObservabilityDestinationEntrypoint<
     "query",
     "hotRows",
     "dataPoints",
+    "tail",
   ]);
 
   /**
@@ -4234,6 +4235,20 @@ export class ObservabilityDestinationEntrypoint<
    */
   dataPoints(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
     return Promise.reject(unsupported("dataPoints"));
+  }
+  /**
+   * Receives one batch of tail items, for a tail consumer (a destination
+   * the library's `tail_consumers` names): the body is a JSON array in
+   * which each item is one finished request, job, event delivery, pass or
+   * plugin call with its logs and exceptions; read it with
+   * `parseTailItems`. Other destinations keep this default, which answers
+   * `unsupported`.
+   *
+   * @param _batch - The items and their attempt.
+   * @returns What became of the batch.
+   */
+  tail(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
+    return Promise.reject(unsupported("tail"));
   }
 }
 

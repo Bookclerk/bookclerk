@@ -7,14 +7,14 @@
 //! store's blurb sells a book; a plot summary says what happens in it, so
 //! folding it into the work's vector ([`crate::NARRATIVE_WEIGHT`]) lets
 //! Discover tell apart books whose blurbs read alike. The text is embedded
-//! once and dropped: the library keeps the narrative vector and the
-//! passage's source (page, revision, licence), and asks again after
-//! [`bookclerk_library::PASSAGE_REFRESH`], when a changed revision is
-//! embedded anew.
+//! once and kept with its credit: the library stores the narrative vector,
+//! the passage and its source (title, page, revision, licence), and asks
+//! again after [`bookclerk_library::PASSAGE_REFRESH`], when a changed
+//! revision is embedded anew.
 
 use bookclerk_enrich::{MetadataProviders, ProvidedPassage};
 use bookclerk_library::{
-    LibraryStore, NewVector, PassageSource, PassageWork, WorkPassageOutcome, VECTOR_KIND_NARRATIVE,
+    LibraryStore, NewVector, PassageWork, StoredPassage, WorkPassageOutcome, VECTOR_KIND_NARRATIVE,
 };
 use bookclerk_node_proto::{LookupIdentifier, LookupScheme};
 use bookclerk_plugin_abi::{
@@ -197,13 +197,14 @@ pub async fn look_up_due_passages(
                     description: Some(&chosen.passage.text),
                     ..EmbedFields::default()
                 });
-                let source = PassageSource {
+                let source = StoredPassage {
                     provider: chosen.provider.clone(),
                     language: chosen.passage.language.clone(),
                     revision: chosen.passage.revision.clone(),
                     source_url: chosen.passage.source_url.clone(),
                     licence: chosen.passage.licence.clone(),
                     title: chosen.passage.title.clone(),
+                    text: chosen.passage.text.clone(),
                 };
                 found.push((work.work_id.clone(), narrative_stamp(&source), text));
                 WorkPassageOutcome::Found(source)
@@ -251,9 +252,9 @@ pub async fn look_up_due_passages(
 }
 
 /// What is stored beside a narrative vector to say what it was made from:
-/// the passage's provider, language and revision. Its text is not kept,
-/// so a changed revision is how a changed summary is seen.
-fn narrative_stamp(source: &PassageSource) -> String {
+/// the passage's provider, language and revision, so a changed revision
+/// is how a changed summary is seen.
+fn narrative_stamp(source: &StoredPassage) -> String {
     format!(
         "{} {}:{}",
         source.provider, source.language, source.revision

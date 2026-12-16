@@ -91,6 +91,7 @@ fn account(id: &str) -> resolve::HoldingDraft {
     resolve::HoldingDraft {
         holder: resolve::Holder::Account(id.into()),
         entitlement: resolve::Entitlement::Purchase,
+        access: Some(resolve::HoldingAccess::Available),
         purchased_at: None,
     }
 }

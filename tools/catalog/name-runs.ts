@@ -30,11 +30,17 @@ export const MAX_ENTRY_TEXT = 0xffff;
 /** The two autocomplete sets: by normalized name, and by phonetic code. */
 export type NameSet = "names" | "sounds";
 
-/** Every sorted set an import writes: the autocomplete sets and the records. */
-export type RunSet = NameSet | "records";
+/**
+ * Every sorted set an import writes: the autocomplete sets, the works
+ * keyed for finding look-alikes (records.ts workSameKey), and the records.
+ */
+export type RunSet = NameSet | "works" | "records";
 
-/** Every set, in the order an import writes them. */
-export const RUN_SETS: readonly RunSet[] = ["names", "sounds", "records"];
+/**
+ * Every set, in the order an import processes them: the works before the
+ * records, because finding look-alike works adds record runs.
+ */
+export const RUN_SETS: readonly RunSet[] = ["names", "sounds", "works", "records"];
 
 /** An entry's kind: a name kind's scheme code or a record kind code. */
 export type EntryKind = KindCode | RecordKindCode;

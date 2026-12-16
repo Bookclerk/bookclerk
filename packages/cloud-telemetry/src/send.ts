@@ -136,7 +136,7 @@ export async function postOtlp(
 }
 
 /** The start of an answer's body. */
-interface AnswerPrefix {
+export interface AnswerPrefix {
   /** The bytes read: the whole body, or one byte past the limit. */
   bytes: Uint8Array<ArrayBuffer>;
   /** Whether `bytes` is the whole body. */
@@ -152,7 +152,7 @@ interface AnswerPrefix {
  * @throws {unknown} What reading the body threw (a stall past the timeout
  *   or a body that broke off).
  */
-async function readPrefix(response: Response, limit: number): Promise<AnswerPrefix> {
+export async function readPrefix(response: Response, limit: number): Promise<AnswerPrefix> {
   if (response.body === null) return { bytes: new Uint8Array(), complete: true };
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];

@@ -4,10 +4,10 @@
 //! A metadata provider such as the `wikipedia` plugin answers
 //! `MetadataProvider.passages` with a work's plot summary. The
 //! `passage_lookup` job embeds the summary into the work's narrative vector
-//! (`embeddings`, kind [`VECTOR_KIND_NARRATIVE`]) and records here only
-//! where it came from: provider, language, page, revision and licence.
-//! The text itself is never stored (see `docs/adr/storefront-feeds.md`,
-//! *Plot summaries*).
+//! (`embeddings`, kind [`VECTOR_KIND_NARRATIVE`]) and records here the
+//! text with what its licence asks to be shown beside it: provider,
+//! language, page, revision and licence (see
+//! `docs/adr/storefront-feeds.md`, *Plot summaries*).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -40,11 +40,16 @@ pub const PASSAGE_MAX_BACKOFF: Duration = Duration::days(1);
 /// are in.
 const MAX_WORK_LANGUAGES: usize = 4;
 
-/// Lookups one batch records: at most three statements each, and at
-/// most about 17 KiB of binds each (a found passage's fields are capped at
-/// 2,048 bytes by the ABI), so a batch stays far under the smallest
-/// `maxStatements` and `maxRequestBytes` a database plugin may advertise.
+/// Lookups one batch records at most: three statements each, so a batch
+/// stays far under the smallest `maxStatements` a database plugin may
+/// advertise.
 pub const RECORD_PASSAGES_PER_BATCH: usize = 10;
+
+/// The most bound bytes one batch carries, estimated per lookup by
+/// [`record_bytes`], under the smallest `maxRequestBytes` (256 KiB) a
+/// database plugin may advertise. A passage's text (up to 64 KiB) is bound
+/// once, so a batch holds at least one lookup of any size.
+const RECORD_BATCH_BYTES: usize = 192 * 1024;
 
 /// One work due for a passage lookup, with what it is asked about by.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,9 +67,10 @@ pub struct PassageWork {
     pub attempts: u32,
 }
 
-/// Where an embedded passage came from; its text is not kept.
+/// A found passage: its text and where it came from, which its licence
+/// asks to be shown beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PassageSource {
+pub struct StoredPassage {
     /// PluginKey of the provider that answered.
     pub provider: String,
     /// Language tag of the passage.
@@ -77,6 +83,10 @@ pub struct PassageSource {
     pub licence: String,
     /// Title of the source page.
     pub title: String,
+    /// The passage itself, as the provider gave it (at most 64 KiB).
+    /// Shown only with the page's title, link and licence, which its
+    /// licence asks for.
+    pub text: String,
 }
 
 /// What one passage lookup found.
@@ -84,7 +94,7 @@ pub struct PassageSource {
 pub enum WorkPassageOutcome {
     /// A passage was embedded into the work's narrative vector, stored
     /// beside this record.
-    Found(PassageSource),
+    Found(StoredPassage),
     /// Every provider answered and none had a passage, or the work has no
     /// identifier to ask by. A narrative vector it had is removed.
     None,
@@ -220,16 +230,16 @@ impl LibraryStore {
             .collect())
     }
 
-    /// Where the passages embedded for `work_ids` came from, keyed by work
-    /// id; works with no found passage are absent.
+    /// The passages found for `work_ids`, with where they came from, keyed
+    /// by work id; works with no found passage are absent.
     ///
     /// # Errors
     ///
     /// Returns the database error.
-    pub async fn work_passage_sources(
+    pub async fn stored_work_passages(
         &self,
         work_ids: &[String],
-    ) -> Result<HashMap<String, PassageSource>> {
+    ) -> Result<HashMap<String, StoredPassage>> {
         Ok(
             find_chunked::<work_passages::Entity, _>(self, work_ids, |part| {
                 work_passages::Entity::find()
@@ -241,13 +251,14 @@ impl LibraryStore {
             .filter_map(|row| {
                 Some((
                     row.work_id,
-                    PassageSource {
+                    StoredPassage {
                         provider: row.provider?,
                         language: row.language?,
                         revision: row.revision?,
                         source_url: row.source_url?,
                         licence: row.licence?,
                         title: row.title.unwrap_or_default(),
+                        text: row.text.unwrap_or_default(),
                     },
                 ))
             })
@@ -255,9 +266,9 @@ impl LibraryStore {
         )
     }
 
-    /// Records what the lookups of `outcomes` found, in batches of
-    /// ten works; each work's record stands on its
-    /// own, so batches need not be atomic together.
+    /// Records what the lookups of `outcomes` found, in batches of at most
+    /// ten works and about 192 KiB of binds; each work's record stands on
+    /// its own, so batches need not be atomic together.
     ///
     /// A work whose lookup found nothing loses the narrative vector it had
     /// in every space, so the next embedding of its work vector leaves the
@@ -280,8 +291,23 @@ impl LibraryStore {
         now: DateTime<Utc>,
     ) -> Result<()> {
         let refresh = stamp(now + PASSAGE_REFRESH);
-        for part in outcomes.chunks(RECORD_PASSAGES_PER_BATCH) {
-            let mut statements = Vec::with_capacity(part.len() * 2);
+        let mut rest = outcomes;
+        while !rest.is_empty() {
+            let mut take = 0;
+            let mut bytes = 0;
+            while let Some((_, outcome)) = rest.get(take) {
+                let cost = record_bytes(outcome);
+                if take > 0
+                    && (take == RECORD_PASSAGES_PER_BATCH || bytes + cost > RECORD_BATCH_BYTES)
+                {
+                    break;
+                }
+                bytes += cost;
+                take += 1;
+            }
+            let (part, after) = rest.split_at(take);
+            rest = after;
+            let mut statements = Vec::with_capacity(part.len() * 3);
             for (work, outcome) in part {
                 statements.extend(record_statements(work, outcome, space, &refresh, now));
             }
@@ -315,10 +341,28 @@ impl LibraryStore {
     }
 }
 
-/// The statements that record one lookup: an update of the work's row,
-/// then an insert for a work that had none (canonical SQL-v1 has no
-/// `ON CONFLICT … DO UPDATE`), and for a work with nothing found the
-/// removal of its narrative vectors.
+/// About how many bytes the statements recording `outcome` bind: the
+/// passage's fields once each, plus room for the ids and stamps.
+fn record_bytes(outcome: &WorkPassageOutcome) -> usize {
+    match outcome {
+        WorkPassageOutcome::Found(source) => {
+            4096 + source.provider.len()
+                + source.language.len()
+                + source.revision.len()
+                + source.source_url.len()
+                + source.licence.len()
+                + source.title.len()
+                + source.text.len()
+        }
+        WorkPassageOutcome::None | WorkPassageOutcome::Failed => 4096,
+    }
+}
+
+/// The statements that record one lookup (canonical SQL-v1 has no
+/// `ON CONFLICT … DO UPDATE`): for a found passage, an insert of a bare
+/// row for a work that had none, then the update that writes its fields,
+/// so the text is bound once; otherwise an update, then the insert; and
+/// for a work with nothing found the removal of its narrative vectors.
 fn record_statements(
     work: &PassageWork,
     outcome: &WorkPassageOutcome,
@@ -328,8 +372,16 @@ fn record_statements(
 ) -> Vec<TypedDbStatement> {
     let id = batch::text(&work.work_id);
     match outcome {
-        WorkPassageOutcome::Found(source) => {
-            let values = || {
+        WorkPassageOutcome::Found(source) => vec![
+            batch::exec(
+                "INSERT OR IGNORE INTO work_passages (work_id, state, attempts, retry_at) \
+                 VALUES (?, 'found', 0, ?)",
+                vec![id.clone(), batch::text(refresh)],
+            ),
+            batch::exec(
+                "UPDATE work_passages SET state = 'found', attempts = 0, retry_at = ?, \
+                 provider = ?, language = ?, revision = ?, source_url = ?, licence = ?, \
+                 title = ?, text = ?, model = ?, model_revision = ? WHERE work_id = ?",
                 vec![
                     batch::text(refresh),
                     batch::text(&source.provider),
@@ -338,35 +390,19 @@ fn record_statements(
                     batch::text(&source.source_url),
                     batch::text(&source.licence),
                     batch::text(&source.title),
+                    batch::text(&source.text),
                     batch::text(&space.model),
                     batch::text(&space.revision),
-                ]
-            };
-            let mut update = values();
-            update.push(id.clone());
-            let mut insert = vec![id];
-            insert.extend(values());
-            vec![
-                batch::exec(
-                    "UPDATE work_passages SET state = 'found', attempts = 0, retry_at = ?, \
-                     provider = ?, language = ?, revision = ?, source_url = ?, licence = ?, \
-                     title = ?, model = ?, model_revision = ? WHERE work_id = ?",
-                    update,
-                ),
-                batch::exec(
-                    "INSERT OR IGNORE INTO work_passages (work_id, state, attempts, retry_at, \
-                     provider, language, revision, source_url, licence, title, model, \
-                     model_revision) VALUES (?, 'found', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    insert,
-                ),
-            ]
-        }
+                    id,
+                ],
+            ),
+        ],
         WorkPassageOutcome::None => vec![
             batch::exec(
                 "UPDATE work_passages SET state = 'none', attempts = 0, retry_at = ?, \
                  provider = NULL, language = NULL, revision = NULL, source_url = NULL, \
-                 licence = NULL, title = NULL, model = NULL, model_revision = NULL \
-                 WHERE work_id = ?",
+                 licence = NULL, title = NULL, text = NULL, model = NULL, \
+                 model_revision = NULL WHERE work_id = ?",
                 vec![batch::text(refresh), id.clone()],
             ),
             batch::exec(

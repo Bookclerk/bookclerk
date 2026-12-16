@@ -628,9 +628,15 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
                         node_id: "n1".into(),
                     },
                     entitlement: Entitlement::Free,
+                    access: HoldingAccess::Ended,
                     purchased_at: None,
                     added_at: "2026-11-14T00:00:00Z".into(),
                 }],
+            }],
+            identifiers: vec![EditionIdentifier {
+                scheme: IdentifierScheme::Asin,
+                value: "1004032994".into(),
+                marketplace: Some("us".into()),
             }],
         }],
         genres: vec![WorkGenre {
@@ -683,6 +689,7 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
     assert_eq!(holding["holder"]["kind"], "node");
     assert_eq!(holding["holder"]["node_id"], "n1");
     assert_eq!(holding["entitlement"], "free");
+    assert_eq!(holding["access"], "ended");
     assert_eq!(json["genres"][0]["id"], "epic-fantasy");
     assert_eq!(json["genres"][0]["facet"], "genre");
     // A path-installed plugin's key is not its id; the wire names both.
@@ -692,6 +699,10 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
     );
     assert_eq!(json["store_genres"][0]["store"], "audible");
     assert_eq!(edition["listings"][0]["store"], "podcasts");
+    // An all-digit ASIN is named as an ASIN, not guessed from its shape.
+    assert_eq!(edition["identifiers"][0]["scheme"], "asin");
+    assert_eq!(edition["identifiers"][0]["value"], "1004032994");
+    assert_eq!(edition["identifiers"][0]["marketplace"], "us");
 }
 
 #[test]
@@ -924,4 +935,38 @@ fn tags_collapse_whitespace_and_clear_when_empty() {
     assert_eq!(rating_edit("r", None).expect("keep"), FieldEdit::Keep);
     assert!(rating_edit("r", Some(Some(f64::NAN))).is_err());
     assert!(rating_edit("r", Some(Some(-0.5))).is_err());
+}
+
+#[test]
+fn every_identifier_scheme_has_its_wire_name() {
+    for (scheme, wire) in [
+        (IdentifierScheme::Isbn, "isbn"),
+        (IdentifierScheme::Asin, "asin"),
+        (IdentifierScheme::OpenLibraryEdition, "openlibrary_edition"),
+        (IdentifierScheme::OpenLibraryWork, "openlibrary_work"),
+    ] {
+        let json = serde_json::to_value(EditionIdentifierJson::from(EditionIdentifier {
+            scheme,
+            value: "v".into(),
+            marketplace: None,
+        }))
+        .expect("json");
+        assert_eq!(json["scheme"], wire);
+        // The wire name is the stored one.
+        assert_eq!(scheme.as_str(), wire);
+        assert!(json["marketplace"].is_null());
+    }
+}
+
+#[test]
+fn every_holding_access_has_its_wire_name() {
+    for (access, wire) in [
+        (HoldingAccess::Available, "available"),
+        (HoldingAccess::Ended, "ended"),
+    ] {
+        let json = serde_json::to_value(HoldingAccessJson::from(access)).expect("json");
+        assert_eq!(json, wire);
+        // The wire name is the stored one.
+        assert_eq!(access.as_str(), wire);
+    }
 }

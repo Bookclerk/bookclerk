@@ -9,8 +9,8 @@ use std::collections::BTreeSet;
 
 use crate::identifiers::IdentifierKey;
 use crate::kinds::{
-    Abridgement, CreditRole, Entitlement, ExpressionKind, IdentifierScheme, Level, MediaKind,
-    WorkKind,
+    Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, Level,
+    MediaKind, WorkKind,
 };
 use crate::normalize::clean_author;
 
@@ -595,6 +595,11 @@ pub struct HoldingDraft {
     pub holder: Holder,
     /// How they hold it.
     pub entitlement: Entitlement,
+    /// Whether they can download or play it now, as a store scan reports
+    /// it; `None` from any other writer, which does not know: a new holding
+    /// is then available, and a stored one keeps its access and its
+    /// entitlement (only a scan knows the terms it is held on).
+    pub access: Option<HoldingAccess>,
     /// When they bought or added it (RFC 3339), when known.
     pub purchased_at: Option<String>,
 }

@@ -1,0 +1,77 @@
+api_version = 3
+id = "loki"
+name = "Grafana Loki"
+version = "0.1.0"
+logo = "https://www.google.com/s2/favicons?domain=grafana.com&sz=128"
+runtime = "workerd"
+entrypoints = ["observabilityDestination"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 5000
+subrequests = 2
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[vars]
+
+[[settings]]
+key = "url"
+label = "Loki URL"
+type = "string"
+required = true
+description = "Loki's address, such as https://logs-prod-012.grafana.net for Grafana Cloud or http://loki.home.arpa:3100. The push path /loki/api/v1/push is added when the URL has no path."
+network = "fetch"
+
+[[settings]]
+key = "username"
+label = "User name"
+type = "string"
+description = "For HTTP basic sign-in: on Grafana Cloud, the stack's numeric Loki user. Leave it empty for a token or no sign-in."
+
+[[settings]]
+key = "password"
+label = "Password or API token"
+type = "secret"
+description = "With a user name, the basic sign-in password (on Grafana Cloud, an access policy token with logs:write). Without one, it is sent as a bearer token."
+
+[[settings]]
+key = "tenant_id"
+label = "Tenant"
+type = "string"
+description = "Sent as X-Scope-OrgID, for a Loki that runs with several tenants. Leave it empty otherwise."
+
+[[settings]]
+key = "labels"
+label = "Extra labels"
+type = "string"
+description = "Attributes to send as stream labels besides service_name and level, separated by commas (for example bookclerk.plugin). At most 8; each distinct value starts a stream, so keep them few."
+
+[[settings]]
+key = "structured_metadata"
+label = "Send structured metadata"
+type = "bool"
+default = true
+description = "Send the other attributes, trace and span IDs and the scope as structured metadata (Loki 3 and later). Turn it off for an older Loki, which refuses it."
+
+[secrets]
+
+[observability]
+signals = ["logs"]
+encoding = "records"
+temporality = "cumulative"
+max_batch_bytes = 491520
+max_batch_records = 5000
+max_record_bytes = 262144
+flush_interval = 10
+
+[capabilities.network]
+mode = "outbound"

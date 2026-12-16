@@ -245,6 +245,7 @@ fn holding(id: &str, listing: &str, at: &str) -> holdings::Model {
         node_id: None,
         user_id: None,
         entitlement: "purchase".into(),
+        access: "available".into(),
         purchased_at: None,
         seen_pass: None,
         share_ref: None,

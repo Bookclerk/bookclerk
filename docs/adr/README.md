@@ -126,6 +126,9 @@ a later change supersedes one, its **Status** says so.
   bookmarks, ratings, follows and taste choices travel to every library
   their account is linked to as versioned records; events stay in their
   library.
+- [Sign-in relay](sign-in-relay.md): one registered OAuth redirect at
+  `link.<DOMAIN>` relays a provider's callback to the library that started
+  the sign-in, by redirect or sealed for an unreachable library to fetch.
 
 ## Adding a record
 

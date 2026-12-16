@@ -29,8 +29,8 @@ mod resolve;
 
 pub use identifiers::{normalize_identifier, IdentifierKey};
 pub use kinds::{
-    Abridgement, CreditRole, Entitlement, ExpressionKind, IdentifierScheme, Level, MediaKind,
-    Strength, WorkKind,
+    Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, Level,
+    MediaKind, Strength, WorkKind,
 };
 pub use labels::{clean_series_name, series_key, strip_edition_marker};
 pub use language::normalize_language;

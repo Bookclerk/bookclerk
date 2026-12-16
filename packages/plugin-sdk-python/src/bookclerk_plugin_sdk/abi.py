@@ -125,6 +125,14 @@ CreditLevel = Literal["roleDefault", "work", "expression", "edition"]
 a guest sets this only when a credit departs from it.
 """
 
+ScanEntitlement = Literal["unspecified", "purchase", "membership", "loan", "free"]
+"""On what terms an account holds a scanned title (`ScanBook.entitlement`)."""
+
+HoldingAccess = Literal["unspecified", "available", "ended"]
+"""Whether an account can download or play a scanned title now
+(`ScanBook.access`).
+"""
+
 FetchedFileRole = Literal[
     "unspecified",
     "part",
@@ -241,12 +249,12 @@ differently from the documents it is matched against.
 ProvisionGrantKind = Literal["none", "apiToken", "oauthAccessToken"]
 """What kind of grant the operator gave a guided setup (`ProvisionGrant`)."""
 
-ObservabilitySignal = Literal["logs", "traces", "metrics", "dataPoints"]
+ObservabilitySignal = Literal["logs", "traces", "metrics", "dataPoints", "tail"]
 """One of the three observability signals, as Cloudflare Workers
 Observability separates them.
 """
 
-ObservabilityEncoding = Literal["otlpJson", "otlpProtobuf"]
+ObservabilityEncoding = Literal["otlpJson", "otlpProtobuf", "records"]
 """How `ObservabilityBatch.body` is encoded."""
 
 MetricsTemporality = Literal["cumulative", "delta"]
@@ -3206,6 +3214,22 @@ class ObservabilityDestination(Protocol):
         """
         ...
 
+    async def tail(self, batch: ObservabilityBatch) -> ObservabilityReply:
+        """Receive one batch of finished units of work (`signal = tail`), for a
+        tail consumer the settings' `tail_consumers` name: the body is a JSON
+        array of tail items, each one web request, job, event delivery,
+        scheduled pass or plugin call with the logs and exceptions recorded
+        while it ran, already redacted. Other destinations answer
+        `unsupported`.
+
+        Args:
+            batch: The tail items and their attempt.
+
+        Returns:
+            ``ObservabilityReply``
+        """
+        ...
+
 
 class Webhooks(Protocol):
     """Host-served inbound webhooks, granted through `Bindings.webhooks`.
@@ -3730,7 +3754,7 @@ class MetadataProvider(Protocol):
         """Free-licensed text about one work, such as an encyclopedia article's
         plot summary, found by the work's identifiers and never by its title.
         The host embeds the text into the work's narrative vector and keeps
-        only the vector, the source URL and the revision, not the text. A
+        the text with its source URL, revision and licence for its credit. A
         provider that does not answer it keeps the default `unsupported`.
 
         Args:
@@ -4819,6 +4843,15 @@ class ScanBook(TypedDict):
             known. Omitted when absent (wire zero value).
         genres: Genre labels as the source gives them, ladders whole.
         explicitness: Whether the storefront marks the edition explicit (adult) content.
+        description: The store's synopsis of the title (its publisher summary), as the
+            store gives it (it may hold simple HTML), when known. The host keeps it on
+            the listing and fills the work's description with it when the work has none.
+            Omitted when absent (wire zero value).
+        entitlement: On what terms the account holds the title.
+        access: Whether the account can download or play the title now. A store that
+            keeps a title listed after its terms end (a membership title that left the
+            catalog) reports `ended`: the host keeps the title in the library and
+            acquires it only while access is `available` or unspecified.
     """
 
     accountId: str
@@ -4841,6 +4874,9 @@ class ScanBook(TypedDict):
     purchasedAt: NotRequired[str]
     genres: list[GenreLabel]
     explicitness: Explicitness
+    description: NotRequired[str]
+    entitlement: ScanEntitlement
+    access: HoldingAccess
 
 
 class ScanPage(TypedDict):
@@ -6687,11 +6723,16 @@ class MetadataLookupParams(TypedDict):
             regional. Omitted when absent (wire zero value).
         limit: Most records to return; the provider picks a small default when absent.
             Omitted when absent (wire zero value).
+        credential: The account this provider looks up as, for a provider whose manifest
+            declares `[metadata] account = "lookup"`: the sealed credential of the
+            account its `type = "account"` setting names. Empty (`accountId` "") for
+            every other provider and when no account is chosen; never log it.
     """
 
     identifiers: list[Identifier]
     marketplace: NotRequired[str]
     limit: NotRequired[int]
+    credential: AccountCredential
 
 
 class MetadataSearchParams(TypedDict):
@@ -6707,6 +6748,10 @@ class MetadataSearchParams(TypedDict):
             when absent (wire zero value).
         limit: Most records to return; the provider picks a small default when absent.
             Omitted when absent (wire zero value).
+        credential: The account this provider looks up as, for a provider whose manifest
+            declares `[metadata] account = "lookup"`: the sealed credential of the
+            account its `type = "account"` setting names. Empty (`accountId` "") for
+            every other provider and when no account is chosen; never log it.
     """
 
     title: str
@@ -6714,6 +6759,7 @@ class MetadataSearchParams(TypedDict):
     language: NotRequired[str]
     marketplace: NotRequired[str]
     limit: NotRequired[int]
+    credential: AccountCredential
 
 
 class MetadataChaptersParams(TypedDict):
@@ -6723,10 +6769,15 @@ class MetadataChaptersParams(TypedDict):
         identifiers: Identifiers of one edition (an ASIN for Audnexus); never empty.
         marketplace: Marketplace to answer for when the provider is regional. Omitted
             when absent (wire zero value).
+        credential: The account this provider looks up as, for a provider whose manifest
+            declares `[metadata] account = "lookup"`: the sealed credential of the
+            account its `type = "account"` setting names. Empty (`accountId` "") for
+            every other provider and when no account is chosen; never log it.
     """
 
     identifiers: list[Identifier]
     marketplace: NotRequired[str]
+    credential: AccountCredential
 
 
 class MetadataRecord(TypedDict):
@@ -6915,10 +6966,15 @@ class MetadataEditionsParams(TypedDict):
             the rest out of its reply.
         mediaKinds: Carriers the host wants listed in `MetadataEditionGroup.editions`;
             empty means every carrier.
+        credential: The account this provider looks up as, for a provider whose manifest
+            declares `[metadata] account = "lookup"`: the sealed credential of the
+            account its `type = "account"` setting names. Empty (`accountId` "") for
+            every other provider and when no account is chosen; never log it.
     """
 
     identifiers: list[Identifier]
     mediaKinds: list[MediaKind]
+    credential: AccountCredential
 
 
 class MetadataEditionGroup(TypedDict):
@@ -8973,7 +9029,9 @@ class ObservabilityBatch(TypedDict):
         encoding: How the body is encoded: the plugin's `[observability] encoding`.
         body: One OTLP export request (`ExportLogsServiceRequest`,
             `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in `encoding`,
-            already redacted. At most `maxObservabilityBatchBytes`.
+            or a records document for `records`, or for `tail` a JSON array of tail
+            items whatever the encoding; already redacted. At most
+            `maxObservabilityBatchBytes`.
         recordCount: Log records, spans or metric data points in `body`.
         attempt: Which send of this batch this is: 1 for the first, higher on a retry.
         droppedRecords: Records of this signal the host dropped for this destination
@@ -11293,6 +11351,8 @@ __all__ = [
     "IdentifierScheme",
     "CreditRole",
     "CreditLevel",
+    "ScanEntitlement",
+    "HoldingAccess",
     "FetchedFileRole",
     "ChapterKind",
     "CatalogSort",

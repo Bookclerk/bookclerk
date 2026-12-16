@@ -259,6 +259,7 @@ async fn a_scan_of_a_catalog_listing_adds_only_the_holding() {
     let holding = resolve::HoldingDraft {
         holder: resolve::Holder::Account(String::from("a1")),
         entitlement: resolve::Entitlement::Purchase,
+        access: Some(resolve::HoldingAccess::Available),
         purchased_at: None,
     };
     let plan = store.record_listing(&listing, &holding).await.unwrap();

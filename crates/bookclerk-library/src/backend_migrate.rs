@@ -27,9 +27,9 @@ use crate::store::keyset::{after_key, read_result_page, result_page};
 
 use crate::entities::{
     account_credential_revisions, account_downloads, account_links, account_mail_settings,
-    account_pace, account_scan_state, account_shares, accounts, admin_controls, bookclerk_receipts,
-    bookmarks, catalog_listing_optouts, catalog_lookups, chapter_list_entries, chapter_lists,
-    claim_tickets, clerk_links, configuration_audit, configuration_changes,
+    account_pace, account_scan_state, account_shares, account_usage, accounts, admin_controls,
+    bookclerk_receipts, bookmarks, catalog_listing_optouts, catalog_lookups, chapter_list_entries,
+    chapter_lists, claim_tickets, clerk_links, configuration_audit, configuration_changes,
     configuration_document_parts, configuration_documents, contributor_identifiers, contributors,
     copy_grants, credits, discover_call_slots, discover_taste_axis_choices,
     discover_taste_exclusions, discover_taste_settings, domain_events, edition_acquisitions,
@@ -284,6 +284,9 @@ macro_rules! copied_entities {
         // rolling daily budget still counts downloads made before the move.
         $each!(account_pace);
         $each!(account_downloads);
+        // Today's lookup units, so a move does not hand the day's budget
+        // back.
+        $each!(account_usage);
         $each!(portal_identities);
         // Shows before their episodes (`works.parent_work_id`).
         $each!(works);

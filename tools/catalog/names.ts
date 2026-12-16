@@ -196,14 +196,88 @@ export function phoneticName(normalized: string): string {
 /** A person's life dates after the name, such as `, 1892-1973`. */
 const LIFE_DATES = /,\s*(?:b\.\s*|d\.\s*|ca\.\s*)?\d{3,4}\??\s*-?\s*(?:\d{3,4}\??)?\.?\s*$/i;
 
+/** Numbers written as words that a series statement may give as a place. */
+const NUMBER_WORDS = [
+  "one",
+  "two",
+  "three",
+  "four",
+  "five",
+  "six",
+  "seven",
+  "eight",
+  "nine",
+  "ten",
+  "eleven",
+  "twelve",
+  "thirteen",
+  "fourteen",
+  "fifteen",
+  "sixteen",
+  "seventeen",
+  "eighteen",
+  "nineteen",
+  "twenty",
+] as const;
+
+/** Words that mark the number after a series name. */
+const SERIES_MARKER = "(?:v|vol|volume|no|nr|number|bk|book|bd|band|t|tome|pt|part)\\.?\\s*";
+
 /**
- * Numbering after a series name, such as ` ; v. 3`, ` #12` or `, no. 468`,
- * or a list item that is only numbering, such as `v. 3` or `1981`. It
- * starts the text or follows a separator, so a marker letter is never
- * taken from the end of the name ("Fear Street 3").
+ * What comes before a series' numbering: the start, punctuation or
+ * spaces, or a dash with a space before it (` -- `), so a hyphen inside a
+ * name ("Catch-22") is not a separator.
  */
-const SERIES_NUMBER =
-  /(?:^|[\s;,:.#(]+)(?:(?:v|vol|volume|no|nr|number|bk|book|bd|band|t|tome|pt|part)\.?\s*)?\d+[a-z]?\)?\.?\s*$/i;
+const SERIES_SEPARATOR = "(?:^|[\\s;,:.#(]*\\s-+\\s*|[\\s;,:.#(]+)";
+
+/**
+ * Numbering after a series name, such as ` ; v. 3`, ` #12`, `, no. 468`,
+ * ` -- Book one` or `, book 2.5`, or a list item that is only numbering,
+ * such as `v. 3` or `1981`. It starts the text or follows a separator, so
+ * a marker letter is never taken from the end of the name ("Fear Street
+ * 3"). A number written as a word needs a marker ("Book one"), so a name
+ * ending in a number word ("Catch Twenty") keeps it. The place is group 1
+ * (digits) or group 2 (a word).
+ */
+const SERIES_NUMBER = new RegExp(
+  `${SERIES_SEPARATOR}(?:${SERIES_MARKER})?(\\d{1,6}(?:\\.\\d{1,3})?[a-z]?)\\)?\\.?\\s*$` +
+    `|${SERIES_SEPARATOR}${SERIES_MARKER}(${NUMBER_WORDS.join("|")})\\)?\\.?\\s*$`,
+  "i",
+);
+
+/** A series statement split into the series' name and the book's place in it. */
+export interface SeriesPart {
+  /** The series' name as written, numbering and enclosing brackets dropped. */
+  readonly name: string;
+  /** The place as digits (`3`, `2.5`, `12a`), when the statement gives one. */
+  readonly position?: string;
+}
+
+/**
+ * Splits a series statement as library records write it, such as
+ * `Discworld ; 12`, `(Sun eater -- Book one)` or `The Sun Eater #2`.
+ *
+ * @param text - Untrusted statement.
+ * @returns The name and place, or undefined when no name is left (the
+ *   statement was only numbering).
+ */
+export function seriesPart(text: string): SeriesPart | undefined {
+  let raw = cap(text, MAX_INPUT).trim();
+  if (raw.startsWith("(") && raw.endsWith(")")) raw = raw.slice(1, -1).trim();
+  const m = SERIES_NUMBER.exec(raw);
+  let position: string | undefined;
+  if (m !== null) {
+    raw = raw.slice(0, m.index);
+    const word = m[2]?.toLowerCase();
+    position =
+      m[1] !== undefined
+        ? m[1].toLowerCase()
+        : String(NUMBER_WORDS.indexOf(word as (typeof NUMBER_WORDS)[number]) + 1);
+  }
+  const name = raw.replace(/[\s;,:.#(-]+$/, "");
+  if (normalizeName(name) === undefined) return undefined;
+  return position === undefined ? { name } : { name, position };
+}
 
 /**
  * A name in the one spelling its kind is keyed under: normalizeName, plus
@@ -232,7 +306,8 @@ export function kindName(kind: NameKind, text: string): string | undefined {
       return normalized === undefined ? undefined : joinInitials(normalized);
     }
     case "series": {
-      const normalized = normalizeName(cap(text, MAX_INPUT).replace(SERIES_NUMBER, ""));
+      const part = seriesPart(text);
+      const normalized = part === undefined ? undefined : normalizeName(part.name);
       if (normalized === undefined) return undefined;
       return normalized.endsWith(" series") ? normalized.slice(0, -" series".length) : normalized;
     }
