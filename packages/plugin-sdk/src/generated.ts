@@ -4507,6 +4507,13 @@ export interface MetadataLookupParams {
    * Omitted when absent (wire zero value).
    */
   limit?: number;
+  /**
+   * The account this provider looks up as, for a provider whose manifest
+   * declares `[metadata] account = "lookup"`: the sealed credential of the
+   * account its `type = "account"` setting names. Empty (`accountId` "")
+   * for every other provider and when no account is chosen; never log it.
+   */
+  credential: AccountCredential;
 }
 
 /** Params of `MetadataProvider.search`. */
@@ -4533,6 +4540,13 @@ export interface MetadataSearchParams {
    * Omitted when absent (wire zero value).
    */
   limit?: number;
+  /**
+   * The account this provider looks up as, for a provider whose manifest
+   * declares `[metadata] account = "lookup"`: the sealed credential of the
+   * account its `type = "account"` setting names. Empty (`accountId` "")
+   * for every other provider and when no account is chosen; never log it.
+   */
+  credential: AccountCredential;
 }
 
 /** Params of `MetadataProvider.chapters`. */
@@ -4544,6 +4558,13 @@ export interface MetadataChaptersParams {
    * Omitted when absent (wire zero value).
    */
   marketplace?: string;
+  /**
+   * The account this provider looks up as, for a provider whose manifest
+   * declares `[metadata] account = "lookup"`: the sealed credential of the
+   * account its `type = "account"` setting names. Empty (`accountId` "")
+   * for every other provider and when no account is chosen; never log it.
+   */
+  credential: AccountCredential;
 }
 
 /**
@@ -4695,6 +4716,13 @@ export interface MetadataEditionsParams {
    * means every carrier.
    */
   mediaKinds: MediaKind[];
+  /**
+   * The account this provider looks up as, for a provider whose manifest
+   * declares `[metadata] account = "lookup"`: the sealed credential of the
+   * account its `type = "account"` setting names. Empty (`accountId` "")
+   * for every other provider and when no account is chosen; never log it.
+   */
+  credential: AccountCredential;
 }
 
 /** What a provider knows about the work one asked identifier belongs to. */

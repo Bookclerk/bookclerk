@@ -7,6 +7,9 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
+/** The credential a provider without a lookup account receives. */
+const NO_ACCOUNT = { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false };
+
 /** Stand-in for the SDK's `PluginError`. */
 class PluginError extends Error {
   /** Wire code. */
@@ -89,26 +92,32 @@ test("health answers without a request", async () => {
 test("lookup and search go through global fetch with the contact email", async () => {
   seen.length = 0;
   assert.deepEqual(
-    await metadata.lookup({ identifiers: [{ scheme: "isbn", value: "9780547928227" }] }),
+    await metadata.lookup({
+      credential: NO_ACCOUNT,
+      identifiers: [{ scheme: "isbn", value: "9780547928227" }],
+    }),
     [],
   );
-  assert.deepEqual(await metadata.search({ title: "Dune" }), []);
+  assert.deepEqual(await metadata.search({ credential: NO_ACCOUNT, title: "Dune" }), []);
   assert.equal(seen.length, 2);
   assert.match(seen[0]?.agent ?? "", /\(ops@example\.org; /);
 });
 
 test("provider failures become PluginErrors with the same code", async () => {
-  await assert.rejects(metadata.search({ title: " " }), (err: unknown) => {
+  await assert.rejects(metadata.search({ credential: NO_ACCOUNT, title: " " }), (err: unknown) => {
     assert.ok(err instanceof PluginError);
     assert.equal(err.code, "invalid_params");
     return true;
   });
   reply = () => new Response("", { status: 503 });
-  await assert.rejects(metadata.search({ title: "Dune" }), (err: unknown) => {
-    assert.ok(err instanceof PluginError);
-    assert.equal(err.code, "unavailable");
-    return true;
-  });
+  await assert.rejects(
+    metadata.search({ credential: NO_ACCOUNT, title: "Dune" }),
+    (err: unknown) => {
+      assert.ok(err instanceof PluginError);
+      assert.equal(err.code, "unavailable");
+      return true;
+    },
+  );
 });
 
 test("editions goes through global fetch and carries Retry-After on 429", async () => {
@@ -116,6 +125,7 @@ test("editions goes through global fetch and carries Retry-After on 429", async 
   reply = () => new Response(JSON.stringify({ docs: [] }));
   assert.deepEqual(
     await metadata.editions({
+      credential: NO_ACCOUNT,
       identifiers: [{ scheme: "isbn", value: "9780593135204" }],
       mediaKinds: ["audio"],
     }),
@@ -125,6 +135,7 @@ test("editions goes through global fetch and carries Retry-After on 429", async 
   reply = () => new Response("", { status: 429, headers: { "retry-after": "3" } });
   await assert.rejects(
     metadata.editions({
+      credential: NO_ACCOUNT,
       identifiers: [{ scheme: "isbn", value: "9780593135204" }],
       mediaKinds: [],
     }),
@@ -149,5 +160,5 @@ test("other errors pass through unchanged", async () => {
         },
       },
     }) as unknown as Response;
-  await assert.rejects(metadata.search({ title: "Dune" }), RangeError);
+  await assert.rejects(metadata.search({ credential: NO_ACCOUNT, title: "Dune" }), RangeError);
 });

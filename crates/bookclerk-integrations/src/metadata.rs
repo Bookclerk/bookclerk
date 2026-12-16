@@ -600,6 +600,7 @@ mod tests {
                 ..Identifier::default()
             }],
             media_kinds: Vec::new(),
+            credential: Default::default(),
         };
         let answer = providers.editions(&params).await;
         let from: Vec<&str> = answer.groups.iter().map(|g| g.provider.as_str()).collect();

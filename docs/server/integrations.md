@@ -216,18 +216,20 @@ like when it last sent it, in its own `LISTENING_STATE` database:
 API coverage notes:
 [`crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md`](../../crates/bookclerk-plugins/optional/integration-audiobookshelf/openapi/PIN.md).
 
-## Open Library and Audnexus
+## Open Library, Audnexus and Hardcover
 
-Two optional **metadata providers** ship as plugins: `openlibrary`
-(book records from [Open Library](https://openlibrary.org)) and `audnexus`
-(audiobook records and chapter layouts from [Audnexus](https://audnex.us)).
-They describe what those public catalogs say about a book; they never
-change your library on their own.
+Three optional **metadata providers** ship as plugins: `openlibrary`
+(book records from [Open Library](https://openlibrary.org)), `audnexus`
+(audiobook records and chapter layouts from [Audnexus](https://audnex.us))
+and `hardcover` (book, ebook and audiobook records from
+[Hardcover](https://hardcover.app)). They describe what those catalogs say
+about a book; they never change your library on their own.
 
 | Plugin | Answers | Reaches |
 | --- | --- | --- |
 | `openlibrary` | Lookups by Open Library edition id, work id or ISBN; searches by title and author | `openlibrary.org` |
 | `audnexus` | Lookups and chapter layouts by ASIN | `api.audnex.us` |
+| `hardcover` | Lookups by ISBN or ASIN; searches by title and author; a book's other editions | `api.hardcover.app`, `link.bookclerk.app` |
 
 Bookclerk asks every deployed metadata provider, in turn, when it:
 
@@ -278,14 +280,44 @@ To turn one on:
    bookclerk plugins config set openlibrary contact_email you@example.com
    ```
 
-3. Deploy it:
+3. For Hardcover, link a Hardcover account and pick it as the lookup
+   account. Hardcover's API answers only signed-in requests, and each one
+   runs as a Hardcover account:
+   1. Deploy the plugin (step 4), then open **Accounts** and connect
+      **Hardcover**. You sign in at hardcover.app through Bookclerk's
+      sign-in relay, `link.bookclerk.app`, which passes only the sign-in
+      code back to your library (see the
+      [sign-in relay ADR](../adr/sign-in-relay.md)). This works for a
+      branch that is not reachable from the internet too.
+   2. In the plugin's settings, set **Lookup account** to that account
+      (only accounts an administrator connected are offered; members'
+      own Hardcover accounts stay theirs), or
+      from the CLI (the id is the one **Accounts** shows):
+
+      ```sh
+      bookclerk plugins config set hardcover lookup_account <account-id>
+      ```
+
+   Bookclerk keeps the account signed in, and spends at most 40% of the
+   account's daily Hardcover allowance on lookups; past that, lookups wait
+   until midnight UTC. Without a lookup account the plugin still starts,
+   and every lookup fails as unauthorized.
+
+4. Deploy it:
 
    ```sh
    bookclerk plugins deploy openlibrary
    ```
 
-Each call makes at most one request to Open Library, or one per ASIN (up
-to five) to Audnexus. Their health checks make no request at all.
+Each call makes at most one request to Open Library or Hardcover, or one
+per ASIN (up to five) to Audnexus. Their health checks make no request at
+all. Hardcover limits how many requests each token makes; when it asks
+Bookclerk to slow down, the call fails as rate limited and is tried again
+later.
+
+> [!NOTE]
+> Hardcover's API terms forbid using its data to train large language
+> models that are published or used commercially.
 
 ## Wikipedia plot summaries
 

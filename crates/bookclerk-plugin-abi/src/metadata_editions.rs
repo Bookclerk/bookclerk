@@ -263,6 +263,7 @@ mod tests {
         MetadataEditionsParams {
             identifiers: vec![isbn("9780593135204"), isbn("9780593135211")],
             media_kinds: vec![MediaKind::Audio],
+            credential: Default::default(),
         }
     }
 

@@ -3217,7 +3217,7 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
 
 ### Metadata provider guests
 
-The `openlibrary` and `audnexus` guests parse upstream JSON inside the
+The `openlibrary`, `audnexus` and `hardcover` guests parse upstream JSON inside the
 jailed isolate. What reaches the host is the Cap'n Proto reply that
 `abi_decode` and `abi_roundtrip` already cover, so these parsers guard the
 records each guest returns. Each guest's `test/fuzz.test.ts` replays its
@@ -3258,6 +3258,38 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   lists stay within the group cap without repeats, audio records are
   narrations whose edition id is named in the body, and the groups built
   from both answers pass the host's own `editions` checks.
+- **Hardcover GraphQL answers** (`recordsFromLookup`, `recordsFromSearch`
+  and `groupsFromPlacement` in
+  `crates/bookclerk-plugins/optional/metadata-hardcover/src/hardcover.ts`).
+  Corpora `fuzz/lookup_response/`, `fuzz/search_response/` and
+  `fuzz/placement_response/`. Oracle: a body is refused exactly when it is
+  not an object or has no `data` object (and a search whose `search` is
+  not an object). Every ISBN is an ISBN-13 that the body names, itself or
+  as its ISBN-10, and every ASIN is named in the body; lookup and
+  placement records carry an identifier and a declared carrier whose
+  realisation matches it, and only audio records carry a length. Search
+  records carry no identifier and overlap the asked title. Covers are
+  `https`, book URLs are Hardcover book pages, dates are `YYYY`,
+  `YYYY-MM` or `YYYY-MM-DD`, ratings are in range, credits are distinct
+  per role, lists stay within their caps, and every string is non-empty,
+  trimmed, well-formed UTF-16 and within its cap. Groups pass the host's
+  own `editions` checks and name no work identifier.
+- **Hardcover sign-in** (`parseRelaySession`, `parseCallbackTarget`,
+  `parsePickupMessage`, `parseTokenReply`, `decodeCredentials` and
+  `parseMe` in
+  `crates/bookclerk-plugins/optional/metadata-hardcover/src/signin.ts`).
+  Corpora `fuzz/relay_session/`, `fuzz/callback_target/`,
+  `fuzz/pickup_message/`, `fuzz/token_reply/`, `fuzz/credentials/` and
+  `fuzz/me_response/`. Oracle: an accepted relay session repeats the body,
+  its `state` is its session id, and its start and pickup URLs are on
+  `link.bookclerk.app`; an accepted callback is this session's callback
+  path with its `state`, and a code names `https://api.hardcover.app` as
+  issuer (in the query or the opened pickup); an accepted token reply is a
+  `Bearer` token with a positive lifetime of at most a year and keeps the
+  old refresh token only when none was sent; an accepted credential blob
+  is version 1, repeats its fields and survives a round trip; and an
+  account id is Hardcover's positive user id in decimal. `test/link.test.ts`
+  also checks that a sealed pickup opens only with the right key.
 
 ### Wikipedia guest
 

@@ -1625,6 +1625,14 @@ async fn register_integration_side(
         .families()
         .contains(&crate::PluginFamily::Integration)
     {
+        let lookup = crate::host::lookup_account::LookupAccount::for_instance(
+            &plugin.manifest,
+            &opened.0,
+            Arc::clone(&runtime.store),
+            Arc::clone(&runtime.sources),
+            &request.plugin_key,
+            &request.plugin_instance_id,
+        );
         let mut side = crate::ExternalIntegration::on_session(
             plugin,
             Arc::clone(session),
@@ -1633,6 +1641,9 @@ async fn register_integration_side(
             allow_credential_login,
         );
         side.bind_plugin_instance(&request.plugin_instance_id);
+        if let Some(lookup) = lookup {
+            side.bind_lookup_account(lookup);
+        }
         side.check_health().await.map_err(|err| err.to_string())?;
         let side = Arc::new(side);
         if let Some(broker) = broker {

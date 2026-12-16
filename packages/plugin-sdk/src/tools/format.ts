@@ -464,6 +464,8 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
   const media = tableAt(m, "media");
   const acquire = tableAt(m, "acquire");
   const metadataFiles = tableAt(m, "metadata_files");
+  const metadata = tableAt(m, "metadata");
+  const callUnits = metadata ? tableAt(metadata, "call_units") : undefined;
   const notifier = tableAt(m, "notifier");
   const notifications = tableAt(m, "notifications") ?? {};
   const notificationTypes = listAt(notifications, "types").filter(isTable);
@@ -611,6 +613,27 @@ export function canonicalManifest(manifest: Manifest, options: FormatOptions = {
                     ["writes", bool(d, "writes")],
                   ]),
                 ),
+            ],
+          ])
+        : undefined,
+    ],
+    [
+      "metadata",
+      metadata
+        ? table([
+            ["account", optString(metadata, "account")],
+            ["units_per_day", optInt(metadata, "units_per_day")],
+            ["daily_share_percent", optInt(metadata, "daily_share_percent")],
+            [
+              "call_units",
+              callUnits
+                ? table([
+                    ["lookup", optInt(callUnits, "lookup")],
+                    ["search", optInt(callUnits, "search")],
+                    ["chapters", optInt(callUnits, "chapters")],
+                    ["editions", optInt(callUnits, "editions")],
+                  ])
+                : undefined,
             ],
           ])
         : undefined,

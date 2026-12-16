@@ -5312,6 +5312,7 @@ async fn overlay_audible_chapters_for_plain(
         .chapters(&MetadataChaptersParams {
             identifiers: vec![asin_identifier(&audible_asin, &region)],
             marketplace: Some(region),
+            credential: Default::default(),
         })
         .await;
     for failure in &answer.failures {

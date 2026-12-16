@@ -6294,7 +6294,7 @@ var ScheduledControllerCodec = {
 };
 var MetadataLookupParamsCodec = {
   dataWords: 1,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     {
       const list = v.identifiers ?? [];
@@ -6309,10 +6309,14 @@ var MetadataLookupParamsCodec = {
     if (v.limit !== void 0) {
       s.setUint32(0, v.limit ?? 0);
     }
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
     const out = {
-      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps))
+      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps)
     };
     const marketplaceValue = s.getText(1);
     if (!(marketplaceValue === "")) {
@@ -6327,9 +6331,8 @@ var MetadataLookupParamsCodec = {
 };
 var MetadataSearchParamsCodec = {
   dataWords: 1,
-  pointerCount: 4,
+  pointerCount: 5,
   write(s, v, caps) {
-    void caps;
     s.setText(0, v.title ?? "");
     if (v.author !== void 0) {
       s.setText(1, v.author ?? "");
@@ -6343,11 +6346,14 @@ var MetadataSearchParamsCodec = {
     if (v.limit !== void 0) {
       s.setUint32(0, v.limit ?? 0);
     }
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(4, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
-    void caps;
     const out = {
-      title: s.getText(0)
+      title: s.getText(0),
+      credential: AccountCredentialCodec.read(s.getStruct(4, 1, 2), caps)
     };
     const authorValue = s.getText(1);
     if (!(authorValue === "")) {
@@ -6370,7 +6376,7 @@ var MetadataSearchParamsCodec = {
 };
 var MetadataChaptersParamsCodec = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     {
       const list = v.identifiers ?? [];
@@ -6382,10 +6388,14 @@ var MetadataChaptersParamsCodec = {
     if (v.marketplace !== void 0) {
       s.setText(1, v.marketplace ?? "");
     }
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
     const out = {
-      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps))
+      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps)
     };
     const marketplaceValue = s.getText(1);
     if (!(marketplaceValue === "")) {
@@ -6673,7 +6683,7 @@ var MetadataChaptersReplyCodec = {
 };
 var MetadataEditionsParamsCodec = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     {
       const list = v.identifiers ?? [];
@@ -6683,11 +6693,15 @@ var MetadataEditionsParamsCodec = {
       }
     }
     s.setUint16List(1, (v.mediaKinds ?? []).map((v2) => ord(MEDIA_KINDS, v2, "MediaKind")));
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
     return {
       identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
-      mediaKinds: s.getUint16List(1).map((v) => fromOrd(MEDIA_KINDS, v, "MediaKind"))
+      mediaKinds: s.getUint16List(1).map((v) => fromOrd(MEDIA_KINDS, v, "MediaKind")),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps)
     };
   }
 };
@@ -12199,12 +12213,12 @@ var MetadataProviderLookupParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataLookupParamsCodec.write(s.initStruct(0, 1, 2), v.params, caps);
+      MetadataLookupParamsCodec.write(s.initStruct(0, 1, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataLookupParamsCodec.read(s.getStruct(0, 1, 2), caps)
+      params: MetadataLookupParamsCodec.read(s.getStruct(0, 1, 3), caps)
     };
   }
 };
@@ -12227,12 +12241,12 @@ var MetadataProviderSearchParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataSearchParamsCodec.write(s.initStruct(0, 1, 4), v.params, caps);
+      MetadataSearchParamsCodec.write(s.initStruct(0, 1, 5), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataSearchParamsCodec.read(s.getStruct(0, 1, 4), caps)
+      params: MetadataSearchParamsCodec.read(s.getStruct(0, 1, 5), caps)
     };
   }
 };
@@ -12255,12 +12269,12 @@ var MetadataProviderChaptersParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataChaptersParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      MetadataChaptersParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataChaptersParamsCodec.read(s.getStruct(0, 0, 2), caps)
+      params: MetadataChaptersParamsCodec.read(s.getStruct(0, 0, 3), caps)
     };
   }
 };
@@ -12283,12 +12297,12 @@ var MetadataProviderEditionsParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataEditionsParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      MetadataEditionsParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataEditionsParamsCodec.read(s.getStruct(0, 0, 2), caps)
+      params: MetadataEditionsParamsCodec.read(s.getStruct(0, 0, 3), caps)
     };
   }
 };

@@ -3648,11 +3648,40 @@ async fn plugin_settings_snapshot(
             Vec::new()
         }
     };
+    // Only an instance with an `account` setting needs the account list.
+    let accounts = if views.iter().any(|view| {
+        view.schema
+            .iter()
+            .any(|spec| spec.kind == bookclerk_plugin_abi::SettingKind::Account)
+    }) {
+        let all = library.list_accounts().await.unwrap_or_else(|err| {
+            tracing::warn!(error = %err, "accounts unavailable for account settings");
+            Vec::new()
+        });
+        // A member's own account is theirs: only accounts an operator,
+        // owner or administrator connected are offered.
+        let mut offered = Vec::with_capacity(all.len());
+        for account in all {
+            match library
+                .account_serves_lookups(&account.plugin_key, &account.account_id)
+                .await
+            {
+                Ok(true) => offered.push(account),
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "account owners unavailable for account settings");
+                }
+            }
+        }
+        offered
+    } else {
+        Vec::new()
+    };
     for view in &views {
         let plugin = discovered_plugins
             .iter()
             .find(|plugin| plugin.plugin_key().canonical() == view.plugin_key);
-        groups.push(instance_settings_group(view, plugin, node_id));
+        groups.push(instance_settings_group(view, plugin, node_id, &accounts));
     }
     groups.sort_by(|a, b| {
         (a.family.as_str(), a.id.as_str(), &a.display_name).cmp(&(
@@ -3679,7 +3708,8 @@ fn setting_value_type(kind: bookclerk_plugin_abi::SettingKind) -> &'static str {
     match kind {
         SettingKind::Bool => "boolean",
         SettingKind::Integer => "number",
-        SettingKind::String | SettingKind::Enum => "string",
+        // An account renders as a dropdown of the plugin's accounts.
+        SettingKind::String | SettingKind::Enum | SettingKind::Account => "string",
         SettingKind::Secret => "secret",
         SettingKind::Table => "table",
     }
@@ -3723,14 +3753,44 @@ fn setting_column(column: &bookclerk_plugin_abi::SettingSpec) -> PluginSettingCo
     }
 }
 
+/// Dropdown choices of an `account` setting: "None", then each active
+/// account of `plugin_key`, labelled by its label when it has one. A saved
+/// account that is not offered (revoked, removed, or only a member's) stays
+/// listed so the form shows what is stored.
+fn account_choices(
+    plugin_key: &str,
+    accounts: &[bookclerk_library::AccountRecord],
+    saved: &str,
+) -> Vec<PluginSettingChoice> {
+    let mut choices = vec![plugin_setting_choice("", "None")];
+    for account in accounts.iter().filter(|account| {
+        account.plugin_key == plugin_key && account.connection_status != "revoked"
+    }) {
+        let label = match account.label.as_deref().map(str::trim) {
+            Some(label) if !label.is_empty() => format!("{label} ({})", account.account_id),
+            _ => account.account_id.clone(),
+        };
+        choices.push(plugin_setting_choice(account.account_id.clone(), label));
+    }
+    if !saved.is_empty() && !choices.iter().any(|choice| choice.value == saved) {
+        choices.push(plugin_setting_choice(
+            saved.to_string(),
+            format!("{saved} (not available)"),
+        ));
+    }
+    choices
+}
+
 /// Settings group for one plugin instance, rendered from its pinned schema.
 ///
 /// Option keys are the bare setting keys; the group's `plugin_instance_id`
 /// tells the client to write them with the plugin-instance config route.
+/// `accounts` are the library's accounts, offered by an `account` setting.
 fn instance_settings_group(
     view: &crate::config_authority::PluginInstanceView,
     plugin: Option<&bookclerk_plugin_host::DiscoveredPlugin>,
     node_id: &str,
+    accounts: &[bookclerk_library::AccountRecord],
 ) -> PluginSettingsGroup {
     use bookclerk_library::control_plane::SettingValue;
     use bookclerk_plugin_abi::SettingKind;
@@ -3766,6 +3826,9 @@ fn instance_settings_group(
                 value_type,
                 setting_choices(spec),
             )
+        } else if spec.kind == SettingKind::Account {
+            let choices = account_choices(&view.plugin_key, accounts, &value);
+            plugin_setting_option_with_choices(spec.key.clone(), label, value, value_type, choices)
         } else {
             plugin_setting_option(spec.key.clone(), label, value, value_type)
         };
@@ -11444,7 +11507,7 @@ mod instance_settings_tests {
     // The test's own literal value.
     #[allow(clippy::expect_used)]
     fn an_unset_table_shows_its_default_rows_with_column_defaults() {
-        let group = super::instance_settings_group(&view(), None, "node-1");
+        let group = super::instance_settings_group(&view(), None, "node-1", &[]);
         let option = group
             .settings
             .iter()
@@ -11455,6 +11518,70 @@ mod instance_settings_tests {
             rows,
             serde_json::json!([{ "library": "main", "watch": true }])
         );
+    }
+
+    #[test]
+    // The test's own literal values.
+    #[allow(clippy::expect_used)]
+    fn an_account_setting_offers_the_plugins_active_accounts() {
+        let account = |plugin_key: &str, id: &str, label: Option<&str>, status: &str| {
+            bookclerk_library::AccountRecord {
+                id: 1,
+                plugin_key: plugin_key.into(),
+                account_id: id.into(),
+                source: "example".into(),
+                marketplace: String::new(),
+                label: label.map(Into::into),
+                scan_enabled: false,
+                connection_status: status.into(),
+                created_at: chrono::Utc::now(),
+                updated_at: chrono::Utc::now(),
+            }
+        };
+        let accounts = [
+            account("example", "reader-1", Some("Front desk"), "active"),
+            account("example", "gone", None, "revoked"),
+            account("other", "elsewhere", None, "active"),
+        ];
+        let choices = |saved: &str| {
+            super::account_choices("example", &accounts, saved)
+                .into_iter()
+                .map(|choice| (choice.value, choice.label))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            choices(""),
+            vec![
+                (String::new(), "None".to_string()),
+                ("reader-1".to_string(), "Front desk (reader-1)".to_string()),
+            ]
+        );
+        assert_eq!(
+            choices("gone").last(),
+            Some(&("gone".to_string(), "gone (not available)".to_string()))
+        );
+
+        let spec: SettingSpec = serde_json::from_value(serde_json::json!({
+            "key": "lookup_account",
+            "type": "account",
+        }))
+        .expect("spec");
+        let group = super::instance_settings_group(
+            &PluginInstanceView {
+                schema: vec![spec],
+                ..view()
+            },
+            None,
+            "node-1",
+            &accounts,
+        );
+        let option = group
+            .settings
+            .iter()
+            .find(|option| option.key == "lookup_account")
+            .expect("the account setting");
+        assert_eq!(option.value_type, "string");
+        assert_eq!(option.choices.as_ref().map(Vec::len), Some(2));
     }
 
     #[test]

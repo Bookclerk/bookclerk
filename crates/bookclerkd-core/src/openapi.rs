@@ -314,6 +314,9 @@ pub enum SettingKindDoc {
     /// Rows of records: an array of objects keyed by the declared
     /// `columns`.
     Table,
+    /// One of the plugin's connected accounts, by account id; empty for
+    /// none. Settings lists it with the accounts as choices.
+    Account,
 }
 
 /// One allowed value of an `enum` setting: the stored id and its label.

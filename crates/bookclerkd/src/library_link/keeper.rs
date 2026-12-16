@@ -178,24 +178,12 @@ impl RefreshSchedule {
     }
 }
 
-/// One lock per kept account (plugin key, account id), shared by every
-/// link's pusher: a branch that keeps an account for two libraries must not
-/// refresh it twice at once, or both calls read the same old sign-in and
-/// the second result, no longer matching the stored one, is thrown away.
-static ACCOUNT_REFRESH_LOCKS: std::sync::LazyLock<RefreshLocks> =
-    std::sync::LazyLock::new(Mutex::default);
-
-/// Each kept account's refresh lock.
-type RefreshLocks = Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>;
-
-/// The refresh lock of one kept account.
+/// The refresh lock of one kept account, shared by every link's pusher
+/// and every other caller that refreshes it
+/// ([`bookclerk_source::account_refresh_lock`]): a branch that keeps an
+/// account for two libraries must not refresh it twice at once.
 fn account_refresh_lock(key: &(String, String)) -> Arc<tokio::sync::Mutex<()>> {
-    match ACCOUNT_REFRESH_LOCKS.lock() {
-        Ok(mut locks) => Arc::clone(locks.entry(key.clone()).or_default()),
-        // A poisoned map only loses the cross-link guard; the refresh
-        // itself still runs.
-        Err(_) => Arc::new(tokio::sync::Mutex::new(())),
-    }
+    bookclerk_source::account_refresh_lock(&key.0, &key.1)
 }
 
 /// How waiting for one refresh ended.

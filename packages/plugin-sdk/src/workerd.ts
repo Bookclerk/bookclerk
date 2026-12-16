@@ -361,7 +361,11 @@ export type {
   ScanPage,
   ScanParams,
   SearchCatalogParams,
+  SignInOffer,
+  SignInRequest,
+  SignInResponse,
   SourceAccount,
+  AccountCredential,
 } from "./generated.js";
 export type {
   Abridgement,
