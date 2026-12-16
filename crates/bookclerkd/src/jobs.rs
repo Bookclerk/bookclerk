@@ -467,8 +467,9 @@ impl Drop for StoredCopiesRun {
 struct DestinationSettings {
     /// The run's `output.multi_destination`.
     multi_destination: bookclerk_config::MultiDestinationMode,
-    /// Each destination's `(download_pdf, overwrite_existing)`, in order.
-    options: Vec<(bool, bool)>,
+    /// Each destination's `(download_pdf, overwrite_existing,
+    /// download_clips_bookmarks)`, in order.
+    options: Vec<(bool, bool, bool)>,
 }
 
 impl DestinationSettings {
@@ -479,7 +480,13 @@ impl DestinationSettings {
             options: destinations
                 .items
                 .iter()
-                .map(|item| (item.options.download_pdf, item.options.overwrite_existing))
+                .map(|item| {
+                    (
+                        item.options.download_pdf,
+                        item.options.overwrite_existing,
+                        item.options.download_clips_bookmarks,
+                    )
+                })
                 .collect(),
         }
     }
@@ -487,9 +494,10 @@ impl DestinationSettings {
     /// Puts these settings back on `destinations`.
     fn restore(&self, destinations: &mut bookclerk_acquire::AcquireDestinations) {
         destinations.multi_destination = self.multi_destination;
-        for (item, (pdf, overwrite)) in destinations.items.iter_mut().zip(&self.options) {
+        for (item, (pdf, overwrite, clips)) in destinations.items.iter_mut().zip(&self.options) {
             item.options.download_pdf = *pdf;
             item.options.overwrite_existing = *overwrite;
+            item.options.download_clips_bookmarks = *clips;
         }
     }
 }
@@ -498,15 +506,18 @@ impl DestinationSettings {
 /// nothing in the library's acquire settings sends it to the store.
 ///
 /// The run never asks a store, so it does not try a missing companion PDF
-/// (each destination's options say so, since the acquire reads them per
-/// destination); a destination that lacks an edition is always filled from
-/// a stored copy (`sync_missing`, whatever `output.multi_destination`
-/// says); and nothing stored is overwritten.
+/// or the account's clips and bookmarks, which only the store has (each
+/// destination's options say so, since the acquire reads them per
+/// destination, and a wanted clips file would make it fetch); a destination
+/// that lacks an edition is always filled from a stored copy
+/// (`sync_missing`, whatever `output.multi_destination` says); and nothing
+/// stored is overwritten.
 fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestinations) {
     destinations.multi_destination = bookclerk_config::MultiDestinationMode::SyncMissing;
     for item in &mut destinations.items {
         item.options.download_pdf = false;
         item.options.overwrite_existing = false;
+        item.options.download_clips_bookmarks = false;
     }
 }
 
@@ -2597,8 +2608,22 @@ mod tests {
         destinations.multi_destination = bookclerk_config::MultiDestinationMode::RefetchAll;
         for item in &mut destinations.items {
             item.options.overwrite_existing = true;
+            // Clips only the store has would make a fill fetch.
+            item.options.download_clips_bookmarks = true;
         }
+        let run_settings = DestinationSettings::of(&destinations);
         copies_only_destinations(&mut destinations);
+        // An ordinary title after it gets the run's own settings back.
+        let mut restored = two_destinations(tmp.path());
+        run_settings.restore(&mut restored);
+        assert_eq!(
+            restored.multi_destination,
+            bookclerk_config::MultiDestinationMode::RefetchAll
+        );
+        assert!(restored
+            .items
+            .iter()
+            .all(|item| item.options.download_clips_bookmarks && item.options.overwrite_existing));
         let key = "Author/Test/Test.m4b";
         let book = book_with(
             &store,
