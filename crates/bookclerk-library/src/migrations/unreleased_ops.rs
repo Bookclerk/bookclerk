@@ -1645,7 +1645,10 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     // foreign keys, so deleting the account, node or person drops its
     // holdings; `holder` is the stored key (`account:<id>` / `node:<id>` /
     // `patron:<user id>`, `bookclerk_resolve::Holder`) the uniqueness and the
-    // resolver read. `id` is new for each holding, so a title removed and
+    // resolver read. `access` says whether the holder can download or play
+    // the title now (`bookclerk_resolve::HoldingAccess`): a store can keep a
+    // title in the holder's library after its terms end (a membership title
+    // that left the catalog), and acquire leaves an `ended` holding alone. `id` is new for each holding, so a title removed and
     // held again announces itself again (`holding_added:<id>`). `seen_pass`
     // is the scan pass that last listed it (`account_scan_state.pass_id`);
     // a complete full pass removes the account's holdings it did not list.
@@ -1669,6 +1672,7 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         node_id TEXT REFERENCES nodes(node_id) ON DELETE CASCADE,
         user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
         entitlement TEXT NOT NULL CHECK (entitlement IN ('purchase', 'plus', 'loan', 'free', 'own')),
+        access TEXT NOT NULL DEFAULT 'available' CHECK (access IN ('available', 'ended')),
         purchased_at TEXT,
         seen_pass TEXT,
         share_ref TEXT,
@@ -3402,8 +3406,8 @@ mod tests {
     use super::{MigrationOp, UNRELEASED_OPS};
     use bookclerk_resolve::kinds::sql_check_list;
     use bookclerk_resolve::{
-        Abridgement, CreditRole, Entitlement, ExpressionKind, IdentifierScheme, Level, MediaKind,
-        Strength, WorkKind,
+        Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme,
+        Level, MediaKind, Strength, WorkKind,
     };
 
     /// The `CREATE TABLE` statement for `table`.
@@ -3471,6 +3475,11 @@ mod tests {
             "holdings",
             "entitlement",
             Entitlement::ALL.iter().map(|k| k.as_str()),
+        );
+        assert_check(
+            "holdings",
+            "access",
+            HoldingAccess::ALL.iter().map(|k| k.as_str()),
         );
         assert_check(
             "edition_files",

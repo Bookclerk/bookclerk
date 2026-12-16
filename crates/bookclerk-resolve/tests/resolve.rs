@@ -5,9 +5,9 @@
 
 use bookclerk_resolve::memory::MemoryCatalog;
 use bookclerk_resolve::{
-    Abridgement, Conflict, CreditRole, Entitlement, Event, ExpressionKind, Holder, HoldingDraft,
-    IdentifierScheme, LinkReason, Listing, ListingDraft, ListingKey, MediaKind, Override, WorkKind,
-    WorkReason, WorkRow,
+    Abridgement, Conflict, CreditRole, Entitlement, Event, ExpressionKind, Holder, HoldingAccess,
+    HoldingDraft, IdentifierScheme, LinkReason, Listing, ListingDraft, ListingKey, MediaKind,
+    Override, WorkKind, WorkReason, WorkRow,
 };
 
 /// An Audible-style unabridged English narration of Dune.
@@ -39,6 +39,7 @@ fn holding(holder: &str) -> HoldingDraft {
     HoldingDraft {
         holder: Holder::Account(holder.into()),
         entitlement: Entitlement::Purchase,
+        access: Some(HoldingAccess::Available),
         purchased_at: None,
     }
 }
@@ -449,7 +450,47 @@ fn a_holding_that_gains_a_purchase_date_is_not_a_noop() {
         entitlement: Entitlement::Loan,
         ..dated
     };
-    assert!(c.record(&listing, &loan).unwrap().holding_changed);
+    let plan = c.record(&listing, &loan).unwrap();
+    assert!(plan.holding_changed);
+    // Only an access change is announced.
+    assert!(plan.events.is_empty(), "{:?}", plan.events);
+    // The store ending the holder's access changes the holding and is
+    // announced, so the library's views drop the title's Acquire.
+    let ended = HoldingDraft {
+        access: Some(HoldingAccess::Ended),
+        ..loan.clone()
+    };
+    let plan = c.record(&listing, &ended).unwrap();
+    assert!(plan.holding_changed);
+    assert_eq!(
+        plan.events,
+        vec![Event::HoldingAccessChanged {
+            listing_id: plan.listing.id.clone(),
+            holder: Holder::Account("a1".into()),
+            access: HoldingAccess::Ended,
+        }]
+    );
+    assert_eq!(plan.holding.unwrap().access, Some(HoldingAccess::Ended));
+    // A write that does not know the terms (an imported copy, which says
+    // purchase) neither changes nor announces them.
+    let unreported = HoldingDraft {
+        access: None,
+        entitlement: Entitlement::Purchase,
+        ..ended.clone()
+    };
+    let plan = c.record(&listing, &unreported).unwrap();
+    assert!(!plan.holding_changed);
+    assert!(plan.events.is_empty(), "{:?}", plan.events);
+    assert_eq!(plan.holding.unwrap().access, None);
+    // And the store giving it back is announced.
+    let plan = c.record(&listing, &loan).unwrap();
+    assert!(matches!(
+        plan.events.as_slice(),
+        [Event::HoldingAccessChanged {
+            access: HoldingAccess::Available,
+            ..
+        }]
+    ));
 }
 
 #[test]

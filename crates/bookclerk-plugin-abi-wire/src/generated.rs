@@ -743,6 +743,133 @@ impl From<plugin_capnp::CreditLevel> for CreditLevel {
     }
 }
 
+/// On what terms an account holds a scanned title (`ScanBook.entitlement`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanEntitlement {
+    /// The storefront did not say; the host records a purchase.
+    #[default]
+    Unspecified,
+    /// Bought outright: the account keeps it.
+    Purchase,
+    /// Included with a store membership while the title stays in the catalog
+    /// and the membership lasts.
+    Membership,
+    /// Borrowed for a time.
+    Loan,
+    /// Given away by the store.
+    Free,
+}
+
+impl ScanEntitlement {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Unspecified => "unspecified",
+            Self::Purchase => "purchase",
+            Self::Membership => "membership",
+            Self::Loan => "loan",
+            Self::Free => "free",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "unspecified" => Some(Self::Unspecified),
+            "purchase" => Some(Self::Purchase),
+            "membership" => Some(Self::Membership),
+            "loan" => Some(Self::Loan),
+            "free" => Some(Self::Free),
+            _ => None,
+        }
+    }
+}
+
+impl From<ScanEntitlement> for plugin_capnp::ScanEntitlement {
+    fn from(value: ScanEntitlement) -> Self {
+        match value {
+            ScanEntitlement::Unspecified => Self::Unspecified,
+            ScanEntitlement::Purchase => Self::Purchase,
+            ScanEntitlement::Membership => Self::Membership,
+            ScanEntitlement::Loan => Self::Loan,
+            ScanEntitlement::Free => Self::Free,
+        }
+    }
+}
+
+impl From<plugin_capnp::ScanEntitlement> for ScanEntitlement {
+    fn from(value: plugin_capnp::ScanEntitlement) -> Self {
+        match value {
+            plugin_capnp::ScanEntitlement::Unspecified => Self::Unspecified,
+            plugin_capnp::ScanEntitlement::Purchase => Self::Purchase,
+            plugin_capnp::ScanEntitlement::Membership => Self::Membership,
+            plugin_capnp::ScanEntitlement::Loan => Self::Loan,
+            plugin_capnp::ScanEntitlement::Free => Self::Free,
+        }
+    }
+}
+
+/// Whether an account can download or play a scanned title now
+/// (`ScanBook.access`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HoldingAccess {
+    /// The storefront did not say; the host treats the title as available.
+    #[default]
+    Unspecified,
+    /// The account can download and play the title now.
+    Available,
+    /// The title stays in the account's library, but the store does not let
+    /// the account download or play it now.
+    Ended,
+}
+
+impl HoldingAccess {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Unspecified => "unspecified",
+            Self::Available => "available",
+            Self::Ended => "ended",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "unspecified" => Some(Self::Unspecified),
+            "available" => Some(Self::Available),
+            "ended" => Some(Self::Ended),
+            _ => None,
+        }
+    }
+}
+
+impl From<HoldingAccess> for plugin_capnp::HoldingAccess {
+    fn from(value: HoldingAccess) -> Self {
+        match value {
+            HoldingAccess::Unspecified => Self::Unspecified,
+            HoldingAccess::Available => Self::Available,
+            HoldingAccess::Ended => Self::Ended,
+        }
+    }
+}
+
+impl From<plugin_capnp::HoldingAccess> for HoldingAccess {
+    fn from(value: plugin_capnp::HoldingAccess) -> Self {
+        match value {
+            plugin_capnp::HoldingAccess::Unspecified => Self::Unspecified,
+            plugin_capnp::HoldingAccess::Available => Self::Available,
+            plugin_capnp::HoldingAccess::Ended => Self::Ended,
+        }
+    }
+}
+
 /// What one fetched file is to the edition it belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3108,6 +3235,15 @@ pub struct ScanBook {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// On what terms the account holds the title.
+    #[serde(default)]
+    pub entitlement: ScanEntitlement,
+    /// Whether the account can download or play the title now. A store that
+    /// keeps a title listed after its terms end (a membership title that left
+    /// the catalog) reports `ended`: the host keeps the title in the library
+    /// and acquires it only while access is `available` or unspecified.
+    #[serde(default)]
+    pub access: HoldingAccess,
 }
 
 /// One page of an account's scan pass, the result of `ContentSource.scan`.
@@ -7500,6 +7636,8 @@ pub fn write_scan_book(
     if let Some(value) = &v.description {
         b.set_description(value);
     }
+    b.set_entitlement(v.entitlement.into());
+    b.set_access(v.access.into());
     Ok(())
 }
 
@@ -7547,6 +7685,8 @@ pub fn read_scan_book(r: plugin_capnp::scan_book::Reader<'_>) -> capnp::Result<S
             .collect::<capnp::Result<Vec<_>>>()?,
         explicitness: r.get_explicitness()?.into(),
         description: opt_text(r.get_description()?)?,
+        entitlement: r.get_entitlement()?.into(),
+        access: r.get_access()?.into(),
     })
 }
 

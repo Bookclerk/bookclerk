@@ -291,6 +291,7 @@ HOST_EVENT_TYPES = frozenset(
         "edition_updated",
         "holding_added",
         "holding_removed",
+        "holding_access_changed",
         "wishlist_changed",
         "listening_synced",
         "playback_started",

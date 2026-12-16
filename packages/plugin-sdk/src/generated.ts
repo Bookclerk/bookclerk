@@ -27,6 +27,8 @@ import type {
   IdentifierScheme,
   CreditRole,
   CreditLevel,
+  ScanEntitlement,
+  HoldingAccess,
   FetchedFileRole,
   ChapterKind,
   CatalogSort,
@@ -74,6 +76,8 @@ export type {
   IdentifierScheme,
   CreditRole,
   CreditLevel,
+  ScanEntitlement,
+  HoldingAccess,
   FetchedFileRole,
   ChapterKind,
   CatalogSort,
@@ -3238,6 +3242,15 @@ export interface ScanBook {
    * Omitted when absent (wire zero value).
    */
   description?: string;
+  /** On what terms the account holds the title. */
+  entitlement: ScanEntitlement;
+  /**
+   * Whether the account can download or play the title now. A store that
+   * keeps a title listed after its terms end (a membership title that left
+   * the catalog) reports `ended`: the host keeps the title in the library
+   * and acquires it only while access is `available` or unspecified.
+   */
+  access: HoldingAccess;
 }
 
 /**

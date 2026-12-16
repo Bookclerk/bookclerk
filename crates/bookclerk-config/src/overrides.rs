@@ -373,7 +373,7 @@ fn apply_dotted_override(config: &mut Config, key: &str, value: &str) {
             config.library.import_episodes = parse_bool(v).unwrap_or(true);
         }
         "library.import_plus_titles" => {
-            config.library.import_plus_titles = parse_bool(v).unwrap_or(false);
+            config.library.import_plus_titles = parse_bool(v).unwrap_or(true);
         }
         "library.download_episodes" => {
             config.library.download_episodes = parse_bool(v).unwrap_or(true);
@@ -619,7 +619,7 @@ mod tests {
         ("daemon.auth.tray_handoff_ttl_secs", "77"),
         ("library.auto_acquire", "true"),
         ("library.import_episodes", "false"),
-        ("library.import_plus_titles", "true"),
+        ("library.import_plus_titles", "false"),
         ("library.download_episodes", "false"),
         ("library.save_podcasts_to_parent_folder", "true"),
         ("library.enrich_from_audible", "false"),

@@ -631,6 +631,7 @@ function workDetail(id: string) {
                 id: `h-${b.id}`,
                 holder: { kind: "account", plugin_key: b.store, account_id: `robin@${b.store}` },
                 entitlement: "purchase",
+                access: "available",
                 purchased_at: ago(b.boughtDaysAgo * DAY),
                 added_at: ago(b.boughtDaysAgo * DAY),
               },
