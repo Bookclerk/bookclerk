@@ -829,11 +829,19 @@ def _parse_toml(text: str | None) -> dict[str, Any] | None:
         return None
 
 
-def _lock_members(lock: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Lockfile ``[[package]]`` entries without a ``source`` (workspace and path packages) by name."""
+def _lock_packages(lock: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    """The lockfile's ``[[package]]`` entries, or ``None`` when they are not a list of tables."""
+    packages = lock.get("package", [])
+    if not isinstance(packages, list) or not all(isinstance(p, dict) for p in packages):
+        return None
+    return packages
+
+
+def _lock_members(packages: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
+    """Entries without a ``source`` (workspace and path packages) by name, ``None`` on a bad or repeated name."""
     out: dict[str, Any] = {}
-    for pkg in lock.get("package", []):
-        if not isinstance(pkg, dict) or "source" in pkg:
+    for pkg in packages:
+        if "source" in pkg:
             continue
         name = pkg.get("name")
         if not isinstance(name, str) or name in out:
@@ -842,9 +850,9 @@ def _lock_members(lock: Mapping[str, Any]) -> dict[str, Any] | None:
     return out
 
 
-def _lock_external(lock: Mapping[str, Any]) -> list[Any]:
-    """Lockfile ``[[package]]`` entries with a ``source`` (registry and git), in file order."""
-    return [p for p in lock.get("package", []) if not isinstance(p, dict) or "source" in p]
+def _lock_external(packages: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """Entries with a ``source`` (registry and git), in file order."""
+    return [p for p in packages if "source" in p]
 
 
 def _lock_scope(old: Mapping[str, Any], new: Mapping[str, Any], index: PackageIndex) -> list[str] | None:
@@ -853,9 +861,12 @@ def _lock_scope(old: Mapping[str, Any], new: Mapping[str, Any], index: PackageIn
         k: v for k, v in new.items() if k != "package"
     }:
         return None
-    if _lock_external(old) != _lock_external(new):
+    old_packages, new_packages = _lock_packages(old), _lock_packages(new)
+    if old_packages is None or new_packages is None:
         return None
-    old_members, new_members = _lock_members(old), _lock_members(new)
+    if _lock_external(old_packages) != _lock_external(new_packages):
+        return None
+    old_members, new_members = _lock_members(old_packages), _lock_members(new_packages)
     if old_members is None or new_members is None:
         return None
     changed = sorted(
@@ -901,12 +912,13 @@ def _root_manifest_scope(
     touched: set[str] = set()
     old_members = old_ws.get("members", [])
     new_members = new_ws.get("members", [])
-    if not isinstance(old_members, list) or not isinstance(new_members, list):
-        return None
-    if set(map(str, old_members)) - set(map(str, new_members)):
+    for members in (old_members, new_members):
+        if not isinstance(members, list) or not all(isinstance(m, str) for m in members):
+            return None
+    if set(old_members) - set(new_members):
         # A removed member (or glob) stays full: its files no longer resolve.
         return None
-    for added in set(map(str, new_members)) - set(map(str, old_members)):
+    for added in set(new_members) - set(old_members):
         name = next((n for d, n in index.dirs if d == _norm_path(added)), None)
         if name is None:
             return None
@@ -1238,7 +1250,17 @@ def build_plan(
     guest_by_dir = {g.rel_dir: g for g in guest_map.values()}
     changed_pkgs: set[str] = set()
 
-    for path in plan.changed_paths:
+    # A scoped root manifest stands for its members' own manifests, so every
+    # rule keyed on a member's manifest path (staged E2E for the launcher,
+    # the desktop job, ...) still applies.
+    classify = [p for p in plan.changed_paths if p not in scoped]
+    for path in sorted(scoped):
+        for member in scoped[path]:
+            manifest = f"{index.by_name[member].manifest_dir}/Cargo.toml"
+            if manifest not in classify:
+                classify.append(manifest)
+
+    for path in classify:
         fuzz_input = (
             path.startswith(FUZZ_CORPUS_PREFIX)
             or path.startswith(FUZZ_ORACLE_PREFIX)
@@ -1246,11 +1268,6 @@ def build_plan(
         )
         # Plan-job-only files under a full-suite prefix (.cargo/mutants.toml)
         # are read by no build or test the planner selects.
-        if path in scoped:
-            for member in scoped[path]:
-                changed_pkgs.add(member)
-                compiled_seeds[member].append(f"workspace-only change in {path}")
-            continue
         if not fuzz_input and path not in PLAN_JOB_SCRIPT_FILES and (
             path in FULL_SUITE_PATHS or any(path.startswith(p) for p in FULL_SUITE_PATH_PREFIXES)
         ):
