@@ -403,19 +403,23 @@ impl MemoryCatalog {
             if plan.holding_is_new == self.holdings.contains_key(&holding_key) {
                 return fail(format!("holding {holding_key:?} newness is wrong"));
             }
-            // As the store's update does: an unreported access keeps the
-            // stored one, and a new holding without one is available.
-            let access = holding
-                .access
-                .or_else(|| self.holdings.get(&holding_key).and_then(|h| h.access))
-                .or(Some(HoldingAccess::Available));
-            self.holdings.insert(
-                holding_key,
-                HoldingRow {
-                    access,
+            // As the store's update does: a write that reports no access
+            // (not a scan) keeps the stored terms, and a new holding without
+            // access is available.
+            let stored = self.holdings.get(&holding_key);
+            let row = match (holding.access, stored) {
+                (None, Some(stored)) => HoldingRow {
+                    entitlement: stored.entitlement,
+                    access: stored.access,
                     ..holding.clone()
                 },
-            );
+                (None, None) => HoldingRow {
+                    access: Some(HoldingAccess::Available),
+                    ..holding.clone()
+                },
+                (Some(_), _) => holding.clone(),
+            };
+            self.holdings.insert(holding_key, row);
         } else if plan.holding_is_new || plan.holding_changed {
             return fail(String::from(
                 "a plan without a holding marks one new or changed",

@@ -597,7 +597,8 @@ pub struct HoldingDraft {
     pub entitlement: Entitlement,
     /// Whether they can download or play it now, as a store scan reports
     /// it; `None` from any other writer, which does not know: a new holding
-    /// is then available and a stored one keeps its access.
+    /// is then available, and a stored one keeps its access and its
+    /// entitlement (only a scan knows the terms it is held on).
     pub access: Option<HoldingAccess>,
     /// When they bought or added it (RFC 3339), when known.
     pub purchased_at: Option<String>,

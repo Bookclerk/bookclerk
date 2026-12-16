@@ -2343,6 +2343,13 @@ async fn an_ended_holding_stays_in_the_library_with_nothing_to_acquire() {
             .unwrap();
         let titles = store.held_titles_of_edition(&edition).await.unwrap();
         assert!(titles.iter().all(|t| !t.downloadable()), "{profile:?}");
+        // Nor does it turn the membership title into a purchase.
+        let detail = store.library_work_detail(&work).await.unwrap().unwrap();
+        assert_eq!(
+            detail.editions[0].listings[0].holdings[0].entitlement,
+            Entitlement::Plus,
+            "{profile:?}"
+        );
         // A convert of a stored copy needs no store access.
         let stored = acquire_titles_of_editions(
             &store,

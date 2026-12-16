@@ -286,7 +286,7 @@ pub struct LinkHoldingRow {
     /// Access a store scan reported (`available` or `ended`). `None` when
     /// the write does not know it (any writer but a scan, or a batch
     /// written before the field existed): a new holding is then available
-    /// and a stored one keeps its access.
+    /// and a stored one keeps its access and its entitlement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<String>,
     /// When the holder bought or added it (RFC 3339).

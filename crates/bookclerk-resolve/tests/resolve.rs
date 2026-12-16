@@ -471,10 +471,11 @@ fn a_holding_that_gains_a_purchase_date_is_not_a_noop() {
         }]
     );
     assert_eq!(plan.holding.unwrap().access, Some(HoldingAccess::Ended));
-    // A write that does not know the access (an imported copy) neither
-    // changes nor announces it.
+    // A write that does not know the terms (an imported copy, which says
+    // purchase) neither changes nor announces them.
     let unreported = HoldingDraft {
         access: None,
+        entitlement: Entitlement::Purchase,
         ..ended.clone()
     };
     let plan = c.record(&listing, &unreported).unwrap();

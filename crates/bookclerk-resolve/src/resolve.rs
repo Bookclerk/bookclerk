@@ -677,16 +677,20 @@ fn resolve_with(
             .or_else(|| stored_holding.and_then(|h| h.purchased_at.clone())),
     });
     let holding_is_new = holding_row.is_some() && stored_holding.is_none();
-    // A write that does not report access leaves the stored one, so that
-    // alone is no change.
+    // A write that does not report access is not a scan: it leaves the
+    // stored terms (entitlement and access), so those alone are no change.
     let holding_changed = stored_holding
         .zip(holding_row.as_ref())
         .is_some_and(|(stored, row)| {
-            *stored
-                != HoldingRow {
-                    access: row.access.or(stored.access),
+            let kept = match row.access {
+                Some(_) => row.clone(),
+                None => HoldingRow {
+                    entitlement: stored.entitlement,
+                    access: stored.access,
                     ..row.clone()
-                }
+                },
+            };
+            *stored != kept
         });
 
     // An episode first seen before its show is stored without one; link it

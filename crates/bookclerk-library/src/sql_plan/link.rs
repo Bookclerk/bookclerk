@@ -565,11 +565,14 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
             // Only a scan reports access; any other write keeps the stored
             // one in the same statement, so a scan that commits first is
             // never undone.
-            "UPDATE holdings SET entitlement = ?, access = COALESCE(?, access), \
+            "UPDATE holdings SET entitlement = COALESCE(?, entitlement), \
+             access = COALESCE(?, access), \
              purchased_at = COALESCE(?, purchased_at), updated_at = ? \
              WHERE listing_id = ? AND holder = ?",
             vec![
-                j_str(&h.entitlement),
+                // A write that reports no access is not a scan, so it does
+                // not know the terms either: the stored entitlement stays.
+                j_opt_str(h.access.as_ref().map(|_| h.entitlement.as_str())),
                 j_opt_str(h.access.as_deref()),
                 j_opt_str(h.purchased_at.as_deref()),
                 j_str(now),
