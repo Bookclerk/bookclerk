@@ -16,6 +16,7 @@ import {
   PluginError,
   StorefrontEntrypoint,
   type AccountCredential,
+  type CatalogHit,
   type HealthOk,
   type LoginCompleteParams,
   type LoginParams,
@@ -31,6 +32,7 @@ import {
   type RefreshCredentialsResult,
   type ScanPage,
   type ScanParams,
+  type SearchCatalogParams,
   type SignInRequest,
   type SignInResponse,
 } from "@bookclerk/plugin-sdk/workerd";
@@ -229,6 +231,17 @@ export class Storefront extends StorefrontEntrypoint<Env> {
       complete: true,
       storePages: 0,
     });
+  }
+
+  /**
+   * No store catalog: Hardcover's books come through the `metadata`
+   * entrypoint, so a catalog search finds nothing here.
+   *
+   * @param _params - The search (unused).
+   * @returns No hits.
+   */
+  override searchCatalog(_params: SearchCatalogParams): Promise<CatalogHit[]> {
+    return Promise.resolve([]);
   }
 }
 

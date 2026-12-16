@@ -214,6 +214,7 @@ test("the storefront scans nothing and refreshes only near expiry", async () => 
     complete: true,
     storePages: 0,
   });
+  assert.deepEqual(await storefront.searchCatalog({ query: "Dune" } as never), []);
   seen.length = 0;
   const fresh = await storefront.refreshCredentials({
     accountId: "42",

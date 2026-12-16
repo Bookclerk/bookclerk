@@ -194,6 +194,16 @@ export class Storefront extends StorefrontEntrypoint {
             storePages: 0,
         });
     }
+    /**
+     * No store catalog: Hardcover's books come through the `metadata`
+     * entrypoint, so a catalog search finds nothing here.
+     *
+     * @param _params - The search (unused).
+     * @returns No hits.
+     */
+    searchCatalog(_params) {
+        return Promise.resolve([]);
+    }
 }
 /** Identity the host merges over `plugin.toml`. */
 export default class HardcoverPlugin extends BookclerkEntrypoint {
