@@ -8,7 +8,7 @@ use async_trait::async_trait;
 
 /// Runs a host-authorized typed [`bookclerk_plugin_abi::ExecuteRequest`] as one guest `executeAtomic`.
 ///
-/// First-party hosts attach this alongside [`AtomicTxnBackend`] so granted job
+/// First-party hosts attach this alongside the library's `AtomicTxnBackend` so granted job
 /// sessions do not round-trip through the SeaORM proxy (`BEGIN` + nested
 /// `query`/`execute`). In-process tests leave it unset and run the same
 /// request on the local connection.

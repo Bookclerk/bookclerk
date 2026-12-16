@@ -163,6 +163,13 @@ SHIPPED_ROOTS = (
     "bookclerk-workerd",
 )
 
+# Features a shipped root is packaged with, so the check reads the graph that
+# ships: the desktop binary is built with its `window` feature, without which
+# it is a stub that links no host at all.
+SHIPPED_ROOT_FEATURES = {
+    "bookclerk-desktop": ("--features", "window"),
+}
+
 TEST_DB_PACKAGES = (
     "bookclerk-db-testkit",
     "bookclerk-db-testkit-store",
@@ -226,7 +233,19 @@ def check_test_db_graphs() -> list[str]:
     hits = store_side_hits(json.loads(proc.stdout).get("packages", []))
     for root in SHIPPED_ROOTS:
         tree = subprocess.run(
-            ["cargo", "tree", "-p", root, "-e", "normal,build", "--prefix", "none", "--format", "{p}"],
+            [
+                "cargo",
+                "tree",
+                "-p",
+                root,
+                *SHIPPED_ROOT_FEATURES.get(root, ()),
+                "-e",
+                "normal,build",
+                "--prefix",
+                "none",
+                "--format",
+                "{p}",
+            ],
             cwd=ROOT,
             capture_output=True,
             text=True,

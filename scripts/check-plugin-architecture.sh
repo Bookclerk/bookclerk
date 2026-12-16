@@ -72,7 +72,11 @@ done
 # database plugin crate or a test kit in its normal or build graph.
 TEST_DB_LIBS='^(bookclerk_db_testkit|bookclerk_db_testkit_store|bookclerk_plugin_database_[a-z_]+)$'
 for host in bookclerkd bookclerk-cli bookclerk-desktop bookclerk-media-worker bookclerk-jail bookclerk-workerd; do
-  tree="$(cargo tree -p "$host" -e normal,build --prefix none --format '{lib}')"
+  # The desktop binary ships with its `window` feature; without it the
+  # binary is a stub that links no host, so check the graph that ships.
+  features=()
+  [[ "$host" == bookclerk-desktop ]] && features=(--features window)
+  tree="$(cargo tree -p "$host" "${features[@]}" -e normal,build --prefix none --format '{lib}')"
   hits="$(grep -E "$TEST_DB_LIBS" <<<"$tree" | sort -u || true)"
   if [[ -n "$hits" ]]; then
     echo "FAIL: $host links an in-process database engine or test kit:" >&2

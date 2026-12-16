@@ -60,7 +60,7 @@ impl std::error::Error for UnknownProfile {}
 /// The profile of the current `bookclerk-plugin test` run, or
 /// [`Profile::Minimum`] when the suite runs on its own.
 ///
-/// A Rust suite opens its [`TestDatabase`] or [`BindingDatabase`] under
+/// A Rust suite opens its `TestDatabase` (from `bookclerk-db-testkit-store`) or [`BindingDatabase`] under
 /// this profile so each of the command's runs exercises a different
 /// advertisement, as the TypeScript and Python kits do by default.
 ///
