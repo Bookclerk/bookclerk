@@ -95,8 +95,7 @@ fn store_error(route: &str, err: LibraryError) -> TagError {
         (status = 500, description = "The tags could not be read.", body = ErrorMessage, example = json!({"error": "the library tags could not be read or saved"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_work_tags(
+pub(crate) async fn get_work_tags(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -129,8 +128,7 @@ pub async fn get_work_tags(
         (status = 500, description = "The tags could not be saved.", body = ErrorMessage, example = json!({"error": "the library tags could not be read or saved"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_work_tags(
+pub(crate) async fn put_work_tags(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,

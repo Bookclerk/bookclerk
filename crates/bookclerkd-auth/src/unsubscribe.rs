@@ -62,8 +62,7 @@ pub const NEUTRAL_MESSAGE: &str =
         (status = 429, description = "Too many links that could not be used came from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_unsubscribe(
+pub(crate) async fn get_unsubscribe(
     State(state): State<Arc<AppState>>,
     ClientIp(client_key): ClientIp,
     Path(token): Path<String>,
@@ -140,8 +139,7 @@ pub(crate) struct OneClickForm {
         (status = 500, description = "The library could not be changed.", body = String, content_type = "text/html"),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_unsubscribe(
+pub(crate) async fn post_unsubscribe(
     State(state): State<Arc<AppState>>,
     ClientIp(client_key): ClientIp,
     Path(token): Path<String>,

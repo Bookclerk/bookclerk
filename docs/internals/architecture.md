@@ -136,6 +136,27 @@ Moved code keeps its paths: `bookclerkd-core` names its modules after the daemon
 modules they came from, and the daemon module re-exports them
 (`pub use bookclerkd_core::jobs::*;`), so callers still write `crate::jobs::admit`.
 
+Each crate registers its own routes. Its `routes::route_groups` returns its
+handlers grouped by who may call them (an `Access` such as `OperatorOrUser`),
+and the daemon's `api::route_groups` collects its own groups and every feature
+crate's in one list.
+
+Two consumers read that list. `api::router` wraps each group in the auth layer
+its access names (`api::guarded`), and the OpenAPI builder reads the same
+groups, plus the node API's and a few other public routes, through
+`api::documented_groups`, so the document and the router cannot disagree about
+a route's access.
+
+The composition order is fixed (by access, then core, auth, works, media, link,
+node) because the document lists paths in registration order. The groups that
+single modules register (OIDC, passkeys, TOTP, recovery, the player and the
+like, each crate's `routes::module_route_groups`) come last.
+
+The `router` test target's `route_access` test compares every route's access
+with a committed snapshot (`crates/bookclerkd/tests/router/route_access.txt`),
+so a route that moves to a looser group shows up as a reviewed diff;
+`UPDATE_ROUTE_ACCESS=1` rewrites it.
+
 Where core code must start something only the daemon can do, it calls
 through `bookclerkd_core::hooks::DaemonHooks`, which the daemon installs on
 `AppState` when it builds the state: reconciling deployments, taking an

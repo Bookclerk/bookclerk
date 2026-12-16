@@ -1,0 +1,400 @@
+GET /.well-known/openid-configuration Public -
+POST /acquire OperatorOrAdministrator require_operator_or_administrator_auth
+POST /api/auth/bootstrap Public -
+GET /api/auth/branch-consent OperatorOrUser require_operator_or_user_auth
+POST /api/auth/branch-consent OperatorOrUser require_operator_or_user_auth
+POST /api/auth/branch-consent/step-up OperatorOrUser require_operator_or_user_auth
+GET /api/auth/clerk-consent OperatorOrUser require_operator_or_user_auth
+POST /api/auth/clerk-consent OperatorOrUser require_operator_or_user_auth
+DELETE /api/auth/elevate Operator require_operator_auth
+POST /api/auth/elevate Public -
+DELETE /api/auth/impersonate Operator require_operator_auth
+POST /api/auth/impersonate Operator require_operator_auth
+POST /api/auth/login Public -
+POST /api/auth/logout OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/auth/me Public -
+GET /api/auth/mfa-policy OperatorOrOwner require_operator_or_owner_auth
+PUT /api/auth/mfa-policy Operator require_operator_auth
+GET /api/auth/oidc/callback Public -
+POST /api/auth/oidc/callback Public -
+GET /api/auth/oidc/clients OperatorOrOwner require_operator_or_owner_auth
+POST /api/auth/oidc/clients Operator require_operator_auth
+DELETE /api/auth/oidc/clients/{client_id} Operator require_operator_auth
+PUT /api/auth/oidc/clients/{client_id} Operator require_operator_auth
+POST /api/auth/oidc/clients/{client_id}/rotate-secret Operator require_operator_auth
+GET /api/auth/oidc/config OperatorOrOwner require_operator_or_owner_auth
+PUT /api/auth/oidc/config Operator require_operator_auth
+GET /api/auth/oidc/elevate Public -
+GET /api/auth/oidc/identities Public -
+GET /api/auth/oidc/login Public -
+GET /api/auth/oidc/providers Public -
+GET /api/auth/passkeys Public -
+POST /api/auth/passkeys/elevate/begin Public -
+POST /api/auth/passkeys/elevate/finish Public -
+POST /api/auth/passkeys/login/begin Public -
+POST /api/auth/passkeys/login/finish Public -
+POST /api/auth/passkeys/register/begin Public -
+POST /api/auth/passkeys/register/finish Public -
+DELETE /api/auth/passkeys/{id} Public -
+POST /api/auth/password Public -
+PUT /api/auth/password Public -
+GET /api/auth/password-reset Public -
+POST /api/auth/password-reset Public -
+POST /api/auth/password-reset/check Public -
+POST /api/auth/password-reset/finish Public -
+POST /api/auth/password-reset/passkey Public -
+POST /api/auth/password-reset/recovery Public -
+GET /api/auth/player-consent OperatorOrUser require_operator_or_user_auth
+POST /api/auth/player-consent OperatorOrUser require_operator_or_user_auth
+GET /api/auth/player-passwords OperatorOrUser require_operator_or_user_auth
+POST /api/auth/player-passwords OperatorOrUser require_operator_or_user_auth
+DELETE /api/auth/player-passwords/{id} OperatorOrUser require_operator_or_user_auth
+PATCH /api/auth/profile OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/auth/profile/avatar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/auth/profile/avatar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/auth/profile/catalog-listing OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/auth/profile/catalog-listing OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/auth/profile/email/verification OperatorOrUser require_operator_or_user_auth
+GET /api/auth/recovery-codes Public -
+POST /api/auth/recovery-codes Public -
+GET /api/auth/recovery-policy OperatorOrOwner require_operator_or_owner_auth
+PUT /api/auth/recovery-policy OperatorOrOwner require_operator_or_owner_auth
+POST /api/auth/recovery/cancel Public -
+GET /api/auth/sessions OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/auth/sessions/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/auth/signin Public -
+DELETE /api/auth/totp Public -
+GET /api/auth/totp Public -
+POST /api/auth/totp/enroll/begin Public -
+POST /api/auth/totp/enroll/finish Public -
+POST /api/auth/totp/login Public -
+GET /api/auth/tray-handoff Public -
+POST /api/auth/tray-handoff/prepare Public -
+POST /api/auth/verify-email Public -
+GET /api/avatars/gravatar/{hash} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/branch-requests OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/clerk/v1/connect Public -
+POST /api/clerk/v1/sign-out Public -
+POST /api/clerk/v1/token Public -
+GET /api/config/branch-enrollment OperatorOrUser require_operator_or_user_auth
+PUT /api/config/branch-enrollment OperatorOrUser require_operator_or_user_auth
+GET /api/config/branches OperatorOrUser require_operator_or_user_auth
+PUT /api/config/branches OperatorOrUser require_operator_or_user_auth
+PUT /api/config/branches/members-books OperatorOrUser require_operator_or_user_auth
+POST /api/config/branches/titles/remove OperatorOrUser require_operator_or_user_auth
+GET /api/config/clerk OperatorOrUser require_operator_or_user_auth
+POST /api/config/clerk/callback OperatorOrUser require_operator_or_user_auth
+POST /api/config/clerk/inspect OperatorOrUser require_operator_or_user_auth
+POST /api/config/clerk/request OperatorOrUser require_operator_or_user_auth
+POST /api/config/clerk/sign-out OperatorOrUser require_operator_or_user_auth
+POST /api/config/clerk/start OperatorOrUser require_operator_or_user_auth
+GET /api/config/domains/core.events Operator require_operator_auth
+PUT /api/config/domains/core.events Operator require_operator_auth
+GET /api/config/domains/core.observability Operator require_operator_auth
+PUT /api/config/domains/core.observability Operator require_operator_auth
+GET /api/config/domains/core.output Operator require_operator_auth
+PUT /api/config/domains/core.output Operator require_operator_auth
+GET /api/config/ingress Operator require_operator_auth
+POST /api/config/ingress Operator require_operator_auth
+GET /api/config/join Operator require_operator_auth
+POST /api/config/join/callback Operator require_operator_auth
+POST /api/config/join/capacity OperatorOrUser require_operator_or_user_auth
+POST /api/config/join/connections OperatorOrUser require_operator_or_user_auth
+POST /api/config/join/connections/disconnect OperatorOrUser require_operator_or_user_auth
+POST /api/config/join/inspect Operator require_operator_auth
+POST /api/config/join/invite Operator require_operator_auth
+POST /api/config/join/leave Operator require_operator_auth
+GET /api/config/join/sharing OperatorOrUser require_operator_or_user_auth
+POST /api/config/join/sharing OperatorOrUser require_operator_or_user_auth
+POST /api/config/join/start Operator require_operator_auth
+GET /api/config/join/window OperatorOrUser require_operator_or_user_auth
+POST /api/config/libraries/{library_id}/jobs Operator require_operator_auth
+POST /api/config/libraries/{library_id}/scan Operator require_operator_auth
+GET /api/config/library-consents Operator require_operator_auth
+POST /api/config/library-consents/approve Operator require_operator_auth
+POST /api/config/library-consents/revoke Operator require_operator_auth
+GET /api/config/master-key OperatorOrOwner require_operator_or_owner_auth
+POST /api/config/master-key/recovery-copy Operator require_operator_auth
+PUT /api/config/master-key/recovery-copy/state Operator require_operator_auth
+DELETE /api/config/node-credentials/{node_id} OperatorOrUser require_operator_or_user_auth
+GET /api/config/node-invites OperatorOrUser require_operator_or_user_auth
+POST /api/config/node-invites OperatorOrUser require_operator_or_user_auth
+DELETE /api/config/node-invites/{id} OperatorOrUser require_operator_or_user_auth
+GET /api/config/nodes OperatorOrNodeOwner require_operator_or_node_owner_auth
+DELETE /api/config/nodes/{node_id} Operator require_operator_auth
+PUT /api/config/nodes/{node_id}/labels Operator require_operator_auth
+PUT /api/config/nodes/{node_id}/owner Operator require_operator_auth
+PUT /api/config/nodes/{node_id}/runtime OperatorOrNodeOwner require_operator_or_node_owner_auth
+GET /api/config/plugin-instances Operator require_operator_auth
+POST /api/config/plugin-instances Operator require_operator_auth
+DELETE /api/config/plugin-instances/{id} Operator require_operator_auth
+GET /api/config/plugin-instances/{id}/config Operator require_operator_auth
+PUT /api/config/plugin-instances/{id}/config Operator require_operator_auth
+PUT /api/config/plugin-instances/{id}/deployments/{node_id} Operator require_operator_auth
+POST /api/config/plugin-instances/{id}/deprovision Operator require_operator_auth
+GET /api/config/plugin-instances/{id}/filter Operator require_operator_auth
+PUT /api/config/plugin-instances/{id}/filter Operator require_operator_auth
+DELETE /api/config/plugin-instances/{id}/intake Operator require_operator_auth
+GET /api/config/plugin-instances/{id}/intake Operator require_operator_auth
+PUT /api/config/plugin-instances/{id}/intake Operator require_operator_auth
+DELETE /api/config/plugin-instances/{id}/placement Operator require_operator_auth
+PUT /api/config/plugin-instances/{id}/placement Operator require_operator_auth
+POST /api/config/plugin-instances/{id}/provision Operator require_operator_auth
+GET /api/config/plugin-instances/{id}/provisioning Operator require_operator_auth
+GET /api/config/plugins Operator require_operator_auth
+POST /api/config/plugins Operator require_operator_auth
+DELETE /api/config/plugins/{key} Operator require_operator_auth
+GET /api/config/plugins/{key} Operator require_operator_auth
+PUT /api/config/plugins/{key}/active Operator require_operator_auth
+POST /api/config/plugins/{key}/versions/{version}/approve Operator require_operator_auth
+POST /api/config/reload Operator require_operator_auth
+GET /api/config/shared-branches OperatorOrNodeOwner require_operator_or_node_owner_auth
+GET /api/contributors/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/copies/v1/{copy_id}/files/{index} Public -
+GET /api/covers/{token}/{size} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/database/migrate Operator require_operator_auth
+GET /api/diagnostics/reports Operator require_operator_auth
+DELETE /api/diagnostics/reports/{id} Operator require_operator_auth
+GET /api/diagnostics/reports/{id} Operator require_operator_auth
+POST /api/discover/purchase-hints OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/purchase-hints/batch OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/discover/recommendations OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/refresh OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/discover/search OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/discover/shelves/{shelf_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/discover/status OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/sync-listening OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/discover/taste OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PATCH /api/discover/taste OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PATCH /api/discover/taste/axes/{axis_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/discover/taste/choices OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/discover/taste/exclusions/{work_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/discover/taste/exclusions/{work_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/taste/radar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/title-meta OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/title-meta/batch OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/title-reviews OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/discover/title-sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/download-requests OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/events OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/events/deliveries OperatorOrAdministrator require_operator_or_administrator_auth
+POST /api/events/deliveries/{id}/acknowledge OperatorOrAdministrator require_operator_or_administrator_auth
+POST /api/events/deliveries/{id}/cancel OperatorOrAdministrator require_operator_or_administrator_auth
+POST /api/events/deliveries/{id}/resume OperatorOrAdministrator require_operator_or_administrator_auth
+POST /api/events/deliveries/{id}/retry OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/follows OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/follows/{kind}/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/follows/{kind}/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/images/{token} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/jobs OperatorOrAdministrator require_operator_or_administrator_auth
+POST /api/jobs/{id}/cancel OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/library-status OperatorOrNodeOwner require_operator_or_node_owner_auth
+POST /api/library/acquire OperatorOrUser require_operator_or_user_auth
+GET /api/library/authors OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/collections OperatorOrUser require_operator_or_user_auth
+PUT /api/library/collections OperatorOrUser require_operator_or_user_auth
+GET /api/library/conflicts OperatorOrUser require_operator_or_user_auth
+POST /api/library/convert OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/library/editions/{id}/bookmarks OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/library/editions/{id}/bookmarks OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/library/editions/{id}/chapters OperatorOrUser require_operator_or_user_auth
+GET /api/library/editions/{id}/chapters OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/library/editions/{id}/chapters OperatorOrUser require_operator_or_user_auth
+GET /api/library/editions/{id}/chapters/claims OperatorOrUser require_operator_or_user_auth
+DELETE /api/library/editions/{id}/chapters/pin OperatorOrUser require_operator_or_user_auth
+PUT /api/library/editions/{id}/chapters/pin OperatorOrUser require_operator_or_user_auth
+POST /api/library/editions/{id}/chapters/realign OperatorOrUser require_operator_or_user_auth
+GET /api/library/editions/{id}/cover OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/editions/{id}/playback OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/editions/{id}/sample OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/library/listings/{id}/pin OperatorOrUser require_operator_or_user_auth
+PUT /api/library/listings/{id}/pin OperatorOrUser require_operator_or_user_auth
+GET /api/library/narrators OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/library/scan OperatorOrUser require_operator_or_user_auth
+GET /api/library/series OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/works OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/works/facets/{facet} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/works/meaning OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/works/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/works/{id}/similar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/library/works/{id}/split OperatorOrUser require_operator_or_user_auth
+PUT /api/library/works/{id}/state OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/library/works/{id}/tags OperatorOrUser require_operator_or_user_auth
+PUT /api/library/works/{id}/tags OperatorOrUser require_operator_or_user_auth
+GET /api/live Public -
+POST /api/local/wake Public -
+GET /api/me/linked-libraries OperatorOrUser require_operator_or_user_auth
+POST /api/me/linked-libraries/callback OperatorOrUser require_operator_or_user_auth
+POST /api/me/linked-libraries/start OperatorOrUser require_operator_or_user_auth
+POST /api/me/linked-libraries/unlink OperatorOrUser require_operator_or_user_auth
+GET /api/me/notifications OperatorOrUser require_operator_or_user_auth
+DELETE /api/me/notifications/choices/{type} OperatorOrUser require_operator_or_user_auth
+PUT /api/me/notifications/choices/{type} OperatorOrUser require_operator_or_user_auth
+POST /api/me/notifications/destinations OperatorOrUser require_operator_or_user_auth
+DELETE /api/me/notifications/destinations/{id} OperatorOrUser require_operator_or_user_auth
+POST /api/me/notifications/destinations/{id}/resume OperatorOrUser require_operator_or_user_auth
+GET /api/me/notifications/inbox OperatorOrUser require_operator_or_user_auth
+POST /api/me/notifications/inbox/read OperatorOrUser require_operator_or_user_auth
+GET /api/node/v1/artifacts/{sha256} Public -
+GET /api/node/v1/connect Public -
+POST /api/node/v1/enroll Public -
+POST /api/node/v1/enroll/oauth Public -
+GET /api/node/v1/info Public -
+POST /api/node/v1/uploads/{upload_id}/commit Public -
+PUT /api/node/v1/uploads/{upload_id}/files/{index} Public -
+GET /api/notifications/account-mail OperatorOrUser require_operator_or_user_auth
+PUT /api/notifications/account-mail OperatorOrUser require_operator_or_user_auth
+POST /api/notifications/account-mail/test OperatorOrUser require_operator_or_user_auth
+GET /api/notifications/catalog OperatorOrUser require_operator_or_user_auth
+GET /api/notifications/channels OperatorOrUser require_operator_or_user_auth
+POST /api/notifications/channels OperatorOrUser require_operator_or_user_auth
+DELETE /api/notifications/channels/{id} OperatorOrUser require_operator_or_user_auth
+PATCH /api/notifications/channels/{id} OperatorOrUser require_operator_or_user_auth
+POST /api/notifications/channels/{id}/resume OperatorOrUser require_operator_or_user_auth
+POST /api/notifications/channels/{id}/test OperatorOrUser require_operator_or_user_auth
+GET /api/notifications/deliveries OperatorOrUser require_operator_or_user_auth
+POST /api/notifications/notifiers/{id}/deliverability OperatorOrUser require_operator_or_user_auth
+GET /api/notifications/offers OperatorOrUser require_operator_or_user_auth
+PUT /api/notifications/offers/{type} OperatorOrUser require_operator_or_user_auth
+GET /api/notifications/routes OperatorOrUser require_operator_or_user_auth
+PUT /api/notifications/routes/{type} OperatorOrUser require_operator_or_user_auth
+POST /api/observability/query OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/observability/traces/{trace_id} OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/openapi-3.0.json Public -
+GET /api/openapi.json Public -
+DELETE /api/playback/bookmarks/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/playback/bookmarks/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/playback/progress OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/playback/progress/{edition_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PUT /api/playback/progress/{edition_id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/playback/sessions OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/playback/sessions/{id}/close OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/playback/sessions/{id}/sync OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/playback/sessions/{id}/tracks/{index} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/plugins/{id}/consent Operator require_operator_auth
+POST /api/plugins/{id}/consent Operator require_operator_auth
+GET /api/plugins/{kind}/{id}/logo Operator require_operator_auth
+POST /api/portal/audible/start Public -
+GET /api/portal/connections Public -
+POST /api/portal/libro/login Public -
+POST /api/portal/login/integration Public -
+POST /api/portal/logout Public -
+GET /api/portal/me Public -
+POST /api/portal/redeem Public -
+GET /api/portal/sign-in/{token} Public -
+POST /api/portal/sign-in/{token} Public -
+GET /api/portal/sign-in/{token}/{rest} Public -
+POST /api/portal/sign-in/{token}/{rest} Public -
+GET /api/portal/sources Public -
+POST /api/portal/sources/{id}/login Public -
+POST /api/portal/sources/{id}/oauth/start Public -
+POST /api/portal/sources/{source}/connections/{account_id}/pace Public -
+POST /api/portal/sources/{source}/connections/{account_id}/revoke Public -
+GET /api/preferences OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PATCH /api/preferences OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/queues OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/queues/{name} OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/request-queue OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/samples/{token} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/series/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/series/{id}/wish OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/settings Operator require_operator_auth
+PATCH /api/settings Operator require_operator_auth
+GET /api/status OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/status/media OperatorOrAdministrator require_operator_or_administrator_auth
+GET /api/stores/{id}/icon OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/uploads OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/uploads OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/uploads/review OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/uploads/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/uploads/{id} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/uploads/{id}/commit OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+PATCH /api/uploads/{id}/files/{member_no} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/users Public -
+POST /api/users Public -
+GET /api/users/default-admin-controls Public -
+PATCH /api/users/default-admin-controls Public -
+GET /api/users/default-controls Public -
+PATCH /api/users/default-controls Public -
+GET /api/users/default-scope Public -
+PUT /api/users/default-scope Public -
+GET /api/users/recoveries Public -
+DELETE /api/users/{id} Public -
+PATCH /api/users/{id} Public -
+GET /api/users/{id}/admin-controls Public -
+PATCH /api/users/{id}/admin-controls Public -
+GET /api/users/{id}/avatar OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/users/{id}/claim-ticket Public -
+GET /api/users/{id}/controls Public -
+PATCH /api/users/{id}/controls Public -
+POST /api/users/{id}/invite-email Public -
+DELETE /api/users/{id}/recovery Public -
+POST /api/users/{id}/recovery/approve Public -
+POST /api/users/{id}/reset-password Public -
+GET /api/users/{id}/scope Public -
+PUT /api/users/{id}/scope Public -
+GET /api/wishlist OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+POST /api/wishlist OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+DELETE /api/wishlist/{uuid} OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /api/works/{work_id}/entities OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
+GET /health Public -
+POST /hooks/{token}/{name} Public -
+POST /integrations/{id}/scan OperatorOrAdministrator require_operator_or_administrator_auth
+GET /jobs OperatorOrAdministrator require_operator_or_administrator_auth
+POST /jobs/{id}/cancel OperatorOrAdministrator require_operator_or_administrator_auth
+GET /oidc/authorize Public -
+POST /oidc/authorize Public -
+POST /oidc/revoke Public -
+POST /oidc/token Public -
+GET /oidc/userinfo Public -
+POST /player/api/authorize Player admit_player_card
+GET /player/api/authors/{id} Player admit_player_card
+POST /player/api/items/batch/get Player admit_player_card
+GET /player/api/items/{id} Player admit_player_card
+GET /player/api/items/{id}/cover Player admit_player_card
+GET /player/api/items/{id}/file/{ino} Player admit_player_card
+GET /player/api/items/{id}/file/{ino}/download Player admit_player_card
+POST /player/api/items/{id}/play Player admit_player_card
+GET /player/api/libraries Player admit_player_card
+GET /player/api/libraries/{id} Player admit_player_card
+GET /player/api/libraries/{id}/authors Player admit_player_card
+GET /player/api/libraries/{id}/collections Player admit_player_card
+GET /player/api/libraries/{id}/filterdata Player admit_player_card
+GET /player/api/libraries/{id}/items Player admit_player_card
+GET /player/api/libraries/{id}/narrators Player admit_player_card
+GET /player/api/libraries/{id}/personalized Player admit_player_card
+GET /player/api/libraries/{id}/playlists Player admit_player_card
+GET /player/api/libraries/{id}/search Player admit_player_card
+GET /player/api/libraries/{id}/series Player admit_player_card
+GET /player/api/libraries/{id}/stats Player admit_player_card
+GET /player/api/me Player admit_player_card
+PATCH /player/api/me/item/{id}/bookmark Player admit_player_card
+POST /player/api/me/item/{id}/bookmark Player admit_player_card
+DELETE /player/api/me/item/{id}/bookmark/{time} Player admit_player_card
+GET /player/api/me/items-in-progress Player admit_player_card
+GET /player/api/me/listening-sessions Player admit_player_card
+GET /player/api/me/listening-stats Player admit_player_card
+PATCH /player/api/me/progress/batch/update Player admit_player_card
+DELETE /player/api/me/progress/{id} Player admit_player_card
+GET /player/api/me/progress/{id} Player admit_player_card
+PATCH /player/api/me/progress/{id} Player admit_player_card
+GET /player/api/series/{id} Player admit_player_card
+POST /player/api/session/local Player admit_player_card
+POST /player/api/session/local-all Player admit_player_card
+POST /player/api/session/{id}/close Player admit_player_card
+POST /player/api/session/{id}/sync Player admit_player_card
+GET /player/auth/openid Public -
+GET /player/auth/openid/callback Public -
+GET /player/auth/openid/mobile-redirect Public -
+POST /player/auth/refresh Public -
+GET /player/healthcheck Public -
+POST /player/login Public -
+POST /player/logout Public -
+GET /player/ping Public -
+GET /player/socket.io Public -
+GET /player/socket.io/ Public -
+GET /player/status Public -
+POST /scan OperatorOrAdministrator require_operator_or_administrator_auth
+GET /status OperatorOrAdministrator require_operator_or_administrator_auth
+GET /unsubscribe/{token} Public -
+POST /unsubscribe/{token} Public -

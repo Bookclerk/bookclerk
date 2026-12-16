@@ -196,8 +196,7 @@ fn user_scope_json(user: &bookclerk_library::UserRecord, assigned: AssignedScope
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_user_scope(
+pub(crate) async fn get_user_scope(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<i64>,
@@ -238,8 +237,7 @@ pub async fn get_user_scope(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_user_scope(
+pub(crate) async fn put_user_scope(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<i64>,
@@ -284,8 +282,7 @@ pub async fn put_user_scope(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_default_scope(
+pub(crate) async fn get_default_scope(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<DefaultScopeJson>, ScopeError> {
@@ -325,8 +322,7 @@ fn default_scope_json(scope: PatronScope) -> Result<Json<DefaultScopeJson>, Libr
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_default_scope(
+pub(crate) async fn put_default_scope(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<PutDefaultScope>,
@@ -439,8 +435,7 @@ fn audit_overrides(overrides: &ControlOverrides) -> String {
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_user_controls(
+pub(crate) async fn get_user_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<i64>,
@@ -481,8 +476,7 @@ pub async fn get_user_controls(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn patch_user_controls(
+pub(crate) async fn patch_user_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<i64>,
@@ -530,8 +524,7 @@ pub async fn patch_user_controls(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_default_controls(
+pub(crate) async fn get_default_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<DefaultControlsJson>, ScopeError> {
@@ -563,8 +556,7 @@ pub async fn get_default_controls(
         (status = 503, description = "The sign-in could not be checked because the library did not answer in time (`session_check_unavailable`); ask again after `Retry-After` seconds."),
     ),
 )]
-#[doc(hidden)]
-pub async fn patch_default_controls(
+pub(crate) async fn patch_default_controls(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<PatchDefaultControls>,

@@ -65,6 +65,7 @@ pub mod remote_bindings;
 pub mod request_queue_job;
 pub mod restart;
 pub mod route_budgets;
+pub mod routes;
 pub mod samples;
 pub mod second_factor;
 pub mod single_flight;
