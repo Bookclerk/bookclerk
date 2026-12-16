@@ -1103,7 +1103,7 @@ pub(crate) fn count(count: usize) -> f64 {
 /// one inside it. A genre that qualifies, and that the person's other
 /// works carry at least as much as the group's do, gives way to a
 /// narrower genre under it in a store's ladder that qualifies too and
-/// carries at least [`NARROWER_NAME_SHARE`] of its weight in the group,
+/// carries at least `NARROWER_NAME_SHARE` of its weight in the group,
 /// so an axis of technothrillers is "Technothrillers" and not the
 /// "Thriller & Suspense" a store files every thriller under, while an
 /// axis of most of the person's mysteries keeps "Mystery, Thriller &
