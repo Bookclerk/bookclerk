@@ -279,6 +279,7 @@ pub use store::{
     store_entities::{
         FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
     },
+    usage::{next_usage_day, usage_day},
     user_title_state::{FieldEdit, UserStateEdit},
     wish_satisfied,
     work_split::{

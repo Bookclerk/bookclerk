@@ -4330,6 +4330,11 @@ struct MetadataLookupParams {
   marketplace @1 :Text $optional;
   # Most records to return; the provider picks a small default when absent.
   limit @2 :UInt32 $optional;
+  # The account this provider looks up as, for a provider whose manifest
+  # declares `[metadata] account = "lookup"`: the sealed credential of the
+  # account its `type = "account"` setting names. Empty (`accountId` "")
+  # for every other provider and when no account is chosen; never log it.
+  credential @3 :AccountCredential;
 }
 
 # Params of `MetadataProvider.search`.
@@ -4344,6 +4349,11 @@ struct MetadataSearchParams {
   marketplace @3 :Text $optional;
   # Most records to return; the provider picks a small default when absent.
   limit @4 :UInt32 $optional;
+  # The account this provider looks up as, for a provider whose manifest
+  # declares `[metadata] account = "lookup"`: the sealed credential of the
+  # account its `type = "account"` setting names. Empty (`accountId` "")
+  # for every other provider and when no account is chosen; never log it.
+  credential @5 :AccountCredential;
 }
 
 # Params of `MetadataProvider.chapters`.
@@ -4352,6 +4362,11 @@ struct MetadataChaptersParams {
   identifiers @0 :List(Identifier);
   # Marketplace to answer for when the provider is regional.
   marketplace @1 :Text $optional;
+  # The account this provider looks up as, for a provider whose manifest
+  # declares `[metadata] account = "lookup"`: the sealed credential of the
+  # account its `type = "account"` setting names. Empty (`accountId` "")
+  # for every other provider and when no account is chosen; never log it.
+  credential @2 :AccountCredential;
 }
 
 # One edition as a metadata provider describes it: the same structured
@@ -4463,6 +4478,11 @@ struct MetadataEditionsParams {
   # Carriers the host wants listed in `MetadataEditionGroup.editions`; empty
   # means every carrier.
   mediaKinds @1 :List(MediaKind);
+  # The account this provider looks up as, for a provider whose manifest
+  # declares `[metadata] account = "lookup"`: the sealed credential of the
+  # account its `type = "account"` setting names. Empty (`accountId` "")
+  # for every other provider and when no account is chosen; never log it.
+  credential @2 :AccountCredential;
 }
 
 # What a provider knows about the work one asked identifier belongs to.

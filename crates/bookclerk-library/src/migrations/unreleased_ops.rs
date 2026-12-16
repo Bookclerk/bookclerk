@@ -2766,6 +2766,23 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE INDEX IF NOT EXISTS idx_account_downloads_account ON account_downloads(plugin_key, account_id, started_at_ms)",
     ),
+    // Units a metadata provider spent on each account per UTC day
+    // (`store::usage`, `docs/plugins/metadata.md#lookup-accounts`): the host
+    // charges each call's declared cost before it asks the provider, and
+    // refuses the call once `[metadata]`'s daily share is spent. `day` is
+    // the UTC date (`YYYY-MM-DD`); rows of past days are pruned as the
+    // account charges a new day.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS account_usage (
+        plugin_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        units INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, account_id, day),
+        FOREIGN KEY(plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
+    )",
+    ),
     // How far one person has listened to one edition (the built-in
     // player, `docs/adr/playback.md`): a position on the edition's
     // timeline, the runtime the last player reported, and whether they
