@@ -195,6 +195,8 @@ paths = [
     "fuzz/oracles/event_read.rs",
     "fuzz/corpus/provision_reply/**",
     "fuzz/oracles/provision_reply.rs",
+    "fuzz/corpus/personal_state_reply/**",
+    "fuzz/oracles/personal_state_reply.rs",
     "fuzz/corpus/socket_request/**",
     "fuzz/oracles/socket_request.rs",
     "fuzz/corpus/delete_if_match/**",
