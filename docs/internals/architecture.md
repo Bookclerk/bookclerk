@@ -190,6 +190,12 @@ there the same way (`crate::api` re-exports `bookclerkd::api` and adds its
 `tests`), so the daemon's items they reach are `pub` only with
 `test-support`.
 
+The daemon has no other test target: each one would link another
+daemon-sized binary. The check that the production log setup keeps
+WebSocket frame payloads out of every sink (`websocket_trace_logs`) needs a
+process in which no other test has installed a `log` logger, so it runs
+there too and starts the test binary again to run its body alone.
+
 `bookclerk-library` keeps most of its store and schema tests out of its own
 unit-test build, so that compile stays small: they run as two integration-test
 targets of the same crate, `tests/store` (the store's tests) and

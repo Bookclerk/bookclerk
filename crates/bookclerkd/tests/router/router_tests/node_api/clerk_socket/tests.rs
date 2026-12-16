@@ -634,8 +634,8 @@ async fn ask(socket: &mut Socket, frame: &ClerkFrame) -> Next {
 /// library's own records are left out of that check: another test in this
 /// binary may have installed a plain `log` bridge, through which this
 /// test's own client traces the frame it received. The daemon's bridge
-/// drops those records (`tests/websocket_trace_logs.rs` checks it with the
-/// production log setup).
+/// drops those records (`websocket_trace_logs` checks it with the
+/// production log setup, in a process of its own).
 #[tokio::test]
 async fn a_card_downloads_the_librarys_copy_until_it_is_signed_out() {
     use bookclerk_node_proto::{CopyRole, COPIES_PATH};
