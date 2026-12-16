@@ -262,6 +262,7 @@ export const NAV: NavSpec[] = [
       "adr/storefront-feeds",
       "adr/global-catalog",
       "adr/person-state",
+      "adr/sign-in-relay",
     ],
   },
 ];

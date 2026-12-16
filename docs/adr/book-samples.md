@@ -37,11 +37,12 @@ patron moves around the app, and drives the system's media controls while
 it is loaded (amended 2026-11-30). Nothing a sample does reaches `playback_progress`,
 `playback_sessions`, listening history or Discover.
 
-### 2. One encoding, cut by the media worker
+### 2. Cut and encoded by the media worker
 
 Every sample the daemon serves is cut and encoded by the jailed media
-worker's `pcm` mode (`Sample` request): mono MP3 at 64 kbit/s, at most 10
-minutes. The worker opens no file and has no network; the host feeds it
+worker's `pcm` mode (`Sample` request), at most 10 minutes. It was mono
+MP3 at 64 kbit/s; it is now the format the listener picks (Opus, AAC or
+MP3) at a constant bit rate near the source's (see Consequences). The worker opens no file and has no network; the host feeds it
 byte ranges. The bytes served are never the stored file's or the store's
 own, so a malformed store file meets the same decoder as an untrusted
 upload and nothing in-process decodes audio.
@@ -113,7 +114,24 @@ next store's.
 - A sample not yet kept is answered as the media worker encodes it, so
   playback starts with the first encoded bytes instead of after the whole
   cut; the cut runs to its end and is kept even when the listener leaves.
-  Until it is kept, the answer has no length and ignores `Range`.
+  When the source states its duration, the worker fixes the sample's
+  size before encoding it (a constant bit rate where every frame has one
+  length, and an exact frame count), so the answer carries
+  `Content-Length` and takes `Range` from its first byte, and a seek is
+  answered as soon as its bytes are encoded. A source that states no
+  duration gives an answer with no length that ignores `Range` until the
+  sample is kept. The player never probes or guesses a length itself.
+- The listener picks the sample's format as a picture's `srcset` lets the
+  browser pick: the title-sample answer lists Opus (Ogg), AAC (ADTS) and
+  MP3, best first, and the player asks for the first its audio element
+  can play (`?format=`). Each format is re-encoded by the jailed worker at
+  a constant bit rate, which keeps the length exact and never passes a
+  store's bytes to the browser, and keeps the source's channels and about
+  its bit rate instead of folding to 64 kbit/s mono. Each format is cut
+  and kept on its own.
+- A store sample is streamed from the `mediaDownload` plugin into the
+  worker as it downloads, so the cut starts with the first bytes; the
+  worker waits only for the ranges it reads.
 - Store samples are downloaded by the `mediaDownload` entrypoint (the
   `media_download` plugin, formerly `covers`), whose audio cap
   (`maxAudioBytes`, 32 MiB) is separate from the image cap

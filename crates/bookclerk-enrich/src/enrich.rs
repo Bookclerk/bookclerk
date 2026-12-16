@@ -634,6 +634,7 @@ async fn records_for_asin(
             identifiers: vec![asin_identifier(asin, &region)],
             marketplace: Some(region.clone()),
             limit: Some(1),
+            credential: Default::default(),
         })
         .await;
     for failure in &answer.failures {

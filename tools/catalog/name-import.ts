@@ -17,9 +17,10 @@
 // Steps are plain functions over a Store, like ol-import.ts's.
 
 import { MERGE_BYTES, MERGE_GROUP, type Store } from "./ol-import.ts";
-import { capLinks } from "./records.ts";
+import { capLinks, LINK_NAME, MAX_LOOKALIKES, RECORD_KINDS, recordKey } from "./records.ts";
 import { NAME_LAYOUT, RECORD_LAYOUT, streamNameFiles, type NameFile } from "./name-files.ts";
 import {
+  buildNameRun,
   decodeSparse,
   encodeSparse,
   mergeNameRuns,
@@ -27,12 +28,23 @@ import {
   sparseIndex,
   sparseRange,
   splitKeys,
+  type NameEntry,
   type RunSet,
   type RunPieces,
 } from "./name-runs.ts";
 
 /** Parts each set is split into by its plan. */
 export const NAME_PARTITIONS = 128;
+
+/** Parts the works set is split into: it is small, and writes no files. */
+export const WORK_PARTITIONS = 16;
+
+/**
+ * Most links one record run of the look-alike step holds: its links,
+ * their encoding and the sort stay a few tens of MB, whatever the part
+ * holds. A part with more writes several runs.
+ */
+export const LOOKALIKE_RUN_LINKS = 20_000;
 
 /** Name slices a partition step fetches at once. */
 const FETCH_CONCURRENCY = 16;
@@ -301,6 +313,113 @@ export async function namePartitionStep(
   fileRows?: number,
   partBytes: number = PART_BYTES,
 ): Promise<NameFile[]> {
+  const files: NameFile[] = [];
+  const merged = await partEntries(store, generation, set, part, partBytes);
+  for await (const { first: key, bytes } of streamNameFiles(
+    set === "records" ? capLinks(merged) : merged,
+    fileRows,
+    undefined,
+    set === "records" ? RECORD_LAYOUT : NAME_LAYOUT,
+  )) {
+    const path = nameFilePath(generation, set, part, files.length);
+    await store.put(path, bytes);
+    files.push({ path, first: key, size: bytes.length });
+  }
+  return files;
+}
+
+/**
+ * One look-alike works step: reads its part of the works set, where each
+ * work is keyed by its authors and normalized title, and writes one
+ * record run of `maybeSame` links for the groups of two to MAX_LOOKALIKES
+ * works that share a key, each work linked to every other. Nothing is
+ * merged: a title is never proof of identity, so the links only flag the
+ * works for a strong identifier or a node's contribution to confirm. A
+ * larger group is left alone: so many works under one title and author
+ * are more likely different books ("Poems") than copies of one.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation being built.
+ * @param part - The works plan's part.
+ * @param step - The number of its first record run, after every decoding
+ *   step's and every earlier look-alike run's.
+ * @param partBytes - Bytes of slices held at once; PART_BYTES unless a test needs less.
+ * @param runLinks - Most links in one run; LOOKALIKE_RUN_LINKS unless a test needs fewer.
+ * @returns The size in bytes of each record run it wrote, numbered from
+ *   `step`; empty when it found no look-alikes.
+ * @throws Error when the plan or a slice is missing.
+ */
+export async function lookalikeStep(
+  store: Store,
+  generation: string,
+  part: number,
+  step: number,
+  partBytes: number = PART_BYTES,
+  runLinks: number = LOOKALIKE_RUN_LINKS,
+): Promise<number[]> {
+  const sizes: number[] = [];
+  let links: NameEntry[] = [];
+  const write = async (): Promise<void> => {
+    if (links.length === 0) return;
+    const run = buildNameRun(links);
+    links = [];
+    await store.put(nameScratchPath(generation, "records", "run", step + sizes.length), run);
+    sizes.push(run.length);
+  };
+  const flush = async (works: Uint8Array[]): Promise<void> => {
+    if (works.length < 2 || works.length > MAX_LOOKALIKES) return;
+    for (const work of works)
+      for (const other of works)
+        if (other !== work)
+          links.push({
+            key: recordKey(work),
+            name: LINK_NAME,
+            kind: RECORD_KINDS.maybeSame,
+            cid: other,
+          });
+    if (links.length >= runLinks) await write();
+  };
+  let key: string | undefined;
+  let works: Uint8Array[] = [];
+  for await (const entry of await partEntries(store, generation, "works", part, partBytes)) {
+    if (entry.key !== key) {
+      await flush(works);
+      key = entry.key;
+      works = [];
+    }
+    // Entries sort by id within a key; a repeated id is one work. Past
+    // MAX_LOOKALIKES the group is left alone, so no more need be held.
+    const last = works[works.length - 1];
+    if (
+      works.length <= MAX_LOOKALIKES &&
+      (last === undefined || recordKey(last) !== recordKey(entry.cid))
+    )
+      works.push(entry.cid);
+  }
+  await flush(works);
+  await write();
+  return sizes;
+}
+
+/**
+ * The entries of one part of a set, merged from every merged run's slice
+ * for it, read in pieces so a step holds about `partBytes` of slices.
+ *
+ * @param store - The bucket.
+ * @param generation - The generation being built.
+ * @param set - The set.
+ * @param part - The plan's part.
+ * @param partBytes - Bytes of slices held at once.
+ * @returns The entries in order.
+ * @throws Error when the plan or a slice is missing.
+ */
+async function partEntries(
+  store: Store,
+  generation: string,
+  set: RunSet,
+  part: number,
+  partBytes: number,
+): Promise<AsyncGenerator<NameEntry>> {
   const { splits, ranges } = await readPlan(store, generation, set);
   const low = part === 0 ? undefined : splits[part - 1];
   const high = splits[part];
@@ -343,17 +462,5 @@ export async function namePartitionStep(
       return bytes;
     };
   });
-  const files: NameFile[] = [];
-  const merged = mergeNameStreams(runs, low, high);
-  for await (const { first: key, bytes } of streamNameFiles(
-    set === "records" ? capLinks(merged) : merged,
-    fileRows,
-    undefined,
-    set === "records" ? RECORD_LAYOUT : NAME_LAYOUT,
-  )) {
-    const path = nameFilePath(generation, set, part, files.length);
-    await store.put(path, bytes);
-    files.push({ path, first: key, size: bytes.length });
-  }
-  return files;
+  return mergeNameStreams(runs, low, high);
 }

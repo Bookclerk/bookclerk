@@ -37,7 +37,7 @@ fn view() -> PluginInstanceView {
 // The test's own literal value.
 #[allow(clippy::expect_used)]
 fn an_unset_table_shows_its_default_rows_with_column_defaults() {
-    let group = super::instance_settings_group(&view(), None, "node-1");
+    let group = super::instance_settings_group(&view(), None, "node-1", &[]);
     let option = group
         .settings
         .iter()
@@ -48,6 +48,70 @@ fn an_unset_table_shows_its_default_rows_with_column_defaults() {
         rows,
         serde_json::json!([{ "library": "main", "watch": true }])
     );
+}
+
+#[test]
+// The test's own literal values.
+#[allow(clippy::expect_used)]
+fn an_account_setting_offers_the_plugins_active_accounts() {
+    let account = |plugin_key: &str, id: &str, label: Option<&str>, status: &str| {
+        bookclerk_library::AccountRecord {
+            id: 1,
+            plugin_key: plugin_key.into(),
+            account_id: id.into(),
+            source: "example".into(),
+            marketplace: String::new(),
+            label: label.map(Into::into),
+            scan_enabled: false,
+            connection_status: status.into(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    };
+    let accounts = [
+        account("example", "reader-1", Some("Front desk"), "active"),
+        account("example", "gone", None, "revoked"),
+        account("other", "elsewhere", None, "active"),
+    ];
+    let choices = |saved: &str| {
+        super::account_choices("example", &accounts, saved)
+            .into_iter()
+            .map(|choice| (choice.value, choice.label))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        choices(""),
+        vec![
+            (String::new(), "None".to_string()),
+            ("reader-1".to_string(), "Front desk (reader-1)".to_string()),
+        ]
+    );
+    assert_eq!(
+        choices("gone").last(),
+        Some(&("gone".to_string(), "gone (not available)".to_string()))
+    );
+
+    let spec: SettingSpec = serde_json::from_value(serde_json::json!({
+        "key": "lookup_account",
+        "type": "account",
+    }))
+    .expect("spec");
+    let group = super::instance_settings_group(
+        &PluginInstanceView {
+            schema: vec![spec],
+            ..view()
+        },
+        None,
+        "node-1",
+        &accounts,
+    );
+    let option = group
+        .settings
+        .iter()
+        .find(|option| option.key == "lookup_account")
+        .expect("the account setting");
+    assert_eq!(option.value_type, "string");
+    assert_eq!(option.choices.as_ref().map(Vec::len), Some(2));
 }
 
 #[test]

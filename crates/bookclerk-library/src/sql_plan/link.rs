@@ -543,6 +543,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
                 node_id,
                 user_id,
                 j_str(&h.entitlement),
+                j_opt_str(h.access.as_deref()),
                 j_opt_str(h.purchased_at.as_deref()),
                 j_str(now),
                 j_str(now),
@@ -553,17 +554,26 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
                 &format!(
                     "INSERT OR IGNORE INTO holdings \
                      (id, listing_id, holder, holder_kind, plugin_key, account_id, node_id, \
-                      user_id, entitlement, purchased_at, created_at, updated_at) \
-                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {holder_exists} AND {is_linked}"
+                      user_id, entitlement, access, purchased_at, created_at, updated_at) \
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'available'), ?, ?, ? \
+                     WHERE {holder_exists} AND {is_linked}"
                 ),
                 binds,
             ));
         }
         out.push(sql(
-            "UPDATE holdings SET entitlement = ?, purchased_at = COALESCE(?, purchased_at), \
-             updated_at = ? WHERE listing_id = ? AND holder = ?",
+            // Only a scan reports access; any other write keeps the stored
+            // one in the same statement, so a scan that commits first is
+            // never undone.
+            "UPDATE holdings SET entitlement = COALESCE(?, entitlement), \
+             access = COALESCE(?, access), \
+             purchased_at = COALESCE(?, purchased_at), updated_at = ? \
+             WHERE listing_id = ? AND holder = ?",
             vec![
-                j_str(&h.entitlement),
+                // A write that reports no access is not a scan, so it does
+                // not know the terms either: the stored entitlement stays.
+                j_opt_str(h.access.as_ref().map(|_| h.entitlement.as_str())),
+                j_opt_str(h.access.as_deref()),
                 j_opt_str(h.purchased_at.as_deref()),
                 j_str(now),
                 j_str(&p.listing_id),

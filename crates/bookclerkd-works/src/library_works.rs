@@ -26,9 +26,10 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bookclerk_library::{
-    Abridgement, AcquireStatus, EditionDetail, EditionListing, Entitlement, ExpressionKind,
-    FacetValuesOf, HoldingHolder, LibraryWorkRow, ListingHolding, MediaKind, UserTitleState,
-    WorkCursor, WorkDetail, WorkFacet, WorkFilter, WorkKind, WorkPageQuery, WorkScope, WorkSort,
+    Abridgement, AcquireStatus, EditionDetail, EditionIdentifier, EditionListing, Entitlement,
+    ExpressionKind, FacetValuesOf, HoldingAccess, HoldingHolder, IdentifierScheme, LibraryWorkRow,
+    ListingHolding, MediaKind, UserTitleState, WorkCursor, WorkDetail, WorkFacet, WorkFilter,
+    WorkKind, WorkPageQuery, WorkScope, WorkSort,
 };
 use bookclerk_search::{SearchError, WorkSearchIndex};
 use serde::{Deserialize, Serialize};
@@ -340,6 +341,26 @@ impl From<Entitlement> for EntitlementJson {
     }
 }
 
+/// Whether a holder can download or play a title now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HoldingAccessJson {
+    /// The holder can download and play it.
+    Available,
+    /// The store keeps it in the holder's library but no longer lets them
+    /// download or play it.
+    Ended,
+}
+
+impl From<HoldingAccess> for HoldingAccessJson {
+    fn from(value: HoldingAccess) -> Self {
+        match value {
+            HoldingAccess::Available => Self::Available,
+            HoldingAccess::Ended => Self::Ended,
+        }
+    }
+}
+
 /// Query string of `GET /api/library/works`.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
@@ -496,6 +517,10 @@ pub(crate) struct HoldingJson {
     holder: HolderJson,
     /// On what terms.
     entitlement: EntitlementJson,
+    /// Whether the holder can download or play the title now: `ended` when
+    /// the store keeps it in the holder's library but no longer lets them
+    /// (a membership title that left the catalog), which acquire skips.
+    access: HoldingAccessJson,
     /// RFC 3339 purchase time, when the store reported one.
     #[schema(example = "2024-03-02T18:04:11Z")]
     purchased_at: Option<String>,
@@ -572,6 +597,58 @@ pub(crate) struct EditionJson {
     acquire_status: AcquireStatus,
     /// The edition's store listings.
     listings: Vec<ListingJson>,
+    /// The edition's identifiers. A listing's product id has no scheme of
+    /// its own (an Audible ASIN can be all digits), so a client names an
+    /// edition's ASIN and ISBN from these.
+    identifiers: Vec<EditionIdentifierJson>,
+}
+
+/// Scheme of an edition identifier (`edition_identifiers.scheme`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum IdentifierSchemeJson {
+    /// ISBN, as an ISBN-13.
+    Isbn,
+    /// Amazon ASIN in one marketplace.
+    Asin,
+    /// OpenLibrary edition id (`OL…M`).
+    OpenlibraryEdition,
+    /// OpenLibrary work id (`OL…W`).
+    OpenlibraryWork,
+}
+
+impl From<IdentifierScheme> for IdentifierSchemeJson {
+    fn from(value: IdentifierScheme) -> Self {
+        match value {
+            IdentifierScheme::Isbn => Self::Isbn,
+            IdentifierScheme::Asin => Self::Asin,
+            IdentifierScheme::OpenLibraryEdition => Self::OpenlibraryEdition,
+            IdentifierScheme::OpenLibraryWork => Self::OpenlibraryWork,
+        }
+    }
+}
+
+/// One identifier of an edition.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub(crate) struct EditionIdentifierJson {
+    /// The identifier's scheme.
+    scheme: IdentifierSchemeJson,
+    /// The normalised value: an ISBN-13, an upper-case ASIN, an OpenLibrary id.
+    #[schema(example = "1004032994")]
+    value: String,
+    /// The marketplace an ASIN belongs to.
+    #[schema(example = "us")]
+    marketplace: Option<String>,
+}
+
+impl From<EditionIdentifier> for EditionIdentifierJson {
+    fn from(value: EditionIdentifier) -> Self {
+        Self {
+            scheme: value.scheme.into(),
+            value: value.value,
+            marketplace: value.marketplace,
+        }
+    }
 }
 
 /// The caller's own state for a work.
@@ -835,6 +912,7 @@ fn holding_json(holding: ListingHolding) -> HoldingJson {
             HoldingHolder::Patron { user_id } => HolderJson::Patron { user_id },
         },
         entitlement: holding.entitlement.into(),
+        access: holding.access.into(),
         purchased_at: holding.purchased_at,
         added_at: holding.added_at,
     }
@@ -898,6 +976,7 @@ fn edition_json(
             .into_iter()
             .map(|l| listing_json(l, stores))
             .collect(),
+        identifiers: edition.identifiers.into_iter().map(Into::into).collect(),
     }
 }
 

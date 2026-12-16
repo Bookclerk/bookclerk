@@ -34,6 +34,9 @@ import {
   type SearchRequest,
 } from "../src/openlibrary.ts";
 
+/** The credential a provider without a lookup account receives. */
+const NO_ACCOUNT = { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false };
+
 /** Directory of the seed corpus. */
 const CORPUS = new URL("../fuzz/search_response/", import.meta.url);
 
@@ -71,7 +74,7 @@ const SEEDS: ReadonlyMap<string, string> = new Map(
 const REQUESTS: readonly SearchRequest[] = [
   { url: "", limit: 20 },
   { url: "", limit: 2 },
-  planSearch({ title: "the hobbit" }),
+  planSearch({ credential: NO_ACCOUNT, title: "the hobbit" }),
 ];
 
 /** Values a tree mutation puts in place of a node: wrong types, edge numbers and odd strings. */

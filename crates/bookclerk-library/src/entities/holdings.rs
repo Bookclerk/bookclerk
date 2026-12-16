@@ -33,6 +33,9 @@ pub struct Model {
     pub user_id: Option<i64>,
     /// `purchase`, `plus`, `loan`, `free` or `own` (an upload).
     pub entitlement: String,
+    /// `available` while the holder can download or play the title,
+    /// `ended` once the store keeps it listed but no longer lets them.
+    pub access: String,
     /// RFC 3339 time it was bought or added, when known.
     pub purchased_at: Option<String>,
     /// Id of the scan pass that last listed this holding

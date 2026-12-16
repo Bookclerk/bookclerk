@@ -1836,9 +1836,12 @@ pub fn consent_summary(grant: &PluginGrant) -> Vec<String> {
         .iter()
         .filter_map(|b| b.strip_prefix(OBSERVABILITY_BINDING_PREFIX))
         .map(|signal| {
-            // `data_points` is a wire name; say what it holds.
-            if signal == bookclerk_plugin_manifest::ObservabilitySignalKind::DataPoints.as_str() {
+            use bookclerk_plugin_manifest::ObservabilitySignalKind;
+            // `data_points` and `tail` are wire names; say what they hold.
+            if signal == ObservabilitySignalKind::DataPoints.as_str() {
                 "plugins' custom metric points"
+            } else if signal == ObservabilitySignalKind::Tail.as_str() {
+                "finished requests, jobs and plugin calls with their logs (tail)"
             } else {
                 signal
             }
@@ -6580,6 +6583,17 @@ mode = "deny"
         assert!(
             summary.contains(
                 "Receives the library's plugins' custom metric points, logs, traces after redaction"
+            ),
+            "{summary}"
+        );
+        let mut tail = approved.clone();
+        tail.bindings
+            .insert(observability_grant(ObservabilitySignalKind::Tail));
+        let summary = consent_summary(&tail).join("\n");
+        assert!(
+            summary.contains(
+                "Receives the library's logs, finished requests, jobs and plugin calls with \
+                 their logs (tail), traces after redaction"
             ),
             "{summary}"
         );

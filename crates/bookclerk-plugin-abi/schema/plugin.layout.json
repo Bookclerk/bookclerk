@@ -11742,7 +11742,7 @@
       "name": "MetadataChaptersParams",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -11767,6 +11767,16 @@
             "kind": "text"
           },
           "offset": 1
+        },
+        {
+          "name": "credential",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AccountCredential"
+          },
+          "offset": 2
         }
       ]
     },
@@ -11886,7 +11896,7 @@
       "name": "MetadataEditionsParams",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -11915,6 +11925,16 @@
             }
           },
           "offset": 1
+        },
+        {
+          "name": "credential",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AccountCredential"
+          },
+          "offset": 2
         }
       ]
     },
@@ -12466,7 +12486,7 @@
       "name": "MetadataLookupParams",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -12500,6 +12520,16 @@
             "kind": "uint32"
           },
           "offset": 0
+        },
+        {
+          "name": "credential",
+          "codeOrder": 3,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AccountCredential"
+          },
+          "offset": 2
         }
       ]
     },
@@ -13152,7 +13182,7 @@
       "name": "MetadataSearchParams",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 4,
+      "pointerCount": 5,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -13200,6 +13230,16 @@
             "kind": "uint32"
           },
           "offset": 0
+        },
+        {
+          "name": "credential",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "AccountCredential"
+          },
+          "offset": 4
         }
       ]
     },
@@ -15116,6 +15156,46 @@
           "type": {
             "kind": "struct",
             "name": "ObservabilityQueryReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.tail$Params": {
+      "name": "ObservabilityDestination.tail$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "batch",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityBatch"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.tail$Results": {
+      "name": "ObservabilityDestination.tail$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityReply"
           },
           "offset": 0
         }
@@ -19272,7 +19352,7 @@
       "name": "ScanBook",
       "file": "plugin.capnp",
       "dataWords": 3,
-      "pointerCount": 14,
+      "pointerCount": 15,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -19476,6 +19556,35 @@
             "name": "Explicitness"
           },
           "offset": 8
+        },
+        {
+          "name": "description",
+          "codeOrder": 20,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 14
+        },
+        {
+          "name": "entitlement",
+          "codeOrder": 21,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "ScanEntitlement"
+          },
+          "offset": 9
+        },
+        {
+          "name": "access",
+          "codeOrder": 22,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "HoldingAccess"
+          },
+          "offset": 10
         }
       ]
     },
@@ -22246,6 +22355,15 @@
         "archive"
       ]
     },
+    "HoldingAccess": {
+      "name": "HoldingAccess",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "unspecified",
+        "available",
+        "ended"
+      ]
+    },
     "IdentifierScheme": {
       "name": "IdentifierScheme",
       "file": "plugin.capnp",
@@ -22382,7 +22500,8 @@
       "file": "plugin.capnp",
       "enumerants": [
         "otlpJson",
-        "otlpProtobuf"
+        "otlpProtobuf",
+        "records"
       ]
     },
     "ObservabilitySignal": {
@@ -22392,7 +22511,8 @@
         "logs",
         "traces",
         "metrics",
-        "dataPoints"
+        "dataPoints",
+        "tail"
       ]
     },
     "OfferedAacProfile": {
@@ -22500,6 +22620,17 @@
         "blob",
         "boolean",
         "null"
+      ]
+    },
+    "ScanEntitlement": {
+      "name": "ScanEntitlement",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "unspecified",
+        "purchase",
+        "membership",
+        "loan",
+        "free"
       ]
     },
     "SettingGrantState": {
@@ -23332,6 +23463,12 @@
           "ordinal": 6,
           "params": "ObservabilityDestination.dataPoints$Params",
           "results": "ObservabilityDestination.dataPoints$Results"
+        },
+        {
+          "name": "tail",
+          "ordinal": 7,
+          "params": "ObservabilityDestination.tail$Params",
+          "results": "ObservabilityDestination.tail$Results"
         }
       ]
     },

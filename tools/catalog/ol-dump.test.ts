@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 
-import { MAX_ITEMS, mediaKind, parseDumpLine } from "./ol-dump.ts";
+import { description, MAX_DESCRIPTION, MAX_ITEMS, mediaKind, parseDumpLine } from "./ol-dump.ts";
 import { seed } from "./test-support/fuzz.ts";
 
 /**
@@ -178,5 +178,40 @@ describe("mediaKind", () => {
     assert.equal(mediaKind("Microfiche"), undefined);
     assert.equal(mediaKind("CD-ROM"), undefined);
     assert.equal(mediaKind(undefined), undefined);
+  });
+});
+
+describe("description", () => {
+  it("reads both spellings as plain lines", () => {
+    assert.equal(
+      description({ type: "/type/text", value: " A\r\n\r\n\r\n\u0007B  \rC " }),
+      "A\n\nB\nC",
+    );
+    assert.equal(description("Plain"), "Plain");
+  });
+
+  it("drops what is empty, not text or too long, rather than cutting it", () => {
+    for (const v of [
+      undefined,
+      7,
+      ["a"],
+      { value: 1 },
+      " \u0001 ",
+      "x".repeat(MAX_DESCRIPTION + 1),
+    ])
+      assert.equal(description(v), undefined, JSON.stringify(v)?.slice(0, 20));
+    assert.equal(description("x".repeat(MAX_DESCRIPTION))?.length, MAX_DESCRIPTION);
+  });
+
+  it("is kept on works and editions from the seed lines", () => {
+    const work = parseDumpLine(seed("ol_dump", "work-description.txt"));
+    assert.ok(work.ok && work.record.type === "work");
+    assert.equal(
+      work.record.description,
+      "It was not his war.\n\nThe galaxy remembers him as a hero.\nHe was not even a soldier.",
+    );
+    const edition = parseDumpLine(seed("ol_dump", "edition-description.txt"));
+    assert.ok(edition.ok && edition.record.type === "edition");
+    assert.match(edition.record.description ?? "", /^It was not his war\./);
   });
 });

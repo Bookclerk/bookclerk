@@ -79,7 +79,7 @@ export const TOOLS: readonly ToolSpec[] = [
     name: "get_records",
     title: "Get records",
     description:
-      "Returns the catalog records (edition, work with its editions, or person) for up to 20 catalog ids. Ids listed under incomplete were cut short by the read budget, so their records may be missing or a work's editions may stop early.",
+      "Returns the catalog records (edition, work with its editions, or person) for up to 20 catalog ids, with a description where one is known. Works listed under maybeSame have the same authors and title and may be the same book; that is not confirmed. Ids listed under incomplete were cut short by the read budget, so their records may be missing or a work's editions may stop early.",
     inputSchema: {
       type: "object",
       properties: {

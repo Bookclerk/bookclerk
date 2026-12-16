@@ -180,7 +180,9 @@ pub struct LibraryConfig {
     pub scan_interval_minutes: u64,
     /// Import podcast episodes during scan (`ImportEpisodes`).
     pub import_episodes: bool,
-    /// Import Audible Plus titles during scan (`ImportPlusTitles`).
+    /// Import membership titles (Audible Plus) during scan
+    /// (`ImportPlusTitles`; default on). A title the store no longer lets the
+    /// account play stays in the library, marked ended, and is not acquired.
     pub import_plus_titles: bool,
     /// Acquire podcast episodes (`DownloadEpisodes`; distinct from `ImportEpisodes`).
     pub download_episodes: bool,
@@ -268,7 +270,7 @@ impl Default for LibraryConfig {
             auto_acquire: false,
             scan_interval_minutes: 60,
             import_episodes: true,
-            import_plus_titles: false,
+            import_plus_titles: true,
             download_episodes: true,
             save_podcasts_to_parent_folder: false,
             enrich_from_audible: true,

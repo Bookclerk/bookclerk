@@ -67,6 +67,21 @@ export type Manifest = {
     cooldown_seconds?: number;
   };
   /**
+   * `[metadata]` — how a metadata provider's calls reach its service: the
+   * account they act as and that account's daily budget. Optional,
+   * metadata providers only.
+   */
+  metadata?: {
+    /** `lookup`: calls carry the account the `type = "account"` setting names. */
+    account?: string;
+    /** Units the service allows one account per UTC day (1 to 10000000). */
+    units_per_day?: number;
+    /** Percent of the daily units the host spends on lookups (1 to 100, default 40). */
+    daily_share_percent?: number;
+    /** Units one call costs, per method (0 to 1000, default 1). */
+    call_units?: Partial<Record<"lookup" | "search" | "chapters" | "editions", number>>;
+  };
+  /**
    * `[metadata_files]` — the metadata file dialects a `metadataFiles` plugin
    * implements. Required for that entrypoint, forbidden for others.
    */
@@ -409,8 +424,8 @@ function validateQueueName(field: string, name: unknown): void {
 /**
  * Domain event types only the host emits (`book_acquired` is written by the
  * acquire pipeline once a source's acquire handler returns; `edition_linked`,
- * `edition_updated`, `holding_added` and `holding_removed` by the library
- * model; `edition_acquire_changed` when an edition's acquire state moves to
+ * `edition_updated`, `holding_added`, `holding_removed` and
+ * `holding_access_changed` by the library model; `edition_acquire_changed` when an edition's acquire state moves to
  * anything but acquired;
  * `wishlist_changed` and `listening_synced` by the library when a wishlist
  * entry or someone's listening changes; `playback_started`,
@@ -424,6 +439,7 @@ export const HOST_EVENT_TYPES: ReadonlySet<string> = new Set([
   "edition_updated",
   "holding_added",
   "holding_removed",
+  "holding_access_changed",
   "wishlist_changed",
   "listening_synced",
   "playback_started",
@@ -517,7 +533,15 @@ function validateQueues(m: Manifest): void {
 }
 
 /** Value types accepted in `[[settings]] type`. */
-export const SETTING_TYPES = ["string", "bool", "integer", "enum", "secret", "table"] as const;
+export const SETTING_TYPES = [
+  "string",
+  "bool",
+  "integer",
+  "enum",
+  "secret",
+  "table",
+  "account",
+] as const;
 
 /** Value types a `[[settings.columns]]` entry of a `table` setting may have. */
 export const COLUMN_TYPES = ["string", "bool", "integer", "enum"] as const;
@@ -678,6 +702,12 @@ function settingValueError(entry: SettingEntry, value: unknown): string | null {
     }
     case "table":
       return settingRowsError(entry, value);
+    case "account":
+      // An account id; empty means no account is chosen.
+      if (typeof value !== "string") return `setting \`${key}\` must be an account id string`;
+      return utf8Length(value) <= MAX_SETTING_STRING_BYTES && !/\p{Cc}/u.test(value)
+        ? null
+        : `setting \`${key}\` must name an account (at most ${MAX_SETTING_STRING_BYTES} bytes, no control characters)`;
     default:
       if (typeof value !== "string") return `setting \`${key}\` must be a string`;
       return utf8Length(value) <= MAX_SETTING_STRING_BYTES && !value.includes("\0")
@@ -831,6 +861,7 @@ function validateSettings(m: Manifest): void {
   };
   if (settings.length > 32) fail("at most 32 settings may be declared");
   const seen = new Set<string>();
+  let accountSetting: string | null = null;
   for (const spec of settings) {
     const key = String(spec.key ?? "");
     if (!SETTING_KEY_RE.test(key))
@@ -843,6 +874,13 @@ function validateSettings(m: Manifest): void {
     const shapeErr =
       settingValuesError(spec) ?? settingColumnsError(spec) ?? settingNetworkError(spec);
     if (shapeErr) fail(shapeErr);
+    if (spec.type === "account") {
+      if (accountSetting !== null) {
+        fail(`account setting \`${key}\` duplicates \`${accountSetting}\`: declare at most one`);
+      }
+      accountSetting = key;
+      if (spec.default !== undefined) fail(`account setting \`${key}\` may not declare a default`);
+    }
     if (spec.type === "secret") {
       if (spec.default !== undefined) fail(`secret setting \`${key}\` may not declare a default`);
       if (!m.secrets) fail(`secret setting \`${key}\` requires the \`[secrets]\` binding`);
@@ -972,7 +1010,7 @@ const OBSERVABILITY_KEYS = new Set([
 ]);
 
 /** Signals an `[observability]` table may list. */
-const OBSERVABILITY_SIGNALS = new Set(["logs", "traces", "metrics", "data_points"]);
+const OBSERVABILITY_SIGNALS = new Set(["logs", "traces", "metrics", "data_points", "tail"]);
 
 /** Largest observability batch body, in bytes (the ABI cap). */
 const MAX_OBSERVABILITY_BATCH_BYTES = 491520;
@@ -1036,7 +1074,7 @@ function validateObservability(m: Manifest): void {
   const signals = table.signals;
   if (!Array.isArray(signals) || !signals.every((s) => OBSERVABILITY_SIGNALS.has(String(s)))) {
     throw new Error(
-      "plugin.toml: `[observability].signals` must list `logs`, `traces`, `metrics` or `data_points`",
+      "plugin.toml: `[observability].signals` must list `logs`, `traces`, `metrics`, `data_points` or `tail`",
     );
   }
   if (signals.length === 0) {
@@ -1048,11 +1086,18 @@ function validateObservability(m: Manifest): void {
   if (
     table.encoding != null &&
     table.encoding !== "otlp-json" &&
-    table.encoding !== "otlp-protobuf"
+    table.encoding !== "otlp-protobuf" &&
+    table.encoding !== "records"
   ) {
     throw new Error(
-      'plugin.toml: `[observability].encoding` must be "otlp-json" or "otlp-protobuf"',
+      'plugin.toml: `[observability].encoding` must be "otlp-json", "otlp-protobuf" or "records"',
     );
+  }
+  if (
+    table.encoding === "records" &&
+    (table.store === true || signals.length !== 1 || signals[0] !== "logs")
+  ) {
+    throw new Error('plugin.toml: `encoding = "records"` carries only `logs`, and not to a store');
   }
   if (
     table.temporality != null &&
@@ -1124,6 +1169,9 @@ function validateObservability(m: Manifest): void {
     throw new Error(
       "plugin.toml: only an observability store (`store = true`) takes `data_points`",
     );
+  }
+  if (table.store === true && signals.includes("tail")) {
+    throw new Error("plugin.toml: an observability store does not take `tail`");
   }
 }
 
@@ -1903,6 +1951,7 @@ export function validateManifest(m: Manifest): void {
   }
   validateMedia(m);
   validateAcquire(m);
+  validateMetadata(m);
   validateWebhooks(m);
   validateMetadataFiles(m);
   validateNotifier(m);
@@ -1953,15 +2002,17 @@ export function validateManifest(m: Manifest): void {
       'plugin.toml: capabilities.network.domains is only valid for runtime = "workerd" (native guests use capabilities.network.tcp for mediated connect(); omit domains)',
     );
   }
-  // `fetch` needs `domains`; a host-held `tls://` stream needs `tcp`.
+  // `fetch` needs `domains`, a host-held `tls://` stream `tcp`; a network
+  // setting names its own server.
   if (
     runtime === "workerd" &&
     network?.mode === "outbound" &&
     domains.length === 0 &&
-    (network.tcp ?? []).length === 0
+    (network.tcp ?? []).length === 0 &&
+    !(m.settings ?? []).some((setting) => (setting as { network?: unknown }).network != null)
   ) {
     throw new Error(
-      'plugin.toml: capabilities.network.domains or tcp is required when runtime = "workerd" and mode = "outbound"',
+      'plugin.toml: capabilities.network.domains, tcp or a network setting is required when runtime = "workerd" and mode = "outbound"',
     );
   }
   validateNetworkGrants(m);
@@ -2051,6 +2102,87 @@ function validateMedia(m: Manifest): void {
     throw new Error(
       `plugin.toml: \`[media].fetches\` names \`${unlisted}\`, which \`lists\` does not`,
     );
+  }
+}
+
+/** Methods `[metadata.call_units]` prices, in check order. */
+const METADATA_CALL_METHODS = ["lookup", "search", "chapters", "editions"] as const;
+
+/**
+ * True when `raw` is a whole number from `min` to `max`.
+ *
+ * @param raw - Parsed TOML value.
+ * @param min - Smallest allowed value.
+ * @param max - Largest allowed value.
+ * @returns Whether the value is in range.
+ */
+function wholeInRange(raw: unknown, min: number, max: number): boolean {
+  const value = typeof raw === "bigint" ? Number(raw) : raw;
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+
+/**
+ * Checks `[metadata]` against the entrypoints and settings, then its own
+ * values, with the host's rules and messages (`manifest-cases.json`).
+ *
+ * @param m - Manifest under validation.
+ * @throws {Error} When a plugin without the `metadata` entrypoint declares
+ *   the table, `account` lacks the `storefront` entrypoint or an account
+ *   setting, or a value is out of range or missing the field it needs.
+ */
+function validateMetadata(m: Manifest): void {
+  const metadata = m.metadata;
+  if (metadata == null) {
+    return;
+  }
+  const entrypoints = (m.entrypoints ?? []) as readonly string[];
+  if (!entrypoints.includes("metadata")) {
+    throw new Error("plugin.toml: `[metadata]` needs the `metadata` entrypoint");
+  }
+  if (metadata.account !== undefined) {
+    if (metadata.account !== "lookup") {
+      throw new Error("plugin.toml: `[metadata].account` must be `lookup`");
+    }
+    if (!entrypoints.includes("storefront")) {
+      throw new Error(
+        "plugin.toml: `[metadata].account` needs the `storefront` entrypoint (the account is one this plugin connects)",
+      );
+    }
+    const settings = (m.settings ?? []) as SettingEntry[];
+    if (!settings.some((spec) => spec.type === "account")) {
+      throw new Error(
+        'plugin.toml: `[metadata].account` needs a `type = "account"` entry in [[settings]]',
+      );
+    }
+  }
+  if (metadata.units_per_day !== undefined) {
+    if (metadata.account === undefined) {
+      throw new Error("plugin.toml: `[metadata].units_per_day` needs `account`");
+    }
+    if (!wholeInRange(metadata.units_per_day, 1, 10_000_000)) {
+      throw new Error("plugin.toml: `[metadata].units_per_day` must be between 1 and 10000000");
+    }
+  }
+  if (metadata.daily_share_percent !== undefined) {
+    if (metadata.units_per_day === undefined) {
+      throw new Error("plugin.toml: `[metadata].daily_share_percent` needs `units_per_day`");
+    }
+    if (!wholeInRange(metadata.daily_share_percent, 1, 100)) {
+      throw new Error("plugin.toml: `[metadata].daily_share_percent` must be between 1 and 100");
+    }
+  }
+  if (metadata.call_units !== undefined) {
+    if (metadata.units_per_day === undefined) {
+      throw new Error("plugin.toml: `[metadata.call_units]` needs `units_per_day`");
+    }
+    for (const method of METADATA_CALL_METHODS) {
+      const raw: unknown = metadata.call_units[method];
+      if (raw !== undefined && !wholeInRange(raw, 0, 1000)) {
+        throw new Error(
+          `plugin.toml: \`[metadata.call_units].${method}\` must be between 0 and 1000`,
+        );
+      }
+    }
   }
 }
 

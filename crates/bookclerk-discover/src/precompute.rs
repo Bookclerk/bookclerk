@@ -3422,12 +3422,18 @@ async fn rank_feed_once(
     let mut candidates: Vec<StorefrontCandidate> = map.into_values().collect();
     candidates.sort_by(|a, b| (&a.source, &a.product_id).cmp(&(&b.source, &b.product_id)));
     let languages = taste.language_set();
+    // The wishes that may head a shelf: each card is measured against
+    // them, so a wish's shelf can hold books like it by other people.
+    let wishes = taste.shelf.wish_works();
     let recs = rank_candidates(
         library,
         registry,
         &languages,
-        taste.scores,
-        taste.profile,
+        crate::recommend::TasteToRank {
+            scores: taste.scores,
+            semantic: taste.profile,
+            wishes: &wishes,
+        },
         candidates,
         &rank_opts,
     )

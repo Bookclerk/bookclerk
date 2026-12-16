@@ -14,8 +14,9 @@
 //! - parsing never panics, and accepts exactly the bodies that are JSON;
 //! - an accepted answer whose list is missing or not an array has no titles;
 //! - otherwise the titles are exactly the list's rows that are objects with a
-//!   non-empty string `asin` and are not podcasts, in order, each keeping its
-//!   row's ASIN;
+//!   non-empty string `asin` and are neither podcasts nor series placeholders
+//!   (a "Series Advisor Placeholder" publisher, or a release or issue year of
+//!   2199 or later), in order, each keeping its row's ASIN;
 //! - a title's genres are exactly the trimmed, non-blank rung names of its
 //!   row's `category_ladders`, first spelling of each kept (case-insensitive),
 //!   joined with `; `, and absent when there are none: nothing else in the
@@ -171,12 +172,35 @@ fn expected_author_asins(row: &Value) -> Vec<(String, String)> {
 
 /// The ASIN of a row that must become a title, or `None` when it is skipped.
 fn expected_asin(row: &Value) -> Option<&str> {
-    if !row.is_object() || is_podcast(row) {
+    if !row.is_object() || is_podcast(row) || is_placeholder(row) {
         return None;
     }
     row.get("asin")
         .and_then(Value::as_str)
         .filter(|a| !a.is_empty())
+}
+
+/// Whether a row is one of Audible's series placeholders, restated: its
+/// string `publisher_name` names a "Series Advisor Placeholder" (any case),
+/// or its string `release_date` or `issue_date`, trimmed, starts with four
+/// ASCII digits that read 2199 or later.
+fn is_placeholder(row: &Value) -> bool {
+    let publisher = row
+        .get("publisher_name")
+        .and_then(Value::as_str)
+        .is_some_and(|p| p.to_lowercase().contains("series advisor placeholder"));
+    let far_future = ["release_date", "issue_date"].iter().any(|key| {
+        row.get(*key).and_then(Value::as_str).is_some_and(|date| {
+            let digits = date.trim().as_bytes();
+            digits.len() >= 4
+                && digits[..4].iter().all(u8::is_ascii_digit)
+                && digits[..4]
+                    .iter()
+                    .fold(0u32, |year, d| year * 10 + u32::from(d - b'0'))
+                    >= 2199
+        })
+    });
+    publisher || far_future
 }
 
 /// Checks one input against every invariant.

@@ -1,0 +1,100 @@
+api_version = 3
+id = "gelf"
+name = "GELF (Graylog)"
+version = "0.1.0"
+logo = "https://www.google.com/s2/favicons?domain=graylog.org&sz=128"
+runtime = "workerd"
+entrypoints = ["observabilityDestination"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+compatibility_flags = []
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 5000
+# One POST or one connection per batch.
+subrequests = 2
+
+# Bundled from `src/` and `@bookclerk/cloud-telemetry` by `npm run build`;
+# CI fails when it drifts.
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+# GELF carries logs only, as GELF 1.1 messages the plugin builds from
+# records: newline-separated in one POST to a GELF HTTP input with bulk
+# receiving, or null-terminated over a GELF TCP input.
+[observability]
+signals = ["logs"]
+encoding = "records"
+max_batch_bytes = 491520
+max_batch_records = 5000
+max_record_bytes = 262144
+flush_interval = 10
+
+[capabilities.network]
+mode = "outbound"
+# The input comes from the `url` setting (HTTP) or the `server` setting
+# (TCP), whose destination the operator approves on the consent form. TCP
+# goes through the SDK's `connect()`; with `tls` on, the host's egress
+# relay speaks TLS and checks the input's certificate.
+
+[vars]
+
+[secrets]
+
+[[settings]]
+key = "transport"
+label = "Transport"
+type = "enum"
+values = [
+  { id = "http", label = "HTTP (a GELF HTTP input with bulk receiving)" },
+  { id = "tcp", label = "TCP (a GELF TCP input)" },
+]
+default = "http"
+description = "How messages reach Graylog or another GELF receiver."
+
+[[settings]]
+key = "url"
+label = "GELF HTTP URL"
+type = "string"
+network = "fetch"
+description = "For HTTP: the input's address, such as https://graylog.example.com:12201. The path /gelf is added when the URL has no path. Turn on Enable Bulk Receiving on the input."
+
+[[settings]]
+key = "auth_header"
+label = "Authorization header name"
+type = "string"
+default = "Authorization"
+description = "For HTTP: the header the input checks (its Authorization Header Name). Used only when a header value is set."
+
+[[settings]]
+key = "auth_value"
+label = "Authorization header value"
+type = "secret"
+description = "For HTTP: the value the input expects (its Authorization Header Value). Leave it empty when the input takes messages without one."
+
+[[settings]]
+key = "server"
+label = "GELF TCP server"
+type = "string"
+network = "tcp"
+default_port = 12201
+description = "For TCP: the input, as host or host:port (for example graylog.example.com:12201). Port 12201 is used when none is given."
+
+[[settings]]
+key = "tls"
+label = "Use TLS (TCP)"
+type = "bool"
+default = true
+description = "For TCP: connect over TLS, checking the input's certificate. Turn it off only for an input on a network you trust."
+
+[[settings]]
+key = "host"
+label = "Host"
+type = "string"
+description = "The host field of each message. Leave it empty to use the node's host name."

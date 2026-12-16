@@ -361,7 +361,11 @@ export type {
   ScanPage,
   ScanParams,
   SearchCatalogParams,
+  SignInOffer,
+  SignInRequest,
+  SignInResponse,
   SourceAccount,
+  AccountCredential,
 } from "./generated.js";
 export type {
   Abridgement,
@@ -382,7 +386,12 @@ export type {
   NotifyDestinationKind,
   WorkKind,
 } from "./abi.js";
-export { OBSERVABILITY_DATA_POINT_EVENT } from "./abi.js";
+export {
+  MAX_OBSERVABILITY_BATCH_BYTES,
+  MAX_OBSERVABILITY_MESSAGE_BYTES,
+  MAX_OBSERVABILITY_RETRY_AFTER_MS,
+  OBSERVABILITY_DATA_POINT_EVENT,
+} from "./abi.js";
 export {
   ExecuteStreamDecoder,
   collectExecuteStream,
@@ -447,6 +456,51 @@ export {
   parseRetryAfter,
 } from "./otlp.js";
 export type { OtlpPartialSuccess } from "./otlp.js";
+export {
+  SYSLOG_DEFAULT_MAX_BYTES,
+  SYSLOG_DEFAULT_SD_ID,
+  SYSLOG_MIN_MAX_BYTES,
+  bodyText,
+  epochSeconds,
+  gelfFieldName,
+  gelfMessage,
+  hecBody,
+  hecEvents,
+  levelName,
+  lokiLabelName,
+  lokiPush,
+  parseRecords,
+  recordTime,
+  syslogFrame,
+  syslogLine,
+  syslogSdName,
+  syslogSeverity,
+  syslogTimestamp,
+  valueText,
+} from "./records.js";
+export type {
+  GelfMessage,
+  GelfOptions,
+  HecEvent,
+  HecOptions,
+  LogRecordEntry,
+  LokiOptions,
+  LokiPush,
+  LokiValue,
+  RecordValue,
+  RecordsDocument,
+  SyslogOptions,
+} from "./records.js";
+export { MAX_TAIL_ITEM_LOGS, TAIL_HOST_SCRIPT_NAME, parseTailItems } from "./tail.js";
+export type {
+  TailEvent,
+  TailEventKind,
+  TailException,
+  TailItem,
+  TailLog,
+  TailOutcome,
+  TailValue,
+} from "./tail.js";
 export {
   SCAN_DELTA_RETENTION_SECONDS,
   SCAN_STATE_BINDING,

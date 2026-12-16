@@ -415,7 +415,7 @@ pub use trust::{
     job_for_node_owner, job_item_accounts, job_trusted, node_may_claim_job,
     node_may_claim_job_in_scope, node_trust, node_trust_in_scope, plan_acquire, plan_scan,
     remote_node_may_view_job, remote_node_requester, AccountKey, Claimant, NodeTrust,
-    ScanRequester,
+    ScanRequester, TitleUse,
 };
 pub use uploads::{
     abort_job_uploads, abort_upload, authorize_upload, commit_copy_offer, copy_offer_scope,
