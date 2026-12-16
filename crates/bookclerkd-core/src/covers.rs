@@ -1557,8 +1557,7 @@ pub(crate) fn load_or_create_key(path: &Path) -> std::io::Result<TokenKey> {
         (status = 503, description = "This node cannot fetch or process covers right now."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_cover(
+pub(crate) async fn get_cover(
     axum::extract::State(state): axum::extract::State<Arc<crate::api::AppState>>,
     axum::extract::Path((token, size)): axum::extract::Path<(String, String)>,
     headers: axum::http::HeaderMap,
@@ -1718,8 +1717,7 @@ fn image_outcome_response(
         (status = 503, description = "This node cannot fetch or process images right now."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_image(
+pub(crate) async fn get_image(
     axum::extract::State(state): axum::extract::State<Arc<crate::api::AppState>>,
     axum::extract::Path(token): axum::extract::Path<String>,
     headers: axum::http::HeaderMap,
@@ -1755,8 +1753,7 @@ pub async fn get_image(
         (status = 503, description = "This node cannot fetch or process images right now, or too many Gravatars are downloading at once."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_gravatar(
+pub(crate) async fn get_gravatar(
     axum::extract::State(state): axum::extract::State<Arc<crate::api::AppState>>,
     axum::extract::Path(hash): axum::extract::Path<String>,
     headers: axum::http::HeaderMap,
@@ -1791,8 +1788,7 @@ pub async fn get_gravatar(
         (status = 503, description = "This node cannot fetch or process images right now."),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_store_icon(
+pub(crate) async fn get_store_icon(
     axum::extract::State(state): axum::extract::State<Arc<crate::api::AppState>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     headers: axum::http::HeaderMap,

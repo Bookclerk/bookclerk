@@ -4,7 +4,8 @@
 //! collections and tags, the library's search index and meaning search,
 //! edition lookup, wish intake and catalog fill, Discover's jobs and
 //! events, the taste radar, My Taste, embeddings and search reranking.
-//! The route table that serves these handlers is built in `bookclerkd`.
+//! It registers its own routes (`routes::route_groups`); the daemon
+//! composes them into its router.
 //!
 //! It may depend on `bookclerkd-core` and `bookclerkd-auth` (the daemon
 //! crates before it in the order `docs/internals/architecture.md` gives
@@ -35,6 +36,7 @@ pub mod library_overrides;
 pub mod library_works;
 pub mod my_taste;
 pub mod passage_lookup;
+pub mod routes;
 pub mod search_index;
 pub mod search_rerank;
 pub mod taste_radar;

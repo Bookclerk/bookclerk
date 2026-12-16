@@ -3,8 +3,9 @@
 //! What belongs here: library links (joining, consent, the catalog and
 //! person syncs, interlibrary requests, the window mode, the copies a
 //! branch takes from its libraries), clerk links, and branch and download
-//! requests. The route table that serves these handlers is built in
-//! `bookclerkd`, and the tests that drive it stay there (its `router` test target).
+//! requests. It registers its own routes (`routes::route_groups`); the
+//! daemon composes them into its router, and the tests that drive that
+//! router stay there (its `router` test target).
 //!
 //! It may depend on `bookclerkd-core`, `bookclerkd-auth`, `bookclerkd-works`,
 //! `bookclerkd-media` and `bookclerkd-node` (the daemon crates before it in
@@ -26,6 +27,7 @@ pub mod branch_requests;
 pub mod clerk_link;
 pub mod download_requests;
 pub mod library_link;
+pub mod routes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 

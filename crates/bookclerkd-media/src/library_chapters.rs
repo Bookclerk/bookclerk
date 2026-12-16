@@ -265,8 +265,7 @@ async fn claim_json(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_edition_chapters(
+pub(crate) async fn get_edition_chapters(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -316,8 +315,7 @@ pub async fn get_edition_chapters(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_chapter_claims(
+pub(crate) async fn list_chapter_claims(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -367,8 +365,7 @@ pub async fn list_chapter_claims(
         (status = 500, description = "The chapters could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_edition_chapters(
+pub(crate) async fn put_edition_chapters(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -409,8 +406,7 @@ pub async fn put_edition_chapters(
         (status = 500, description = "The edit could not be removed.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_edition_chapters(
+pub(crate) async fn delete_edition_chapters(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -445,8 +441,7 @@ pub async fn delete_edition_chapters(
         (status = 500, description = "The pin could not be written.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_chapter_pin(
+pub(crate) async fn put_chapter_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -484,8 +479,7 @@ pub async fn put_chapter_pin(
         (status = 500, description = "The pin could not be removed.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn delete_chapter_pin(
+pub(crate) async fn delete_chapter_pin(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -537,8 +531,7 @@ pub struct ChapterAlignJson {
         (status = 500, description = "The job could not be queued.", body = ErrorMessage, example = json!({"error": "the library could not be changed"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_chapter_realign(
+pub(crate) async fn post_chapter_realign(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,

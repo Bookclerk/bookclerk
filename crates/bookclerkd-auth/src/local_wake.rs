@@ -62,8 +62,7 @@ use crate::auth::{
         (status = 429, description = "Too many failed attempts from this client; retry after `Retry-After` seconds.", body = crate::auth::LoginThrottled, headers(("Retry-After" = u64, description = "Seconds to wait before retrying.")), example = json!({"error": "too_many_requests", "message": "Too many failed login attempts. Try again in 45 seconds.", "status": 429, "retry_after_secs": 45})),
     ),
 )]
-#[doc(hidden)]
-pub async fn post_local_wake(
+pub(crate) async fn post_local_wake(
     State(state): State<Arc<AppState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     ClientIp(client_key): ClientIp,

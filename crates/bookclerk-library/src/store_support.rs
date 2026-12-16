@@ -15,7 +15,34 @@
 //! - [`window_snapshot`]: the cached merge of linked libraries' books.
 
 pub mod artifacts;
-pub mod batch;
+pub mod batch {
+    //! Canonical SQL batches for control-plane writes.
+    //!
+    //! The statement builders live in `bookclerk_library_schema::batch`; this
+    //! module re-exports them beside the store entry point.
+
+    use bookclerk_plugin_abi::{ExecuteReply, ExecuteRequest};
+
+    pub use bookclerk_library_schema::batch::*;
+
+    use crate::error::Result;
+    use crate::store::LibraryStore;
+
+    /// Runs one host-authored canonical batch as a single transaction.
+    ///
+    /// Production stores send the stamped envelope through [`crate::TypedAtomicExec`].
+    /// In-process tests execute it on the opened connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when typecheck, transport, or the engine rejects the batch.
+    pub async fn execute_host_batch(
+        store: &LibraryStore,
+        req: ExecuteRequest,
+    ) -> Result<ExecuteReply> {
+        store.execute_host_batch(req).await
+    }
+}
 pub mod json;
 pub mod leases;
 pub mod live;

@@ -1,8 +1,9 @@
 //! `bookclerkd-auth`: the daemon's sign-in, sessions and accounts.
 //!
-//! What belongs here: who signs in and how: operator and portal login, passkeys and TOTP, OIDC (as provider and relying party), recovery, password reset, profiles, account mail, unsubscribe, master-key recovery, admin controls and notification settings. The router
-//! that mounts these handlers is the daemon's (`bookclerkd`), so the tests
-//! that drive a request through it live there too.
+//! What belongs here: who signs in and how: operator and portal login, passkeys and TOTP, OIDC (as provider and relying party), recovery, password reset, profiles, account mail, unsubscribe, master-key recovery, admin controls and notification settings. It registers its own
+//! routes (`routes::route_groups`); the router that mounts them is the
+//! daemon's (`bookclerkd`), so the tests that drive a request through it
+//! live there too.
 //!
 //! It may depend on `bookclerkd-core` (the daemon crates before it in the order
 //! `docs/internals/architecture.md` gives under *Daemon crates*), never on
@@ -35,6 +36,7 @@ pub mod password_reset;
 pub mod profile;
 pub mod recovery;
 pub mod recovery_codes;
+pub mod routes;
 pub mod totp;
 pub mod unsubscribe;
 

@@ -95,6 +95,7 @@ or PostgreSQL 16+
 | Branch-node protocol | `bookclerk-node-proto` (node socket frames, handshake signatures, key checks) |
 | Branch-node client | `bookclerk-node-client` (enrollment, pinned owner socket, claimed work, write-back, wakes, resume) |
 | Library DB | `bookclerk-library` (SeaORM plugins + rusqlite store) |
+| Library schema | `bookclerk-library-schema` (host schema and migrations, entities, the canonical SQL plans and named atomic operations, the backup format; works on a bare connection, below the store, which re-exports it at the old `bookclerk_library` paths) |
 | Control plane | `bookclerk-control-plane` (identity, enrollment, branches and links, deployments, configuration and the planners above the store; depends on `bookclerk-library`, never the reverse) |
 | Search | `bookclerk-search` |
 | Discovery / recommendations | `bookclerk-discover` (via registered `ContentSource` catalog APIs) |
@@ -134,6 +135,27 @@ bookclerkd-core < bookclerkd-auth < bookclerkd-works < bookclerkd-media
 Moved code keeps its paths: `bookclerkd-core` names its modules after the daemon
 modules they came from, and the daemon module re-exports them
 (`pub use bookclerkd_core::jobs::*;`), so callers still write `crate::jobs::admit`.
+
+Each crate registers its own routes. Its `routes::route_groups` returns its
+handlers grouped by who may call them (an `Access` such as `OperatorOrUser`),
+and the daemon's `api::route_groups` collects its own groups and every feature
+crate's in one list.
+
+Two consumers read that list. `api::router` wraps each group in the auth layer
+its access names (`api::guarded`), and the OpenAPI builder reads the same
+groups, plus the node API's and a few other public routes, through
+`api::documented_groups`, so the document and the router cannot disagree about
+a route's access.
+
+The composition order is fixed (by access, then core, auth, works, media, link,
+node) because the document lists paths in registration order. The groups that
+single modules register (OIDC, passkeys, TOTP, recovery, the player and the
+like, each crate's `routes::module_route_groups`) come last.
+
+The `router` test target's `route_access` test compares every route's access
+with a committed snapshot (`crates/bookclerkd/tests/router/route_access.txt`),
+so a route that moves to a looser group shows up as a reviewed diff;
+`UPDATE_ROUTE_ACCESS=1` rewrites it.
 
 Where core code must start something only the daemon can do, it calls
 through `bookclerkd_core::hooks::DaemonHooks`, which the daemon installs on
@@ -182,6 +204,18 @@ reach into hidden public ones (the `test_visible_mod!` list in `lib.rs`) and
 turns on the test hooks they set, gated like the daemon's on
 `cfg(any(test, feature = "test-support"))`. A test that needs a private field
 or a type no module path reaches stays in the library's unit tests.
+
+The schema layer lives one crate lower, in `bookclerk-library-schema`:
+migrations, host schema, entities, the SQL plans, named atomic operations,
+backups and the record types and statement builders they need (live-topic
+bumps, lease rows, the plugin database registry). It depends on the ABI and
+the database executor only and never names the store; `bookclerk-library`
+depends on it and re-exports each module and item at its old path, so
+dependents keep writing `bookclerk_library::migrations` and so on. Its
+`test-support` feature follows the library's. Schema tests that need the
+store or its domain types (the schema check-constraint tests, the
+column-read tests) run in the library's `tests/schema` target; the rest stay
+in the schema crate.
 
 ## Files directory layout
 

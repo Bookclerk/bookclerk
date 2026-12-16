@@ -10,7 +10,7 @@ pub use bookclerk_library::sql_plan::*;
 use bookclerk_plugin_abi::{
     encoded_execute_request_bytes, DbCapabilities, ExecuteRequest, LimitExceeded, TypedDbStatement,
 };
-use exec::{execute_sql_on, execute_typed_on_open};
+use exec::execute_typed_on_open;
 use guest_receipt::{unwrap_guest_typed_reply, wrap_guest_typed_request};
 
 /// The library's `named` module, re-exported with its tests beside it.

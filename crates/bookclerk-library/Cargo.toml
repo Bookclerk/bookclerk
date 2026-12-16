@@ -13,7 +13,12 @@ authors.workspace = true
 # conformance vector runners, the in-process SQLite atomic backend and the
 # capability-profile store (`test_support`). Never enabled by product
 # binaries.
-test-support = ["bookclerk-db-exec/test-support", "bookclerk-secrets/test-support", "dep:tempfile"]
+test-support = [
+    "bookclerk-db-exec/test-support",
+    "bookclerk-library-schema/test-support",
+    "bookclerk-secrets/test-support",
+    "dep:tempfile",
+]
 
 [dependencies]
 anyhow.workspace = true
@@ -24,6 +29,7 @@ bookclerk-config.workspace = true
 bookclerk-keystore.workspace = true
 bookclerk-secrets.workspace = true
 bookclerk-db-exec.workspace = true
+bookclerk-library-schema.workspace = true
 bookclerk-genres.workspace = true
 bookclerk-node-proto.workspace = true
 bookclerk-plugin-abi = { workspace = true, features = ["host"] }

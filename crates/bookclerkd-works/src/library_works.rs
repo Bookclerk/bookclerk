@@ -1290,8 +1290,7 @@ pub async fn search_page(
         (status = 503, description = "A search (`q`) arrived before the node's works search index was first built; that answer carries no `Retry-After`.", body = ErrorMessage, headers(("Retry-After" = u64, description = "Seconds to wait before asking again; sent only when the sign-in could not be checked.")), example = json!({"error": "the search index is being built; try again shortly"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_works(
+pub(crate) async fn list_works(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<WorksQuery>,
@@ -1493,8 +1492,7 @@ pub(crate) async fn summaries(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_work(
+pub(crate) async fn get_work(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1690,8 +1688,7 @@ fn tags_edit(
         (status = 500, description = "The state could not be written.", body = ErrorMessage, example = json!({"error": "the state could not be written"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn put_work_state(
+pub(crate) async fn put_work_state(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -1922,8 +1919,7 @@ fn facet_cursor_key(token: &str) -> Option<String> {
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_facet_values(
+pub(crate) async fn list_facet_values(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(facet): AxumPath<WorkFacetParam>,
@@ -1985,8 +1981,7 @@ pub async fn list_facet_values(
         (status = 500, description = "The library or the cover could not be read.", body = ErrorMessage, examples(("library" = (summary = "The library could not be read", value = json!({"error": "the library could not be read"}))), ("cover" = (summary = "The cover is there but could not be read", value = json!({"error": "the cover could not be read"}))))),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_edition_cover(
+pub(crate) async fn get_edition_cover(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,

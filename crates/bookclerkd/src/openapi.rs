@@ -1754,6 +1754,59 @@ mod tests {
         }
     }
 
+    /// The keys of a document's `paths` object, in the order the text lists
+    /// them.
+    ///
+    /// `serde_json::Value` sorts object keys in this build, so a comparison of
+    /// values cannot see path order; the rendered reference follows it.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The document's JSON text.
+    ///
+    /// # Returns
+    ///
+    /// The paths in document order, empty when the text does not parse.
+    fn path_order(text: &str) -> Vec<String> {
+        /// The keys of a JSON object, in order, with their values skipped.
+        #[derive(Default)]
+        struct Keys(Vec<String>);
+        impl<'de> serde::Deserialize<'de> for Keys {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                /// Collects the keys of one object.
+                struct Visit;
+                impl<'de> serde::de::Visitor<'de> for Visit {
+                    type Value = Keys;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("an object")
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Keys, A::Error> {
+                        let mut keys = Vec::new();
+                        while let Some(key) = map.next_key::<String>()? {
+                            map.next_value::<serde::de::IgnoredAny>()?;
+                            keys.push(key);
+                        }
+                        Ok(Keys(keys))
+                    }
+                }
+                d.deserialize_map(Visit)
+            }
+        }
+        /// The one member read.
+        #[derive(serde::Deserialize)]
+        struct Doc {
+            /// The `paths` object's keys.
+            #[serde(default)]
+            paths: Keys,
+        }
+        serde_json::from_str::<Doc>(text)
+            .map(|doc| doc.paths.0)
+            .unwrap_or_default()
+    }
+
     /// `crates/bookclerkd/openapi.json` matches the code, so reviewers see
     /// API changes in the diff and the docs pipeline renders the real API.
     #[test]
@@ -1775,6 +1828,14 @@ mod tests {
              `cargo run -p bookclerkd -- --print-openapi > crates/bookclerkd/openapi.json`",
             path.display()
         );
+        // The rendered reference lists operations in path order.
+        assert_eq!(
+            path_order(&committed),
+            path_order(&current),
+            "{} lists its paths in another order; regenerate it with \
+             `cargo run -p bookclerkd -- --print-openapi > crates/bookclerkd/openapi.json`",
+            path.display()
+        );
     }
 
     /// `crates/bookclerkd/openapi-3.0.json` matches the code too.
@@ -1793,6 +1854,14 @@ mod tests {
         assert!(
             without_version(&committed) == without_version(&current),
             "{} is stale; regenerate it with \
+             `cargo run -p bookclerkd -- --print-openapi 3.0 > crates/bookclerkd/openapi-3.0.json`",
+            path.display()
+        );
+        // The rendered reference lists operations in path order.
+        assert_eq!(
+            path_order(&committed),
+            path_order(&current),
+            "{} lists its paths in another order; regenerate it with \
              `cargo run -p bookclerkd -- --print-openapi 3.0 > crates/bookclerkd/openapi-3.0.json`",
             path.display()
         );

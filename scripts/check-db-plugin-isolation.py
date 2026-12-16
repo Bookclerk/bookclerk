@@ -29,6 +29,8 @@ FORBIDDEN_IMPORTS = (
     re.compile(r"use\s+bookclerk_library::entities"),
     re.compile(r"bookclerk_library::sql_plan"),
     re.compile(r"bookclerk_library::migrations"),
+    # The schema crate under the store: entities, SQL plans and migrations.
+    re.compile(r"\bbookclerk_library_schema\b"),
     re.compile(r"\bDbAtomicParams\b"),
     re.compile(r"\batomic_status\b"),
     # Host semantic frontend — adapters must not rerun it.
@@ -77,6 +79,7 @@ LIBRARY_ISOLATION_PACKAGES = (
 
 FORBIDDEN_PRODUCTION_DEPS = (
     "bookclerk-library",
+    "bookclerk-library-schema",
     "bookclerk-secrets",
 )
 
@@ -113,10 +116,11 @@ def check_cargo_metadata() -> list[str]:
                 f"{pkg['name']}: default features enable host-helpers "
                 "(production `cargo build -p` would compile bookclerk-library)"
             )
-        if "bookclerk-library" in default_enabled:
-            hits.append(
-                f"{pkg['name']}: default/release feature graph depends on bookclerk-library"
-            )
+        for forbidden in FORBIDDEN_PRODUCTION_DEPS:
+            if forbidden in default_enabled:
+                hits.append(
+                    f"{pkg['name']}: default/release feature graph depends on {forbidden}"
+                )
         for dep in pkg.get("dependencies", []):
             dep_name = dep.get("name")
             if dep_name not in FORBIDDEN_PRODUCTION_DEPS:
@@ -256,6 +260,7 @@ def check_file(path: Path) -> list[str]:
 # Host domain/planner crates must not read bootstrap-only engine identity.
 LIBRARY_BOOTSTRAP_GLOBS = (
     "crates/bookclerk-library/src/**/*.rs",
+    "crates/bookclerk-library-schema/src/**/*.rs",
     "crates/bookclerk-secrets/src/**/*.rs",
     "crates/bookclerk-control-plane/src/**/*.rs",
 )
@@ -283,6 +288,7 @@ FORBIDDEN_UNPREFIXED_BOOKKEEPING = (
 )
 UNPREFIXED_BOOKKEEPING_GLOBS = (
     "crates/bookclerk-library/src/**/*.rs",
+    "crates/bookclerk-library-schema/src/**/*.rs",
     "crates/bookclerk-secrets/src/**/*.rs",
     "crates/bookclerk-control-plane/src/**/*.rs",
     "crates/bookclerk-db-exec/src/**/*.rs",
@@ -443,6 +449,7 @@ SCHEMA_SPLIT_GLOBS = (
     "crates/bookclerk-plugins/optional/database-*/src/**/*.rs",
     "crates/bookclerk-plugin-sdk/src/database_adapter/**/*.rs",
     "crates/bookclerk-library/src/**/*.rs",
+    "crates/bookclerk-library-schema/src/**/*.rs",
     "crates/bookclerk-secrets/src/**/*.rs",
     "crates/bookclerk-control-plane/src/**/*.rs",
     "crates/bookclerk-db-exec/src/**/*.rs",
@@ -457,6 +464,7 @@ SPLIT_SEMI = re.compile(r"""\.split\(\s*(['"]);\1\s*\)""")
 
 SQLITE_FALLBACK_GLOBS = (
     "crates/bookclerk-library/src/**/*.rs",
+    "crates/bookclerk-library-schema/src/**/*.rs",
     "crates/bookclerk-secrets/src/**/*.rs",
     "crates/bookclerk-control-plane/src/**/*.rs",
     "crates/bookclerk-plugin-host/src/**/*.rs",

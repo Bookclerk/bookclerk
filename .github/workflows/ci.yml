@@ -257,6 +257,7 @@ jobs:
           "$PY" scripts/tests/test_rustdoc_markdown.py
           "$PY" scripts/tests/test_python_api_markdown.py
           "$PY" scripts/tests/test_openapi_markdown.py
+          "$PY" scripts/tests/test_openapi_path_order.py
           "$PY" scripts/tests/test_docs_publish.py
           "$PY" scripts/tests/test_diagnostics_plan.py
           "$PY" scripts/tests/test_holding_issue.py

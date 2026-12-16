@@ -23,6 +23,7 @@ members = [
     "crates/bookclerk-keystore",
     "crates/bookclerk-libav",
     "crates/bookclerk-library",
+    "crates/bookclerk-library-schema",
     "crates/bookclerk-media",
     "crates/bookclerk-media-worker",
     "crates/bookclerk-migrate",
@@ -153,6 +154,7 @@ bookclerk-libav = { path = "crates/bookclerk-libav" }
 bookclerk-media = { path = "crates/bookclerk-media" }
 bookclerk-storage = { path = "crates/bookclerk-storage" }
 bookclerk-library = { path = "crates/bookclerk-library" }
+bookclerk-library-schema = { path = "crates/bookclerk-library-schema" }
 bookclerk-control-plane = { path = "crates/bookclerk-control-plane" }
 bookclerk-source = { path = "crates/bookclerk-source" }
 bookclerk-storefront = { path = "crates/bookclerk-storefront" }

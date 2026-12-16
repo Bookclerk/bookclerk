@@ -368,8 +368,7 @@ pub(crate) async fn require_visible_work(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn get_meaning_status(
+pub(crate) async fn get_meaning_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<MeaningStatus>, WorksError> {
     let library = state.library_snapshot().await;
@@ -398,8 +397,7 @@ pub async fn get_meaning_status(
         (status = 500, description = "The library could not be read.", body = ErrorMessage, example = json!({"error": "the library could not be read"})),
     ),
 )]
-#[doc(hidden)]
-pub async fn list_similar_works(
+pub(crate) async fn list_similar_works(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
