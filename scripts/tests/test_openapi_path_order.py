@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import sys
 import unittest
 from pathlib import Path
@@ -84,8 +86,11 @@ class CompareTests(unittest.TestCase):
 class MainTests(unittest.TestCase):
     """The command line."""
 
-    def test_wrong_arguments_exit_2(self) -> None:
-        self.assertEqual(opo.main([]), 2)
+    def test_wrong_arguments_exit_2_with_usage(self) -> None:
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(opo.main([]), 2)
+        self.assertEqual(stderr.getvalue().strip(), opo.USAGE)
 
 
 if __name__ == "__main__":

@@ -97,6 +97,10 @@ def compare(before: dict[str, Any], after: dict[str, Any]) -> tuple[list[str], l
     return problems, reordered
 
 
+#: The command line, printed when the arguments are wrong.
+USAGE = "Usage: python3 scripts/openapi_path_order.py BEFORE.json AFTER.json"
+
+
 def main(argv: list[str]) -> int:
     """Run the check on two files.
 
@@ -107,7 +111,7 @@ def main(argv: list[str]) -> int:
         The exit status.
     """
     if len(argv) != 2:
-        print(__doc__.strip().split("\n\n")[2], file=sys.stderr)
+        print(USAGE, file=sys.stderr)
         return 2
     before, after = (json.loads(Path(name).read_text(encoding="utf-8")) for name in argv)
     problems, reordered = compare(before, after)
