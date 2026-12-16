@@ -394,6 +394,22 @@ const okEditions = <R>(value: unknown): R => {
   return okPass<R>(value);
 };
 /**
+ * Passes a metadata provider's `passages` return through as
+ * `MetadataPassages`, refusing one without a `passages` list: a missing list
+ * would read as a provider that found nothing.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the passages.
+ * @throws {PluginError} `internal` when `value` has no `passages` list.
+ */
+const okPassages = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { passages?: unknown };
+  if (!Array.isArray(v.passages)) {
+    throw PluginError.fromWire("internal", "passages must return an object with a passages list");
+  }
+  return okPass<R>(value);
+};
+/**
  * Wraps a model plugin's `models` return as `AiModelList`. The Rust client
  * checks every model.
  *
@@ -557,13 +573,13 @@ const okObservabilityOutcome = (value: unknown) => {
  * Spec for one observability signal handler: the batch goes to the author
  * as the only argument.
  *
- * @param method - `logs`, `traces` or `metrics`.
+ * @param method - `logs`, `traces`, `metrics`, `dataPoints` or `tail`.
  * @param params - The method's params codec.
  * @param results - The method's results codec.
  * @returns The method's invoke spec.
  */
 function observabilitySpec<P extends { batch: unknown }>(
-  method: "logs" | "traces" | "metrics" | "dataPoints",
+  method: "logs" | "traces" | "metrics" | "dataPoints" | "tail",
   params: W.StructCodec<P>,
   results: W.StructCodec<{ result: W.ObservabilityDestinationLogsResults["result"] }>,
 ): AnySpec {
@@ -1526,6 +1542,13 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.MetadataProviderEditionsResultsCodec,
       okEditions,
     ),
+    passages: withParams(
+      "metadata",
+      "passages",
+      W.MetadataProviderPassagesParamsCodec,
+      W.MetadataProviderPassagesResultsCodec,
+      okPassages,
+    ),
   },
   MediaDownloader: {
     health: withoutParams(
@@ -1641,6 +1664,11 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       "dataPoints",
       W.ObservabilityDestinationDataPointsParamsCodec,
       W.ObservabilityDestinationDataPointsResultsCodec,
+    ),
+    tail: observabilitySpec(
+      "tail",
+      W.ObservabilityDestinationTailParamsCodec,
+      W.ObservabilityDestinationTailResultsCodec,
     ),
     query: spec<
       W.ObservabilityDestinationQueryParams,

@@ -1064,6 +1064,24 @@ export interface ObservabilityDestinationDataPointsResults {
 }
 
 /**
+ * Params envelope of `ObservabilityDestination.tail`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationTailParams {
+  batch: T.ObservabilityBatch;
+}
+
+/**
+ * Results envelope of `ObservabilityDestination.tail`.
+ *
+ * @internal
+ */
+export interface ObservabilityDestinationTailResults {
+  result: T.ObservabilityReply;
+}
+
+/**
  * Params envelope of `Webhooks.url`.
  *
  * @internal
@@ -1823,6 +1841,24 @@ export interface MetadataProviderEditionsParams {
  */
 export interface MetadataProviderEditionsResults {
   result: T.MetadataEditionsReply;
+}
+
+/**
+ * Params envelope of `MetadataProvider.passages`.
+ *
+ * @internal
+ */
+export interface MetadataProviderPassagesParams {
+  params: T.MetadataPassagesParams;
+}
+
+/**
+ * Results envelope of `MetadataProvider.passages`.
+ *
+ * @internal
+ */
+export interface MetadataProviderPassagesResults {
+  result: T.MetadataPassagesReply;
 }
 
 /**
@@ -6870,13 +6906,13 @@ export const SeriesEntryCodec: StructCodec<T.SeriesEntry> = {
 };
 
 /**
- * Wire codec for `ScanBook` (3 data words, 14 pointers).
+ * Wire codec for `ScanBook` (3 data words, 15 pointers).
  *
  * @internal
  */
 export const ScanBookCodec: StructCodec<T.ScanBook> = {
   dataWords: 3,
-  pointerCount: 14,
+  pointerCount: 15,
   write(s, v, caps) {
     s.setText(0, v.accountId ?? "");
     s.setText(1, v.productId ?? "");
@@ -6938,6 +6974,9 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
       }
     }
     s.setUint16(8, ord(A.EXPLICITNESSS, v.explicitness ?? A.EXPLICITNESSS[0]!, "Explicitness"));
+    if (v.description !== undefined) {
+      s.setText(14, v.description ?? "");
+    }
   },
   read(s, caps) {
     const out: T.ScanBook = {
@@ -6986,6 +7025,10 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
     if (!(purchasedAtValue === "")) {
       out.purchasedAt = purchasedAtValue;
     }
+    const descriptionValue = s.getText(14);
+    if (!(descriptionValue === "")) {
+      out.description = descriptionValue;
+    }
     return out;
   },
 };
@@ -7001,7 +7044,7 @@ export const ScanPageCodec: StructCodec<T.ScanPage> = {
   write(s, v, caps) {
     {
       const list = v.books ?? [];
-      const items = s.initStructList(0, list.length, 3, 14);
+      const items = s.initStructList(0, list.length, 3, 15);
       for (let i = 0; i < items.length; i++) {
         ScanBookCodec.write(items[i]!, list[i]!, caps);
       }
@@ -7017,7 +7060,7 @@ export const ScanPageCodec: StructCodec<T.ScanPage> = {
   },
   read(s, caps) {
     const out: T.ScanPage = {
-      books: s.getStructList(0, 3, 14).map((item) => ScanBookCodec.read(item, caps)),
+      books: s.getStructList(0, 3, 15).map((item) => ScanBookCodec.read(item, caps)),
       removed: s.getTextList(1),
       nextCursor: s.getText(2),
       syncToken: s.getText(3),
@@ -10387,6 +10430,127 @@ export const MetadataEditionsReplyCodec: StructCodec<T.MetadataEditionsReply> = 
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
         throw unknownUnion("MetadataEditionsReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `MetadataPassagesParams` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const MetadataPassagesParamsCodec: StructCodec<T.MetadataPassagesParams> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.identifiers ?? [];
+      const items = s.initStructList(0, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setTextList(1, v.languages ?? []);
+  },
+  read(s, caps) {
+    return {
+      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      languages: s.getTextList(1),
+    };
+  },
+};
+
+/**
+ * Wire codec for `MetadataPassage` (1 data words, 6 pointers).
+ *
+ * @internal
+ */
+export const MetadataPassageCodec: StructCodec<T.MetadataPassage> = {
+  dataWords: 1,
+  pointerCount: 6,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(A.PASSAGE_KINDS, v.kind ?? A.PASSAGE_KINDS[0]!, "PassageKind"));
+    s.setText(0, v.language ?? "");
+    s.setText(1, v.text ?? "");
+    s.setText(2, v.sourceUrl ?? "");
+    s.setText(3, v.revision ?? "");
+    s.setText(4, v.licence ?? "");
+    s.setText(5, v.title ?? "");
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      kind: fromOrd(A.PASSAGE_KINDS, s.getUint16(0), "PassageKind"),
+      language: s.getText(0),
+      text: s.getText(1),
+      sourceUrl: s.getText(2),
+      revision: s.getText(3),
+      licence: s.getText(4),
+      title: s.getText(5),
+    };
+  },
+};
+
+/**
+ * Wire codec for `MetadataPassages` (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataPassagesCodec: StructCodec<T.MetadataPassages> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    {
+      const list = v.passages ?? [];
+      const items = s.initStructList(0, list.length, 1, 6);
+      for (let i = 0; i < items.length; i++) {
+        MetadataPassageCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      passages: s.getStructList(0, 1, 6).map((item) => MetadataPassageCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `MetadataPassagesReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataPassagesReplyCodec: StructCodec<T.MetadataPassagesReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          MetadataPassagesCodec.write(s.initStruct(0, 0, 1), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("MetadataPassagesReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: MetadataPassagesCodec.read(s.getStruct(0, 0, 1), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("MetadataPassagesReply", disc);
     }
   },
 };
@@ -17636,6 +17800,46 @@ export const ObservabilityDestinationDataPointsResultsCodec: StructCodec<Observa
 };
 
 /**
+ * Wire codec for the `ObservabilityDestination.tail` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationTailParamsCodec: StructCodec<ObservabilityDestinationTailParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ObservabilityDestination.tail` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ObservabilityDestinationTailResultsCodec: StructCodec<ObservabilityDestinationTailResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
  * Wire codec for the `Webhooks.url` params envelope (0 data words, 1 pointers).
  *
  * @internal
@@ -19351,6 +19555,46 @@ export const MetadataProviderEditionsResultsCodec: StructCodec<MetadataProviderE
   read(s, caps) {
     return {
       result: MetadataEditionsReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `MetadataProvider.passages` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataProviderPassagesParamsCodec: StructCodec<MetadataProviderPassagesParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      MetadataPassagesParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: MetadataPassagesParamsCodec.read(s.getStruct(0, 0, 2), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `MetadataProvider.passages` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const MetadataProviderPassagesResultsCodec: StructCodec<MetadataProviderPassagesResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      MetadataPassagesReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: MetadataPassagesReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

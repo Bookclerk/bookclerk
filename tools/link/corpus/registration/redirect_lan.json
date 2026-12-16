@@ -1,0 +1,1 @@
+{"provider":"hardcover","challenge":"Bi_s9WU_Rdm6pzMRYJfp2XTPExEeIefgEUL1sFt2h7M","scopes":["openid","offline_access","read:catalog","read:library","read:me","write:library","write:reviews"],"mode":"redirect","returnUrl":"http://192.168.1.20:8787/api/portal/sign-in/fedcba9876543210fedcba9876543210/callback"}

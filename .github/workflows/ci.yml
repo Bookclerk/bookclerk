@@ -118,6 +118,7 @@ jobs:
       check_collector_test: ${{ steps.resolve.outputs.check_collector_test }}
       check_demo_test: ${{ steps.resolve.outputs.check_demo_test }}
       check_catalog_test: ${{ steps.resolve.outputs.check_catalog_test }}
+      check_link_test: ${{ steps.resolve.outputs.check_link_test }}
       check_release: ${{ steps.resolve.outputs.check_release }}
       check_envelope: ${{ steps.resolve.outputs.check_envelope }}
       check_needs_cargo: ${{ steps.resolve.outputs.check_needs_cargo }}
@@ -472,12 +473,17 @@ jobs:
             crates/bookclerk-plugins/optional/metadata-audnexus/package-lock.json
             crates/bookclerk-plugins/optional/metadata-files/package-lock.json
             crates/bookclerk-plugins/optional/metadata-openlibrary/package-lock.json
+            crates/bookclerk-plugins/optional/metadata-wikipedia/package-lock.json
             crates/bookclerk-plugins/optional/notifier-email/package-lock.json
             crates/bookclerk-plugins/optional/notifier-webhook/package-lock.json
             crates/bookclerk-plugins/optional/observability-azure-monitor/package-lock.json
             crates/bookclerk-plugins/optional/observability-cloudwatch/package-lock.json
+            crates/bookclerk-plugins/optional/observability-gelf/package-lock.json
             crates/bookclerk-plugins/optional/observability-google-cloud/package-lock.json
+            crates/bookclerk-plugins/optional/observability-loki/package-lock.json
             crates/bookclerk-plugins/optional/observability-otlp/package-lock.json
+            crates/bookclerk-plugins/optional/observability-splunk-hec/package-lock.json
+            crates/bookclerk-plugins/optional/observability-syslog/package-lock.json
             crates/bookclerk-plugins/optional/source-chirp/package-lock.json
             crates/bookclerk-plugins/optional/source-graphicaudio/package-lock.json
             crates/bookclerk-plugins/optional/source-libro/package-lock.json
@@ -1971,6 +1977,7 @@ jobs:
             tools/diagnostics-collector/package-lock.json
             tools/demo/package-lock.json
             tools/catalog/package-lock.json
+            tools/link/package-lock.json
 
       - name: Website tests
         if: needs.plan.outputs.check_site_test == 'true'
@@ -2022,8 +2029,16 @@ jobs:
           CI_WORKER_STARTUP: "1"
         run: python3 scripts/ci-exec.py run catalog_test
 
-      # One artifact for the Workers that ran: site/, collector/, demo/ and
-      # catalog/, each with its JUnit report. Failed tests still upload their
+      - name: Sign-in relay tests
+        if: needs.plan.outputs.check_link_test == 'true'
+        env:
+          CI_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          CI_BUNDLE_DIR: ${{ runner.temp }}/bundles
+          CI_WORKER_STARTUP: "1"
+        run: python3 scripts/ci-exec.py run link_test
+
+      # One artifact for the Workers that ran: site/, collector/, demo/,
+      # catalog/ and link/, each with its JUnit report. Failed tests still upload their
       # results.
       - name: Upload the Workers coverage reports
         if: ${{ !cancelled() && !inputs.private-head }}

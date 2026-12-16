@@ -57,9 +57,11 @@ pub mod net;
 pub mod otlp;
 mod pass_fd;
 pub mod protocol;
+pub mod records;
 pub mod resume;
 mod scan_page;
 pub mod sockets;
+pub mod tail;
 pub mod workerd;
 
 pub use bookclerk_plugin_abi::genre_labels;
@@ -144,24 +146,24 @@ pub use bookclerk_plugin_abi::{
     MetadataChapter, MetadataChapters, MetadataChaptersParams, MetadataEditionGroup,
     MetadataEditions, MetadataEditionsParams, MetadataField, MetadataFileParseParams,
     MetadataFileParsed, MetadataFileRecord, MetadataFileRenderParams, MetadataFileRendered,
-    MetadataFiles, MetadataFilesClient, MetadataLookupParams, MetadataProvider,
-    MetadataProviderClient, MetadataRecord, MetadataSearchParams, MoveManyPage, MoveManyRequest,
-    MoveManyTarget, MoveOptions, MoveResult, NamedBucketBinding, NamedKvBinding, NamedQueueBinding,
-    NeverCancel, NotificationAlertAction, NotificationAudience, NotificationField,
-    NotificationMessage, NotificationRaiser, NotificationRaiserClient, NotificationSeverity,
-    Notifier, NotifierClient, NotifyCheckOutcome, NotifyDeliverabilityAdvice,
-    NotifyDeliverabilityCheck, NotifyDeliverabilityParams, NotifyDeliverabilityReport,
-    NotifyDestination, NotifyDestinationKind, NotifyRaiseParams, NotifyRaised, NotifySendParams,
-    NotifySent, NotifyValidateParams, NotifyValidated, ObjectChange, ObjectChangeKind, ObjectInfo,
-    ObjectMetadata, Oidc, OidcClient, OidcClientTemplate, OpenedEntrypoints, PluginCli,
-    PluginCliClient, PluginClient, PluginDescribe, PluginError, PluginErrorCode, PluginEvent,
-    PluginMigration, PluginMigrationOp, PluginServer, PluginWorker, ProgressSink, PublishOk,
-    PutResult, QueryPage, QueueBatch, QueueConsumer, QueueConsumerClient, QueueMessage,
-    QueueProducer, QueueResult, QueueRetry, QueueSendMessage, QueueSendOk, ReadResult,
-    RemoteLibrary, RemoteLibraryClient, ScalarLimits, Source, SourceClient, SourceServer,
-    StagedUnitCommit, StatementResult, StreamCopyHandler, StreamCopySpec, SubscriptionChannel,
-    TypedDbStatement, WriteOptions, FEATURE_SCALAR_LIMITS, FEATURE_STORAGE_CHANGES,
-    FEATURE_STORAGE_CHECKED_WRITE, FEATURE_STORAGE_CONDITIONAL_WRITE,
+    MetadataFiles, MetadataFilesClient, MetadataLookupParams, MetadataPassage, MetadataPassages,
+    MetadataPassagesParams, MetadataProvider, MetadataProviderClient, MetadataRecord,
+    MetadataSearchParams, MoveManyPage, MoveManyRequest, MoveManyTarget, MoveOptions, MoveResult,
+    NamedBucketBinding, NamedKvBinding, NamedQueueBinding, NeverCancel, NotificationAlertAction,
+    NotificationAudience, NotificationField, NotificationMessage, NotificationRaiser,
+    NotificationRaiserClient, NotificationSeverity, Notifier, NotifierClient, NotifyCheckOutcome,
+    NotifyDeliverabilityAdvice, NotifyDeliverabilityCheck, NotifyDeliverabilityParams,
+    NotifyDeliverabilityReport, NotifyDestination, NotifyDestinationKind, NotifyRaiseParams,
+    NotifyRaised, NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated,
+    ObjectChange, ObjectChangeKind, ObjectInfo, ObjectMetadata, Oidc, OidcClient,
+    OidcClientTemplate, OpenedEntrypoints, PassageKind, PluginCli, PluginCliClient, PluginClient,
+    PluginDescribe, PluginError, PluginErrorCode, PluginEvent, PluginMigration, PluginMigrationOp,
+    PluginServer, PluginWorker, ProgressSink, PublishOk, PutResult, QueryPage, QueueBatch,
+    QueueConsumer, QueueConsumerClient, QueueMessage, QueueProducer, QueueResult, QueueRetry,
+    QueueSendMessage, QueueSendOk, ReadResult, RemoteLibrary, RemoteLibraryClient, ScalarLimits,
+    Source, SourceClient, SourceServer, StagedUnitCommit, StatementResult, StreamCopyHandler,
+    StreamCopySpec, SubscriptionChannel, TypedDbStatement, WriteOptions, FEATURE_SCALAR_LIMITS,
+    FEATURE_STORAGE_CHANGES, FEATURE_STORAGE_CHECKED_WRITE, FEATURE_STORAGE_CONDITIONAL_WRITE,
     FEATURE_STORAGE_CONDITIONED_MOVE, FEATURE_STORAGE_COPY, FEATURE_STORAGE_DELETE_IF_MATCH,
     FEATURE_STORAGE_DELETE_MANY, FEATURE_STORAGE_HEAD_MANY, FEATURE_STORAGE_MOVE,
     FEATURE_STORAGE_MOVE_MANY, FEATURE_STORAGE_TRANSLATE_KEYS, FEATURE_STREAMS, MAX_BATCH_KEYS,

@@ -528,6 +528,24 @@ export const MAX_METADATA_GROUP_EDITIONS = 64 as const;
  */
 export const MAX_METADATA_GROUP_IDENTIFIERS = 512 as const;
 
+/**
+ * Most identifiers one `MetadataProvider.passages` call sends: the identifiers
+ * of one work's editions and of the work itself.
+ */
+export const MAX_PASSAGE_IDS = 64 as const;
+
+/** Most language tags one `MetadataProvider.passages` call asks for. */
+export const MAX_PASSAGE_LANGUAGES = 8 as const;
+
+/** Most passages one `MetadataProvider.passages` reply carries. */
+export const MAX_PASSAGES = 8 as const;
+
+/** Longest passage text, in UTF-8 bytes. */
+export const MAX_PASSAGE_BYTES = 65536 as const;
+
+/** Longest `MetadataPassage.sourceUrl`, `title` or `revision`, in UTF-8 bytes. */
+export const MAX_PASSAGE_FIELD_BYTES = 2048 as const;
+
 /** Maximum already-separated operations in one plugin-owned migration. */
 export const MAX_PLUGIN_MIGRATION_OPS = 256 as const;
 
@@ -849,6 +867,16 @@ export const INVOCATION_PURPOSES = ["serve", "provision"] as const;
 export type InvocationPurpose = (typeof INVOCATION_PURPOSES)[number];
 
 /**
+ * What a passage tells about its work.
+ *
+ * Ordinal-ordered `PassageKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const PASSAGE_KINDS = ["unspecified", "plot"] as const;
+
+/** Union of `PASSAGE_KINDS` wire names. */
+export type PassageKind = (typeof PASSAGE_KINDS)[number];
+
+/**
  * The kind of public media `MediaDownloader.downloadMedia` downloads.
  *
  * Ordinal-ordered `RemoteMedia` wire names (index = Cap'n Proto ordinal).
@@ -960,7 +988,7 @@ export type ProvisionGrantKind = (typeof PROVISION_GRANT_KINDS)[number];
  *
  * Ordinal-ordered `ObservabilitySignal` wire names (index = Cap'n Proto ordinal).
  */
-export const OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints"] as const;
+export const OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints", "tail"] as const;
 
 /** Union of `OBSERVABILITY_SIGNALS` wire names. */
 export type ObservabilitySignal = (typeof OBSERVABILITY_SIGNALS)[number];
@@ -970,7 +998,7 @@ export type ObservabilitySignal = (typeof OBSERVABILITY_SIGNALS)[number];
  *
  * Ordinal-ordered `ObservabilityEncoding` wire names (index = Cap'n Proto ordinal).
  */
-export const OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf"] as const;
+export const OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf", "records"] as const;
 
 /** Union of `OBSERVABILITY_ENCODINGS` wire names. */
 export type ObservabilityEncoding = (typeof OBSERVABILITY_ENCODINGS)[number];

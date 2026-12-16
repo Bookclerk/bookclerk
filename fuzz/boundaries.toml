@@ -224,6 +224,13 @@ input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.metadata_passages_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "One MetadataProvider.passages reply: a bounded number of passages, each with a set kind, a language tag among those asked, bounded plain text, an https source URL, a bounded revision, an SPDX-style licence and a bounded title"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]
+
 [targets.feed_reply]
 crate = "bookclerk-plugin-abi"
 boundary = "One ContentSource.listFeeds / readFeed reply: few enough feeds with unique valid ids and bounded text, codes and https attribution links; no more entries than the page asked for, ranks from 1 in order, a YYYY-MM-DD list date and a bounded next cursor that moves on"
@@ -314,6 +321,13 @@ boundary = "An OTLP/HTTP receiver's answer to an observability destination: stat
 input_from = "peer"
 side = "guest"
 artifacts = ["bookclerk"]
+
+[targets.content_coding]
+crate = "bookclerk-plugin-sdk"
+boundary = "A compressed HTTP answer a native plugin's socket-proxy client decodes as it streams in: the coding and the gzip, zlib or brotli body"
+input_from = "peer"
+side = "guest"
+artifacts = ["bookclerk", "rust-sdk"]
 
 [targets.notify_raise]
 crate = "bookclerk-plugin-abi"

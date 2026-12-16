@@ -31,6 +31,7 @@ mod library_copy;
 mod linked;
 mod listening;
 mod metadata_enrich;
+mod passages;
 mod pool;
 mod precompute;
 mod purchase;
@@ -75,8 +76,8 @@ pub use embed::{
     open_embedder, prune_vectors, serving_space, stand_in_space, text_for_wished_work,
     text_for_work, text_hash, text_vectors, vector_to_bytes, EmbedFields, EmbedPass, Embedder,
     HashEmbedder, KindPlan, SharedEmbedder, VectorSource, WishText, EMBED_PAGE_WORKS,
-    EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1, OLD_SPACE_MAX_AGE,
-    TEXT_VECTOR_MAX_AGE,
+    EMBED_TEXT_FORMAT, LOCAL_HASH_DIMENSIONS, MODEL_LOCAL_HASH_V1, NARRATIVE_WEIGHT,
+    OLD_SPACE_MAX_AGE, TEXT_VECTOR_MAX_AGE,
 };
 pub use entity_pages::{listing_cards, missing_price, work_cards, MissingPrice};
 pub use error::DiscoverError;
@@ -92,6 +93,7 @@ pub use metadata_enrich::{
     enrich_books_from_metadata, MetadataEnrichOptions, DEFAULT_MAX_REQUESTS_PER_RUN,
     METADATA_ENRICH_SOURCE_PREFIX,
 };
+pub use passages::{look_up_due_passages, passage_languages, PassageBatch, PASSAGE_BATCH_WORKS};
 pub use precompute::{
     drop_hidden_seed_shelves, feed_standing, fetch_allocated_subject_candidates,
     fetch_subject_candidates, household_blend_weight, load_subject_taste, rank_subject_feed,

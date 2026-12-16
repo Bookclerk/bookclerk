@@ -1,6 +1,7 @@
 import type {
   AcquireStatus,
   WorkDetail,
+  EditionIdentifier,
   WorkState,
   BranchAvailability,
   PurchaseHint,
@@ -208,8 +209,10 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     return null;
   };
   const listings = editions.flatMap((e) => e.listings);
-  const isAsin = (id: string) => /^B0[0-9A-Z]{8}$/i.test(id);
-  const isIsbn = (id: string) => /^(97[89])?\d{9}[\dXx]$/.test(id.replace(/-/g, ""));
+  // A product id says nothing of its scheme: an Audible ASIN can be ten
+  // digits, like an ISBN-10. Only the stored identifiers name them.
+  const identifier = (scheme: EditionIdentifier["scheme"]) =>
+    first((e) => e.identifiers?.find((id) => id.scheme === scheme)?.value);
   const abridgement = first((e) => (e.abridgement === "unknown" ? null : e.abridgement));
   const listing = listings[0];
   return {
@@ -218,8 +221,8 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     authors: work.authors.length > 0 ? work.authors.join(", ") : null,
     series: work.series,
     series_index: work.series_position,
-    asin: listings.find((l) => isAsin(l.product_id))?.product_id ?? null,
-    isbn: listings.find((l) => isIsbn(l.product_id))?.product_id ?? null,
+    asin: identifier("asin"),
+    isbn: identifier("isbn"),
     cover_path: first((e) => e.cover_path),
     library_edition_id: first((e) => (e.acquire_status === "acquired" ? e.id : null)),
     work_id: work.id,

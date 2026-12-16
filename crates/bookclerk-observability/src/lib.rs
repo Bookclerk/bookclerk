@@ -27,8 +27,10 @@ pub mod pipeline;
 pub mod plan;
 pub mod query_tables;
 pub mod record;
+pub mod records;
 pub mod sampling;
 pub mod settings;
+pub mod tail;
 
 pub use bookclerk_plugin_manifest::ObservabilityManifest;
 pub use encode::ResourceBase;

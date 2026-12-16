@@ -2,8 +2,9 @@
 //!
 //! The host encodes each batch once, in the encoding the destination
 //! plugin declared: OTLP/HTTP JSON (the default, what Cloudflare's
-//! destinations send) or binary protobuf. The body is ready to POST to an
-//! OTLP receiver's `/v1/logs`, `/v1/traces` or `/v1/metrics`.
+//! destinations send) or binary protobuf, whose body is ready to POST to
+//! an OTLP receiver's `/v1/logs`, `/v1/traces` or `/v1/metrics`; or, for
+//! logs only, the records document of [`crate::records`].
 
 use std::collections::BTreeMap;
 
@@ -147,6 +148,40 @@ where
             serde_json::to_vec(request).map_err(|err| format!("OTLP JSON: {err}"))
         }
         ObservabilityEncodingKind::OtlpProtobuf => Ok(request.encode_to_vec()),
+        // Manifest validation lets only logs destinations ask for records,
+        // and logs are encoded by [`logs_body`].
+        ObservabilityEncodingKind::Records => Err("the records encoding carries only logs".into()),
+    }
+}
+
+/// Encodes a batch of logs for a destination: a records document for
+/// [`ObservabilityEncodingKind::Records`], else an OTLP logs request.
+///
+/// # Errors
+///
+/// Returns an error when JSON serialization fails, which never happens in
+/// practice.
+pub fn logs_body(
+    resource: Resource,
+    logs: Vec<ScopedLog>,
+    encoding: ObservabilityEncodingKind,
+) -> Result<Vec<u8>, String> {
+    match encoding {
+        ObservabilityEncodingKind::Records => crate::records::records_body(&resource, &logs),
+        ObservabilityEncodingKind::OtlpJson | ObservabilityEncodingKind::OtlpProtobuf => {
+            encode(&logs_request(resource, logs), encoding)
+        }
+    }
+}
+
+/// Bytes `log` adds to a batch in `encoding`, for budgeting.
+#[must_use]
+pub fn log_size(log: &ScopedLog, encoding: ObservabilityEncodingKind) -> usize {
+    match encoding {
+        ObservabilityEncodingKind::Records => crate::records::record_size(log),
+        ObservabilityEncodingKind::OtlpJson | ObservabilityEncodingKind::OtlpProtobuf => {
+            record_size(&log.record, encoding)
+        }
     }
 }
 
@@ -157,7 +192,9 @@ where
     T: prost::Message + Serialize,
 {
     match encoding {
-        ObservabilityEncodingKind::OtlpJson => {
+        // Only logs travel as records ([`log_size`] sizes them); anything
+        // else is sized as OTLP JSON, which is never smaller.
+        ObservabilityEncodingKind::OtlpJson | ObservabilityEncodingKind::Records => {
             let mut counter = Counter(0);
             if serde_json::to_writer(&mut counter, record).is_err() {
                 return usize::MAX;
@@ -171,7 +208,15 @@ where
 }
 
 /// A writer that only counts bytes.
-struct Counter(usize);
+#[derive(Debug, Default)]
+pub(crate) struct Counter(usize);
+
+impl Counter {
+    /// Bytes written so far.
+    pub(crate) fn bytes(&self) -> usize {
+        self.0
+    }
+}
 
 impl std::io::Write for Counter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {

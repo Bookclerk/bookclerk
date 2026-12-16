@@ -3097,6 +3097,8 @@ def _write_scan_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     for item, elem in zip(items, v["genres"], strict=True):
         _genre_label_codec.write(item, elem, caps)
     s.set_u16(8, _ord(A.EXPLICITNESSS, v["explicitness"], "Explicitness"))
+    if v.get("description") is not None:
+        s.set_text(14, v["description"])
 
 
 def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
@@ -3138,15 +3140,18 @@ def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
     purchased_at = s.get_text(12)
     if not (purchased_at == ""):
         out["purchasedAt"] = purchased_at
+    description = s.get_text(14)
+    if not (description == ""):
+        out["description"] = description
     return out
 
 
-_scan_book_codec = _Codec(3, 14, _write_scan_book, _read_scan_book)
-"""Wire codec for ``ScanBook`` (3 data words, 14 pointers)."""
+_scan_book_codec = _Codec(3, 15, _write_scan_book, _read_scan_book)
+"""Wire codec for ``ScanBook`` (3 data words, 15 pointers)."""
 
 
 def _write_scan_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["books"]), 3, 14)
+    items = s.init_struct_list(0, len(v["books"]), 3, 15)
     for item, elem in zip(items, v["books"], strict=True):
         _scan_book_codec.write(item, elem, caps)
     s.set_text_list(1, v["removed"])
@@ -3160,7 +3165,7 @@ def _write_scan_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 
 def _read_scan_page(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "books": [_scan_book_codec.read(item, caps) for item in s.get_struct_list(0, 3, 14)],
+        "books": [_scan_book_codec.read(item, caps) for item in s.get_struct_list(0, 3, 15)],
         "removed": s.get_text_list(1),
         "nextCursor": s.get_text(2),
         "syncToken": s.get_text(3),
@@ -5531,6 +5536,91 @@ def _read_metadata_editions_reply(s: _StructReader, caps: _CapTable) -> Any:
 
 _metadata_editions_reply_codec = _Codec(1, 1, _write_metadata_editions_reply, _read_metadata_editions_reply)
 """Wire codec for ``MetadataEditionsReply`` (1 data words, 1 pointers)."""
+
+
+def _write_metadata_passages_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["identifiers"]), 1, 2)
+    for item, elem in zip(items, v["identifiers"], strict=True):
+        _identifier_codec.write(item, elem, caps)
+    s.set_text_list(1, v["languages"])
+
+
+def _read_metadata_passages_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(0, 1, 2)],
+        "languages": s.get_text_list(1),
+    }
+
+
+_metadata_passages_params_codec = _Codec(0, 2, _write_metadata_passages_params, _read_metadata_passages_params)
+"""Wire codec for ``MetadataPassagesParams`` (0 data words, 2 pointers)."""
+
+
+def _write_metadata_passage(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.PASSAGE_KINDS, v["kind"], "PassageKind"))
+    s.set_text(0, v["language"])
+    s.set_text(1, v["text"])
+    s.set_text(2, v["sourceUrl"])
+    s.set_text(3, v["revision"])
+    s.set_text(4, v["licence"])
+    s.set_text(5, v["title"])
+
+
+def _read_metadata_passage(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "kind": _from_ord(A.PASSAGE_KINDS, s.get_u16(0), "PassageKind"),
+        "language": s.get_text(0),
+        "text": s.get_text(1),
+        "sourceUrl": s.get_text(2),
+        "revision": s.get_text(3),
+        "licence": s.get_text(4),
+        "title": s.get_text(5),
+    }
+
+
+_metadata_passage_codec = _Codec(1, 6, _write_metadata_passage, _read_metadata_passage)
+"""Wire codec for ``MetadataPassage`` (1 data words, 6 pointers)."""
+
+
+def _write_metadata_passages(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    items = s.init_struct_list(0, len(v["passages"]), 1, 6)
+    for item, elem in zip(items, v["passages"], strict=True):
+        _metadata_passage_codec.write(item, elem, caps)
+
+
+def _read_metadata_passages(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "passages": [_metadata_passage_codec.read(item, caps) for item in s.get_struct_list(0, 1, 6)],
+    }
+
+
+_metadata_passages_codec = _Codec(0, 1, _write_metadata_passages, _read_metadata_passages)
+"""Wire codec for ``MetadataPassages`` (0 data words, 1 pointers)."""
+
+
+def _write_metadata_passages_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    kind = v["kind"]
+    if kind == "ok":
+        s.set_u16(0, 0)
+        _metadata_passages_codec.write(s.init_struct(0, 0, 1), v["value"], caps)
+    elif kind == "err":
+        s.set_u16(0, 1)
+        _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
+    else:
+        raise ValueError(f"unknown MetadataPassagesReply union member: {kind}")
+
+
+def _read_metadata_passages_reply(s: _StructReader, caps: _CapTable) -> Any:
+    disc = s.get_u16(0)
+    if disc == 0:
+        return {"kind": "ok", "value": _metadata_passages_codec.read(s.get_struct(0, 0, 1), caps)}
+    elif disc == 1:
+        return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
+    raise ValueError(f"unknown MetadataPassagesReply union member: {disc}")
+
+
+_metadata_passages_reply_codec = _Codec(1, 1, _write_metadata_passages_reply, _read_metadata_passages_reply)
+"""Wire codec for ``MetadataPassagesReply`` (1 data words, 1 pointers)."""
 
 
 def _write_media_download_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -10686,6 +10776,36 @@ _observability_destination_data_points_results_codec = _Codec(0, 1, _write_obser
 """Wire codec for ``ObservabilityDestinationDataPointsResults`` (0 data words, 1 pointers)."""
 
 
+def _write_observability_destination_tail_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("batch") is not None:
+        _observability_batch_codec.write(s.init_struct(0, 5, 1), v["batch"], caps)
+
+
+def _read_observability_destination_tail_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "batch": _observability_batch_codec.read(s.get_struct(0, 5, 1), caps),
+    }
+
+
+_observability_destination_tail_params_codec = _Codec(0, 1, _write_observability_destination_tail_params, _read_observability_destination_tail_params)
+"""Wire codec for ``ObservabilityDestinationTailParams`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_tail_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _observability_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_observability_destination_tail_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _observability_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_observability_destination_tail_results_codec = _Codec(0, 1, _write_observability_destination_tail_results, _read_observability_destination_tail_results)
+"""Wire codec for ``ObservabilityDestinationTailResults`` (0 data words, 1 pointers)."""
+
+
 def _write_webhooks_url_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_text(0, v["name"])
 
@@ -11937,6 +12057,36 @@ def _read_metadata_provider_editions_results(s: _StructReader, caps: _CapTable) 
 
 _metadata_provider_editions_results_codec = _Codec(0, 1, _write_metadata_provider_editions_results, _read_metadata_provider_editions_results)
 """Wire codec for ``MetadataProviderEditionsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_metadata_provider_passages_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("params") is not None:
+        _metadata_passages_params_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
+
+
+def _read_metadata_provider_passages_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "params": _metadata_passages_params_codec.read(s.get_struct(0, 0, 2), caps),
+    }
+
+
+_metadata_provider_passages_params_codec = _Codec(0, 1, _write_metadata_provider_passages_params, _read_metadata_provider_passages_params)
+"""Wire codec for ``MetadataProviderPassagesParams`` (0 data words, 1 pointers)."""
+
+
+def _write_metadata_provider_passages_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _metadata_passages_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_metadata_provider_passages_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _metadata_passages_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_metadata_provider_passages_results_codec = _Codec(0, 1, _write_metadata_provider_passages_results, _read_metadata_provider_passages_results)
+"""Wire codec for ``MetadataProviderPassagesResults`` (0 data words, 1 pointers)."""
 
 
 def _write_media_downloader_health_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

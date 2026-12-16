@@ -76,6 +76,14 @@ paths = ["tools/catalog/"]
 suffixes = [".ts"]
 floor = 97
 
+[areas.link]
+report = "link/lcov.info"
+test_results = "link/junit.xml"
+root = "tools/link"
+paths = ["tools/link/"]
+suffixes = [".ts"]
+floor = 97
+
 [areas.collector]
 report = "collector/lcov.info"
 test_results = "collector/junit.xml"
@@ -90,7 +98,7 @@ test_results = "python-sdk/junit.xml"
 root = "."
 paths = ["packages/plugin-sdk-python/src/"]
 suffixes = [".py"]
-floor = 88
+floor = 89
 
 [areas.workerd-guests]
 report = "workerd-guests/lcov.info"

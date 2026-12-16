@@ -3,6 +3,13 @@
 //! sends requests through it stays in `bookclerkd` while the code it covers
 //! moves down; each area's folder names the module it tests.
 
+mod collections;
+mod discover_jobs;
+mod entity_pages;
+mod follows;
+mod library_overrides;
+mod library_works;
 mod live;
 mod patron_scopes;
 mod request_queue;
+mod work_tags;

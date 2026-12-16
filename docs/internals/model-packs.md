@@ -497,7 +497,7 @@ which packs a node holds.
   is two real plugins in two jails with the host routing between them.
 
 - Discover's use of a model is tested with fake models, not a real one:
-  the daemon's tests (`crates/bookclerkd/src/embedding.rs`) deploy a
+  the daemon's tests (`crates/bookclerkd-works/src/embedding.rs`) deploy a
   model plugin that answers through the real router, and check that the
   job embeds every work in runs of 16, that the model serves only once
   it covers the library, that a new revision takes over only after its

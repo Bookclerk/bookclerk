@@ -40,6 +40,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "media_download",
     "audnexus",
     "openlibrary",
+    "wikipedia",
     "bestsellers",
     "cloudflare_relay",
     "ngrok",
@@ -51,6 +52,10 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "cloudwatch",
     "google_cloud",
     "azure_monitor",
+    "loki",
+    "splunk_hec",
+    "syslog",
+    "gelf",
     "store",
 ];
 

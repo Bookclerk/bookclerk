@@ -92,7 +92,9 @@ pub use binding_schema::{apply_binding_bootstrap, binding_bootstrap_plan};
 pub use bookclerk_keystore::CREDENTIAL_NAME as SYSTEMD_CREDENTIAL_NAME;
 pub use bookclerk_plugin_abi::{AdapterBackupOps, GuestSqlPolicy, SharedAdapterBackupOps};
 /// The data model's closed vocabularies, as the library's read types carry them.
-pub use bookclerk_resolve::{Abridgement, Entitlement, ExpressionKind, MediaKind, WorkKind};
+pub use bookclerk_resolve::{
+    Abridgement, Entitlement, ExpressionKind, IdentifierScheme, MediaKind, WorkKind,
+};
 pub use bookclerk_storefront::text::{
     decode_html_entities, decode_html_entities_cow, decode_html_entities_in_place,
     decode_html_entities_opt, decode_html_entities_opt_in_place, str_maybe_html_entity,
@@ -200,8 +202,8 @@ pub use store::library_index::{
 };
 pub use store::taste_rows::TASTE_ROWS_LAYOUT;
 pub use store::work_detail::{
-    genre_concepts_of, EditionDetail, EditionListing, HoldingHolder, ListingHolding, StoreGenres,
-    WorkDetail, WorkGenre,
+    genre_concepts_of, EditionDetail, EditionIdentifier, EditionListing, HoldingHolder,
+    ListingHolding, StoreGenres, WorkDetail, WorkGenre,
 };
 pub use store::work_search::WorkSearchDoc;
 pub use store::work_tags::{
@@ -315,6 +317,11 @@ pub use store::{
     AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
 };
 pub use store::{
+    passage_backoff, NewVector, PassageWork, SpaceCoverage, StampedVector, StoredPassage,
+    VectorSpace, WorkPassageOutcome, PASSAGE_BASE_BACKOFF, PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
+    VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT, VECTOR_KIND_WORK,
+};
+pub use store::{
     CompletedRecovery, OwedRecoveryNotice, RecoveryCompletion, RecoveryRefusal,
     RECOVERY_NOTICE_INTERVAL,
 };
@@ -322,7 +329,6 @@ pub use store::{
     LibraryPrior, TasteAxisChange, TasteAxisChoice, TasteAxisId, TasteChoices, TasteImportance,
     TasteWorkId, MAX_TASTE_AXIS_CHOICES, MAX_TASTE_AXIS_NAME_CHARS, MAX_TASTE_EXCLUSIONS,
 };
-pub use store::{NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_TEXT, VECTOR_KIND_WORK};
 pub use store::{NotifyCursor, NotifyPage, NotifyQueueLimits, MAX_NOTIFY_PAGE};
 pub use token_hash::{
     derive_claim_password_fingerprint, derive_claim_session_token, hash_token,

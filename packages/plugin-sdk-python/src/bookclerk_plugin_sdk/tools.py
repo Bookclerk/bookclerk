@@ -1303,7 +1303,7 @@ _OBSERVABILITY_KEYS = (
 )
 """Keys an ``[observability]`` table may carry."""
 
-_OBSERVABILITY_SIGNALS = ("logs", "traces", "metrics", "data_points")
+_OBSERVABILITY_SIGNALS = ("logs", "traces", "metrics", "data_points", "tail")
 """Signals an ``[observability]`` table may list."""
 
 _MAX_OBSERVABILITY_BATCH_BYTES = 491520
@@ -1368,15 +1368,20 @@ def _validate_observability(m: dict[str, Any]) -> None:
     signals = table.get("signals")
     if not isinstance(signals, list) or not all(str(s) in _OBSERVABILITY_SIGNALS for s in signals):
         raise ValueError(
-            "plugin.toml: `[observability].signals` must list `logs`, `traces`, `metrics` or `data_points`"
+            "plugin.toml: `[observability].signals` must list `logs`, `traces`, `metrics`, `data_points` or `tail`"
         )
     if not signals:
         raise ValueError("plugin.toml: `[observability].signals` is empty")
     if len(set(signals)) != len(signals):
         raise ValueError("plugin.toml: `[observability].signals` names a signal twice")
-    if table.get("encoding") not in (None, "otlp-json", "otlp-protobuf"):
+    if table.get("encoding") not in (None, "otlp-json", "otlp-protobuf", "records"):
         raise ValueError(
-            'plugin.toml: `[observability].encoding` must be "otlp-json" or "otlp-protobuf"'
+            "plugin.toml: `[observability].encoding` must be "
+            '"otlp-json", "otlp-protobuf" or "records"'
+        )
+    if table.get("encoding") == "records" and (table.get("store") is True or signals != ["logs"]):
+        raise ValueError(
+            'plugin.toml: `encoding = "records"` carries only `logs`, and not to a store'
         )
     if table.get("temporality") not in (None, "cumulative", "delta"):
         raise ValueError(
@@ -1451,6 +1456,8 @@ def _validate_observability(m: dict[str, Any]) -> None:
         raise ValueError(
             "plugin.toml: only an observability store (`store = true`) takes `data_points`"
         )
+    if store is True and "tail" in signals:
+        raise ValueError("plugin.toml: an observability store does not take `tail`")
 
 
 def _validate_provisioning(m: dict[str, Any]) -> None:
@@ -1955,16 +1962,21 @@ def validate_manifest(m: dict[str, Any]) -> None:
             'plugin.toml: capabilities.network.domains is only valid for runtime = "workerd" '
             "(native guests use capabilities.network.tcp for mediated connect(); omit domains)"
         )
-    # `fetch` needs `domains`; a host-held `tls://` stream needs `tcp`.
+    # `fetch` needs `domains`, a host-held `tls://` stream `tcp`; a network
+    # setting names its own server.
     if (
         runtime == "workerd"
         and net.get("mode") == "outbound"
         and not domains
         and not net.get("tcp")
+        and not any(
+            isinstance(setting, dict) and setting.get("network") is not None
+            for setting in (m.get("settings") or [])
+        )
     ):
         raise ValueError(
-            'plugin.toml: capabilities.network.domains or tcp is required when runtime = "workerd" '
-            'and mode = "outbound"'
+            "plugin.toml: capabilities.network.domains, tcp or a network setting is required "
+            'when runtime = "workerd" and mode = "outbound"'
         )
     _validate_network_grants(net)
     _validate_own_user_agent(net)

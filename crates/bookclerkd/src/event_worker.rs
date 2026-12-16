@@ -47,7 +47,9 @@ const WAKE_PENDING_PAGE: u64 = 32;
 
 #[cfg(test)]
 use bookclerkd_core::event_worker::CatalogLease;
-pub use bookclerkd_core::event_worker::{delivery_span, note_batched_delivery, MEMBERSHIP_CHANGED};
+pub use bookclerkd_core::event_worker::MEMBERSHIP_CHANGED;
+#[cfg(test)]
+use bookclerkd_core::event_worker::{delivery_span, note_batched_delivery};
 
 /// Recovers committed changes whose best-effort wake was lost. The deployment
 /// backstop already read these inputs. An unchanged pass performs no catalog
@@ -238,6 +240,7 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                         event_id = %delivery.event_id,
                         plugin_id = %delivery.plugin_id,
                         attempt = delivery.attempt_count,
+                        event_type = tracing::field::Empty,
                         outcome = tracing::field::Empty,
                     );
                     // The delivery continues the publisher's trace.
@@ -1173,6 +1176,7 @@ async fn run_delivery(
             .await;
         return;
     };
+    tracing::Span::current().record("event_type", event.event_type.as_str());
     if bookclerk_library::control_plane::is_node_consumer_id(&delivery.plugin_id) {
         if crate::observability_fanout::try_run_delivery(state, library, &event, &delivery).await {
             return;

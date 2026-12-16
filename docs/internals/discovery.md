@@ -666,15 +666,18 @@ every row of `embeddings` is stamped with:
 | `model` | `@<plugin>/<model>`, or `local-hash-v1` |
 | `revision` | The digest the model listed when it made the vector (empty for the stand-in) |
 | `packs` | The language packs loaded then; recorded, not part of the space |
-| `text_hash` | SHA-256 of the text the vector was made from. A work's row carries the text format before it (`3:` and the hash): a work's vector is written over in place, so while a release that changed the format embeds the library again, both formats sit in one space, and a [taste profile](#the-taste-profile) uses only works stamped with the current one |
+| `text_hash` | SHA-256 of the text the vector was made from. A work's row carries the text format before it (`4:` and the hash): a work's vector is written over in place, so while a release that changed the format embeds the library again, both formats sit in one space, and a [taste profile](#the-taste-profile) uses only works stamped with the current one. A work whose vector folds in a [plot summary](#plot-summaries) adds `+n` and the hash of the summary's stamp. A `narrative` row holds the summary's provider, language and revision instead (`wikipedia en:1234`) |
 
-A row is one of two kinds:
+A row is one of three kinds:
 
 - `work`: the vector of a library work, keyed by the work's id.
 - `text`: the vector of a text that is not a work (a store candidate or a
   wishlist entry), keyed by the hash of the text. Everyone whose ranking
   meets the same text reads the same row, so a candidate is embedded
   once for the whole library.
+- `narrative`: the vector of a work's plot summary, keyed by the work's
+  id. It is folded into the work's own vector (see
+  [Plot summaries](#plot-summaries)).
 
 The text of a work and of a candidate is built the same way (text
 format 4): title, genres and the whole description, with its markup
@@ -843,9 +846,53 @@ embedded by a later ranking.
 The CLI runs no model plugin: `bookclerk discover embed` and
 `bookclerk discover recommend` make and rank on the stand-in's vectors.
 
+### Plot summaries
+
+A store's blurb sells a book, and blurbs of one kind of book read alike.
+A plot summary says what happens in it. When a metadata provider answers
+`MetadataProvider.passages` (see
+[Metadata providers](../plugins/abi.md#metadata-providers)), such as the
+optional `wikipedia` plugin, each work's summary is embedded and folded
+into the work's vector:
+
+1. A sweep every 30 minutes, on each node that serves a text embedding
+   model, admits a `passage_lookup` job pinned to that node when a
+   metadata provider is deployed and a work is due. The stand-in embeds
+   no summaries.
+2. A work is due when it has no row in `work_passages`, when its answer
+   is 30 days old, when its last failure's backoff has passed (5 minutes,
+   doubling per failure, up to a day), or when its summary was embedded
+   with another model or revision than the node's.
+3. Each batch takes 8 due works in id order. A work is asked about by its
+   editions' identifiers and its own Open Library work id (at most 64),
+   never by its title, in its expressions' languages, then the model's
+   languages, then English (at most 8). A work with no identifier is
+   recorded as having no summary.
+4. Of the passages answered, the first in the most preferred language is
+   embedded with the work's title, in pieces like a description. The
+   vector is stored as the work's `narrative` row. `work_passages` keeps
+   the text with the provider, language, revision, page address, licence
+   and page title, which its licence asks to be shown beside it.
+5. A clean answer with no passage removes the work's `narrative` rows.
+   A failed answer keeps a summary already found with the same model.
+6. A job runs at most 15 batches, 2 seconds apart, and stops early when
+   a whole batch fails. A provider that asks to be called less often ends
+   the batch at that work: the works it did not answer stay due, no further
+   batch runs, and the provider registry keeps the provider paused for its
+   wait, so a later sweep asks nothing of it until then. When it found or
+   dropped a summary, it admits the node's `discover_embed`.
+
+The embedding job then folds each work's narrative vector into its
+vector: the work's text vector and the narrative vector, each at length
+1, the narrative at half weight, added and made length 1. A work whose
+summary changed, appeared or went away has another stamp, so it is
+embedded again. The half weight is a first choice, not yet measured on
+the [taste evaluation](taste-evaluation.md).
+
 ### Removing vectors
 
-- A work's vectors go when the work goes.
+- A work's vectors, its narrative vector included, and its
+  `work_passages` row go when the work goes.
 - A `text` vector no ranking has read for 14 days is removed.
 - Once a model's space serves, vectors of every other space that were
   not written for a day are removed. That includes the stand-in's, and
@@ -1662,7 +1709,7 @@ for a patron with a [patron scope](../guide/sharing.md#limit-what-a-patron-sees)
    ordered by taste show a patron's profile only when every work in
    it, on an axis or unplaced, is one their scope shows now, or a wish
    of their own for a book nobody holds (`shows_only_visible` in
-   `crates/bookclerkd/src/taste_radar.rs`). Otherwise they show no
+   `crates/bookclerkd-works/src/taste_radar.rs`). Otherwise they show no
    taste at all, with `state` `rebuilding` (a search is ordered without
    it), and queue the patron's taste to be built again. The check reads
    the scope and the library's page index on every request, before any
@@ -1696,7 +1743,7 @@ nothing.
 
 A book's dialog shows how well the book fits each part of the viewer's
 taste, as a radar: `POST /api/discover/taste/radar`
-(`crates/bookclerkd/src/taste_radar.rs`).
+(`crates/bookclerkd-works/src/taste_radar.rs`).
 
 **Axes.** The axes are those of the viewer's stored
 [taste profile](#the-taste-profile): the same ones their shelves are
@@ -1894,7 +1941,7 @@ asked of each axis as their shelves do. The radar writes nothing to the database
 
 A patron's **My taste** page (`/taste`) shows the axes of their stored
 [taste profile](#the-taste-profile) and lets them correct it
-(`crates/bookclerkd/src/my_taste.rs`). What they say is kept apart from
+(`crates/bookclerkd-works/src/my_taste.rs`). What they say is kept apart from
 the derived profile, so a rebuild never loses it
 (`crates/bookclerk-library/src/store/taste_choices.rs`).
 
@@ -2074,10 +2121,17 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    words such as "Series" or "Sequence", so "The Dune Sequence" matches
    "Dune" but "Midnight World" does not match "Midnight".
    The Audible plugin asks, in order, for the seed's series, more by its
-   author, more by its narrator, and then the titles Audible lists as
-   similar to the seed (`/1.0/catalog/products/{asin}/sims`, its "listeners
-   also enjoyed"), and keeps that order when it cuts the list to the
-   requested size. It never keyword-searches the seed's title: that matched
+   author (at most a third of the requested size), the best sellers of the
+   narrowest genre of each of the seed's genre ladders (*Alternate
+   History*; at most three genres, deepest first, taking turns, never a
+   *Tie-Ins* category, and a third of the requested size, without the
+   seed's author), the titles Audible lists as similar to the
+   seed (`/1.0/catalog/products/{asin}/sims`, its "listeners also
+   enjoyed"), and then more by its narrator, and keeps that order when it
+   cuts the list to the requested size. A prolific author's catalog alone
+   would otherwise fill the answer, and for some authors every similar
+   title is theirs too (all of Audible's similar titles for *The Man in the
+   High Castle* are by Philip K. Dick). It never keyword-searches the seed's title: that matched
    words, not books (*The Great Hunt* found *Turkey Hunting for Kids*).
    A narrator's other titles are kept only when one shares a top-level
    genre (the first rung of an Audible genre ladder) with the seed, looked
@@ -2791,7 +2845,7 @@ dedupes rare cross-page `work_key`s. Facet option lists grow from loaded pages
 A store orders its results by its own relevance, which matches words. When
 the answering node has the library's embedding model, a page sorted by
 `relevance` is also ordered by how close each result is to the query in
-meaning (`crates/bookclerkd/src/search_rerank.rs`):
+meaning (`crates/bookclerkd-works/src/search_rerank.rs`):
 
 1. The query is embedded as a query. Its vector is shared with the
    Library's search by meaning, which keeps the last 32.
@@ -3048,7 +3102,7 @@ retired `chirp_deals` preference still hides Chirp's two deal feeds.
 | Finish these series | `finish_series` | Incomplete series + next index; series take turns |
 | From what you follow | `follows` | Unheld books of the series and people the person [follows](#follows); series take turns |
 | Pick up where you left off | `keep_listening` | Active / multi-book listening in a series; series take turns |
-| Because you wishlisted {Title} | `wish` (`wish:dune`, …) | Titles the stores found from one of the person's own open wishes (newest three wishes) |
+| Because you wishlisted {Title} | `wish` (`wish:dune`, …) | One of the person's own open wishes (newest three): the titles the stores related to it (nearest the wish by meaning first), then the titles nearest its work by meaning (up to 20, nearer than the middle candidate; needs a model's vectors), then related titles farther than that middle (a broad genre list reaches far). At most three by one author and two of one series lead the row; titles held back for that follow them, so a wish known only through its author's books keeps its shelf |
 | More from {Author} | `author` | Liked-author overlap (top authors) |
 | If you like {Author} | `because` | Related/similar titles **not** by that author |
 | Narrated by {Narrator} | `narrator` | Liked-narrator overlap |

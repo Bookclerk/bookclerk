@@ -51,7 +51,7 @@ boundary extends it.
 | `archive_report` | The media worker's extract report, read by the host: written paths, sizes and totals | `bookclerk-archive::ExtractReport::validate` |
 | `media_keep_codec` | Audio parts the media worker copies into an M4B without re-encoding them (`output.keep_codec_in_m4b`): MP4 sample entries and tables, Ogg and FLAC headers and packets | `bookclerk-media::package_keeping_codec` |
 | `media_decode` | Audio the media worker demuxes and decodes before it encodes or repackages it: store downloads, library copies and files on storage, recognised by their bytes, never their names | `bookclerk-media::decode_pcm_bytes` |
-| `media_pcm_wire` | PCM worker frames for the desktop window's player and for book samples: requests the worker reads, and the worker's whole output (byte-range requests, the stream format, samples or encoded MP3, the end) the host reads while the worker decodes untrusted audio | `bookclerk-media::pcm_wire` |
+| `media_pcm_wire` | PCM worker frames for the desktop window's player and for book samples: requests the worker reads, and the worker's whole output (byte-range requests, the stream format, samples or an encoded sample in the format it names, the end) the host reads while the worker decodes untrusted audio | `bookclerk-media::pcm_wire` |
 | `cache_headers` | `If-None-Match` on image requests, which decides a `304` answer, and an image host's caching headers, which decide whether and how long a fetched image is kept | `bookclerk-cover::http_cache` |
 | `abi_roundtrip` | Every generated Cap'n Proto `read_*` / `write_*` codec pair | `bookclerk-plugin-abi-wire` |
 | `scan_page` | One page of a storefront's library scan: its size caps, the cursor it hands back, the account it names, the media kinds of its titles and the refreshed credentials it carries | `bookclerk-plugin-abi::validate_scan_page` |
@@ -62,6 +62,7 @@ boundary extends it.
 | `fetch_format` | A streamed fetched file's `contentType` and first bytes: when the host picks the extension, and so the format acquire reads, of a file a guest sent | `bookclerk-plugin-abi::fetch_format` |
 | `fetch_resume` | A streamed fetched file's start offset, validator, declared size and the bytes it sends: when the host appends guest bytes to a file it kept from an earlier attempt | `bookclerk-plugin-abi::fetch_resume` |
 | `metadata_editions_reply` | A metadata provider's `editions` reply: how many groups it answers against the ISBNs asked, each group's asked identifier answered once, the carriers of its editions against the media kinds asked, and how many identifiers and editions each group carries, and that edition ratings are finite | `bookclerk-plugin-abi::validate_metadata_editions` |
+| `metadata_passages_reply` | A metadata provider's `passages` reply: how many passages it carries, each one's kind, its language against the languages asked, the size and control characters of its text, its `https://` source address, revision, SPDX licence and title | `bookclerk-plugin-abi::validate_metadata_passages` |
 | `metadata_file_record` | A metadata-file dialect's `parse` answer about a sidecar file: the fields it says the file states, their values and size caps, credit roles, dates and chapter order, and the dialect's declared fields | `bookclerk-plugin-abi::validate_metadata_file_record` |
 | `notifier_reply` | A notifier's `send` reply (delivered, retried after a capped wait, or failed, with a cut reason), its `checkDeliverability` report, and the address documents a `validateDestination` answer or a patron's form carries | `bookclerk-plugin-abi::notifications` |
 | `observability_reply` | An observability destination's `logs`, `traces`, `metrics` or `dataPoints` reply (delivered, partly refused within the batch, retried after a capped wait, or failed, with a cut message) | `bookclerk-plugin-abi::observability` |
@@ -73,6 +74,7 @@ boundary extends it.
 | `observability_attribute` | The JSON text and key a query hands a local observability store's `attribute(attributes, key)` SQL function: the value it reads out of the object | `bookclerk-plugin-observability-store::functions::attribute_value` |
 | `observability_query_tables` | The SQL an operator sends to `POST /api/observability/query`, read to choose which store tables the other replicas send their unwritten rows of | `bookclerk-observability::query_tables::store_tables_read` |
 | `observability_settings` | The library's `observability` settings document an operator sends to `PUT /api/config/domains/core.observability`: its tables, options, rates, levels, destination names and routes | `bookclerk-observability::parse_settings` |
+| `content_coding` | A compressed answer an origin sends a native plugin over the socket proxy: the `Content-Encoding` and the gzip, zlib or brotli body, decoded chunk by chunk as it streams in | `bookclerk-plugin-sdk::http::content_coding::Decoder` |
 | `otlp_response` | An OTLP/HTTP receiver's answer to an observability destination: the status, `Retry-After`, content type and the export response or error body, read into the outcome the host acts on. The TypeScript and Python SDKs replay the same seeds as shared vectors against their own readers | `bookclerk-plugin-sdk::otlp::otlp_outcome` |
 | `notify_raise` | A plugin's `NOTIFY.raise`: the `/notify/raise` JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert | `bookclerk-plugin-abi::notifications::check_raise_params` |
 | `ai_run_reply` | A model plugin's reply to a run (vector count, length, finite values, revision and fallback indexes, against the run it answers) and its model listing | `bookclerk-plugin-abi::ai::check_run_output`, `check_models` |
@@ -270,6 +272,8 @@ only that. The others check:
   yields a deny policy. No binding takes the reserved `NETWORK` name, only
   a string setting with `network` carries `default_port`, and a destination
   derived from a network setting's default has a host and a nonzero port.
+  Only an observability store takes `data_points`, and a store never takes
+  `tail`.
 - **`cron_schedule`**: an accepted schedule round-trips through its
   normalized source, and `next_after` / `latest_at_or_before` agree with a
   minute-by-minute scan of `matches`. The shared oracle is
@@ -532,7 +536,7 @@ only that. The others check:
   exactly the bytes it consumed, it yields nothing after an error, and
   every `Pcm` that `ReplyOrder` admits holds whole frames of the `Format`
   it admitted first. When the first byte divided by 3 is odd, the output
-  is read as a sample's instead: `ReplyOrder` admits only a mono `Format` of at most 48 kHz, then
+  is read as a sample's instead: `ReplyOrder` admits only a `Format` of at most 48 kHz, then
   `Encoded` frames, and refuses `Pcm`; a PCM stream refuses `Encoded`. The
   shared oracle is `fuzz/oracles/media_pcm_wire.rs`,
   replayed from `bookclerk-media`.
@@ -610,6 +614,20 @@ only that. The others check:
   control character. An accepted reply round-trips through the codec and
   is accepted again. The shared oracle is
   `fuzz/oracles/metadata_editions_reply.rs`, replayed from
+  `bookclerk-plugin-abi`.
+- **`metadata_passages_reply`**: byte 0 picks how many of three fixed
+  languages the host asked for (`byte % 4`; none means any language),
+  and the rest is the `MetadataPassages` message. The host accepts it
+  exactly when an independent check agrees: at most `MAX_PASSAGES`
+  passages, none of kind `unspecified`, each language a tag of 2 to 35
+  letters, digits and `-` starting with a letter whose primary subtag
+  was asked (when any was), text that is not blank, at most
+  `MAX_PASSAGE_BYTES` and free of control characters but tab and line
+  breaks, an `https://` source address with a host and no white space,
+  a non-blank revision, an SPDX-style licence and a title, each field
+  within `MAX_PASSAGE_FIELD_BYTES`. An accepted reply round-trips
+  through the codec and is accepted again. The shared oracle is
+  `fuzz/oracles/metadata_passages_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`plain_fetch`**: the input is a `PlainFetch` message. The host accepts
   it exactly when an independent check agrees, against a fixed declaration
@@ -777,13 +795,22 @@ only that. The others check:
   entries are objects, no object writes a key twice, no unknown key
   appears, rates lie in 0 to 1, levels and redaction modes are known
   words, the metrics interval lies in 10 to 3600 seconds, each signal
-  routes to at most 16 names and the destinations table holds at most 64
-  entries. An accepted document reads the same values the oracle reads,
+  (tail consumers, `{"service": name}` objects, included) routes to at
+  most 16 names and the destinations table holds at most 64 entries. An accepted document reads the same values the oracle reads,
   round-trips through serialisation, and passes the routing check against
   a fixed set of installed destinations exactly when every route names one
   instance that carries the signal. The shared oracle is
   `fuzz/oracles/observability_settings.rs`, replayed from
   `bookclerk-observability`.
+- **`content_coding`**: a byte choosing the coding (`gzip`, `deflate`,
+  `br` or `X-Gzip`), a byte of chunk size, then the encoded body. The
+  decoder must give the same answer, bytes or failure, whether the body
+  arrives whole or in chunks of that size, and must decode exactly what
+  `flate2`'s or `brotli-decompressor`'s whole-buffer reader decodes when
+  that reader used the whole gzip or zlib body (for `br`, whenever both
+  decode). Bodies that expand past 8 MiB are not compared. The shared
+  oracle is `fuzz/oracles/content_coding.rs`, replayed from
+  `bookclerk-plugin-sdk`.
 - **`otlp_response`**: two bytes of status (little endian, modulo 600),
   a byte choosing the content type, a byte of `Retry-After` length (`0xFF`
   for none) and that header, then the body. The outcome equals a
@@ -2417,22 +2444,28 @@ The tests and corpora live in `tools/catalog/` (see the
   - Oracle: an independent reading of the result. The id matches the
     line's key, text is trimmed and within its cap without a cut surrogate
     pair, lists are within their cap without duplicates, and every
-    identifier is already in its normalized spelling.
+    identifier is already in its normalized spelling. A kept description
+    has the raw text's characters (spacing and control characters aside),
+    plain lines and no more than its cap; a dropped one was empty or
+    longer than the cap.
 - **Identifier normalization** (`normalize` in `identifiers.ts`).
   - Test and corpus: `identifiers.fuzz.test.ts`, `corpus/identifiers/`.
   - Oracle: an accepted value is a fixed point of normalization and passes
     an independent check of its scheme (ISBN-13s recompute their check
     digit by the weighted sum; the rest match their published patterns).
-- **Name normalization** (`normalizeName` and `kindName` in `names.ts`).
-  It turns a title, person or series name from the dump or a node's search
-  into the spelling the name index hashes.
+- **Name normalization** (`normalizeName`, `kindName` and `seriesPart` in
+  `names.ts`). It turns a title, person or series name from the dump or a
+  node's search into the spelling the name index hashes, and splits a
+  series statement into the series' name and the book's place.
   - Test and corpus: `names.fuzz.test.ts`, `corpus/names/`.
   - Oracle: independent properties of the result. Only letters, digits
     and single spaces, no combining marks, lowercase, within its cap, and
     a fixed point of normalization; the phonetic form keeps the word count
     and codes ASCII words in a small alphabet. A person's or series'
     spelling keeps the charset and cap, and a person's leaves no two
-    single-letter words side by side.
+    single-letter words side by side. A series statement's name is a
+    trimmed piece of the input that still normalizes, and its place is a
+    plain number the input wrote in digits or as a word.
 - **Import parameters** (`parseImportParams` in `ol-import.ts`). It reads
   the Workflow payload that names the dumps an import fetches.
   - Test and corpus: `import-params.fuzz.test.ts`, `corpus/import_params/`.
@@ -2508,10 +2541,26 @@ The tests and corpora live in `tools/catalog/` (see the
   and the Wikidata import filter.
   - Test and corpus: `wikidata-line.fuzz.test.ts`, `corpus/wikidata_line/`.
   - Oracle: a separate walk of the same JSON re-derives the id, the
-    authors and the normalized identifiers; every string and list stays
+    authors, the normalized identifiers, the format (only when every
+    known one agrees) and the page count (only when there is one); every
+    string and list stays
     within its cap and every other value has its one spelling; the text
     checks never name another id than the parser or keep a line that is
     not a book.
+- **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
+  `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
+  replies `scripts/fetch-plots.ts` gets for each book's English
+  Wikipedia article in the Wikidata import job, and the plots it writes
+  for `scripts/pack-wikidata.ts`.
+  - Test and corpus: `wikipedia-plot.fuzz.test.ts`, `corpus/wikipedia_plot/`.
+  - Oracle: a separate reading of the JSON finds an error for a reply
+    that is not a JSON object or carries another API error, a retry
+    exactly when the error code is `maxlag` or `ratelimited`, and the same
+    first page with
+    a usable title, text and positive whole revision; every plot kept
+    holds 200 characters to 24,000 bytes, no control characters but line
+    breaks, no heading line, no run of blank lines and only lines of the
+    article, and reads back unchanged through `parsePlotFact`.
 - **Wikidata facts manifests** (`parseFactManifest` in
   `wikidata-facts.ts`). It reads `wikidata/manifest.json`, which the
   Wikidata import job writes from a Container outside the Worker.
@@ -2788,6 +2837,35 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
     window, across chunk edges, equals the file's bytes. Mutated streams
     are indexed or refused, never thrown on; tampered chunks, another
     report's chunks and short reads don't decrypt.
+
+### Sign-in relay Worker
+
+The tests and corpora live in `tools/link/` (see the
+[sign-in relay ADR](../adr/sign-in-relay.md)). All three run in
+`requests.fuzz.test.ts`.
+
+- **Registration** (`parseRegistration` in `requests.ts`). It reads a
+  library's `POST /v1/sessions` body.
+  - Corpus: `corpus/registration/`.
+  - Oracle: an independent reading of the JSON. A body is accepted exactly
+    when it has only the known keys, a known provider, a 43-character
+    challenge, distinct scopes from the provider's list, and either a
+    return URL the URL oracle accepts (redirect mode) or a 97-byte
+    uncompressed P-384 point (pickup mode).
+- **Return URL** (`parseReturnUrl` in `requests.ts`). It decides where a
+  browser is sent with a code.
+  - Corpus: `corpus/return_url/`.
+  - Oracle: a character-level reading of the URL, independent of `URL`.
+    It is accepted exactly when it is already canonical, has no query,
+    fragment or credentials, its path holds the sign-in route, and it is
+    `https`, or `http` to a host the private-address oracle accepts.
+- **Callback** (`parseCallback` in `requests.ts`). It reads the query the
+  provider sends to `/v1/hardcover`.
+  - Corpus: `corpus/callback/`.
+  - Oracle: a form decoder written for the test. A query is accepted
+    exactly when no key repeats, the state is a session id, and it is
+    either a success with exactly `code`, `state` and `iss` or an error
+    with only the error fields, every value printable ASCII.
 
 ### Website Worker
 
@@ -3191,6 +3269,38 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   narrations whose edition id is named in the body, and the groups built
   from both answers pass the host's own `editions` checks.
 
+### Wikipedia guest
+
+The `wikipedia` metadata provider reads Wikidata and Wikipedia JSON
+inside the jailed isolate. What reaches the host is a `passages` reply
+the [`metadata_passages_reply`](#rust-boundaries) target already covers,
+so these readers guard the passages the guest returns.
+`test/fuzz.test.ts` replays the corpora and runs seeded mutation fuzzing
+(on the parsed JSON tree and on the text) in `npm test` (the
+`workerd_guests` check). `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
+run. An answer with an `error` member may only throw the guest's own
+`ProviderFailure`.
+
+- **Wikidata searches** (`itemsFromSearch` in
+  `crates/bookclerk-plugins/optional/metadata-wikipedia/src/wikipedia.ts`).
+  Corpus `fuzz/search_response/`. Oracle: at most `MAX_ITEMS` distinct
+  item ids, each `Q` and 1 to 12 digits.
+- **Wikidata Query Service ISBN answers** (`itemsFromIsbnQuery`). Corpus
+  `fuzz/isbn_query_response/`. Oracle: at most `MAX_ITEMS` distinct item
+  ids, each `Q` and 1 to 12 digits.
+- **Wikidata item reads** (`factsFromEntities`). Corpus
+  `fuzz/entities_response/`. Oracle: at most `MAX_ITEMS` items, each
+  with valid item ids for the works it is an edition of, and sitelinks
+  only in the asked languages, with titles of 1 to 255 characters free of
+  control characters and of the characters a page title cannot hold.
+- **Wikipedia article reads** (`articleFromQuery` and `passageOf`).
+  Corpus `fuzz/article_response/`. Oracle: the ABI's passage rules,
+  restated: kind `plot`, the asked language, text of 1 to
+  `MAX_PASSAGE_BYTES` that encodes to UTF-8 unchanged and holds no
+  control characters but tab and line breaks, a permanent `https://`
+  link to that language's Wikipedia, a numeric revision, the
+  `CC-BY-SA-4.0` licence and a bounded title.
+
 ### Bestseller lists guest
 
 The `bestsellers` storefront reads upstream lists inside the jailed
@@ -3508,6 +3618,29 @@ The CloudWatch guest reads the AWS shared files and instance credentials
 with the `s3` guest's readers, fuzzed by its `aws_config` target. The
 Google Cloud guest's other inputs, the service account key and the
 host's export request, come from the operator and the host.
+
+### Records observability guests
+
+The `loki`, `splunk_hec`, `syslog` and `gelf` observability destinations
+read only the answers of the servers they send to; their batches come
+from the host. Loki, a GELF HTTP input and every non-`2xx` HEC answer
+are judged by status and `Retry-After` alone, in the shared
+`packages/cloud-telemetry/src/http.ts` (`httpOutcome`, whose message is
+the answer's text as one clipped line), and syslog and GELF over TCP get
+no answer. The Splunk HEC guest's `test/fuzz.test.ts`
+(`crates/bookclerk-plugins/optional/observability-splunk-hec`) replays
+`fuzz/hec_answer/` and runs seeded mutations in `npm test` (the
+`workerd_guests` check); `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another
+run. Byte 0 picks the status, byte 1 the batch size less one, and the
+rest is the answer's body.
+
+- **HEC answers** (`hecOutcome`, through `httpOutcome`). Oracle: a `400`
+  whose body is a JSON object with a whole `invalid-event-number` from 1
+  to one less than the batch size is a partial success rejecting the
+  events from that one on; else a whole `code` of 9 or 23 with a status
+  of 400 or more is a retry; else `2xx` is ok, `408`, `429`, `500`,
+  `502`, `503` and `504` are retries and anything else fails. Every
+  message fits the ABI's 1 KiB and carries no control characters.
 
 ### Email notifier guest
 

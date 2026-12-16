@@ -5,17 +5,25 @@
 //! reported in the answer and does not stop the rest. Each call is bounded by
 //! [`PROVIDER_CALL_TIMEOUT`], so a provider that hangs is reported as failed
 //! and the next one is still asked.
+//!
+//! A provider that answers `rate_limited` is left alone for the wait it
+//! named ([`DEFAULT_PROVIDER_PAUSE`] when it named none, at most
+//! [`MAX_PROVIDER_PAUSE`]): until then every method reports it as failed,
+//! with the time left, without calling it.
 
+use std::collections::HashMap;
 use std::future::Future;
-use std::time::Duration;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bookclerk_enrich::{
-    ChaptersAnswer, EditionsAnswer, MetadataAnswer, MetadataProviders, ProvidedChapters,
-    ProvidedEditionGroup, ProvidedRecord, ProviderFailure,
+    ChaptersAnswer, EditionsAnswer, MetadataAnswer, MetadataProviders, PassagesAnswer,
+    ProvidedChapters, ProvidedEditionGroup, ProvidedPassage, ProvidedRecord, ProviderFailure,
 };
 use bookclerk_plugin_abi::{
-    MetadataChaptersParams, MetadataEditionsParams, MetadataLookupParams, MetadataSearchParams,
+    MetadataChaptersParams, MetadataEditionsParams, MetadataLookupParams, MetadataPassagesParams,
+    MetadataSearchParams,
 };
 use tracing::warn;
 
@@ -27,6 +35,88 @@ use crate::traits::Integration;
 /// it and asks the next provider. Covers the plugin's own outbound requests
 /// (Open Library can take several seconds) with room to spare.
 pub const PROVIDER_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a provider that asked to slow down without saying for how long
+/// is left alone.
+pub const DEFAULT_PROVIDER_PAUSE: Duration = Duration::from_secs(60);
+
+/// Longest pause a provider's `Retry-After` can ask for; a longer one is
+/// cut to this, so a wrong header cannot silence a provider for days.
+pub const MAX_PROVIDER_PAUSE: Duration = Duration::from_secs(60 * 60);
+
+/// When each paused provider, by PluginKey, may be called again. Process
+/// wide, because the registry is rebuilt when plugins reload and the
+/// service's limit is not.
+fn pauses() -> &'static Mutex<HashMap<String, Instant>> {
+    static PAUSES: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    PAUSES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// How long `provider` is still paused at `now`, if it is.
+fn paused_for(provider: &str, now: Instant) -> Option<Duration> {
+    let mut map = pauses().lock().ok()?;
+    match map.get(provider) {
+        Some(until) if *until > now => Some(until.duration_since(now)),
+        Some(_) => {
+            map.remove(provider);
+            None
+        }
+        None => None,
+    }
+}
+
+/// Pauses `provider` for `wait` from `now`, capped at [`MAX_PROVIDER_PAUSE`],
+/// keeping a longer pause already set.
+///
+/// # Returns
+///
+/// The pause applied.
+fn pause(provider: &str, wait: Option<Duration>, now: Instant) -> Duration {
+    let wait = wait
+        .unwrap_or(DEFAULT_PROVIDER_PAUSE)
+        .min(MAX_PROVIDER_PAUSE);
+    if let Ok(mut map) = pauses().lock() {
+        let until = now + wait;
+        let entry = map.entry(provider.to_string()).or_insert(until);
+        if *entry < until {
+            *entry = until;
+        }
+    }
+    wait
+}
+
+/// Runs one provider call unless the provider is paused, and pauses it
+/// when it answers `rate_limited`.
+///
+/// # Arguments
+///
+/// * `integration` - The provider asked.
+/// * `call` - Its call; not started while the provider is paused.
+///
+/// # Errors
+///
+/// [`IntegrationError::RateLimited`] with the time left while the provider
+/// is paused or when it asks to slow down (the applied pause), else the
+/// call's own error or a timeout.
+async fn ask<T>(integration: &dyn Integration, call: impl Future<Output = Result<T>>) -> Result<T> {
+    let provider = integration.plugin_key();
+    if let Some(left) = paused_for(provider, Instant::now()) {
+        return Err(IntegrationError::RateLimited {
+            message: "the provider asked to be called less often; still waiting".into(),
+            retry_after: Some(left),
+        });
+    }
+    match bounded(call).await {
+        Err(IntegrationError::RateLimited {
+            message,
+            retry_after,
+        }) => Err(IntegrationError::RateLimited {
+            message,
+            retry_after: Some(pause(provider, retry_after, Instant::now())),
+        }),
+        other => other,
+    }
+}
 
 /// Runs one provider call, failing it once [`PROVIDER_CALL_TIMEOUT`] passes.
 ///
@@ -52,7 +142,7 @@ async fn bounded<T>(call: impl Future<Output = Result<T>>) -> Result<T> {
 fn failed(
     failures: &mut Vec<ProviderFailure>,
     integration: &dyn Integration,
-    err: &dyn std::fmt::Display,
+    err: &IntegrationError,
     method: &str,
 ) {
     warn!(
@@ -64,6 +154,14 @@ fn failed(
     failures.push(ProviderFailure {
         provider: integration.plugin_key().to_string(),
         message: err.to_string(),
+        retry_after: match err {
+            IntegrationError::RateLimited { retry_after, .. } => *retry_after,
+            IntegrationError::Api { .. }
+            | IntegrationError::Library(_)
+            | IntegrationError::Config(_)
+            | IntegrationError::Other(_)
+            | IntegrationError::Message(_) => None,
+        },
     });
 }
 
@@ -79,7 +177,12 @@ impl MetadataProviders for IntegrationRegistry {
     async fn lookup(&self, params: &MetadataLookupParams) -> MetadataAnswer {
         let mut answer = MetadataAnswer::default();
         for integration in self.metadata_providers() {
-            match bounded(integration.metadata_lookup(params.clone())).await {
+            match ask(
+                integration.as_ref(),
+                integration.metadata_lookup(params.clone()),
+            )
+            .await
+            {
                 Ok(found) => {
                     answer
                         .records
@@ -97,7 +200,12 @@ impl MetadataProviders for IntegrationRegistry {
     async fn search(&self, params: &MetadataSearchParams) -> MetadataAnswer {
         let mut answer = MetadataAnswer::default();
         for integration in self.metadata_providers() {
-            match bounded(integration.metadata_search(params.clone())).await {
+            match ask(
+                integration.as_ref(),
+                integration.metadata_search(params.clone()),
+            )
+            .await
+            {
                 Ok(found) => {
                     answer
                         .records
@@ -115,7 +223,12 @@ impl MetadataProviders for IntegrationRegistry {
     async fn chapters(&self, params: &MetadataChaptersParams) -> ChaptersAnswer {
         let mut answer = ChaptersAnswer::default();
         for integration in self.metadata_providers() {
-            match bounded(integration.metadata_chapters(params.clone())).await {
+            match ask(
+                integration.as_ref(),
+                integration.metadata_chapters(params.clone()),
+            )
+            .await
+            {
                 Ok(layout) if layout.found => {
                     answer.found = Some(ProvidedChapters {
                         provider: integration.plugin_key().to_string(),
@@ -133,7 +246,12 @@ impl MetadataProviders for IntegrationRegistry {
     async fn editions(&self, params: &MetadataEditionsParams) -> EditionsAnswer {
         let mut answer = EditionsAnswer::default();
         for integration in self.metadata_providers() {
-            match bounded(integration.metadata_editions(params.clone())).await {
+            match ask(
+                integration.as_ref(),
+                integration.metadata_editions(params.clone()),
+            )
+            .await
+            {
                 Ok(Some(found)) => answer.groups.extend(found.groups.into_iter().map(|group| {
                     ProvidedEditionGroup {
                         provider: integration.plugin_key().to_string(),
@@ -142,6 +260,34 @@ impl MetadataProviders for IntegrationRegistry {
                 })),
                 Ok(None) => {}
                 Err(err) => failed(&mut answer.failures, integration.as_ref(), &err, "editions"),
+            }
+        }
+        answer
+    }
+
+    async fn passages(&self, params: &MetadataPassagesParams) -> PassagesAnswer {
+        let mut answer = PassagesAnswer::default();
+        for integration in self.metadata_providers() {
+            match ask(
+                integration.as_ref(),
+                integration.metadata_passages(params.clone()),
+            )
+            .await
+            {
+                Ok(Some(found)) => {
+                    answer.answered = true;
+                    answer
+                        .passages
+                        .extend(found.passages.into_iter().map(|passage| ProvidedPassage {
+                            provider: integration.plugin_key().to_string(),
+                            passage,
+                        }));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    answer.answered = true;
+                    failed(&mut answer.failures, integration.as_ref(), &err, "passages");
+                }
             }
         }
         answer
@@ -179,6 +325,8 @@ mod tests {
         Fails,
         /// Never answers.
         Hangs,
+        /// Answers `rate_limited` with this `Retry-After`.
+        Throttles(Option<std::time::Duration>),
     }
 
     struct Fake {
@@ -197,6 +345,7 @@ mod tests {
                 }]),
                 Mode::Empty | Mode::NotProvider => Ok(Vec::new()),
                 Mode::Fails => Err(IntegrationError::message("boom")),
+                Mode::Throttles(retry_after) => Err(throttled(retry_after)),
                 Mode::Hangs => unreachable!("hanging fakes never get here"),
             }
         }
@@ -272,6 +421,7 @@ mod tests {
                 Mode::Empty => Ok(None),
                 Mode::NotProvider => Ok(Some(MetadataEditions::default())),
                 Mode::Fails => Err(IntegrationError::message("boom")),
+                Mode::Throttles(retry_after) => Err(throttled(retry_after)),
                 Mode::Hangs => unreachable!("hanging fakes never get here"),
             }
         }
@@ -292,8 +442,17 @@ mod tests {
                 }),
                 Mode::Empty | Mode::NotProvider => Ok(MetadataChapters::default()),
                 Mode::Fails => Err(IntegrationError::message("boom")),
+                Mode::Throttles(retry_after) => Err(throttled(retry_after)),
                 Mode::Hangs => unreachable!("hanging fakes never get here"),
             }
+        }
+    }
+
+    /// The error a provider answering `rate_limited` comes back as.
+    fn throttled(retry_after: Option<std::time::Duration>) -> IntegrationError {
+        IntegrationError::RateLimited {
+            message: "slow down".into(),
+            retry_after,
         }
     }
 
@@ -507,5 +666,78 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("does not download media"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_asks_to_slow_down_is_left_alone_until_its_wait_passes() {
+        use std::time::{Duration, Instant};
+
+        let throttled_calls = Arc::new(AtomicUsize::new(0));
+        let peer_calls = Arc::new(AtomicUsize::new(0));
+        let providers = registry(vec![
+            Fake {
+                key: "test-throttled-30s",
+                mode: Mode::Throttles(Some(Duration::from_secs(30))),
+                calls: throttled_calls.clone(),
+            },
+            Fake {
+                key: "test-throttle-peer",
+                mode: Mode::Answers,
+                calls: peer_calls.clone(),
+            },
+        ]);
+        let first = providers.lookup(&MetadataLookupParams::default()).await;
+        assert_eq!(first.records.len(), 1, "the other provider still answers");
+        assert_eq!(first.failures[0].retry_after, Some(Duration::from_secs(30)));
+        let second = providers.search(&MetadataSearchParams::default()).await;
+        assert_eq!(second.records.len(), 1);
+        let left = second.failures[0].retry_after.expect("still paused");
+        assert!(left > Duration::ZERO && left <= Duration::from_secs(30));
+        assert_eq!(
+            throttled_calls.load(Ordering::SeqCst),
+            1,
+            "a paused provider is not called"
+        );
+        assert_eq!(peer_calls.load(Ordering::SeqCst), 2);
+
+        // No wait named: the default; a long one is cut to the cap.
+        let quiet = registry(vec![Fake {
+            key: "test-throttled-unnamed",
+            mode: Mode::Throttles(None),
+            calls: Arc::default(),
+        }])
+        .lookup(&MetadataLookupParams::default())
+        .await;
+        assert_eq!(
+            quiet.failures[0].retry_after,
+            Some(super::DEFAULT_PROVIDER_PAUSE)
+        );
+        let long = registry(vec![Fake {
+            key: "test-throttled-days",
+            mode: Mode::Throttles(Some(Duration::from_secs(3 * 86_400))),
+            calls: Arc::default(),
+        }])
+        .lookup(&MetadataLookupParams::default())
+        .await;
+        assert_eq!(
+            long.failures[0].retry_after,
+            Some(super::MAX_PROVIDER_PAUSE)
+        );
+
+        // A pause that has passed is forgotten, and a shorter one never
+        // shortens a longer one.
+        let now = Instant::now();
+        super::pause("test-pause-expiry", Some(Duration::from_secs(1)), now);
+        assert!(super::paused_for("test-pause-expiry", now).is_some());
+        assert_eq!(
+            super::paused_for("test-pause-expiry", now + Duration::from_secs(2)),
+            None
+        );
+        super::pause("test-pause-keep", Some(Duration::from_secs(100)), now);
+        super::pause("test-pause-keep", Some(Duration::from_secs(1)), now);
+        assert_eq!(
+            super::paused_for("test-pause-keep", now),
+            Some(Duration::from_secs(100))
+        );
     }
 }

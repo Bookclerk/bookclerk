@@ -14,11 +14,12 @@ use crate::generated::{
     LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, MediaDownloadParams,
     MetadataChapters, MetadataChaptersParams, MetadataEditions, MetadataEditionsParams,
     MetadataFileParseParams, MetadataFileParsed, MetadataFileRenderParams, MetadataFileRendered,
-    MetadataLookupParams, MetadataRecord, MetadataSearchParams, NotifyRaiseParams, NotifyRaised,
-    NotifySendParams, NotifySent, NotifyValidateParams, NotifyValidated, ObservabilityBatch,
-    ObservabilityHotReply, ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery,
-    ObservabilityRows, OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk,
-    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
+    MetadataLookupParams, MetadataPassages, MetadataPassagesParams, MetadataRecord,
+    MetadataSearchParams, NotifyRaiseParams, NotifyRaised, NotifySendParams, NotifySent,
+    NotifyValidateParams, NotifyValidated, ObservabilityBatch, ObservabilityHotReply,
+    ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
+    OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
+    PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
     QualityOffersResult, ReadFeedParams, RefreshCredentialsParams, RefreshCredentialsResult,
     RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
     SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame, SocketInfo,
@@ -762,6 +763,15 @@ pub trait ObservabilityDestination {
     async fn data_points(&self, _batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
         Err(PluginError::unsupported("dataPoints"))
     }
+
+    /// Receives one batch of tail items: a JSON array in which each item is
+    /// one finished unit of work (a request, job, event delivery, pass or
+    /// plugin call) with the logs and exceptions recorded while it ran
+    /// ([`crate::tail::TailItem`]). Only destinations the library's
+    /// `tail_consumers` name receive it; others keep this default.
+    async fn tail(&self, _batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+        Err(PluginError::unsupported("tail"))
+    }
 }
 
 /// Host-served inbound webhooks granted on [`Bindings::webhooks`].
@@ -1151,6 +1161,18 @@ pub trait MetadataProvider {
     /// as knowing no editions.
     async fn editions(&self, _params: MetadataEditionsParams) -> Result<MetadataEditions> {
         Err(PluginError::unsupported("editions"))
+    }
+
+    /// Free-licensed text about the work `params.identifiers` name, such as
+    /// an encyclopedia article's plot summary, in the asked languages. The
+    /// host embeds it into the work's narrative vector and keeps the text
+    /// with its title, source URL, revision and licence.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`; the host then asks no further.
+    async fn passages(&self, _params: MetadataPassagesParams) -> Result<MetadataPassages> {
+        Err(PluginError::unsupported("passages"))
     }
 }
 

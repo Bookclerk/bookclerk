@@ -331,6 +331,22 @@ export interface Edition {
   acquire_status: AcquireStatus;
   /** Store listings that sell it. */
   listings: Listing[];
+  /**
+   * Its identifiers. A listing's product id has no scheme of its own (an
+   * Audible ASIN can be all digits, like an ISBN-10), so ASIN and ISBN come
+   * from these. Absent from an older server.
+   */
+  identifiers?: EditionIdentifier[];
+}
+
+/** One identifier of an edition. */
+export interface EditionIdentifier {
+  /** The identifier's scheme. */
+  scheme: "isbn" | "asin" | "openlibrary_edition" | "openlibrary_work";
+  /** The normalised value: an ISBN-13, an upper-case ASIN, an OpenLibrary id. */
+  value: string;
+  /** The marketplace an ASIN belongs to. */
+  marketplace: string | null;
 }
 
 /** The caller's own state for a work. */
@@ -5109,8 +5125,9 @@ export function editionCoverUrl(editionId: string): string {
 }
 
 /**
- * Builds the authenticated URL of a short MP3 sample the daemon cuts from
- * an edition this node can play. Hearing it records no listening progress
+ * Builds the authenticated URL of a short sample the daemon cuts from an
+ * edition this node can play, in MP3 unless `?format=` names another of the
+ * offered formats. Hearing it records no listening progress
  * and does not feed recommendations; it answers 404 or 422 (`no_sample`)
  * when there is nothing here to cut from and 503 when cutting is
  * unavailable.
@@ -6171,6 +6188,20 @@ export type TitleSample = {
    * daemon; absent when an edition sample is offered or no store offers one.
    */
   sample_path?: string | null;
+  /**
+   * The formats the sample can be served in, best first, when a path is
+   * offered; the page asks for the first one its audio element can play
+   * (`?format=<name>`). Absent means only the default MP3.
+   */
+  formats?: SampleFormat[];
+};
+
+/** One format a sample can be served in (`?format=<format>`). */
+export type SampleFormat = {
+  /** The name the sample routes take, such as `opus`, `aac` or `mp3`. */
+  format: string;
+  /** The media type the route answers with, for `canPlayType`. */
+  content_type: string;
 };
 
 /**

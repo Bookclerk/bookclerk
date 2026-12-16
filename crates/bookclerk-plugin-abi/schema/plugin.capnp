@@ -341,6 +341,17 @@ const maxMetadataGroupEditions :UInt32 = 64;
 # Most identifiers in one `MetadataEditionGroup.workIdentifiers` or
 # `otherIdentifiers`.
 const maxMetadataGroupIdentifiers :UInt32 = 512;
+# Most identifiers one `MetadataProvider.passages` call sends: the identifiers
+# of one work's editions and of the work itself.
+const maxPassageIds :UInt32 = 64;
+# Most language tags one `MetadataProvider.passages` call asks for.
+const maxPassageLanguages :UInt32 = 8;
+# Most passages one `MetadataProvider.passages` reply carries.
+const maxPassages :UInt32 = 8;
+# Longest passage text, in UTF-8 bytes.
+const maxPassageBytes :UInt32 = 65536;
+# Longest `MetadataPassage.sourceUrl`, `title` or `revision`, in UTF-8 bytes.
+const maxPassageFieldBytes :UInt32 = 2048;
 # Plugin `databaseMigrations` is a startup-time scalar (not a stream). Count is
 # `maxListPage`. Each SQL text is `maxScalarBytes`. Ops-per-migration, total
 # operations across the registration, and the aggregate UTF-8 bytes of ids +
@@ -1935,6 +1946,15 @@ interface ObservabilityDestination {
   dataPoints @6 (
       batch :ObservabilityBatch  # The points and their attempt.
   ) -> (result :ObservabilityReply);
+  # Receive one batch of finished units of work (`signal = tail`), for a
+  # tail consumer the settings' `tail_consumers` name: the body is a JSON
+  # array of tail items, each one web request, job, event delivery,
+  # scheduled pass or plugin call with the logs and exceptions recorded
+  # while it ran, already redacted. Other destinations answer
+  # `unsupported`.
+  tail @7 (
+      batch :ObservabilityBatch  # The tail items and their attempt.
+  ) -> (result :ObservabilityReply);
 }
 
 # Host-served inbound webhooks, granted through `Bindings.webhooks`.
@@ -2160,6 +2180,14 @@ interface MetadataProvider {
   editions @4 (
       params :MetadataEditionsParams  # Identifiers to place and carriers wanted.
   ) -> (result :MetadataEditionsReply);
+  # Free-licensed text about one work, such as an encyclopedia article's
+  # plot summary, found by the work's identifiers and never by its title.
+  # The host embeds the text into the work's narrative vector and keeps
+  # the text with its source URL, revision and licence for its credit. A
+  # provider that does not answer it keeps the default `unsupported`.
+  passages @5 (
+      params :MetadataPassagesParams  # One work's identifiers and the languages wanted.
+  ) -> (result :MetadataPassagesReply);
 }
 
 # `mediaDownload` entrypoint: downloads public media (cover images and
@@ -3088,6 +3116,10 @@ struct ScanBook {
   genres @18 :List(GenreLabel);
   # Whether the storefront marks the edition explicit (adult) content.
   explicitness @19 :Explicitness;
+  # The store's synopsis of the title (its publisher summary), as the store
+  # gives it (it may hold simple HTML), when known. The host keeps it on the
+  # listing and fills the work's description with it when the work has none.
+  description @20 :Text $optional;
 }
 
 # One page of an account's scan pass, the result of `ContentSource.scan`.
@@ -4468,6 +4500,66 @@ struct MetadataEditionsReply {
   }
 }
 
+# Params of `MetadataProvider.passages`.
+struct MetadataPassagesParams {
+  # Identifiers of one work: its editions' ISBNs and store ids and the
+  # work's own ids (an Open Library work id); at most `maxPassageIds`, never
+  # empty. A provider uses the schemes it can resolve and ignores the rest.
+  identifiers @0 :List(Identifier);
+  # Language tags the library reads (`en`, `de`), most preferred first; at
+  # most `maxPassageLanguages`. Empty means any language.
+  languages @1 :List(Text);
+}
+
+# What a passage tells about its work.
+enum PassageKind {
+  # Not set; the host refuses the passage.
+  unspecified @0;
+  # A summary of what happens in the work: an article's plot or synopsis
+  # section.
+  plot @1;
+}
+
+# One passage of free-licensed text about a work, with what its licence
+# needs to credit it.
+struct MetadataPassage {
+  # What the passage tells; `unspecified` is refused.
+  kind @0 :PassageKind;
+  # Language tag of the text; one of the asked languages when any were
+  # asked.
+  language @1 :Text;
+  # Plain text without markup, 1 to `maxPassageBytes` bytes.
+  text @2 :Text;
+  # `https://` address of the page the text comes from, at most
+  # `maxPassageFieldBytes` bytes.
+  sourceUrl @3 :Text;
+  # The source's id of the page version the text was read from, 1 to
+  # `maxPassageFieldBytes` bytes; another value means the text changed.
+  revision @4 :Text;
+  # SPDX identifier of the text's licence, such as `CC-BY-SA-4.0`.
+  licence @5 :Text;
+  # Title of the source page, for the credit line; at most
+  # `maxPassageFieldBytes` bytes.
+  title @6 :Text;
+}
+
+# Success payload of `MetadataProvider.passages`.
+struct MetadataPassages {
+  # Passages about the work, at most `maxPassages`, best first; empty when
+  # the provider found none.
+  passages @0 :List(MetadataPassage);
+}
+
+# Result union of `MetadataProvider.passages`.
+struct MetadataPassagesReply {
+  union {
+    # Success: the passages found.
+    ok @0 :MetadataPassages;
+    # Typed failure; `code` is a `PluginErrorCode` wire string.
+    err @1 :PluginError;
+  }
+}
+
 # Params of `MediaDownloader.downloadMedia`.
 struct MediaDownloadParams {
   # Absolute `https://` URLs to fetch, at most `maxDownloadUrls`; never empty.
@@ -5610,6 +5702,9 @@ enum ObservabilitySignal {
   # Plugins' custom data points as written (`[[metrics.datasets]]`),
   # unaggregated, for a local store (`[observability] store = true`).
   dataPoints @3;
+  # Finished units of work with the logs and exceptions recorded while
+  # they ran, for a tail consumer (Cloudflare's Tail Workers).
+  tail @4;
 }
 
 # How `ObservabilityBatch.body` is encoded.
@@ -5618,6 +5713,12 @@ enum ObservabilityEncoding {
   otlpJson @0;
   # OTLP/HTTP binary protobuf (`application/x-protobuf`).
   otlpProtobuf @1;
+  # Bookclerk's records document (`application/json`), logs only: a
+  # `resource` object of string attributes and a `records` array, each
+  # record mirroring the OTLP log data model with plain JSON values, for
+  # destinations that speak another protocol (Loki, Splunk HEC, syslog,
+  # GELF). The SDKs parse it and format it for those protocols.
+  records @2;
 }
 
 # Aggregation temporality of the sums and histograms in a metrics batch.
@@ -5637,7 +5738,9 @@ struct ObservabilityBatch {
   encoding @1 :ObservabilityEncoding;
   # One OTLP export request (`ExportLogsServiceRequest`,
   # `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-  # `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+  # `encoding`, or a records document for `records`, or for `tail` a JSON
+  # array of tail items whatever the encoding; already redacted. At most
+  # `maxObservabilityBatchBytes`.
   body @2 :Data;
   # Log records, spans or metric data points in `body`.
   recordCount @3 :UInt32;

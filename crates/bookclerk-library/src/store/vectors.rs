@@ -2,10 +2,12 @@
 //!
 //! A vector belongs to a [`VectorSpace`]: the model that made it and that
 //! model's revision. Vectors are compared only inside one space, so every
-//! read here names the space it wants. Two kinds of target are stored:
-//! works ([`VECTOR_KIND_WORK`], keyed by `works.id`) and plain texts
-//! ([`VECTOR_KIND_TEXT`], keyed by the SHA-256 of the text, so every
-//! candidate with the same text shares one vector).
+//! read here names the space it wants. Three kinds of target are stored:
+//! works ([`VECTOR_KIND_WORK`], keyed by `works.id`), the plot summaries
+//! of works ([`VECTOR_KIND_NARRATIVE`], also keyed by `works.id`, folded
+//! into the work's vector) and plain texts ([`VECTOR_KIND_TEXT`], keyed by
+//! the SHA-256 of the text, so every candidate with the same text shares
+//! one vector).
 //!
 //! See `docs/adr/ai-models.md`, *Vectors are stored once and searched in
 //! memory*, and `docs/internals/discovery.md`, *Embeddings*.
@@ -23,6 +25,12 @@ use crate::error::{LibraryError, Result};
 
 /// `embeddings.target_kind` of a work's vector; the target id is `works.id`.
 pub const VECTOR_KIND_WORK: &str = "work";
+
+/// `embeddings.target_kind` of the vector of a work's plot summary, which
+/// a metadata provider's `passages` answered; the target id is `works.id`
+/// and the text hash names the passage's language and revision (the text
+/// itself lives in `work_passages`). The work's own vector folds it in.
+pub const VECTOR_KIND_NARRATIVE: &str = "narrative";
 
 /// `embeddings.target_kind` of a plain text's vector; the target id is the
 /// SHA-256 hex of the text.
@@ -74,6 +82,16 @@ pub struct NewVector<'a> {
     pub text_hash: &'a str,
 }
 
+/// A stored vector with what it was made from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StampedVector {
+    /// The vector as little-endian `f32`s.
+    pub vector: Vec<u8>,
+    /// What is stored beside it to say what it was made from (the text
+    /// hash column).
+    pub stamp: String,
+}
+
 /// The rows of `space`.
 fn in_space(space: &VectorSpace) -> sea_orm::Condition {
     sea_orm::Condition::all()
@@ -87,7 +105,8 @@ impl LibraryStore {
     ///
     /// # Arguments
     ///
-    /// * `target_kind` - [`VECTOR_KIND_WORK`] or [`VECTOR_KIND_TEXT`].
+    /// * `target_kind` - [`VECTOR_KIND_WORK`], [`VECTOR_KIND_NARRATIVE`] or
+    ///   [`VECTOR_KIND_TEXT`].
     /// * `space` - The space the vectors belong to.
     /// * `dims` - Numbers in each vector.
     /// * `vectors` - The vectors, one statement each.
@@ -231,6 +250,38 @@ impl LibraryStore {
             .collect())
     }
 
+    /// [`Self::vectors`] with the stamp stored beside each vector.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Orm`] when a read fails.
+    pub async fn stamped_vectors(
+        &self,
+        target_kind: &str,
+        space: &VectorSpace,
+        target_ids: &[String],
+    ) -> Result<HashMap<String, StampedVector>> {
+        let rows = find_chunked(self, target_ids, |part| {
+            embeddings::Entity::find()
+                .filter(embeddings::Column::TargetKind.eq(target_kind))
+                .filter(in_space(space))
+                .filter(embeddings::Column::TargetId.is_in(part.iter().cloned()))
+        })
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                (
+                    row.target_id,
+                    StampedVector {
+                        vector: row.vector,
+                        stamp: row.text_hash,
+                    },
+                )
+            })
+            .collect())
+    }
+
     /// Every work vector of one space, as `(work id, little-endian `f32`
     /// bytes)` in work id order.
     ///
@@ -353,15 +404,15 @@ impl LibraryStore {
         Ok(count.map_or(0, |count| u64::try_from(count.n).unwrap_or(0)))
     }
 
-    /// Deletes work vectors (every space) whose work no longer exists, and
-    /// answers how many it removed.
+    /// Deletes work and narrative vectors (every space) whose work no
+    /// longer exists, and answers how many it removed.
     ///
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the delete fails.
     pub async fn prune_orphan_work_vectors(&self) -> Result<u64> {
         Ok(embeddings::Entity::delete_many()
-            .filter(embeddings::Column::TargetKind.eq(VECTOR_KIND_WORK))
+            .filter(embeddings::Column::TargetKind.is_in([VECTOR_KIND_WORK, VECTOR_KIND_NARRATIVE]))
             .filter(
                 embeddings::Column::TargetId.not_in_subquery(
                     Query::select()

@@ -618,6 +618,7 @@ function workDetail(id: string) {
         published_at: "2024-03-01",
         duration_minutes: b.minutes,
         acquire_status: b.status,
+        identifiers: [],
         listings: [
           {
             id: `l-${b.id}`,

@@ -4475,7 +4475,8 @@ impl LibraryStore {
         let book = decoded_book(book);
         require_plugin_key(&book)?;
         let listing = listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?;
-        self.record_held_title(&listing, &book, None).await
+        let title = ScannedTitle::from(book.into_owned());
+        self.record_held_title(&listing, &title.book, &title).await
     }
 
     /// Updates a title's store text and the fields it offers its work,
@@ -4534,8 +4535,7 @@ impl LibraryStore {
             }
             None => listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?,
         };
-        self.record_held_title(&listing, &book, title.is_explicit)
-            .await
+        self.record_held_title(&listing, &book, title).await
     }
 
     /// Records a page of scanned titles as [`Self::upsert_scanned_title`]
@@ -4583,11 +4583,9 @@ impl LibraryStore {
             items.push((
                 listing,
                 holding_from_book(&book),
-                WorkEnrichment::of_new_book(&book),
+                scanned_work_fields(&book, title),
             ));
-            let mut detail = crate::ListingDetail::of_new_book(&book);
-            detail.is_explicit = title.is_explicit;
-            details.push(detail);
+            details.push(scanned_listing_detail(&book, title));
         }
         Ok(self
             .record_listing_page_with_details(&items, &details)
@@ -4596,8 +4594,8 @@ impl LibraryStore {
 
     /// Records `listing` as held by `book`'s account, with `book`'s store
     /// text and the fields it offers its work, and reads the title back.
-    /// `is_explicit` is the store's explicit flag for the listing, when the
-    /// caller knows it (`Some(true)` explicit, `Some(false)` clean).
+    /// `title` adds what the scan knew beyond `book`: the store's explicit
+    /// flag and its synopsis.
     ///
     /// # Errors
     ///
@@ -4607,16 +4605,14 @@ impl LibraryStore {
         &self,
         listing: &bookclerk_resolve::Listing,
         book: &NewBook,
-        is_explicit: Option<bool>,
+        title: &ScannedTitle,
     ) -> Result<AcquireTitle> {
         let plan = self
             .record_listing(listing, &holding_from_book(book))
             .await?;
-        let mut detail = crate::ListingDetail::of_new_book(book);
-        detail.is_explicit = is_explicit;
-        self.record_listing_detail(&plan.listing.id, &detail)
+        self.record_listing_detail(&plan.listing.id, &scanned_listing_detail(book, title))
             .await?;
-        self.fill_work_from_book(&plan.listing.edition_id, &WorkEnrichment::of_new_book(book))
+        self.fill_work_from_book(&plan.listing.edition_id, &scanned_work_fields(book, title))
             .await?;
         // A taste reads the listing's text and its work's, and no library
         // event announces a change to either alone.
@@ -6993,6 +6989,11 @@ pub struct ScannedTitle {
     /// `Some(true)` explicit, `Some(false)` clean, `None` unknown. Kept on
     /// the listing (`store_listings.is_explicit`).
     pub is_explicit: Option<bool>,
+    /// The store's synopsis of the title, as the store gives it, when the
+    /// scan carried one. Kept on the listing (`store_listings.description`)
+    /// and offered to the work, which takes it only while it has no
+    /// description of its own.
+    pub description: Option<String>,
 }
 
 impl From<NewBook> for ScannedTitle {
@@ -7001,8 +7002,38 @@ impl From<NewBook> for ScannedTitle {
             book,
             listing: None,
             is_explicit: None,
+            description: None,
         }
     }
+}
+
+/// The store text a scanned title records on its listing: `book`'s, with
+/// the explicit flag and the synopsis the scan carried.
+fn scanned_listing_detail(book: &NewBook, title: &ScannedTitle) -> crate::ListingDetail {
+    let mut detail = crate::ListingDetail::of_new_book(book);
+    detail.is_explicit = title.is_explicit;
+    detail.description = scanned_description(title);
+    detail
+}
+
+/// The fields a scanned title offers its work: `book`'s, with the synopsis
+/// the scan carried (the work keeps a description it already has).
+fn scanned_work_fields(book: &NewBook, title: &ScannedTitle) -> WorkEnrichment {
+    let mut fields = WorkEnrichment::of_new_book(book);
+    fields.description = scanned_description(title);
+    fields
+}
+
+/// The scan's synopsis, trimmed; `None` when it is missing or blank. Kept
+/// as the store gave it, as a catalog record's synopsis is
+/// ([`crate::ListingDetail::of_catalog_hit`]).
+fn scanned_description(title: &ScannedTitle) -> Option<String> {
+    title
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /// Input for upserting listening progress.
@@ -8021,7 +8052,14 @@ pub use taste_request::{
     AxisChoiceBody, RadarBook, RadarRequest, TasteSettingsBody, MAX_RADAR_TITLE_BYTES,
 };
 pub use taste_titles::{apply_user_states, HeldIdentifiers};
-pub use vectors::{NewVector, SpaceCoverage, VectorSpace, VECTOR_KIND_TEXT, VECTOR_KIND_WORK};
+pub use vectors::{
+    NewVector, SpaceCoverage, StampedVector, VectorSpace, VECTOR_KIND_NARRATIVE, VECTOR_KIND_TEXT,
+    VECTOR_KIND_WORK,
+};
+pub use work_passages::{
+    passage_backoff, PassageWork, StoredPassage, WorkPassageOutcome, PASSAGE_BASE_BACKOFF,
+    PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
+};
 pub(crate) mod job_queue;
 
 mod lock_retry;
@@ -8043,6 +8081,7 @@ mod recovery_codes_tests;
 mod recovery_requests_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+pub(crate) mod work_passages;
 
 /// The `portal_sessions.kind` a clerk sign-in of `scope` is stored as.
 fn card_session_kind(scope: bookclerk_node_proto::ClerkScope) -> crate::models::PortalSessionKind {

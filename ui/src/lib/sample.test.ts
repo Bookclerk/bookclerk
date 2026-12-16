@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  chooseSampleFormat,
   findSample,
   isStoreSamplePath,
   pauseBookFor,
@@ -84,6 +85,48 @@ describe("readSample", () => {
     });
     expect(readSample({ sample_path: "/api/samples/s" }, "ed")?.kind).toBe("store");
     expect(readSample({ sample_path: " " }, "ed")).toBeNull();
+  });
+});
+
+describe("chooseSampleFormat", () => {
+  const formats = [
+    { format: "opus", content_type: "audio/ogg; codecs=opus" },
+    { format: "aac", content_type: "audio/aac" },
+    { format: "mp3", content_type: "audio/mpeg" },
+  ];
+
+  it("takes the first offered format the browser can play", () => {
+    expect(chooseSampleFormat(formats, () => "maybe")).toBe("opus");
+    expect(
+      chooseSampleFormat(formats, (type) => (type === "audio/ogg; codecs=opus" ? "" : "probably")),
+    ).toBe("aac");
+    expect(chooseSampleFormat(formats, (type) => (type === "audio/mpeg" ? "maybe" : ""))).toBe(
+      "mp3",
+    );
+  });
+
+  it("falls back to the daemon's default when nothing is playable or offered", () => {
+    expect(chooseSampleFormat(formats, () => "")).toBeNull();
+    expect(chooseSampleFormat(undefined, () => "probably")).toBeNull();
+  });
+
+  it("never puts an odd name into the URL", () => {
+    expect(
+      chooseSampleFormat(
+        [{ format: "opus&x=1", content_type: "audio/ogg" }, formats[2]],
+        () => "maybe",
+      ),
+    ).toBe("mp3");
+  });
+
+  it("asks for the chosen format on either sample", () => {
+    const answer = { edition_sample_path: "/e", formats };
+    expect(readSample(answer, "ed", () => "maybe")?.url).toBe(
+      "/api/library/editions/ed/sample?format=opus",
+    );
+    expect(readSample({ sample_path: "/api/samples/s", formats }, null, () => "maybe")?.url).toBe(
+      "/api/samples/s?format=opus",
+    );
   });
 });
 

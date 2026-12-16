@@ -106,6 +106,7 @@ mod limits;
 pub mod media;
 pub mod metadata_editions;
 pub mod metadata_files;
+pub mod metadata_passages;
 pub mod methods;
 pub mod metrics_datasets;
 pub mod network_grant;
@@ -124,6 +125,7 @@ mod sdk_wire;
 pub mod settings_schema;
 pub mod sign_in;
 pub mod sockets;
+pub mod tail;
 pub use bookclerk_plugin_abi_sql::sql_desugar;
 #[cfg(feature = "host")]
 use bookclerk_plugin_abi_sql::sql_overflow;
@@ -345,6 +347,11 @@ pub use metadata_files::{
     check_render_params, check_rendered, decode_metadata_file_record_bytes,
     encode_metadata_file_record_bytes, validate_metadata_file_record, MetadataFileDialect,
     MetadataFileError,
+};
+pub use metadata_passages::{
+    decode_metadata_passages_bytes, encode_metadata_passages_bytes, primary_language,
+    validate_metadata_passages, PassagesField, PassagesReplyError, MAX_PASSAGES, MAX_PASSAGE_BYTES,
+    MAX_PASSAGE_FIELD_BYTES, MAX_PASSAGE_IDS, MAX_PASSAGE_LANGUAGES,
 };
 pub use network_grant::{
     NetworkGrant, SettingGrantState, SettingNetworkGrant, MAX_NETWORK_GRANT_ENTRIES,

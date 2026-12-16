@@ -1,0 +1,15 @@
+{
+  "head": { "vars": ["item", "isbn"] },
+  "results": {
+    "bindings": [
+      {
+        "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q105000001" },
+        "isbn": { "type": "literal", "value": "978-0-593-13520-4" }
+      },
+      {
+        "item": { "type": "uri", "value": "http://www.wikidata.org/entity/Q104585306" },
+        "isbn": { "type": "literal", "value": "0-441-17271-7" }
+      }
+    ]
+  }
+}

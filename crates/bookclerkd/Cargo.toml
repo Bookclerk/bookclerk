@@ -19,6 +19,7 @@ default = []
 [dependencies]
 anyhow.workspace = true
 bookclerkd-core.workspace = true
+bookclerkd-works.workspace = true
 # `ws`: the branch-node socket at /api/node/v1/connect.
 axum = { workspace = true, features = ["ws"] }
 matchit.workspace = true
@@ -118,6 +119,7 @@ libc = "0.2"
 
 [dev-dependencies]
 bookclerkd-core = { workspace = true, features = ["test-support"] }
+bookclerkd-works = { workspace = true, features = ["test-support"] }
 async-trait.workspace = true
 bookclerk-keystore.workspace = true
 bytes.workspace = true
@@ -148,7 +150,7 @@ wiremock.workspace = true
 webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
 # Checks every example in the OpenAPI document against its schema; no
 # remote references, so no resolver features.
-jsonschema = { version = "0.64.0", default-features = false }
+jsonschema = { version = "0.65.0", default-features = false }
 
 [lints]
 workspace = true

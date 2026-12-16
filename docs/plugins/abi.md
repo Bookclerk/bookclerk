@@ -1894,6 +1894,7 @@ records. Both describe a title in structured fields, following the
 | `language`, `abridgement` | Content language, and `unknown` (the default), `unabridged` or `abridged` |
 | `genres` | `{ path }` labels, each `path` a list of `{ name, sourceId? }` pieces, broadest first. Send a store's category ladder whole (`Science Fiction & Fantasy` > `Fantasy` > `Epic`) and a flat tag as a one-piece path; set `sourceId` to the store's own id for the node, or to a Thema or BISAC code a feed carried. Split a combined string into labels when that is all the store gives, but never map or rename a genre: the host matches every label to the library's genres (see [Genre vocabulary](../adr/genre-vocabulary.md)). The host keeps at most 64 labels of 8 pieces each and drops a piece longer than 256 bytes |
 | `explicitness` | Whether the store marks the edition as explicit (adult) content: `unknown` (the default), `clean` or `explicit`. The host keeps it on the store listing, so a patron scope can hide explicit books |
+| `description` | The store's synopsis of the title (its publisher summary), as the store gives it; it may hold simple HTML. On a `ScanBook` the host keeps it on the store listing and fills the work's description with it when the work has none, so owned books are described before any metadata provider runs. `CatalogHit` carries the same text in its own `description` field |
 | `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
 
 Every record names all three kinds. Each kind enum starts with
@@ -1999,6 +2000,7 @@ The typed methods on `MetadataProvider` and `MetadataEntrypoint` are:
 | `search` | `{ title, author?, language?, marketplace?, limit? }` → `MetadataRecord[]`, most relevant first |
 | `chapters` | `{ identifiers, marketplace? }` → `MetadataChapters`: `found`, chapters in pre-order with `startMs`, `lengthMs?` and `depth` (0 for top level), `brandIntroMs?`, `brandOutroMs?`, `runtimeMs?`, and `accurate` when the offsets are exact |
 | `editions` | `{ identifiers, mediaKinds }` → `MetadataEditions`: for each identifier you place, one group `{ identifier, workIdentifiers, editions, otherIdentifiers }`, naming the work its edition belongs to (an Open Library work id), the work's other editions of the asked media kinds (empty asks for any) and the identifiers of its other editions. Leave out identifiers you do not know |
+| `passages` | `{ identifiers, languages }` → `MetadataPassages`: free-licensed text about the one work the identifiers name, such as its plot summary, best first. Each passage is `{ kind, language, text, sourceUrl, revision, licence, title }`. Answer `[]` when you know no passage |
 
 A `MetadataRecord` carries the same [book record](#book-records) fields as
 a `CatalogHit` (kinds, identifiers, credits, series, language,
@@ -2019,6 +2021,34 @@ manifest flag for the method: the host calls it and reads `unsupported`
 as no answer. The host's `edition_lookup` job calls it for the ISBNs of
 store feed entries (see
 [Store feed shelves](../internals/discovery.md#store-feed-shelves)).
+
+`passages` answers text the host embeds and keeps with its credit. The identifiers
+are one work's: its editions' ISBNs, ASINs and Open Library edition ids
+and its Open Library work id, at most `MAX_PASSAGE_IDS` (64), never
+empty. `languages` lists the library's language tags, most preferred
+first, at most `MAX_PASSAGE_LANGUAGES` (8); empty means any. Find the
+text by identifier, never by title. The host refuses a reply with more
+than `MAX_PASSAGES` (8) passages, or a passage that:
+
+- has kind `unspecified` (today the one kind is `plot`);
+- has a language that is not a tag of 2 to 35 letters, digits and `-`
+  starting with a letter, or whose primary subtag was not asked when
+  languages were asked;
+- has blank text, text over `MAX_PASSAGE_BYTES` (64 KiB), or control
+  characters other than tab and line breaks;
+- has a `sourceUrl` that is not `https://` with a host, or with white
+  space, or over `MAX_PASSAGE_FIELD_BYTES` (2,048 bytes);
+- has a blank `revision`, or one with control characters or over 2,048
+  bytes. The revision names the version of the page the text was read
+  from; another value tells the host the text changed;
+- has a `licence` that is not an SPDX-style identifier (1 to 64 letters,
+  digits, `.`, `+` and `-`), such as `CC-BY-SA-4.0`;
+- has a `title` with control characters or over 2,048 bytes.
+
+The host's `passage_lookup` job calls it for each work and keeps the
+passage it embeds with its title, address, revision and licence (see
+[Plot summaries](../internals/discovery.md#plot-summaries)). As with
+`editions`, there is no manifest flag: `unsupported` is no answer.
 
 A provider that serves only some methods leaves the others to the base
 class, which answers typed `unsupported`. Declare the catalog hosts you
@@ -2660,12 +2690,14 @@ The typed methods on `ObservabilityDestination` and
 | `query` | `(request)` → rows. Local stores only (`store = true`); see [Local stores](#local-stores) |
 | `hotRows` | `(request)` → rows not yet written, or paged out. Local stores only; see [Local stores](#local-stores) |
 | `dataPoints` | `(batch)` → outcome. Custom metric points as written, one OTLP `ExportLogsServiceRequest`. Local stores only; see [Local stores](#local-stores) |
+| `tail` | `(batch)` → outcome. A JSON array of tail items, whatever the encoding. Tail consumers only; see [Tail batches](#tail-batches) |
 
 A handler for a signal the manifest does not list is never called; the
 defaults answer `unsupported`.
 
-An `ObservabilityBatch` carries `signal`, `encoding` (`otlp-json` or
-`otlp-protobuf`, as declared), `body` (the redacted request, at most
+An `ObservabilityBatch` carries `signal`, `encoding` (`otlp-json`,
+`otlp-protobuf` or `records`, as declared, and `records` for a `tail`
+batch; see [Records batches](#records-batches)), `body` (the redacted request, at most
 `MAX_OBSERVABILITY_BATCH_BYTES`, 480 KiB, so the call fits a workerd
 guest's 512 KiB call limit, or the declared `max_batch_bytes`), `recordCount`, `attempt` (1 for the first send,
 higher on a retry), `droppedRecords` (records of this signal the host
@@ -2729,6 +2761,108 @@ fuzz target (`observability_reply`), and the SDKs' reading of a
 receiver's answer has one too (`otlp_response`). For a complete destination, see the
 first-party `otlp` plugin under
 `crates/bookclerk-plugins/optional/observability-otlp`.
+
+#### Records batches
+
+A destination for a platform that does not speak OTLP declares
+`encoding = "records"`, which carries logs only (see
+[`[observability]`](manifest.md#observability-observability-destinations)).
+Its `logs` batches then hold one JSON document instead of an OTLP
+request, sized as the same logs in OTLP JSON:
+
+```json
+{
+  "resource": { "service.name": "bookclerkd", "host.name": "node-1" },
+  "records": [
+    {
+      "timeUnixNano": "1700000000000000001",
+      "observedTimeUnixNano": "1700000000000000001",
+      "severityNumber": 9,
+      "severityText": "INFO",
+      "body": "scan finished",
+      "attributes": { "bookclerk.plugin": "audible", "books": 12 },
+      "traceId": "5b8efff798038103d269b633813fc60c",
+      "spanId": "eee19b7ec3c1b174",
+      "scope": "bookclerk::scan",
+      "eventName": "scan.finished"
+    }
+  ]
+}
+```
+
+Times are decimal strings of nanoseconds since the Unix epoch (`"0"`
+when unknown). `body` and attribute values are strings, numbers,
+booleans, `null`, arrays or objects; integers past 2^53 and doubles that
+are not finite arrive as strings and bytes as hex. An attribute key the
+log repeats keeps its last value. `traceId`, `spanId` and `eventName`
+appear only when set.
+
+Each SDK parses the document and formats records for four platforms,
+with the same output in all three (a shared fixture checks it):
+
+| Purpose | TypeScript | Python | Rust (`records`) |
+| --- | --- | --- | --- |
+| Parse a batch body | `parseRecords` | `parse_records` | `parse_records` |
+| Body or value as text, syslog severity, level name, time | `bodyText`, `valueText`, `syslogSeverity`, `levelName`, `recordTime`, `epochSeconds` | `body_text`, `value_text`, `syslog_severity`, `level_name`, `record_time`, `epoch_seconds` | `body_text`, `value_text`, `syslog_severity`, `level_name`, `record_time`, `epoch_seconds` |
+| Loki push API | `lokiPush`, `lokiLabelName` | `loki_push`, `loki_label_name` | `loki_push`, `loki_label_name` |
+| Splunk HTTP Event Collector | `hecEvents`, `hecBody` | `hec_events`, `hec_body` | `hec_events`, `hec_body` |
+| RFC 5424 syslog, octet-counted | `syslogLine`, `syslogFrame`, `syslogSdName`, `syslogTimestamp` | `syslog_line`, `syslog_frame`, `syslog_sd_name`, `syslog_timestamp` | `syslog_line`, `syslog_frame`, `syslog_sd_name`, `syslog_timestamp` |
+| GELF 1.1 | `gelfMessage`, `gelfFieldName` | `gelf_message`, `gelf_field_name` | `gelf_message`, `gelf_field_name` |
+
+The TypeScript helpers are also exported as `@bookclerk/plugin-sdk/records`.
+The first-party `loki`, `splunk_hec`, `syslog` and `gelf` plugins under
+`crates/bookclerk-plugins/optional/` use them.
+
+#### Tail batches
+
+A destination that lists `tail` in its `signals` is a tail consumer when
+the settings' `tail_consumers` name it (see
+[Tail consumers](../server/observability.md#tail-consumers)). Its `tail`
+handler receives every finished unit of work, unsampled, with the log
+lines and errors recorded while it ran, as Cloudflare's Tail Workers do.
+A batch body is a JSON array of items, whatever the declared encoding:
+
+```json
+[
+  {
+    "scriptName": "bookclerkd",
+    "event": { "kind": "request", "method": "GET", "route": "/api/works/{id}", "status": 500 },
+    "eventTimestamp": 1700000000000,
+    "wallTimeMs": 12,
+    "outcome": "exception",
+    "logs": [
+      { "timestamp": 1700000000003, "level": "ERROR", "message": "lookup failed", "fields": { "error.type": "DbError" } }
+    ],
+    "exceptions": [{ "timestamp": 1700000000003, "name": "DbError", "message": "lookup failed" }],
+    "traceId": "5b8efff798038103d269b633813fc60c",
+    "spanId": "eee19b7ec3c1b174",
+    "truncated": false
+  }
+]
+```
+
+- `scriptName` is `bookclerkd` for the host's work, or the plugin's key
+  for a plugin call.
+- `event.kind` is `request`, `job`, `event`, `scheduled` or `pluginCall`.
+  Its other fields, set by kind: `method`, `route`, `status` (requests),
+  `jobKind`, `eventType`, `service`, `plugin`, and `rpcMethod` (the
+  plugin method a call ran).
+- Times are milliseconds since the Unix epoch. `outcome` is `ok`,
+  `exception`, `exceededDeadline` or `canceled`.
+- `logs` holds at most `MAX_TAIL_ITEM_LOGS` (1,000) lines, at the
+  destination's redaction level; `exceptions` holds the lines logged at
+  `ERROR` and the error the work ended with. An item fits the declared
+  `max_record_bytes`: when the item with its exceptions but no lines is
+  already too large, the exceptions are left out; then lines are added
+  oldest first while they fit, and `truncated` is set when any are cut.
+  An item that does not fit even with no exceptions and no lines is
+  dropped and counted.
+
+Each SDK reads a body with the same checks (a shared fixture,
+`tail-items.json`, keeps them alike): `parseTailItems` in TypeScript,
+`parse_tail_items` in Python and `bookclerk_plugin_sdk::tail::parse_tail_items`
+in Rust. They fill in missing `logs`, `exceptions`, `fields` and
+`truncated`, ignore unknown fields, and refuse anything else.
 
 #### Local stores
 

@@ -11,8 +11,9 @@ use bookclerk_integrations::{
 };
 use bookclerk_plugin_sdk::{
     AuthenticateUserParams, DomainEvent, EventResult, MetadataChapters, MetadataChaptersParams,
-    MetadataEditions, MetadataEditionsParams, MetadataLookupParams, MetadataRecord,
-    MetadataSearchParams, ScanLibraryParams, PRODUCT_API_VERSION,
+    MetadataEditions, MetadataEditionsParams, MetadataLookupParams, MetadataPassages,
+    MetadataPassagesParams, MetadataRecord, MetadataSearchParams, ScanLibraryParams,
+    PRODUCT_API_VERSION,
 };
 
 use crate::discover::DiscoveredPlugin;
@@ -929,6 +930,26 @@ impl Integration for ExternalIntegration {
             .await?)
     }
 
+    async fn stream_media(
+        &self,
+        params: bookclerk_plugin_sdk::MediaDownloadParams,
+        body: tokio::sync::mpsc::Sender<bookclerk_integrations::MediaBodyEvent>,
+    ) -> bookclerk_integrations::Result<Vec<bookclerk_integrations::FetchedMedia>> {
+        if params.urls.len() != 1 {
+            return Err(bookclerk_integrations::IntegrationError::message(
+                "a streamed media download takes exactly one url",
+            ));
+        }
+        Ok(self
+            .session
+            .media_download(move |fetcher| async move {
+                let sink = super::download_sink::StreamSink::new(params.max_bytes, body);
+                let images = fetcher.download_media(params, sink.destination()).await?;
+                Ok(sink.take_fetched(images))
+            })
+            .await?)
+    }
+
     fn supports_notifier(&self) -> bool {
         self.session.has_entrypoint(crate::Entrypoint::Notifier)
     }
@@ -965,6 +986,7 @@ impl Integration for ExternalIntegration {
             ObservabilitySignal::DataPoints => {
                 bookclerk_plugin_manifest::ObservabilitySignalKind::DataPoints
             }
+            ObservabilitySignal::Tail => bookclerk_plugin_manifest::ObservabilitySignalKind::Tail,
         };
         // Only signals the operator granted reach the plugin.
         if !table.sends(signal) {
@@ -985,6 +1007,7 @@ impl Integration for ExternalIntegration {
                         ObservabilitySignal::Traces => destination.traces(batch).await,
                         ObservabilitySignal::Metrics => destination.metrics(batch).await,
                         ObservabilitySignal::DataPoints => destination.data_points(batch).await,
+                        ObservabilitySignal::Tail => destination.tail(batch).await,
                     }
                 };
                 Ok(tokio::time::timeout(OBSERVABILITY_CALL_TIMEOUT, call)
@@ -1224,6 +1247,24 @@ impl Integration for ExternalIntegration {
             }
             editions
         }))
+    }
+
+    async fn metadata_passages(
+        &self,
+        params: MetadataPassagesParams,
+    ) -> bookclerk_integrations::Result<Option<MetadataPassages>> {
+        Ok(self
+            .session
+            .metadata(move |provider| async move {
+                match provider.passages(params).await {
+                    Ok(passages) => Ok(Some(passages)),
+                    Err(err) if err.code == bookclerk_plugin_abi::PluginErrorCode::Unsupported => {
+                        Ok(None)
+                    }
+                    Err(err) => Err(err),
+                }
+            })
+            .await?)
     }
 
     fn supports_credential_login(&self) -> bool {

@@ -165,6 +165,8 @@ import type {
   MetadataFileRecord,
   MetadataFileRenderParams,
   MetadataLookupParams,
+  MetadataPassages,
+  MetadataPassagesParams,
   MetadataRecord,
   MetadataSearchParams,
   NetworkGrant,
@@ -284,6 +286,10 @@ export type {
   MetadataEditionGroup,
   MetadataEditions,
   MetadataEditionsParams,
+  MetadataPassage,
+  MetadataPassages,
+  MetadataPassagesParams,
+  PassageKind,
   MetadataField,
   MetadataFileParseParams,
   MetadataFileParsed,
@@ -3818,6 +3824,7 @@ export class MetadataEntrypoint<
     "search",
     "chapters",
     "editions",
+    "passages",
   ]);
 
   /**
@@ -3867,6 +3874,20 @@ export class MetadataEntrypoint<
    */
   editions(_params: MetadataEditionsParams): Promise<MetadataEditions> {
     return Promise.reject(unsupported("editions"));
+  }
+  /**
+   * Free-licensed text about the work the identifiers name, such as an
+   * encyclopedia article's plot summary. Find the work by its identifiers,
+   * never by its title. Answer only in `params.languages` (any when empty),
+   * as plain text, with the page's `https://` address, its revision id and
+   * the text's SPDX licence. The host embeds the text into the work's
+   * narrative vector and keeps the text with its address, revision and licence.
+   *
+   * @param _params - One work's identifiers (up to `MAX_PASSAGE_IDS`) and the wanted languages.
+   * @returns Up to `MAX_PASSAGES` passages, best first (`{ passages: [] }` when none).
+   */
+  passages(_params: MetadataPassagesParams): Promise<MetadataPassages> {
+    return Promise.reject(unsupported("passages"));
   }
 }
 
@@ -4138,6 +4159,7 @@ export class ObservabilityDestinationEntrypoint<
     "query",
     "hotRows",
     "dataPoints",
+    "tail",
   ]);
 
   /**
@@ -4213,6 +4235,20 @@ export class ObservabilityDestinationEntrypoint<
    */
   dataPoints(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
     return Promise.reject(unsupported("dataPoints"));
+  }
+  /**
+   * Receives one batch of tail items, for a tail consumer (a destination
+   * the library's `tail_consumers` names): the body is a JSON array in
+   * which each item is one finished request, job, event delivery, pass or
+   * plugin call with its logs and exceptions; read it with
+   * `parseTailItems`. Other destinations keep this default, which answers
+   * `unsupported`.
+   *
+   * @param _batch - The items and their attempt.
+   * @returns What became of the batch.
+   */
+  tail(_batch: ObservabilityBatch): Promise<ObservabilityOutcome> {
+    return Promise.reject(unsupported("tail"));
   }
 }
 

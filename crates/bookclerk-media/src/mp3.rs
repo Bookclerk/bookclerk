@@ -194,22 +194,26 @@ pub fn encode_to_mp3_native(
     })
 }
 
-/// Frames of mono PCM handed to LAME at a time by [`Mp3Stream`].
+/// Frames of PCM handed to LAME at a time by [`Mp3Stream`].
 const ENCODE_CHUNK_FRAMES: usize = 1152 * 8;
 
-/// Bit rate of a book sample: speech in mono at 64 kbit/s, about 2.4 MB
-/// for five minutes.
-const SAMPLE_BITRATE: mp3lame_encoder::Bitrate = mp3lame_encoder::Bitrate::Kbps64;
+/// Samples of silence LAME puts before the audio (its encoder delay), at
+/// the stream's rate.
+pub(crate) const LAME_ENCODER_DELAY: u64 = 576;
 
-/// The sample rates an MP3 stream can have (MPEG-1, -2 and -2.5), in Hz,
-/// slowest first.
-const MP3_RATES_HZ: [u32; 9] = [
-    8_000, 11_025, 12_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000,
-];
+/// Frames a sample's layout leaves after the delayed audio for what
+/// LAME's flush writes.
+pub(crate) const LAME_FLUSH_FRAMES: u64 = 2;
 
-/// The fastest MP3 rate no faster than `hz`, or the slowest MP3 rate when
-/// `hz` is below every one.
-fn mp3_rate_for(hz: u32) -> u32 {
+/// The MP3 sample rates a sample is encoded at, in Hz, slowest first: the
+/// rates (of MPEG-1, -2 and -2.5) at which every frame of a constant bit
+/// rate stream has the same length. The 44.1 kHz family pads some frames
+/// by a byte, so a sample's size could not be known before it is encoded.
+pub(crate) const MP3_RATES_HZ: [u32; 6] = [8_000, 12_000, 16_000, 24_000, 32_000, 48_000];
+
+/// The fastest sample rate ([`MP3_RATES_HZ`]) no faster than `hz`, or the
+/// slowest when `hz` is below every one.
+pub(crate) fn mp3_rate_for(hz: u32) -> u32 {
     MP3_RATES_HZ
         .iter()
         .rev()
@@ -218,54 +222,83 @@ fn mp3_rate_for(hz: u32) -> u32 {
         .unwrap_or(MP3_RATES_HZ[0])
 }
 
-/// A mono, constant bit rate MP3 encoder fed PCM in pieces, for a book
-/// sample streamed out as it is encoded (`bookclerk-media-worker pcm` in
-/// sample mode).
+/// LAME's constant bit rates, by kbit/s.
+const LAME_BITRATES: [(u32, mp3lame_encoder::Bitrate); 16] = {
+    use mp3lame_encoder::Bitrate as B;
+    [
+        (8, B::Kbps8),
+        (16, B::Kbps16),
+        (24, B::Kbps24),
+        (32, B::Kbps32),
+        (40, B::Kbps40),
+        (48, B::Kbps48),
+        (64, B::Kbps64),
+        (80, B::Kbps80),
+        (96, B::Kbps96),
+        (112, B::Kbps112),
+        (128, B::Kbps128),
+        (160, B::Kbps160),
+        (192, B::Kbps192),
+        (224, B::Kbps224),
+        (256, B::Kbps256),
+        (320, B::Kbps320),
+    ]
+};
+
+/// A constant bit rate MP3 encoder fed PCM in pieces, for a book sample
+/// streamed out as it is encoded (`bookclerk-media-worker pcm` in sample
+/// mode, through [`crate::sample_enc`]).
 ///
-/// Unlike [`encode_to_mp3_native`] it writes no Xing/Info frame, which would
-/// need a seek back to the start: a constant bit rate stream has an exact
-/// running time without one.
+/// Unlike [`encode_to_mp3_native`] LAME writes no Xing/Info frame here,
+/// which would need a seek back to the start. When the sample's length is
+/// known before it is encoded, its layout states it up front instead.
 pub(crate) struct Mp3Stream {
     /// The LAME encoder.
     encoder: Encoder,
-    /// Rate conversion when the source is faster than MP3 allows.
-    resampler: Option<LinearResampler>,
-    /// PCM at the output rate, waiting for a whole encode chunk.
+    /// Interleaved channels (1 or 2).
+    channels: u32,
+    /// PCM waiting for a whole encode chunk.
     pending: Vec<i16>,
 }
 
 impl Mp3Stream {
-    /// Encoder for mono PCM at `source_hz`, encoded at the fastest MP3
-    /// rate ([`MP3_RATES_HZ`]) no faster than the source or `max_hz`, or the
-    /// slowest MP3 rate for a slower source. The PCM is resampled to that
-    /// rate before LAME sees it, and LAME's output rate is set to it, so
-    /// the stream is exactly that rate.
-    ///
-    /// # Returns
-    ///
-    /// The encoder and the rate its MP3 frames are at, in Hz.
+    /// Encoder for PCM already at `rate_hz` (one of [`MP3_RATES_HZ`]),
+    /// written at that rate and `kbps` in constant bit rate, joint stereo
+    /// for two channels.
     ///
     /// # Errors
     ///
-    /// [`MediaError::Native`] when LAME refuses the settings.
-    pub(crate) fn new(source_hz: u32, max_hz: u32) -> Result<(Self, u32)> {
-        let target = mp3_rate_for(source_hz.min(max_hz));
+    /// [`MediaError::Native`] when `kbps` is not a LAME bit rate or LAME
+    /// refuses the settings.
+    pub(crate) fn new(rate_hz: u32, channels: u8, kbps: u32) -> Result<Self> {
+        let bitrate = LAME_BITRATES
+            .iter()
+            .find(|(rate, _)| *rate == kbps)
+            .map(|(_, bitrate)| *bitrate)
+            .ok_or_else(|| MediaError::Native(format!("no LAME bit rate of {kbps} kbit/s")))?;
         let mut builder = Builder::new()
             .ok_or_else(|| MediaError::Native("failed to create LAME encoder (mp3lame)".into()))?;
         builder
-            .set_num_channels(1)
+            .set_num_channels(channels)
             .map_err(|err| MediaError::Native(format!("lame channels: {err:?}")))?;
         builder
-            .set_sample_rate(target)
+            .set_sample_rate(rate_hz)
             .map_err(|err| MediaError::Native(format!("lame sample rate: {err:?}")))?;
         builder
-            .set_output_sample_rate(std::num::NonZeroU32::new(target))
+            .set_output_sample_rate(std::num::NonZeroU32::new(rate_hz))
             .map_err(|err| MediaError::Native(format!("lame output rate: {err:?}")))?;
+        builder
+            .set_mode(if channels == 1 {
+                mp3lame_encoder::Mode::Mono
+            } else {
+                mp3lame_encoder::Mode::JointStereo
+            })
+            .map_err(|err| MediaError::Native(format!("lame mode: {err:?}")))?;
         builder
             .set_vbr_mode(mp3lame_encoder::VbrMode::Off)
             .map_err(|err| MediaError::Native(format!("lame cbr mode: {err:?}")))?;
         builder
-            .set_brate(SAMPLE_BITRATE)
+            .set_brate(bitrate)
             .map_err(|err| MediaError::Native(format!("lame bitrate: {err:?}")))?;
         builder
             .set_to_write_vbr_tag(false)
@@ -273,18 +306,19 @@ impl Mp3Stream {
         let encoder = builder
             .build()
             .map_err(|err| MediaError::Native(format!("lame build: {err:?}")))?;
-        let resampler = (target != source_hz).then(|| LinearResampler::new(source_hz, target, 1));
-        Ok((
-            Self {
-                encoder,
-                resampler,
-                pending: Vec::new(),
-            },
-            target,
-        ))
+        Ok(Self {
+            encoder,
+            channels: u32::from(channels),
+            pending: Vec::new(),
+        })
     }
 
-    /// Encodes `pcm` (mono samples at the source rate).
+    /// Interleaved samples in one encode chunk.
+    fn chunk(&self) -> usize {
+        ENCODE_CHUNK_FRAMES * usize::try_from(self.channels).unwrap_or(1)
+    }
+
+    /// Encodes `pcm` (interleaved, at the stream's rate).
     ///
     /// # Returns
     ///
@@ -295,15 +329,13 @@ impl Mp3Stream {
     ///
     /// [`MediaError::Native`] when LAME fails.
     pub(crate) fn push(&mut self, pcm: &[i16]) -> Result<Vec<u8>> {
-        match self.resampler.as_mut() {
-            Some(resampler) => resampler.push(pcm, &mut self.pending),
-            None => self.pending.extend_from_slice(pcm),
-        }
+        self.pending.extend_from_slice(pcm);
         let mut out = Vec::new();
-        let whole = self.pending.len() - self.pending.len() % ENCODE_CHUNK_FRAMES;
+        let chunk = self.chunk();
+        let whole = self.pending.len() - self.pending.len() % chunk;
         if whole > 0 {
-            for chunk in self.pending[..whole].chunks(ENCODE_CHUNK_FRAMES) {
-                encode_pcm_chunk(&mut self.encoder, chunk, 1, &mut out)?;
+            for part in self.pending[..whole].chunks(chunk) {
+                encode_pcm_chunk(&mut self.encoder, part, self.channels, &mut out)?;
             }
             self.pending.drain(..whole);
         }
@@ -320,12 +352,9 @@ impl Mp3Stream {
     ///
     /// [`MediaError::Native`] when LAME fails.
     pub(crate) fn finish(mut self) -> Result<Vec<u8>> {
-        if let Some(resampler) = self.resampler.as_mut() {
-            resampler.flush(&mut self.pending);
-        }
         let mut out = Vec::new();
         if !self.pending.is_empty() {
-            encode_pcm_chunk(&mut self.encoder, &self.pending, 1, &mut out)?;
+            encode_pcm_chunk(&mut self.encoder, &self.pending, self.channels, &mut out)?;
         }
         out.reserve(mp3lame_encoder::max_required_buffer_size(0));
         self.encoder
@@ -539,17 +568,13 @@ fn write_lame_tag(encoder: &Encoder, out_file: &mut File) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// A sample is encoded at a rate MP3 has, and says so.
+    /// A sample is encoded at a rate MP3 has.
     #[test]
     fn a_sample_is_encoded_at_an_mp3_rate() {
         assert_eq!(mp3_rate_for(37_800), 32_000);
-        assert_eq!(mp3_rate_for(44_100), 44_100);
+        assert_eq!(mp3_rate_for(44_100), 32_000);
         assert_eq!(mp3_rate_for(6_000), 8_000);
         assert_eq!(mp3_rate_for(96_000), 48_000);
-        let (_, hz) = Mp3Stream::new(37_800, 48_000).unwrap();
-        assert_eq!(hz, 32_000);
-        let (_, hz) = Mp3Stream::new(96_000, 24_000).unwrap();
-        assert_eq!(hz, 24_000);
     }
 
     #[test]

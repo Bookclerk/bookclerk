@@ -1,0 +1,26 @@
+{
+  "name": "bookclerk-link",
+  "private": true,
+  "description": "Bookclerk sign-in relay Worker",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.worker.json",
+    "lint": "oxlint --deny-warnings",
+    "test": "vitest run",
+    "coverage": "vitest run --coverage",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.1",
+    "@cloudflare/workers-types": "^5.20261207.1",
+    "@types/node": "^26.6.6",
+    "@vitest/coverage-v8": "^5.1.2",
+    "oxlint": "^1.95.0",
+    "typescript": "7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.172.1"
+  }
+}
