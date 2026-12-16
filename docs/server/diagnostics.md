@@ -178,9 +178,19 @@ module:
 | `bookclerkd_node` | The node API and the relay ingress |
 | `bookclerkd_link` | Library links, clerk links and branch and download requests |
 
-For example, `BOOKCLERK_LOG=bookclerk=info,bookclerkd_link::library_link=debug`
-shows the library link's debug events. A prefix matches every target that
-starts with it, so `bookclerk=debug` still covers all of them.
+For example,
+`BOOKCLERK_LOG=bookclerk=info,warn,bookclerkd_link::library_link=debug`
+shows the library link's debug events and keeps warnings from every other
+target. A prefix matches every target that starts with it, so
+`bookclerk=debug` still covers all of them.
+
+> [!NOTE]
+> These targets changed when the daemon was split into crates. A filter
+> written for an older version names the module under `bookclerkd::`; put
+> the crate from the table in its place. For example,
+> `bookclerkd::library_link=debug` becomes
+> `bookclerkd_link::library_link=debug`, and `bookclerkd::node_api=debug`
+> becomes `bookclerkd_node::node_api=debug`.
 
 ### Trace ids
 
