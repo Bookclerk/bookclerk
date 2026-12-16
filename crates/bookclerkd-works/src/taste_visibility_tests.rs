@@ -265,8 +265,13 @@ async fn shows_nothing(
         serde_json::to_string(&taste).unwrap(),
         serde_json::to_string(&radar).unwrap()
     );
-    for secret in secrets {
-        assert!(!said.contains(secret), "{secret} leaked: {said}");
+    // The failure message names only the position, never the value or the
+    // payload, so a leak is not copied into the test log.
+    for (position, secret) in secrets.iter().enumerate() {
+        assert!(
+            !said.contains(secret),
+            "hidden name {position} leaked into the taste page or the radar"
+        );
     }
 }
 
