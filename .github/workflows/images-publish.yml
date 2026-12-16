@@ -173,7 +173,7 @@ jobs:
           # main is a dry run, so it cannot move `edge` or earn an attestation.
           if [[ "$EVENT" != release && "$REF" != refs/heads/main ]]; then
             push=false
-            echo "::notice::$REF is not main: building and checking without pushing"
+            echo "$REF is not main: building and checking without pushing"
           fi
           build=()
           retag=()
@@ -422,6 +422,10 @@ jobs:
           subject-name: ${{ needs.plan.outputs.registry }}/${{ matrix.image }}
           subject-digest: ${{ steps.digest.outputs.digest }}
           push-to-registry: true
+          # The attestation is what users verify. A storage record (GitHub's
+          # "linked artifacts" registry entry) is not used here, and its API
+          # refused these images with a warning on every run.
+          create-storage-record: false
 
   desktop:
     name: desktop packages

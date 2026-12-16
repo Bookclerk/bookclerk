@@ -1309,14 +1309,20 @@ jobs:
       # `install-platform --release` only compiles what that step did not. A
       # build-only push compiles the platform and the seed and runs nothing.
       - name: Measure the 1 GiB envelope
+        id: measure
         if: needs.plan.outputs.check_envelope == 'true'
         env:
           ENVELOPE_DEBS: ${{ steps.envelope-debs.outputs.dir }}
         run: python3 scripts/ci-exec.py run envelope
 
-      # A build-only push only compiles the envelope, so it has no metrics.
+      # A build-only push only compiles the envelope, so it has no metrics,
+      # and neither has a run whose measurement never started or was
+      # cancelled (an earlier step failed, or the merge queue dropped the
+      # group): only a measurement that finished, passing or not, uploads.
       - name: Upload envelope metrics
-        if: always() && needs.plan.outputs.check_envelope == 'true' && env.CI_BUILD_ONLY != 'true'
+        if: >-
+          always() && contains(fromJSON('["success", "failure"]'), steps.measure.outcome)
+          && env.CI_BUILD_ONLY != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: envelope-metrics
@@ -2256,8 +2262,18 @@ jobs:
           key: ${{ secrets.OSV_REMEDIATION_BUNDLE_KEY }}
           sha: ${{ inputs.private-sha }}
 
-      # A failed or skipped plan job leaves no artifact: download fails and
-      # so does the gate.
+      # A failed, skipped or cancelled plan job (a pull request run
+      # superseded while the plan waited) leaves no plan to check against:
+      # the gate fails here with one error, and the steps that read the
+      # plan's artifacts are skipped instead of each failing on its own.
+      - name: Require the plan
+        if: needs.plan.result != 'success'
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+        run: |
+          echo "::error::the plan job ended ${PLAN_RESULT}, so there is no plan to check the jobs against"
+          exit 1
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-plan
@@ -2295,7 +2311,7 @@ jobs:
       # change and each area's floor, from the reports the test jobs
       # uploaded. Report-only while scripts/coverage_areas.toml says so.
       - name: Download the coverage reports
-        if: ${{ !cancelled() && !inputs.private-head }}
+        if: ${{ !cancelled() && !inputs.private-head && needs.plan.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-*
@@ -2303,7 +2319,7 @@ jobs:
           path: ${{ runner.temp }}/coverage
 
       - name: Download the change's added lines
-        if: ${{ !cancelled() && !inputs.private-head }}
+        if: ${{ !cancelled() && !inputs.private-head && needs.plan.result == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ci-patch
@@ -2311,7 +2327,7 @@ jobs:
 
       - name: Coverage
         id: coverage
-        if: ${{ !cancelled() && !inputs.private-head }}
+        if: ${{ !cancelled() && !inputs.private-head && needs.plan.result == 'success' }}
         run: >-
           python3 scripts/coverage_gate.py
           --reports "$RUNNER_TEMP/coverage"
@@ -2328,7 +2344,7 @@ jobs:
       # summary.
       - name: Web API contract
         id: contract
-        if: ${{ !cancelled() && !inputs.private-head }}
+        if: ${{ !cancelled() && !inputs.private-head && needs.plan.result == 'success' }}
         env:
           TESTS_RESULT: ${{ needs.test.result }}
         run: >-

@@ -268,7 +268,9 @@ signed and attributed to the App.
    - **Dependabot alerts: read**, for `osv-advisories.yml`.
    - **Repository security advisories: read and write**, because
      `cflite-batch.yml` and `osv-advisories.yml` file draft advisories and
-     deduplicate against them.
+     deduplicate against them. The token action has no input for this
+     permission, so those steps request it through an
+     `INPUT_PERMISSION-REPOSITORY-ADVISORIES` environment variable.
    - **Metadata: read** (always granted).
    - **Projects: read and write**, as an organization permission, for
      `project-status.yml`, which adds pull requests to the organization
@@ -452,8 +454,11 @@ A bump is published only once it is known to pass:
    clear.
 2. **`verify`** calls `ci.yml` with `private-head: true`. Every CI job
    opens the sealed bundle right after checkout
-   (`.github/actions/osv-remediation-head`) and tests the bump with the
-   full suite. As in the merge queue, caches aren't saved, cargo output is
+   (`.github/actions/osv-remediation-head`), checks that the bump changes
+   only `Cargo.lock`, `package-lock.json` and `uv.lock` files, and tests it
+   with the full suite. Sealing and opening need OpenSSL 3 or later: macOS
+   jobs use Homebrew's, and other runners the first `openssl` on `PATH`
+   (on Windows that is Git's own, already 4.x). As in the merge queue, caches aren't saved, cargo output is
    quiet, and the first failed job cancels the run.
 3. **`publish`** runs only when that `CI Gate` passed. It pushes
    `deps/osv-remediation` and opens the pull request ready for review,

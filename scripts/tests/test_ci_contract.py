@@ -966,6 +966,7 @@ class WorkflowContractTests(unittest.TestCase):
         script = (REPO / ".clusterfuzzlite" / "install-packages.sh").read_text(encoding="utf-8")
         self.assertIn("mirror+file:", script)
         self.assertIn("Acquire::Retries=", script)
+        self.assertRegex(script, r"timeout [^\n]*\d+m \"\$@\"", "each apt-get attempt has a wall-clock bound")
         listed = re.findall(r"^http://\S+/ubuntu/$", script, re.MULTILINE)
         self.assertGreaterEqual(len({u.split("/")[2] for u in listed}), 3, listed)
 
@@ -1747,6 +1748,67 @@ class ScriptTestAnnotationTests(unittest.TestCase):
                         resume = [i for i, line in enumerate(lines) if line.strip() == f'echo "::${var}::"']
                         self.assertEqual(len(resume), 1, "commands resume once")
                         self.assertGreater(resume[0], tests[-1], "commands resume after the last test")
+        self.assertGreater(found, 0)
+
+
+class AppTokenInputTests(unittest.TestCase):
+    """App token steps pass only inputs the pinned action declares.
+
+    The runner annotates a run with "Unexpected input(s)" for any ``with:``
+    key an action does not declare. The token action reads every
+    ``INPUT_PERMISSION-*`` variable, so a permission it does not declare
+    goes in through ``env:`` instead.
+    """
+
+    TOKEN_ACTION = "actions/create-github-app-token@"
+    # Permissions the pinned action has no input for.
+    UNDECLARED = {"repository-advisories"}
+
+    def test_undeclared_permissions_go_through_env(self) -> None:
+        found = 0
+        for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+            wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_name, job in (wf.get("jobs") or {}).items():
+                for step in job.get("steps", []):
+                    inputs = [k for k in (step.get("env") or {}) if k.startswith("INPUT_")]
+                    if not str(step.get("uses", "")).startswith(self.TOKEN_ACTION):
+                        with self.subTest(workflow=path.name, job=job_name, step=step.get("name")):
+                            self.assertEqual(inputs, [], "INPUT_* variables only on the token action")
+                        continue
+                    with self.subTest(workflow=path.name, job=job_name, step=step.get("name")):
+                        for key in step.get("with") or {}:
+                            if key.startswith("permission-"):
+                                self.assertNotIn(key.removeprefix("permission-"), self.UNDECLARED)
+                        for key in inputs:
+                            found += 1
+                            self.assertTrue(key.startswith("INPUT_PERMISSION-"), key)
+                            name = key.removeprefix("INPUT_PERMISSION-").lower()
+                            self.assertIn(name, self.UNDECLARED, "a declared permission belongs in with:")
+        self.assertGreater(found, 0)
+
+
+class AttestStorageRecordTests(unittest.TestCase):
+    """Registry attestations create no storage record.
+
+    The storage-record API refused every image and model pack with "no
+    artifacts found", and the attest action turned that into two warnings
+    per job. Nothing reads the records, so the steps opt out.
+    """
+
+    def test_registry_attestations_skip_storage_records(self) -> None:
+        found = 0
+        for path in sorted((REPO / ".github" / "workflows").glob("*.yml")):
+            wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for job_name, job in (wf.get("jobs") or {}).items():
+                for step in job.get("steps", []):
+                    if not str(step.get("uses", "")).startswith("actions/attest@"):
+                        continue
+                    args = step.get("with") or {}
+                    if args.get("push-to-registry") is not True:
+                        continue
+                    found += 1
+                    with self.subTest(workflow=path.name, job=job_name):
+                        self.assertIs(args.get("create-storage-record"), False)
         self.assertGreater(found, 0)
 
 

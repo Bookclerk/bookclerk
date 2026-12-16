@@ -7,6 +7,7 @@ import email.message
 import importlib.util
 import json
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -743,6 +744,67 @@ class BundleTest(unittest.TestCase):
             result = self._bundle("seal", tmp, str(Path(tmp) / "x.bin"), key="")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("BUNDLE_KEY is empty", result.stderr)
+
+
+    def _with_openssl_reporting(self, banner: str) -> dict[str, str]:
+        """An environment whose `openssl version` prints `banner`.
+
+        Every other command goes to the real binary, so sealing still works
+        when the banner is accepted.
+        """
+        real = shutil.which("openssl")
+        assert real is not None
+        fake = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        shim = fake / "openssl"
+        shim.write_text(
+            "#!/usr/bin/env bash\n"
+            'if [[ "${1:-}" == version ]]; then\n'
+            f"  echo {shlex.quote(banner)}\n"
+            "  exit 0\n"
+            "fi\n"
+            f'exec {shlex.quote(real)} "$@"\n',
+            encoding="utf-8",
+        )
+        shim.chmod(0o755)
+        return {**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}
+
+    def test_openssl_newer_than_3_is_accepted(self) -> None:
+        # Windows runners put Git's OpenSSL 4 first on PATH.
+        env = self._with_openssl_reporting("OpenSSL 4.1.0 23 Oct 2026 (Library: OpenSSL 4.1.0 23 Oct 2026)")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            (src / "summary.md").write_text("x\n", encoding="utf-8")
+            sealed = Path(tmp) / "sealed.bin"
+            opened = Path(tmp) / "opened"
+            for args in (("seal", str(src), str(sealed)), ("open", str(sealed), str(opened))):
+                result = subprocess.run(
+                    ["bash", str(BUNDLE_SCRIPT), *args],
+                    env={**env, "BUNDLE_KEY": "k1"},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((opened / "summary.md").read_text(encoding="utf-8"), "x\n")
+
+    @unittest.skipIf(
+        any(Path(p).exists() for p in ("/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3")),
+        "Homebrew's OpenSSL 3 is picked before PATH",
+    )
+    def test_openssl_before_3_and_libressl_are_refused(self) -> None:
+        for banner in ("OpenSSL 1.1.1w  11 Sep 2023", "LibreSSL 3.3.6"):
+            env = self._with_openssl_reporting(banner)
+            with tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(
+                    ["bash", str(BUNDLE_SCRIPT), "seal", tmp, str(Path(tmp) / "x.bin")],
+                    env={**env, "BUNDLE_KEY": "k1"},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+            self.assertNotEqual(result.returncode, 0, banner)
+            self.assertIn("no OpenSSL 3 or later binary found", result.stderr, banner)
 
 
 class HttpRetryTest(unittest.TestCase):
