@@ -74,9 +74,53 @@ pub struct ExternalIntegration {
     /// The `[observability]` table cut to the granted signals, for an
     /// observability destination; `None` otherwise.
     observability: Option<bookclerk_plugin_manifest::ObservabilityManifest>,
+    /// The account a metadata provider's calls act as (`[metadata] account
+    /// = "lookup"`); `None` for every other plugin.
+    lookup: Option<Arc<super::lookup_account::LookupAccount>>,
 }
 
 impl ExternalIntegration {
+    /// Makes every metadata call carry `lookup`'s credential, charged to its
+    /// daily budget.
+    pub fn bind_lookup_account(&mut self, lookup: super::lookup_account::LookupAccount) {
+        self.lookup = Some(Arc::new(lookup));
+    }
+
+    /// The credential one metadata call of `method` carries: the lookup
+    /// account's, or an empty one for a provider without one.
+    ///
+    /// # Errors
+    ///
+    /// The lookup account's refusal (budget spent, account not connected),
+    /// or a grant without the `secrets` binding when there is a sign-in to
+    /// hand over.
+    async fn lookup_credential(
+        &self,
+        method: bookclerk_plugin_manifest::MetadataMethod,
+    ) -> bookclerk_integrations::Result<bookclerk_plugin_sdk::AccountCredential> {
+        match &self.lookup {
+            Some(lookup) => {
+                let credential = lookup.credential(method).await?;
+                // A sealed sign-in reaches the guest only with its grant.
+                if !credential.credentials.is_empty() {
+                    self.session.require_binding("secrets")?;
+                }
+                Ok(credential)
+            }
+            None => Ok(bookclerk_plugin_sdk::AccountCredential::default()),
+        }
+    }
+
+    /// Notes a metadata call's failure: a refused sign-in makes the next
+    /// call refresh the lookup account first.
+    fn lookup_failed(&self, err: &crate::PluginError) {
+        if let (Some(lookup), crate::PluginError::Abi { code, .. }) = (&self.lookup, err) {
+            if code == "unauthorized" {
+                lookup.sign_in_refused();
+            }
+        }
+    }
+
     /// Keeps the metadata records whose kinds are inside this provider's
     /// declared media; the rest are logged and dropped.
     fn declared_records(&self, records: Vec<MetadataRecord>) -> Vec<MetadataRecord> {
@@ -232,6 +276,7 @@ impl ExternalIntegration {
             plugin_instance_id: None,
             ai_serves: plugin.manifest.ai.serves.clone(),
             observability,
+            lookup: None,
         }
     }
 
@@ -930,6 +975,26 @@ impl Integration for ExternalIntegration {
             .await?)
     }
 
+    async fn stream_media(
+        &self,
+        params: bookclerk_plugin_sdk::MediaDownloadParams,
+        body: tokio::sync::mpsc::Sender<bookclerk_integrations::MediaBodyEvent>,
+    ) -> bookclerk_integrations::Result<Vec<bookclerk_integrations::FetchedMedia>> {
+        if params.urls.len() != 1 {
+            return Err(bookclerk_integrations::IntegrationError::message(
+                "a streamed media download takes exactly one url",
+            ));
+        }
+        Ok(self
+            .session
+            .media_download(move |fetcher| async move {
+                let sink = super::download_sink::StreamSink::new(params.max_bytes, body);
+                let images = fetcher.download_media(params, sink.destination()).await?;
+                Ok(sink.take_fetched(images))
+            })
+            .await?)
+    }
+
     fn supports_notifier(&self) -> bool {
         self.session.has_entrypoint(crate::Entrypoint::Notifier)
     }
@@ -966,6 +1031,7 @@ impl Integration for ExternalIntegration {
             ObservabilitySignal::DataPoints => {
                 bookclerk_plugin_manifest::ObservabilitySignalKind::DataPoints
             }
+            ObservabilitySignal::Tail => bookclerk_plugin_manifest::ObservabilitySignalKind::Tail,
         };
         // Only signals the operator granted reach the plugin.
         if !table.sends(signal) {
@@ -986,6 +1052,7 @@ impl Integration for ExternalIntegration {
                         ObservabilitySignal::Traces => destination.traces(batch).await,
                         ObservabilitySignal::Metrics => destination.metrics(batch).await,
                         ObservabilitySignal::DataPoints => destination.data_points(batch).await,
+                        ObservabilitySignal::Tail => destination.tail(batch).await,
                     }
                 };
                 Ok(tokio::time::timeout(OBSERVABILITY_CALL_TIMEOUT, call)
@@ -1175,10 +1242,15 @@ impl Integration for ExternalIntegration {
         &self,
         params: MetadataLookupParams,
     ) -> bookclerk_integrations::Result<Vec<MetadataRecord>> {
+        let mut params = params;
+        params.credential = self
+            .lookup_credential(bookclerk_plugin_manifest::MetadataMethod::Lookup)
+            .await?;
         let records = self
             .session
             .metadata(move |provider| async move { provider.lookup(params).await })
-            .await?;
+            .await
+            .inspect_err(|err| self.lookup_failed(err))?;
         Ok(self.declared_records(records))
     }
 
@@ -1186,10 +1258,15 @@ impl Integration for ExternalIntegration {
         &self,
         params: MetadataSearchParams,
     ) -> bookclerk_integrations::Result<Vec<MetadataRecord>> {
+        let mut params = params;
+        params.credential = self
+            .lookup_credential(bookclerk_plugin_manifest::MetadataMethod::Search)
+            .await?;
         let records = self
             .session
             .metadata(move |provider| async move { provider.search(params).await })
-            .await?;
+            .await
+            .inspect_err(|err| self.lookup_failed(err))?;
         Ok(self.declared_records(records))
     }
 
@@ -1197,16 +1274,25 @@ impl Integration for ExternalIntegration {
         &self,
         params: MetadataChaptersParams,
     ) -> bookclerk_integrations::Result<MetadataChapters> {
+        let mut params = params;
+        params.credential = self
+            .lookup_credential(bookclerk_plugin_manifest::MetadataMethod::Chapters)
+            .await?;
         Ok(self
             .session
             .metadata(move |provider| async move { provider.chapters(params).await })
-            .await?)
+            .await
+            .inspect_err(|err| self.lookup_failed(err))?)
     }
 
     async fn metadata_editions(
         &self,
         params: MetadataEditionsParams,
     ) -> bookclerk_integrations::Result<Option<MetadataEditions>> {
+        let mut params = params;
+        params.credential = self
+            .lookup_credential(bookclerk_plugin_manifest::MetadataMethod::Editions)
+            .await?;
         let answer = self
             .session
             .metadata(move |provider| async move {
@@ -1218,7 +1304,8 @@ impl Integration for ExternalIntegration {
                     Err(err) => Err(err),
                 }
             })
-            .await?;
+            .await
+            .inspect_err(|err| self.lookup_failed(err))?;
         Ok(answer.map(|mut editions| {
             for group in &mut editions.groups {
                 group.editions = self.declared_records(std::mem::take(&mut group.editions));

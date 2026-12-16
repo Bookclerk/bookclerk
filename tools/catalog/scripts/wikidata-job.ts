@@ -5,8 +5,8 @@
 //
 // The Worker's WikidataImport object starts the Container and posts
 // {"url", "generation"} to /start. The job then runs filter-wikidata.ts
-// over the dump URL and pack-wikidata.ts over its output, on the
-// Container's own disk, and reports its state at /status. Once it is
+// over the dump URL, fetch-plots.ts over the books it kept and
+// pack-wikidata.ts over both, on the Container's own disk, and reports its state at /status. Once it is
 // done, the object reads the manifest and each facts file from /out/<key>
 // and writes them to the bucket itself, so the Container holds no bucket
 // credentials. Only keys isFactObjectKey accepts are served.
@@ -56,12 +56,20 @@ async function job(url: string, generation: string): Promise<void> {
   let stage = "filter";
   try {
     await run("filter-wikidata.ts", [url, filtered]);
+    const plots = join(filtered, "plots.jsonl");
+    try {
+      await run("fetch-plots.ts", [join(filtered, "books.jsonl"), plots]);
+    } catch (error) {
+      // Plots are extra: the facts are packed with the plots read so far.
+      console.error(error);
+    }
     stage = "pack";
     await run("pack-wikidata.ts", [
       join(filtered, "books.jsonl"),
       join(filtered, "linked.jsonl"),
       join(WORK, "out"),
       generation,
+      plots,
     ]);
     status = { state: "done", generation };
   } catch (error) {

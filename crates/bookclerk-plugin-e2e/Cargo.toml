@@ -36,6 +36,9 @@ bookclerk-plugin-host.workspace = true
 # decoding of what it posts.
 bookclerk-observability.workspace = true
 flate2.workspace = true
+# The tail consumer test hands the pipeline finished spans.
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
 opentelemetry-proto.workspace = true
 prost.workspace = true
 tracing.workspace = true

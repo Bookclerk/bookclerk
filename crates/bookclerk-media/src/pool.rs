@@ -434,6 +434,7 @@ impl MediaPool {
     /// * `length_ms` - How long it runs; at most
     ///   [`crate::pcm_wire::MAX_SAMPLE_MS`], and less when the file ends
     ///   first.
+    /// * `codec` - The format to encode it in.
     /// * `source` - Where the file's bytes come from.
     ///
     /// # Errors
@@ -450,11 +451,17 @@ impl MediaPool {
         size: u64,
         start_ms: u64,
         length_ms: u64,
+        codec: crate::SampleCodec,
         source: S,
     ) -> Result<SampleStream> {
-        let span = tracing::info_span!("media.job", job = "sample", bytes = size);
+        let span = tracing::info_span!(
+            "media.job",
+            job = "sample",
+            bytes = size,
+            codec = codec.name()
+        );
         tracing::Instrument::instrument(
-            self.stream_sample_in_span(size, start_ms, length_ms, source),
+            self.stream_sample_in_span(size, start_ms, length_ms, codec, source),
             span,
         )
         .await
@@ -466,6 +473,7 @@ impl MediaPool {
         size: u64,
         start_ms: u64,
         length_ms: u64,
+        codec: crate::SampleCodec,
         source: S,
     ) -> Result<SampleStream> {
         let slot = Arc::clone(&self.samples)
@@ -477,7 +485,7 @@ impl MediaPool {
             })?;
         let stream = self
             .pcm
-            .stream_sample(size, start_ms, length_ms, source)
+            .stream_sample(size, start_ms, length_ms, codec, source)
             .await?;
         Ok(stream.hold(slot))
     }
@@ -493,9 +501,10 @@ impl MediaPool {
         size: u64,
         start_ms: u64,
         length_ms: u64,
+        codec: crate::SampleCodec,
         source: S,
     ) -> Result<EncodedSample> {
-        self.stream_sample(size, start_ms, length_ms, source)
+        self.stream_sample(size, start_ms, length_ms, codec, source)
             .await?
             .collect()
             .await

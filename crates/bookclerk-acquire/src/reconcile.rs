@@ -1397,6 +1397,7 @@ mod reconcile_integration {
             plugin_key: "audible".into(),
             source: "audible".into(),
             account_id: "acct".into(),
+            access: bookclerk_library::HoldingAccess::Available,
             marketplace: "us".into(),
             product_id: "B0".into(),
             asin: None,

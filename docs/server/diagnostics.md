@@ -163,6 +163,35 @@ The design behind this split is in
 > To investigate locally, set `BOOKCLERK_LOG=bookclerk=debug`, or pass
 > `-v` or `-vv` to the CLI.
 
+A filter can also name one part of the daemon by its log target, which is
+the crate and module the event comes from. The daemon's code is split
+across several crates, so the target starts with the crate that holds the
+module:
+
+| Target prefix | Holds |
+| --- | --- |
+| `bookclerkd` | The router, the job dispatcher, the workers and schedulers, configuration and observability |
+| `bookclerkd_core` | Shared daemon state, jobs, covers, the node session table and other code the feature crates share |
+| `bookclerkd_auth` | Sign-in, sessions, OIDC, passkeys, TOTP, recovery, account mail and notification sends |
+| `bookclerkd_works` | Works, the library pages, search, collections and Discover |
+| `bookclerkd_media` | Playback, the player, samples, uploads, intake and chapters |
+| `bookclerkd_node` | The node API and the relay ingress |
+| `bookclerkd_link` | Library links, clerk links and branch and download requests |
+
+For example,
+`BOOKCLERK_LOG=bookclerk=info,warn,bookclerkd_link::library_link=debug`
+shows the library link's debug events and keeps warnings from every other
+target. A prefix matches every target that starts with it, so
+`bookclerk=debug` still covers all of them.
+
+> [!NOTE]
+> These targets changed when the daemon was split into crates. A filter
+> written for an older version names the module under `bookclerkd::`; put
+> the crate from the table in its place. For example,
+> `bookclerkd::library_link=debug` becomes
+> `bookclerkd_link::library_link=debug`, and `bookclerkd::node_api=debug`
+> becomes `bookclerkd_node::node_api=debug`.
+
 ### Trace ids
 
 Every line written inside a unit of work carries the W3C trace id and

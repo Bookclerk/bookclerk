@@ -2352,15 +2352,17 @@ async fn the_local_destination_sleeps_when_idle_and_wakes_on_its_next_call() {
     exercise_intent_operations(local.as_ref(), local_disk).await;
 
     wait_for_sleep(proxy.as_ref()).await;
-    assert_eq!(proxy.wakes(), 0);
+    // A slow runner can let the guest sleep and wake between the calls
+    // above (the idle timeout is 300 ms), so count wakes from here.
+    let base = proxy.wakes();
     // Identity answers without a guest.
     assert!(!local.instance_id().is_empty());
-    assert_eq!(proxy.wakes(), 0);
+    assert_eq!(proxy.wakes(), base);
     assert_eq!(
         local.get("Author/Book/book.m4b").await.expect("get wakes"),
         "audio"
     );
-    assert_eq!(proxy.wakes(), 1, "the read started a fresh guest");
+    assert_eq!(proxy.wakes(), base + 1, "the read started a fresh guest");
 
     wait_for_sleep(proxy.as_ref()).await;
     let handle = runtime
@@ -2371,7 +2373,7 @@ async fn the_local_destination_sleeps_when_idle_and_wakes_on_its_next_call() {
         .expect("session handle");
     let held = handle.lend().await.expect("lend wakes the guest");
     assert!(held.session.guest_running());
-    assert_eq!(proxy.wakes(), 2);
+    assert_eq!(proxy.wakes(), base + 2);
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
     assert!(proxy.is_awake(), "a lent session keeps the guest awake");
     drop(held);

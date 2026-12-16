@@ -17,6 +17,7 @@ import { MAX_ITEMS, MAX_TEXT } from "./ol-dump.ts";
 import { choose, mutate, rng, seeds } from "./test-support/fuzz.ts";
 import {
   entityIdHint,
+  FORMATS,
   mayBeBook,
   parseBookLine,
   parseEntityLine,
@@ -188,6 +189,20 @@ function check(line: string, label: string): void {
   add("olid", valuesOf(claims, "P648"));
   add("isbn", [...valuesOf(claims, "P212"), ...valuesOf(claims, "P957")]);
   assert.deepEqual(e.identifiers, ids, `${label}: identifiers`);
+  // A format only when every known one agrees; pages only when one count.
+  const formats = new Set(
+    firstDistinct(items("P437")).flatMap((q) => (FORMATS.has(q) ? [FORMATS.get(q)] : [])),
+  );
+  assert.equal(e.format, formats.size === 1 ? [...formats][0] : undefined, `${label}: format`);
+  const counts = new Set(
+    valuesOf(claims, "P1104").flatMap((x) => {
+      const amount = isObject(x) ? x["amount"] : undefined;
+      if (typeof amount !== "string") return [];
+      const n = Number(amount);
+      return /^\+?\d+$/.test(amount) && n >= 1 && n < 100_000 && !/^\+?0/.test(amount) ? [n] : [];
+    }),
+  );
+  assert.equal(e.pages, counts.size === 1 ? [...counts][0] : undefined, `${label}: pages`);
   const book = parseBookLine(line);
   if (book !== undefined) {
     assert.ok(mayBeBook(line) && bookIds(e) > 0, `${label}: book`);

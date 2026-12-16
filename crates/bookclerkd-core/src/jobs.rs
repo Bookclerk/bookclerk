@@ -816,18 +816,21 @@ fn pending_work(
 /// already in the library, so the title is not visited again. Acquired
 /// audio is still included when companion PDF download is enabled and the
 /// edition's PDF is not stored, so a later job can resume the sidecar
-/// through [`bookclerk_acquire::acquire_book_indexed`].
+/// through [`bookclerk_acquire::acquire_book_indexed`]. A title whose store
+/// ended the holder's access is never visited: the store would refuse the
+/// download, locally or on a remote host.
 #[doc(hidden)]
 pub fn acquire_job_includes_title(
     title: &AcquireTitle,
     download_pdf: bool,
     download_episodes: bool,
 ) -> bool {
-    pending_work(
-        title.content_kind,
-        title.status,
-        (title.pdf_status, title.pdf_storage_key.as_deref()),
-        download_pdf,
-        download_episodes,
-    )
+    title.downloadable()
+        && pending_work(
+            title.content_kind,
+            title.status,
+            (title.pdf_status, title.pdf_storage_key.as_deref()),
+            download_pdf,
+            download_episodes,
+        )
 }

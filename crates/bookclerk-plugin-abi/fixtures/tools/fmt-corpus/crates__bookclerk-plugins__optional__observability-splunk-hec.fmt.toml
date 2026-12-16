@@ -1,0 +1,77 @@
+api_version = 3
+id = "splunk_hec"
+name = "Splunk HTTP Event Collector"
+version = "0.1.0"
+logo = "https://www.google.com/s2/favicons?domain=splunk.com&sz=128"
+runtime = "workerd"
+entrypoints = ["observabilityDestination"]
+
+[workerd]
+compatibility_date = "2026-08-01"
+main_module = "index.js"
+modules_dir = "modules"
+entrypoint = "default"
+
+[workerd.limits]
+cpu_ms = 5000
+subrequests = 2
+
+[[modules]]
+name = "index.js"
+path = "index.js"
+type = "js"
+
+[vars]
+
+[[settings]]
+key = "url"
+label = "Collector URL"
+type = "string"
+required = true
+description = "The HTTP Event Collector's address, such as https://splunk.example.com:8088 or https://http-inputs-mystack.splunkcloud.com. The event path /services/collector/event is added when the URL has no path."
+network = "fetch"
+
+[[settings]]
+key = "token"
+label = "HEC token"
+type = "secret"
+description = "The collector token. Indexer acknowledgement must be off for it."
+
+[[settings]]
+key = "index"
+label = "Index"
+type = "string"
+description = "The index to write to. Leave it empty for the token's default index."
+
+[[settings]]
+key = "source"
+label = "Source"
+type = "string"
+description = "The events' source. Leave it empty for the library's service name (bookclerkd)."
+
+[[settings]]
+key = "sourcetype"
+label = "Source type"
+type = "string"
+default = "bookclerk:log"
+description = "The events' source type."
+
+[[settings]]
+key = "host"
+label = "Host"
+type = "string"
+description = "The events' host. Leave it empty for this node's ID, or its host name when the destination sends host names."
+
+[secrets]
+
+[observability]
+signals = ["logs"]
+encoding = "records"
+temporality = "cumulative"
+max_batch_bytes = 491520
+max_batch_records = 5000
+max_record_bytes = 262144
+flush_interval = 10
+
+[capabilities.network]
+mode = "outbound"

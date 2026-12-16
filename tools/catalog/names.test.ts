@@ -12,6 +12,7 @@ import {
   normalizeName,
   phoneticName,
   soundPrefixes,
+  seriesPart,
 } from "./names.ts";
 import { rng } from "./test-support/fuzz.ts";
 
@@ -160,5 +161,40 @@ describe("soundPrefixes", () => {
     assert.deepEqual(soundPrefixes("tolkien"), ["tlkn", "tolkien"]);
     assert.deepEqual(soundPrefixes("apol"), ["apl", "apol"]);
     assert.deepEqual(soundPrefixes("война"), ["война"]);
+  });
+});
+
+describe("seriesPart", () => {
+  it("splits the ways library records write a place", () => {
+    const cases: [string, string, string | undefined][] = [
+      ["Sun eater -- Book one", "Sun eater", "1"],
+      ["(The Sun Eater #2)", "The Sun Eater", "2"],
+      ["Discworld ; 12", "Discworld", "12"],
+      ["Sun Eater, Book 1", "Sun Eater", "1"],
+      ["Foo series, bk. 2.5", "Foo series", "2.5"],
+      ["Saga, v. 12a", "Saga", "12a"],
+      ["Harry Potter -- 7", "Harry Potter", "7"],
+      ["The Sun Eater", "The Sun Eater", undefined],
+      ["Catch-22", "Catch-22", undefined],
+      ["Catch Twenty", "Catch Twenty", undefined],
+    ];
+    for (const [text, name, position] of cases)
+      assert.deepEqual(
+        seriesPart(text),
+        position === undefined ? { name } : { name, position },
+        text,
+      );
+  });
+
+  it("finds no series in a statement that is only numbering", () => {
+    for (const text of ["v. 3", "1981", "Book one", "--"])
+      assert.equal(seriesPart(text), undefined, text);
+  });
+
+  it("keys a series the same with its place written as a word", () => {
+    assert.equal(
+      kindName("series", "Sun eater -- Book one"),
+      kindName("series", "The Sun Eater #1"),
+    );
   });
 });

@@ -670,15 +670,28 @@ fn resolve_with(
         listing_id: listing_row.id.clone(),
         holder: holding.holder.clone(),
         entitlement: holding.entitlement,
+        access: holding.access,
         purchased_at: holding
             .purchased_at
             .clone()
             .or_else(|| stored_holding.and_then(|h| h.purchased_at.clone())),
     });
     let holding_is_new = holding_row.is_some() && stored_holding.is_none();
+    // A write that does not report access is not a scan: it leaves the
+    // stored terms (entitlement and access), so those alone are no change.
     let holding_changed = stored_holding
         .zip(holding_row.as_ref())
-        .is_some_and(|(stored, row)| stored != row);
+        .is_some_and(|(stored, row)| {
+            let kept = match row.access {
+                Some(_) => row.clone(),
+                None => HoldingRow {
+                    entitlement: stored.entitlement,
+                    access: stored.access,
+                    ..row.clone()
+                },
+            };
+            *stored != kept
+        });
 
     // An episode first seen before its show is stored without one; link it
     // once the show's listing has been resolved.
@@ -760,6 +773,17 @@ fn resolve_with(
         events.push(Event::HoldingAdded {
             listing_id: listing_row.id.clone(),
             holder: row.holder.clone(),
+        });
+    }
+    if let Some((stored, row, access)) = stored_holding
+        .zip(holding_row.as_ref())
+        .and_then(|(stored, row)| row.access.map(|access| (stored, row, access)))
+        .filter(|(stored, _, access)| stored.access != Some(*access))
+    {
+        events.push(Event::HoldingAccessChanged {
+            listing_id: stored.listing_id.clone(),
+            holder: row.holder.clone(),
+            access,
         });
     }
 

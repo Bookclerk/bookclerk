@@ -1946,6 +1946,15 @@ interface ObservabilityDestination {
   dataPoints @6 (
       batch :ObservabilityBatch  # The points and their attempt.
   ) -> (result :ObservabilityReply);
+  # Receive one batch of finished units of work (`signal = tail`), for a
+  # tail consumer the settings' `tail_consumers` name: the body is a JSON
+  # array of tail items, each one web request, job, event delivery,
+  # scheduled pass or plugin call with the logs and exceptions recorded
+  # while it ran, already redacted. Other destinations answer
+  # `unsupported`.
+  tail @7 (
+      batch :ObservabilityBatch  # The tail items and their attempt.
+  ) -> (result :ObservabilityReply);
 }
 
 # Host-served inbound webhooks, granted through `Bindings.webhooks`.
@@ -2174,7 +2183,7 @@ interface MetadataProvider {
   # Free-licensed text about one work, such as an encyclopedia article's
   # plot summary, found by the work's identifiers and never by its title.
   # The host embeds the text into the work's narrative vector and keeps
-  # only the vector, the source URL and the revision, not the text. A
+  # the text with its source URL, revision and licence for its credit. A
   # provider that does not answer it keeps the default `unsupported`.
   passages @5 (
       params :MetadataPassagesParams  # One work's identifiers and the languages wanted.
@@ -3107,6 +3116,44 @@ struct ScanBook {
   genres @18 :List(GenreLabel);
   # Whether the storefront marks the edition explicit (adult) content.
   explicitness @19 :Explicitness;
+  # The store's synopsis of the title (its publisher summary), as the store
+  # gives it (it may hold simple HTML), when known. The host keeps it on the
+  # listing and fills the work's description with it when the work has none.
+  description @20 :Text $optional;
+  # On what terms the account holds the title.
+  entitlement @21 :ScanEntitlement;
+  # Whether the account can download or play the title now. A store that
+  # keeps a title listed after its terms end (a membership title that left
+  # the catalog) reports `ended`: the host keeps the title in the library
+  # and acquires it only while access is `available` or unspecified.
+  access @22 :HoldingAccess;
+}
+
+# On what terms an account holds a scanned title (`ScanBook.entitlement`).
+enum ScanEntitlement {
+  # The storefront did not say; the host records a purchase.
+  unspecified @0;
+  # Bought outright: the account keeps it.
+  purchase @1;
+  # Included with a store membership while the title stays in the catalog
+  # and the membership lasts.
+  membership @2;
+  # Borrowed for a time.
+  loan @3;
+  # Given away by the store.
+  free @4;
+}
+
+# Whether an account can download or play a scanned title now
+# (`ScanBook.access`).
+enum HoldingAccess {
+  # The storefront did not say; the host treats the title as available.
+  unspecified @0;
+  # The account can download and play the title now.
+  available @1;
+  # The title stays in the account's library, but the store does not let
+  # the account download or play it now.
+  ended @2;
 }
 
 # One page of an account's scan pass, the result of `ContentSource.scan`.
@@ -4317,6 +4364,11 @@ struct MetadataLookupParams {
   marketplace @1 :Text $optional;
   # Most records to return; the provider picks a small default when absent.
   limit @2 :UInt32 $optional;
+  # The account this provider looks up as, for a provider whose manifest
+  # declares `[metadata] account = "lookup"`: the sealed credential of the
+  # account its `type = "account"` setting names. Empty (`accountId` "")
+  # for every other provider and when no account is chosen; never log it.
+  credential @3 :AccountCredential;
 }
 
 # Params of `MetadataProvider.search`.
@@ -4331,6 +4383,11 @@ struct MetadataSearchParams {
   marketplace @3 :Text $optional;
   # Most records to return; the provider picks a small default when absent.
   limit @4 :UInt32 $optional;
+  # The account this provider looks up as, for a provider whose manifest
+  # declares `[metadata] account = "lookup"`: the sealed credential of the
+  # account its `type = "account"` setting names. Empty (`accountId` "")
+  # for every other provider and when no account is chosen; never log it.
+  credential @5 :AccountCredential;
 }
 
 # Params of `MetadataProvider.chapters`.
@@ -4339,6 +4396,11 @@ struct MetadataChaptersParams {
   identifiers @0 :List(Identifier);
   # Marketplace to answer for when the provider is regional.
   marketplace @1 :Text $optional;
+  # The account this provider looks up as, for a provider whose manifest
+  # declares `[metadata] account = "lookup"`: the sealed credential of the
+  # account its `type = "account"` setting names. Empty (`accountId` "")
+  # for every other provider and when no account is chosen; never log it.
+  credential @2 :AccountCredential;
 }
 
 # One edition as a metadata provider describes it: the same structured
@@ -4450,6 +4512,11 @@ struct MetadataEditionsParams {
   # Carriers the host wants listed in `MetadataEditionGroup.editions`; empty
   # means every carrier.
   mediaKinds @1 :List(MediaKind);
+  # The account this provider looks up as, for a provider whose manifest
+  # declares `[metadata] account = "lookup"`: the sealed credential of the
+  # account its `type = "account"` setting names. Empty (`accountId` "")
+  # for every other provider and when no account is chosen; never log it.
+  credential @2 :AccountCredential;
 }
 
 # What a provider knows about the work one asked identifier belongs to.
@@ -5689,6 +5756,9 @@ enum ObservabilitySignal {
   # Plugins' custom data points as written (`[[metrics.datasets]]`),
   # unaggregated, for a local store (`[observability] store = true`).
   dataPoints @3;
+  # Finished units of work with the logs and exceptions recorded while
+  # they ran, for a tail consumer (Cloudflare's Tail Workers).
+  tail @4;
 }
 
 # How `ObservabilityBatch.body` is encoded.
@@ -5697,6 +5767,12 @@ enum ObservabilityEncoding {
   otlpJson @0;
   # OTLP/HTTP binary protobuf (`application/x-protobuf`).
   otlpProtobuf @1;
+  # Bookclerk's records document (`application/json`), logs only: a
+  # `resource` object of string attributes and a `records` array, each
+  # record mirroring the OTLP log data model with plain JSON values, for
+  # destinations that speak another protocol (Loki, Splunk HEC, syslog,
+  # GELF). The SDKs parse it and format it for those protocols.
+  records @2;
 }
 
 # Aggregation temporality of the sums and histograms in a metrics batch.
@@ -5716,7 +5792,9 @@ struct ObservabilityBatch {
   encoding @1 :ObservabilityEncoding;
   # One OTLP export request (`ExportLogsServiceRequest`,
   # `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-  # `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+  # `encoding`, or a records document for `records`, or for `tail` a JSON
+  # array of tail items whatever the encoding; already redacted. At most
+  # `maxObservabilityBatchBytes`.
   body @2 :Data;
   # Log records, spans or metric data points in `body`.
   recordCount @3 :UInt32;

@@ -16,7 +16,8 @@
 //!
 //! A book sample takes the same path: [`crate::MediaPool::stream_sample`]
 //! opens the worker with `Sample` instead of `Open`, and gets back a
-//! [`SampleStream`] of the short MP3 the worker encodes, chunk by chunk as
+//! [`SampleStream`] of the short sample the worker encodes (in the format
+//! the caller names, [`SampleCodec`]), chunk by chunk as
 //! it encodes them, capped at [`MAX_SAMPLE_BYTES`] and [`SAMPLE_TIMEOUT`];
 //! [`crate::MediaPool::cut_sample`] reads one to its end.
 //!
@@ -36,10 +37,12 @@ use crate::error::{MediaError, Result};
 use crate::pcm_wire::{
     encode_request, PcmHeader, PcmReply, PcmRequest, ReplyOrder, ReplyReader, PCM_WORKER_ARG,
 };
+use crate::sample_enc::{source_bitrate, SampleCodec, SampleEncoding, SampleLayout};
 
-/// Largest sample the host takes from a worker (16 MiB): ten minutes of
-/// mono MP3 at 64 kbit/s is under 5 MiB.
-pub const MAX_SAMPLE_BYTES: usize = 16 * 1024 * 1024;
+/// Largest sample the host takes from a worker (32 MiB): ten minutes of
+/// stereo MP3 at 320 kbit/s, the highest bit rate a sample is encoded at,
+/// is under 23 MiB.
+pub const MAX_SAMPLE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Longest a worker may take to cut one sample, start to end.
 pub const SAMPLE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -70,26 +73,31 @@ const EXTRA_FETCH_BYTES: u64 = 64 * 1024 * 1024;
 enum Piece {
     /// Interleaved samples (a PCM stream).
     Pcm(Vec<i16>),
-    /// MP3 bytes (a sample).
+    /// Encoded bytes (a sample).
     Encoded(Vec<u8>),
 }
 
 /// A short sample of a file, encoded by a worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncodedSample {
-    /// The encoded layout (mono), where the sample starts, and the file's
-    /// stated duration.
+    /// The encoded rate and channels, where the sample starts, and the
+    /// file's stated duration.
     pub header: PcmHeader,
-    /// The MP3 stream: constant bit rate, no tag frames.
-    pub mp3: Vec<u8>,
+    /// The format it is encoded in.
+    pub codec: SampleCodec,
+    /// The encoded stream: constant bit rate, no tags.
+    pub bytes: Vec<u8>,
 }
 
-/// A book sample being cut: the MP3 bytes a worker sends, as it encodes
-/// them.
+/// A book sample being cut: the encoded bytes a worker sends, as it
+/// encodes them.
 ///
 /// The bytes are checked as they arrive: a worker that sends PCM instead,
 /// more than [`MAX_SAMPLE_BYTES`] in all, or misses [`SAMPLE_TIMEOUT`]
-/// (counted from the worker's start) ends the stream with an error.
+/// (counted from the worker's start) ends the stream with an error. When
+/// the source stated its duration the sample's size is known before it is
+/// encoded ([`Self::byte_len`]), and a worker that sends more or fewer bytes
+/// ends it with an error too.
 /// Dropping it stops the worker and frees its sample slot.
 #[derive(Debug)]
 pub struct SampleStream {
@@ -101,16 +109,34 @@ pub struct SampleStream {
     deadline: tokio::time::Instant,
     /// Whether the stream ended (its end or an error); nothing is read after.
     done: bool,
+    /// The sample's size in bytes, when its source stated a duration.
+    len: Option<u64>,
+    /// The format it is encoded in.
+    codec: SampleCodec,
     /// The pool's sample slot this cut holds, released on drop.
     _slot: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl SampleStream {
-    /// The encoded layout (mono), where the sample starts, and the file's
-    /// stated duration.
+    /// The encoded rate and channels, where the sample starts, and the
+    /// file's stated duration.
     #[must_use]
     pub fn header(&self) -> PcmHeader {
         self.stream.header
+    }
+
+    /// The format the sample is encoded in.
+    #[must_use]
+    pub fn codec(&self) -> SampleCodec {
+        self.codec
+    }
+
+    /// The sample's size in bytes, known before it is encoded when its
+    /// source states a duration ([`SampleLayout`]); `None` when it
+    /// is known only once the stream ends.
+    #[must_use]
+    pub fn byte_len(&self) -> Option<u64> {
+        self.len
     }
 
     /// Holds `slot` until this stream is dropped.
@@ -119,7 +145,7 @@ impl SampleStream {
         self
     }
 
-    /// The next MP3 bytes the worker encoded.
+    /// The next bytes the worker encoded.
     ///
     /// # Returns
     ///
@@ -136,15 +162,29 @@ impl SampleStream {
         }
         let answer = match tokio::time::timeout_at(self.deadline, self.stream.chunks.recv()).await {
             Err(_) => Some(Err(sample_timeout())),
-            Ok(None) => None,
+            Ok(None) => match self.len {
+                Some(len) if u64::try_from(self.sent).ok() != Some(len) => Some(Err(worker_error(
+                    format!("pcm worker sent {} bytes of a {len}-byte sample", self.sent),
+                ))),
+                _ => None,
+            },
             Ok(Some(Err(err))) => Some(Err(err)),
             Ok(Some(Ok(Piece::Pcm(_)))) => Some(Err(worker_error(
                 "pcm worker sent samples instead of a sample".into(),
             ))),
             Ok(Some(Ok(Piece::Encoded(bytes)))) => {
-                if self.sent.saturating_add(bytes.len()) > MAX_SAMPLE_BYTES {
+                let total = self.sent.saturating_add(bytes.len());
+                if total > MAX_SAMPLE_BYTES {
                     Some(Err(worker_error(format!(
                         "pcm worker sent a sample over {MAX_SAMPLE_BYTES} bytes"
+                    ))))
+                } else if self
+                    .len
+                    .is_some_and(|len| u64::try_from(total).map_or(true, |total| total > len))
+                {
+                    Some(Err(worker_error(format!(
+                        "pcm worker sent more than the {}-byte sample it stated",
+                        self.len.unwrap_or_default()
                     ))))
                 } else {
                     self.sent += bytes.len();
@@ -162,13 +202,14 @@ impl SampleStream {
     ///
     /// As [`Self::next_bytes`].
     pub async fn collect(mut self) -> Result<EncodedSample> {
-        let mut mp3 = Vec::new();
+        let mut all = Vec::new();
         while let Some(bytes) = self.next_bytes().await {
-            mp3.extend_from_slice(&bytes?);
+            all.extend_from_slice(&bytes?);
         }
         Ok(EncodedSample {
             header: self.header(),
-            mp3,
+            codec: self.codec,
+            bytes: all,
         })
     }
 }
@@ -279,12 +320,13 @@ impl PcmRunner {
     }
 
     /// Starts cutting `length_ms` of a file of `size` bytes from `source`,
-    /// starting at `start_ms`, encoded as MP3.
+    /// starting at `start_ms`, encoded in `codec`.
     pub(crate) async fn stream_sample<S: RangeSource + 'static>(
         &self,
         size: u64,
         start_ms: u64,
         length_ms: u64,
+        codec: SampleCodec,
         source: S,
     ) -> Result<SampleStream> {
         match self {
@@ -301,6 +343,7 @@ impl PcmRunner {
                     size,
                     start_ms,
                     length_ms,
+                    codec,
                 };
                 sample_through(stdin, stdout, Some(child), request, size, source).await
             }
@@ -350,15 +393,46 @@ where
     S: RangeSource + 'static,
 {
     let deadline = tokio::time::Instant::now() + SAMPLE_TIMEOUT;
+    let (length_ms, codec) = match request {
+        PcmRequest::Sample {
+            length_ms, codec, ..
+        } => (length_ms, codec),
+        PcmRequest::Open { .. } | PcmRequest::Data { .. } => {
+            return Err(worker_error(
+                "a sample opens with a `Sample` request".into(),
+            ))
+        }
+    };
     let opened = drive_request(input, output, child, request, size, source);
     let stream = tokio::time::timeout_at(deadline, opened)
         .await
         .map_err(|_| sample_timeout())??;
+    // The worker lays the sample out from the same facts (see
+    // `pcm_worker::sample`), so its size is known now.
+    let header = stream.header;
+    let encoding = SampleEncoding::stated(
+        codec,
+        header.sample_rate,
+        u16::from(header.channels),
+        source_bitrate(size, header.duration_ms),
+    )
+    .ok_or_else(|| {
+        worker_error(format!(
+            "pcm worker stated a {} sample at {} Hz with {} channels",
+            codec.name(),
+            header.sample_rate,
+            header.channels
+        ))
+    })?;
+    let len = SampleLayout::of(encoding, header.start_ms, header.duration_ms, length_ms)
+        .map(|layout| layout.total_bytes());
     Ok(SampleStream {
         stream,
         sent: 0,
         deadline,
         done: false,
+        len,
+        codec,
         _slot: None,
     })
 }
@@ -778,6 +852,7 @@ mod tests {
         file: Vec<u8>,
         start_ms: u64,
         length_ms: u64,
+        codec: SampleCodec,
     ) -> Result<EncodedSample> {
         let (host_in, worker_in) = tokio::io::duplex(1 << 20);
         let (worker_out, host_out) = tokio::io::duplex(1 << 20);
@@ -791,6 +866,7 @@ mod tests {
             size,
             start_ms,
             length_ms,
+            codec,
         };
         sample_through(host_in, host_out, None, request, size, Buffer(file))
             .await?
@@ -798,9 +874,18 @@ mod tests {
             .await
     }
 
+    /// Seconds the Info frame opening `mp3` states, for MPEG-2 rates (576
+    /// samples a frame) at `rate_hz`.
+    fn stated_seconds(mp3: &[u8], rate_hz: u32) -> f64 {
+        // Header, then nine bytes of mono MPEG-2 side information.
+        assert_eq!(&mp3[13..17], b"Info", "the stream opens with an Info frame");
+        let frames = u32::from_be_bytes(mp3[21..25].try_into().unwrap());
+        f64::from(frames) * 576.0 / f64::from(rate_hz)
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_sample_is_a_mono_mp3_of_the_asked_span() {
-        let sample = sample_on_thread(wav(16_000, 12), 2_000, 5_000)
+        let sample = sample_on_thread(wav(16_000, 12), 2_000, 5_000, SampleCodec::Mp3)
             .await
             .unwrap();
         assert_eq!(sample.header.channels, 1);
@@ -809,10 +894,13 @@ mod tests {
         assert!((1_800..=2_000).contains(&sample.header.start_ms));
         assert_eq!(sample.header.duration_ms, Some(12_000));
         // An MPEG audio frame sync, not the WAV's own bytes.
-        assert_eq!(sample.mp3[0], 0xff);
-        assert_eq!(sample.mp3[1] & 0xe0, 0xe0);
+        assert_eq!(sample.bytes[0], 0xff);
+        assert_eq!(sample.bytes[1] & 0xe0, 0xe0);
+        // Its running time is stated before the audio arrives.
+        let stated = stated_seconds(&sample.bytes, 16_000);
+        assert!((5.0..5.3).contains(&stated), "{stated} s stated");
         let mut frames = 0usize;
-        crate::decode_pcm_bytes(sample.mp3, crate::OutChannels::Mono, |format, pcm| {
+        crate::decode_pcm_bytes(sample.bytes, crate::OutChannels::Mono, |format, pcm| {
             assert_eq!(format.sample_rate, 16_000);
             frames += pcm.len();
             Ok(())
@@ -825,11 +913,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_sample_past_the_end_stops_at_the_end() {
-        let sample = sample_on_thread(wav(8_000, 3), 1_000, 60_000)
+        let sample = sample_on_thread(wav(8_000, 3), 1_000, 60_000, SampleCodec::Mp3)
             .await
             .unwrap();
+        // What is left of the file, not the minute asked for.
+        let stated = stated_seconds(&sample.bytes, 8_000);
+        assert!((2.0..2.4).contains(&stated), "{stated} s stated");
         let mut frames = 0usize;
-        crate::decode_pcm_bytes(sample.mp3, crate::OutChannels::Mono, |_, pcm| {
+        crate::decode_pcm_bytes(sample.bytes, crate::OutChannels::Mono, |_, pcm| {
             frames += pcm.len();
             Ok(())
         })
@@ -860,6 +951,7 @@ mod tests {
                 size: 64,
                 start_ms: 0,
                 length_ms: 1,
+                codec: SampleCodec::Mp3,
             };
             sample_through(host_in, host_out, None, request, 64, Buffer(vec![0; 64]))
                 .await?
@@ -890,7 +982,7 @@ mod tests {
         ])
         .await
         .unwrap();
-        assert_eq!(ok.mp3, vec![1, 2, 3]);
+        assert_eq!(ok.bytes, vec![1, 2, 3]);
         assert_eq!(ok.header, mono);
     }
 
@@ -1008,7 +1100,7 @@ mod tests {
         let err = runner.open(1, 0, Buffer(vec![0])).await.unwrap_err();
         assert!(matches!(err, MediaError::NotIsolated { .. }));
         let err = runner
-            .stream_sample(1, 0, 1, Buffer(vec![0]))
+            .stream_sample(1, 0, 1, SampleCodec::Mp3, Buffer(vec![0]))
             .await
             .unwrap_err();
         assert!(matches!(err, MediaError::NotIsolated { .. }));

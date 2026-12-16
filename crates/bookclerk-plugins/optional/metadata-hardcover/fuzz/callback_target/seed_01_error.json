@@ -1,0 +1,5 @@
+{
+  "target": "/api/portal/sign-in/0123456789abcdef0123456789abcdef/callback?error=access_denied&state=AbCdEfGhIjKlMnOpQrStUv",
+  "path": "/api/portal/sign-in/0123456789abcdef0123456789abcdef",
+  "state": "AbCdEfGhIjKlMnOpQrStUv"
+}

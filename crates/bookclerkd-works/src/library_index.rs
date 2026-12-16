@@ -48,12 +48,13 @@ pub const LIBRARY_INDEX_CONSUMER_ID: &str = "host:library-index";
 /// Every one is a host event type
 /// ([`bookclerk_plugin_manifest::HOST_EVENT_TYPES`]), which no plugin may
 /// produce, so the payloads come from the host.
-pub const INDEX_EVENT_TYPES: [&str; 6] = [
+pub const INDEX_EVENT_TYPES: [&str; 7] = [
     "edition_linked",
     "edition_acquire_changed",
     "edition_updated",
     "holding_added",
     "holding_removed",
+    "holding_access_changed",
     "book_acquired",
 ];
 
@@ -116,7 +117,8 @@ enum Change {
     /// An edition's metadata, links or acquire state (`edition_linked`,
     /// `edition_updated`, `edition_acquire_changed`).
     Edition(String),
-    /// One listing's holders (`holding_added`, `holding_removed`).
+    /// One listing's holders (`holding_added`, `holding_removed`,
+    /// `holding_access_changed`).
     Listing(String),
     /// An acquire (`book_acquired`): its edition when the payload names
     /// one, else the holding that acquired it.
@@ -169,7 +171,7 @@ fn parse_change(event: &DomainEventRecord) -> Result<Change, String> {
                 .map(|p| Change::Edition(p.edition_id))
                 .map_err(bad)
         }
-        "holding_added" | "holding_removed" => {
+        "holding_added" | "holding_removed" | "holding_access_changed" => {
             serde_json::from_str::<HoldingPayload>(&event.payload)
                 .map(|p| Change::Listing(p.listing_id))
                 .map_err(bad)
@@ -548,7 +550,7 @@ mod tests {
                 Ok(Change::Edition("ed".into()))
             );
         }
-        for kind in ["holding_added", "holding_removed"] {
+        for kind in ["holding_added", "holding_removed", "holding_access_changed"] {
             assert_eq!(
                 parse_change(&event(kind, r#"{"listingId":"l","holder":"x"}"#)),
                 Ok(Change::Listing("l".into()))
