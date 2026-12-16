@@ -283,6 +283,12 @@ pub struct LinkHoldingRow {
     pub holding_id: String,
     /// Stored entitlement.
     pub entitlement: String,
+    /// Access a store scan reported (`available` or `ended`). `None` when
+    /// the write does not know it (any writer but a scan, or a batch
+    /// written before the field existed): a new holding is then available
+    /// and a stored one keeps its access and its entitlement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
     /// When the holder bought or added it (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purchased_at: Option<String>,
@@ -466,5 +472,29 @@ impl CreditBatchParams {
             + self.credits.len()
             + self.series_entries.len()
             + self.events.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LinkHoldingRow;
+
+    /// A holding row without access (written before access existed, or by
+    /// a writer that does not know it) reports none; one with access keeps
+    /// it.
+    #[test]
+    fn a_holding_row_without_access_reports_none() {
+        let old: LinkHoldingRow =
+            serde_json::from_str(r#"{"holder":"account:a1","entitlement":"purchase"}"#).unwrap();
+        assert_eq!(old.access, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("access"));
+        let ended: LinkHoldingRow = serde_json::from_str(
+            r#"{"holder":"account:a1","entitlement":"plus","access":"ended"}"#,
+        )
+        .unwrap();
+        assert_eq!(ended.access.as_deref(), Some("ended"));
+        let back: LinkHoldingRow =
+            serde_json::from_str(&serde_json::to_string(&ended).unwrap()).unwrap();
+        assert_eq!(back, ended);
     }
 }

@@ -463,19 +463,61 @@ impl Drop for StoredCopiesRun {
     }
 }
 
+/// The settings [`copies_only_destinations`] changes, as a run had them.
+struct DestinationSettings {
+    /// The run's `output.multi_destination`.
+    multi_destination: bookclerk_config::MultiDestinationMode,
+    /// Each destination's `(download_pdf, overwrite_existing,
+    /// download_clips_bookmarks)`, in order.
+    options: Vec<(bool, bool, bool)>,
+}
+
+impl DestinationSettings {
+    /// The settings `destinations` has now.
+    fn of(destinations: &bookclerk_acquire::AcquireDestinations) -> Self {
+        Self {
+            multi_destination: destinations.multi_destination,
+            options: destinations
+                .items
+                .iter()
+                .map(|item| {
+                    (
+                        item.options.download_pdf,
+                        item.options.overwrite_existing,
+                        item.options.download_clips_bookmarks,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// Puts these settings back on `destinations`.
+    fn restore(&self, destinations: &mut bookclerk_acquire::AcquireDestinations) {
+        destinations.multi_destination = self.multi_destination;
+        for (item, (pdf, overwrite, clips)) in destinations.items.iter_mut().zip(&self.options) {
+            item.options.download_pdf = *pdf;
+            item.options.overwrite_existing = *overwrite;
+            item.options.download_clips_bookmarks = *clips;
+        }
+    }
+}
+
 /// Sets the destinations of a [`AcquireMode::copies_only`] run so that
 /// nothing in the library's acquire settings sends it to the store.
 ///
 /// The run never asks a store, so it does not try a missing companion PDF
-/// (each destination's options say so, since the acquire reads them per
-/// destination); a destination that lacks an edition is always filled from
-/// a stored copy (`sync_missing`, whatever `output.multi_destination`
-/// says); and nothing stored is overwritten.
+/// or the account's clips and bookmarks, which only the store has (each
+/// destination's options say so, since the acquire reads them per
+/// destination, and a wanted clips file would make it fetch); a destination
+/// that lacks an edition is always filled from a stored copy
+/// (`sync_missing`, whatever `output.multi_destination` says); and nothing
+/// stored is overwritten.
 fn copies_only_destinations(destinations: &mut bookclerk_acquire::AcquireDestinations) {
     destinations.multi_destination = bookclerk_config::MultiDestinationMode::SyncMissing;
     for item in &mut destinations.items {
         item.options.download_pdf = false;
         item.options.overwrite_existing = false;
+        item.options.download_clips_bookmarks = false;
     }
 }
 
@@ -896,6 +938,9 @@ pub async fn run_acquire(
     } else {
         DownloadStarter::Person
     };
+    // The run's own destination settings, which a title whose store ended
+    // its access sets aside while it is copied.
+    let run_destinations = DestinationSettings::of(&destinations);
     for (idx, book) in targets.into_iter().enumerate() {
         let account_key = (book.plugin_key.clone(), book.account_id.clone());
         if held.contains_key(&account_key) {
@@ -921,7 +966,11 @@ pub async fn run_acquire(
                 anyhow::bail!("cancelled after {idx}/{total} titles (lease fence lost)");
             }
         }
-        let content_source: Arc<dyn bookclerk_source::ContentSource> = if mode.copies_only {
+        // A title whose store ended the account's access is visited only to
+        // give a stored copy to a destination that lacks one: the store is
+        // never asked, whatever `output.multi_destination` says.
+        let stored_only = mode.copies_only || !book.downloadable();
+        let content_source: Arc<dyn bookclerk_source::ContentSource> = if stored_only {
             Arc::new(NoStoreFetch {
                 plugin_key: book.plugin_key.clone(),
             })
@@ -1003,6 +1052,14 @@ pub async fn run_acquire(
         )
         .await?;
         destinations.set_filters(&filters);
+        // A title whose store ended its access only gets a stored copy to a
+        // destination that lacks one, whatever `output.multi_destination`
+        // says, as in a copies-only run.
+        if stored_only {
+            copies_only_destinations(&mut destinations);
+        } else {
+            run_destinations.restore(&mut destinations);
+        }
         let req = AcquireRequest {
             asin: book.product_id.clone(),
             holding_id: Some(book.holding_id.clone()),
@@ -1057,7 +1114,7 @@ pub async fn run_acquire(
             // identity.
             // A copies-only run never reaches a store, though a copy it
             // could not make counts as a failed fetch.
-            let downloads = if mode.copies_only {
+            let downloads = if stored_only {
                 0
             } else {
                 store_downloads(&result)
@@ -1707,7 +1764,8 @@ pub async fn run_listen_sync(state: &AppState, ctx: Option<&JobExecCtx>) -> anyh
     Ok(detail)
 }
 
-/// Whether an acquire run in `mode` visits `title`.
+/// Whether an acquire run in `mode` visits `title`: never one whose store
+/// ended the holder's access.
 ///
 /// A PDF-only run visits titles whose edition's companion PDF is not
 /// acquired (every title when forced). A forced run visits every
@@ -1719,7 +1777,12 @@ fn acquire_mode_includes(
     download_pdf: bool,
     download_episodes: bool,
 ) -> bool {
-    if mode.pdf_only {
+    // A holding whose store ended the account's access is never downloaded,
+    // even when forced; an acquired copy of it may still be given to a
+    // destination that lacks one (the run's `lacking` revisit).
+    if !title.downloadable() {
+        false
+    } else if mode.pdf_only {
         mode.force || title.pdf_status != AcquireStatus::Acquired
     } else if mode.force {
         downloadable_kind(title.content_kind, download_episodes)
@@ -2542,8 +2605,22 @@ mod tests {
         destinations.multi_destination = bookclerk_config::MultiDestinationMode::RefetchAll;
         for item in &mut destinations.items {
             item.options.overwrite_existing = true;
+            // Clips only the store has would make a fill fetch.
+            item.options.download_clips_bookmarks = true;
         }
+        let run_settings = DestinationSettings::of(&destinations);
         copies_only_destinations(&mut destinations);
+        // An ordinary title after it gets the run's own settings back.
+        let mut restored = two_destinations(tmp.path());
+        run_settings.restore(&mut restored);
+        assert_eq!(
+            restored.multi_destination,
+            bookclerk_config::MultiDestinationMode::RefetchAll
+        );
+        assert!(restored
+            .items
+            .iter()
+            .all(|item| item.options.download_clips_bookmarks && item.options.overwrite_existing));
         let key = "Author/Test/Test.m4b";
         let book = book_with(
             &store,
@@ -2985,6 +3062,18 @@ mod tests {
         let mut pending_pdf = done.clone();
         pending_pdf.pdf_status = AcquireStatus::Error;
         assert!(acquire_mode_includes(&pending_pdf, pdf_only, true, true));
+        // A title whose store ended the account's access is never fetched.
+        let mut ended = pending_pdf.clone();
+        ended.access = bookclerk_library::HoldingAccess::Ended;
+        for mode in [pdf_only, forced_pdf, forced, plain] {
+            assert!(!acquire_mode_includes(&ended, mode, true, true));
+        }
+        // Nor planned for a remote host, which uses the shared rule.
+        let mut ended_pending = ended.clone();
+        ended_pending.status = AcquireStatus::NotAcquired;
+        assert!(!acquire_job_includes_title(&ended_pending, true, true));
+        ended_pending.access = bookclerk_library::HoldingAccess::Available;
+        assert!(acquire_job_includes_title(&ended_pending, true, true));
     }
 
     /// One title is found by any of its ids on the account; without a

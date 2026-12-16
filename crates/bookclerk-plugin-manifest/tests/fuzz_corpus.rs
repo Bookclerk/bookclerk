@@ -95,6 +95,18 @@ fn fuzz_corpus_plugin_manifest_round_trips() {
         };
         parsed += 1;
         manifest.validate().expect("parse() validated");
+        if let Some(table) = &manifest.observability {
+            assert!(
+                !table.sends(ObservabilitySignalKind::DataPoints) || table.store,
+                "data_points outside a store: {}",
+                path.display()
+            );
+            assert!(
+                !(table.store && table.sends(ObservabilitySignalKind::Tail)),
+                "a store took tail: {}",
+                path.display()
+            );
+        }
         let formatted = format_manifest(&manifest)
             .unwrap_or_else(|err| panic!("format {}: {err}", path.display()));
         assert_eq!(
@@ -138,8 +150,8 @@ fn fuzz_corpus_plugin_manifest_round_trips() {
     assert!(parsed > 0, "no plugin_manifest seed parsed");
 }
 
-/// The `data_points` seeds: a store may take the signal, anything else is
-/// refused for naming it.
+/// The `data_points` and `tail` seeds: only a store may take
+/// `data_points`, and a store may not take `tail`.
 // Test code: a missing seed is the test failing.
 #[allow(clippy::expect_used)]
 #[test]
@@ -157,6 +169,17 @@ fn fuzz_corpus_plugin_manifest_keeps_data_points_to_stores() {
         .expect_err("only a store takes data_points");
     assert!(
         refused.to_string().contains("only an observability store"),
+        "{refused}"
+    );
+    let consumer =
+        parse(&seed("observability-tail-consumer.toml")).expect("a destination takes tail");
+    let table = consumer.observability.expect("observability table");
+    assert!(!table.store);
+    assert!(table.sends(ObservabilitySignalKind::Tail));
+    let refused =
+        parse(&seed("observability-store-tail.toml")).expect_err("a store does not take tail");
+    assert!(
+        refused.to_string().contains("does not take `tail`"),
         "{refused}"
     );
 }

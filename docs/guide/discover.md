@@ -12,8 +12,8 @@ Discover shows rows of suggestions, each with its reason, for example:
 - **From what you follow**: books you don't have yet from the series,
   authors and narrators you follow.
 - **Pick up where you left off**: books you have started.
-- **Because you wishlisted** a title: books related to something on your
-  wishlist.
+- **Because you wishlisted** a title: books like something on your
+  wishlist, a few by its author and the rest by others.
 - **More from** an author, **If you like** an author, or **Narrated by** a
   narrator you like.
 - **Because you like** a genre you finish books in.

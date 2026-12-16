@@ -1,0 +1,11 @@
+{
+  "session": "AbCdEfGhIjKlMnOpQrStUv",
+  "state": "AbCdEfGhIjKlMnOpQrStUv",
+  "startUrl": "https://link.bookclerk.app/v1/start/AbCdEfGhIjKlMnOpQrStUv",
+  "clientId": "client-1",
+  "redirectUri": "https://link.bookclerk.app/v1/hardcover",
+  "issuer": "https://api.hardcover.app",
+  "expiresAt": 1765900000000,
+  "pickupUrl": "https://link.bookclerk.app/v1/sessions/AbCdEfGhIjKlMnOpQrStUv/pickup",
+  "pickupSecret": "s3cret-pickup"
+}

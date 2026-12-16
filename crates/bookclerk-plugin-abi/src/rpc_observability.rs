@@ -79,6 +79,16 @@ impl destination_capnp::Server for ObservabilityDestinationServer {
         write_observability_reply(results.get().init_result(), &outcome)
     }
 
+    async fn tail(
+        self: Rc<Self>,
+        params: destination_capnp::TailParams,
+        mut results: destination_capnp::TailResults,
+    ) -> capnp::Result<()> {
+        let batch = read_observability_batch(params.get()?.get_batch()?)?;
+        let outcome = self.inner.tail(batch).await;
+        write_observability_reply(results.get().init_result(), &outcome)
+    }
+
     async fn query(
         self: Rc<Self>,
         params: destination_capnp::QueryParams,
@@ -219,6 +229,25 @@ impl ObservabilityDestination for ObservabilityDestinationClient {
         .map_err(from_capnp)?
     }
 
+    /// Hands one batch of tail items to a tail consumer.
+    ///
+    /// # Errors
+    ///
+    /// The plugin's error or the RPC error.
+    async fn tail(&self, batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+        let mut call = self.client.tail_request();
+        write_observability_batch(call.get().init_batch(), &batch).map_err(from_capnp)?;
+        let reply = call.send().promise.await.map_err(from_capnp)?;
+        read_observability_reply(
+            reply
+                .get()
+                .map_err(from_capnp)?
+                .get_result()
+                .map_err(from_capnp)?,
+        )
+        .map_err(from_capnp)?
+    }
+
     /// Runs one read-only query on a local store. The rows are the
     /// plugin's: the host checks them with
     /// [`crate::observability::checked_query_rows`] before using them.
@@ -306,6 +335,11 @@ mod tests {
         async fn data_points(&self, batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
             assert_eq!(batch.signal, ObservabilitySignal::DataPoints);
             Ok(ObservabilityOutcome::Ok)
+        }
+
+        async fn tail(&self, batch: ObservabilityBatch) -> Result<ObservabilityOutcome> {
+            assert_eq!(batch.signal, ObservabilitySignal::Tail);
+            Ok(ObservabilityOutcome::Failed(batch.body.len().to_string()))
         }
 
         async fn hot_rows(
@@ -396,6 +430,18 @@ mod tests {
                     .await
                     .expect_err("not a store");
                 assert_eq!(not_a_store.code, PluginErrorCode::Unsupported);
+                assert_eq!(
+                    client
+                        .tail(batch(ObservabilitySignal::Tail, b"[{}]"))
+                        .await
+                        .expect("answered"),
+                    ObservabilityOutcome::Failed("4".into())
+                );
+                let not_a_consumer = client_for(Arc::new(Defaults))
+                    .tail(batch(ObservabilitySignal::Tail, b"[]"))
+                    .await
+                    .expect_err("not a tail consumer");
+                assert_eq!(not_a_consumer.code, PluginErrorCode::Unsupported);
 
                 let rows = client
                     .query(ObservabilityQuery {

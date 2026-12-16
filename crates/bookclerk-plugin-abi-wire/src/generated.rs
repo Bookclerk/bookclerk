@@ -743,6 +743,133 @@ impl From<plugin_capnp::CreditLevel> for CreditLevel {
     }
 }
 
+/// On what terms an account holds a scanned title (`ScanBook.entitlement`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScanEntitlement {
+    /// The storefront did not say; the host records a purchase.
+    #[default]
+    Unspecified,
+    /// Bought outright: the account keeps it.
+    Purchase,
+    /// Included with a store membership while the title stays in the catalog
+    /// and the membership lasts.
+    Membership,
+    /// Borrowed for a time.
+    Loan,
+    /// Given away by the store.
+    Free,
+}
+
+impl ScanEntitlement {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Unspecified => "unspecified",
+            Self::Purchase => "purchase",
+            Self::Membership => "membership",
+            Self::Loan => "loan",
+            Self::Free => "free",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "unspecified" => Some(Self::Unspecified),
+            "purchase" => Some(Self::Purchase),
+            "membership" => Some(Self::Membership),
+            "loan" => Some(Self::Loan),
+            "free" => Some(Self::Free),
+            _ => None,
+        }
+    }
+}
+
+impl From<ScanEntitlement> for plugin_capnp::ScanEntitlement {
+    fn from(value: ScanEntitlement) -> Self {
+        match value {
+            ScanEntitlement::Unspecified => Self::Unspecified,
+            ScanEntitlement::Purchase => Self::Purchase,
+            ScanEntitlement::Membership => Self::Membership,
+            ScanEntitlement::Loan => Self::Loan,
+            ScanEntitlement::Free => Self::Free,
+        }
+    }
+}
+
+impl From<plugin_capnp::ScanEntitlement> for ScanEntitlement {
+    fn from(value: plugin_capnp::ScanEntitlement) -> Self {
+        match value {
+            plugin_capnp::ScanEntitlement::Unspecified => Self::Unspecified,
+            plugin_capnp::ScanEntitlement::Purchase => Self::Purchase,
+            plugin_capnp::ScanEntitlement::Membership => Self::Membership,
+            plugin_capnp::ScanEntitlement::Loan => Self::Loan,
+            plugin_capnp::ScanEntitlement::Free => Self::Free,
+        }
+    }
+}
+
+/// Whether an account can download or play a scanned title now
+/// (`ScanBook.access`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HoldingAccess {
+    /// The storefront did not say; the host treats the title as available.
+    #[default]
+    Unspecified,
+    /// The account can download and play the title now.
+    Available,
+    /// The title stays in the account's library, but the store does not let
+    /// the account download or play it now.
+    Ended,
+}
+
+impl HoldingAccess {
+    /// Wire name of this enumerant (matches the TypeScript / Python SDK literal).
+    #[must_use]
+    pub fn wire_name(self) -> &'static str {
+        match self {
+            Self::Unspecified => "unspecified",
+            Self::Available => "available",
+            Self::Ended => "ended",
+        }
+    }
+
+    /// Parse a wire name; `None` for unknown strings.
+    #[must_use]
+    pub fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "unspecified" => Some(Self::Unspecified),
+            "available" => Some(Self::Available),
+            "ended" => Some(Self::Ended),
+            _ => None,
+        }
+    }
+}
+
+impl From<HoldingAccess> for plugin_capnp::HoldingAccess {
+    fn from(value: HoldingAccess) -> Self {
+        match value {
+            HoldingAccess::Unspecified => Self::Unspecified,
+            HoldingAccess::Available => Self::Available,
+            HoldingAccess::Ended => Self::Ended,
+        }
+    }
+}
+
+impl From<plugin_capnp::HoldingAccess> for HoldingAccess {
+    fn from(value: plugin_capnp::HoldingAccess) -> Self {
+        match value {
+            plugin_capnp::HoldingAccess::Unspecified => Self::Unspecified,
+            plugin_capnp::HoldingAccess::Available => Self::Available,
+            plugin_capnp::HoldingAccess::Ended => Self::Ended,
+        }
+    }
+}
+
 /// What one fetched file is to the edition it belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2177,6 +2304,9 @@ pub enum ObservabilitySignal {
     /// Plugins' custom data points as written (`\[\[metrics.datasets\]\]`),
     /// unaggregated, for a local store (`\[observability\] store = true`).
     DataPoints,
+    /// Finished units of work with the logs and exceptions recorded while
+    /// they ran, for a tail consumer (Cloudflare's Tail Workers).
+    Tail,
 }
 
 impl ObservabilitySignal {
@@ -2188,6 +2318,7 @@ impl ObservabilitySignal {
             Self::Traces => "traces",
             Self::Metrics => "metrics",
             Self::DataPoints => "dataPoints",
+            Self::Tail => "tail",
         }
     }
 
@@ -2199,6 +2330,7 @@ impl ObservabilitySignal {
             "traces" => Some(Self::Traces),
             "metrics" => Some(Self::Metrics),
             "dataPoints" => Some(Self::DataPoints),
+            "tail" => Some(Self::Tail),
             _ => None,
         }
     }
@@ -2211,6 +2343,7 @@ impl From<ObservabilitySignal> for plugin_capnp::ObservabilitySignal {
             ObservabilitySignal::Traces => Self::Traces,
             ObservabilitySignal::Metrics => Self::Metrics,
             ObservabilitySignal::DataPoints => Self::DataPoints,
+            ObservabilitySignal::Tail => Self::Tail,
         }
     }
 }
@@ -2222,6 +2355,7 @@ impl From<plugin_capnp::ObservabilitySignal> for ObservabilitySignal {
             plugin_capnp::ObservabilitySignal::Traces => Self::Traces,
             plugin_capnp::ObservabilitySignal::Metrics => Self::Metrics,
             plugin_capnp::ObservabilitySignal::DataPoints => Self::DataPoints,
+            plugin_capnp::ObservabilitySignal::Tail => Self::Tail,
         }
     }
 }
@@ -2235,6 +2369,12 @@ pub enum ObservabilityEncoding {
     OtlpJson,
     /// OTLP/HTTP binary protobuf (`application/x-protobuf`).
     OtlpProtobuf,
+    /// Bookclerk's records document (`application/json`), logs only: a
+    /// `resource` object of string attributes and a `records` array, each
+    /// record mirroring the OTLP log data model with plain JSON values, for
+    /// destinations that speak another protocol (Loki, Splunk HEC, syslog,
+    /// GELF). The SDKs parse it and format it for those protocols.
+    Records,
 }
 
 impl ObservabilityEncoding {
@@ -2244,6 +2384,7 @@ impl ObservabilityEncoding {
         match self {
             Self::OtlpJson => "otlpJson",
             Self::OtlpProtobuf => "otlpProtobuf",
+            Self::Records => "records",
         }
     }
 
@@ -2253,6 +2394,7 @@ impl ObservabilityEncoding {
         match name {
             "otlpJson" => Some(Self::OtlpJson),
             "otlpProtobuf" => Some(Self::OtlpProtobuf),
+            "records" => Some(Self::Records),
             _ => None,
         }
     }
@@ -2263,6 +2405,7 @@ impl From<ObservabilityEncoding> for plugin_capnp::ObservabilityEncoding {
         match value {
             ObservabilityEncoding::OtlpJson => Self::OtlpJson,
             ObservabilityEncoding::OtlpProtobuf => Self::OtlpProtobuf,
+            ObservabilityEncoding::Records => Self::Records,
         }
     }
 }
@@ -2272,6 +2415,7 @@ impl From<plugin_capnp::ObservabilityEncoding> for ObservabilityEncoding {
         match value {
             plugin_capnp::ObservabilityEncoding::OtlpJson => Self::OtlpJson,
             plugin_capnp::ObservabilityEncoding::OtlpProtobuf => Self::OtlpProtobuf,
+            plugin_capnp::ObservabilityEncoding::Records => Self::Records,
         }
     }
 }
@@ -3085,6 +3229,21 @@ pub struct ScanBook {
     /// Whether the storefront marks the edition explicit (adult) content.
     #[serde(default)]
     pub explicitness: Explicitness,
+    /// The store's synopsis of the title (its publisher summary), as the store
+    /// gives it (it may hold simple HTML), when known. The host keeps it on the
+    /// listing and fills the work's description with it when the work has none.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// On what terms the account holds the title.
+    #[serde(default)]
+    pub entitlement: ScanEntitlement,
+    /// Whether the account can download or play the title now. A store that
+    /// keeps a title listed after its terms end (a membership title that left
+    /// the catalog) reports `ended`: the host keeps the title in the library
+    /// and acquires it only while access is `available` or unspecified.
+    #[serde(default)]
+    pub access: HoldingAccess,
 }
 
 /// One page of an account's scan pass, the result of `ContentSource.scan`.
@@ -4388,6 +4547,12 @@ pub struct MetadataLookupParams {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The account this provider looks up as, for a provider whose manifest
+    /// declares `\[metadata\] account = "lookup"`: the sealed credential of the
+    /// account its `type = "account"` setting names. Empty (`accountId` "")
+    /// for every other provider and when no account is chosen; never log it.
+    #[serde(default)]
+    pub credential: AccountCredential,
 }
 
 /// Params of `MetadataProvider.search`.
@@ -4413,6 +4578,12 @@ pub struct MetadataSearchParams {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The account this provider looks up as, for a provider whose manifest
+    /// declares `\[metadata\] account = "lookup"`: the sealed credential of the
+    /// account its `type = "account"` setting names. Empty (`accountId` "")
+    /// for every other provider and when no account is chosen; never log it.
+    #[serde(default)]
+    pub credential: AccountCredential,
 }
 
 /// Params of `MetadataProvider.chapters`.
@@ -4426,6 +4597,12 @@ pub struct MetadataChaptersParams {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marketplace: Option<String>,
+    /// The account this provider looks up as, for a provider whose manifest
+    /// declares `\[metadata\] account = "lookup"`: the sealed credential of the
+    /// account its `type = "account"` setting names. Empty (`accountId` "")
+    /// for every other provider and when no account is chosen; never log it.
+    #[serde(default)]
+    pub credential: AccountCredential,
 }
 
 /// One edition as a metadata provider describes it: the same structured
@@ -4573,6 +4750,12 @@ pub struct MetadataEditionsParams {
     /// means every carrier.
     #[serde(default)]
     pub media_kinds: Vec<MediaKind>,
+    /// The account this provider looks up as, for a provider whose manifest
+    /// declares `\[metadata\] account = "lookup"`: the sealed credential of the
+    /// account its `type = "account"` setting names. Empty (`accountId` "")
+    /// for every other provider and when no account is chosen; never log it.
+    #[serde(default)]
+    pub credential: AccountCredential,
 }
 
 /// What a provider knows about the work one asked identifier belongs to.
@@ -5855,7 +6038,9 @@ pub struct ObservabilityBatch {
     pub encoding: ObservabilityEncoding,
     /// One OTLP export request (`ExportLogsServiceRequest`,
     /// `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-    /// `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+    /// `encoding`, or a records document for `records`, or for `tail` a JSON
+    /// array of tail items whatever the encoding; already redacted. At most
+    /// `maxObservabilityBatchBytes`.
     #[serde(default, with = "crate::json_bytes::b64")]
     pub body: Vec<u8>,
     /// Log records, spans or metric data points in `body`.
@@ -7448,6 +7633,11 @@ pub fn write_scan_book(
         }
     }
     b.set_explicitness(v.explicitness.into());
+    if let Some(value) = &v.description {
+        b.set_description(value);
+    }
+    b.set_entitlement(v.entitlement.into());
+    b.set_access(v.access.into());
     Ok(())
 }
 
@@ -7494,6 +7684,9 @@ pub fn read_scan_book(r: plugin_capnp::scan_book::Reader<'_>) -> capnp::Result<S
             .map(|item| read_genre_label(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         explicitness: r.get_explicitness()?.into(),
+        description: opt_text(r.get_description()?)?,
+        entitlement: r.get_entitlement()?.into(),
+        access: r.get_access()?.into(),
     })
 }
 
@@ -10388,6 +10581,7 @@ pub fn write_metadata_lookup_params(
     if let Some(value) = v.limit {
         b.set_limit(value);
     }
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
     Ok(())
 }
 
@@ -10407,6 +10601,7 @@ pub fn read_metadata_lookup_params(
             .collect::<capnp::Result<Vec<_>>>()?,
         marketplace: opt_text(r.get_marketplace()?)?,
         limit: opt_num(r.get_limit()),
+        credential: read_account_credential(r.get_credential()?)?,
     })
 }
 
@@ -10432,6 +10627,7 @@ pub fn write_metadata_search_params(
     if let Some(value) = v.limit {
         b.set_limit(value);
     }
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
     Ok(())
 }
 
@@ -10449,6 +10645,7 @@ pub fn read_metadata_search_params(
         language: opt_text(r.get_language()?)?,
         marketplace: opt_text(r.get_marketplace()?)?,
         limit: opt_num(r.get_limit()),
+        credential: read_account_credential(r.get_credential()?)?,
     })
 }
 
@@ -10472,6 +10669,7 @@ pub fn write_metadata_chapters_params(
     if let Some(value) = &v.marketplace {
         b.set_marketplace(value);
     }
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
     Ok(())
 }
 
@@ -10490,6 +10688,7 @@ pub fn read_metadata_chapters_params(
             .map(|item| read_identifier(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         marketplace: opt_text(r.get_marketplace()?)?,
+        credential: read_account_credential(r.get_credential()?)?,
     })
 }
 
@@ -10824,6 +11023,7 @@ pub fn write_metadata_editions_params(
             items.set(list_len(i)?, (*item).into());
         }
     }
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
     Ok(())
 }
 
@@ -10846,6 +11046,7 @@ pub fn read_metadata_editions_params(
             .iter()
             .map(|item| item.map(Into::into))
             .collect::<Result<Vec<_>, _>>()?,
+        credential: read_account_credential(r.get_credential()?)?,
     })
 }
 

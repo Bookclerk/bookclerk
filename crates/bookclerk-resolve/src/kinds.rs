@@ -187,6 +187,22 @@ stored_enum! {
     }
 }
 
+stored_enum! {
+    /// Whether a holder can download or play a listing now
+    /// (`holdings.access`).
+    ///
+    /// A store can keep a title in a holder's library after its terms end,
+    /// such as a membership title that left the catalog: the holding stays,
+    /// so the title still counts as theirs, but nothing can acquire it.
+    HoldingAccess {
+        /// The holder can download and play the title now.
+        Available => "available",
+        /// The title stays in the holder's library, but the store does not
+        /// let them download or play it now.
+        Ended => "ended",
+    }
+}
+
 impl IdentifierScheme {
     /// The level whose identifier table this scheme lands in.
     #[must_use]

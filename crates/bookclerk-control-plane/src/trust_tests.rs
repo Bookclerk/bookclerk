@@ -1714,6 +1714,7 @@ async fn an_acquire_by_edition_picks_a_title_the_requester_may_acquire() {
             None,
             None,
             &ids(&[&both, &format!(" {both} "), &sams]),
+            crate::TitleUse::Download,
         )
         .await
         .unwrap();
@@ -1724,6 +1725,7 @@ async fn an_acquire_by_edition_picks_a_title_the_requester_may_acquire() {
             Some("a2"),
             None,
             &ids(&[&both]),
+            crate::TitleUse::Download,
         )
         .await
         .unwrap();
@@ -1737,6 +1739,7 @@ async fn an_acquire_by_edition_picks_a_title_the_requester_may_acquire() {
                 None,
                 None,
                 &ids(&[&both]),
+                crate::TitleUse::Download,
             )
             .await
             .unwrap();
@@ -1749,6 +1752,7 @@ async fn an_acquire_by_edition_picks_a_title_the_requester_may_acquire() {
                 account,
                 None,
                 &ids(&[edition]),
+                crate::TitleUse::Download,
             )
             .await
             .unwrap_err();
@@ -1779,6 +1783,7 @@ async fn an_acquire_by_edition_picks_a_title_the_requester_may_acquire() {
                 None,
                 Some(pin.as_str()),
                 &ids(&[&both]),
+                crate::TitleUse::Download,
             )
             .await
             .unwrap();
@@ -1791,6 +1796,7 @@ async fn an_acquire_by_edition_picks_a_title_the_requester_may_acquire() {
                 None,
                 Some(pin),
                 &ids(&[&both]),
+                crate::TitleUse::Download,
             )
             .await
             .unwrap_err();
@@ -1810,6 +1816,7 @@ async fn an_acquire_by_edition_picks_a_title_the_requester_may_acquire() {
                 account,
                 None,
                 &editions,
+                crate::TitleUse::Download,
             )
             .await
             .unwrap_err();
