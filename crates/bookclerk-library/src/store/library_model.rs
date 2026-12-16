@@ -510,6 +510,15 @@ fn conflict_row(conflict: &resolve::Conflict) -> LinkConflictRow {
     }
 }
 
+/// The outbox `account_id` of a holding event: the account of an account
+/// holder, empty for a branch or patron.
+fn holder_account(holder: &resolve::Holder) -> String {
+    match holder {
+        resolve::Holder::Account(account_id) => account_id.clone(),
+        resolve::Holder::Node(_) | resolve::Holder::Patron(_) => String::new(),
+    }
+}
+
 /// The outbox row for one resolver event; `holding_id` is the id a new
 /// holding is inserted with.
 fn link_event(listing: &resolve::Listing, event: &resolve::Event, holding_id: &str) -> LinkEvent {
@@ -531,22 +540,32 @@ fn link_event(listing: &resolve::Listing, event: &resolve::Event, holding_id: &s
             serde_json::json!({ "editionId": edition_id }),
             edition_id.clone(),
         ),
-        resolve::Event::HoldingAdded { listing_id, holder } => {
-            let account = match holder {
-                resolve::Holder::Account(account_id) => account_id.clone(),
-                resolve::Holder::Node(_) | resolve::Holder::Patron(_) => String::new(),
-            };
-            (
-                account,
-                format!("holding_added:{holding_id}"),
-                serde_json::json!({
-                    "listingId": listing_id,
-                    "holder": holder.stored(),
-                    "holdingId": holding_id,
-                }),
-                listing_id.clone(),
-            )
-        }
+        resolve::Event::HoldingAdded { listing_id, holder } => (
+            holder_account(holder),
+            format!("holding_added:{holding_id}"),
+            serde_json::json!({
+                "listingId": listing_id,
+                "holder": holder.stored(),
+                "holdingId": holding_id,
+            }),
+            listing_id.clone(),
+        ),
+        // The holding is already stored, under an id this plan does not
+        // know, so the listing and holder name it.
+        resolve::Event::HoldingAccessChanged {
+            listing_id,
+            holder,
+            access,
+        } => (
+            holder_account(holder),
+            format!("holding_access_changed:{id}"),
+            serde_json::json!({
+                "listingId": listing_id,
+                "holder": holder.stored(),
+                "access": access.as_str(),
+            }),
+            listing_id.clone(),
+        ),
     };
     LinkEvent {
         id,
@@ -744,6 +763,7 @@ fn link_params(
             holder: h.holder.stored(),
             holding_id: holding_id.clone(),
             entitlement: h.entitlement.as_str().to_string(),
+            access: h.access.map(|access| access.as_str().to_string()),
             purchased_at: h.purchased_at.clone(),
         }),
         conflicts: plan.conflicts.iter().map(conflict_row).collect(),
@@ -1547,12 +1567,14 @@ fn planned_work_id(plan: &resolve::Plan, snapshot: &resolve::Snapshot) -> Option
         .map(|e| e.work_id.clone())
 }
 
-/// The holding a flat library row describes.
+/// The holding a flat library row describes. A flat row says nothing about
+/// access, so a stored holding keeps the access a scan recorded.
 #[must_use]
 pub fn holding_from_book(book: &NewBook) -> resolve::HoldingDraft {
     resolve::HoldingDraft {
         holder: resolve::Holder::Account(book.account_id.clone()),
         entitlement: resolve::Entitlement::Purchase,
+        access: None,
         purchased_at: book.purchased_at.map(|t| t.to_rfc3339()),
     }
 }
@@ -1658,6 +1680,7 @@ impl LibraryStore {
         let holding = resolve::HoldingDraft {
             holder: holder.clone(),
             entitlement: resolve::Entitlement::Purchase,
+            access: None,
             purchased_at: None,
         };
         let snapshot = self.listing_snapshot(listing, &holder).await?;
@@ -2620,6 +2643,11 @@ impl LibraryStore {
                             &m.entitlement,
                             resolve::Entitlement::parse,
                         )?,
+                        access: Some(parse_stored(
+                            "access",
+                            &m.access,
+                            resolve::HoldingAccess::parse,
+                        )?),
                         listing_id: m.listing_id,
                         purchased_at: m.purchased_at,
                     })
@@ -3387,6 +3415,7 @@ mod store_tests {
         resolve::HoldingDraft {
             holder: resolve::Holder::Account(id.into()),
             entitlement: resolve::Entitlement::Purchase,
+            access: Some(resolve::HoldingAccess::Available),
             purchased_at: None,
         }
     }

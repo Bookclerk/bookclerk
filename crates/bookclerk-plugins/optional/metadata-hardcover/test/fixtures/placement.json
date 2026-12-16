@@ -1,0 +1,68 @@
+{
+  "data": {
+    "editions": [
+      {
+        "isbn_10": "0593135202",
+        "isbn_13": "9780593135204",
+        "asin": null,
+        "book": {
+          "id": 427578,
+          "editions": [
+            {
+              "id": 30366014,
+              "title": "Project Hail Mary",
+              "isbn_10": "0593135202",
+              "isbn_13": "9780593135204",
+              "asin": null,
+              "audio_seconds": null,
+              "release_date": "2021-05-04",
+              "reading_format_id": 1,
+              "language": {
+                "code2": "en"
+              }
+            },
+            {
+              "id": 30410002,
+              "title": "Project Hail Mary",
+              "isbn_10": null,
+              "isbn_13": "9780593395561",
+              "asin": "B08G9PRS1K",
+              "audio_seconds": 58260,
+              "release_date": "2021-05-04",
+              "reading_format_id": 2,
+              "language": {
+                "code2": "en"
+              }
+            },
+            {
+              "id": 30500000,
+              "title": "Project Hail Mary",
+              "isbn_10": null,
+              "isbn_13": "9780593135211",
+              "asin": "B08FHBV4ZX",
+              "audio_seconds": null,
+              "release_date": "2021-05-04",
+              "reading_format_id": 4,
+              "language": {
+                "code2": "en"
+              }
+            },
+            {
+              "id": 30600000,
+              "title": "Project Hail Mary",
+              "isbn_10": "1529100623",
+              "isbn_13": null,
+              "asin": null,
+              "audio_seconds": null,
+              "release_date": "2021-05-04",
+              "reading_format_id": null,
+              "language": {
+                "code2": "en"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

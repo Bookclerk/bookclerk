@@ -291,6 +291,7 @@ HOST_EVENT_TYPES = frozenset(
         "edition_updated",
         "holding_added",
         "holding_removed",
+        "holding_access_changed",
         "wishlist_changed",
         "listening_synced",
         "playback_started",
@@ -1093,6 +1094,85 @@ _ACQUIRE_RANGES = (
     ("cooldown_seconds", 1, 604_800),
 )
 """Each ``[acquire]`` field with its allowed range, in check order."""
+
+
+_METADATA_CALL_METHODS = ("lookup", "search", "chapters", "editions")
+"""Methods ``[metadata.call_units]`` prices, in check order."""
+
+
+def _whole_in_range(value: Any, low: int, high: int) -> bool:
+    """Tell whether ``value`` is a whole number from ``low`` to ``high``.
+
+    Args:
+        value: Parsed TOML value.
+        low: Smallest allowed value.
+        high: Largest allowed value.
+
+    Returns:
+        Whether the value is in range.
+    """
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def _validate_metadata(m: dict[str, Any]) -> None:
+    """Check ``[metadata]`` against the entrypoints and settings, then its values.
+
+    Uses the host's rules and messages (``manifest-cases.json``).
+
+    Args:
+        m: Manifest dictionary.
+
+    Raises:
+        ValueError: If a plugin without the ``metadata`` entrypoint declares the
+            table, ``account`` lacks the ``storefront`` entrypoint or an account
+            setting, or a value is out of range or missing the field it needs.
+    """
+    metadata = m.get("metadata")
+    if metadata is None:
+        return
+    entrypoints = m.get("entrypoints") or []
+    if "metadata" not in entrypoints:
+        raise ValueError("plugin.toml: `[metadata]` needs the `metadata` entrypoint")
+    if not isinstance(metadata, dict):
+        raise ValueError("plugin.toml: `[metadata]` must be a table")
+    if "account" in metadata:
+        if metadata["account"] != "lookup":
+            raise ValueError("plugin.toml: `[metadata].account` must be `lookup`")
+        if "storefront" not in entrypoints:
+            raise ValueError(
+                "plugin.toml: `[metadata].account` needs the `storefront` entrypoint "
+                "(the account is one this plugin connects)"
+            )
+        settings = m.get("settings") or []
+        if not any(isinstance(spec, dict) and spec.get("type") == "account" for spec in settings):
+            raise ValueError(
+                'plugin.toml: `[metadata].account` needs a `type = "account"` entry in [[settings]]'
+            )
+    if "units_per_day" in metadata:
+        if "account" not in metadata:
+            raise ValueError("plugin.toml: `[metadata].units_per_day` needs `account`")
+        if not _whole_in_range(metadata["units_per_day"], 1, 10_000_000):
+            raise ValueError(
+                "plugin.toml: `[metadata].units_per_day` must be between 1 and 10000000"
+            )
+    if "daily_share_percent" in metadata:
+        if "units_per_day" not in metadata:
+            raise ValueError("plugin.toml: `[metadata].daily_share_percent` needs `units_per_day`")
+        if not _whole_in_range(metadata["daily_share_percent"], 1, 100):
+            raise ValueError(
+                "plugin.toml: `[metadata].daily_share_percent` must be between 1 and 100"
+            )
+    if "call_units" in metadata:
+        if "units_per_day" not in metadata:
+            raise ValueError("plugin.toml: `[metadata.call_units]` needs `units_per_day`")
+        units = metadata["call_units"]
+        if not isinstance(units, dict):
+            raise ValueError("plugin.toml: `[metadata.call_units]` must be a table")
+        for method in _METADATA_CALL_METHODS:
+            if method in units and not _whole_in_range(units[method], 0, 1000):
+                raise ValueError(
+                    f"plugin.toml: `[metadata.call_units].{method}` must be between 0 and 1000"
+                )
 
 
 def _validate_acquire(m: dict[str, Any]) -> None:
@@ -1913,6 +1993,7 @@ def validate_manifest(m: dict[str, Any]) -> None:
         validate_logo(str(m["logo"]))
     _validate_media(m)
     _validate_acquire(m)
+    _validate_metadata(m)
     _validate_webhooks(m)
     _validate_metadata_files(m)
     _validate_notifier(m)
@@ -2826,7 +2907,15 @@ def _validate_network_grants(net: dict[str, Any]) -> None:
             )
 
 
-_SETTING_TYPES: tuple[str, ...] = ("string", "bool", "integer", "enum", "secret", "table")
+_SETTING_TYPES: tuple[str, ...] = (
+    "string",
+    "bool",
+    "integer",
+    "enum",
+    "secret",
+    "table",
+    "account",
+)
 """Value types accepted in ``[[settings]] type``."""
 
 _COLUMN_TYPES: tuple[str, ...] = ("string", "bool", "integer", "enum")
@@ -2912,6 +3001,18 @@ def _setting_value_error(entry: dict[str, Any], value: Any) -> str | None:
         return f"setting `{key}` must be one of: {', '.join(ids)}"
     if kind == "table":
         return _setting_rows_error(entry, value)
+    if kind == "account":
+        # An account id; empty means no account is chosen.
+        if not isinstance(value, str):
+            return f"setting `{key}` must be an account id string"
+        if len(value.encode("utf-8")) <= _MAX_SETTING_STRING_BYTES and not any(
+            unicodedata.category(ch) == "Cc" for ch in value
+        ):
+            return None
+        return (
+            f"setting `{key}` must name an account (at most {_MAX_SETTING_STRING_BYTES} bytes, "
+            "no control characters)"
+        )
     if not isinstance(value, str):
         return f"setting `{key}` must be a string"
     if len(value.encode("utf-8")) <= _MAX_SETTING_STRING_BYTES and "\0" not in value:
@@ -3054,6 +3155,7 @@ def _validate_settings(m: dict[str, Any]) -> None:
     if len(settings) > _MAX_SETTINGS:
         fail(f"at most {_MAX_SETTINGS} settings may be declared")
     seen: set[str] = set()
+    account_setting: str | None = None
     for spec in settings:
         key = str(spec.get("key") or "")
         if not _SETTING_KEY_RE.match(key):
@@ -3070,6 +3172,12 @@ def _validate_settings(m: dict[str, Any]) -> None:
         )
         if shape is not None:
             fail(shape)
+        if spec.get("type") == "account":
+            if account_setting is not None:
+                fail(f"account setting `{key}` duplicates `{account_setting}`: declare at most one")
+            account_setting = key
+            if "default" in spec:
+                fail(f"account setting `{key}` may not declare a default")
         if spec.get("type") == "secret":
             if "default" in spec:
                 fail(f"secret setting `{key}` may not declare a default")

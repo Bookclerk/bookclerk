@@ -1684,6 +1684,78 @@
       "name": "too many metrics datasets",
       "tables": "[[metrics.datasets]]\nbinding = \"D0\"\ndataset = \"d0\"\n[[metrics.datasets]]\nbinding = \"D1\"\ndataset = \"d1\"\n[[metrics.datasets]]\nbinding = \"D2\"\ndataset = \"d2\"\n[[metrics.datasets]]\nbinding = \"D3\"\ndataset = \"d3\"\n[[metrics.datasets]]\nbinding = \"D4\"\ndataset = \"d4\"\n[[metrics.datasets]]\nbinding = \"D5\"\ndataset = \"d5\"\n[[metrics.datasets]]\nbinding = \"D6\"\ndataset = \"d6\"\n[[metrics.datasets]]\nbinding = \"D7\"\ndataset = \"d7\"\n[[metrics.datasets]]\nbinding = \"D8\"\ndataset = \"d8\"\n",
       "error": "plugin.toml: [[metrics.datasets]] lists 9 datasets; max is 8"
+    },
+    {
+      "name": "metadata provider with a lookup account and budget",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[vars]\n[[settings]]\nkey = \"lookup_account\"\ntype = \"account\"\n[metadata]\naccount = \"lookup\"\nunits_per_day = 5000\ndaily_share_percent = 40\n[metadata.call_units]\nlookup = 2\nsearch = 1\nchapters = 0\n",
+      "error": null
+    },
+    {
+      "name": "metadata table without the metadata entrypoint",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\nfetches = [\"audio\"]\n[metadata]\n",
+      "error": "plugin.toml: `[metadata]` needs the `metadata` entrypoint"
+    },
+    {
+      "name": "metadata account without the storefront entrypoint",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[vars]\n[[settings]]\nkey = \"lookup_account\"\ntype = \"account\"\n[metadata]\naccount = \"lookup\"\n",
+      "error": "plugin.toml: `[metadata].account` needs the `storefront` entrypoint (the account is one this plugin connects)"
+    },
+    {
+      "name": "metadata account without an account setting",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[metadata]\naccount = \"lookup\"\n",
+      "error": "plugin.toml: `[metadata].account` needs a `type = \"account\"` entry in [[settings]]"
+    },
+    {
+      "name": "metadata units without an account",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[metadata]\nunits_per_day = 5000\n",
+      "error": "plugin.toml: `[metadata].units_per_day` needs `account`"
+    },
+    {
+      "name": "metadata with zero units a day",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[vars]\n[[settings]]\nkey = \"lookup_account\"\ntype = \"account\"\n[metadata]\naccount = \"lookup\"\nunits_per_day = 0\n",
+      "error": "plugin.toml: `[metadata].units_per_day` must be between 1 and 10000000"
+    },
+    {
+      "name": "metadata share without units",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[vars]\n[[settings]]\nkey = \"lookup_account\"\ntype = \"account\"\n[metadata]\naccount = \"lookup\"\ndaily_share_percent = 40\n",
+      "error": "plugin.toml: `[metadata].daily_share_percent` needs `units_per_day`"
+    },
+    {
+      "name": "metadata share above 100",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[vars]\n[[settings]]\nkey = \"lookup_account\"\ntype = \"account\"\n[metadata]\naccount = \"lookup\"\nunits_per_day = 5000\ndaily_share_percent = 101\n",
+      "error": "plugin.toml: `[metadata].daily_share_percent` must be between 1 and 100"
+    },
+    {
+      "name": "metadata call units without units",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[vars]\n[[settings]]\nkey = \"lookup_account\"\ntype = \"account\"\n[metadata]\naccount = \"lookup\"\n[metadata.call_units]\nlookup = 2\n",
+      "error": "plugin.toml: `[metadata.call_units]` needs `units_per_day`"
+    },
+    {
+      "name": "metadata call units out of range",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[vars]\n[[settings]]\nkey = \"lookup_account\"\ntype = \"account\"\n[metadata]\naccount = \"lookup\"\nunits_per_day = 5000\n[metadata.call_units]\nsearch = 1001\n",
+      "error": "plugin.toml: `[metadata.call_units].search` must be between 0 and 1000"
+    },
+    {
+      "name": "two account settings",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[vars]\n[[settings]]\nkey = \"lookup_account\"\ntype = \"account\"\n[[settings]]\nkey = \"other_account\"\ntype = \"account\"\n",
+      "error": "plugin.toml: [[settings]] account setting `other_account` duplicates `lookup_account`: declare at most one"
+    },
+    {
+      "name": "account setting with a default",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"metadata\", \"storefront\"]\n",
+      "tables": "[media]\nworks = [\"book\"]\nlists = [\"audio\"]\n[vars]\n[[settings]]\nkey = \"lookup_account\"\ntype = \"account\"\ndefault = \"reader\"\n",
+      "error": "plugin.toml: [[settings]] account setting `lookup_account` may not declare a default"
     }
   ]
 }

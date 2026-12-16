@@ -270,9 +270,9 @@ The host `EventPublisher` writes straight into the library outbox
   Its payload names the title by the account holding that acquired it
   (`titleId`), its edition (`editionId`), `source`, `asin`, `isbn`,
   `accountId` and the written `pathKeys`.
-  `edition_linked`, `edition_updated` and `holding_added` are written by
-  the library model resolver in the same batch as the store listing they
-  describe, `holding_removed` in the batch that deletes the holding,
+  `edition_linked`, `edition_updated`, `holding_added` and
+  `holding_access_changed` are written by the library model resolver in
+  the same batch as the store listing they describe, `holding_removed` in the batch that deletes the holding,
   `edition_acquire_changed` with an acquire state change other than
   becoming acquired, `ingest_batch_finished` when an upload or storage
   intake batch ends, `wishlist_changed` and `listening_synced` by the
@@ -1285,7 +1285,11 @@ batch as its rows:
   branch library holds the listing (a title a branch shares, with holder
   `node:<node id>`), or holds it again after it was removed;
   `account_id` is the account for an account holder and empty for a
-  branch.
+  branch;
+- `holding_access_changed` (`listingId`, `holder`, `access`) when a scan
+  reports that the store started or ended the holder's access to a listing
+  it still holds (`access` is `available` or `ended`), such as a
+  membership title leaving the catalog.
 
 The host publishes `holding_removed` (`listingId`, `holder`, `holdingId`)
 in the batch that deletes a holding: a scan no longer lists the title (see
@@ -1873,6 +1877,7 @@ plugins declare:
 | Libro.fm, Chirp, GraphicAudio | `book` | `audio` | `audio` |
 | OpenLibrary (metadata) | `book` | `print` | none |
 | Audnexus (metadata) | `book` | `audio` | none |
+| Hardcover (metadata) | `book` | `print`, `ebook`, `audio` | none |
 
 #### Book records
 
@@ -1895,6 +1900,8 @@ records. Both describe a title in structured fields, following the
 | `genres` | `{ path }` labels, each `path` a list of `{ name, sourceId? }` pieces, broadest first. Send a store's category ladder whole (`Science Fiction & Fantasy` > `Fantasy` > `Epic`) and a flat tag as a one-piece path; set `sourceId` to the store's own id for the node, or to a Thema or BISAC code a feed carried. Split a combined string into labels when that is all the store gives, but never map or rename a genre: the host matches every label to the library's genres (see [Genre vocabulary](../adr/genre-vocabulary.md)). The host keeps at most 64 labels of 8 pieces each and drops a piece longer than 256 bytes |
 | `explicitness` | Whether the store marks the edition as explicit (adult) content: `unknown` (the default), `clean` or `explicit`. The host keeps it on the store listing, so a patron scope can hide explicit books |
 | `description` | The store's synopsis of the title (its publisher summary), as the store gives it; it may hold simple HTML. On a `ScanBook` the host keeps it on the store listing and fills the work's description with it when the work has none, so owned books are described before any metadata provider runs. `CatalogHit` carries the same text in its own `description` field |
+| `entitlement` | `ScanBook` only: on what terms the account holds the title. `unspecified` (the default, recorded as a purchase), `purchase`, `membership` (included with a store membership while it lasts, such as Audible Plus), `loan` or `free` |
+| `access` | `ScanBook` only: whether the account can download or play the title now. `unspecified` (the default, treated as available), `available` or `ended`. Report `ended` for a title the store keeps in the account's library but no longer lets it play, such as a membership title that left the catalog: the host keeps the holding, so the book stays in the library and its taste, but never queues a download of it and shows no Acquire button for it |
 | `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
 
 Every record names all three kinds. Each kind enum starts with
@@ -2090,7 +2097,48 @@ during scans, Discover title details, the acquire chapter overlay, and
 `bookclerk discover enrich-metadata`. Lookups and searches collect records
 from every provider; `chapters` stops at the first layout with `found`
 set. A provider that fails is logged and skipped
-([integrations](../server/integrations.md#open-library-and-audnexus)).
+([integrations](../server/integrations.md#open-library-audnexus-and-hardcover)).
+
+#### Lookup accounts
+
+Some catalogs answer only signed-in requests, and count them against the
+account that makes them (Hardcover is one). Such a provider runs its
+lookups as one account it links itself:
+
+1. Export `storefront` too, and link the account through it as any store
+   account is linked ([browser sign-in](#browser-sign-in) included). Its
+   `scan` can answer an empty, complete pass, and `loginComplete` should
+   set `scanEnabled: false`.
+2. Declare one `type = "account"` setting and a
+   [`[metadata]`](manifest.md#metadata-lookup-accounts) table with
+   `account = "lookup"`. An administrator picks the account in that
+   setting: one an operator, owner or administrator connected, never a
+   member's own (the host refuses calls as one).
+3. Read `params.credential` on `lookup`, `search`, `chapters` and
+   `editions`. It is an `AccountCredential` (`accountId`, `credentials`,
+   `refreshKeptElsewhere`), the same the host sends on `scan`. With no
+   account picked, `accountId` is empty and `credentials` has no bytes:
+   fail with `unauthorized`. `passages` carries no credential.
+
+The host keeps the lookup account signed in, so a provider never renews
+it on a metadata call. `refreshKeptElsewhere` is always true on these
+calls: use the access token as it is. Before each call, when the stored
+sign-in expires within 30 minutes, the host calls the plugin's
+`refreshCredentials` and stores the answer, under the same per-account
+lock that a [single-keeper](#refreshed-credentials) refresh takes and a
+library lease shared by every node, so two refreshes never race on a
+rotating refresh token. The refresh finishes and stores its answer even
+when the call stops waiting for it. A call that fails with
+`unauthorized` makes the host check the account again before the next
+call.
+
+When the `[metadata]` table declares `units_per_day`, the host charges
+each call its `call_units` cost (default 1) against the account's share
+for the UTC day before calling the plugin, in one guarded database write
+per call. A call past the share fails with `rate_limited` and the wait
+until the next UTC midnight; the plugin is not called. The counts live in
+the `account_usage` table, keep only the current day, and go away with
+the account.
 
 ### Media downloaders
 

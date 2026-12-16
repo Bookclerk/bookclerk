@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { acquirableEditions, workAcquireStatus, type Edition, type WorkDetail } from "@/lib/api";
+import {
+  acquirableEditions,
+  noLongerIncluded,
+  workAcquireStatus,
+  type Edition,
+  type WorkDetail,
+} from "@/lib/api";
 import { storeEditionsOf, titleDetailFromWork } from "@/lib/titleDetail";
 
 /**
@@ -232,6 +238,29 @@ describe("acquirableEditions", () => {
       edition("unheld", { listings: [] }),
     ];
     expect(acquirableEditions(work(editions))).toEqual(["todo", "failed"]);
+  });
+
+  it("leaves out an edition whose every holding the store ended", () => {
+    const ended = edition("ended");
+    ended.listings[0]!.holdings[0]!.access = "ended";
+    const open = edition("open");
+    open.listings[0]!.holdings[0]!.access = "available";
+    expect(acquirableEditions(work([ended, open]))).toEqual(["open"]);
+  });
+});
+
+describe("noLongerIncluded", () => {
+  it("is true only when every holding is one the store ended", () => {
+    const ended = edition("ended");
+    ended.listings[0]!.holdings[0]!.access = "ended";
+    expect(noLongerIncluded(work([ended]))).toBe(true);
+    expect(titleDetailFromWork(work([ended]), "not_acquired")).toMatchObject({
+      no_longer_included: true,
+      acquirable_editions: 0,
+    });
+    // An older server says nothing, and that is no ended holding.
+    expect(noLongerIncluded(work([ended, edition("open")]))).toBe(false);
+    expect(noLongerIncluded(work([edition("unheld", { listings: [] })]))).toBe(false);
   });
 });
 

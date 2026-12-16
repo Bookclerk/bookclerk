@@ -4476,7 +4476,16 @@ impl LibraryStore {
         require_plugin_key(&book)?;
         let listing = listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?;
         let title = ScannedTitle::from(book.into_owned());
-        self.record_held_title(&listing, &title.book, &title).await
+        // Only a scan says whether the store still lets the account
+        // download the title: any other write (an imported copy, a test
+        // fixture) reports none, so the write keeps the stored access even
+        // when a scan commits between this call's read and its write.
+        let holding = bookclerk_resolve::HoldingDraft {
+            access: None,
+            ..scanned_holding(&title.book, &title)
+        };
+        self.record_held_title(&listing, &title.book, &title, &holding)
+            .await
     }
 
     /// Updates a title's store text and the fields it offers its work,
@@ -4535,7 +4544,8 @@ impl LibraryStore {
             }
             None => listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?,
         };
-        self.record_held_title(&listing, &book, title).await
+        self.record_held_title(&listing, &book, title, &scanned_holding(&book, title))
+            .await
     }
 
     /// Records a page of scanned titles as [`Self::upsert_scanned_title`]
@@ -4582,7 +4592,7 @@ impl LibraryStore {
             };
             items.push((
                 listing,
-                holding_from_book(&book),
+                scanned_holding(&book, title),
                 scanned_work_fields(&book, title),
             ));
             details.push(scanned_listing_detail(&book, title));
@@ -4595,7 +4605,8 @@ impl LibraryStore {
     /// Records `listing` as held by `book`'s account, with `book`'s store
     /// text and the fields it offers its work, and reads the title back.
     /// `title` adds what the scan knew beyond `book`: the store's explicit
-    /// flag and its synopsis.
+    /// flag and its synopsis; `holding` is the holding written (its access
+    /// is `None` when the write is not a scan).
     ///
     /// # Errors
     ///
@@ -4606,10 +4617,9 @@ impl LibraryStore {
         listing: &bookclerk_resolve::Listing,
         book: &NewBook,
         title: &ScannedTitle,
+        holding: &bookclerk_resolve::HoldingDraft,
     ) -> Result<AcquireTitle> {
-        let plan = self
-            .record_listing(listing, &holding_from_book(book))
-            .await?;
+        let plan = self.record_listing(listing, holding).await?;
         self.record_listing_detail(&plan.listing.id, &scanned_listing_detail(book, title))
             .await?;
         self.fill_work_from_book(&plan.listing.edition_id, &scanned_work_fields(book, title))
@@ -6994,6 +7004,12 @@ pub struct ScannedTitle {
     /// and offered to the work, which takes it only while it has no
     /// description of its own.
     pub description: Option<String>,
+    /// On what terms the account holds the title: bought, or included with
+    /// a membership while it lasts (`holdings.entitlement`).
+    pub entitlement: bookclerk_resolve::Entitlement,
+    /// Whether the account can download or play the title now
+    /// (`holdings.access`); acquire leaves an ended holding alone.
+    pub access: bookclerk_resolve::HoldingAccess,
 }
 
 impl From<NewBook> for ScannedTitle {
@@ -7003,7 +7019,19 @@ impl From<NewBook> for ScannedTitle {
             listing: None,
             is_explicit: None,
             description: None,
+            entitlement: bookclerk_resolve::Entitlement::Purchase,
+            access: bookclerk_resolve::HoldingAccess::Available,
         }
+    }
+}
+
+/// The holding a scanned title records: `book`'s account, with the terms
+/// and the access the scan reported.
+fn scanned_holding(book: &NewBook, title: &ScannedTitle) -> bookclerk_resolve::HoldingDraft {
+    bookclerk_resolve::HoldingDraft {
+        entitlement: title.entitlement,
+        access: Some(title.access),
+        ..holding_from_book(book)
     }
 }
 
@@ -7982,6 +8010,7 @@ pub(crate) mod taste_inputs;
 mod taste_request;
 pub(crate) mod taste_rows;
 pub(crate) mod taste_titles;
+pub(crate) mod usage;
 pub(crate) mod user_title_state;
 pub(crate) mod vectors;
 pub(crate) mod work_batch;

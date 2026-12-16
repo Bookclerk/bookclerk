@@ -33,6 +33,9 @@ import {
 } from "../src/openlibrary.ts";
 import { VERSION } from "../src/version.ts";
 
+/** The credential a provider without a lookup account receives. */
+const NO_ACCOUNT = { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false };
+
 /**
  * Reads a JSON fixture beside this file.
  *
@@ -92,17 +95,17 @@ test("planLookup prefers an edition id, then a work id, then an ISBN", () => {
   const work = { scheme: "openLibraryWork" as const, value: "/works/OL27482W" };
   const edition = { scheme: "openLibraryEdition" as const, value: "OL26456609M" };
 
-  const byEdition = planLookup({ identifiers: [isbn, work, edition] });
+  const byEdition = planLookup({ credential: NO_ACCOUNT, identifiers: [isbn, work, edition] });
   assert.ok(byEdition);
   assert.equal(query(byEdition.url).get("q"), "edition_key:OL26456609M");
 
-  const byWork = planLookup({ identifiers: [isbn, work], limit: 2 });
+  const byWork = planLookup({ credential: NO_ACCOUNT, identifiers: [isbn, work], limit: 2 });
   assert.ok(byWork);
   assert.equal(query(byWork.url).get("q"), 'key:"/works/OL27482W"');
   assert.equal(query(byWork.url).get("limit"), "2");
   assert.equal(byWork.limit, 2);
 
-  const byIsbn = planLookup({ identifiers: [isbn] });
+  const byIsbn = planLookup({ credential: NO_ACCOUNT, identifiers: [isbn] });
   assert.ok(byIsbn);
   const q = query(byIsbn.url);
   assert.equal(q.get("isbn"), "9780547928227");
@@ -114,6 +117,7 @@ test("planLookup prefers an edition id, then a work id, then an ISBN", () => {
 test("planLookup skips malformed and unserved identifiers", () => {
   assert.equal(
     planLookup({
+      credential: NO_ACCOUNT,
       identifiers: [
         { scheme: "asin", value: "B0036S4B2G", marketplace: "us" },
         { scheme: "isbn", value: "not an isbn" },
@@ -126,13 +130,14 @@ test("planLookup skips malformed and unserved identifiers", () => {
 
 test("planLookup refuses an empty identifier list", () => {
   assert.throws(
-    () => planLookup({ identifiers: [] }),
+    () => planLookup({ credential: NO_ACCOUNT, identifiers: [] }),
     (err: unknown) => err instanceof ProviderFailure && err.code === "invalid_params",
   );
 });
 
 test("planSearch sends title, author and a valid language", () => {
   const plan = planSearch({
+    credential: NO_ACCOUNT,
     title: "  The Hobbit ",
     author: " Tolkien ",
     language: "ENG",
@@ -145,14 +150,16 @@ test("planSearch sends title, author and a valid language", () => {
   assert.equal(q.get("limit"), String(MAX_LIMIT));
   assert.equal(plan.titleFilter, "the hobbit");
 
-  const bare = query(planSearch({ title: "Dune", author: " ", language: "en-US" }).url);
+  const bare = query(
+    planSearch({ credential: NO_ACCOUNT, title: "Dune", author: " ", language: "en-US" }).url,
+  );
   assert.equal(bare.has("author"), false);
   assert.equal(bare.has("lang"), false);
 });
 
 test("planSearch refuses a blank title", () => {
   assert.throws(
-    () => planSearch({ title: "   " }),
+    () => planSearch({ credential: NO_ACCOUNT, title: "   " }),
     (err: unknown) => err instanceof ProviderFailure && err.code === "invalid_params",
   );
 });
@@ -215,7 +222,7 @@ test("an ISBN hit describes the matched edition", () => {
 });
 
 test("a title search keeps overlapping titles and describes works", () => {
-  const plan = planSearch({ title: "the hobbit" });
+  const plan = planSearch({ credential: NO_ACCOUNT, title: "the hobbit" });
   const records = recordsFromSearch(fixture("search-title.json"), plan);
   assert.equal(records.length, 1);
   const [hobbit] = records;
@@ -394,7 +401,10 @@ test("a title search keeps a translated edition of a matching work", () => {
       },
     ],
   };
-  const records = recordsFromSearch(body, planSearch({ title: "the hobbit" }));
+  const records = recordsFromSearch(
+    body,
+    planSearch({ credential: NO_ACCOUNT, title: "the hobbit" }),
+  );
   assert.deepEqual(
     records.map((r) => r.title),
     ["Der Hobbit"],

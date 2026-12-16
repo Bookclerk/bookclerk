@@ -41,6 +41,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "audnexus",
     "openlibrary",
     "wikipedia",
+    "hardcover",
     "bestsellers",
     "cloudflare_relay",
     "ngrok",

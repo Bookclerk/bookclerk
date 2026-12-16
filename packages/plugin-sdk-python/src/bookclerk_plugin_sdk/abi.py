@@ -125,6 +125,14 @@ CreditLevel = Literal["roleDefault", "work", "expression", "edition"]
 a guest sets this only when a credit departs from it.
 """
 
+ScanEntitlement = Literal["unspecified", "purchase", "membership", "loan", "free"]
+"""On what terms an account holds a scanned title (`ScanBook.entitlement`)."""
+
+HoldingAccess = Literal["unspecified", "available", "ended"]
+"""Whether an account can download or play a scanned title now
+(`ScanBook.access`).
+"""
+
 FetchedFileRole = Literal[
     "unspecified",
     "part",
@@ -4839,6 +4847,11 @@ class ScanBook(TypedDict):
             store gives it (it may hold simple HTML), when known. The host keeps it on
             the listing and fills the work's description with it when the work has none.
             Omitted when absent (wire zero value).
+        entitlement: On what terms the account holds the title.
+        access: Whether the account can download or play the title now. A store that
+            keeps a title listed after its terms end (a membership title that left the
+            catalog) reports `ended`: the host keeps the title in the library and
+            acquires it only while access is `available` or unspecified.
     """
 
     accountId: str
@@ -4862,6 +4875,8 @@ class ScanBook(TypedDict):
     genres: list[GenreLabel]
     explicitness: Explicitness
     description: NotRequired[str]
+    entitlement: ScanEntitlement
+    access: HoldingAccess
 
 
 class ScanPage(TypedDict):
@@ -6708,11 +6723,16 @@ class MetadataLookupParams(TypedDict):
             regional. Omitted when absent (wire zero value).
         limit: Most records to return; the provider picks a small default when absent.
             Omitted when absent (wire zero value).
+        credential: The account this provider looks up as, for a provider whose manifest
+            declares `[metadata] account = "lookup"`: the sealed credential of the
+            account its `type = "account"` setting names. Empty (`accountId` "") for
+            every other provider and when no account is chosen; never log it.
     """
 
     identifiers: list[Identifier]
     marketplace: NotRequired[str]
     limit: NotRequired[int]
+    credential: AccountCredential
 
 
 class MetadataSearchParams(TypedDict):
@@ -6728,6 +6748,10 @@ class MetadataSearchParams(TypedDict):
             when absent (wire zero value).
         limit: Most records to return; the provider picks a small default when absent.
             Omitted when absent (wire zero value).
+        credential: The account this provider looks up as, for a provider whose manifest
+            declares `[metadata] account = "lookup"`: the sealed credential of the
+            account its `type = "account"` setting names. Empty (`accountId` "") for
+            every other provider and when no account is chosen; never log it.
     """
 
     title: str
@@ -6735,6 +6759,7 @@ class MetadataSearchParams(TypedDict):
     language: NotRequired[str]
     marketplace: NotRequired[str]
     limit: NotRequired[int]
+    credential: AccountCredential
 
 
 class MetadataChaptersParams(TypedDict):
@@ -6744,10 +6769,15 @@ class MetadataChaptersParams(TypedDict):
         identifiers: Identifiers of one edition (an ASIN for Audnexus); never empty.
         marketplace: Marketplace to answer for when the provider is regional. Omitted
             when absent (wire zero value).
+        credential: The account this provider looks up as, for a provider whose manifest
+            declares `[metadata] account = "lookup"`: the sealed credential of the
+            account its `type = "account"` setting names. Empty (`accountId` "") for
+            every other provider and when no account is chosen; never log it.
     """
 
     identifiers: list[Identifier]
     marketplace: NotRequired[str]
+    credential: AccountCredential
 
 
 class MetadataRecord(TypedDict):
@@ -6936,10 +6966,15 @@ class MetadataEditionsParams(TypedDict):
             the rest out of its reply.
         mediaKinds: Carriers the host wants listed in `MetadataEditionGroup.editions`;
             empty means every carrier.
+        credential: The account this provider looks up as, for a provider whose manifest
+            declares `[metadata] account = "lookup"`: the sealed credential of the
+            account its `type = "account"` setting names. Empty (`accountId` "") for
+            every other provider and when no account is chosen; never log it.
     """
 
     identifiers: list[Identifier]
     mediaKinds: list[MediaKind]
+    credential: AccountCredential
 
 
 class MetadataEditionGroup(TypedDict):
@@ -11316,6 +11351,8 @@ __all__ = [
     "IdentifierScheme",
     "CreditRole",
     "CreditLevel",
+    "ScanEntitlement",
+    "HoldingAccess",
     "FetchedFileRole",
     "ChapterKind",
     "CatalogSort",

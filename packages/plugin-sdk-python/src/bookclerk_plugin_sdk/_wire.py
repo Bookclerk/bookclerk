@@ -3099,6 +3099,8 @@ def _write_scan_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_u16(8, _ord(A.EXPLICITNESSS, v["explicitness"], "Explicitness"))
     if v.get("description") is not None:
         s.set_text(14, v["description"])
+    s.set_u16(9, _ord(A.SCAN_ENTITLEMENTS, v["entitlement"], "ScanEntitlement"))
+    s.set_u16(10, _ord(A.HOLDING_ACCESSS, v["access"], "HoldingAccess"))
 
 
 def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
@@ -3115,6 +3117,8 @@ def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
         "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(7), "Abridgement"),
         "genres": [_genre_label_codec.read(item, caps) for item in s.get_struct_list(13, 0, 1)],
         "explicitness": _from_ord(A.EXPLICITNESSS, s.get_u16(8), "Explicitness"),
+        "entitlement": _from_ord(A.SCAN_ENTITLEMENTS, s.get_u16(9), "ScanEntitlement"),
+        "access": _from_ord(A.HOLDING_ACCESSS, s.get_u16(10), "HoldingAccess"),
     }
     marketplace = s.get_text(3)
     if not (marketplace == ""):
@@ -5161,11 +5165,14 @@ def _write_metadata_lookup_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> N
         s.set_text(1, v["marketplace"])
     if v.get("limit") is not None:
         s.set_u32(0, v["limit"])
+    if v.get("credential") is not None:
+        _account_credential_codec.write(s.init_struct(2, 1, 2), v["credential"], caps)
 
 
 def _read_metadata_lookup_params(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(0, 1, 2)],
+        "credential": _account_credential_codec.read(s.get_struct(2, 1, 2), caps),
     }
     marketplace = s.get_text(1)
     if not (marketplace == ""):
@@ -5176,8 +5183,8 @@ def _read_metadata_lookup_params(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_metadata_lookup_params_codec = _Codec(1, 2, _write_metadata_lookup_params, _read_metadata_lookup_params)
-"""Wire codec for ``MetadataLookupParams`` (1 data words, 2 pointers)."""
+_metadata_lookup_params_codec = _Codec(1, 3, _write_metadata_lookup_params, _read_metadata_lookup_params)
+"""Wire codec for ``MetadataLookupParams`` (1 data words, 3 pointers)."""
 
 
 def _write_metadata_search_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -5190,11 +5197,14 @@ def _write_metadata_search_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> N
         s.set_text(3, v["marketplace"])
     if v.get("limit") is not None:
         s.set_u32(0, v["limit"])
+    if v.get("credential") is not None:
+        _account_credential_codec.write(s.init_struct(4, 1, 2), v["credential"], caps)
 
 
 def _read_metadata_search_params(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "title": s.get_text(0),
+        "credential": _account_credential_codec.read(s.get_struct(4, 1, 2), caps),
     }
     author = s.get_text(1)
     if not (author == ""):
@@ -5211,8 +5221,8 @@ def _read_metadata_search_params(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_metadata_search_params_codec = _Codec(1, 4, _write_metadata_search_params, _read_metadata_search_params)
-"""Wire codec for ``MetadataSearchParams`` (1 data words, 4 pointers)."""
+_metadata_search_params_codec = _Codec(1, 5, _write_metadata_search_params, _read_metadata_search_params)
+"""Wire codec for ``MetadataSearchParams`` (1 data words, 5 pointers)."""
 
 
 def _write_metadata_chapters_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -5221,11 +5231,14 @@ def _write_metadata_chapters_params(s: _CapnpStruct, v: Any, caps: _CapTable) ->
         _identifier_codec.write(item, elem, caps)
     if v.get("marketplace") is not None:
         s.set_text(1, v["marketplace"])
+    if v.get("credential") is not None:
+        _account_credential_codec.write(s.init_struct(2, 1, 2), v["credential"], caps)
 
 
 def _read_metadata_chapters_params(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(0, 1, 2)],
+        "credential": _account_credential_codec.read(s.get_struct(2, 1, 2), caps),
     }
     marketplace = s.get_text(1)
     if not (marketplace == ""):
@@ -5233,8 +5246,8 @@ def _read_metadata_chapters_params(s: _StructReader, caps: _CapTable) -> Any:
     return out
 
 
-_metadata_chapters_params_codec = _Codec(0, 2, _write_metadata_chapters_params, _read_metadata_chapters_params)
-"""Wire codec for ``MetadataChaptersParams`` (0 data words, 2 pointers)."""
+_metadata_chapters_params_codec = _Codec(0, 3, _write_metadata_chapters_params, _read_metadata_chapters_params)
+"""Wire codec for ``MetadataChaptersParams`` (0 data words, 3 pointers)."""
 
 
 def _write_metadata_record(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -5457,17 +5470,20 @@ def _write_metadata_editions_params(s: _CapnpStruct, v: Any, caps: _CapTable) ->
     for item, elem in zip(items, v["identifiers"], strict=True):
         _identifier_codec.write(item, elem, caps)
     s.set_u16_list(1, [_ord(A.MEDIA_KINDS, v, "MediaKind") for v in v["mediaKinds"]])
+    if v.get("credential") is not None:
+        _account_credential_codec.write(s.init_struct(2, 1, 2), v["credential"], caps)
 
 
 def _read_metadata_editions_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(0, 1, 2)],
         "mediaKinds": [_from_ord(A.MEDIA_KINDS, v, "MediaKind") for v in s.get_u16_list(1)],
+        "credential": _account_credential_codec.read(s.get_struct(2, 1, 2), caps),
     }
 
 
-_metadata_editions_params_codec = _Codec(0, 2, _write_metadata_editions_params, _read_metadata_editions_params)
-"""Wire codec for ``MetadataEditionsParams`` (0 data words, 2 pointers)."""
+_metadata_editions_params_codec = _Codec(0, 3, _write_metadata_editions_params, _read_metadata_editions_params)
+"""Wire codec for ``MetadataEditionsParams`` (0 data words, 3 pointers)."""
 
 
 def _write_metadata_edition_group(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -11941,12 +11957,12 @@ _metadata_provider_health_results_codec = _Codec(0, 1, _write_metadata_provider_
 
 def _write_metadata_provider_lookup_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _metadata_lookup_params_codec.write(s.init_struct(0, 1, 2), v["params"], caps)
+        _metadata_lookup_params_codec.write(s.init_struct(0, 1, 3), v["params"], caps)
 
 
 def _read_metadata_provider_lookup_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _metadata_lookup_params_codec.read(s.get_struct(0, 1, 2), caps),
+        "params": _metadata_lookup_params_codec.read(s.get_struct(0, 1, 3), caps),
     }
 
 
@@ -11971,12 +11987,12 @@ _metadata_provider_lookup_results_codec = _Codec(0, 1, _write_metadata_provider_
 
 def _write_metadata_provider_search_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _metadata_search_params_codec.write(s.init_struct(0, 1, 4), v["params"], caps)
+        _metadata_search_params_codec.write(s.init_struct(0, 1, 5), v["params"], caps)
 
 
 def _read_metadata_provider_search_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _metadata_search_params_codec.read(s.get_struct(0, 1, 4), caps),
+        "params": _metadata_search_params_codec.read(s.get_struct(0, 1, 5), caps),
     }
 
 
@@ -12001,12 +12017,12 @@ _metadata_provider_search_results_codec = _Codec(0, 1, _write_metadata_provider_
 
 def _write_metadata_provider_chapters_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _metadata_chapters_params_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
+        _metadata_chapters_params_codec.write(s.init_struct(0, 0, 3), v["params"], caps)
 
 
 def _read_metadata_provider_chapters_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _metadata_chapters_params_codec.read(s.get_struct(0, 0, 2), caps),
+        "params": _metadata_chapters_params_codec.read(s.get_struct(0, 0, 3), caps),
     }
 
 
@@ -12031,12 +12047,12 @@ _metadata_provider_chapters_results_codec = _Codec(0, 1, _write_metadata_provide
 
 def _write_metadata_provider_editions_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _metadata_editions_params_codec.write(s.init_struct(0, 0, 2), v["params"], caps)
+        _metadata_editions_params_codec.write(s.init_struct(0, 0, 3), v["params"], caps)
 
 
 def _read_metadata_provider_editions_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _metadata_editions_params_codec.read(s.get_struct(0, 0, 2), caps),
+        "params": _metadata_editions_params_codec.read(s.get_struct(0, 0, 3), caps),
     }
 
 

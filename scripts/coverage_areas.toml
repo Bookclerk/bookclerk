@@ -82,7 +82,7 @@ test_results = "link/junit.xml"
 root = "tools/link"
 paths = ["tools/link/"]
 suffixes = [".ts"]
-floor = 97
+floor = 98
 
 [areas.collector]
 report = "collector/lcov.info"
