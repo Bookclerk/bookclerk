@@ -11,6 +11,7 @@ local stand-in for GitHub's token endpoint and the collector.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import io
 import json
@@ -114,6 +115,14 @@ def upload_oracle(raw: bytes, kind: str) -> tuple[str, str] | None:
     return (str(ident), url) if doc.get("url") == url else None
 
 
+def unkept_oracle(raw: bytes, kind: str) -> bool:
+    """Oracle for parse_unkept_answer."""
+    doc = as_object(raw)
+    if doc is None or sorted(doc) != ["kept", "kind"]:
+        return False
+    return doc["kept"] is False and doc["kind"] == kind
+
+
 #: Characters a collector refusal field may carry into the public log.
 LOG_SAFE = set("abcdefghijklmnopqrstuvwxyz0123456789 .-")
 
@@ -185,6 +194,64 @@ class UploadAnswerTests(unittest.TestCase):
         self.assertEqual(sr.refusal_text(b"not json"), "no readable reason")
         self.assertEqual(sr.refusal_text(b"error code: 1010"), "edge refusal, error code 1010")
         self.assertEqual(sr.refusal_text(b"error code: <b>"), "no readable reason")
+
+
+class UnkeptAnswerTests(unittest.TestCase):
+    """The collector's answer to an upload it did not keep."""
+
+    def test_corpus(self) -> None:
+        for name, raw in seeds("unkept"):
+            for kind in sr.KINDS:
+                self.assertEqual(sr.parse_unkept_answer(raw, kind), unkept_oracle(raw, kind), name)
+        ok = (CORPUS / "unkept" / "ok.json").read_bytes()
+        self.assertTrue(sr.parse_unkept_answer(ok, "osv-advisories-report"))
+
+    def test_mutation(self) -> None:
+        rand = random.Random(20261216)
+        corpus = [raw for _, raw in seeds("unkept")]
+        frags = [b"false", b"true", b"0", b'"', b",", b":", b"{", b"}", b'"kind"', b'"kept"', b"fuzz-triage", b"null"]
+        for i in range(3000):
+            raw = mutate(rand, rand.choice(corpus), frags)
+            kind = rand.choice(sr.KINDS)
+            self.assertEqual(
+                sr.parse_unkept_answer(raw, kind), unkept_oracle(raw, kind), f"iteration {i}: {raw[:200]!r}"
+            )
+
+
+class MetaFileTests(unittest.TestCase):
+    """The meta file a job writes for its report."""
+
+    def test_reads_and_refuses(self) -> None:
+        sig = "a" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "meta.json")
+            cases = {
+                '{"actionable": true}': '{"actionable":true}',
+                f'{{"actionable": false, "signatures": ["{sig}"]}}': f'{{"actionable":false,"signatures":["{sig}"]}}',
+                '{"actionable": true, "signatures": []}': '{"actionable":true}',
+            }
+            for text, want in cases.items():
+                path.write_text(text)
+                self.assertEqual(sr.read_meta(path), want, text)
+            for bad in (
+                "[]",
+                "{}",
+                '{"actionable": 1}',
+                '{"actionable": true, "x": 1}',
+                f'{{"actionable": true, "signatures": ["{sig}", "{sig}"]}}',
+                '{"actionable": true, "signatures": ["ABC"]}',
+                '{"actionable": true, "signatures": "x"}',
+                "not json",
+            ):
+                path.write_text(bad)
+                with self.assertRaises(sr.ReportError, msg=bad):
+                    sr.read_meta(path)
+            many = [f"{i:064x}" for i in range(sr.MAX_SIGNATURES + 1)]
+            path.write_text(json.dumps({"actionable": True, "signatures": many}))
+            with self.assertRaises(sr.ReportError):
+                sr.read_meta(path)
+            with self.assertRaises(sr.ReportError):
+                sr.read_meta(Path(tmp, "missing.json"))
 
 
 class RefusalTextTests(unittest.TestCase):
@@ -294,6 +361,7 @@ class _Stand(BaseHTTPRequestHandler):
     stored: dict[str, bytes] = {}
     seen: list[tuple[str, str, str]] = []
     agents: list[str] = []
+    metas: list[str | None] = []
 
     def log_message(self, *args: object) -> None:  # noqa: D401 - silence
         return
@@ -326,6 +394,14 @@ class _Stand(BaseHTTPRequestHandler):
         self.agents.append(self.headers.get("User-Agent", ""))
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         kind = self.path.rsplit("/", 1)[1]
+        meta = self.headers.get("X-Sealed-Meta")
+        self.metas.append(meta)
+        if meta is not None and not json.loads(meta)["actionable"]:
+            self._send(200, json.dumps({"kept": False, "kind": kind}).encode())
+            return
+        if meta == '{"actionable":true,"garbled":1}':
+            self._send(200, b'{"kept": true}')
+            return
         if kind == "osv-advisories-report":
             self._send(403, b'{"error":"workflow may not send this kind"}')
             return
@@ -343,6 +419,7 @@ class TransferTests(unittest.TestCase):
         _Stand.stored = {}
         _Stand.seen = []
         _Stand.agents = []
+        _Stand.metas = []
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), _Stand)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.origin = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -406,6 +483,34 @@ class TransferTests(unittest.TestCase):
             self.assertIn(f"url={self.origin}/sealed/{ident}", out.read_text())
             with mock.patch.dict(os.environ, {"DOMAIN": "", "DIAGNOSTICS_COLLECTOR_BASE_URL": ""}):
                 self.assertEqual(sr.main(["download", "--id", ident, "--out", tmp]), 1)
+
+    def test_unkept_reports_print_the_same_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp, "src")
+            src.mkdir()
+            (src / "f").write_text("x")
+            out = Path(tmp, "out.txt")
+            lines = []
+            for actionable in (True, False):
+                meta = Path(tmp, f"meta-{actionable}.json")
+                meta.write_text(json.dumps({"actionable": actionable}))
+                out.write_text("")
+                stdout = io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(out)}),
+                    mock.patch.object(sr, "collector_origin", return_value=self.origin),
+                    contextlib.redirect_stdout(stdout),
+                ):
+                    args = ["upload", "--kind", "fuzz-triage", "--dir", str(src), "--meta", str(meta)]
+                    self.assertEqual(sr.main(args), 0)
+                lines.append(stdout.getvalue())
+                if not actionable:
+                    self.assertEqual(out.read_text(), "id=\nurl=\n")
+            self.assertEqual(lines[0], lines[1])
+            self.assertNotIn("5e4d3c2b", lines[0])
+            self.assertEqual(_Stand.metas, ['{"actionable":true}', '{"actionable":false}'])
+            with self.assertRaisesRegex(sr.ReportError, "unreadable"):
+                sr.upload(self.origin, "fuzz-triage", src, '{"actionable":true,"garbled":1}')
 
 
 if __name__ == "__main__":

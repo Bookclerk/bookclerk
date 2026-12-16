@@ -363,21 +363,38 @@ class WorkflowTest(unittest.TestCase):
 
 
 class RouteAndRenderTest(unittest.TestCase):
-    def test_route(self) -> None:
-        self.assertEqual(triage.route(_finding()), "advisory")
-        self.assertEqual(triage.route(_finding(oracle=True)), "issue")
-
-    def test_oracle_issue_names_the_target(self) -> None:
+    def test_oracle_failure_is_a_private_draft(self) -> None:
         finding = _finding(oracle=True, summary="assertion failed: secret")
         report = "https://diagnostics.example.test/sealed/7c1e4a90-2b6f-4d0e-9a51-3f8e2d61b0c4"
-        title, body = triage.render_issue(finding, _boundaries()["granted_http"], "https://run", report)
-        self.assertIn("granted_http", title)
-        self.assertIn("Granted reverse channel", body)
-        self.assertNotIn("assertion failed", body)
-        self.assertIn(f"report {report} from https://run", body)
-        self.assertNotIn("BUNDLE_KEY", body)
-        _, lost = triage.render_issue(finding, _boundaries()["granted_http"], "https://run", "")
-        self.assertIn("upload of https://run failed", lost)
+        body = triage.render_advisory(finding, _boundaries()["granted_http"], None, "c", "https://run", report, b"x")
+        self.assertTrue(body["summary"].startswith("Fuzz oracle failure in "))
+        self.assertIn("A test oracle of this fuzz target failed", body["description"])
+        self.assertIn(triage.marker(finding.signature), body["description"])
+        plain = triage.render_advisory(_finding(), _boundaries()["granted_http"], None, "c", "https://run", report, b"x")
+        self.assertNotIn("test oracle", plain["description"])
+
+    def test_meta_names_each_signature_once(self) -> None:
+        a, b = "a" * 64, "b" * 64
+        self.assertEqual(triage.triage_meta([]), {"actionable": False})
+        self.assertEqual(
+            triage.triage_meta([{"signature": a}, {"signature": b}, {"signature": a}]),
+            {"actionable": True, "signatures": [a, b]},
+        )
+        many = [{"signature": f"{i:064x}"} for i in range(65)]
+        self.assertEqual(triage.triage_meta(many), {"actionable": True})
+        with self.assertRaises(ValueError):
+            triage.triage_meta([{"signature": "A" * 64}])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "meta.json")
+            # A failed reproduce step wrote no findings: the logs are kept.
+            self.assertEqual(triage.main(["meta", "--triage", tmp, "--out", str(out)]), 0)
+            self.assertEqual(json.loads(out.read_text()), {"actionable": True})
+            Path(tmp, "findings.json").write_text("[]")
+            self.assertEqual(triage.main(["meta", "--triage", tmp, "--out", str(out)]), 0)
+            self.assertEqual(json.loads(out.read_text()), {"actionable": False})
+            Path(tmp, "findings.json").write_text(json.dumps([{"signature": a}]))
+            self.assertEqual(triage.main(["meta", "--triage", tmp, "--out", str(out)]), 0)
+            self.assertEqual(json.loads(out.read_text()), {"actionable": True, "signatures": [a]})
 
     def test_advisory_report_link_is_volatile(self) -> None:
         a = triage.render_advisory(_finding(), _boundaries()["granted_http"], None, "c", "https://run/1", "https://d/sealed/1", b"x")
@@ -424,37 +441,23 @@ class FakeGitHub:
     def __init__(
         self,
         release: str | None,
-        issues: list[str],
         advisories: list[str],
         drafts: list[dict[str, Any]] | None = None,
     ) -> None:
         self.release = release
-        self.issue_bodies = issues
         self.advisory_bodies = advisories
         self.draft_list = drafts or []
-        self.opened: list[tuple[str, str]] = []
         self.created: list[dict[str, Any]] = []
         self.updated: list[tuple[str, dict[str, Any]]] = []
-        self.label_checks = 0
 
     def latest_release_tag(self) -> str | None:
         return self.release
 
-    def known_signatures(self) -> tuple[set[str], set[str]]:
-        issues: set[str] = set()
-        for body in self.issue_bodies:
-            issues |= triage.extract_signatures(body)
-        advisories: set[str] = set()
+    def known_signatures(self) -> set[str]:
+        known: set[str] = set()
         for body in self.advisory_bodies:
-            advisories |= triage.extract_signatures(body)
-        return issues, advisories
-
-    def ensure_label(self) -> None:
-        self.label_checks += 1
-
-    def open_issue(self, title: str, body: str) -> int:
-        self.opened.append((title, body))
-        return len(self.opened)
+            known |= triage.extract_signatures(body)
+        return known
 
     def create_advisory(self, body: dict[str, Any]) -> str:
         self.created.append(body)
@@ -480,39 +483,30 @@ class FileFindingsTest(unittest.TestCase):
         return triage.file_findings(gh, findings, _boundaries(), self.inputs, "abc", "https://run", "b")
 
     def test_before_a_release_crashes_still_get_draft_advisories(self) -> None:
-        gh = FakeGitHub(None, [], [])
+        gh = FakeGitHub(None, [])
         counts = self._file(gh, [_finding(), _finding(signature="b" * 64, kind="asan:SEGV")])
-        self.assertEqual(counts, {"advisory": 2, "updated": 0, "failed": 0, "issue": 0, "known": 0})
-        self.assertEqual(gh.opened, [])
-        self.assertEqual(gh.label_checks, 0)
+        self.assertEqual(counts, {"advisory": 2, "updated": 0, "failed": 0, "known": 0})
         self.assertIsNone(gh.created[0]["vulnerabilities"][0]["vulnerable_version_range"])
 
-    def test_after_a_release_product_crashes_get_draft_advisories(self) -> None:
-        gh = FakeGitHub("v1.0.0", [], [])
+    def test_oracle_failures_get_draft_advisories_too(self) -> None:
+        gh = FakeGitHub("v1.0.0", [])
         counts = self._file(gh, [_finding(), _finding(signature="b" * 64, oracle=True)])
-        self.assertEqual(counts, {"advisory": 1, "updated": 0, "failed": 0, "issue": 1, "known": 0})
+        self.assertEqual(counts, {"advisory": 2, "updated": 0, "failed": 0, "known": 0})
         self.assertEqual(gh.created[0]["vulnerabilities"][0]["vulnerable_version_range"], "<= v1.0.0")
+        self.assertTrue(gh.created[1]["summary"].startswith("Fuzz oracle failure"))
 
     def test_known_signatures_are_skipped(self) -> None:
         sig = "c" * 64
-        gh = FakeGitHub(None, [f"x {triage.marker(sig)} y"], [])
-        self.assertEqual(self._file(gh, [_finding(signature=sig, oracle=True)])["known"], 1)
-        # A closed or draft advisory suppresses both a new advisory and a new issue.
-        gh = FakeGitHub(None, [], [triage.marker(sig)])
+        # A closed or draft advisory suppresses a new one, oracle or not.
+        gh = FakeGitHub(None, [triage.marker(sig)])
         self.assertEqual(self._file(gh, [_finding(signature=sig)])["known"], 1)
         self.assertEqual(self._file(gh, [_finding(signature=sig, oracle=True)])["known"], 1)
-        self.assertEqual(gh.opened, [])
         self.assertEqual(gh.created, [])
 
-    def test_older_opaque_issue_does_not_stand_in_for_the_advisory(self) -> None:
-        sig = "d" * 64
-        gh = FakeGitHub(None, [triage.marker(sig)], [])
-        self.assertEqual(self._file(gh, [_finding(signature=sig)])["advisory"], 1)
-
     def test_same_signature_twice_in_one_run_files_once(self) -> None:
-        gh = FakeGitHub(None, [], [])
+        gh = FakeGitHub(None, [])
         counts = self._file(gh, [_finding(), _finding()])
-        self.assertEqual(counts, {"advisory": 1, "updated": 0, "failed": 0, "issue": 0, "known": 1})
+        self.assertEqual(counts, {"advisory": 1, "updated": 0, "failed": 0, "known": 1})
 
 
 class DraftRefreshTest(unittest.TestCase):
@@ -535,14 +529,14 @@ class DraftRefreshTest(unittest.TestCase):
 
     def test_unchanged_finding_does_not_rewrite_its_draft(self) -> None:
         old = self._body(commit="old")
-        gh = FakeGitHub(None, [], [old], drafts=[{"ghsa_id": "GHSA-1", "state": "draft", "description": old}])
+        gh = FakeGitHub(None, [old], drafts=[{"ghsa_id": "GHSA-1", "state": "draft", "description": old}])
         self.assertEqual(self._file(gh, commit="new")["known"], 1)
         self.assertEqual(gh.updated, [])
 
     def test_changed_finding_refreshes_only_the_automated_part(self) -> None:
         (self.inputs / "a.bin").write_bytes(b"a different minimized input")
         old = "Maintainer note: tracked in the private fork.\n" + self._body(reproducer=b"boom")
-        gh = FakeGitHub(None, [], [old], drafts=[{"ghsa_id": "GHSA-1", "state": "draft", "description": old}])
+        gh = FakeGitHub(None, [old], drafts=[{"ghsa_id": "GHSA-1", "state": "draft", "description": old}])
         counts = self._file(gh, commit="new")
         self.assertEqual((counts["updated"], counts["advisory"]), (1, 0))
         ghsa, body = gh.updated[0]
@@ -560,7 +554,7 @@ class DraftRefreshTest(unittest.TestCase):
 
         (self.inputs / "a.bin").write_bytes(b"a different minimized input")
         old = self._body()
-        gh = Refusing(None, [], [old], drafts=[{"ghsa_id": "GHSA-1", "state": "draft", "description": old}])
+        gh = Refusing(None, [old], drafts=[{"ghsa_id": "GHSA-1", "state": "draft", "description": old}])
         findings = [_finding(), _finding(signature="e" * 64)]
         counts = triage.file_findings(gh, findings, _boundaries(), self.inputs, "c", "https://run", "b")
         self.assertEqual((counts["failed"], counts["advisory"]), (1, 1))
@@ -570,7 +564,7 @@ class DraftRefreshTest(unittest.TestCase):
         before = triage.render_advisory(finding, _boundaries()["abi_decode"], None, "c", "u", "b", b"boom")
         draft = {"ghsa_id": "GHSA-1", "state": "draft", **before}
         draft["vulnerabilities"][1]["vulnerable_version_range"] = "<= v0.9.0"  # set by a maintainer
-        gh = FakeGitHub("v1.0.0", [], [before["description"]], drafts=[draft])
+        gh = FakeGitHub("v1.0.0", [before["description"]], drafts=[draft])
         counts = triage.file_findings(gh, [finding], _boundaries(), self.inputs, "c", "https://run", "b")
         self.assertEqual(counts["updated"], 1)
         ranges = [v["vulnerable_version_range"] for v in gh.updated[0][1]["vulnerabilities"]]
@@ -587,7 +581,7 @@ class DraftRefreshTest(unittest.TestCase):
 
     def test_closed_or_published_advisories_are_left_alone(self) -> None:
         (self.inputs / "a.bin").write_bytes(b"a different minimized input")
-        gh = FakeGitHub(None, [], [self._body()], drafts=[])
+        gh = FakeGitHub(None, [self._body()], drafts=[])
         self.assertEqual(self._file(gh)["known"], 1)
         self.assertEqual((gh.updated, gh.created), ([], []))
 
@@ -602,8 +596,8 @@ class DraftRefreshTest(unittest.TestCase):
 
 
 class _Api(http.server.BaseHTTPRequestHandler):
-    """Canned REST API: drafts before a published release, issues in every state, and
-    advisories split across two cursor pages linked by a ``Link`` header."""
+    """Canned REST API: drafts before a published release, and advisories split
+    across two cursor pages linked by a ``Link`` header."""
 
     posts: ClassVar[list[tuple[str, dict[str, Any]]]] = []
 
@@ -628,19 +622,6 @@ class _Api(http.server.BaseHTTPRequestHandler):
         elif self.path.startswith("/repos/o/r/releases"):
             link = f'<{base}/repos/o/r/releases?per_page=100&page=2>; rel="next"'
             self._send(200, [{"tag_name": "v0.9.0", "draft": True}], link)
-        elif self.path == "/repos/o/r/labels/fuzz-crash":
-            self._send(404, {"message": "Not Found"})
-        elif self.path.startswith("/repos/o/r/issues"):
-            assert "state=all" in self.path and "labels=fuzz-crash" in self.path
-            self._send(
-                200,
-                [
-                    {"state": "open", "body": triage.marker("1" * 64)},
-                    {"state": "closed", "state_reason": "not_planned", "body": triage.marker("3" * 64)},
-                    {"state": "closed", "state_reason": "completed", "body": triage.marker("4" * 64)},
-                    {"state": "open", "pull_request": {}, "body": triage.marker("5" * 64)},
-                ],
-            )
         elif self.path.startswith("/repos/o/r/security-advisories?per_page=100&after=c1"):
             self._send(200, [{"description": triage.marker("6" * 64)}])
         elif self.path.startswith("/repos/o/r/security-advisories"):
@@ -653,11 +634,7 @@ class _Api(http.server.BaseHTTPRequestHandler):
         length = int(self.headers["Content-Length"])
         body = json.loads(self.rfile.read(length))
         type(self).posts.append((self.path, body))
-        if self.path == "/repos/o/r/issues":
-            self._send(201, {"number": 7})
-        elif self.path == "/repos/o/r/labels":
-            self._send(201, {"name": body["name"]})
-        else:
+        if self.path.startswith("/repos/o/r/security-advisories"):
             self._send(201, {"ghsa_id": "GHSA-aaaa-bbbb-cccc"})
 
 
@@ -683,16 +660,9 @@ class GitHubClientTest(unittest.TestCase):
             gh = triage.GitHub("o/r", "tok", f"http://127.0.0.1:{server.server_port}")
             # The only published release sits behind a page of drafts.
             self.assertEqual(gh.latest_release_tag(), "v0.8.0")
-            issues, advisories = gh.known_signatures()
-            self.assertEqual(issues, {"1" * 64, "3" * 64})
-            self.assertEqual(advisories, {"2" * 64, "6" * 64})
-            gh.ensure_label()
-            self.assertEqual(_Api.posts[-1][0], "/repos/o/r/labels")
-            self.assertEqual(gh.open_issue("t", "b"), 7)
+            self.assertEqual(gh.known_signatures(), {"2" * 64, "6" * 64})
             self.assertEqual(gh.create_advisory({"summary": "s"}), "GHSA-aaaa-bbbb-cccc")
-            self.assertEqual(
-                _Api.posts[1], ("/repos/o/r/issues", {"title": "t", "body": "b", "labels": ["fuzz-crash"]})
-            )
+            self.assertEqual(_Api.posts[-1], ("/repos/o/r/security-advisories", {"summary": "s"}))
             with self.assertRaises(ValueError):
                 gh.request("GET", "https://elsewhere.example/x")
         finally:

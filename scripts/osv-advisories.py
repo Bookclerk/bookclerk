@@ -1731,6 +1731,32 @@ def render_report(
     return "\n".join(lines) + "\n"
 
 
+def report_actionable(decisions: list[Decision], unknown: int, analysis: Analysis) -> bool:
+    """Says whether the verdict report holds something a maintainer must act on.
+
+    The collector keeps only such reports, and only the newest one of a
+    branch (docs/adr/sealed-report-lifetimes.md): every other scan of `main`
+    would otherwise leave a near-identical copy behind.
+
+    Args:
+        decisions: Every decision of the run, `outcome` set.
+        unknown: Alerts naming ids OSV does not know.
+        analysis: The analyze job's output.
+
+    Returns:
+        True when an advisory affects a shipped artifact or still waits on
+        call analysis, a draft is open for an advisory that no longer
+        affects anything, an alert names an id OSV does not know, or the
+        call analysis failed.
+    """
+    if unknown > 0 or analysis.error:
+        return True
+    return any(
+        d.verdict in AFFECTED or d.verdict == AWAITING_CALLS or d.outcome == "open draft, now not affected"
+        for d in decisions
+    )
+
+
 def decide_all(
     state: dict[str, Any], config: Config, evidence: dict[str, Any], analysis: Analysis, root: Path
 ) -> tuple[list[Decision], list[Group]]:
@@ -1861,8 +1887,13 @@ def file_decisions(
 def cmd_file(args: argparse.Namespace) -> int:
     """Decides every advisory, files the affected ones and writes the report.
 
+    The job log is public, so it says only that the report was written:
+    counts of affected advisories or filed drafts would tell anyone that an
+    unfixed advisory affects Bookclerk.
+
     Args:
-        args: `--state`, `--plan`, `--calls`, `--bundle`, `--report`.
+        args: `--state`, `--plan`, `--calls`, `--bundle`, `--report`, and
+            `--meta`, where the upload's `X-Sealed-Meta` header is written.
 
     Returns:
         The exit code: 1 when a draft could not be filed.
@@ -1882,17 +1913,13 @@ def cmd_file(args: argparse.Namespace) -> int:
     run_url = f"{server}/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     decisions, unshipped = decide_all(state, config, plan["entries"], analysis, ROOT)
     counts = file_decisions(decisions, gh, state, analysis, ROOT, os.environ.get("GITHUB_SHA", "unknown"), run_url)
-    report = render_report(
-        decisions, unshipped, analysis, state.get("release_tag"), int(state.get("unknown_alerts", 0))
-    )
+    unknown = int(state.get("unknown_alerts", 0))
+    report = render_report(decisions, unshipped, analysis, state.get("release_tag"), unknown)
     Path(args.report).write_text(report, encoding="utf-8")
-    affected = sum(1 for d in decisions if d.verdict in AFFECTED)
-    print(
-        f"verdicts: {len(decisions)} (advisory x shipped entry), {affected} affected; "
-        f"drafts filed: {counts['filed']}, updated: {counts['updated']}, failed: {counts['failed']}, on record: {counts['on record']}, "
-        f"not filed (no token): {counts['no token']}, over the per-run cap: {counts['capped']}; "
-        f"advisories on lockfiles that do not ship: {len(unshipped)}"
-    )
+    if args.meta:
+        meta = {"actionable": report_actionable(decisions, unknown, analysis)}
+        Path(args.meta).write_text(json.dumps(meta), encoding="utf-8")
+    print("verdicts decided; the sealed report has the details")
     return 1 if counts["failed"] else 0
 
 
@@ -1928,6 +1955,7 @@ def main(argv: list[str] | None = None) -> int:
     fil.add_argument("--calls", default="")
     fil.add_argument("--bundle", default="")
     fil.add_argument("--report", required=True)
+    fil.add_argument("--meta", default="", help="where to write the sealed report's meta header")
     args = parser.parse_args(argv)
     handlers: dict[str, Callable[[argparse.Namespace], int]] = {
         "fetch": cmd_fetch,

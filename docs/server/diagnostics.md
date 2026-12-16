@@ -864,7 +864,7 @@ in with GitHub, and these pages are member-only:
 | `/issues` | Diagnostics issues, their pull requests, the version each fix shipped in, and reports that keep arriving from that version on |
 | `/issues/<number>` | One issue's reports, with the [corrections](#corrections) below, a **Copy branch command** button, and for owners the [close buttons](#closing-issues) |
 | `/demo` | The [hosted demo's runs](#hosted-demo-runs): runs open now, and runs, hours of use, run length and startup time per day over 30, 90 or 365 days |
-| `/sealed` | [Sealed CI reports](#sealed-ci-reports), for repository maintainers only: private output of the fuzzing and OSV advisory workflows, each with its run and a download link |
+| `/sealed` | [Sealed CI reports](#sealed-ci-reports), for repository maintainers only: private output of the fuzzing and OSV advisory workflows by kind, each with its run, its deletion date and a download link |
 
 The overview and the reports list show every report by default. A
 **Source** switch narrows them to real installs or to the hosted demo, and
@@ -1364,9 +1364,14 @@ the collector, and repository maintainers download it here
 
 | Kind | Sent by | Kept |
 | --- | --- | --- |
-| `fuzz-crashes` | `cflite-batch.yml` (batch job) | 7 days |
-| `fuzz-triage` | `cflite-batch.yml` (triage job) | 90 days |
-| `osv-advisories-report` | `osv-advisories.yml` | 30 days |
+| `fuzz-crashes` | `cflite-batch.yml` (batch job) | Until the triage report of the same run is stored, 7 days at most |
+| `fuzz-triage` | `cflite-batch.yml` (triage job) | While a draft advisory it backs is open, then 14 days, 90 days at most |
+| `osv-advisories-report` | `osv-advisories.yml` | The newest actionable report of a branch, 30 days at most |
+
+Only reports a maintainer has to act on are kept
+([ADR](../adr/sealed-report-lifetimes.md)). The job says whether its
+report is one in an `X-Sealed-Meta` header; a report that isn't is
+answered `200 {"kept": false}` and not stored.
 
 1. A job runs `scripts/sealed_report.py upload`, which packs a folder into
    a gzip tar and posts it to `POST /ci/sealed/<kind>` with the job's
@@ -1378,12 +1383,15 @@ the collector, and repository maintainers download it here
 3. It encrypts the report with AES-256-GCM under `SEALED_REPORTS_KEY`, the
    report ID bound in, stores it in B2 under `sealed/<kind>/<id>.bin` and
    adds a `sealed_reports` row in D1. It answers with the ID and the
-   report's page, `/sealed/<id>`.
+   report's page, `/sealed/<id>`. A new OSV report then retires the
+   branch's earlier ones, and a triage report the crashes report of its
+   run: their expiry moves to now, and the next sweep deletes them.
 4. A later job of the same run can read it back with
    `GET /ci/sealed/<id>`; no other run or workflow can.
 
-On the dashboard, `/sealed` lists the unexpired reports and `/sealed/<id>`
-downloads one, decrypted. Both need a session, and on every request the
+On the dashboard, `/sealed` lists the unexpired reports by kind, each with
+its deletion date and, for fuzz triage, the advisories it backs; and
+`/sealed/<id>` downloads one, decrypted. Both need a session, and on every request the
 Worker asks GitHub for the member's role on the repository
 (`GET /repos/<owner>/<repo>/collaborators/<login>/permission`). Only the
 `admin` and `maintain` roles pass, so a maintainer who steps down loses
@@ -1394,7 +1402,13 @@ it on the overview.
   (`openssl rand -base64 32`, passed on stdin) the first time and never
   replaces it. It isn't kept anywhere else. Deleting it makes stored
   reports unreadable until they expire; the next deploy creates a new one.
-- **Limits.** 32 MiB per report and 50 reports a day across kinds. A
+- **Advisories.** Every 6 hours at most, the cron lists the repository's
+  advisories with a token narrowed to `repository_advisories: read`, and
+  matches their crash signature markers to each triage report. Once all
+  of a report's advisories are closed or published, it is deleted 14 days
+  after the last one.
+- **Limits.** 32 MiB per report, and per kind a day: 10 crash reports,
+  10 triage reports and 100 OSV reports, kept or not. A
   report must also unpack to at most 32 MiB and hold at most 1,000 files,
   so agents can read it ([MCP server for agents](#mcp-server-for-agents));
   `scripts/sealed_report.py` checks before it uploads.

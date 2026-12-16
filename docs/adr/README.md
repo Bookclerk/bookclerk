@@ -108,6 +108,9 @@ a later change supersedes one, its **Status** says so.
 - [Sealed CI reports](sealed-ci-reports.md): private output of the fuzzing
   and OSV advisory workflows goes to the diagnostics collector, encrypted
   at rest, and only repository maintainers can download it.
+- [Sealed report lifetimes](sealed-report-lifetimes.md): the collector
+  keeps a sealed CI report only while a maintainer may need it, and public
+  logs say the same thing whatever a run found.
 - [Diagnostics MCP server](diagnostics-mcp.md): agents a member approves
   read diagnostics through a read-only MCP server, with untrusted report
   text kept apart and cleaned.

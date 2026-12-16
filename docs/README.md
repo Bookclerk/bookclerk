@@ -139,6 +139,7 @@ Build and agent conventions for this repository live in
 - [Plugin host values](adr/plugin-host-values.md): a plugin reads host variables (only under `BOOKCLERK_PLUGIN_<ID>_`) and files read-only (outside protected system folders), through consent
 - [Copy sources](adr/copy-sources.md): every copy into storage goes through the receiver's acquire, and an offer carries the whole edition in playing order
 - [Sealed CI reports](adr/sealed-ci-reports.md): private output of the fuzzing and OSV advisory workflows goes to the diagnostics collector, encrypted at rest, for repository maintainers only
+- [Sealed report lifetimes](adr/sealed-report-lifetimes.md): the collector keeps a sealed CI report only while a maintainer may need it, and public logs say the same thing whatever a run found
 - [Diagnostics MCP server](adr/diagnostics-mcp.md): agents a member approves read diagnostics through a read-only MCP server, with untrusted report text kept apart and cleaned
 - [Series and contributor identity](adr/entity-identity.md): a series or a person joins another record only through a store id or a work they share, never by name alone
 - [Storefront feeds](adr/storefront-feeds.md): storefronts publish ranked lists as feeds, a catalog-only storefront has no sign-in, and each feed with audiobook entries is a Discover shelf in list order (print and ebook lists make no shelf yet)

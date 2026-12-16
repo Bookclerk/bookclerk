@@ -256,6 +256,7 @@ export const NAV: NavSpec[] = [
       "adr/plugin-host-values",
       "adr/copy-sources",
       "adr/sealed-ci-reports",
+      "adr/sealed-report-lifetimes",
       "adr/diagnostics-mcp",
       "adr/entity-identity",
       "adr/observability-destinations",

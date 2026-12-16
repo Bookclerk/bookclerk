@@ -786,6 +786,16 @@ class FilingTest(unittest.TestCase):
         report = adv.render_report(decisions, unshipped, BUNDLE, "v0.2.0", 0)
         self.assertIn("| GHSA-smol |", report)
         self.assertIn("`fuzz/Cargo.lock` | - | not shipped (lockfile)", report)
+        # Affected advisories make the report one a maintainer must act on.
+        self.assertTrue(adv.report_actionable(decisions, 0, BUNDLE))
+        quiet = [d for d in decisions if d.verdict not in adv.AFFECTED and d.verdict != adv.AWAITING_CALLS]
+        self.assertFalse(adv.report_actionable(quiet, 0, BUNDLE))
+        self.assertTrue(adv.report_actionable(quiet, 1, BUNDLE))
+        self.assertTrue(adv.report_actionable(quiet, 0, _analysis(error="build failed")))
+        if quiet:
+            stale = adv.Decision(quiet[0].group, quiet[0].entry, adv.NOT_CALLED, [], outcome="open draft, now not affected")
+            self.assertTrue(adv.report_actionable([stale], 0, BUNDLE))
+        self.assertFalse(adv.report_actionable([], 0, BUNDLE))
 
     def test_on_record_and_cap(self) -> None:
         self.state["on_record"] = [["RUSTSEC-2", "other/bookclerk"]]

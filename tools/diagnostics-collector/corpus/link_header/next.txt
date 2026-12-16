@@ -1,0 +1,1 @@
+<https://api.github.com/repos/Bookclerk/bookclerk/security-advisories?per_page=100&after=Y3Vyc29y>; rel="next"

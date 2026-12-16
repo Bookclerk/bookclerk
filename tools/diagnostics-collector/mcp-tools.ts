@@ -299,7 +299,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: "list_sealed",
     title: "List sealed CI reports",
     description:
-      "Lists unexpired sealed CI reports (maintainers only): kind, workflow run, branch, commit, size and dates." +
+      "Lists unexpired sealed CI reports (maintainers only): kind, workflow run, branch, commit, size, dates and, for fuzz triage, the advisories each backs." +
       FORMAT_NOTE,
     inputSchema: {
       type: "object",

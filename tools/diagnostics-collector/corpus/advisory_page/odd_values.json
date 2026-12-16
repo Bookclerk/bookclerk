@@ -1,0 +1,10 @@
+[
+  {"ghsa_id": "GHSA-0000-1111-llll", "state": "draft", "description": ""},
+  {"ghsa_id": "GHSA-2xq4-7m9c-h3vr", "state": "withdrawn", "description": ""},
+  {"ghsa_id": "GHSA-2xq4-7m9c-h3vr", "state": "closed", "description": null},
+  {"ghsa_id": "GHSA-2xq4-7m9c-h3vr", "state": "closed", "description": "x", "closed_at": "not a date"},
+  {"ghsa_id": 5, "state": "draft", "description": "x"},
+  null,
+  [],
+  "GHSA-2xq4-7m9c-h3vr"
+]
