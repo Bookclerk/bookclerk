@@ -711,11 +711,16 @@ class FilingTest(unittest.TestCase):
         self.state["drafts"] = [draft]
         decisions, _ = adv.decide_all(self.state, self.repo.config, EVIDENCE, BUNDLE, self.repo.root)
         host = next(d for d in decisions if d.entry.artifact.key == "bookclerk")
-        host.verdict = adv.NOT_CALLED
-        gh = FakeGitHub()
-        adv.file_decisions(decisions, gh, self.state, BUNDLE, self.repo.root, "abc", "https://run")
-        self.assertEqual(host.outcome, "open draft, now not affected")
-        self.assertEqual(gh.updated, [])
+        # A dependency that left the shipped closure counts too, so the
+        # verdict report (and its sealed copy) is still kept.
+        for verdict in (adv.NOT_CALLED, adv.NOT_SHIPPED):
+            host.verdict = verdict
+            host.outcome = ""
+            gh = FakeGitHub()
+            adv.file_decisions(decisions, gh, self.state, BUNDLE, self.repo.root, "abc", "https://run")
+            self.assertEqual(host.outcome, "open draft, now not affected", verdict)
+            self.assertEqual(gh.updated, [])
+            self.assertTrue(adv.report_actionable([host], 0, BUNDLE), verdict)
 
     def test_network_errors_mark_one_draft_failed(self) -> None:
         class Stalling(FakeGitHub):

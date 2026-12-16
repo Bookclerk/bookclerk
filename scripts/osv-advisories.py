@@ -1843,7 +1843,7 @@ def file_decisions(
     counts = {"filed": 0, "updated": 0, "on record": 0, "no token": 0, "capped": 0, "failed": 0}
     for decision in decisions:
         if decision.verdict not in AFFECTED:
-            if decision.verdict in (NOT_CALLED, TREE_SHAKEN) and draft_for(
+            if decision.verdict in (NOT_CALLED, TREE_SHAKEN, NOT_SHIPPED) and draft_for(
                 drafts, decision.group, decision.entry.artifact.advisory_key
             ):
                 # The draft is left as is; the report tells a maintainer it may be closed.
