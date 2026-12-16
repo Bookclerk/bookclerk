@@ -261,6 +261,60 @@ fn kmeans(points: &[Vec<f32>], centres: Vec<Vec<f32>>) -> Vec<usize> {
     compact(&assigned)
 }
 
+/// One interest's works split in two by meaning: spherical k-means
+/// ([`kmeans`]) started from its heaviest work and the work least like
+/// that one.
+///
+/// # Arguments
+///
+/// * `vectors` - The works' vectors, any length but all one.
+/// * `weights` - Their weights, in the same order.
+///
+/// # Returns
+///
+/// 0 or 1 per work, or `None` when the works do not part in two.
+pub(crate) fn split_in_two(vectors: &[&[f32]], weights: &[f64]) -> Option<Vec<usize>> {
+    let plain: Vec<Vec<f32>> = vectors
+        .iter()
+        .map(|vector| unit(vector))
+        .collect::<Option<Vec<_>>>()?;
+    // What the works all share is taken out, as the grouping does for the
+    // whole taste: within one interest it is most of every vector.
+    let dims = plain.first().map_or(0, Vec::len);
+    let mut mean = vec![0.0_f32; dims];
+    for point in &plain {
+        for (into, x) in mean.iter_mut().zip(point) {
+            *into += x;
+        }
+    }
+    let count = f32::from(u16::try_from(plain.len()).unwrap_or(u16::MAX));
+    let points: Vec<Vec<f32>> = plain
+        .iter()
+        .map(|point| {
+            let rest: Vec<f32> = point
+                .iter()
+                .zip(&mean)
+                .map(|(x, sum)| x - sum / count)
+                .collect();
+            unit(&rest)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let first = (0..points.len()).max_by(|a, b| {
+        weights
+            .get(*a)
+            .unwrap_or(&0.0)
+            .total_cmp(weights.get(*b).unwrap_or(&0.0))
+            .then_with(|| b.cmp(a))
+    })?;
+    let second = (0..points.len()).filter(|at| *at != first).min_by(|a, b| {
+        dot(&points[first], &points[*a])
+            .total_cmp(&dot(&points[first], &points[*b]))
+            .then_with(|| a.cmp(b))
+    })?;
+    let assigned = kmeans(&points, vec![points[first].clone(), points[second].clone()]);
+    (groups_in(&assigned) == 2).then_some(assigned)
+}
+
 /// How well a split holds together, from -1 to 1: for each work, how much
 /// closer it sits to its own group's centre than to the nearest other
 /// (the simplified silhouette), averaged. 0 for one group.

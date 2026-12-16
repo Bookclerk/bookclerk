@@ -53,8 +53,10 @@ pub const MAX_PROFILE_SEEDS: usize = 10_000;
 /// most six axes. 4: a broad group lighter than one in twenty of the
 /// taste's weight joins the group it is most like. 5: names prefer a
 /// narrower genre most of an interest carries over a rung as common
-/// outside it, and catch-all genres name nothing.
-const PROFILE_GROUPING: u32 = 5;
+/// outside it, and catch-all genres name nothing. 6: an interest named
+/// by the top rung of a store's ladder is split in two where each half
+/// is named by something narrower.
+const PROFILE_GROUPING: u32 = 6;
 
 /// Format of the stored profile this release writes and reads. A profile
 /// of another format does not decode and the taste is built again.
@@ -2113,6 +2115,105 @@ pub(crate) fn profile_of_groups(
     )
 }
 
+/// The fewest works an interest named by a top genre rung must have to be
+/// split in two ([`split_mixed`]).
+const MIXED_MIN_WORKS: usize = 12;
+
+/// The fewest works each half of a split interest must keep.
+const MIXED_MIN_HALF: usize = 5;
+
+/// Interests named by the top rung of a store's genre ladder ("Mystery,
+/// Thriller & Suspense", "Science Fiction & Fantasy"), split in two by
+/// meaning where each half is named by something narrower.
+///
+/// Such a name is what an interest falls back to when its works are of
+/// several kinds the store files under one shelf (military thrillers,
+/// detective mysteries and westerns) and none of the narrower rungs
+/// covers enough of it. An interest of at least [`MIXED_MIN_WORKS`] works
+/// is split ([`crate::taste_interests::split_in_two`]) when each half
+/// keeps [`MIXED_MIN_HALF`] works and both halves are named, among the
+/// other interests, by a genre or series that is neither the old name,
+/// the other half's nor a work's title. One split per interest.
+///
+/// # Arguments
+///
+/// * `groups` - The interests, positions in `seeds` and `books`.
+/// * `seeds` - The works' vectors and weights.
+/// * `books` - What naming reads of each work.
+///
+/// # Returns
+///
+/// The interests, a split one's first half in its place and its second
+/// after the others.
+fn split_mixed(
+    mut groups: Vec<Vec<usize>>,
+    seeds: &[AxisSeed],
+    books: &[AxisBook],
+) -> Vec<Vec<usize>> {
+    let names = name_axes(&groups, books);
+    let count = groups.len();
+    for at in 0..count {
+        let Some(name) = names.get(at) else {
+            continue;
+        };
+        if groups[at].len() < MIXED_MIN_WORKS || !names_top_rung(name, &groups[at], books) {
+            continue;
+        }
+        let vectors: Vec<&[f32]> = groups[at]
+            .iter()
+            .map(|m| seeds[*m].vector.as_slice())
+            .collect();
+        let weights: Vec<f64> = groups[at].iter().map(|m| seeds[*m].weight).collect();
+        let Some(halves) = crate::taste_interests::split_in_two(&vectors, &weights) else {
+            continue;
+        };
+        let (first, second): (Vec<usize>, Vec<usize>) = {
+            let mut parts = (Vec::new(), Vec::new());
+            for (member, half) in groups[at].iter().zip(&halves) {
+                if *half == 0 {
+                    parts.0.push(*member);
+                } else {
+                    parts.1.push(*member);
+                }
+            }
+            parts
+        };
+        if first.len() < MIXED_MIN_HALF || second.len() < MIXED_MIN_HALF {
+            continue;
+        }
+        let mut tried = groups.clone();
+        tried[at] = first;
+        tried.push(second);
+        let renamed = name_axes(&tried, books);
+        let (Some(one), Some(other)) = (renamed.get(at), renamed.last()) else {
+            continue;
+        };
+        let narrower = |half: &String| half != name && !half.starts_with("Like ");
+        if narrower(one) && narrower(other) && one != other {
+            groups = tried;
+        }
+    }
+    groups
+}
+
+/// Whether `name` is a genre at the top of the ladders `members` file it
+/// in: no rung that names a genre sits above it in any of them.
+fn names_top_rung(name: &str, members: &[usize], books: &[AxisBook]) -> bool {
+    let key = name.to_lowercase();
+    let mut found = false;
+    for book in members.iter().filter_map(|m| books.get(*m)) {
+        for rung in crate::taste_axes::genre_rungs(book.genres.as_deref().unwrap_or_default()) {
+            if rung.key == key {
+                if !rung.above.is_empty() {
+                    return false;
+                }
+                found = true;
+            }
+        }
+    }
+    found
+}
+
 /// [`profile_of_groups`] with each axis's scale ending at `floor`
 /// ([`SemanticProfile::assemble_floored`]).
 #[allow(clippy::too_many_arguments)]
@@ -2177,7 +2278,7 @@ pub(crate) fn profile_of_floored(
         } else {
             (axis_seeds, books)
         };
-    let groups = group(&axis_seeds);
+    let groups = split_mixed(group(&axis_seeds), &axis_seeds, &books);
     let grouped: std::collections::HashSet<usize> = groups.iter().flatten().copied().collect();
     unplaced.extend(
         axis_seeds
@@ -2345,6 +2446,95 @@ mod tests {
             revision: "r1".into(),
             packs: "en".into(),
         }
+    }
+
+    #[test]
+    fn an_interest_named_by_a_top_rung_is_split_in_two_narrower_ones() {
+        // One grouped interest of military thrillers and police
+        // procedurals the store shelves together, and science fiction.
+        let ladders = [
+            "Mystery, Thriller & Suspense > Thriller & Suspense > Military",
+            "Mystery, Thriller & Suspense > Mystery > Police Procedurals",
+            "Science Fiction & Fantasy > Science Fiction > Space Opera",
+        ];
+        let mut seeds: Vec<AxisSeed> = Vec::new();
+        let mut books: Vec<AxisBook> = Vec::new();
+        for (kind, ladder) in ladders.iter().enumerate() {
+            for nth in 0..8_usize {
+                let mut vector = vec![0.0_f32; 8];
+                // The two thriller kinds sit close; science fiction apart.
+                if kind < 2 {
+                    vector[0] = 1.0;
+                    vector[1 + kind] = 0.4;
+                } else {
+                    vector[3] = 1.0;
+                }
+                vector[4 + nth % 3] = 0.05;
+                seeds.push(AxisSeed {
+                    work_id: format!("k{kind}-{nth}"),
+                    weight: 1.0,
+                    vector,
+                    age: 50,
+                    first_age: 50,
+                });
+                books.push(AxisBook {
+                    title: format!("k{kind}-{nth}"),
+                    genres: Some((*ladder).to_string()),
+                    weight: 1.0,
+                    ..AxisBook::default()
+                });
+            }
+        }
+        let as_grouped =
+            |_: &[AxisSeed]| -> Vec<Vec<usize>> { vec![(0..16).collect(), (16..24).collect()] };
+        let profile = profile_of_groups(
+            &space(),
+            seeds.clone(),
+            books.clone(),
+            &|_| vec![Evidence::Held],
+            None,
+            seeds.len(),
+            as_grouped,
+        );
+        let mut names: Vec<&str> = profile.axes.iter().map(|axis| axis.name.as_str()).collect();
+        names.sort_unstable();
+        // Each half named by its own narrower rung (the military half by
+        // the rung every one of its works carries, and only they).
+        assert_eq!(
+            names,
+            [
+                "Police Procedurals",
+                "Science Fiction & Fantasy",
+                "Thriller & Suspense"
+            ]
+        );
+        // An interest named by a narrower rung is left whole, and so is
+        // one too small to split.
+        let one_kind =
+            |_: &[AxisSeed]| -> Vec<Vec<usize>> { vec![(0..8).collect(), (16..24).collect()] };
+        let whole = profile_of_groups(
+            &space(),
+            seeds.clone(),
+            books.clone(),
+            &|_| vec![Evidence::Held],
+            None,
+            seeds.len(),
+            one_kind,
+        );
+        assert_eq!(whole.axes.len(), 2);
+        let small = |_: &[AxisSeed]| -> Vec<Vec<usize>> {
+            vec![(0..4).chain(8..12).collect(), (16..24).collect()]
+        };
+        let kept = profile_of_groups(
+            &space(),
+            seeds,
+            books,
+            &|_| vec![Evidence::Held],
+            None,
+            24,
+            small,
+        );
+        assert_eq!(kept.axes.len(), 2);
     }
 
     #[test]

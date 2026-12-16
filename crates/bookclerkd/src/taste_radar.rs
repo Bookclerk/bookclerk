@@ -987,17 +987,22 @@ impl SpokeGenres<'_> {
     fn matches(&self, profile: &SemanticProfile, axis: &ProfileAxis) -> f64 {
         self.book
             .iter()
-            .map(|rung| {
-                let path = rung.path();
-                let share = self.carried(axis, &path);
-                let common = self.in_taste(profile, &path);
-                if share * CARRIES_GENRE.1 >= CARRIES_GENRE.0 && share >= common * GENRE_LIFT {
-                    share
-                } else {
-                    0.0
-                }
-            })
+            .map(|rung| self.stands_for(profile, axis, &rung.path()))
             .fold(0.0, f64::max)
+    }
+
+    /// How much `axis` stands for the one genre path `path`: the share of
+    /// its weight carrying it, where that share is at least
+    /// [`CARRIES_GENRE`] and [`GENRE_LIFT`] times the genre's share of the
+    /// whole taste; 0 otherwise.
+    fn stands_for(&self, profile: &SemanticProfile, axis: &ProfileAxis, path: &str) -> f64 {
+        let share = self.carried(axis, path);
+        let common = self.in_taste(profile, path);
+        if share * CARRIES_GENRE.1 >= CARRIES_GENRE.0 && share >= common * GENRE_LIFT {
+            share
+        } else {
+            0.0
+        }
     }
 }
 
@@ -1033,7 +1038,7 @@ fn may_be_spoke(axis: &ProfileAxis) -> bool {
 /// whatever it is). The rest, up to
 /// [`bookclerk_discover::MAX_TASTE_AXES`], go to the book: the interest
 /// it ranks by, other interests that carry its genres, up to
-/// [`GENRE_SPOKES`] of its genres no interest carries (a spoke of the
+/// [`GENRE_SPOKES`] of its genres no spoke drawn stands for (a spoke of the
 /// genre itself, where a mismatch shows), then interests where its
 /// position is above 0. Spokes of one group sit together, the heaviest
 /// group's first, and genre spokes last. Each spoke's share is of the
@@ -1069,20 +1074,27 @@ fn spokes(
         }
     };
     let allowed = |at: &usize| profile.axes.get(*at).is_some_and(may_be_spoke);
-    // An interest stands for the book's genres only where the book is
-    // inside its fit too: one a stray label links it to while the book
-    // sits far below says nothing of the book.
-    let matches: Vec<f64> = profile
+    // How much each interest stands for the book's genres.
+    let carries: Vec<f64> = profile
         .axes
         .iter()
+        .map(|axis| genres.matches(profile, axis))
+        .collect();
+    // Choosing among a group's taste spokes, a genre counts only where the
+    // book is inside the interest's fit too: a taste spoke is the taste's,
+    // and a stray label should not pick it over the group's heaviest.
+    let matches: Vec<f64> = carries
+        .iter()
         .zip(&interests)
-        .map(|(axis, placed)| {
-            if placed.position > 0.0 {
-                genres.matches(profile, axis)
-            } else {
-                0.0
-            }
-        })
+        .map(
+            |(carried, placed)| {
+                if placed.position > 0.0 {
+                    *carried
+                } else {
+                    0.0
+                }
+            },
+        )
         .collect();
     let caps: Vec<usize> = groups
         .iter()
@@ -1154,9 +1166,9 @@ fn spokes(
     // Interests that carry the book's genres, the closest match first.
     let mut carrying: Vec<usize> = (0..interests.len())
         .filter(allowed)
-        .filter(|at| matches[*at] > 0.0)
+        .filter(|at| carries[*at] > 0.0)
         .collect();
-    carrying.sort_by(|a, b| matches[*b].total_cmp(&matches[*a]).then(a.cmp(b)));
+    carrying.sort_by(|a, b| carries[*b].total_cmp(&carries[*a]).then(a.cmp(b)));
     for interest in carrying {
         if room(&chosen, 0) == 0 {
             break;
@@ -1172,8 +1184,11 @@ fn spokes(
             break;
         }
         let path = rung.path();
-        let stood_for = profile.axes.iter().any(|axis| {
-            may_be_spoke(axis) && genres.carried(axis, &path) * CARRIES_GENRE.1 >= CARRIES_GENRE.0
+        // A genre a spoke already drawn stands for is shown by it (the
+        // step above adds those wherever the book sits).
+        let stood_for = profile.axes.iter().zip(&interests).any(|(axis, placed)| {
+            chosen.iter().any(|(_, _, drawn)| drawn.id == placed.id)
+                && genres.stands_for(profile, axis, &path) > 0.0
         });
         if stood_for {
             continue;
@@ -2167,6 +2182,17 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(books, ["ax_6"]);
         assert_eq!(axes.len(), 5);
+
+        // A book filed under the technothrillers' genre but far from them
+        // still shows that interest, as a miss, and no genre spoke for
+        // the genre it stands for.
+        let mut interests = placed_all();
+        interests[5].position = -0.8;
+        interests[4].position = 0.6;
+        let axes = spokes(&profile, interests, &genres);
+        let techno = axes.iter().find(|axis| axis.id == "ax_5");
+        assert!(techno.is_some_and(|axis| axis.position < 0.0));
+        assert!(!axes.iter().any(|axis| axis.id.contains("technothrillers")));
     }
 
     #[test]

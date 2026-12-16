@@ -1122,10 +1122,21 @@ read with the genres, series and description its wish holds.
 | Works that count | Only works that carry a name of that kind at all: a work with no genre or series has no say in a genre, one with no description none in a phrase. They must make up half of the axis's weight for that kind of name to be used |
 | Names within 0.05 of the most distinctive | The one with more words, then the more distinctive, then by name |
 | Genre labels | The parts of a work's genre line, split on `;` or `>` when it has either (so "Mystery, Thriller & Suspense" stays one label), else on commas; broad labels such as "Fiction" and catch-alls such as "Literary Fiction" and "Genre Fiction" are left out |
-| A narrower genre | A genre that qualifies, and that the person's other works carry at least as much as the axis's do, gives way to a narrower one under it in a store's ladder (`A > B`) that qualifies too and carries at least two thirds of its weight in the axis: an axis of technothrillers is "Technothrillers", not the "Thriller & Suspense" every thriller is filed under, while an axis holding most of the person's mysteries keeps "Mystery, Thriller & Suspense" |
+| A narrower genre | A genre that qualifies, and that the person's other works carry at least as much as the axis's do, gives way to a narrower one under it in a store's ladder (`A > B`) that qualifies too and carries at least two thirds of its weight, counting only its works that carry the narrower one under it: an axis of technothrillers is "Technothrillers", not the "Thriller & Suspense" every thriller is filed under |
 | Nothing qualifies | "Like" and the title of the work nearest the axis's centroid |
 
 No two axes of a taste share a name.
+
+**Mixed axes.** An axis of at least 12 works named by the top rung of a
+store's ladder ("Mystery, Thriller & Suspense", "Science Fiction &
+Fantasy") holds several kinds the store shelves together, such as
+military thrillers, detective mysteries and westerns, none of which
+covers enough of it to name it. Such an axis is split in two by
+meaning (k-means from its heaviest work and the work least like it,
+with what its works share taken out), and the split is kept when each
+half has at least 5 works and both are named, beside the other axes,
+by something other than the old name, each other's or a work's title.
+One split per axis.
 
 A phrase or genre label written all in lower case or all in capitals is
 shown in title case, like the labels beside it ("science fiction" becomes
@@ -1712,9 +1723,10 @@ the book's own genres. Up to six are picked for the book (`picked`):
    its heaviest thriller interest for anything else.
 2. The other spokes (`book`) are what the book is that those leave out:
    the interest it ranks by on the shelves, then interests that carry
-   its genres where it sits inside their fit.
-3. Then up to two of the book's narrowest genres that no interest
-   carries are spokes of their own (`genre`, id `genre:` and the genre's
+   its genres wherever it sits, so a book filed under a genre the taste
+   holds elsewhere shows how far it is from those books.
+3. Then up to two of the book's narrowest genres that no spoke drawn
+   stands for are spokes of their own (`genre`, id `genre:` and the genre's
    path in lower case, such as `genre:science fiction > cyberpunk`). The book sits on such a spoke in full (`position` and
    `score` 1), and its share is how much of the caller's taste carries
    the genre, other than the book itself, often none, so a book of a
