@@ -6977,6 +6977,8 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
     if (v.description !== undefined) {
       s.setText(14, v.description ?? "");
     }
+    s.setUint16(9, ord(A.SCAN_ENTITLEMENTS, v.entitlement ?? A.SCAN_ENTITLEMENTS[0]!, "ScanEntitlement"));
+    s.setUint16(10, ord(A.HOLDING_ACCESSS, v.access ?? A.HOLDING_ACCESSS[0]!, "HoldingAccess"));
   },
   read(s, caps) {
     const out: T.ScanBook = {
@@ -6992,6 +6994,8 @@ export const ScanBookCodec: StructCodec<T.ScanBook> = {
       abridgement: fromOrd(A.ABRIDGEMENTS, s.getUint16(7), "Abridgement"),
       genres: s.getStructList(13, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
       explicitness: fromOrd(A.EXPLICITNESSS, s.getUint16(8), "Explicitness"),
+      entitlement: fromOrd(A.SCAN_ENTITLEMENTS, s.getUint16(9), "ScanEntitlement"),
+      access: fromOrd(A.HOLDING_ACCESSS, s.getUint16(10), "HoldingAccess"),
     };
     const marketplaceValue = s.getText(3);
     if (!(marketplaceValue === "")) {

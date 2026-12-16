@@ -265,6 +265,9 @@ export interface NodeHolder {
   node_id: string;
 }
 
+/** Whether a holder can download or play a title now. */
+export type HoldingAccess = "available" | "ended";
+
 /** One holding of a store listing. */
 export interface Holding {
   /** Holding id. */
@@ -273,6 +276,12 @@ export interface Holding {
   holder: Holder;
   /** How it is held. */
   entitlement: Entitlement;
+  /**
+   * Whether the holder can download or play it now: `ended` when the store
+   * keeps it in their library but no longer lets them (a membership title
+   * that left the catalog). Absent from servers older than the field.
+   */
+  access?: HoldingAccess;
   /** When the store says it was bought (ISO-8601), when known. */
   purchased_at: string | null;
   /** When the library first saw it (ISO-8601). */
@@ -4858,7 +4867,8 @@ export async function putWorkTags(id: string, tags: string[]): Promise<WorkTags>
 
 /**
  * The editions of `work` an acquire should queue: those someone holds
- * that are not acquired or on their way.
+ * and may still download (a holding the store ended does not count) that
+ * are not acquired or on their way.
  *
  * @param work - A work's detail.
  * @returns Edition ids for {@link triggerAcquire}'s `editions`.
@@ -4867,12 +4877,25 @@ export function acquirableEditions(work: WorkDetail): string[] {
   return work.editions
     .filter(
       (e) =>
-        e.listings.some((l) => l.holdings.length > 0) &&
+        e.listings.some((l) => l.holdings.some((h) => h.access !== "ended")) &&
         e.acquire_status !== "acquired" &&
         e.acquire_status !== "queued" &&
         e.acquire_status !== "downloading",
     )
     .map((e) => e.id);
+}
+
+/**
+ * Whether `work` is held only on terms the store has ended: every holding
+ * of it is a title the store keeps in the holder's library but no longer
+ * lets them download or play (a membership title that left the catalog).
+ *
+ * @param work - A work's detail.
+ * @returns True when it has holdings and none of them is still available.
+ */
+export function noLongerIncluded(work: WorkDetail): boolean {
+  const holdings = work.editions.flatMap((e) => e.listings.flatMap((l) => l.holdings));
+  return holdings.length > 0 && holdings.every((h) => h.access === "ended");
 }
 
 /**

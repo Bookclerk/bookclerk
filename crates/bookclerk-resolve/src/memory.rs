@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::identifiers::IdentifierKey;
-use crate::kinds::Level;
+use crate::kinds::{HoldingAccess, Level};
 use crate::listing::{Credit, Holder, HoldingDraft, Listing, ListingKey, SeriesEntry};
 use crate::model::{
     Conflict, EditionIdentifierRow, EditionRow, ExpressionRow, HoldingRow, LinkReason, ListingRow,
@@ -403,7 +403,23 @@ impl MemoryCatalog {
             if plan.holding_is_new == self.holdings.contains_key(&holding_key) {
                 return fail(format!("holding {holding_key:?} newness is wrong"));
             }
-            self.holdings.insert(holding_key, holding.clone());
+            // As the store's update does: a write that reports no access
+            // (not a scan) keeps the stored terms, and a new holding without
+            // access is available.
+            let stored = self.holdings.get(&holding_key);
+            let row = match (holding.access, stored) {
+                (None, Some(stored)) => HoldingRow {
+                    entitlement: stored.entitlement,
+                    access: stored.access,
+                    ..holding.clone()
+                },
+                (None, None) => HoldingRow {
+                    access: Some(HoldingAccess::Available),
+                    ..holding.clone()
+                },
+                (Some(_), _) => holding.clone(),
+            };
+            self.holdings.insert(holding_key, row);
         } else if plan.holding_is_new || plan.holding_changed {
             return fail(String::from(
                 "a plan without a holding marks one new or changed",

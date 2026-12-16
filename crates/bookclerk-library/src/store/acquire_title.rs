@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use bookclerk_resolve::HoldingAccess;
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
@@ -56,6 +57,9 @@ pub struct AcquireTitle {
     /// The holding account's id at that store; empty for a branch's node
     /// holding ([`LibraryStore::title_of_holding`]).
     pub account_id: String,
+    /// Whether the holder can download the title now; a run never queues a
+    /// download of an [`HoldingAccess::Ended`] holding.
+    pub access: HoldingAccess,
     /// Lower-cased marketplace (empty for a store with one).
     pub marketplace: String,
     /// The store's own product id: what its download and fetch APIs take.
@@ -127,6 +131,13 @@ pub struct AcquireTitlePage {
 }
 
 impl AcquireTitle {
+    /// True while the holder can download the title: its store has not
+    /// ended the holder's access.
+    #[must_use]
+    pub fn downloadable(&self) -> bool {
+        self.access != HoldingAccess::Ended
+    }
+
     /// True when this title's holding set the edition's audio state: the
     /// one whose writes change it once acquired.
     #[must_use]
@@ -901,7 +912,11 @@ impl TitleRows {
             }
             _ => "book",
         };
+        // An unknown stored access reads as available, as a store that
+        // never reports access does.
+        let access = HoldingAccess::parse(&holding.access).unwrap_or(HoldingAccess::Available);
         Some(AcquireTitle {
+            access,
             holding_id: holding.id,
             edition_id: listing.edition_id,
             listing_id: listing.id,

@@ -1802,6 +1802,8 @@ impl EventsManifest {
 /// resolver in the same batch as the listing they describe, and
 /// `holding_removed` in the batch that deletes the holding (a scan no
 /// longer lists it, or its account was revoked or remapped).
+/// `holding_access_changed` is written by the resolver when the store
+/// starts or ends a holder's access to a listing it still holds.
 /// `edition_acquire_changed` is written with an edition's acquire state
 /// when it moves to anything other than acquired (queued, in progress,
 /// failed); becoming acquired publishes `book_acquired` instead.
@@ -1814,13 +1816,14 @@ impl EventsManifest {
 /// session closes or progress is set outright, and `playback_finished`
 /// when a listener reaches the end of an edition. Plugins consume these
 /// types but cannot declare them under `[[events.producers]]`.
-pub const HOST_EVENT_TYPES: [&str; 12] = [
+pub const HOST_EVENT_TYPES: [&str; 13] = [
     "book_acquired",
     "edition_acquire_changed",
     "edition_linked",
     "edition_updated",
     "holding_added",
     "holding_removed",
+    "holding_access_changed",
     "ingest_batch_finished",
     "wishlist_changed",
     "listening_synced",
