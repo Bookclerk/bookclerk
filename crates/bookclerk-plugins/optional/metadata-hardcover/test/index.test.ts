@@ -59,9 +59,15 @@ class Entrypoint {
 }
 
 mock.module("@bookclerk/plugin-sdk/workerd", {
-  namedExports: { BookclerkEntrypoint: Entrypoint, MetadataEntrypoint: Entrypoint, PluginError },
+  namedExports: {
+    BookclerkEntrypoint: Entrypoint,
+    MetadataEntrypoint: Entrypoint,
+    StorefrontEntrypoint: Entrypoint,
+    PluginError,
+  },
 });
-const { Metadata, default: Plugin } = await import("../src/index.ts");
+const { Metadata, Storefront, default: Plugin } = await import("../src/index.ts");
+const { encodeCredentials } = await import("../src/signin.ts");
 const { VERSION } = await import("../src/version.ts");
 
 /** Requests the stubbed global `fetch` saw. */
@@ -73,12 +79,39 @@ globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
   return Promise.resolve().then(reply);
 };
 
-const metadata = new Metadata({} as never, { CONFIG: {}, SECRETS: { api_key: "test-token-123" } });
+const metadata = new Metadata({} as never, {
+  CONFIG: { lookup_account: undefined },
+  SECRETS: {},
+  OAUTH: {},
+});
+
+/** The credential the host hands over for a linked account. */
+const credential = {
+  accountId: "42",
+  credentials: encodeCredentials({
+    accessToken: "test-token-123",
+    refreshToken: "refresh-token-1",
+    expiresAtMs: Date.now() + 3_600_000,
+    clientId: "client-1",
+  }),
+  refreshKeptElsewhere: true,
+};
+
+/** No linked account. */
+const none = { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false };
 
 test("describe names the plugin", async () => {
-  assert.deepEqual(await new Plugin({} as never, { CONFIG: {}, SECRETS: {} }).describe(), {
-    displayName: "Hardcover",
-  });
+  assert.deepEqual(
+    await new Plugin({} as never, {
+      CONFIG: { lookup_account: undefined },
+      SECRETS: {},
+      OAUTH: {},
+    }).describe(),
+    {
+      displayName: "Hardcover",
+      portalAuthMode: "oauth",
+    },
+  );
 });
 
 test("the version matches plugin.toml", () => {
@@ -86,43 +119,42 @@ test("the version matches plugin.toml", () => {
   assert.match(manifest, new RegExp(`^version = "${VERSION.replace(/\./g, "\\.")}"$`, "m"));
 });
 
-test("health answers without a request and names a missing key", async () => {
+test("health answers without a request", async () => {
   seen.length = 0;
   assert.deepEqual(await metadata.health(), { ok: true, detail: "" });
-  const keyless = new Metadata({} as never, { CONFIG: {}, SECRETS: {} });
-  const health = await keyless.health();
-  assert.equal(health.ok, true);
-  assert.match(health.detail, /api_key/);
-  const ungranted = new Metadata({} as never, { CONFIG: {} } as never);
-  assert.match((await ungranted.health()).detail, /api_key/);
   assert.equal(seen.length, 0);
 });
 
-test("lookup and search go through global fetch with the API key", async () => {
+test("lookup and search go through global fetch with the linked account's token", async () => {
   seen.length = 0;
   assert.deepEqual(
-    await metadata.lookup({ identifiers: [{ scheme: "isbn", value: "9780547928227" }] }),
+    await metadata.lookup({
+      identifiers: [{ scheme: "isbn", value: "9780547928227" }],
+      credential,
+    } as never),
     [],
   );
   reply = () => new Response(JSON.stringify({ data: { search: null } }));
-  assert.deepEqual(await metadata.search({ title: "Dune" }), []);
+  assert.deepEqual(await metadata.search({ title: "Dune", credential } as never), []);
   assert.equal(seen.length, 2);
   assert.equal(seen[0]?.auth, "Bearer test-token-123");
 });
 
 test("provider failures become PluginErrors with the same code", async () => {
-  await assert.rejects(metadata.search({ title: " " }), (err: unknown) => {
+  await assert.rejects(metadata.search({ title: " ", credential } as never), (err: unknown) => {
     assert.ok(err instanceof PluginError);
     assert.equal(err.code, "invalid_params");
     assert.equal(err.details, "");
     return true;
   });
-  const keyless = new Metadata({} as never, { CONFIG: {}, SECRETS: {} });
-  await assert.rejects(keyless.search({ title: "Dune" }), (err: unknown) => {
-    assert.ok(err instanceof PluginError);
-    assert.equal(err.code, "unauthorized");
-    return true;
-  });
+  await assert.rejects(
+    metadata.search({ title: "Dune", credential: none } as never),
+    (err: unknown) => {
+      assert.ok(err instanceof PluginError);
+      assert.equal(err.code, "unauthorized");
+      return true;
+    },
+  );
 });
 
 test("editions goes through global fetch and carries Retry-After on 429", async () => {
@@ -132,7 +164,8 @@ test("editions goes through global fetch and carries Retry-After on 429", async 
     await metadata.editions({
       identifiers: [{ scheme: "isbn", value: "9780593135204" }],
       mediaKinds: ["audio"],
-    }),
+      credential,
+    } as never),
     { groups: [] },
   );
   assert.equal(seen.length, 1);
@@ -141,7 +174,8 @@ test("editions goes through global fetch and carries Retry-After on 429", async 
     metadata.editions({
       identifiers: [{ scheme: "isbn", value: "9780593135204" }],
       mediaKinds: [],
-    }),
+      credential,
+    } as never),
     (err: unknown) => {
       assert.ok(err instanceof PluginError);
       assert.equal(err.code, "rate_limited");
@@ -163,5 +197,55 @@ test("other errors pass through unchanged", async () => {
         },
       },
     }) as unknown as Response;
-  await assert.rejects(metadata.search({ title: "Dune" }), RangeError);
+  await assert.rejects(metadata.search({ title: "Dune", credential } as never), RangeError);
+});
+
+test("the storefront scans nothing and refreshes only near expiry", async () => {
+  const storefront = new Storefront({} as never, {
+    CONFIG: { lookup_account: undefined },
+    SECRETS: {},
+    OAUTH: {},
+  });
+  assert.deepEqual(await storefront.scan({} as never), {
+    books: [],
+    removed: [],
+    nextCursor: "",
+    syncToken: "",
+    complete: true,
+    storePages: 0,
+  });
+  seen.length = 0;
+  const fresh = await storefront.refreshCredentials({
+    accountId: "42",
+    credentials: credential.credentials,
+    refreshWithinMs: 60_000,
+  } as never);
+  assert.equal(fresh.refreshedCredentials, undefined);
+  assert.equal(seen.length, 0);
+  reply = () =>
+    new Response(
+      JSON.stringify({
+        access_token: "new-access-1",
+        refresh_token: "new-refresh-1",
+        token_type: "Bearer",
+        expires_in: 604800,
+      }),
+    );
+  const renewed = await storefront.refreshCredentials({
+    accountId: "42",
+    credentials: credential.credentials,
+    refreshWithinMs: 7_200_000,
+  } as never);
+  assert.ok(renewed.refreshedCredentials instanceof Uint8Array);
+  assert.equal(seen[0]?.url, "https://api.hardcover.app/oauth2/token");
+  await assert.rejects(
+    storefront.refreshCredentials({
+      accountId: "42",
+      credentials: new Uint8Array(),
+      refreshWithinMs: 0,
+    } as never),
+    (err: unknown) => err instanceof PluginError && err.code === "unauthorized",
+  );
+  const page = await storefront.loginRequest({ sessionId: "unknown", target: "/x" } as never);
+  assert.equal(page.status, 404);
 });

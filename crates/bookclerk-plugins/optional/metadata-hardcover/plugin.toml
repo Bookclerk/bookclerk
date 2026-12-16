@@ -3,26 +3,22 @@ id = "hardcover"
 name = "Hardcover"
 version = "0.1.0"
 runtime = "workerd"
-entrypoints = ["metadata"]
-
-[media]
-works = ["book"]
-# Hardcover lists a book's print, ebook and audiobook editions.
-lists = ["print", "ebook", "audio"]
+entrypoints = [
+    "metadata",
+    "storefront",
+]
+credentials = "single_keeper"
 
 [workerd]
 compatibility_date = "2026-08-01"
-compatibility_flags = []
 main_module = "index.js"
 modules_dir = "modules"
 entrypoint = "default"
 
 [workerd.limits]
 cpu_ms = 10000
-# One GraphQL request per call.
-subrequests = 2
+subrequests = 310
 
-# Emitted from `src/` by `npm run build`; CI fails when they drift.
 [[modules]]
 name = "index.js"
 path = "index.js"
@@ -39,25 +35,60 @@ path = "hardcover.js"
 type = "js"
 
 [[modules]]
+name = "link.js"
+path = "link.js"
+type = "js"
+
+[[modules]]
+name = "signin.js"
+path = "signin.js"
+type = "js"
+
+[[modules]]
 name = "version.js"
 path = "version.js"
 type = "js"
 
-[capabilities.network]
-mode = "outbound"
-# Covers are linked, not fetched, so only the API host is needed.
-domains = ["api.hardcover.app"]
-
-[capabilities.network.own_user_agent]
-hosts = ["api.hardcover.app"]
-reason = "Hardcover asks API clients to describe themselves in the User-Agent, so the plugin sends its own name and version."
-
 [vars]
+
+[[settings]]
+key = "lookup_account"
+label = "Lookup account"
+type = "account"
+description = "The linked Hardcover account lookups run as. Link one from Accounts first; lookups spend part of its daily Hardcover allowance."
 
 [secrets]
 
-[[settings]]
-key = "api_key"
-label = "API key"
-type = "secret"
-description = "A Hardcover API token, from hardcover.app under Account, then API Access. Lookups run as that Hardcover account and spend its rate limit."
+[oauth]
+
+[media]
+works = ["book"]
+lists = [
+    "print",
+    "ebook",
+    "audio",
+]
+
+[metadata]
+account = "lookup"
+units_per_day = 5000
+daily_share_percent = 40
+
+[metadata.call_units]
+lookup = 2
+search = 1
+editions = 1
+
+[capabilities.network]
+mode = "outbound"
+domains = [
+    "api.hardcover.app",
+    "link.bookclerk.app",
+]
+
+[capabilities.network.own_user_agent]
+hosts = [
+    "api.hardcover.app",
+    "link.bookclerk.app",
+]
+reason = "Hardcover asks API clients to describe themselves in the User-Agent, so the plugin sends its own name and version."

@@ -18,6 +18,9 @@ import {
 } from "../src/client.ts";
 import { GRAPHQL_URL, ProviderFailure } from "../src/hardcover.ts";
 
+/** The credential a provider without a lookup account receives. */
+const NO_ACCOUNT = { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false };
+
 /** One request the scripted `fetch` saw. */
 interface Seen {
   /** Requested URL. */
@@ -36,12 +39,12 @@ interface Seen {
  * Client options whose `fetch` answers with `reply` and records each call.
  *
  * @param reply - Builds the response, or throws to simulate a network error.
- * @param apiKey - The `api_key` setting.
+ * @param accessToken - The linked account's access token.
  * @returns The options and the list of requests seen.
  */
 function scripted(
   reply: () => Response,
-  apiKey: string | undefined = "Bearer test-token-123",
+  accessToken: string | undefined = "test-token-123",
 ): { options: ClientOptions; seen: Seen[] } {
   const seen: Seen[] = [];
   const fetch: Fetch = (url, init) => {
@@ -54,7 +57,7 @@ function scripted(
     });
     return Promise.resolve().then(reply);
   };
-  return { options: { fetch, version: "0.1.0", apiKey }, seen };
+  return { options: { fetch, version: "0.1.0", accessToken }, seen };
 }
 
 /**
@@ -96,6 +99,7 @@ async function rejectsWith(
 test("lookup posts one authenticated GraphQL request", async () => {
   const { options, seen } = scripted(fixtureReply("lookup.json"));
   const records = await lookup(options, {
+    credential: NO_ACCOUNT,
     identifiers: [{ scheme: "isbn", value: "9780593135204" }],
   });
   assert.equal(records.length, 2);
@@ -113,6 +117,7 @@ test("lookup posts one authenticated GraphQL request", async () => {
 test("lookup without a served identifier makes no request", async () => {
   const { options, seen } = scripted(fixtureReply("lookup.json"));
   const records = await lookup(options, {
+    credential: NO_ACCOUNT,
     identifiers: [{ scheme: "openLibraryWork", value: "OL1W" }],
   });
   assert.deepEqual(records, []);
@@ -121,12 +126,13 @@ test("lookup without a served identifier makes no request", async () => {
 
 test("search and editions each make one request", async () => {
   const s = scripted(fixtureReply("search.json"));
-  const hits = await search(s.options, { title: "Project Hail Mary" });
+  const hits = await search(s.options, { credential: NO_ACCOUNT, title: "Project Hail Mary" });
   assert.equal(hits.length, 2);
   assert.equal(s.seen.length, 1);
 
   const e = scripted(fixtureReply("placement.json"));
   const placed = await editions(e.options, {
+    credential: NO_ACCOUNT,
     identifiers: [{ scheme: "isbn", value: "9780593135204" }],
     mediaKinds: ["audio"],
   });
@@ -136,6 +142,7 @@ test("search and editions each make one request", async () => {
   const none = scripted(fixtureReply("placement.json"));
   assert.deepEqual(
     await editions(none.options, {
+      credential: NO_ACCOUNT,
       identifiers: [{ scheme: "openLibraryWork", value: "OL1W" }],
       mediaKinds: [],
     }),
@@ -144,12 +151,15 @@ test("search and editions each make one request", async () => {
   assert.equal(none.seen.length, 0);
 });
 
-test("a missing API key fails before any request", async () => {
+test("a missing linked account fails before any request", async () => {
   const { options, seen } = scripted(fixtureReply("lookup.json"), "");
   await rejectsWith(
-    lookup(options, { identifiers: [{ scheme: "isbn", value: "9780593135204" }] }),
+    lookup(options, {
+      credential: NO_ACCOUNT,
+      identifiers: [{ scheme: "isbn", value: "9780593135204" }],
+    }),
     "unauthorized",
-    /api_key/,
+    /linked account/,
   );
   assert.equal(seen.length, 0);
 });

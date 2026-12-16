@@ -1,0 +1,8 @@
+{
+  "session": "AbCdEfGhIjKlMnOpQrStUv",
+  "state": "other-state-value-1",
+  "startUrl": "https://evil.example/v1/start",
+  "clientId": "client 1",
+  "redirectUri": "https://link.bookclerk.app/v1/hardcover",
+  "issuer": "https://api.hardcover.app"
+}

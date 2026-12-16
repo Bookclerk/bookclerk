@@ -1,14 +1,38 @@
 /**
  * Hardcover metadata provider (workerd guest).
  *
- * Exports the `metadata` entrypoint `plugin.toml` declares. The work happens
- * in `client.ts` and `hardcover.ts`; this module only reads the API key and
- * adapts their typed failures to `PluginError`.
+ * Exports the `metadata` and `storefront` entrypoints `plugin.toml`
+ * declares. The storefront side only links a Hardcover account through the
+ * sign-in relay (`link.ts`) and keeps its sign-in fresh; lookups then run
+ * as the account the instance's `lookup_account` setting names, whose
+ * sealed sign-in the host hands over on each call. The work happens in
+ * `client.ts`, `hardcover.ts` and `link.ts`; this module adapts their typed
+ * failures to `PluginError`.
  */
-import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, } from "@bookclerk/plugin-sdk/workerd";
+import { BookclerkEntrypoint, MetadataEntrypoint, PluginError, StorefrontEntrypoint, } from "@bookclerk/plugin-sdk/workerd";
 import { editions, lookup, search } from "./client.js";
-import { MISSING_KEY, ProviderFailure, apiToken } from "./hardcover.js";
+import { NOT_LINKED, ProviderFailure } from "./hardcover.js";
+import { complete, refresh, request, start } from "./link.js";
+import { decodeCredentials, encodeCredentials } from "./signin.js";
 import { VERSION } from "./version.js";
+/** How the link reaches the network from the isolate. */
+const LINK = {
+    fetch: (url, init) => fetch(url, init),
+    version: VERSION,
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now: () => Date.now(),
+};
+/**
+ * The access token a call's credential carries.
+ *
+ * @param credential - The lookup account's sealed sign-in, from the host.
+ * @returns The token, or `undefined` when no account is linked.
+ */
+export function accessToken(credential) {
+    if (credential === undefined || credential.accountId === "")
+        return undefined;
+    return decodeCredentials(credential.credentials)?.accessToken;
+}
 /**
  * Runs `call`, turning a `ProviderFailure` into a `PluginError` with its code.
  *
@@ -31,27 +55,27 @@ async function guarded(call) {
 /** `metadata` entrypoint: lookups, title searches and edition placement against Hardcover. */
 export class Metadata extends MetadataEntrypoint {
     /**
-     * How this isolate reaches Hardcover.
+     * How one call reaches Hardcover.
      *
-     * @returns Client options from the granted settings.
+     * @param credential - The lookup account's sign-in, from the host.
+     * @returns Client options for the call.
      */
-    options() {
+    options(credential) {
         return {
             fetch: (url, init) => fetch(url, init),
             version: VERSION,
-            apiKey: this.env.SECRETS?.["api_key"],
+            accessToken: accessToken(credential),
         };
     }
     /**
-     * Reports ready without a request, so a probe never spends the key's
-     * rate budget. Without a usable API key the plugin is still up, and says
-     * so: every lookup then fails as unauthorized until the operator sets one.
+     * Reports ready without a request, so a probe never spends the account's
+     * rate budget. The host hands the linked account over on each lookup, so
+     * a lookup without one fails as unauthorized and says how to link one.
      *
-     * @returns Always ready; the detail names a missing key.
+     * @returns Always ready.
      */
     health() {
-        const ready = apiToken(this.env.SECRETS?.["api_key"]) !== undefined;
-        return Promise.resolve({ ok: true, detail: ready ? "" : MISSING_KEY });
+        return Promise.resolve({ ok: true, detail: "" });
     }
     /**
      * Records for the editions the given ISBNs and ASINs name.
@@ -60,7 +84,7 @@ export class Metadata extends MetadataEntrypoint {
      * @returns Matching records.
      */
     lookup(params) {
-        return guarded(() => lookup(this.options(), params));
+        return guarded(() => lookup(this.options(params.credential), params));
     }
     /**
      * Records whose title overlaps `params.title`.
@@ -69,7 +93,7 @@ export class Metadata extends MetadataEntrypoint {
      * @returns Matching records.
      */
     search(params) {
-        return guarded(() => search(this.options(), params));
+        return guarded(() => search(this.options(params.credential), params));
     }
     /**
      * For each asked ISBN or ASIN, its book's editions in the wanted carriers
@@ -79,17 +103,106 @@ export class Metadata extends MetadataEntrypoint {
      * @returns One group per identifier Hardcover could place.
      */
     editions(params) {
-        return guarded(() => editions(this.options(), params));
+        return guarded(() => editions(this.options(params.credential), params));
+    }
+}
+/**
+ * `storefront` entrypoint: links Hardcover accounts and keeps their sign-in
+ * fresh. It lists no books yet; a scan answers an empty, complete pass.
+ */
+export class Storefront extends StorefrontEntrypoint {
+    /**
+     * Registers a sign-in with the relay.
+     *
+     * @param params - The host's sign-in offer.
+     * @returns The session and the relay's confirm page.
+     */
+    loginStart(params) {
+        return guarded(() => start(LINK, { path: params.signIn.path, origin: params.signIn.origin }));
+    }
+    /**
+     * Answers the browser the relay sends back with the code.
+     *
+     * @param params - One browser request under the sign-in path.
+     * @returns A "you can close this tab" page, or 404.
+     */
+    loginRequest(params) {
+        const answer = request(params.sessionId, params.target);
+        return Promise.resolve({
+            status: answer.status,
+            headers: [
+                { name: "content-type", value: "text/html; charset=utf-8" },
+                { name: "cache-control", value: "no-store" },
+            ],
+            body: answer.body,
+        });
+    }
+    /**
+     * Waits for the code, trades it for tokens and names the account.
+     *
+     * @param params - The session `loginStart` returned.
+     * @returns The Hardcover account and its sealed sign-in.
+     */
+    loginComplete(params) {
+        return guarded(async () => {
+            const { me, credentials } = await complete(LINK, params.sessionId);
+            return {
+                account: {
+                    accountId: me.id,
+                    source: "hardcover",
+                    marketplace: "",
+                    ...(me.username === "" ? {} : { label: me.username }),
+                    // Nothing to scan yet: the account is for lookups.
+                    scanEnabled: false,
+                },
+                credentials: encodeCredentials(credentials),
+            };
+        });
+    }
+    /**
+     * Renews the sign-in when it expires within the asked window.
+     *
+     * @param params - The account's sign-in and the window.
+     * @returns The renewed sign-in, if any, and when it expires.
+     */
+    refreshCredentials(params) {
+        return guarded(async () => {
+            const stored = decodeCredentials(params.credentials);
+            if (stored === undefined)
+                throw new ProviderFailure("unauthorized", NOT_LINKED);
+            const renewed = await refresh(LINK, stored, Number(params.refreshWithinMs));
+            const now = renewed ?? stored;
+            return {
+                ...(renewed === undefined ? {} : { refreshedCredentials: encodeCredentials(renewed) }),
+                validUntilUnixMs: now.expiresAtMs,
+            };
+        });
+    }
+    /**
+     * An empty, complete pass: the account lists no books yet.
+     *
+     * @param _params - The account and paging fields (unused).
+     * @returns No books.
+     */
+    scan(_params) {
+        return Promise.resolve({
+            books: [],
+            removed: [],
+            nextCursor: "",
+            syncToken: "",
+            complete: true,
+            storePages: 0,
+        });
     }
 }
 /** Identity the host merges over `plugin.toml`. */
 export default class HardcoverPlugin extends BookclerkEntrypoint {
     /**
-     * Describes the plugin.
+     * Describes the plugin: it links accounts through the browser.
      *
-     * @returns Display name.
+     * @returns Display name and sign-in mode.
      */
     async describe() {
-        return { displayName: "Hardcover" };
+        return { displayName: "Hardcover", portalAuthMode: "oauth" };
     }
 }

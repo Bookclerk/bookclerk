@@ -4,7 +4,10 @@
  * decision 6).
  *
  * Each seed in `fuzz/lookup_response/`, `fuzz/search_response/` and
- * `fuzz/placement_response/` is replayed, then seeded mutations of the seeds
+ * `fuzz/placement_response/`, and in the sign-in corpora
+ * (`fuzz/relay_session/`, `fuzz/callback_target/`, `fuzz/pickup_message/`,
+ * `fuzz/token_reply/`, `fuzz/credentials/` and `fuzz/me_response/`), is
+ * replayed, then seeded mutations of the seeds
  * (edits to the parsed JSON tree and to its text) are checked against an
  * independent oracle: what a record or group may contain, read from the
  * input and the ABI's rules rather than from the mapping code. `FUZZ_SEED`
@@ -38,6 +41,20 @@ import {
   recordsFromLookup,
   recordsFromSearch,
 } from "../src/hardcover.ts";
+import {
+  ISSUER,
+  RELAY_ORIGIN,
+  decodeCredentials,
+  encodeCredentials,
+  parseCallbackTarget,
+  parseMe,
+  parsePickupMessage,
+  parseRelaySession,
+  parseTokenReply,
+} from "../src/signin.ts";
+
+/** The credential a provider without a lookup account receives. */
+const NO_ACCOUNT = { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false };
 
 /** PRNG seed for this run. */
 const SEED = Number(process.env["FUZZ_SEED"] ?? 0x5eed);
@@ -459,6 +476,7 @@ function refused(body: unknown): boolean {
 
 /** The lookup plan the corpus is mapped under. */
 const LOOKUP = planLookup({
+  credential: NO_ACCOUNT,
   identifiers: [
     { scheme: "isbn", value: "9780593135204" },
     { scheme: "asin", value: "B08G9PRS1K", marketplace: "us" },
@@ -488,7 +506,7 @@ function checkLookup(body: unknown): void {
 }
 
 /** The search plan the corpus is mapped under. */
-const SEARCH = planSearch({ title: "Project Hail Mary", limit: 5 });
+const SEARCH = planSearch({ credential: NO_ACCOUNT, title: "Project Hail Mary", limit: 5 });
 
 /**
  * Checks a search answer against the oracle.
@@ -514,6 +532,7 @@ function checkSearch(body: unknown): void {
 
 /** The `editions` request the corpus is mapped under. */
 const EDITIONS: MetadataEditionsParams = {
+  credential: NO_ACCOUNT,
   identifiers: [
     { scheme: "isbn", value: "0593135202" },
     { scheme: "isbn", value: "9780593135204" },
@@ -615,6 +634,165 @@ function fuzz(dir: string, check: (body: unknown) => void, salt: number): void {
   });
 }
 
+/** What a token, code or id may be, restated for the oracle. */
+const TOKEN = /^[!-~]{1,4096}$/;
+
+/**
+ * The origin of `text` as a URL, or `undefined`.
+ *
+ * @param text - Candidate.
+ * @returns The origin.
+ */
+function originOf(text: unknown): string | undefined {
+  if (typeof text !== "string") return undefined;
+  try {
+    return new URL(text).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Checks a relay registration answer: an accepted session repeats the
+ * body, its `state` is its id, and every URL it follows is on the relay.
+ *
+ * @param body - Parsed body.
+ */
+function checkRelaySession(body: unknown): void {
+  for (const pickup of [false, true]) {
+    const session = parseRelaySession(body, pickup);
+    if (session === undefined) continue;
+    const raw = body as Record<string, unknown>;
+    assert.equal(session.session, raw["session"]);
+    assert.equal(raw["state"], session.session, "state is not the session id");
+    assert.equal(raw["issuer"], ISSUER);
+    assert.equal(session.redirectUri, `${RELAY_ORIGIN}/v1/hardcover`);
+    assert.equal(session.startUrl, raw["startUrl"]);
+    assert.equal(originOf(session.startUrl), RELAY_ORIGIN, "start URL off the relay");
+    assert.match(session.clientId, TOKEN);
+    assert.equal(session.pickup !== undefined, pickup);
+    if (session.pickup !== undefined) {
+      assert.equal(session.pickup.url, raw["pickupUrl"]);
+      assert.equal(originOf(session.pickup.url), RELAY_ORIGIN, "pickup URL off the relay");
+      assert.match(session.pickup.secret, TOKEN);
+    }
+  }
+}
+
+/**
+ * Checks a redirect-mode callback: an accepted one is this session's
+ * callback path, carries its state, and a code names Hardcover as issuer.
+ *
+ * @param body - Parsed `{target, path, state}`.
+ */
+function checkCallbackTarget(body: unknown): void {
+  if (typeof body !== "object" || body === null) return;
+  const { target, path, state } = body as Record<string, unknown>;
+  if (typeof target !== "string" || typeof path !== "string" || typeof state !== "string") return;
+  const callback = parseCallbackTarget(target, path, state);
+  if (callback === undefined) return;
+  assert.ok(target.startsWith(`${path}/callback?`), "callback for another path");
+  const query = new URLSearchParams(target.slice(target.indexOf("?") + 1));
+  assert.equal(query.get("state"), state, "callback for another state");
+  if (callback.kind === "error") {
+    assert.equal(callback.error, query.get("error"));
+  } else {
+    assert.equal(query.get("error"), null);
+    assert.equal(query.get("iss"), ISSUER, "code from another issuer");
+    assert.equal(callback.code, query.get("code"));
+  }
+  const tokenLike = callback.kind === "error" ? callback.error : callback.code;
+  assert.match(tokenLike, TOKEN);
+}
+
+/**
+ * Checks an opened pickup message: a code names Hardcover as issuer.
+ *
+ * @param body - Parsed body.
+ */
+function checkPickupMessage(body: unknown): void {
+  const callback = parsePickupMessage(body);
+  if (callback === undefined) return;
+  const raw = body as Record<string, unknown>;
+  if (callback.kind === "error") {
+    assert.equal(callback.error, raw["error"]);
+  } else {
+    assert.ok(!("error" in raw));
+    assert.equal(raw["iss"], ISSUER, "code from another issuer");
+    assert.equal(callback.code, raw["code"]);
+  }
+}
+
+/** The clock the token oracle reads. */
+const NOW_MS = 1_765_000_000_000;
+
+/**
+ * Checks a token answer: an accepted one is a bearer token that has not
+ * expired, lives at most a year, and keeps the old refresh token only when
+ * Hardcover sent none.
+ *
+ * @param body - Parsed body.
+ */
+function checkTokenReply(body: unknown): void {
+  for (const previous of [undefined, "refresh-old"]) {
+    const creds = parseTokenReply(body, "client-1", NOW_MS, previous);
+    if (creds === undefined) continue;
+    const raw = body as Record<string, unknown>;
+    assert.equal(String(raw["token_type"]).toLowerCase(), "bearer");
+    assert.equal(creds.accessToken, raw["access_token"]);
+    assert.equal(creds.refreshToken, raw["refresh_token"] ?? previous);
+    assert.match(creds.accessToken, TOKEN);
+    assert.match(creds.refreshToken, TOKEN);
+    assert.equal(creds.clientId, "client-1");
+    assert.ok(typeof raw["expires_in"] === "number" && raw["expires_in"] > 0);
+    assert.ok(creds.expiresAtMs > NOW_MS - 1000 && Number.isSafeInteger(creds.expiresAtMs));
+    assert.ok(creds.expiresAtMs <= NOW_MS + 366 * 24 * 3600 * 1000, "lifetime over a year");
+  }
+}
+
+/**
+ * Checks the credential blob: an accepted one is version 1, repeats its
+ * fields, and survives a round trip.
+ *
+ * @param body - Parsed body.
+ */
+function checkCredentials(body: unknown): void {
+  const bytes = new TextEncoder().encode(JSON.stringify(body) ?? "null");
+  const creds = decodeCredentials(bytes);
+  if (creds === undefined) return;
+  const raw = body as Record<string, unknown>;
+  assert.equal(raw["v"], 1);
+  for (const field of ["accessToken", "refreshToken", "clientId"] as const) {
+    assert.equal(creds[field], raw[field]);
+    assert.match(creds[field], TOKEN);
+  }
+  assert.equal(creds.expiresAtMs, raw["expiresAtMs"]);
+  assert.deepEqual(decodeCredentials(encodeCredentials(creds)), creds, "round trip changed it");
+}
+
+/**
+ * Checks a `me` answer: the account id is Hardcover's positive user id in
+ * decimal.
+ *
+ * @param body - Parsed body.
+ */
+function checkMe(body: unknown): void {
+  const me = parseMe(body);
+  if (me === undefined) return;
+  assert.match(me.id, /^[1-9]\d*$/);
+  const data = (body as { data: { me: unknown } }).data.me;
+  const first = (Array.isArray(data) ? data[0] : data) as Record<string, unknown>;
+  assert.equal(me.id, String(first["id"]));
+  assert.ok(me.username === "" || me.username === first["username"]);
+  assert.ok(me.username.length <= 256);
+}
+
 fuzz("lookup_response", checkLookup, 0x11);
 fuzz("search_response", checkSearch, 0x22);
 fuzz("placement_response", checkPlacement, 0x33);
+fuzz("relay_session", checkRelaySession, 0x44);
+fuzz("callback_target", checkCallbackTarget, 0x55);
+fuzz("pickup_message", checkPickupMessage, 0x66);
+fuzz("token_reply", checkTokenReply, 0x77);
+fuzz("credentials", checkCredentials, 0x88);
+fuzz("me_response", checkMe, 0x99);

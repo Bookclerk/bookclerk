@@ -3258,6 +3258,22 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   per role, lists stay within their caps, and every string is non-empty,
   trimmed, well-formed UTF-16 and within its cap. Groups pass the host's
   own `editions` checks and name no work identifier.
+- **Hardcover sign-in** (`parseRelaySession`, `parseCallbackTarget`,
+  `parsePickupMessage`, `parseTokenReply`, `decodeCredentials` and
+  `parseMe` in
+  `crates/bookclerk-plugins/optional/metadata-hardcover/src/signin.ts`).
+  Corpora `fuzz/relay_session/`, `fuzz/callback_target/`,
+  `fuzz/pickup_message/`, `fuzz/token_reply/`, `fuzz/credentials/` and
+  `fuzz/me_response/`. Oracle: an accepted relay session repeats the body,
+  its `state` is its session id, and its start and pickup URLs are on
+  `link.bookclerk.app`; an accepted callback is this session's callback
+  path with its `state`, and a code names `https://api.hardcover.app` as
+  issuer (in the query or the opened pickup); an accepted token reply is a
+  `Bearer` token with a positive lifetime of at most a year and keeps the
+  old refresh token only when none was sent; an accepted credential blob
+  is version 1, repeats its fields and survives a round trip; and an
+  account id is Hardcover's positive user id in decimal. `test/link.test.ts`
+  also checks that a sealed pickup opens only with the right key.
 
 ### Wikipedia guest
 

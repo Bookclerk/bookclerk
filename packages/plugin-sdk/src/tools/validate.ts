@@ -79,7 +79,7 @@ export type Manifest = {
     /** Percent of the daily units the host spends on lookups (1 to 100, default 40). */
     daily_share_percent?: number;
     /** Units one call costs, per method (0 to 1000, default 1). */
-    call_units?: Partial<Record<"lookup" | "search" | "chapters" | "editions" | "passages", number>>;
+    call_units?: Partial<Record<"lookup" | "search" | "chapters" | "editions", number>>;
   };
   /**
    * `[metadata_files]` — the metadata file dialects a `metadataFiles` plugin
@@ -2102,7 +2102,7 @@ function validateMedia(m: Manifest): void {
 }
 
 /** Methods `[metadata.call_units]` prices, in check order. */
-const METADATA_CALL_METHODS = ["lookup", "search", "chapters", "editions", "passages"] as const;
+const METADATA_CALL_METHODS = ["lookup", "search", "chapters", "editions"] as const;
 
 /**
  * True when `raw` is a whole number from `min` to `max`.
@@ -2174,7 +2174,9 @@ function validateMetadata(m: Manifest): void {
     for (const method of METADATA_CALL_METHODS) {
       const raw: unknown = metadata.call_units[method];
       if (raw !== undefined && !wholeInRange(raw, 0, 1000)) {
-        throw new Error(`plugin.toml: \`[metadata.call_units].${method}\` must be between 0 and 1000`);
+        throw new Error(
+          `plugin.toml: \`[metadata.call_units].${method}\` must be between 0 and 1000`,
+        );
       }
     }
   }

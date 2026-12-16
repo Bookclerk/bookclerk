@@ -2,13 +2,24 @@
 
 A `metadata` plugin (id `hardcover`) that answers book lookups, title
 searches and edition placement from [Hardcover](https://hardcover.app). It
-runs in `workerd` and reaches only `api.hardcover.app`.
+runs in `workerd` and reaches only `api.hardcover.app` and the Bookclerk
+sign-in relay, `link.bookclerk.app`.
 
-Hardcover's API needs a token, and every request runs as the Hardcover
-account that owns it. Set the `api_key` setting to a token from
-hardcover.app (Account, then API Access); a pasted "Bearer" prefix is
-fine. Without one the plugin stays up and its health check says so, and
-every call fails as unauthorized.
+Hardcover's API runs every request as a Hardcover account, so the plugin
+also has a `storefront` entrypoint that links one. An administrator links
+an account from Accounts, which signs in through the relay with OAuth and
+PKCE (see the [sign-in relay ADR](../../../../docs/adr/sign-in-relay.md)),
+then picks it in the plugin's **Lookup account** setting. The host hands
+that account's sign-in to each metadata call, refreshes it ahead of
+expiry, and stores Hardcover's rotated refresh token. Linking asks for
+`read:catalog`, `read:me` and `offline_access` only. Without a lookup
+account the plugin stays up and every call fails as unauthorized.
+
+Hardcover allows 5,000 query units a day per account. The manifest's
+`[metadata]` table spends at most 40% of them on lookups (2 units for a
+lookup, 1 for a search or an edition placement), so the rest stays free
+for the person's own use; the host refuses calls past the share as rate
+limited until the next UTC midnight.
 
 - `lookup` takes ISBNs and ASINs (Open Library ids are ignored) and makes
   one GraphQL request for the editions they name, each with its book. The

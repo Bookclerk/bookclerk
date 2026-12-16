@@ -9,7 +9,12 @@ import type { BookclerkEnv } from "@bookclerk/plugin-sdk/workerd";
  */
 export interface Env extends BookclerkEnv {
   /** `[[settings]]` values (defaults merged with the instance document) decoded from the granted config payload. */
-  CONFIG: Record<string, unknown>;
+  CONFIG: {
+    lookup_account: string | undefined;
+    [key: string]: unknown;
+  };
   /** `[secrets]` values sealed by the operator (present only when granted). */
   SECRETS: Record<string, string>;
+  /** `[oauth]` loopback helper (surface reserved). */
+  OAUTH: unknown;
 }

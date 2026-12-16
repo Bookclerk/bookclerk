@@ -318,6 +318,42 @@ The host refuses a parsed record that states anything outside its row.
 See [Metadata file dialects](abi.md#metadata-file-dialects) for the
 methods and limits.
 
+### `[metadata]` (lookup accounts)
+
+A metadata provider whose service answers only signed-in requests can run
+its lookups as one account it links. The table is optional, and only a
+plugin with both the `metadata` and `storefront` entrypoints may carry it:
+the `storefront` entrypoint links the account (see
+[Lookup accounts](abi.md#lookup-accounts)).
+
+```toml
+[metadata]
+account = "lookup"          # calls carry the lookup account's credential
+units_per_day = 5000        # 1 to 10000000: the service's daily allowance
+daily_share_percent = 40    # 1 to 100, default 40: the part lookups may spend
+
+[metadata.call_units]       # 0 to 1000 each, default 1
+lookup = 2
+search = 1
+chapters = 1
+editions = 1
+```
+
+- `account = "lookup"` needs one `type = "account"` entry in
+  `[[settings]]`; the account it names is the one calls run as.
+- `units_per_day` is the allowance the service grants one account a day,
+  in the service's own units. It needs `account`. Leave it out for no
+  daily budget.
+- `daily_share_percent` is the part of that allowance Bookclerk's lookups
+  may spend, so the rest stays free for the person's own use of the
+  account. It needs `units_per_day`.
+- `[metadata.call_units]` says what one call of each method costs. It
+  needs `units_per_day`.
+
+Bookclerk counts the units per account per UTC day, and refuses a call
+that would go past the share as `rate_limited` until the next UTC
+midnight, without calling the plugin.
+
 ### `[notifier]` (notifiers)
 
 A plugin with the `notifier` entrypoint says what it sends to. The table
@@ -739,7 +775,7 @@ nothing per plugin.
 [[settings]]
 key = "bitrate"              # ^[a-z][a-z0-9_]{0,63}$, unique within the plugin
 label = "Bitrate"
-type = "enum"                # string | bool | integer | enum | secret | table
+type = "enum"                # string | bool | integer | enum | secret | account | table
 values = [{ id = "high", label = "High" }, { id = "normal", label = "Normal" }]
 default = "high"
 required = false
@@ -759,6 +795,10 @@ type = "secret"              # sealed in the database, delivered in SECRETS; no 
   as `env.CONFIG`, and sealed values as `env.SECRETS`.
 - `required = true` makes a spawn fail with an `error` observation when
   neither the document nor a default supplies the key.
+- An `account` entry holds the id of one of the plugin's own connected
+  accounts, or nothing. Settings offers the plugin's active accounts to
+  pick from. A plugin declares at most one, with no default; it names the
+  lookup account of a [`[metadata]`](#metadata-lookup-accounts) table.
 - `network = "fetch"` or `"tcp"` on a top-level `string` setting says its
   value names a server the plugin connects to. The value's destination
   appears on the consent form and is granted only once approved; see

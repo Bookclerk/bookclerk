@@ -80,8 +80,8 @@ export interface ClientOptions {
   fetch: Fetch;
   /** Plugin version, sent in `User-Agent`. */
   version: string;
-  /** The sealed `api_key` setting, when set. */
-  apiKey: string | undefined;
+  /** The linked account's access token, when the host handed one. */
+  accessToken: string | undefined;
 }
 
 /**
@@ -119,13 +119,13 @@ async function readJson(response: Response): Promise<unknown> {
  * @param options - How to reach Hardcover.
  * @param request - The query and its variables.
  * @returns The parsed body.
- * @throws {ProviderFailure} `unauthorized` without an API key or when
- *   Hardcover refuses it (HTTP 401 or 403), `rate_limited` on HTTP 429
+ * @throws {ProviderFailure} `unauthorized` without a linked account or when
+ *   Hardcover refuses its token (HTTP 401 or 403), `rate_limited` on HTTP 429
  *   (with its `Retry-After`), `unavailable` when the request fails, times
  *   out or gets another error status.
  */
 export async function post(options: ClientOptions, request: GraphqlRequest): Promise<unknown> {
-  const auth = authorization(options.apiKey);
+  const auth = authorization(options.accessToken);
   let response: Response;
   try {
     response = await options.fetch(GRAPHQL_URL, {
@@ -147,7 +147,7 @@ export async function post(options: ClientOptions, request: GraphqlRequest): Pro
     await response.body?.cancel();
     throw new ProviderFailure(
       "unauthorized",
-      `Hardcover refused the API key (HTTP ${response.status}); check the api_key setting`,
+      `Hardcover refused the sign-in (HTTP ${response.status}); link the account again from Accounts`,
     );
   }
   if (response.status === 429) {

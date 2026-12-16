@@ -38,6 +38,9 @@ import {
   userAgent,
 } from "../src/hardcover.ts";
 
+/** The credential a provider without a lookup account receives. */
+const NO_ACCOUNT = { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false };
+
 /**
  * Reads a fixture body.
  *
@@ -73,11 +76,10 @@ test("retryAfterMs reads seconds and dates and caps the wait", () => {
   assert.equal(retryAfterMs("soon", 0), undefined);
 });
 
-test("authorization accepts a bare or Bearer-prefixed token and refuses others", () => {
+test("authorization accepts a handed token and refuses others", () => {
   assert.equal(authorization("abcdefgh123"), "Bearer abcdefgh123");
-  assert.equal(authorization("  Bearer eyJhbGciOi.x.y  "), "Bearer eyJhbGciOi.x.y");
   for (const bad of [undefined, "", "   ", "short", "has space inside", "tök€n-not-ascii"]) {
-    throwsWith(() => authorization(bad), "unauthorized", /api_key/);
+    throwsWith(() => authorization(bad), "unauthorized", /linked account/);
   }
 });
 
@@ -159,6 +161,7 @@ test("formatKinds maps reading formats", () => {
 
 test("planLookup asks for ISBN and ASIN editions in one request", () => {
   const plan = planLookup({
+    credential: NO_ACCOUNT,
     identifiers: [
       { scheme: "isbn", value: "0-593-13520-2" },
       { scheme: "asin", value: "b08g9prs1k", marketplace: "us" },
@@ -180,30 +183,51 @@ test("planLookup asks for ISBN and ASIN editions in one request", () => {
 });
 
 test("planLookup leaves out a field with nothing to ask", () => {
-  const isbnOnly = planLookup({ identifiers: [{ scheme: "isbn", value: "9780593135204" }] });
+  const isbnOnly = planLookup({
+    credential: NO_ACCOUNT,
+    identifiers: [{ scheme: "isbn", value: "9780593135204" }],
+  });
   assert.doesNotMatch(isbnOnly.graphql?.query ?? "", /byAsin/);
   assert.equal(isbnOnly.limit, DEFAULT_LIMIT);
-  const asinOnly = planLookup({ identifiers: [{ scheme: "asin", value: "B08G9PRS1K" }] });
+  const asinOnly = planLookup({
+    credential: NO_ACCOUNT,
+    identifiers: [{ scheme: "asin", value: "B08G9PRS1K" }],
+  });
   assert.doesNotMatch(asinOnly.graphql?.query ?? "", /byIsbn/);
   assert.equal(asinOnly.asinMarketplaces.size, 0);
 });
 
 test("planLookup without a served identifier makes no request", () => {
-  const plan = planLookup({ identifiers: [{ scheme: "openLibraryEdition", value: "OL1M" }] });
+  const plan = planLookup({
+    credential: NO_ACCOUNT,
+    identifiers: [{ scheme: "openLibraryEdition", value: "OL1M" }],
+  });
   assert.equal(plan.graphql, undefined);
-  throwsWith(() => planLookup({ identifiers: [] }), "invalid_params", /identifier/);
+  throwsWith(
+    () => planLookup({ credential: NO_ACCOUNT, identifiers: [] }),
+    "invalid_params",
+    /identifier/,
+  );
 });
 
 test("planSearch searches title and author, and refuses a blank title", () => {
-  const plan = planSearch({ title: " Project Hail Mary ", author: "Andy Weir", limit: 2 });
+  const plan = planSearch({
+    credential: NO_ACCOUNT,
+    title: " Project Hail Mary ",
+    author: "Andy Weir",
+    limit: 2,
+  });
   assert.deepEqual(plan.graphql.variables, { query: "Project Hail Mary Andy Weir", perPage: 4 });
   assert.equal(plan.titleFilter, "project hail mary");
   assert.equal(plan.limit, 2);
-  assert.deepEqual(planSearch({ title: "Dune", limit: 20 }).graphql.variables, {
-    query: "Dune",
-    perPage: 25,
-  });
-  throwsWith(() => planSearch({ title: "  " }), "invalid_params", /title/);
+  assert.deepEqual(
+    planSearch({ credential: NO_ACCOUNT, title: "Dune", limit: 20 }).graphql.variables,
+    {
+      query: "Dune",
+      perPage: 25,
+    },
+  );
+  throwsWith(() => planSearch({ credential: NO_ACCOUNT, title: "  " }), "invalid_params", /title/);
 });
 
 test("planEditions keys asked identifiers by ISBN-13 or ASIN", () => {
@@ -211,6 +235,7 @@ test("planEditions keys asked identifiers by ISBN-13 or ASIN", () => {
   const b = { scheme: "isbn" as const, value: "9780593135204" };
   const c = { scheme: "asin" as const, value: "B08G9PRS1K" };
   const plan = planEditions({
+    credential: NO_ACCOUNT,
     identifiers: [a, b, c, { scheme: "openLibraryWork", value: "OL1W" }],
     mediaKinds: ["audio"],
   });
@@ -221,16 +246,27 @@ test("planEditions keys asked identifiers by ISBN-13 or ASIN", () => {
     asins: ["B08G9PRS1K"],
   });
   assert.equal(
-    planEditions({ identifiers: [{ scheme: "openLibraryWork", value: "OL1W" }], mediaKinds: [] })
-      .graphql,
+    planEditions({
+      credential: NO_ACCOUNT,
+      identifiers: [{ scheme: "openLibraryWork", value: "OL1W" }],
+      mediaKinds: [],
+    }).graphql,
     undefined,
   );
-  throwsWith(() => planEditions({ identifiers: [], mediaKinds: [] }), "invalid_params", /1 to/);
+  throwsWith(
+    () => planEditions({ credential: NO_ACCOUNT, identifiers: [], mediaKinds: [] }),
+    "invalid_params",
+    /1 to/,
+  );
   const many = Array.from({ length: MAX_EDITION_IDS + 1 }, (_, i) => ({
     scheme: "isbn" as const,
     value: String(9780000000000 + i),
   }));
-  throwsWith(() => planEditions({ identifiers: many, mediaKinds: [] }), "invalid_params", /1 to/);
+  throwsWith(
+    () => planEditions({ credential: NO_ACCOUNT, identifiers: many, mediaKinds: [] }),
+    "invalid_params",
+    /1 to/,
+  );
 });
 
 test("graphqlData reads data and turns errors into failures", () => {
@@ -262,6 +298,7 @@ test("graphqlData reads data and turns errors into failures", () => {
 
 test("recordsFromLookup maps editions with their book, ASIN matches first", () => {
   const plan = planLookup({
+    credential: NO_ACCOUNT,
     identifiers: [
       { scheme: "isbn", value: "9780593135204" },
       { scheme: "asin", value: "B08G9PRS1K", marketplace: "us" },
@@ -308,7 +345,10 @@ test("recordsFromLookup maps editions with their book, ASIN matches first", () =
 });
 
 test("recordsFromLookup reads series and falls back to edition authors", () => {
-  const plan = planLookup({ identifiers: [{ scheme: "isbn", value: "9780547928210" }] });
+  const plan = planLookup({
+    credential: NO_ACCOUNT,
+    identifiers: [{ scheme: "isbn", value: "9780547928210" }],
+  });
   const [record] = recordsFromLookup(fixture("lookup-series.json"), plan);
   assert.deepEqual(record?.seriesEntries, [
     { name: "The Lord of the Rings", position: "1", storeSeriesId: "437" },
@@ -402,7 +442,7 @@ test("editionIdentifiers prefers ISBN-13 and converts ISBN-10", () => {
 });
 
 test("recordsFromSearch keeps hits whose title overlaps the asked one", () => {
-  const plan = planSearch({ title: "Project Hail Mary", limit: 5 });
+  const plan = planSearch({ credential: NO_ACCOUNT, title: "Project Hail Mary", limit: 5 });
   const records = recordsFromSearch(fixture("search.json"), plan);
   assert.deepEqual(
     records.map((r) => r.title),
@@ -427,7 +467,7 @@ test("recordsFromSearch keeps hits whose title overlaps the asked one", () => {
 });
 
 test("recordsFromSearch tolerates empty and odd answers", () => {
-  const plan = planSearch({ title: "x" });
+  const plan = planSearch({ credential: NO_ACCOUNT, title: "x" });
   assert.deepEqual(recordsFromSearch({ data: { search: null } }, plan), []);
   assert.deepEqual(recordsFromSearch({ data: { search: { results: { hits: 5 } } } }, plan), []);
   throwsWith(
@@ -453,7 +493,11 @@ test("titlesOverlap matches either way, ignoring case", () => {
 
 test("groupsFromPlacement lists a book's editions per asked identifier", () => {
   const asked = { scheme: "isbn" as const, value: "0-593-13520-2" };
-  const plan = planEditions({ identifiers: [asked], mediaKinds: ["audio"] });
+  const plan = planEditions({
+    credential: NO_ACCOUNT,
+    identifiers: [asked],
+    mediaKinds: ["audio"],
+  });
   const groups = groupsFromPlacement(fixture("placement.json"), plan);
   assert.equal(groups.length, 1);
   const [group] = groups;
@@ -475,7 +519,7 @@ test("groupsFromPlacement lists a book's editions per asked identifier", () => {
 
   const every = groupsFromPlacement(
     fixture("placement.json"),
-    planEditions({ identifiers: [asked], mediaKinds: [] }),
+    planEditions({ credential: NO_ACCOUNT, identifiers: [asked], mediaKinds: [] }),
   );
   assert.deepEqual(
     every[0]?.editions.map((e) => e.mediaKind),
@@ -485,6 +529,7 @@ test("groupsFromPlacement lists a book's editions per asked identifier", () => {
 
 test("groupsFromPlacement places each identifier once and skips strangers", () => {
   const plan = planEditions({
+    credential: NO_ACCOUNT,
     identifiers: [{ scheme: "asin", value: "B08G9PRS1K" }],
     mediaKinds: [],
   });

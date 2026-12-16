@@ -131,34 +131,21 @@ export function retryAfterMs(value: string | null, now: number): number | undefi
   return Math.min(wait, MAX_RETRY_AFTER_MS);
 }
 
-/** What a lookup without a usable API key fails with, and what `health` reports. */
-export const MISSING_KEY = "Hardcover needs an API key: set the plugin's api_key setting";
+/** What a lookup without a linked Hardcover account says. */
+export const NOT_LINKED =
+  "Hardcover needs a linked account: sign in to Hardcover from Accounts, then choose it in the plugin's Lookup account setting";
 
 /**
- * The token the `api_key` setting holds.
+ * Turns a linked account's access token into an `Authorization` header.
  *
- * Hardcover's account page shows the token with a `Bearer ` prefix, so a
- * pasted prefix is dropped.
- *
- * @param raw - The sealed `api_key` value, when set.
- * @returns The token, or `undefined` when none is set or it is not one
- *   (a header value carries visible ASCII only).
- */
-export function apiToken(raw: string | undefined): string | undefined {
-  const token = (raw ?? "").trim().replace(/^bearer\s+/i, "");
-  return /^[!-~]{8,4096}$/.test(token) ? token : undefined;
-}
-
-/**
- * Turns the `api_key` setting into the value of an `Authorization` header.
- *
- * @param raw - The sealed `api_key` value, when set.
+ * @param token - The access token the host handed over, when any.
  * @returns The header value.
- * @throws {ProviderFailure} `unauthorized` when no usable key is set.
+ * @throws {ProviderFailure} `unauthorized` when no usable token was handed.
  */
-export function authorization(raw: string | undefined): string {
-  const token = apiToken(raw);
-  if (token === undefined) throw new ProviderFailure("unauthorized", MISSING_KEY);
+export function authorization(token: string | undefined): string {
+  if (token === undefined || !/^[!-~]{8,4096}$/.test(token)) {
+    throw new ProviderFailure("unauthorized", NOT_LINKED);
+  }
   return `Bearer ${token}`;
 }
 

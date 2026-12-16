@@ -229,7 +229,7 @@ about a book; they never change your library on their own.
 | --- | --- | --- |
 | `openlibrary` | Lookups by Open Library edition id, work id or ISBN; searches by title and author | `openlibrary.org` |
 | `audnexus` | Lookups and chapter layouts by ASIN | `api.audnex.us` |
-| `hardcover` | Lookups by ISBN or ASIN; searches by title and author; a book's other editions | `api.hardcover.app` |
+| `hardcover` | Lookups by ISBN or ASIN; searches by title and author; a book's other editions | `api.hardcover.app`, `link.bookclerk.app` |
 
 Bookclerk asks every deployed metadata provider, in turn, when it:
 
@@ -280,17 +280,26 @@ To turn one on:
    bookclerk plugins config set openlibrary contact_email you@example.com
    ```
 
-3. For Hardcover, store an API token. Hardcover's API answers only
-   signed-in requests, and each one runs as the Hardcover account that
-   owns the token. Copy a token from hardcover.app under **Account**, then
-   **API Access**, and seal it (the value is read from standard input):
+3. For Hardcover, link a Hardcover account and pick it as the lookup
+   account. Hardcover's API answers only signed-in requests, and each one
+   runs as a Hardcover account:
+   1. Deploy the plugin (step 4), then open **Accounts** and connect
+      **Hardcover**. You sign in at hardcover.app through Bookclerk's
+      sign-in relay, `link.bookclerk.app`, which passes only the sign-in
+      code back to your library (see the
+      [sign-in relay ADR](../adr/sign-in-relay.md)). This works for a
+      branch that is not reachable from the internet too.
+   2. In the plugin's settings, set **Lookup account** to that account, or
+      from the CLI (the id is the one **Accounts** shows):
 
-   ```sh
-   bookclerk plugins config set hardcover api_key --secret
-   ```
+      ```sh
+      bookclerk plugins config set hardcover lookup_account <account-id>
+      ```
 
-   Without a token the plugin still starts, its health check says the key
-   is missing, and every lookup fails as unauthorized.
+   Bookclerk keeps the account signed in, and spends at most 40% of the
+   account's daily Hardcover allowance on lookups; past that, lookups wait
+   until midnight UTC. Without a lookup account the plugin still starts,
+   and every lookup fails as unauthorized.
 
 4. Deploy it:
 

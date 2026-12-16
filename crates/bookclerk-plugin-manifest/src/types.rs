@@ -347,9 +347,6 @@ pub struct MetadataCallUnits {
     /// Units of one `editions`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editions: Option<i64>,
-    /// Units of one `passages`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub passages: Option<i64>,
 }
 
 /// `[metadata]`: how a metadata provider's calls reach its service.
@@ -398,8 +395,6 @@ pub enum MetadataMethod {
     Chapters,
     /// `editions`.
     Editions,
-    /// `passages`.
-    Passages,
 }
 
 impl MetadataMethod {
@@ -411,7 +406,6 @@ impl MetadataMethod {
             Self::Search => "search",
             Self::Chapters => "chapters",
             Self::Editions => "editions",
-            Self::Passages => "passages",
         }
     }
 }
@@ -435,7 +429,6 @@ impl MetadataBudget {
             MetadataMethod::Search => self.call_units.search,
             MetadataMethod::Chapters => self.call_units.chapters,
             MetadataMethod::Editions => self.call_units.editions,
-            MetadataMethod::Passages => self.call_units.passages,
         };
         declared.map_or(1, |units| u64::try_from(units).unwrap_or(0))
     }
@@ -503,7 +496,6 @@ impl MetadataManifest {
                 ("search", units.search),
                 ("chapters", units.chapters),
                 ("editions", units.editions),
-                ("passages", units.passages),
             ] {
                 if let Some(value) = value {
                     if !(0..=MAX_METADATA_CALL_UNITS).contains(&value) {

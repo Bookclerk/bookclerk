@@ -1095,7 +1095,7 @@ _ACQUIRE_RANGES = (
 """Each ``[acquire]`` field with its allowed range, in check order."""
 
 
-_METADATA_CALL_METHODS = ("lookup", "search", "chapters", "editions", "passages")
+_METADATA_CALL_METHODS = ("lookup", "search", "chapters", "editions")
 """Methods ``[metadata.call_units]`` prices, in check order."""
 
 

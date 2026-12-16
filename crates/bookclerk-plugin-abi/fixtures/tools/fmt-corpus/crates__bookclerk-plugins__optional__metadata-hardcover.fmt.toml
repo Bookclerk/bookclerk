@@ -3,7 +3,11 @@ id = "hardcover"
 name = "Hardcover"
 version = "0.1.0"
 runtime = "workerd"
-entrypoints = ["metadata"]
+entrypoints = [
+    "metadata",
+    "storefront",
+]
+credentials = "single_keeper"
 
 [workerd]
 compatibility_date = "2026-08-01"
@@ -13,7 +17,7 @@ entrypoint = "default"
 
 [workerd.limits]
 cpu_ms = 10000
-subrequests = 2
+subrequests = 310
 
 [[modules]]
 name = "index.js"
@@ -31,6 +35,16 @@ path = "hardcover.js"
 type = "js"
 
 [[modules]]
+name = "link.js"
+path = "link.js"
+type = "js"
+
+[[modules]]
+name = "signin.js"
+path = "signin.js"
+type = "js"
+
+[[modules]]
 name = "version.js"
 path = "version.js"
 type = "js"
@@ -38,12 +52,14 @@ type = "js"
 [vars]
 
 [[settings]]
-key = "api_key"
-label = "API key"
-type = "secret"
-description = "A Hardcover API token, from hardcover.app under Account, then API Access. Lookups run as that Hardcover account and spend its rate limit."
+key = "lookup_account"
+label = "Lookup account"
+type = "account"
+description = "The linked Hardcover account lookups run as. Link one from Accounts first; lookups spend part of its daily Hardcover allowance."
 
 [secrets]
+
+[oauth]
 
 [media]
 works = ["book"]
@@ -53,10 +69,26 @@ lists = [
     "audio",
 ]
 
+[metadata]
+account = "lookup"
+units_per_day = 5000
+daily_share_percent = 40
+
+[metadata.call_units]
+lookup = 2
+search = 1
+editions = 1
+
 [capabilities.network]
 mode = "outbound"
-domains = ["api.hardcover.app"]
+domains = [
+    "api.hardcover.app",
+    "link.bookclerk.app",
+]
 
 [capabilities.network.own_user_agent]
-hosts = ["api.hardcover.app"]
+hosts = [
+    "api.hardcover.app",
+    "link.bookclerk.app",
+]
 reason = "Hardcover asks API clients to describe themselves in the User-Agent, so the plugin sends its own name and version."

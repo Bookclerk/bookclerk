@@ -84,13 +84,13 @@ async function readJson(response) {
  * @param options - How to reach Hardcover.
  * @param request - The query and its variables.
  * @returns The parsed body.
- * @throws {ProviderFailure} `unauthorized` without an API key or when
- *   Hardcover refuses it (HTTP 401 or 403), `rate_limited` on HTTP 429
+ * @throws {ProviderFailure} `unauthorized` without a linked account or when
+ *   Hardcover refuses its token (HTTP 401 or 403), `rate_limited` on HTTP 429
  *   (with its `Retry-After`), `unavailable` when the request fails, times
  *   out or gets another error status.
  */
 export async function post(options, request) {
-    const auth = authorization(options.apiKey);
+    const auth = authorization(options.accessToken);
     let response;
     try {
         response = await options.fetch(GRAPHQL_URL, {
@@ -111,7 +111,7 @@ export async function post(options, request) {
     }
     if (response.status === 401 || response.status === 403) {
         await response.body?.cancel();
-        throw new ProviderFailure("unauthorized", `Hardcover refused the API key (HTTP ${response.status}); check the api_key setting`);
+        throw new ProviderFailure("unauthorized", `Hardcover refused the sign-in (HTTP ${response.status}); link the account again from Accounts`);
     }
     if (response.status === 429) {
         await response.body?.cancel();
