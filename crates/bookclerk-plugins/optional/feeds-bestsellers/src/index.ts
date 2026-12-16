@@ -305,8 +305,24 @@ export default class BestsellersPlugin extends BookclerkEntrypoint<Env> {
         contributorListing: false,
         relatedListing: false,
         feeds: true,
-        personalReads: { position: false, finished: false, ratings: false, review: false },
-        personalWrites: { position: false, finished: false, ratings: false, review: false },
+        personalReads: {
+          position: false,
+          finished: false,
+          ratings: false,
+          review: false,
+          readingStatus: false,
+          readingDates: false,
+        },
+        personalWrites: {
+          position: false,
+          finished: false,
+          ratings: false,
+          review: false,
+          readingStatus: false,
+          readingDates: false,
+        },
+        personalMatch: "products",
+        ratingScale: { kind: "wholeStars", steps: 0 },
       },
     });
   }

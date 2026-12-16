@@ -1,9 +1,18 @@
 import { useState } from "react";
-import { Check, Star } from "lucide-react";
+import { Check, Star, StarHalf } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { putWorkState, type WorkState, type WorkStateEdit } from "@/lib/api";
+import { putWorkState, type ReadingStatus, type WorkState, type WorkStateEdit } from "@/lib/api";
+import { halfStars, nextRating, starFill } from "@/lib/halfStars";
 import { cn } from "@/lib/utils";
+
+/** The shelves a patron picks from, with their labels. */
+const SHELVES: ReadonlyArray<readonly [ReadingStatus, string]> = [
+  ["want_to_read", "Want to read"],
+  ["reading", "Reading"],
+  ["read", "Read"],
+  ["did_not_finish", "Did not finish"],
+];
 
 /** The rating fields a patron sets, with their labels. */
 const RATINGS = [
@@ -25,7 +34,7 @@ const EMPTY: WorkState = {
 type StarPickerProps = {
   /** What the stars rate, for the accessible names. */
   label: string;
-  /** Current whole-star rating, or null when unrated. */
+  /** Current rating in stars (half stars allowed), or null when unrated. */
   value: number | null;
   /** Whether a save is in flight. */
   disabled: boolean;
@@ -34,32 +43,41 @@ type StarPickerProps = {
 };
 
 /**
- * Five star buttons; picking the current rating again clears it.
+ * Five star buttons in half stars: a click sets whole stars, a second
+ * click on the same star makes it a half star, and a third clears it.
  *
  * @param props - Label, value, disabled flag and change handler.
  */
 function StarPicker({ label, value, disabled, onChange }: StarPickerProps) {
-  const current = value == null ? 0 : Math.round(value);
+  const current = halfStars(value);
   return (
     <span className="inline-flex items-center" role="group" aria-label={`${label} rating`}>
-      {[1, 2, 3, 4, 5].map((n) => (
-        <button
-          key={n}
-          type="button"
-          disabled={disabled}
-          aria-pressed={current === n}
-          aria-label={current === n ? `Clear ${label} rating` : `${label}: ${n} of 5`}
-          onClick={() => onChange(current === n ? null : n)}
-          className="rounded p-1 text-ink/70 hover:text-teal-text focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
-        >
-          <Star
-            className={cn(
-              "h-4 w-4 stroke-[2.25]",
-              n <= current ? "fill-teal text-teal-text" : "fill-transparent",
+      {[1, 2, 3, 4, 5].map((n) => {
+        const next = nextRating(current, n);
+        const fill = starFill(current, n);
+        return (
+          <button
+            key={n}
+            type="button"
+            disabled={disabled}
+            aria-pressed={current === n || current === n - 0.5}
+            aria-label={next == null ? `Clear ${label} rating` : `${label}: ${next} of 5`}
+            onClick={() => onChange(next)}
+            className="rounded p-1 text-ink/70 hover:text-teal-text focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
+          >
+            {fill === "half" ? (
+              <StarHalf className="h-4 w-4 stroke-[2.25] fill-teal text-teal-text" />
+            ) : (
+              <Star
+                className={cn(
+                  "h-4 w-4 stroke-[2.25]",
+                  fill === "full" ? "fill-teal text-teal-text" : "fill-transparent",
+                )}
+              />
             )}
-          />
-        </button>
-      ))}
+          </button>
+        );
+      })}
     </span>
   );
 }
@@ -96,8 +114,8 @@ function utf8Bytes(text: string): number {
 }
 
 /**
- * The signed-in patron's own finished flag, ratings, tags and review for a
- * library work, saved as each control changes (tags and the review on
+ * The signed-in patron's own finished flag, shelf, reading dates, ratings,
+ * tags and review for a library work, saved as each control changes (tags and the review on
  * their Save). A review is posted on the store only when its tick is on. Give it a `key` of
  * the work id so it starts over for another work.
  *
@@ -170,6 +188,55 @@ export function WorkStateEditor({ workId, state, onSaved, postStore }: WorkState
             />
           </span>
         ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-ink/70">
+        <label className="inline-flex items-center gap-2">
+          Shelf
+          <select
+            value={stored.reading_status ?? ""}
+            disabled={busy}
+            aria-label="Your shelf"
+            onChange={(e) =>
+              void save({
+                reading_status: e.target.value === "" ? null : (e.target.value as ReadingStatus),
+              })
+            }
+            className="rounded-md border border-ink/20 bg-card px-2 py-1 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
+          >
+            <option value="">None</option>
+            {SHELVES.map(([status, label]) => (
+              <option key={status} value={status}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="inline-flex items-center gap-2">
+          Started
+          <input
+            type="date"
+            value={stored.started_on ?? ""}
+            disabled={busy}
+            aria-label="The day you started"
+            onChange={(e) =>
+              void save({ started_on: e.target.value === "" ? null : e.target.value })
+            }
+            className="rounded-md border border-ink/20 bg-card px-2 py-1 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
+          />
+        </label>
+        <label className="inline-flex items-center gap-2">
+          Finished
+          <input
+            type="date"
+            value={stored.finished_on ?? ""}
+            disabled={busy}
+            aria-label="The day you finished"
+            onChange={(e) =>
+              void save({ finished_on: e.target.value === "" ? null : e.target.value })
+            }
+            className="rounded-md border border-ink/20 bg-card px-2 py-1 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
+          />
+        </label>
       </div>
       <form
         className="flex items-center gap-2"

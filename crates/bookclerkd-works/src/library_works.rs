@@ -615,6 +615,10 @@ pub(crate) enum IdentifierSchemeJson {
     OpenlibraryEdition,
     /// OpenLibrary work id (`OL…W`).
     OpenlibraryWork,
+    /// Hardcover book id (decimal); names the work.
+    HardcoverBook,
+    /// Hardcover edition id (decimal).
+    HardcoverEdition,
 }
 
 impl From<IdentifierScheme> for IdentifierSchemeJson {
@@ -624,6 +628,8 @@ impl From<IdentifierScheme> for IdentifierSchemeJson {
             IdentifierScheme::Asin => Self::Asin,
             IdentifierScheme::OpenLibraryEdition => Self::OpenlibraryEdition,
             IdentifierScheme::OpenLibraryWork => Self::OpenlibraryWork,
+            IdentifierScheme::HardcoverBook => Self::HardcoverBook,
+            IdentifierScheme::HardcoverEdition => Self::HardcoverEdition,
         }
     }
 }
@@ -670,8 +676,54 @@ pub struct WorkStateJson {
     /// The caller's tags, as one serialized string.
     #[schema(example = "classics")]
     tags: Option<String>,
+    /// The shelf the caller has the work on, when any.
+    reading_status: Option<ReadingStatusJson>,
+    /// The day the caller started the work, `YYYY-MM-DD`.
+    #[schema(example = "2026-01-02")]
+    started_on: Option<String>,
+    /// The day the caller finished the work, `YYYY-MM-DD`.
+    #[schema(example = "2026-02-03")]
+    finished_on: Option<String>,
     /// The caller's review, when they wrote one.
     review: Option<WorkReviewJson>,
+}
+
+/// Where a patron is with a work, the shelves a reading tracker keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[doc(hidden)]
+pub enum ReadingStatusJson {
+    /// They mean to read it.
+    WantToRead,
+    /// They are reading (or listening to) it.
+    Reading,
+    /// They read it.
+    Read,
+    /// They stopped without finishing.
+    DidNotFinish,
+}
+
+impl From<ReadingStatusJson> for bookclerk_library::ReadingShelf {
+    fn from(value: ReadingStatusJson) -> Self {
+        match value {
+            ReadingStatusJson::WantToRead => Self::WantToRead,
+            ReadingStatusJson::Reading => Self::Reading,
+            ReadingStatusJson::Read => Self::Read,
+            ReadingStatusJson::DidNotFinish => Self::DidNotFinish,
+        }
+    }
+}
+
+impl From<bookclerk_library::ReadingShelf> for ReadingStatusJson {
+    fn from(value: bookclerk_library::ReadingShelf) -> Self {
+        use bookclerk_library::ReadingShelf;
+        match value {
+            ReadingShelf::WantToRead => Self::WantToRead,
+            ReadingShelf::Reading => Self::Reading,
+            ReadingShelf::Read => Self::Read,
+            ReadingShelf::DidNotFinish => Self::DidNotFinish,
+        }
+    }
 }
 
 /// One patron's review of a work.
@@ -1571,15 +1623,15 @@ pub struct WorkStateEdit {
     #[serde(default)]
     #[schema(example = true)]
     is_finished: Option<bool>,
-    /// Overall rating, 0 to 5; `null` clears it.
+    /// Overall rating, 0.5 to 5 in half stars; `null` clears it.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<f64>, nullable, example = 4.5)]
     rating_overall: Option<Option<f64>>,
-    /// Narration rating, 0 to 5; `null` clears it.
+    /// Narration rating, 0.5 to 5 in half stars; `null` clears it.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<f64>, nullable, example = 4.0)]
     rating_performance: Option<Option<f64>>,
-    /// Story rating, 0 to 5; `null` clears it.
+    /// Story rating, 0.5 to 5 in half stars; `null` clears it.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<f64>, nullable, example = 5.0)]
     rating_story: Option<Option<f64>>,
@@ -1588,6 +1640,20 @@ pub struct WorkStateEdit {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>, nullable, example = "classics reread")]
     tags: Option<Option<String>>,
+    /// The shelf to put the work on; `null` takes it off every shelf.
+    /// Marking the work finished without a status puts it on `read`, and
+    /// `read` without `is_finished` marks it finished.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<ReadingStatusJson>, nullable)]
+    reading_status: Option<Option<ReadingStatusJson>>,
+    /// The day the caller started, `YYYY-MM-DD`; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>, nullable, example = "2026-01-02")]
+    started_on: Option<Option<String>>,
+    /// The day the caller finished, `YYYY-MM-DD`; `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<String>, nullable, example = "2026-02-03")]
+    finished_on: Option<Option<String>>,
     /// The caller's review; `null` removes it.
     #[serde(default)]
     #[schema(value_type = Option<WorkReviewJson>, nullable)]
@@ -1614,7 +1680,8 @@ where
 ///
 /// # Errors
 ///
-/// A 400 answer when the rating is not a number from 0 to 5.
+/// A 400 answer when the rating is not a whole or half star from 0.5 to
+/// 5.
 fn rating_edit(
     name: &str,
     value: Option<Option<f64>>,
@@ -1623,10 +1690,67 @@ fn rating_edit(
     match value {
         None => Ok(FieldEdit::Keep),
         Some(None) => Ok(FieldEdit::Clear),
-        Some(Some(rating)) if rating.is_finite() && (0.0..=5.0).contains(&rating) => {
+        Some(Some(rating))
+            if rating.is_finite()
+                && (0.5..=5.0).contains(&rating)
+                && (rating * 2.0).fract() == 0.0 =>
+        {
             Ok(FieldEdit::Set(rating))
         }
-        Some(Some(_)) => Err(bad_request(format!("{name} must be from 0 to 5"))),
+        Some(Some(_)) => Err(bad_request(format!(
+            "{name} must be from 0.5 to 5 in half stars"
+        ))),
+    }
+}
+
+/// Checks one reading day and maps it to the store's edit.
+///
+/// # Arguments
+///
+/// * `name` - The field's wire name, for the error message.
+/// * `value` - The field as sent.
+///
+/// # Errors
+///
+/// A 400 answer when the day is not a real `YYYY-MM-DD` date.
+fn day_edit(
+    name: &str,
+    value: Option<Option<String>>,
+) -> Result<bookclerk_library::FieldEdit<String>, WorksError> {
+    use bookclerk_library::FieldEdit;
+    match value {
+        None => Ok(FieldEdit::Keep),
+        Some(None) => Ok(FieldEdit::Clear),
+        Some(Some(day)) if bookclerk_plugin_abi::is_valid_reading_day(&day) => {
+            Ok(FieldEdit::Set(day))
+        }
+        Some(Some(_)) => Err(bad_request(format!("{name} must be a date, YYYY-MM-DD"))),
+    }
+}
+
+/// The reading status and finished flag of an edit, each implying the
+/// other when only one is sent: finishing puts the work on `read`, and
+/// `read` marks it finished.
+fn status_and_finished(
+    is_finished: Option<bool>,
+    status: Option<Option<ReadingStatusJson>>,
+) -> (
+    Option<bool>,
+    bookclerk_library::FieldEdit<bookclerk_library::ReadingShelf>,
+) {
+    use bookclerk_library::FieldEdit;
+    let status_edit = match status {
+        None => FieldEdit::Keep,
+        Some(None) => FieldEdit::Clear,
+        Some(Some(shelf)) => FieldEdit::Set(shelf.into()),
+    };
+    match (is_finished, status) {
+        (Some(true), None) => (
+            Some(true),
+            FieldEdit::Set(bookclerk_library::ReadingShelf::Read),
+        ),
+        (None, Some(Some(ReadingStatusJson::Read))) => (Some(true), status_edit),
+        _ => (is_finished, status_edit),
     }
 }
 
@@ -1670,7 +1794,8 @@ fn tags_edit(
     Ok(FieldEdit::Set(tags.join(" ")))
 }
 
-/// Changes the caller's own state for a work: finished, ratings and tags.
+/// Changes the caller's own state for a work: finished, ratings, tags,
+/// reading status and dates, and review.
 ///
 /// The state belongs to the signed-in library user, so members who share
 /// a storefront account each keep their own. Fields left out keep their
@@ -1682,7 +1807,7 @@ fn tags_edit(
     request_body = WorkStateEdit,
     responses(
         (status = 200, description = "The caller's state after the change.", body = WorkStateJson),
-        (status = 400, description = "A rating is outside 0 to 5, or the tags are too long or too many.", body = ErrorMessage, example = json!({"error": "rating_overall must be from 0 to 5"})),
+        (status = 400, description = "A rating is not a half star from 0.5 to 5, a day is not a date, or the tags are too long or too many.", body = ErrorMessage, example = json!({"error": "rating_overall must be from 0.5 to 5 in half stars"})),
         (status = 403, description = "The session has no library user to keep the state for.", body = ErrorMessage, example = json!({"error": "this session has no library user"})),
         (status = 404, description = "No such work.", body = ErrorMessage, example = json!({"error": "work 0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b not found"})),
         (status = 500, description = "The state could not be written.", body = ErrorMessage, example = json!({"error": "the state could not be written"})),
@@ -1695,12 +1820,16 @@ pub(crate) async fn put_work_state(
     Json(body): Json<WorkStateEdit>,
 ) -> Result<Json<WorkStateJson>, WorksError> {
     let review = review_edit(body.review)?;
+    let (is_finished, reading_status) = status_and_finished(body.is_finished, body.reading_status);
     let edit = bookclerk_library::UserStateEdit {
-        is_finished: body.is_finished,
+        is_finished,
         rating_overall: rating_edit("rating_overall", body.rating_overall)?,
         rating_performance: rating_edit("rating_performance", body.rating_performance)?,
         rating_story: rating_edit("rating_story", body.rating_story)?,
         tags: tags_edit(body.tags)?,
+        reading_status,
+        started_on: day_edit("started_on", body.started_on)?,
+        finished_on: day_edit("finished_on", body.finished_on)?,
     };
     let Some(user_id) = caller_user_id(&state, &headers).await? else {
         return Err((
@@ -1784,6 +1913,9 @@ fn state_json(
             rating_performance: s.rating_performance,
             rating_story: s.rating_story,
             tags: s.tags,
+            reading_status: s.reading_status.map(Into::into),
+            started_on: s.started_on,
+            finished_on: s.finished_on,
             review,
         },
         None => WorkStateJson {
@@ -1792,6 +1924,9 @@ fn state_json(
             rating_performance: None,
             rating_story: None,
             tags: None,
+            reading_status: None,
+            started_on: None,
+            finished_on: None,
             review,
         },
     })

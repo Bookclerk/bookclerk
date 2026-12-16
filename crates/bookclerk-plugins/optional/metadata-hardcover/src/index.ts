@@ -28,8 +28,14 @@ import {
   type MetadataRecord,
   type MetadataSearchParams,
   type PluginDescribe,
+  type PersonalFields,
+  type PersonalStateEntry,
+  type ReadPersonalStateParams,
+  type ReadPersonalStateResult,
   type RefreshCredentialsParams,
   type RefreshCredentialsResult,
+  type WritePersonalStateParams,
+  type WritePersonalStateResult,
   type ScanPage,
   type ScanParams,
   type SearchCatalogParams,
@@ -37,7 +43,14 @@ import {
   type SignInResponse,
 } from "@bookclerk/plugin-sdk/workerd";
 import type { Env } from "../bookclerk-configuration.js";
-import { editions, lookup, search, type ClientOptions } from "./client.ts";
+import {
+  editions,
+  lookup,
+  readPersonal,
+  search,
+  writePersonal,
+  type ClientOptions,
+} from "./client.ts";
 import { NOT_LINKED, ProviderFailure } from "./hardcover.ts";
 import { complete, refresh, request, start, type LinkOptions } from "./link.ts";
 import { decodeCredentials, encodeCredentials } from "./signin.ts";
@@ -80,6 +93,61 @@ async function guarded<T>(call: () => Promise<T>): Promise<T> {
     }
     throw err;
   }
+}
+
+/**
+ * The parts of a patron's own state Hardcover keeps and the plugin syncs:
+ * shelf, half-star rating, review and reading dates. Hardcover has no
+ * listening position, narration or story ratings, or finished flag apart
+ * from the `read` shelf.
+ */
+export const PERSONAL_FIELDS: PersonalFields = {
+  position: false,
+  finished: false,
+  ratings: true,
+  review: true,
+  readingStatus: true,
+  readingDates: true,
+};
+
+/**
+ * An entry with only the asked fields filled; the rest read as not
+ * reported.
+ *
+ * @param entry - The full entry.
+ * @param fields - The fields the host asked for.
+ * @returns The trimmed entry.
+ */
+export function onlyFields(entry: PersonalStateEntry, fields: PersonalFields): PersonalStateEntry {
+  const out: PersonalStateEntry = {
+    productId: entry.productId,
+    finished: "unknown",
+    readingStatus: fields.readingStatus ? entry.readingStatus : "unknown",
+  };
+  if (entry.storeRef !== undefined) out.storeRef = entry.storeRef;
+  if (fields.readingStatus && entry.readingStatusChangedAtUnixMs !== undefined) {
+    out.readingStatusChangedAtUnixMs = entry.readingStatusChangedAtUnixMs;
+  }
+  if (fields.ratings) {
+    if (entry.ratingSteps !== undefined) out.ratingSteps = entry.ratingSteps;
+    if (entry.ratingsChangedAtUnixMs !== undefined) {
+      out.ratingsChangedAtUnixMs = entry.ratingsChangedAtUnixMs;
+    }
+  }
+  if (fields.review) {
+    if (entry.reviewText !== undefined) out.reviewText = entry.reviewText;
+    if (entry.reviewChangedAtUnixMs !== undefined) {
+      out.reviewChangedAtUnixMs = entry.reviewChangedAtUnixMs;
+    }
+  }
+  if (fields.readingDates) {
+    if (entry.startedOn !== undefined) out.startedOn = entry.startedOn;
+    if (entry.finishedOn !== undefined) out.finishedOn = entry.finishedOn;
+    if (entry.readingDatesChangedAtUnixMs !== undefined) {
+      out.readingDatesChangedAtUnixMs = entry.readingDatesChangedAtUnixMs;
+    }
+  }
+  return out;
 }
 
 /** `metadata` entrypoint: lookups, title searches and edition placement against Hardcover. */
@@ -142,10 +210,65 @@ export class Metadata extends MetadataEntrypoint<Env> {
 }
 
 /**
- * `storefront` entrypoint: links Hardcover accounts and keeps their sign-in
- * fresh. It lists no books yet; a scan answers an empty, complete pass.
+ * `storefront` entrypoint: links Hardcover accounts, keeps their sign-in
+ * fresh, and syncs the patron's shelves, ratings, reviews and reading
+ * dates. It lists no books; a scan answers an empty, complete pass, after
+ * which the host syncs the patron's state.
  */
 export class Storefront extends StorefrontEntrypoint<Env> {
+  /**
+   * How one call reaches Hardcover as the call's account.
+   *
+   * @param credential - The account's sealed sign-in, from the host.
+   * @returns Client options for the call.
+   */
+  private options(credential: AccountCredential): ClientOptions {
+    return {
+      fetch: (url, init) => fetch(url, init),
+      version: VERSION,
+      accessToken: accessToken(credential),
+    };
+  }
+
+  /**
+   * The patron's Hardcover state for the titles the host names by their
+   * identifiers: one entry per title Hardcover places, with the book id as
+   * its reference, and no shelf for a placed book the patron has not
+   * added. A call by product ids alone (no titles) answers nothing.
+   *
+   * @param params - The account, its sign-in, the titles and the fields.
+   * @returns The entries, on one page.
+   */
+  override readPersonalState(params: ReadPersonalStateParams): Promise<ReadPersonalStateResult> {
+    return guarded(async () => {
+      const entries =
+        params.titles.length === 0
+          ? []
+          : await readPersonal(this.options(params.credential), params.titles);
+      return {
+        entries: entries.map((entry) => onlyFields(entry, params.fields)),
+        nextCursor: "",
+        syncToken: "",
+      };
+    });
+  }
+
+  /**
+   * Saves the patron's changes on Hardcover: a shelf change adds, moves or
+   * removes the book, a rating or review changes its row, and dates go to
+   * the latest read.
+   *
+   * @param params - The account, its sign-in and the changes.
+   * @returns One outcome per change.
+   */
+  override writePersonalState(params: WritePersonalStateParams): Promise<WritePersonalStateResult> {
+    return guarded(async () => {
+      const today = new Date().toISOString().slice(0, 10);
+      const outcomes = await writePersonal(this.options(params.credential), params.changes, today);
+      return { outcomes };
+    });
+  }
+
   /**
    * Registers a sign-in with the relay.
    *
@@ -189,8 +312,9 @@ export class Storefront extends StorefrontEntrypoint<Env> {
           source: "hardcover",
           marketplace: "",
           ...(me.username === "" ? {} : { label: me.username }),
-          // Nothing to scan yet: the account is for lookups.
-          scanEnabled: false,
+          // A scan lists no books, but the sync of the patron's shelves
+          // runs after it.
+          scanEnabled: true,
         },
         credentials: encodeCredentials(credentials),
       };
@@ -248,11 +372,31 @@ export class Storefront extends StorefrontEntrypoint<Env> {
 /** Identity the host merges over `plugin.toml`. */
 export default class HardcoverPlugin extends BookclerkEntrypoint<Env> {
   /**
-   * Describes the plugin: it links accounts through the browser.
+   * Describes the plugin: it links accounts through the browser and syncs a
+   * patron's shelves by the identifiers of their titles, rating in half
+   * stars.
    *
-   * @returns Display name and sign-in mode.
+   * @returns Display name, sign-in mode and personal-state support.
    */
   override async describe(): Promise<PluginDescribe> {
-    return { displayName: "Hardcover", portalAuthMode: "oauth" };
+    return {
+      displayName: "Hardcover",
+      portalAuthMode: "oauth",
+      catalog: {
+        detailByIsbn: false,
+        priceByIsbn: false,
+        priceByAsin: false,
+        detailByProductId: false,
+        qualityOffers: false,
+        seriesListing: false,
+        contributorListing: false,
+        relatedListing: false,
+        feeds: false,
+        personalReads: PERSONAL_FIELDS,
+        personalWrites: PERSONAL_FIELDS,
+        personalMatch: "identifiers",
+        ratingScale: { kind: "halfStars", steps: 0 },
+      },
+    };
   }
 }

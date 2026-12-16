@@ -66,16 +66,35 @@ mock.module("@bookclerk/plugin-sdk/workerd", {
     PluginError,
   },
 });
-const { Metadata, Storefront, default: Plugin } = await import("../src/index.ts");
+const { Metadata, Storefront, PERSONAL_FIELDS, default: Plugin } = await import("../src/index.ts");
 const { encodeCredentials } = await import("../src/signin.ts");
 const { VERSION } = await import("../src/version.ts");
 
+/**
+ * A request body as JSON, or the text when it is not JSON (a form body).
+ *
+ * @param body - The body text.
+ * @returns The parsed body.
+ */
+function jsonOf(body: string): unknown {
+  try {
+    return JSON.parse(body) as unknown;
+  } catch {
+    return body;
+  }
+}
+
 /** Requests the stubbed global `fetch` saw. */
-const seen: { url: string; auth: string | null }[] = [];
+const seen: { url: string; auth: string | null; body?: unknown }[] = [];
 /** What the stubbed global `fetch` answers next. */
 let reply: () => Response = () => new Response(JSON.stringify({ data: { byIsbn: [] } }));
 globalThis.fetch = (input: string | URL | Request, init?: RequestInit) => {
-  seen.push({ url: String(input), auth: new Headers(init?.headers).get("authorization") });
+  seen.push({
+    url: String(input),
+    auth: new Headers(init?.headers).get("authorization"),
+    body:
+      typeof init?.body === "string" && init.body.startsWith("{") ? jsonOf(init.body) : undefined,
+  });
   return Promise.resolve().then(reply);
 };
 
@@ -110,8 +129,136 @@ test("describe names the plugin", async () => {
     {
       displayName: "Hardcover",
       portalAuthMode: "oauth",
+      catalog: {
+        detailByIsbn: false,
+        priceByIsbn: false,
+        priceByAsin: false,
+        detailByProductId: false,
+        qualityOffers: false,
+        seriesListing: false,
+        contributorListing: false,
+        relatedListing: false,
+        feeds: false,
+        personalReads: PERSONAL_FIELDS,
+        personalWrites: PERSONAL_FIELDS,
+        personalMatch: "identifiers",
+        ratingScale: { kind: "halfStars", steps: 0 },
+      },
     },
   );
+});
+
+test("personal state reads by identifiers and answers only the asked fields", async () => {
+  const storefront = new Storefront({} as never, {
+    CONFIG: { lookup_account: undefined },
+    SECRETS: {},
+    OAUTH: {},
+  });
+  const answers: unknown[] = [
+    { data: { byEdition: [], byIsbn: [{ isbn_13: "9780143127741", book_id: 7 }], byAsin: [] } },
+    {
+      data: {
+        me: [
+          {
+            user_books: [
+              {
+                id: 70,
+                book_id: 7,
+                status_id: 2,
+                rating: 3.5,
+                review_raw: "Good.",
+                updated_at: "2026-01-02T03:04:05Z",
+                user_book_reads: [{ id: 700, started_at: "2026-01-01", finished_at: null }],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  ];
+  reply = () => new Response(JSON.stringify(answers.shift()));
+  seen.length = 0;
+  const read = await storefront.readPersonalState({
+    accountId: "42",
+    credential,
+    productIds: ["w1"],
+    syncToken: "",
+    cursor: "",
+    fields: { ...PERSONAL_FIELDS, review: false },
+    titles: [
+      { productId: "w1", identifiers: [{ scheme: "isbn", value: "0143127748" }], storeRef: "" },
+    ],
+  });
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0]?.auth, "Bearer test-token-123");
+  assert.deepEqual(read.entries, [
+    {
+      productId: "w1",
+      finished: "unknown",
+      readingStatus: "reading",
+      storeRef: "7",
+      readingStatusChangedAtUnixMs: Date.parse("2026-01-02T03:04:05Z"),
+      ratingSteps: 7,
+      ratingsChangedAtUnixMs: Date.parse("2026-01-02T03:04:05Z"),
+      startedOn: "2026-01-01",
+      readingDatesChangedAtUnixMs: Date.parse("2026-01-02T03:04:05Z"),
+    },
+  ]);
+  seen.length = 0;
+  const none = await storefront.readPersonalState({
+    accountId: "42",
+    credential,
+    productIds: ["B0"],
+    syncToken: "",
+    cursor: "",
+    fields: PERSONAL_FIELDS,
+    titles: [],
+  });
+  assert.deepEqual(none.entries, []);
+  assert.equal(seen.length, 0, "product ids alone ask nothing");
+  reply = () => new Response(JSON.stringify({ data: { byIsbn: [] } }));
+});
+
+test("personal state writes add a book on a shelf with its dates", async () => {
+  const storefront = new Storefront({} as never, {
+    CONFIG: { lookup_account: undefined },
+    SECRETS: {},
+    OAUTH: {},
+  });
+  const answers: unknown[] = [
+    { data: { me: [{ user_books: [] }] } },
+    { data: { r0: { id: 71, error: null } } },
+    { data: { d0: { id: 710, error: null } } },
+  ];
+  reply = () => new Response(JSON.stringify(answers.shift()));
+  seen.length = 0;
+  {
+    const result = await storefront.writePersonalState({
+      accountId: "42",
+      credential,
+      changes: [
+        {
+          fields: { ...PERSONAL_FIELDS, ratings: false, review: false },
+          entry: {
+            productId: "w1",
+            storeRef: "7",
+            finished: "unknown",
+            readingStatus: "read",
+            startedOn: "2026-01-01",
+            finishedOn: "2026-02-03",
+          },
+        },
+      ],
+    });
+    assert.deepEqual(result.outcomes, [{ productId: "w1", status: "applied" }]);
+  }
+  const [, rows, dates] = seen.map((s) => s.body) as { variables: Record<string, unknown> }[];
+  assert.deepEqual(rows?.variables["o0"], { status_id: 3, book_id: 7 });
+  assert.deepEqual(dates?.variables, {
+    d0: { started_at: "2026-01-01", finished_at: "2026-02-03" },
+    u0: 71,
+  });
+  reply = () => new Response(JSON.stringify({ data: { byIsbn: [] } }));
 });
 
 test("the version matches plugin.toml", () => {
@@ -284,6 +431,6 @@ test("the storefront links an account through the relay", async () => {
   const linked = await storefront.loginComplete({ sessionId: session } as never);
   assert.equal(linked.account.accountId, "42");
   assert.equal(linked.account.label, "reader");
-  assert.equal(linked.account.scanEnabled, false);
+  assert.equal(linked.account.scanEnabled, true, "the scan is what syncs the shelves");
   assert.ok((linked.credentials?.length ?? 0) > 0);
 });

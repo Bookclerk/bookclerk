@@ -7,6 +7,10 @@
  */
 
 import type {
+  PersonalStateChange,
+  PersonalStateEntry,
+  PersonalTitleRef,
+  PersonalWriteOutcome,
   MetadataEditions,
   MetadataEditionsParams,
   MetadataLookupParams,
@@ -18,6 +22,7 @@ import {
   ProviderFailure,
   authorization,
   groupsFromPlacement,
+  hardcoverId,
   planEditions,
   planLookup,
   planSearch,
@@ -27,6 +32,20 @@ import {
   userAgent,
   type GraphqlRequest,
 } from "./hardcover.ts";
+import {
+  booksFromMatch,
+  datesMutation,
+  entriesFor,
+  mutationAnswers,
+  outcomesOf,
+  planMatch,
+  planShelf,
+  planWrites,
+  rowMutation,
+  shelfFromBody,
+  type MutationAnswer,
+  type ShelfRow,
+} from "./personal.ts";
 
 /** The subset of `fetch` the client calls. */
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -214,4 +233,73 @@ export async function editions(
   const plan = planEditions(params);
   if (plan.graphql === undefined) return { groups: [] };
   return { groups: groupsFromPlacement(await post(options, plan.graphql), plan) };
+}
+
+/**
+ * Reads the patron's Hardcover state for the asked titles: one request
+ * places the titles that name no book yet, one reads the patron's rows.
+ *
+ * @param options - How to reach Hardcover, as the patron's account.
+ * @param titles - The titles, with their identifiers and references.
+ * @returns One entry per title Hardcover placed.
+ * @throws {ProviderFailure} When a request fails.
+ */
+export async function readPersonal(
+  options: ClientOptions,
+  titles: readonly PersonalTitleRef[],
+): Promise<PersonalStateEntry[]> {
+  const plan = planMatch(titles);
+  const placed = plan.graphql === undefined ? undefined : await post(options, plan.graphql);
+  const books = booksFromMatch(placed, plan);
+  const ids = [...new Set(books.values())];
+  const shelf: Map<string, ShelfRow> =
+    ids.length === 0 ? new Map() : shelfFromBody(await post(options, planShelf(ids)));
+  return entriesFor(titles, books, shelf);
+}
+
+/**
+ * Saves the patron's changes on Hardcover: one request reads their rows,
+ * one adds, changes or removes rows, and one sets reading dates.
+ *
+ * @param options - How to reach Hardcover, as the patron's account.
+ * @param changes - The host's changes.
+ * @param today - Today, `YYYY-MM-DD`.
+ * @returns One outcome per change.
+ * @throws {ProviderFailure} When a request fails; the host retries every
+ *   change of the call.
+ */
+export async function writePersonal(
+  options: ClientOptions,
+  changes: readonly PersonalStateChange[],
+  today: string,
+): Promise<PersonalWriteOutcome[]> {
+  const ids = [
+    ...new Set(
+      changes
+        .map((change) => hardcoverId(change.entry.storeRef ?? ""))
+        .filter((id): id is string => id !== undefined),
+    ),
+  ];
+  const shelf: Map<string, ShelfRow> =
+    ids.length === 0 ? new Map() : shelfFromBody(await post(options, planShelf(ids)));
+  const { steps, refused } = planWrites(changes, shelf, today);
+  const rowRequest = rowMutation(steps);
+  const rows: Map<number, MutationAnswer> =
+    rowRequest === undefined
+      ? new Map()
+      : mutationAnswers(await post(options, rowRequest), "r", steps.length);
+  // The row each step's dates go under: the one just added, or the one
+  // already there.
+  const rowIds = new Map<string, string>();
+  steps.forEach((step, n) => {
+    const added = step.row.kind === "insert" ? rows.get(n)?.id : undefined;
+    const id = added ?? shelf.get(step.bookId)?.id;
+    if (id !== undefined) rowIds.set(step.bookId, id);
+  });
+  const datesRequest = datesMutation(steps, rowIds);
+  const dates: Map<number, MutationAnswer> =
+    datesRequest === undefined
+      ? new Map()
+      : mutationAnswers(await post(options, datesRequest), "d", steps.length);
+  return [...refused, ...outcomesOf(steps, rows, dates, datesRequest !== undefined)];
 }

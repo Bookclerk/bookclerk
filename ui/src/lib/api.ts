@@ -362,17 +362,26 @@ export interface EditionIdentifier {
 export interface WorkState {
   /** Whether they finished it. */
   is_finished: boolean;
-  /** Overall rating (0–5). */
+  /** Overall rating (0.5–5 in half stars). */
   rating_overall: number | null;
-  /** Performance rating (0–5). */
+  /** Performance rating (0.5–5 in half stars). */
   rating_performance: number | null;
-  /** Story rating (0–5). */
+  /** Story rating (0.5–5 in half stars). */
   rating_story: number | null;
   /** Space-separated tags. */
   tags: string | null;
+  /** The shelf they have it on, when any. */
+  reading_status?: ReadingStatus | null;
+  /** The day they started it, `YYYY-MM-DD`. */
+  started_on?: string | null;
+  /** The day they finished it, `YYYY-MM-DD`. */
+  finished_on?: string | null;
   /** Their review, when they wrote one. */
   review?: WorkReview | null;
 }
+
+/** Where a patron is with a work: the shelves a reading tracker keeps. */
+export type ReadingStatus = "want_to_read" | "reading" | "read" | "did_not_finish";
 
 /** A patron's own review of a work. */
 export interface WorkReview {
@@ -419,14 +428,23 @@ export interface WorkDetail {
 export interface WorkStateEdit {
   /** Whether they finished it. */
   is_finished?: boolean;
-  /** Overall rating (0–5). */
+  /** Overall rating (0.5–5 in half stars). */
   rating_overall?: number | null;
-  /** Performance rating (0–5). */
+  /** Performance rating (0.5–5 in half stars). */
   rating_performance?: number | null;
-  /** Story rating (0–5). */
+  /** Story rating (0.5–5 in half stars). */
   rating_story?: number | null;
   /** Whitespace-separated tags (at most 32, each at most 64 bytes). */
   tags?: string | null;
+  /**
+   * The shelf to put it on; `null` takes it off every shelf. Finishing
+   * without a status shelves it as `read`, and `read` marks it finished.
+   */
+  reading_status?: ReadingStatus | null;
+  /** The day they started, `YYYY-MM-DD`; `null` clears it. */
+  started_on?: string | null;
+  /** The day they finished, `YYYY-MM-DD`; `null` clears it. */
+  finished_on?: string | null;
   /** Their review; `null` removes it. */
   review?: WorkReview | null;
 }
