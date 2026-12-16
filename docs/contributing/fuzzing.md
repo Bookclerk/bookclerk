@@ -744,7 +744,7 @@ only that. The others check:
   title within 256 bytes with no control character and a review text within
   8 KiB with only line breaks and tabs as control characters, outcome texts
   within 1,024 bytes, cursor and sync token within the scan cursor cap, a
-  next cursor that is not the one sent, and refreshed credentials within
+  next cursor that is empty or not the one sent, and refreshed credentials within
   their cap. An accepted reply round-trips through the codec. The shared
   oracle is `fuzz/oracles/personal_state_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
