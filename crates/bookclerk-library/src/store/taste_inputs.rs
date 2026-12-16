@@ -175,7 +175,8 @@ pub fn taste_input_bump(key: TasteInputKey<'_>) -> [TypedDbStatement; 2] {
 /// * `condition` - A SQL condition over what the batch wrote before.
 /// * `binds` - The condition's binds, in order.
 #[must_use]
-pub(crate) fn taste_input_bump_when(
+#[doc(hidden)]
+pub fn taste_input_bump_when(
     key: TasteInputKey<'_>,
     condition: &str,
     binds: Vec<DbValue>,
@@ -237,7 +238,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub(crate) async fn taste_input_fence_of(&self, key: &str) -> Result<TasteInputFence> {
+    #[doc(hidden)]
+    pub async fn taste_input_fence_of(&self, key: &str) -> Result<TasteInputFence> {
         // One batch of one-row reads, so it fits an adapter that returns
         // a single row per statement.
         let counter = |key: &str| {
@@ -309,7 +311,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub(crate) async fn bump_taste_inputs(&self, key: TasteInputKey<'_>) -> Result<()> {
+    #[doc(hidden)]
+    pub async fn bump_taste_inputs(&self, key: TasteInputKey<'_>) -> Result<()> {
         let operation_id = format!("taste-inputs-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(
             &operation_id,

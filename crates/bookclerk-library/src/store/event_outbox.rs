@@ -40,7 +40,8 @@ use crate::store_support::{bump_if_stamped, bump_on, exec_bumped_via, sea_probe,
 /// Whether `event` is a node message whose records were cleared (handled,
 /// or an observability ask or answer past its ten minutes). Reconciliation
 /// gives it no late first delivery: a handler would only read `{}`.
-pub(super) fn cleared_node_message(event: &DomainEventRecord) -> bool {
+#[doc(hidden)]
+pub fn cleared_node_message(event: &DomainEventRecord) -> bool {
     event.queue_name.starts_with("node.") && event.payload == "{}"
 }
 
@@ -62,20 +63,21 @@ const RECONCILE_PAGE: u64 = 200;
 /// Pending-delivery claim page. Tests may override via [`set_claim_page_for_test`].
 const EVENT_CLAIM_PAGE: u64 = 64;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static CLAIM_PAGE_OVERRIDE: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
 }
 
 /// Override the claim candidate page size (library tests only).
-#[cfg(test)]
-pub(crate) fn set_claim_page_for_test(page: Option<u64>) {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn set_claim_page_for_test(page: Option<u64>) {
     CLAIM_PAGE_OVERRIDE.with(|c| c.set(page));
 }
 
 fn claim_page_size() -> u64 {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         if let Some(n) = CLAIM_PAGE_OVERRIDE.with(std::cell::Cell::get) {
             return n.max(1);
@@ -216,7 +218,8 @@ where
 // The store joins the existing connection, fence and limit arguments; a
 // struct for one internal caller pair would only rename them.
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn wake_deliveries_fenced_on<C>(
+#[doc(hidden)]
+pub async fn wake_deliveries_fenced_on<C>(
     db: &C,
     store: Option<&LibraryStore>,
     in_process: bool,
@@ -293,13 +296,14 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static SNAPSHOT_CLAIM_BARRIER: std::sync::Mutex<Option<std::sync::Arc<tokio::sync::Barrier>>> =
     std::sync::Mutex::new(None);
 
 /// Take and reset the dispatch-call counter (library tests only).
-#[cfg(test)]
-pub(crate) fn take_dispatch_event_calls() -> u32 {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn take_dispatch_event_calls() -> u32 {
     DISPATCH_EVENT_CALLS.with(|c| c.swap(0, Ordering::SeqCst))
 }
 
@@ -318,24 +322,26 @@ pub fn set_dispatch_chunk_for_test(chunk: Option<usize>) {
 /// The slot is process-global. A parallel test that swaps or clears it while
 /// two participants are still on their way would leave one of them waiting on
 /// a barrier the other never reaches, or let both skip the rendezvous.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 static SNAPSHOT_CLAIM_BARRIER_OWNER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Holds [`SNAPSHOT_CLAIM_BARRIER`] for one test until the guard drops.
-#[cfg(test)]
-pub(crate) async fn own_snapshot_claim_barrier() -> tokio::sync::MutexGuard<'static, ()> {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn own_snapshot_claim_barrier() -> tokio::sync::MutexGuard<'static, ()> {
     SNAPSHOT_CLAIM_BARRIER_OWNER.lock().await
 }
 
 /// Two-store tests wait here after observing an empty snapshot, before CAS.
-#[cfg(test)]
-pub(crate) fn set_snapshot_claim_barrier(barrier: Option<std::sync::Arc<tokio::sync::Barrier>>) {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn set_snapshot_claim_barrier(barrier: Option<std::sync::Arc<tokio::sync::Barrier>>) {
     *SNAPSHOT_CLAIM_BARRIER
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = barrier;
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 tokio::task_local! {
     static SNAPSHOT_CLAIM_WAIT: ();
 }
@@ -345,15 +351,16 @@ tokio::task_local! {
 /// The rendezvous barrier is process-global so two multi-thread tasks can meet,
 /// but every dispatch calls [`wait_snapshot_claim_barrier`]. Only tasks inside
 /// this scope wait; unrelated tests skip it so the suite cannot deadlock.
-#[cfg(test)]
-pub(crate) async fn with_snapshot_claim_wait<F>(fut: F) -> F::Output
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn with_snapshot_claim_wait<F>(fut: F) -> F::Output
 where
     F: std::future::Future,
 {
     SNAPSHOT_CLAIM_WAIT.scope((), fut).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 async fn wait_snapshot_claim_barrier() {
     if SNAPSHOT_CLAIM_WAIT.try_with(|_| ()).is_err() {
         return;
@@ -367,7 +374,7 @@ async fn wait_snapshot_claim_barrier() {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(any(test, feature = "test-support")))]
 async fn wait_snapshot_claim_barrier() {}
 
 fn parse_dispatch_snapshot(event_id: &str, json: &str) -> Result<Vec<EventSubscriber>> {
@@ -978,8 +985,9 @@ impl LibraryStore {
     ///
     /// Kept for tests that exercise catalog mismatch after a local SeaORM claim.
     /// Production claim filters eligibility in the host before CAS.
-    #[cfg(test)]
-    pub(crate) async fn release_if_incompatible_local_catalog(
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub async fn release_if_incompatible_local_catalog(
         &self,
         node_id: &str,
         claimed: Option<EventDeliveryRecord>,
@@ -999,7 +1007,7 @@ impl LibraryStore {
         Ok(None)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     async fn delivery_matches_node_catalog(
         &self,
         node_id: &str,
@@ -2131,7 +2139,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the read fails.
-    pub(super) async fn list_missing_dispatched_events_for_plugin(
+    #[doc(hidden)]
+    pub async fn list_missing_dispatched_events_for_plugin(
         &self,
         plugin_id: &str,
         event_types: &[String],
@@ -2519,7 +2528,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when a read or the update fails.
-    pub(crate) async fn expire_unleased_event_deliveries_bounded(
+    #[doc(hidden)]
+    pub async fn expire_unleased_event_deliveries_bounded(
         &self,
         retention_days: u64,
         now: chrono::DateTime<Utc>,
@@ -2889,10 +2899,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when the update fails.
-    pub(crate) async fn clear_stale_node_observability_payloads(
-        &self,
-        cutoff: &str,
-    ) -> Result<u64> {
+    #[doc(hidden)]
+    pub async fn clear_stale_node_observability_payloads(&self, cutoff: &str) -> Result<u64> {
         exec_host_sql(
             &self.db,
             self.leftover_in_process(),
@@ -3113,7 +3121,8 @@ impl EventPruneStep {
 /// # Returns
 ///
 /// The smallest of those bounds and 64, and at least one.
-pub(super) fn expire_page_size(max_binds: u32, max_result_rows: u32, max_rows: usize) -> u64 {
+#[doc(hidden)]
+pub fn expire_page_size(max_binds: u32, max_result_rows: u32, max_rows: usize) -> u64 {
     u64::from(
         max_binds
             .saturating_sub(EXPIRE_FIXED_BINDS)
@@ -3282,7 +3291,8 @@ pub fn prepare_publish_domain_event(
 ///
 /// Events name a title by its account holding (`holdings.id`).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct AcquireEventTitle<'a> {
+#[doc(hidden)]
+pub struct AcquireEventTitle<'a> {
     /// The account holding (`titleId` in the payload, and the event's
     /// correlation and ordering key).
     pub(crate) title_id: &'a str,
@@ -3301,7 +3311,8 @@ pub(crate) struct AcquireEventTitle<'a> {
 
 impl<'a> AcquireEventTitle<'a> {
     /// The event view of `title` (the library model's account title).
-    pub(crate) fn of_title(title: &'a crate::AcquireTitle) -> Self {
+    #[doc(hidden)]
+    pub fn of_title(title: &'a crate::AcquireTitle) -> Self {
         Self {
             title_id: &title.holding_id,
             source: &title.source,
@@ -3409,7 +3420,8 @@ pub(crate) fn edition_acquire_changed_spec(
 /// # Errors
 ///
 /// Returns an error when the spec fails [`prepare_publish_domain_event`].
-pub(crate) fn acquire_status_event(
+#[doc(hidden)]
+pub fn acquire_status_event(
     title: AcquireEventTitle<'_>,
     edition_id: &str,
     status: AcquireStatus,
@@ -3608,7 +3620,8 @@ where
 }
 
 /// Persist the next-page cursor and drop the wake lease when this token still owns it.
-pub(crate) async fn release_wake_cursor_on<C: ConnectionTrait>(
+#[doc(hidden)]
+pub async fn release_wake_cursor_on<C: ConnectionTrait>(
     db: &C,
     event_id: &str,
     owner: &str,
@@ -3642,7 +3655,8 @@ pub(crate) async fn release_wake_cursor_on<C: ConnectionTrait>(
 }
 
 /// Clear `wake_pending` when `owner` still holds the claim token.
-pub(crate) async fn finish_wake_on<C: ConnectionTrait>(
+#[doc(hidden)]
+pub async fn finish_wake_on<C: ConnectionTrait>(
     db: &C,
     event_id: &str,
     owner: &str,
@@ -4444,7 +4458,3 @@ mod placeholder_tests {
         .expect("reconcile leftover SELECT must typecheck");
     }
 }
-
-#[cfg(test)]
-#[path = "event_outbox_guard_tests.rs"]
-pub(crate) mod guard_tests;

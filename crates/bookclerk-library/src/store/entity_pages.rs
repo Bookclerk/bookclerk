@@ -1202,7 +1202,3 @@ fn people_of_held(role: PersonRole, scope: Option<&WorkScope>) -> SelectStatemen
         .cond_where(credited_on_held(scope))
         .to_owned()
 }
-
-#[cfg(test)]
-#[path = "entity_pages_tests.rs"]
-mod tests;

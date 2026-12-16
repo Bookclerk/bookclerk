@@ -2,7 +2,7 @@
 //!
 //! This is the **in-process adapter** entry: the adapter SDK infers the
 //! physical engine from the opened connection. Host RPC/proxy paths must not
-//! call these helpers — they stamp [`AdapterExecuteRequest`] and send it to
+//! call these helpers — they stamp `AdapterExecuteRequest` and send it to
 //! [`crate::TypedAtomicExec`].
 
 use bookclerk_db_exec::{db_value_from_sea, ExecCaps};
@@ -24,7 +24,7 @@ pub use bookclerk_db_exec::AtomicSession;
 /// # Errors
 ///
 /// Returns [`LibraryError::Orm`] when typecheck, lowering, or execute fails.
-pub(crate) async fn execute_typed_on_open<C>(
+pub async fn execute_typed_on_open<C>(
     conn: &C,
     req: &ExecuteRequest,
     type_env: SqlTypeEnv,
@@ -53,7 +53,7 @@ where
 /// # Errors
 ///
 /// Returns when the connection rejects the statement.
-pub(crate) async fn execute_sql_on<C>(
+pub async fn execute_sql_on<C>(
     in_process: bool,
     conn: &C,
     sql: &str,

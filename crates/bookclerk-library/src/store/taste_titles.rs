@@ -376,7 +376,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when a read fails.
-    pub(crate) async fn read_taste_titles(&self) -> Result<Vec<TasteTitle>> {
+    #[doc(hidden)]
+    pub async fn read_taste_titles(&self) -> Result<Vec<TasteTitle>> {
         let held = self.held_listing_rows().await?;
         if held.is_empty() {
             return Ok(Vec::new());
@@ -405,7 +406,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when a read fails.
-    pub(crate) async fn taste_titles_of(&self, work_ids: &[String]) -> Result<Vec<TasteTitle>> {
+    #[doc(hidden)]
+    pub async fn taste_titles_of(&self, work_ids: &[String]) -> Result<Vec<TasteTitle>> {
         let ids: Vec<String> = work_ids
             .iter()
             .cloned()

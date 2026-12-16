@@ -102,7 +102,7 @@ pub struct PlayerCatalogTotals {
 }
 
 /// Scoped facet groups compiled into the canonical SQL accepted by all database adapters.
-fn matching_facet_query(
+pub fn matching_facet_query(
     query: &WorkPageQuery,
     facet: WorkFacet,
     text: &str,
@@ -134,7 +134,7 @@ fn matching_facet_query(
 }
 
 /// Scoped counts and minutes of the representative acquired audio edition of each work.
-fn player_runtime_query(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows::Entity> {
+pub fn player_runtime_query(query: &WorkPageQuery) -> sea_orm::Select<library_work_rows::Entity> {
     use library_work_rows::Column as W;
     // Integer SUM already has the Int64 wire type. The PostgreSQL adapter
     // lowers it to BIGINT; a further SQL INTEGER cast would narrow it.
@@ -660,7 +660,3 @@ impl LibraryStore {
         )
     }
 }
-
-#[cfg(test)]
-#[path = "player_catalog_tests.rs"]
-mod tests;

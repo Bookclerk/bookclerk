@@ -291,7 +291,7 @@ fn adapter_err(err: bookclerk_plugin_abi::PluginError) -> LibraryError {
 }
 
 /// Identity high-water from the adapter, or the in-process SDK when `adapter` is `None`.
-pub(crate) async fn backup_export_identity<C>(
+pub async fn backup_export_identity<C>(
     conn: &C,
     adapter: Option<&SharedAdapterBackupOps>,
 ) -> Result<Vec<DbIdentityHighWater>>
@@ -308,7 +308,7 @@ where
 }
 
 /// Restore identity high-water through the adapter or in-process SDK.
-pub(crate) async fn backup_import_identity<C>(
+pub async fn backup_import_identity<C>(
     conn: &C,
     adapter: Option<&SharedAdapterBackupOps>,
     rows: &[DbIdentityHighWater],
@@ -326,7 +326,7 @@ where
 }
 
 /// User-visible relations through the adapter or in-process SDK.
-pub(crate) async fn backup_list_user_relations(
+pub async fn backup_list_user_relations(
     db: &DatabaseConnection,
     adapter: Option<&SharedAdapterBackupOps>,
 ) -> Result<Vec<String>> {
@@ -357,7 +357,7 @@ where
 }
 
 /// Drop named user relations through the adapter or in-process SDK.
-pub(crate) async fn backup_drop_user_relations<C>(
+pub async fn backup_drop_user_relations<C>(
     conn: &C,
     adapter: Option<&SharedAdapterBackupOps>,
     names: &[String],
@@ -378,7 +378,7 @@ where
 }
 
 /// Fail closed when restore FK checks still fail.
-pub(crate) async fn backup_assert_restore_constraints<C>(
+pub async fn backup_assert_restore_constraints<C>(
     conn: &C,
     adapter: Option<&SharedAdapterBackupOps>,
 ) -> Result<()>

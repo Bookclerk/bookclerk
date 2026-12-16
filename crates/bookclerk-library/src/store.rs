@@ -97,7 +97,8 @@ pub struct LibraryStore {
 
 /// What [`LibraryStore::refine_title_request`] did to a wish.
 #[derive(Debug)]
-pub(crate) enum Refined {
+#[doc(hidden)]
+pub enum Refined {
     /// The wish needed no change, as read.
     Kept(TitleRequestRecord),
     /// The wish took the new edition's track, as written.
@@ -4850,7 +4851,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the batch's error.
-    pub(crate) async fn write_pdf_status(
+    #[doc(hidden)]
+    pub async fn write_pdf_status(
         &self,
         edition_id: &str,
         holding_id: &str,
@@ -5064,7 +5066,8 @@ impl LibraryStore {
     ///
     /// Returns [`LibraryError::NotFound`] when the holding no longer holds
     /// the edition, or the database error.
-    pub(crate) async fn release_unstored_title(
+    #[doc(hidden)]
+    pub async fn release_unstored_title(
         &self,
         title: &AcquireTitle,
         losing: Option<crate::LosingCopy>,
@@ -5080,7 +5083,8 @@ impl LibraryStore {
     }
 
     /// Writes `title`'s acquire state through [`Self::write_acquire_status`].
-    async fn write_title_acquire_status(
+    #[doc(hidden)]
+    pub async fn write_title_acquire_status(
         &self,
         title: &AcquireTitle,
         status: AcquireStatus,
@@ -6114,7 +6118,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`LibraryError::Orm`] when a read or the write fails.
-    pub(crate) async fn refine_title_request(
+    #[doc(hidden)]
+    pub async fn refine_title_request(
         &self,
         existing: &TitleRequestRecord,
         edition_id: Option<&str>,
@@ -7332,7 +7337,8 @@ pub fn fallback_work_key(
 // ── Entity → record mapping ─────────────────────────────────────────────────
 
 /// Current UTC timestamp as RFC 3339 text for SeaORM `TEXT` columns.
-fn now_str() -> String {
+#[doc(hidden)]
+pub fn now_str() -> String {
     Utc::now().to_rfc3339()
 }
 
@@ -7438,14 +7444,16 @@ fn normalize_login_name(login_name: Option<&str>) -> Option<String> {
 const PORTAL_SESSION_LAST_USED_MIN_INTERVAL: chrono::Duration = chrono::Duration::seconds(60);
 
 /// Parses an RFC 3339 timestamp as UTC; unparseable values fall back to now.
-fn parse_dt(value: &str) -> chrono::DateTime<Utc> {
+#[doc(hidden)]
+pub fn parse_dt(value: &str) -> chrono::DateTime<Utc> {
     chrono::DateTime::parse_from_rfc3339(value)
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now())
 }
 
 /// Parses an optional RFC 3339 timestamp; `None` stays `None`.
-fn parse_dt_opt(value: Option<&str>) -> Option<chrono::DateTime<Utc>> {
+#[doc(hidden)]
+pub fn parse_dt_opt(value: Option<&str>) -> Option<chrono::DateTime<Utc>> {
     value.map(parse_dt)
 }
 
@@ -7860,7 +7868,8 @@ fn invalid_listing(book: &NewBook, err: &bookclerk_resolve::ListingError) -> Lib
 }
 
 /// Maps a SeaORM engine failure onto a structured guest [`bookclerk_plugin_abi::PluginError`].
-fn plugin_err_from_db(err: sea_orm::DbErr) -> bookclerk_plugin_abi::PluginError {
+#[doc(hidden)]
+pub fn plugin_err_from_db(err: sea_orm::DbErr) -> bookclerk_plugin_abi::PluginError {
     let msg = err.to_string();
     if let Some(limit) = bookclerk_plugin_abi::LimitExceeded::from_message(&msg) {
         let mut typed = bookclerk_plugin_abi::PluginError::new(
@@ -7930,7 +7939,8 @@ impl LibraryStore {
     ///
     /// Returns an error when typecheck, transport, or the engine rejects
     /// the batch, or when `concurrency` is malformed.
-    pub(crate) async fn execute_host_batch_with(
+    #[doc(hidden)]
+    pub async fn execute_host_batch_with(
         &self,
         req: bookclerk_plugin_abi::ExecuteRequest,
         concurrency: crate::sql_plan::TxnConcurrency,
@@ -7967,26 +7977,66 @@ impl LibraryStore {
     }
 }
 
-pub(crate) mod account_mail;
+test_visible_mod! {
+    mod account_mail;
+    mod acquire_title;
+    mod acquired_keys;
+    mod catalog_intake;
+    mod chapters;
+    mod chapters_request;
+    mod destination_objects;
+    mod discover;
+    mod edition_copies;
+    mod edition_enrichment;
+    mod edition_files;
+    mod entity_pages;
+    mod follow_request;
+    mod follows;
+    mod listening;
+    mod listing_reads;
+    mod notifications;
+    mod overrides;
+    mod pacing;
+    mod person_records;
+    mod playback;
+    mod playback_request;
+    mod player_cards;
+    mod player_catalog;
+    mod plugin_databases;
+    mod plugin_kv;
+    mod preferences_request;
+    mod recording_tracks;
+    mod recovery_codes;
+    mod recovery_requests;
+    mod request_queue;
+    mod retention;
+    mod scan_state;
+    mod series_siblings;
+    mod storage_scan;
+    mod store_entities;
+    mod store_feeds;
+    mod taste_choices;
+    mod taste_request;
+    mod taste_rows;
+    mod taste_titles;
+    mod user_title_state;
+    mod vectors;
+    mod work_batch;
+    mod work_detail;
+    mod work_search;
+    mod work_split;
+    mod work_tags;
+    mod work_texts;
+    mod job_queue;
+    mod feed_works;
+    mod work_passages;
+}
 #[doc(hidden)]
 pub mod acquire_state_sql;
-pub(crate) mod acquire_title;
-pub(crate) mod acquired_keys;
-pub(crate) mod catalog_intake;
 #[doc(hidden)]
 pub mod catalog_listings;
-pub(crate) mod chapters;
-pub(crate) mod chapters_request;
-pub(crate) mod destination_objects;
-pub(crate) mod discover;
-pub(crate) mod edition_copies;
-pub(crate) mod edition_enrichment;
-pub(crate) mod edition_files;
-pub(crate) mod entity_pages;
 #[doc(hidden)]
 pub mod event_outbox;
-mod follow_request;
-pub(crate) mod follows;
 #[doc(hidden)]
 pub mod holdings;
 #[doc(hidden)]
@@ -7995,44 +8045,9 @@ pub mod keyset;
 pub mod library_index;
 #[doc(hidden)]
 pub mod library_model;
-pub(crate) mod listening;
-pub(crate) mod listing_reads;
-pub(crate) mod notifications;
-pub(crate) mod overrides;
-pub(crate) mod pacing;
-pub(crate) mod person_records;
-pub(crate) mod playback;
-pub(crate) mod playback_request;
-pub(crate) mod player_cards;
-pub(crate) mod player_catalog;
-pub(crate) mod plugin_databases;
-pub(crate) mod plugin_kv;
-mod preferences_request;
-pub(crate) mod recording_tracks;
-pub(crate) mod recovery_codes;
-pub(crate) mod recovery_requests;
-pub(crate) mod request_queue;
-pub(crate) mod retention;
-pub(crate) mod scan_state;
-pub(crate) mod series_siblings;
-pub(crate) mod storage_scan;
-pub(crate) mod store_entities;
-pub(crate) mod store_feeds;
-pub(crate) mod taste_choices;
 #[doc(hidden)]
 pub mod taste_inputs;
-mod taste_request;
-pub(crate) mod taste_rows;
-pub(crate) mod taste_titles;
 pub(crate) mod usage;
-pub(crate) mod user_title_state;
-pub(crate) mod vectors;
-pub(crate) mod work_batch;
-pub(crate) mod work_detail;
-pub(crate) mod work_search;
-pub(crate) mod work_split;
-pub(crate) mod work_tags;
-pub(crate) mod work_texts;
 #[doc(hidden)]
 pub mod write_batches;
 pub use acquire_title::{AcquireTitle, AcquireTitlePage};
@@ -8104,28 +8119,10 @@ pub use work_passages::{
     passage_backoff, PassageWork, StoredPassage, WorkPassageOutcome, PASSAGE_BASE_BACKOFF,
     PASSAGE_MAX_BACKOFF, PASSAGE_REFRESH,
 };
-pub(crate) mod job_queue;
 
 mod lock_retry;
 mod result_cap;
 pub use acquired_keys::{AcquiredTitleKey, AcquiredTitleKeyPage, ACQUIRED_KEYS_MAX_PAGE};
-
-#[cfg(test)]
-mod account_mail_tests;
-#[cfg(test)]
-mod entity_identity_tests;
-pub(crate) mod feed_works;
-#[cfg(test)]
-mod notifications_tests;
-#[cfg(test)]
-mod paging_tests;
-#[cfg(test)]
-mod recovery_codes_tests;
-#[cfg(test)]
-mod recovery_requests_tests;
-#[cfg(test)]
-pub(crate) mod tests;
-pub(crate) mod work_passages;
 
 /// The `portal_sessions.kind` a clerk sign-in of `scope` is stored as.
 fn card_session_kind(scope: bookclerk_node_proto::ClerkScope) -> crate::models::PortalSessionKind {
