@@ -280,6 +280,61 @@ async fn a_review_keeps_the_posting_choice_and_blank_text_removes_it_under_every
     }
 }
 
+/// A write of one title-state field (tags here) leaves the ratings' and
+/// the finished flag's change times alone, so the store sync never dates
+/// an older rating by a later unrelated edit, under every database
+/// profile.
+#[tokio::test]
+async fn a_tag_edit_does_not_date_the_ratings_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0010").await;
+        let store = kit.store();
+        let changed = || async {
+            let titles = store
+                .personal_sync_titles("audible", "riley-acct", user, None)
+                .await
+                .unwrap();
+            let local = &titles[0].local;
+            (local.ratings.changed_at_ms, local.finished.changed_at_ms)
+        };
+        store
+            .edit_user_title_state(
+                user,
+                &work,
+                &UserStateEdit {
+                    rating_overall: FieldEdit::Set(3.0),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (rated_at, finished_at) = changed().await;
+        assert!(rated_at > 0, "{name}");
+        assert_eq!(
+            finished_at, 0,
+            "{name}: the finished flag was never written"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        store
+            .edit_user_title_state(
+                user,
+                &work,
+                &UserStateEdit {
+                    tags: FieldEdit::Set("reread".into()),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (after_tags, _) = changed().await;
+        assert_eq!(
+            after_tags, rated_at,
+            "{name}: the tag edit moved the ratings"
+        );
+    }
+}
+
 /// A store position short of the end reopens an edition completed here,
 /// so the next play session starts at the pulled position, under every
 /// database profile.

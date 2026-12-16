@@ -527,7 +527,14 @@ impl LibraryStore {
                 let progress = progress.get(&h.edition_id);
                 let state = states.get(&h.work_id);
                 let review = reviews.get(&h.work_id);
-                let state_at = state.map_or(0, |s| unix_ms(parse_dt(&s.updated_at)));
+                // Each field's own change time, so a write of another
+                // field (tags, the other of the two) never dates it.
+                // A field never written has no change time.
+                let field_at = |at: fn(&user_title_state::Model) -> Option<&String>| {
+                    state.and_then(at).map_or(0, |t| unix_ms(parse_dt(t)))
+                };
+                let finished_at = field_at(|s| s.finished_changed_at.as_ref());
+                let ratings_at = field_at(|s| s.ratings_changed_at.as_ref());
                 let runtime_ms = progress
                     .and_then(|p| p.duration_ms)
                     .and_then(|ms| u64::try_from(ms).ok())
@@ -542,7 +549,7 @@ impl LibraryStore {
                     },
                     finished: Observed {
                         value: state.filter(|s| s.is_finished != 0).map(|_| true),
-                        changed_at_ms: state_at,
+                        changed_at_ms: finished_at,
                     },
                     ratings: Observed {
                         value: state.and_then(|s| {
@@ -553,7 +560,7 @@ impl LibraryStore {
                             }
                             .into_value()
                         }),
-                        changed_at_ms: state_at,
+                        changed_at_ms: ratings_at,
                     },
                     review: Observed {
                         value: review.map(|r| Review {

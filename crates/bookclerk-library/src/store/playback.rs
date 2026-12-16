@@ -548,11 +548,17 @@ fn work_finished(
             batch::text(now),
         ]
     };
-    let mut update = vec![batch::text(now), batch::int(user_id), batch::text(work_id)];
+    let mut update = vec![
+        batch::text(now),
+        batch::text(now),
+        batch::int(user_id),
+        batch::text(work_id),
+    ];
     update.extend(mark());
     let mut insert = vec![
         batch::int(user_id),
         batch::text(work_id),
+        batch::text(now),
         batch::text(now),
         batch::text(work_id),
     ];
@@ -560,16 +566,16 @@ fn work_finished(
     [
         batch::exec(
             &format!(
-                "UPDATE user_title_state SET is_finished = 1, updated_at = ? \
-                 WHERE user_id = ? AND work_id = ? AND {FINISHED_HERE}"
+                "UPDATE user_title_state SET is_finished = 1, finished_changed_at = ?, \
+                 updated_at = ? WHERE user_id = ? AND work_id = ? AND {FINISHED_HERE}"
             ),
             update,
         ),
         batch::exec(
             &format!(
                 "INSERT OR IGNORE INTO user_title_state \
-                 (user_id, work_id, is_finished, updated_at) \
-                 SELECT ?, ?, 1, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
+                 (user_id, work_id, is_finished, finished_changed_at, updated_at) \
+                 SELECT ?, ?, 1, ?, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
                  AND {FINISHED_HERE}"
             ),
             insert,

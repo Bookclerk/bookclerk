@@ -331,6 +331,13 @@ fn user_title_state_edit(
         .tags
         .binds(|v: &String| batch::text(v), DbValue::Null(DbType::Text));
     let finished = batch::int_opt(edit.is_finished.map(i64::from));
+    // Each field's own change time, so a write of one field never dates
+    // another (the store sync orders conflicting changes by them).
+    let finished_at = batch::text_opt(edit.is_finished.is_some().then_some(now));
+    let rated = !matches!(edit.rating_overall, FieldEdit::Keep)
+        || !matches!(edit.rating_performance, FieldEdit::Keep)
+        || !matches!(edit.rating_story, FieldEdit::Keep);
+    let ratings_at = batch::text_opt(rated.then_some(now));
     [
         batch::exec(
             "UPDATE user_title_state SET \
@@ -339,6 +346,8 @@ fn user_title_state_edit(
              rating_performance = CASE WHEN ? = 1 THEN ? ELSE rating_performance END, \
              rating_story = CASE WHEN ? = 1 THEN ? ELSE rating_story END, \
              tags = CASE WHEN ? = 1 THEN ? ELSE tags END, \
+             finished_changed_at = COALESCE(?, finished_changed_at), \
+             ratings_changed_at = COALESCE(?, ratings_changed_at), \
              updated_at = ? \
              WHERE user_id = ? AND work_id = ?",
             vec![
@@ -351,6 +360,8 @@ fn user_title_state_edit(
                 story.clone(),
                 tags_set,
                 tags.clone(),
+                finished_at.clone(),
+                ratings_at.clone(),
                 batch::text(now),
                 batch::int(user_id),
                 batch::text(work_id),
@@ -359,8 +370,8 @@ fn user_title_state_edit(
         batch::exec(
             "INSERT OR IGNORE INTO user_title_state \
              (user_id, work_id, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, updated_at) \
-             SELECT ?, ?, COALESCE(?, 0), ?, ?, ?, ?, ? \
+              tags, finished_changed_at, ratings_changed_at, updated_at) \
+             SELECT ?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?, ?, ? \
              WHERE EXISTS (SELECT 1 FROM works WHERE id = ?)",
             vec![
                 batch::int(user_id),
@@ -370,6 +381,8 @@ fn user_title_state_edit(
                 performance,
                 story,
                 tags,
+                finished_at,
+                ratings_at,
                 batch::text(now),
                 batch::text(work_id),
             ],
@@ -397,6 +410,11 @@ fn user_title_state_upsert(
     now: &str,
 ) -> [TypedDbStatement; 2] {
     let finished = batch::int_opt(fields.is_finished.map(i64::from));
+    let finished_at = batch::text_opt(fields.is_finished.is_some().then_some(now));
+    let rated = fields.rating_overall.is_some()
+        || fields.rating_performance.is_some()
+        || fields.rating_story.is_some();
+    let ratings_at = batch::text_opt(rated.then_some(now));
     [
         batch::exec(
             "UPDATE user_title_state SET \
@@ -405,6 +423,8 @@ fn user_title_state_upsert(
              rating_performance = COALESCE(?, rating_performance), \
              rating_story = COALESCE(?, rating_story), \
              tags = COALESCE(?, tags), \
+             finished_changed_at = COALESCE(?, finished_changed_at), \
+             ratings_changed_at = COALESCE(?, ratings_changed_at), \
              updated_at = ? \
              WHERE user_id = ? AND work_id = ?",
             vec![
@@ -413,6 +433,8 @@ fn user_title_state_upsert(
                 real_opt(fields.rating_performance),
                 real_opt(fields.rating_story),
                 batch::text_opt(fields.tags.as_deref()),
+                finished_at.clone(),
+                ratings_at.clone(),
                 batch::text(now),
                 batch::int(user_id),
                 batch::text(work_id),
@@ -421,8 +443,8 @@ fn user_title_state_upsert(
         batch::exec(
             "INSERT OR IGNORE INTO user_title_state \
              (user_id, work_id, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, updated_at) \
-             VALUES (?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?)",
+              tags, finished_changed_at, ratings_changed_at, updated_at) \
+             VALUES (?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 batch::int(user_id),
                 batch::text(work_id),
@@ -431,6 +453,8 @@ fn user_title_state_upsert(
                 real_opt(fields.rating_performance),
                 real_opt(fields.rating_story),
                 batch::text_opt(fields.tags.as_deref()),
+                finished_at,
+                ratings_at,
                 batch::text(now),
             ],
         ),

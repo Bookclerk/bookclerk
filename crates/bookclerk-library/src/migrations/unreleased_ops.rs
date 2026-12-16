@@ -541,7 +541,9 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // One user's own state for a work (docs/adr/library-data-model.md):
     // finished flag, ratings and tags. Members who share a storefront
-    // account each keep their own.
+    // account each keep their own. `finished_changed_at` and
+    // `ratings_changed_at` are when those fields were last written (the
+    // store sync's last-writer-wins order); `NULL` until first written.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS user_title_state (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -552,6 +554,8 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         rating_story REAL,
         tags TEXT,
         updated_at TEXT NOT NULL,
+        finished_changed_at TEXT,
+        ratings_changed_at TEXT,
         PRIMARY KEY (user_id, work_id)
     )",
     ),

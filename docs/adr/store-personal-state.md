@@ -48,7 +48,10 @@ Constraints:
    product, the value both sides last agreed on
    (`store_personal_baseline`). A side that differs from that baseline
    changed; when only one side changed its value wins, and when both
-   changed the newer timestamp wins, Bookclerk on a tie. A store that
+   changed the newer timestamp wins, Bookclerk on a tie. Bookclerk dates
+   the finished flag and the ratings by when each was last written
+   (`finished_changed_at`, `ratings_changed_at`), so an edit of another
+   field never makes an older rating look newer. A store that
    reports no position or review never clears Bookclerk's; a position of
    zero with a change time is a restart and moves the patron to the
    start. A position syncs only when
