@@ -252,6 +252,20 @@ class ScenarioTests(unittest.TestCase):
             ["npm ci (tools/catalog)", "tsc (tools/catalog)", "oxlint (tools/catalog)", "npm test (tools/catalog)"],
         )
 
+    def test_link_only_runs_its_tests(self) -> None:
+        p = plan("tools/link/requests.ts", "tools/link/corpus/callback/code.txt")
+        self.assertFalse(p.full_suite, p.reasons)
+        self.assertEqual(sorted(p.checks), ["link_test", "lint"])
+        self.assertEqual({j for j, on in p.jobs.items() if on}, {"check", "site"})
+
+    def test_link_test_type_checks_before_testing(self) -> None:
+        art = artifact(plan("tools/link/worker.ts"))
+        labels = [c.label for _, c in planned_commands(art, "link_test", CTX)]
+        self.assertEqual(
+            labels,
+            ["npm ci (tools/link)", "tsc (tools/link)", "oxlint (tools/link)", "npm test (tools/link)"],
+        )
+
     def test_openapi_change_runs_the_demo_tests(self) -> None:
         p = plan("crates/bookclerkd/openapi.json")
         self.assertIn("demo_test", p.checks)
@@ -500,7 +514,7 @@ class ScenarioTests(unittest.TestCase):
         e2e_cmd = [c for key, c in planned_commands(artifact(p), "e2e", CTX) if not key][0]
         self.assertEqual(
             e2e_cmd.argv,
-            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination"],
+            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer"],
         )
         self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "postgres")
         self.assertEqual(e2e_cmd.env["BOOKCLERK_REQUIRE_STAGED_PLUGINS"], "1")
@@ -1062,6 +1076,7 @@ class CoverageCommandTests(unittest.TestCase):
             ("tools/demo/src/app.ts", "demo_test", "demo"),
             ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
             ("tools/catalog/worker.ts", "catalog_test", "catalog"),
+            ("tools/link/worker.ts", "link_test", "link"),
         ):
             with self.subTest(check=check), self.env():
                 cmds = commands(plan(path), check)
@@ -1255,6 +1270,7 @@ class BundleCommandTests(unittest.TestCase):
                 ("tools/demo/src/app.ts", "demo_test", "demo"),
                 ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
                 ("tools/catalog/worker.ts", "catalog_test", "catalog"),
+                ("tools/link/worker.ts", "link_test", "link"),
             ):
                 with self.subTest(check=check):
                     cmds = commands(plan(path), check)

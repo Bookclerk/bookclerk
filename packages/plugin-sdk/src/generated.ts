@@ -1931,6 +1931,18 @@ export interface ObservabilityDestination {
    * @returns {@link ObservabilityReply}
    */
   dataPoints(batch: ObservabilityBatch): Promise<ObservabilityReply>;
+  /**
+   * Receive one batch of finished units of work (`signal = tail`), for a
+   * tail consumer the settings' `tail_consumers` name: the body is a JSON
+   * array of tail items, each one web request, job, event delivery,
+   * scheduled pass or plugin call with the logs and exceptions recorded
+   * while it ran, already redacted. Other destinations answer
+   * `unsupported`.
+   *
+   * @param batch - The tail items and their attempt.
+   * @returns {@link ObservabilityReply}
+   */
+  tail(batch: ObservabilityBatch): Promise<ObservabilityReply>;
 }
 
 /**
@@ -3219,6 +3231,13 @@ export interface ScanBook {
   genres: GenreLabel[];
   /** Whether the storefront marks the edition explicit (adult) content. */
   explicitness: Explicitness;
+  /**
+   * The store's synopsis of the title (its publisher summary), as the store
+   * gives it (it may hold simple HTML), when known. The host keeps it on the
+   * listing and fills the work's description with it when the work has none.
+   * Omitted when absent (wire zero value).
+   */
+  description?: string;
 }
 
 /**
@@ -5939,7 +5958,9 @@ export interface ObservabilityBatch {
   /**
    * One OTLP export request (`ExportLogsServiceRequest`,
    * `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-   * `encoding`, or a records document for `records`, already redacted. At most `maxObservabilityBatchBytes`.
+   * `encoding`, or a records document for `records`, or for `tail` a JSON
+   * array of tail items whatever the encoding; already redacted. At most
+   * `maxObservabilityBatchBytes`.
    */
   body: Uint8Array;
   /** Log records, spans or metric data points in `body`. */

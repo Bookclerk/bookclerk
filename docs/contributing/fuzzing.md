@@ -271,6 +271,8 @@ only that. The others check:
   yields a deny policy. No binding takes the reserved `NETWORK` name, only
   a string setting with `network` carries `default_port`, and a destination
   derived from a network setting's default has a host and a nonzero port.
+  Only an observability store takes `data_points`, and a store never takes
+  `tail`.
 - **`cron_schedule`**: an accepted schedule round-trips through its
   normalized source, and `next_after` / `latest_at_or_before` agree with a
   minute-by-minute scan of `matches`. The shared oracle is
@@ -792,8 +794,8 @@ only that. The others check:
   entries are objects, no object writes a key twice, no unknown key
   appears, rates lie in 0 to 1, levels and redaction modes are known
   words, the metrics interval lies in 10 to 3600 seconds, each signal
-  routes to at most 16 names and the destinations table holds at most 64
-  entries. An accepted document reads the same values the oracle reads,
+  (tail consumers, `{"service": name}` objects, included) routes to at
+  most 16 names and the destinations table holds at most 64 entries. An accepted document reads the same values the oracle reads,
   round-trips through serialisation, and passes the routing check against
   a fixed set of installed destinations exactly when every route names one
   instance that carries the signal. The shared oracle is
@@ -2535,6 +2537,20 @@ The tests and corpora live in `tools/catalog/` (see the
     within its cap and every other value has its one spelling; the text
     checks never name another id than the parser or keep a line that is
     not a book.
+- **Wikipedia article replies** (`parseArticleReply`, `plotSection` and
+  `parsePlotFact` in `wikipedia-plot.ts`). They read the action API
+  replies `scripts/fetch-plots.ts` gets for each book's English
+  Wikipedia article in the Wikidata import job, and the plots it writes
+  for `scripts/pack-wikidata.ts`.
+  - Test and corpus: `wikipedia-plot.fuzz.test.ts`, `corpus/wikipedia_plot/`.
+  - Oracle: a separate reading of the JSON finds an error for a reply
+    that is not a JSON object or carries another API error, a retry
+    exactly when the error code is `maxlag` or `ratelimited`, and the same
+    first page with
+    a usable title, text and positive whole revision; every plot kept
+    holds 200 characters to 24,000 bytes, no control characters but line
+    breaks, no heading line, no run of blank lines and only lines of the
+    article, and reads back unchanged through `parsePlotFact`.
 - **Wikidata facts manifests** (`parseFactManifest` in
   `wikidata-facts.ts`). It reads `wikidata/manifest.json`, which the
   Wikidata import job writes from a Container outside the Worker.
@@ -2811,6 +2827,35 @@ and redirect URI checks belong to `@cloudflare/workers-oauth-provider`.
     window, across chunk edges, equals the file's bytes. Mutated streams
     are indexed or refused, never thrown on; tampered chunks, another
     report's chunks and short reads don't decrypt.
+
+### Sign-in relay Worker
+
+The tests and corpora live in `tools/link/` (see the
+[sign-in relay ADR](../adr/sign-in-relay.md)). All three run in
+`requests.fuzz.test.ts`.
+
+- **Registration** (`parseRegistration` in `requests.ts`). It reads a
+  library's `POST /v1/sessions` body.
+  - Corpus: `corpus/registration/`.
+  - Oracle: an independent reading of the JSON. A body is accepted exactly
+    when it has only the known keys, a known provider, a 43-character
+    challenge, distinct scopes from the provider's list, and either a
+    return URL the URL oracle accepts (redirect mode) or a 97-byte
+    uncompressed P-384 point (pickup mode).
+- **Return URL** (`parseReturnUrl` in `requests.ts`). It decides where a
+  browser is sent with a code.
+  - Corpus: `corpus/return_url/`.
+  - Oracle: a character-level reading of the URL, independent of `URL`.
+    It is accepted exactly when it is already canonical, has no query,
+    fragment or credentials, its path holds the sign-in route, and it is
+    `https`, or `http` to a host the private-address oracle accepts.
+- **Callback** (`parseCallback` in `requests.ts`). It reads the query the
+  provider sends to `/v1/hardcover`.
+  - Corpus: `corpus/callback/`.
+  - Oracle: a form decoder written for the test. A query is accepted
+    exactly when no key repeats, the state is a session id, and it is
+    either a success with exactly `code`, `state` and `iss` or an error
+    with only the error fields, every value printable ASCII.
 
 ### Website Worker
 

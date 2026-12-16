@@ -8,7 +8,8 @@
 //!   [`TapLog`], with its fields redacted the way every sink redacts them.
 //! - [`TapSpanProcessor`] sits in the OpenTelemetry SDK provider that mints
 //!   Bookclerk's trace ids ([`crate::trace_context::otel_layer`]) and hands
-//!   each finished span, its string attributes redacted, to the sink.
+//!   each finished span, its string attributes and error description
+//!   redacted, to the sink.
 //!
 //! Nothing is copied until the daemon installs a sink with [`install_sink`],
 //! and then only what [`TelemetrySink::wants_log`] and
@@ -25,7 +26,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use opentelemetry::trace::{
-    SpanContext, SpanId, TraceContextExt as _, TraceFlags, TraceId, TraceState,
+    SpanContext, SpanId, Status, TraceContextExt as _, TraceFlags, TraceId, TraceState,
 };
 use opentelemetry::{KeyValue, Value};
 use opentelemetry_sdk::error::OTelSdkResult;
@@ -36,7 +37,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
-use crate::redact::redact_field_value;
+use crate::redact::{redact_field_value, redact_str};
 
 /// Name of the root span sending runs in ([`send_span`]); events inside it
 /// are never tapped.
@@ -384,6 +385,7 @@ impl SpanProcessor for TapSpanProcessor {
             return;
         }
         redact_attributes(&mut span.attributes);
+        redact_status(&mut span.status);
         sink.span(span);
     }
 
@@ -405,6 +407,17 @@ fn redact_attributes(attributes: &mut [KeyValue]) {
             if redacted != text.as_str() {
                 attribute.value = Value::String(redacted.into());
             }
+        }
+    }
+}
+
+/// Scrubs secrets from an error status's description, which an error's
+/// text (and so a secret it quotes) can reach.
+fn redact_status(status: &mut Status) {
+    if let Status::Error { description } = status {
+        let redacted = redact_str(description);
+        if redacted != description.as_ref() {
+            *description = redacted.into();
         }
     }
 }

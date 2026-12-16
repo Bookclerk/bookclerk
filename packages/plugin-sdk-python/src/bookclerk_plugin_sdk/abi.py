@@ -241,7 +241,7 @@ differently from the documents it is matched against.
 ProvisionGrantKind = Literal["none", "apiToken", "oauthAccessToken"]
 """What kind of grant the operator gave a guided setup (`ProvisionGrant`)."""
 
-ObservabilitySignal = Literal["logs", "traces", "metrics", "dataPoints"]
+ObservabilitySignal = Literal["logs", "traces", "metrics", "dataPoints", "tail"]
 """One of the three observability signals, as Cloudflare Workers
 Observability separates them.
 """
@@ -3206,6 +3206,22 @@ class ObservabilityDestination(Protocol):
         """
         ...
 
+    async def tail(self, batch: ObservabilityBatch) -> ObservabilityReply:
+        """Receive one batch of finished units of work (`signal = tail`), for a
+        tail consumer the settings' `tail_consumers` name: the body is a JSON
+        array of tail items, each one web request, job, event delivery,
+        scheduled pass or plugin call with the logs and exceptions recorded
+        while it ran, already redacted. Other destinations answer
+        `unsupported`.
+
+        Args:
+            batch: The tail items and their attempt.
+
+        Returns:
+            ``ObservabilityReply``
+        """
+        ...
+
 
 class Webhooks(Protocol):
     """Host-served inbound webhooks, granted through `Bindings.webhooks`.
@@ -4819,6 +4835,10 @@ class ScanBook(TypedDict):
             known. Omitted when absent (wire zero value).
         genres: Genre labels as the source gives them, ladders whole.
         explicitness: Whether the storefront marks the edition explicit (adult) content.
+        description: The store's synopsis of the title (its publisher summary), as the
+            store gives it (it may hold simple HTML), when known. The host keeps it on
+            the listing and fills the work's description with it when the work has none.
+            Omitted when absent (wire zero value).
     """
 
     accountId: str
@@ -4841,6 +4861,7 @@ class ScanBook(TypedDict):
     purchasedAt: NotRequired[str]
     genres: list[GenreLabel]
     explicitness: Explicitness
+    description: NotRequired[str]
 
 
 class ScanPage(TypedDict):
@@ -8973,7 +8994,8 @@ class ObservabilityBatch(TypedDict):
         encoding: How the body is encoded: the plugin's `[observability] encoding`.
         body: One OTLP export request (`ExportLogsServiceRequest`,
             `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in `encoding`,
-            or a records document for `records`, already redacted. At most
+            or a records document for `records`, or for `tail` a JSON array of tail
+            items whatever the encoding; already redacted. At most
             `maxObservabilityBatchBytes`.
         recordCount: Log records, spans or metric data points in `body`.
         attempt: Which send of this batch this is: 1 for the first, higher on a retry.

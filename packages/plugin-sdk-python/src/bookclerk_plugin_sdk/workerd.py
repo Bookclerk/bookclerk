@@ -149,6 +149,7 @@ __all__ = [
     "MAX_PLUGIN_MIGRATION_TOTAL_OPS",
     "MAX_SCALAR_BYTES",
     "MAX_SOCKET_ATTACHMENT_BYTES",
+    "MAX_TAIL_ITEM_LOGS",
     "MAX_SOCKET_FRAME_BYTES",
     "MAX_STREAM_WINDOW_BYTES",
     "MAX_WEBHOOK_LEASE_ID_BYTES",
@@ -195,6 +196,7 @@ __all__ = [
     "SYSLOG_DEFAULT_MAX_BYTES",
     "SYSLOG_DEFAULT_SD_ID",
     "SYSLOG_MIN_MAX_BYTES",
+    "TAIL_HOST_SCRIPT_NAME",
     "body_text",
     "epoch_seconds",
     "gelf_field_name",
@@ -205,6 +207,7 @@ __all__ = [
     "loki_label_name",
     "loki_push",
     "parse_records",
+    "parse_tail_items",
     "record_time",
     "syslog_frame",
     "syslog_line",
@@ -4227,6 +4230,7 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
         "query",
         "hotRows",
         "dataPoints",
+        "tail",
     )
 
     async def health(self) -> abi.HealthOk:
@@ -4276,6 +4280,16 @@ class ObservabilityDestinationEntrypoint(NamedEntrypoint):
         ``unsupported``.
         """
         raise _unsupported("dataPoints")
+
+    async def tail(self, _batch: abi.ObservabilityBatch) -> abi.ObservabilityOutcome:
+        """Receive one batch of tail items, for a tail consumer.
+
+        A destination the library's ``tail_consumers`` names gets every
+        finished request, job, event delivery, pass and plugin call with its
+        logs and exceptions; read the body with ``parse_tail_items``. Other
+        destinations keep this default, which answers ``unsupported``.
+        """
+        raise _unsupported("tail")
 
 
 _OTLP_RETRYABLE_STATUSES = frozenset({408, 429, 502, 503, 504})
@@ -4672,6 +4686,164 @@ _HEADER_UNSAFE = re.compile(r"[^\x21-\x7e]")
 _SD_NAME_UNSAFE = re.compile(r"[^\x21-\x7e]|[= \]\"]")
 _SD_VALUE_ESCAPE = re.compile(r"[\"\\\]]")
 _GELF_UNSAFE = re.compile(r"[^A-Za-z0-9_.\-]")
+
+
+#: ``scriptName`` of work the host itself ran (requests, jobs, passes).
+TAIL_HOST_SCRIPT_NAME = "bookclerkd"
+
+#: Most log lines one tail item carries.
+MAX_TAIL_ITEM_LOGS = 1000
+
+_TAIL_KINDS = frozenset({"request", "job", "event", "scheduled", "pluginCall"})
+_TAIL_OUTCOMES = frozenset({"ok", "exception", "exceededDeadline", "canceled"})
+_TAIL_EVENT_TEXT = ("method", "route", "jobKind", "eventType", "service", "plugin", "rpcMethod")
+_MAX_SAFE_INTEGER = (1 << 53) - 1
+
+
+def _is_count(value: object) -> bool:
+    """Tell whether ``value`` is a whole number from 0 to 2^53 - 1 (never a bool)."""
+    return (
+        isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_SAFE_INTEGER
+    )
+
+
+def parse_tail_items(body: bytes) -> list[dict[str, Any]]:
+    """Parse a ``tail`` batch body: one finished unit of work per item.
+
+    A tail consumer (a destination the library's ``tail_consumers`` names)
+    receives every finished request, job, event delivery, service pass and
+    plugin call with the logs and exceptions recorded while it ran, after
+    redaction. The shapes follow Cloudflare's ``TailItem`` and match the
+    Rust and TypeScript SDKs (shared fixture ``tail-items.json``).
+
+    Args:
+        body: The batch's ``body``, at most ``MAX_OBSERVABILITY_BATCH_BYTES``.
+
+    Returns:
+        The items, in order: ``scriptName``, ``event`` (``kind`` and the
+        fields its kind has), ``eventTimestamp`` and ``wallTimeMs`` (ms),
+        ``outcome``, ``logs`` (``timestamp``, ``level``, ``message``,
+        ``fields``), ``exceptions`` (``timestamp``, ``name``, ``message``),
+        ``traceId``, ``spanId`` and ``truncated``; missing lists, fields and
+        flags filled in, unknown fields dropped.
+
+    Raises:
+        ValueError: The body is larger than a batch may be, is not a JSON
+            array, or an item lacks a field or has one of the wrong type.
+    """
+    if len(body) > MAX_OBSERVABILITY_BATCH_BYTES:
+        raise ValueError("tail: the body is larger than a batch may be")
+    try:
+        parsed = json.loads(body.decode("utf-8", errors="replace"))
+    except ValueError as err:
+        raise ValueError("tail: the body is not JSON") from err
+    if not isinstance(parsed, list):
+        raise ValueError("tail: the body is not an array")
+    return [_tail_item(item, index) for index, item in enumerate(parsed)]
+
+
+def _tail_item(value: object, index: int) -> dict[str, Any]:
+    """Check one tail item's shape and return it with defaults filled in.
+
+    Args:
+        value: The parsed item.
+        index: Its place in the batch, for the error.
+
+    Returns:
+        The item.
+
+    Raises:
+        ValueError: A field is missing or has the wrong type.
+    """
+
+    def bad(field_name: str) -> ValueError:
+        return ValueError(f"tail: item {index} has a bad `{field_name}`")
+
+    if not isinstance(value, dict):
+        raise bad("item")
+    event = value.get("event")
+    kind = event.get("kind") if isinstance(event, dict) else None
+    if not isinstance(event, dict) or not isinstance(kind, str) or kind not in _TAIL_KINDS:
+        raise bad("event")
+    out_event: dict[str, Any] = {"kind": event["kind"]}
+    for name in _TAIL_EVENT_TEXT:
+        got = event.get(name)
+        if got is None:
+            continue
+        if not isinstance(got, str):
+            raise bad(f"event.{name}")
+        out_event[name] = got
+    status = event.get("status")
+    if status is not None:
+        if not _is_count(status) or status > 65535:
+            raise bad("event.status")
+        out_event["status"] = status
+    outcome = value.get("outcome")
+    if not isinstance(outcome, str) or outcome not in _TAIL_OUTCOMES:
+        raise bad("outcome")
+    logs = value.get("logs", [])
+    if not isinstance(logs, list):
+        raise bad("logs")
+    exceptions = value.get("exceptions", [])
+    if not isinstance(exceptions, list):
+        raise bad("exceptions")
+    truncated = value.get("truncated", False)
+    if not isinstance(truncated, bool):
+        raise bad("truncated")
+    out_logs = []
+    for line in logs:
+        if (
+            not isinstance(line, dict)
+            or not _is_count(line.get("timestamp"))
+            or not isinstance(line.get("level"), str)
+            or not isinstance(line.get("message"), str)
+        ):
+            raise bad("logs")
+        fields = line.get("fields", {})
+        if not isinstance(fields, dict):
+            raise bad("logs")
+        out_logs.append(
+            {
+                "timestamp": line["timestamp"],
+                "level": line["level"],
+                "message": line["message"],
+                "fields": fields,
+            }
+        )
+    out_exceptions = []
+    for error in exceptions:
+        if (
+            not isinstance(error, dict)
+            or not _is_count(error.get("timestamp"))
+            or not isinstance(error.get("name"), str)
+            or not isinstance(error.get("message"), str)
+        ):
+            raise bad("exceptions")
+        out_exceptions.append(
+            {"timestamp": error["timestamp"], "name": error["name"], "message": error["message"]}
+        )
+    texts = {}
+    for name in ("scriptName", "traceId", "spanId"):
+        if not isinstance(value.get(name), str):
+            raise bad(name)
+        texts[name] = value[name]
+    counts = {}
+    for name in ("eventTimestamp", "wallTimeMs"):
+        if not _is_count(value.get(name)):
+            raise bad(name)
+        counts[name] = value[name]
+    return {
+        "scriptName": texts["scriptName"],
+        "event": out_event,
+        "eventTimestamp": counts["eventTimestamp"],
+        "wallTimeMs": counts["wallTimeMs"],
+        "outcome": outcome,
+        "logs": out_logs,
+        "exceptions": out_exceptions,
+        "traceId": texts["traceId"],
+        "spanId": texts["spanId"],
+        "truncated": truncated,
+    }
 
 
 def parse_records(body: bytes) -> dict[str, Any]:

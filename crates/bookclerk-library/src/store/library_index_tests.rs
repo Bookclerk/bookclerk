@@ -434,6 +434,49 @@ async fn an_acquire_moves_the_works_status_and_a_rebuild_walks_every_work_under(
 }
 
 #[tokio::test]
+async fn a_work_detail_names_an_all_digit_asin_as_an_asin() {
+    for profile in Profile::ALL {
+        a_work_detail_names_an_all_digit_asin_as_an_asin_under(profile).await;
+    }
+}
+
+/// [`a_work_detail_names_an_all_digit_asin_as_an_asin`] under `profile`.
+async fn a_work_detail_names_an_all_digit_asin_as_an_asin_under(profile: Profile) {
+    let store = store_under(profile).await;
+    // Audible sells some editions under an ASIN shaped like an ISBN-10.
+    let mut book = NewBook::minimal("1004032994", "acct-1", "us", "Something to Die For");
+    book.isbn = Some("9781004032991".into());
+    let saved = store.upsert_book(&book).await.unwrap();
+    let work = store
+        .work_of_holding(&saved.holding_id)
+        .await
+        .unwrap()
+        .expect("a scanned title has a work");
+    let detail = store.library_work_detail(&work).await.unwrap().unwrap();
+    let identifiers: Vec<_> = detail.editions[0]
+        .identifiers
+        .iter()
+        .map(|id| (id.scheme, id.value.as_str(), id.marketplace.as_deref()))
+        .collect();
+    assert_eq!(
+        identifiers,
+        [
+            (
+                bookclerk_resolve::IdentifierScheme::Asin,
+                "1004032994",
+                Some("us")
+            ),
+            (
+                bookclerk_resolve::IdentifierScheme::Isbn,
+                "9781004032991",
+                None
+            ),
+        ],
+        "{profile:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_work_detail_lists_its_editions_listings_and_holdings() {
     let store = store().await;
     let hobbit = scan(&store, "B001", "acct-1", "The Hobbit", "J. R. R. Tolkien").await;

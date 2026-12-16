@@ -38,6 +38,8 @@ anywhere until you turn observability on and name a destination.
   ids that log lines and diagnostics reports carry.
 - **Metrics**: built-in metrics, collected every `interval` seconds,
   and the [custom metrics](#custom-metrics) plugins write.
+- **Tail**: every finished unit of work, with the log lines and errors
+  recorded while it ran, for [tail consumers](#tail-consumers).
 
 | Metric | Kind | Dimensions |
 | --- | --- | --- |
@@ -671,6 +673,50 @@ its records until a later pass.
 A [branch](branches.md) of another library keeps its own store, so its
 records are not part of the library's queries.
 
+## Tail consumers
+
+A tail consumer is a destination plugin that receives every finished
+unit of work (a web request, a job, an event delivery, a scheduled pass
+or a plugin call) with the log lines and errors recorded while it ran,
+as Cloudflare's Tail Workers do. Use one to act on what happens: alert on
+failed jobs, keep a request's lines together, or forward errors to a
+platform of your own.
+
+1. Install and deploy a plugin whose `[observability]` table carries the
+   `tail` signal, and approve its grant (`observability:tail`). The
+   [local store](#the-local-store) is never a tail consumer.
+2. Name it in `tail_consumers`, shaped as in a Wrangler file:
+
+   ```sh
+   bookclerk observability set enabled true
+   bookclerk observability set tail_consumers my-tail
+   ```
+
+Each item names who ran the work (`scriptName`: `bookclerkd`, or the
+plugin's key for a plugin call), what started it (`event`: its kind and,
+by kind, the HTTP method, route and status, the job kind, the event
+type, the service, or the plugin and its method), when it started and
+how long it ran, its `outcome` (`ok`, `exception`, `exceededDeadline` or
+`canceled`), its `logs` and `exceptions`, and its trace and span ids.
+The plugin SDKs read a batch with `parseTailItems` (TypeScript),
+`parse_tail_items` (Python) or `bookclerk_plugin_sdk::tail` (Rust).
+
+- A unit of work takes the lines of its own span and of the spans it
+  ran that ended inside it, except those a nested unit of work took:
+  a plugin call made by a job is its own item.
+- Head sampling does not apply: a tail consumer sees every unit of work.
+  The `logs.level` and `logs.targets` filters do, and the logs signal
+  need not be on.
+- An error is a line logged at `ERROR` (its `error.type` field, when it
+  has one, names it) or the error the unit of work ended with.
+- The host holds at most 8 MiB of lines waiting for their unit of work
+  to end, dropping the least recently active trace first, and drops a
+  trace idle for 15 minutes. An item carries at most 1,000 lines and
+  fits the plugin's `max_record_bytes`; when lines are cut, or its trace
+  was dropped before it ended, its `truncated` flag is set.
+- Redaction, batching, sleeping and retries are a destination's: see
+  [Redaction](#redaction) and [Delivery](#delivery).
+
 ## Settings
 
 The settings are one library-wide document, `core.observability`, in the
@@ -700,6 +746,7 @@ key has a default, so `{}` is valid: observability off.
     "datasets": true,
     "destinations": [{ "name": "otlp", "temporality": "delta" }]
   },
+  "tail_consumers": [{ "service": "my-tail" }],
   "destinations": {
     "otlp": { "redaction": "secrets", "environment": "home" }
   }
@@ -722,6 +769,7 @@ key has a default, so `{}` is valid: observability off.
 | `metrics.built_in` | `true` | Record the built-in metrics |
 | `metrics.datasets` | `true` | Record the metrics plugins write through [metrics datasets](#custom-metrics) |
 | `<signal>.destinations` | none | Destination names, at most 16. A metrics entry may be `{ "name", "temporality" }` with `cumulative` (Prometheus, Mimir, Grafana Cloud) or `delta` (Datadog, New Relic); the plugin's declared temporality applies otherwise |
+| `tail_consumers` | none | `[{ "service": "<name>" }]`, at most 16: destinations that receive every finished unit of work (see [Tail consumers](#tail-consumers)) |
 | `<signal>.persist` | `true` | Also keep the signal in the [local store](#the-local-store) running on the node, when there is one |
 | `destinations.<name>.redaction` | `secrets` | See [Redaction](#redaction) |
 | `destinations.<name>.service_name` | `bookclerkd` | `service.name` sent |
@@ -749,8 +797,8 @@ list is refused too.
 
 On the command line, `get` prints the document or one dotted key, and
 `set` changes one key. Lists are comma-separated, an empty value clears
-a list or an optional value, and a metrics destination is `name` or
-`name:delta`:
+a list or an optional value, a metrics destination is `name` or
+`name:delta`, and `tail_consumers` takes the names alone:
 
 ```sh
 bookclerk observability get
