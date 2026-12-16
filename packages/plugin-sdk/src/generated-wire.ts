@@ -9911,13 +9911,13 @@ export const ScheduledControllerCodec: StructCodec<T.ScheduledController> = {
 };
 
 /**
- * Wire codec for `MetadataLookupParams` (1 data words, 2 pointers).
+ * Wire codec for `MetadataLookupParams` (1 data words, 3 pointers).
  *
  * @internal
  */
 export const MetadataLookupParamsCodec: StructCodec<T.MetadataLookupParams> = {
   dataWords: 1,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     {
       const list = v.identifiers ?? [];
@@ -9932,10 +9932,14 @@ export const MetadataLookupParamsCodec: StructCodec<T.MetadataLookupParams> = {
     if (v.limit !== undefined) {
       s.setUint32(0, v.limit ?? 0);
     }
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
     const out: T.MetadataLookupParams = {
       identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps),
     };
     const marketplaceValue = s.getText(1);
     if (!(marketplaceValue === "")) {
@@ -9950,15 +9954,14 @@ export const MetadataLookupParamsCodec: StructCodec<T.MetadataLookupParams> = {
 };
 
 /**
- * Wire codec for `MetadataSearchParams` (1 data words, 4 pointers).
+ * Wire codec for `MetadataSearchParams` (1 data words, 5 pointers).
  *
  * @internal
  */
 export const MetadataSearchParamsCodec: StructCodec<T.MetadataSearchParams> = {
   dataWords: 1,
-  pointerCount: 4,
+  pointerCount: 5,
   write(s, v, caps) {
-    void caps;
     s.setText(0, v.title ?? "");
     if (v.author !== undefined) {
       s.setText(1, v.author ?? "");
@@ -9972,11 +9975,14 @@ export const MetadataSearchParamsCodec: StructCodec<T.MetadataSearchParams> = {
     if (v.limit !== undefined) {
       s.setUint32(0, v.limit ?? 0);
     }
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(4, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
-    void caps;
     const out: T.MetadataSearchParams = {
       title: s.getText(0),
+      credential: AccountCredentialCodec.read(s.getStruct(4, 1, 2), caps),
     };
     const authorValue = s.getText(1);
     if (!(authorValue === "")) {
@@ -9999,13 +10005,13 @@ export const MetadataSearchParamsCodec: StructCodec<T.MetadataSearchParams> = {
 };
 
 /**
- * Wire codec for `MetadataChaptersParams` (0 data words, 2 pointers).
+ * Wire codec for `MetadataChaptersParams` (0 data words, 3 pointers).
  *
  * @internal
  */
 export const MetadataChaptersParamsCodec: StructCodec<T.MetadataChaptersParams> = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     {
       const list = v.identifiers ?? [];
@@ -10017,10 +10023,14 @@ export const MetadataChaptersParamsCodec: StructCodec<T.MetadataChaptersParams> 
     if (v.marketplace !== undefined) {
       s.setText(1, v.marketplace ?? "");
     }
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
     const out: T.MetadataChaptersParams = {
       identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps),
     };
     const marketplaceValue = s.getText(1);
     if (!(marketplaceValue === "")) {
@@ -10344,13 +10354,13 @@ export const MetadataChaptersReplyCodec: StructCodec<T.MetadataChaptersReply> = 
 };
 
 /**
- * Wire codec for `MetadataEditionsParams` (0 data words, 2 pointers).
+ * Wire codec for `MetadataEditionsParams` (0 data words, 3 pointers).
  *
  * @internal
  */
 export const MetadataEditionsParamsCodec: StructCodec<T.MetadataEditionsParams> = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     {
       const list = v.identifiers ?? [];
@@ -10360,11 +10370,15 @@ export const MetadataEditionsParamsCodec: StructCodec<T.MetadataEditionsParams> 
       }
     }
     s.setUint16List(1, (v.mediaKinds ?? []).map((v) => ord(A.MEDIA_KINDS, v, "MediaKind")));
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
     return {
       identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
       mediaKinds: s.getUint16List(1).map((v) => fromOrd(A.MEDIA_KINDS, v, "MediaKind")),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps),
     };
   },
 };
@@ -19926,12 +19940,12 @@ export const MetadataProviderLookupParamsCodec: StructCodec<MetadataProviderLook
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataLookupParamsCodec.write(s.initStruct(0, 1, 2), v.params, caps);
+      MetadataLookupParamsCodec.write(s.initStruct(0, 1, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataLookupParamsCodec.read(s.getStruct(0, 1, 2), caps),
+      params: MetadataLookupParamsCodec.read(s.getStruct(0, 1, 3), caps),
     };
   },
 };
@@ -19966,12 +19980,12 @@ export const MetadataProviderSearchParamsCodec: StructCodec<MetadataProviderSear
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataSearchParamsCodec.write(s.initStruct(0, 1, 4), v.params, caps);
+      MetadataSearchParamsCodec.write(s.initStruct(0, 1, 5), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataSearchParamsCodec.read(s.getStruct(0, 1, 4), caps),
+      params: MetadataSearchParamsCodec.read(s.getStruct(0, 1, 5), caps),
     };
   },
 };
@@ -20006,12 +20020,12 @@ export const MetadataProviderChaptersParamsCodec: StructCodec<MetadataProviderCh
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataChaptersParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      MetadataChaptersParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataChaptersParamsCodec.read(s.getStruct(0, 0, 2), caps),
+      params: MetadataChaptersParamsCodec.read(s.getStruct(0, 0, 3), caps),
     };
   },
 };
@@ -20046,12 +20060,12 @@ export const MetadataProviderEditionsParamsCodec: StructCodec<MetadataProviderEd
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataEditionsParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      MetadataEditionsParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataEditionsParamsCodec.read(s.getStruct(0, 0, 2), caps),
+      params: MetadataEditionsParamsCodec.read(s.getStruct(0, 0, 3), caps),
     };
   },
 };

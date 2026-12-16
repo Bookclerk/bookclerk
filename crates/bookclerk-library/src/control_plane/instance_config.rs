@@ -292,6 +292,9 @@ pub fn parse_setting_text(schema: &SettingsSchema, key: &str, text: &str) -> Res
                 .into(),
         ),
         SettingKind::String | SettingKind::Enum => SettingValue::String(text.to_string()),
+        // An account id; whether that account exists is checked where the
+        // host uses it, since accounts come and go after the setting is saved.
+        SettingKind::Account => SettingValue::String(text.trim().to_string()),
         SettingKind::Table => parse_table_text(spec, text)?,
     };
     let json =

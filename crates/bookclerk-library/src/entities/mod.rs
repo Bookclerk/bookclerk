@@ -16,6 +16,7 @@ pub mod account_mail_settings;
 pub mod account_pace;
 pub mod account_scan_state;
 pub mod account_shares;
+pub mod account_usage;
 pub mod accounts;
 pub mod admin_controls;
 pub mod bookclerk_receipts;

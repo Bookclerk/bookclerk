@@ -86485,7 +86485,8 @@
           "integer",
           "enum",
           "secret",
-          "table"
+          "table",
+          "account"
         ],
         "example": "string"
       },

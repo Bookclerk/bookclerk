@@ -84,4 +84,38 @@ pub struct PersonalStateQuery {
 pub use options::DownloadOptions;
 pub use personal_sync::{sync_personal_state, PersonalSyncSummary};
 pub use registry::SourceRegistry;
+
+/// Each account's refresh lock, by (plugin key, account id).
+type RefreshLocks = std::sync::Mutex<
+    std::collections::HashMap<(String, String), std::sync::Arc<tokio::sync::Mutex<()>>>,
+>;
+
+/// One lock per account (plugin key, account id), process wide.
+static ACCOUNT_REFRESH_LOCKS: std::sync::LazyLock<RefreshLocks> =
+    std::sync::LazyLock::new(RefreshLocks::default);
+
+/// The lock every caller of [`ContentSource::refresh_credentials`] holds
+/// for one account (plugin key, account id) while it refreshes.
+///
+/// Two refreshes of one account at once both read the same old sign-in;
+/// the second result no longer matches the stored one and is thrown away,
+/// and a store whose refresh tokens are single-use may revoke the sign-in
+/// when the old one is presented twice. A branch keeping an account for two
+/// libraries and a metadata provider looking up as the account share this
+/// lock, so they take turns.
+#[must_use]
+pub fn account_refresh_lock(
+    plugin_key: &str,
+    account_id: &str,
+) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    match ACCOUNT_REFRESH_LOCKS.lock() {
+        Ok(mut locks) => std::sync::Arc::clone(
+            locks
+                .entry((plugin_key.to_string(), account_id.to_string()))
+                .or_default(),
+        ),
+        // A poisoned map only loses the guard; the refresh itself still runs.
+        Err(_) => std::sync::Arc::new(tokio::sync::Mutex::new(())),
+    }
+}
 pub use traits::{revoke_credentials_default, source_scope, ContentSource, PortalAuthMode};

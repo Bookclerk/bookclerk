@@ -11055,6 +11055,7 @@ mod tests {
                         language: Some("en".into()),
                         marketplace: Some("uk".into()),
                         limit: Some(5),
+                        credential: Default::default(),
                     })
                     .await
                     .expect("search");
@@ -11071,6 +11072,7 @@ mod tests {
                         marketplace: Some("us".into()),
                     }],
                     marketplace: Some("us".into()),
+                    credential: Default::default(),
                 };
                 let chapters = metadata
                     .chapters(asin("B002V1OF70"))

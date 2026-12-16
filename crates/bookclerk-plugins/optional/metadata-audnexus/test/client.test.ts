@@ -17,6 +17,9 @@ import {
   type Fetch,
 } from "../src/client.ts";
 
+/** The credential a provider without a lookup account receives. */
+const NO_ACCOUNT = { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false };
+
 /**
  * Client options whose `fetch` answers each URL from `routes` (404 when a
  * URL has no route) and records the URLs it saw.
@@ -110,6 +113,7 @@ const CHAPTERS_URL = "https://api.audnex.us/books/B002V0QK4C/chapters?region=us"
 test("lookup asks once per ASIN and skips unknown ones", async () => {
   const { options, seen, agents } = scripted({ [BOOK_URL]: () => new Response(BOOK) });
   const records = await lookup(options, {
+    credential: NO_ACCOUNT,
     identifiers: [
       { scheme: "asin", value: "B002V0QK4C" },
       { scheme: "asin", value: "B000000001" },
@@ -130,7 +134,10 @@ test("lookup drops a body Audnexus sends for an unknown ASIN", async () => {
     [BOOK_URL]: () => new Response(JSON.stringify({ error: "not found" })),
   });
   assert.deepEqual(
-    await lookup(options, { identifiers: [{ scheme: "asin", value: "B002V0QK4C" }] }),
+    await lookup(options, {
+      credential: NO_ACCOUNT,
+      identifiers: [{ scheme: "asin", value: "B002V0QK4C" }],
+    }),
     [],
   );
 });
@@ -138,6 +145,7 @@ test("lookup drops a body Audnexus sends for an unknown ASIN", async () => {
 test("chapters reads the first ASIN's layout", async () => {
   const { options, seen } = scripted({ [CHAPTERS_URL]: () => new Response(CHAPTERS) });
   const layout = await chapters(options, {
+    credential: NO_ACCOUNT,
     identifiers: [
       { scheme: "isbn", value: "9781423377962" },
       { scheme: "asin", value: "B002V0QK4C" },
@@ -152,12 +160,22 @@ test("chapters reads the first ASIN's layout", async () => {
 test("chapters is not found without an ASIN or on 404", async () => {
   const { options, seen } = scripted({});
   assert.equal(
-    (await chapters(options, { identifiers: [{ scheme: "isbn", value: "9781423377962" }] })).found,
+    (
+      await chapters(options, {
+        credential: NO_ACCOUNT,
+        identifiers: [{ scheme: "isbn", value: "9781423377962" }],
+      })
+    ).found,
     false,
   );
   assert.equal(seen.length, 0);
   assert.equal(
-    (await chapters(options, { identifiers: [{ scheme: "asin", value: "B002V0QK4C" }] })).found,
+    (
+      await chapters(options, {
+        credential: NO_ACCOUNT,
+        identifiers: [{ scheme: "asin", value: "B002V0QK4C" }],
+      })
+    ).found,
     false,
   );
   assert.equal(seen.length, 1);

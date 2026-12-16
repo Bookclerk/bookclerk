@@ -4540,6 +4540,12 @@ pub struct MetadataLookupParams {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The account this provider looks up as, for a provider whose manifest
+    /// declares `\[metadata\] account = "lookup"`: the sealed credential of the
+    /// account its `type = "account"` setting names. Empty (`accountId` "")
+    /// for every other provider and when no account is chosen; never log it.
+    #[serde(default)]
+    pub credential: AccountCredential,
 }
 
 /// Params of `MetadataProvider.search`.
@@ -4565,6 +4571,12 @@ pub struct MetadataSearchParams {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The account this provider looks up as, for a provider whose manifest
+    /// declares `\[metadata\] account = "lookup"`: the sealed credential of the
+    /// account its `type = "account"` setting names. Empty (`accountId` "")
+    /// for every other provider and when no account is chosen; never log it.
+    #[serde(default)]
+    pub credential: AccountCredential,
 }
 
 /// Params of `MetadataProvider.chapters`.
@@ -4578,6 +4590,12 @@ pub struct MetadataChaptersParams {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marketplace: Option<String>,
+    /// The account this provider looks up as, for a provider whose manifest
+    /// declares `\[metadata\] account = "lookup"`: the sealed credential of the
+    /// account its `type = "account"` setting names. Empty (`accountId` "")
+    /// for every other provider and when no account is chosen; never log it.
+    #[serde(default)]
+    pub credential: AccountCredential,
 }
 
 /// One edition as a metadata provider describes it: the same structured
@@ -4725,6 +4743,12 @@ pub struct MetadataEditionsParams {
     /// means every carrier.
     #[serde(default)]
     pub media_kinds: Vec<MediaKind>,
+    /// The account this provider looks up as, for a provider whose manifest
+    /// declares `\[metadata\] account = "lookup"`: the sealed credential of the
+    /// account its `type = "account"` setting names. Empty (`accountId` "")
+    /// for every other provider and when no account is chosen; never log it.
+    #[serde(default)]
+    pub credential: AccountCredential,
 }
 
 /// What a provider knows about the work one asked identifier belongs to.
@@ -10753,6 +10777,7 @@ pub fn write_metadata_lookup_params(
     if let Some(value) = v.limit {
         b.set_limit(value);
     }
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
     Ok(())
 }
 
@@ -10772,6 +10797,7 @@ pub fn read_metadata_lookup_params(
             .collect::<capnp::Result<Vec<_>>>()?,
         marketplace: opt_text(r.get_marketplace()?)?,
         limit: opt_num(r.get_limit()),
+        credential: read_account_credential(r.get_credential()?)?,
     })
 }
 
@@ -10797,6 +10823,7 @@ pub fn write_metadata_search_params(
     if let Some(value) = v.limit {
         b.set_limit(value);
     }
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
     Ok(())
 }
 
@@ -10814,6 +10841,7 @@ pub fn read_metadata_search_params(
         language: opt_text(r.get_language()?)?,
         marketplace: opt_text(r.get_marketplace()?)?,
         limit: opt_num(r.get_limit()),
+        credential: read_account_credential(r.get_credential()?)?,
     })
 }
 
@@ -10837,6 +10865,7 @@ pub fn write_metadata_chapters_params(
     if let Some(value) = &v.marketplace {
         b.set_marketplace(value);
     }
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
     Ok(())
 }
 
@@ -10855,6 +10884,7 @@ pub fn read_metadata_chapters_params(
             .map(|item| read_identifier(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         marketplace: opt_text(r.get_marketplace()?)?,
+        credential: read_account_credential(r.get_credential()?)?,
     })
 }
 
@@ -11189,6 +11219,7 @@ pub fn write_metadata_editions_params(
             items.set(list_len(i)?, (*item).into());
         }
     }
+    write_account_credential(b.reborrow().init_credential(), &v.credential)?;
     Ok(())
 }
 
@@ -11211,6 +11242,7 @@ pub fn read_metadata_editions_params(
             .iter()
             .map(|item| item.map(Into::into))
             .collect::<Result<Vec<_>, _>>()?,
+        credential: read_account_credential(r.get_credential()?)?,
     })
 }
 

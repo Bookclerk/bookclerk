@@ -7984,6 +7984,7 @@ pub(crate) mod taste_inputs;
 mod taste_request;
 pub(crate) mod taste_rows;
 pub(crate) mod taste_titles;
+pub(crate) mod usage;
 pub(crate) mod user_title_state;
 pub(crate) mod vectors;
 pub(crate) mod work_batch;

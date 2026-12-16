@@ -287,6 +287,7 @@ pub use store::{
         LocalStamps, PersonalSyncRun, PersonalSyncStatus, PersonalSyncTarget, PersonalTitle,
         PulledFields, UserReview, MAX_USER_REVIEW_BYTES, MAX_USER_REVIEW_TITLE_BYTES,
     },
+    usage::{next_usage_day, usage_day},
     user_title_state::{FieldEdit, UserStateEdit},
     wish_satisfied,
     work_split::{

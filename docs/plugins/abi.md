@@ -1931,6 +1931,7 @@ plugins declare:
 | Libro.fm, Chirp, GraphicAudio | `book` | `audio` | `audio` |
 | OpenLibrary (metadata) | `book` | `print` | none |
 | Audnexus (metadata) | `book` | `audio` | none |
+| Hardcover (metadata) | `book` | `print`, `ebook`, `audio` | none |
 
 #### Book records
 
@@ -2148,7 +2149,48 @@ during scans, Discover title details, the acquire chapter overlay, and
 `bookclerk discover enrich-metadata`. Lookups and searches collect records
 from every provider; `chapters` stops at the first layout with `found`
 set. A provider that fails is logged and skipped
-([integrations](../server/integrations.md#open-library-and-audnexus)).
+([integrations](../server/integrations.md#open-library-audnexus-and-hardcover)).
+
+#### Lookup accounts
+
+Some catalogs answer only signed-in requests, and count them against the
+account that makes them (Hardcover is one). Such a provider runs its
+lookups as one account it links itself:
+
+1. Export `storefront` too, and link the account through it as any store
+   account is linked ([browser sign-in](#browser-sign-in) included). Its
+   `scan` can answer an empty, complete pass, and `loginComplete` should
+   set `scanEnabled: false`.
+2. Declare one `type = "account"` setting and a
+   [`[metadata]`](manifest.md#metadata-lookup-accounts) table with
+   `account = "lookup"`. An administrator picks the account in that
+   setting: one an operator, owner or administrator connected, never a
+   member's own (the host refuses calls as one).
+3. Read `params.credential` on `lookup`, `search`, `chapters` and
+   `editions`. It is an `AccountCredential` (`accountId`, `credentials`,
+   `refreshKeptElsewhere`), the same the host sends on `scan`. With no
+   account picked, `accountId` is empty and `credentials` has no bytes:
+   fail with `unauthorized`. `passages` carries no credential.
+
+The host keeps the lookup account signed in, so a provider never renews
+it on a metadata call. `refreshKeptElsewhere` is always true on these
+calls: use the access token as it is. Before each call, when the stored
+sign-in expires within 30 minutes, the host calls the plugin's
+`refreshCredentials` and stores the answer, under the same per-account
+lock that a [single-keeper](#refreshed-credentials) refresh takes and a
+library lease shared by every node, so two refreshes never race on a
+rotating refresh token. The refresh finishes and stores its answer even
+when the call stops waiting for it. A call that fails with
+`unauthorized` makes the host check the account again before the next
+call.
+
+When the `[metadata]` table declares `units_per_day`, the host charges
+each call its `call_units` cost (default 1) against the account's share
+for the UTC day before calling the plugin, in one guarded database write
+per call. A call past the share fails with `rate_limited` and the wait
+until the next UTC midnight; the plugin is not called. The counts live in
+the `account_usage` table, keep only the current day, and go away with
+the account.
 
 ### Media downloaders
 
