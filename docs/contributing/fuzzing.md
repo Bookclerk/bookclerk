@@ -4048,8 +4048,11 @@ Instead:
 2. **Seal the crashes.** When `batch` kept crashes, it sends them with its
    log to the diagnostics collector as a `fuzz-crashes` sealed report
    (`scripts/sealed_report.py`). That report only hands the crashes to the
-   `triage` job: it is deleted once the run's triage report is stored, or
-   after 7 days. See [Reading sealed reports](#reading-sealed-reports).
+   `triage` job: once the run's triage report is stored it leaves the
+   Sealed reports page, but it stays readable to its own run (for a
+   re-run) and is deleted only after 7 days. When the reproduce step
+   failed, it stays listed too. See
+   [Reading sealed reports](#reading-sealed-reports).
 3. **Reproduce and classify.** `triage` reads the crashes back from the
    collector (allowed only within the same run), rebuilds the fuzzers from
    the same commit and runs `fuzz-crash-triage.py reproduce` in the same
@@ -4070,8 +4073,7 @@ Instead:
    (`fuzz-crash-triage.py meta`). When nothing reproduced, the collector
    doesn't keep it. Otherwise it keeps it while any draft advisory for
    those signatures is open, then 14 more days, and 90 days at most
-   ([ADR](../adr/sealed-report-lifetimes.md)). When the reproduce step
-   failed, the run's crashes report is kept too, for a retry.
+   ([ADR](../adr/sealed-report-lifetimes.md)).
 4. **File.** `fuzz-crash-triage.py file`, with the
    [automation App](automation.md#automation-app) token, files each
    signature not already on record. A signature is on record when a hidden

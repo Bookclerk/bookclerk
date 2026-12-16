@@ -186,8 +186,10 @@ jobs:
 
       # Also after a failed reproduce step, so its logs are kept. The
       # collector keeps it while a draft advisory it backs is open (90 days
-      # at most), drops it when nothing reproduced, and retires this run's
-      # crashes report (docs/adr/sealed-report-lifetimes.md). Advisories link
+      # at most), drops it when nothing reproduced, and takes this run's
+      # crashes report off the list; that one stays readable to the run for
+      # a re-run and is deleted after 7 days
+      # (docs/adr/sealed-report-lifetimes.md). Advisories link
       # to it for the stack, logs and reproducer.
       - name: Seal triage output
         id: seal
