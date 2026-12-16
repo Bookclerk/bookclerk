@@ -1621,9 +1621,12 @@ only that. The others check:
   work-state edit carrying only `review`, or a personal-sync body. The
   oracle reads each key by key as untyped JSON values, keeping repeated
   keys, and refuses any key written twice. A review takes a `text` string
-  whose trimmed text is 1 to 8192 bytes, and otherwise only `title`
-  (`null` or a string of at most 256 bytes once trimmed, none when blank)
-  and `post_to_store` (a boolean, off when absent). In a work-state edit
+  whose trimmed text is 1 to 8192 bytes with no control character but
+  line breaks and tabs, and otherwise only `title` (`null` or a string of
+  at most 256 bytes once trimmed with no control character, none when
+  blank) and `post_to_store` (a boolean, off when absent). Those are the
+  characters the plugin ABI refuses in a review a store reads back, so an
+  accepted review survives the round trip. In a work-state edit
   a missing `review` keeps the stored one, `null` removes it, and an
   object is checked as a review. A personal-sync body is exactly
   `{"enabled": <boolean>}`. A refused body is `Invalid`. The

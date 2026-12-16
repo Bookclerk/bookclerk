@@ -132,7 +132,9 @@ their store account. The design is in the
   is sent again on the next run, and **Accounts** shows it as the last
   error until a run saves everything.
 - A review goes to the store only when the patron ticks **Also post on**
-  for it.
+  for it. Its text may hold line breaks and tabs but no other control
+  character, and its headline none, so a store can hand it back as
+  written.
 - **Accounts** shows when the account last pulled and pushed, and the last
   error. An account whose sign-in another server keeps records an error
   instead of syncing.

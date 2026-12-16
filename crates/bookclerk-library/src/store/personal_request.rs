@@ -99,14 +99,25 @@ impl ReviewRequest {
     ///
     /// # Errors
     ///
-    /// Returns [`LibraryError::Invalid`] for blank or longer text, or a
-    /// longer headline.
+    /// Returns [`LibraryError::Invalid`] for blank or longer text, a
+    /// longer headline, a control character in the headline, or one in
+    /// the text other than a line break or tab. Those are the characters
+    /// the plugin ABI refuses in a review a store reads back, so every
+    /// review accepted here survives the round trip.
     pub fn validate(self) -> Result<CheckedReview> {
         let text = self.text.trim();
         if text.is_empty() || text.len() > MAX_USER_REVIEW_BYTES {
             return Err(LibraryError::Invalid(format!(
                 "review.text must be 1 to {MAX_USER_REVIEW_BYTES} bytes"
             )));
+        }
+        if text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        {
+            return Err(LibraryError::Invalid(
+                "review.text may hold no control character but line breaks and tabs".into(),
+            ));
         }
         let title = self
             .title
@@ -117,6 +128,11 @@ impl ReviewRequest {
             return Err(LibraryError::Invalid(format!(
                 "review.title must be at most {MAX_USER_REVIEW_TITLE_BYTES} bytes"
             )));
+        }
+        if title.is_some_and(|t| t.chars().any(char::is_control)) {
+            return Err(LibraryError::Invalid(
+                "review.title may hold no control character".into(),
+            ));
         }
         Ok(CheckedReview {
             review: Review {
@@ -266,6 +282,27 @@ mod tests {
             br#"["t","text",false]"#,
             br#"{"text":"a","text":"b"}"#,
             br#"{"text":"a","extra":1}"#,
+        ] {
+            assert!(
+                matches!(parse_review_request(bad), Err(LibraryError::Invalid(_))),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    /// A review keeps its line breaks and tabs but refuses the control
+    /// characters a store's read-back of it would be refused for.
+    #[test]
+    fn a_review_refuses_the_control_characters_a_store_read_refuses() {
+        let got = parse_review_request(br#"{"text":"One\nTwo\r\n\tThree"}"#).unwrap();
+        assert_eq!(got.review.text, "One\nTwo\r\n\tThree");
+        for bad in [
+            &br#"{"text":"good\u0000book"}"#[..],
+            br#"{"text":"bell\u0007"}"#,
+            br#"{"text":"a\u0085b"}"#,
+            br#"{"title":"Two\nlines","text":"fine"}"#,
+            br#"{"title":"tab\there","text":"fine"}"#,
         ] {
             assert!(
                 matches!(parse_review_request(bad), Err(LibraryError::Invalid(_))),

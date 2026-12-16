@@ -9,8 +9,10 @@
 //!   `PUT /api/library/works/{id}/state`, read by
 //!   [`parse_review_request`]. Accepted exactly when it is one JSON object
 //!   with no repeated keys, a `text` string whose trimmed text is 1 to
-//!   8192 bytes, and otherwise only `title` (`null` or a string whose
-//!   trimmed text is at most 256 bytes) and `post_to_store` (a boolean).
+//!   8192 bytes with no control character but line breaks and tabs, and
+//!   otherwise only `title` (`null` or a string whose trimmed text is at
+//!   most 256 bytes with no control character) and `post_to_store` (a
+//!   boolean).
 //!   An accepted review keeps the trimmed text, the trimmed headline (none
 //!   when blank) and the tick (off when absent).
 //! - `w`: the rest is a work-state edit carrying only its `review` key,
@@ -101,7 +103,7 @@ fn want_review(value: &Tree) -> Option<WantReview> {
             ("title", Tree::Leaf(Value::Null)) => {}
             ("title", Tree::Leaf(Value::String(t))) => {
                 let t = t.trim();
-                if t.len() > DOCUMENTED_TITLE_BYTES {
+                if t.len() > DOCUMENTED_TITLE_BYTES || t.chars().any(char::is_control) {
                     return None;
                 }
                 title = (!t.is_empty()).then(|| t.to_owned());
@@ -110,7 +112,13 @@ fn want_review(value: &Tree) -> Option<WantReview> {
             _ => return None,
         }
     }
-    let text = text.filter(|t| !t.is_empty() && t.len() <= DOCUMENTED_TEXT_BYTES)?;
+    let text = text.filter(|t| {
+        !t.is_empty()
+            && t.len() <= DOCUMENTED_TEXT_BYTES
+            && !t
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    })?;
     Some((title, text, post))
 }
 

@@ -901,6 +901,7 @@ dependencies = [
  "bookclerk-genres",
  "bookclerk-intake",
  "bookclerk-library",
+ "bookclerk-library-schema",
  "bookclerk-media",
  "bookclerk-model-pack",
  "bookclerk-mp4",
@@ -989,24 +990,54 @@ name = "bookclerk-library"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "argon2",
  "async-trait",
  "base64 0.23.1",
  "bookclerk-config",
  "bookclerk-db-exec",
  "bookclerk-genres",
  "bookclerk-keystore",
+ "bookclerk-library-schema",
  "bookclerk-node-proto",
  "bookclerk-plugin-abi",
  "bookclerk-resolve",
+ "bookclerk-secrets",
  "bookclerk-storefront",
  "bookclerk-tags",
- "chacha20poly1305",
  "chrono",
  "email_address",
  "flate2",
  "hex",
  "hmac",
+ "rand 0.10.2",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tar",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "utoipa",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "bookclerk-library-schema"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "bookclerk-config",
+ "bookclerk-db-exec",
+ "bookclerk-plugin-abi",
+ "bookclerk-resolve",
+ "bookclerk-secrets",
+ "bookclerk-storefront",
+ "chrono",
+ "flate2",
+ "hex",
  "rand 0.10.2",
  "sea-orm",
  "serde",
@@ -1316,6 +1347,28 @@ dependencies = [
  "thiserror",
  "tracing",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "bookclerk-secrets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "base64 0.23.1",
+ "bookclerk-config",
+ "bookclerk-keystore",
+ "chacha20poly1305",
+ "chrono",
+ "hex",
+ "hmac",
+ "rand 0.10.2",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "thiserror",
+ "tracing",
+ "zeroize",
 ]
 
 [[package]]
