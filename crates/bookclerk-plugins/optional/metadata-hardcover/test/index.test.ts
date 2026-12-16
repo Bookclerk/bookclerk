@@ -116,7 +116,7 @@ test("describe names the plugin", async () => {
 
 test("the version matches plugin.toml", () => {
   const manifest = readFileSync(new URL("../plugin.toml", import.meta.url), "utf8");
-  assert.match(manifest, new RegExp(`^version = "${VERSION.replace(/\./g, "\\.")}"$`, "m"));
+  assert.ok(manifest.split("\n").includes(`version = "${VERSION}"`), VERSION);
 });
 
 test("health answers without a request", async () => {
