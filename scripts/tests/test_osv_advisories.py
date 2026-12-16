@@ -721,6 +721,7 @@ class FilingTest(unittest.TestCase):
             self.assertEqual(host.outcome, "open draft, now not affected", verdict)
             self.assertEqual(gh.updated, [])
             self.assertTrue(adv.report_actionable([host], 0, BUNDLE), verdict)
+        self.assertEqual(adv.stale_drafts(self.state["drafts"], decisions), [])
 
     def test_network_errors_mark_one_draft_failed(self) -> None:
         class Stalling(FakeGitHub):
@@ -801,6 +802,13 @@ class FilingTest(unittest.TestCase):
             stale = adv.Decision(quiet[0].group, quiet[0].entry, adv.NOT_CALLED, [], outcome="open draft, now not affected")
             self.assertTrue(adv.report_actionable([stale], 0, BUNDLE))
         self.assertFalse(adv.report_actionable([], 0, BUNDLE))
+        # A draft whose last open alert went away is still reported.
+        orphan = {"ghsa_id": "GHSA-gone", "description": "<!-- osv-advisory: RUSTSEC-9 other/bookclerk -->"}
+        self.assertEqual(adv.stale_drafts([orphan], decisions), ["GHSA-gone"])
+        self.assertTrue(adv.report_actionable([], 0, BUNDLE, ["GHSA-gone"]))
+        stale_report = adv.render_report(decisions, unshipped, BUNDLE, "v0.2.0", 0, ["GHSA-gone"])
+        self.assertIn("- GHSA-gone", stale_report)
+        self.assertNotIn("Open drafts with no open shipped alert", report)
 
     def test_on_record_and_cap(self) -> None:
         self.state["on_record"] = [["RUSTSEC-2", "other/bookclerk"]]

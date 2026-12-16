@@ -1686,7 +1686,12 @@ def render_advisory(
 
 
 def render_report(
-    decisions: list[Decision], unshipped: list[Group], analysis: Analysis, release_tag: str | None, unknown: int
+    decisions: list[Decision],
+    unshipped: list[Group],
+    analysis: Analysis,
+    release_tag: str | None,
+    unknown: int,
+    stale: list[str] | None = None,
 ) -> str:
     """Renders the maintainers' verdict report (sealed, never public).
 
@@ -1696,6 +1701,7 @@ def render_report(
         analysis: The analyze job's output.
         release_tag: Newest release tag, or None.
         unknown: Alerts naming ids OSV does not know.
+        stale: GHSA IDs of open drafts no shipped alert backs (`stale_drafts`).
 
     Returns:
         Markdown.
@@ -1722,6 +1728,10 @@ def render_report(
         )
     for g in unshipped:
         lines.append(f"| {', '.join(g.ids)} | `{g.lockfile}` | - | {NOT_SHIPPED} (lockfile) | - | - |")
+    if stale:
+        lines += ["", "## Open drafts with no open shipped alert", ""]
+        lines += ["No open alert on a shipped lockfile names these drafts; they may be closed.", ""]
+        lines += [f"- {ghsa}" for ghsa in stale]
     lines += ["", "## Evidence", ""]
     lines += [
         f"- {d.group.primary} / {d.entry.artifact.key}: {evidence_text(d, analysis)}"
@@ -1731,7 +1741,31 @@ def render_report(
     return "\n".join(lines) + "\n"
 
 
-def report_actionable(decisions: list[Decision], unknown: int, analysis: Analysis) -> bool:
+def stale_drafts(drafts: list[dict[str, Any]], decisions: list[Decision]) -> list[str]:
+    """Finds the open drafts that no decision of this run backs.
+
+    Alerts are read open only, so once a dependency update resolves the last
+    alert of an advisory, or its lockfile stops shipping, its draft gets no
+    decision and would otherwise vanish from the report while still open.
+
+    Args:
+        drafts: `drafts` of the fetch output.
+        decisions: Every decision of the run.
+
+    Returns:
+        Their GHSA IDs, sorted.
+    """
+    backed = {
+        str(d["ghsa_id"])
+        for decision in decisions
+        if (d := draft_for(drafts, decision.group, decision.entry.artifact.advisory_key)) is not None
+    }
+    return sorted({str(d["ghsa_id"]) for d in drafts} - backed)
+
+
+def report_actionable(
+    decisions: list[Decision], unknown: int, analysis: Analysis, stale: list[str] | None = None
+) -> bool:
     """Says whether the verdict report holds something a maintainer must act on.
 
     The collector keeps only such reports, and only the newest one of a
@@ -1742,14 +1776,15 @@ def report_actionable(decisions: list[Decision], unknown: int, analysis: Analysi
         decisions: Every decision of the run, `outcome` set.
         unknown: Alerts naming ids OSV does not know.
         analysis: The analyze job's output.
+        stale: Open drafts no decision backs (`stale_drafts`).
 
     Returns:
         True when an advisory affects a shipped artifact or still waits on
         call analysis, a draft is open for an advisory that no longer
-        affects anything, an alert names an id OSV does not know, or the
-        call analysis failed.
+        affects anything (or that no open shipped alert names any more), an
+        alert names an id OSV does not know, or the call analysis failed.
     """
-    if unknown > 0 or analysis.error:
+    if unknown > 0 or analysis.error or stale:
         return True
     return any(
         d.verdict in AFFECTED or d.verdict == AWAITING_CALLS or d.outcome == "open draft, now not affected"
@@ -1914,10 +1949,11 @@ def cmd_file(args: argparse.Namespace) -> int:
     decisions, unshipped = decide_all(state, config, plan["entries"], analysis, ROOT)
     counts = file_decisions(decisions, gh, state, analysis, ROOT, os.environ.get("GITHUB_SHA", "unknown"), run_url)
     unknown = int(state.get("unknown_alerts", 0))
-    report = render_report(decisions, unshipped, analysis, state.get("release_tag"), unknown)
+    stale = stale_drafts(state.get("drafts", []), decisions)
+    report = render_report(decisions, unshipped, analysis, state.get("release_tag"), unknown, stale)
     Path(args.report).write_text(report, encoding="utf-8")
     if args.meta:
-        meta = {"actionable": report_actionable(decisions, unknown, analysis)}
+        meta = {"actionable": report_actionable(decisions, unknown, analysis, stale)}
         Path(args.meta).write_text(json.dumps(meta), encoding="utf-8")
     print("verdicts decided; the sealed report has the details")
     return 1 if counts["failed"] else 0

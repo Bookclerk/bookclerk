@@ -55,8 +55,9 @@ it against the daily cap and still retires the reports it replaces
 
 - **OSV verdicts** are actionable when an advisory affects a shipped
   artifact or still waits on call analysis, a draft is open for an
-  advisory that no longer affects anything, an alert names an id OSV
-  doesn't know, or the call analysis failed.
+  advisory that no longer affects anything (or that no open alert on a
+  shipped lockfile names any more), an alert names an id OSV doesn't
+  know, or the call analysis failed.
 - **Fuzz triage** is actionable when any crash reproduced, or when the
   reproduce step failed (its logs are then the point).
 - **Fuzz crashes** are always kept, because triage reads them back.

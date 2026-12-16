@@ -663,7 +663,9 @@ the collector keeps only the newest one of a branch, and only while it
 needs a maintainer ([lifetimes ADR](../adr/sealed-report-lifetimes.md)):
 
 - an advisory affects a shipped artifact or still waits on call analysis;
-- a draft is open for an advisory that no longer affects anything;
+- a draft is open for an advisory that no longer affects anything, or
+  that no open alert on a shipped lockfile names any more (the report
+  lists those drafts so they can be closed);
 - an alert names an id OSV doesn't know, or the call analysis failed.
 
 A scan with none of those stores nothing and retires the branch's last
