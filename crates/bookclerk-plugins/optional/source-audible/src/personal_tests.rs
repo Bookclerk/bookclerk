@@ -381,3 +381,180 @@ async fn a_finished_write_forgets_the_listing() {
     forget_finished("acct-forget");
     read_finished(&client, "us", "acct-forget").await.unwrap();
 }
+
+#[tokio::test]
+async fn calls_without_a_matching_credential_or_asin_do_nothing() {
+    let creds = AccountCredential {
+        account_id: "acct-a".into(),
+        credentials: b"{}".to_vec(),
+        refresh_kept_elsewhere: false,
+    };
+    // No ASIN among the ids: nothing to ask Audible.
+    let mut params = read_params("acct-a", &["nope", ""], reads());
+    params.credential = creds.clone();
+    assert_eq!(
+        guest_read_personal_state(&params).await.unwrap(),
+        ReadPersonalStateResult::default()
+    );
+    let write = WritePersonalStateParams {
+        account_id: "acct-b".into(),
+        credential: creds.clone(),
+        changes: Vec::new(),
+    };
+    let err = guest_write_personal_state(&write).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Unauthorized);
+    // A credential that is not JSON.
+    let write = WritePersonalStateParams {
+        account_id: "acct-a".into(),
+        credential: AccountCredential {
+            credentials: b"not json".to_vec(),
+            ..creds
+        },
+        changes: Vec::new(),
+    };
+    let err = guest_write_personal_state(&write).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Unauthorized);
+}
+
+#[tokio::test]
+async fn changes_audible_cannot_save_finish_without_a_request() {
+    // No mocks: any request would fail the change.
+    let server = MockServer::start().await;
+    let client = client_for_server(&server);
+    let changes = vec![
+        // Cleared ratings only: Audible keeps its own.
+        change(
+            "B0BOOK0001",
+            PersonalFields {
+                ratings: true,
+                ..PersonalFields::default()
+            },
+            PersonalStateEntry {
+                rating_overall: Some(0),
+                ..PersonalStateEntry::default()
+            },
+        ),
+        // A finished field with no mark to send.
+        change(
+            "B0BOOK0002",
+            PersonalFields {
+                finished: true,
+                ..PersonalFields::default()
+            },
+            PersonalStateEntry::default(),
+        ),
+    ];
+    let outcomes = write_changes(&client, "us", &changes).await;
+    assert!(outcomes
+        .iter()
+        .all(|o| o.status == PersonalWriteStatus::Applied));
+    assert_eq!(outcomes.len(), 2);
+}
+
+#[tokio::test]
+async fn refusals_and_replies_without_a_review_id_have_their_own_outcomes() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/stats/events"))
+        .respond_with(ResponseTemplate::new(400))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/catalog/review"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"message": "?"})))
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let changes = vec![
+        change(
+            "B0BOOK0001",
+            PersonalFields {
+                finished: true,
+                ..PersonalFields::default()
+            },
+            PersonalStateEntry {
+                finished: FinishedState::Finished,
+                ..PersonalStateEntry::default()
+            },
+        ),
+        change(
+            "B0BOOK0002",
+            PersonalFields {
+                ratings: true,
+                ..PersonalFields::default()
+            },
+            PersonalStateEntry {
+                rating_performance: Some(2),
+                ..PersonalStateEntry::default()
+            },
+        ),
+    ];
+    let mut outcomes = write_changes(&client, "us", &changes).await;
+    outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
+    assert_eq!(outcomes[0].status, PersonalWriteStatus::Refused);
+    assert_eq!(outcomes[1].status, PersonalWriteStatus::Failed);
+    assert_eq!(outcomes[1].code.as_deref(), Some("internal"));
+}
+
+#[test]
+fn the_worse_outcome_of_one_title_is_kept() {
+    let mut held = outcome("B0BOOK0001", PersonalWriteStatus::Applied, None, None);
+    merge_outcome(
+        &mut held,
+        outcome(
+            "B0BOOK0001",
+            PersonalWriteStatus::Unknown,
+            None,
+            Some("late".into()),
+        ),
+    );
+    assert_eq!(held.status, PersonalWriteStatus::Unknown);
+    merge_outcome(
+        &mut held,
+        outcome("B0BOOK0001", PersonalWriteStatus::Refused, None, None),
+    );
+    assert_eq!(held.status, PersonalWriteStatus::Unknown);
+    for status in [500, 503] {
+        let o = refusal("B0BOOK0001", "x", StatusCode::from_u16(status).unwrap());
+        assert_eq!(o.status, PersonalWriteStatus::Failed);
+    }
+    for (status, code) in [
+        (401, PluginErrorCode::Unauthorized),
+        (502, PluginErrorCode::Unavailable),
+        (418, PluginErrorCode::Internal),
+    ] {
+        assert_eq!(
+            status_error("x", StatusCode::from_u16(status).unwrap()).code,
+            code
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_read_of_unread_fields_asks_nothing_and_a_bad_reply_fails() {
+    let server = MockServer::start().await;
+    let client = client_for_server(&server);
+    let params = read_params("acct-none", &["B0BOOK0001"], PersonalFields::default());
+    let entries = read_entries(&client, "us", &params, &["B0BOOK0001".to_owned()])
+        .await
+        .unwrap();
+    assert!(entries.is_empty());
+
+    Mock::given(method("GET"))
+        .and(path("/1.0/library/reviews/B0BOOK0001"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+        .mount(&server)
+        .await;
+    let params = read_params(
+        "acct-bad",
+        &["B0BOOK0001"],
+        PersonalFields {
+            review: true,
+            ..PersonalFields::default()
+        },
+    );
+    let err = read_entries(&client, "us", &params, &["B0BOOK0001".to_owned()])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Internal);
+}
