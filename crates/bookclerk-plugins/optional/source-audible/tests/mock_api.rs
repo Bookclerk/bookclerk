@@ -447,3 +447,83 @@ async fn library_rows_carry_the_titles_summary_and_skip_series_placeholders() {
         ]
     );
 }
+
+/// Each library row says on what terms the account holds it and whether
+/// it can play it now, from Audible's `customer_rights`: a Plus title that
+/// left the catalog stays a row, marked ended.
+#[tokio::test]
+async fn library_rows_carry_the_accounts_terms_and_access() {
+    use bookclerk_plugin_sdk::{HoldingAccess, ScanEntitlement};
+    use bookclerk_plugin_source_audible::{fetch_library_page, LibraryPageRequest};
+
+    let rights = |asin: &str, title: &str, now: bool, forever: bool| {
+        let mut item = library_item(asin, title);
+        item["customer_rights"] = serde_json::json!({
+            "is_consumable": now,
+            "is_consumable_offline": now,
+            "is_consumable_indefinitely": forever,
+        });
+        item
+    };
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/library"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "items": [
+                rights("B00OWN", "Children of Memory", true, true),
+                rights("B00PLUS", "The Space Within", true, false),
+                rights("B00GONE", "Red Rising", false, false),
+                rights("B00SOON", "Light Bringer", false, true),
+                library_item("B00UNSAID", "Morning Star"),
+            ],
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = synthetic_client(&server);
+    let rows = fetch_library_page(
+        &client,
+        "acct",
+        "us",
+        &LibraryPageRequest {
+            page_size: 50,
+            import_plus_titles: true,
+            ..LibraryPageRequest::default()
+        },
+    )
+    .await
+    .unwrap();
+    let terms: Vec<_> = rows
+        .books
+        .iter()
+        .map(|book| (book.product_id.as_str(), book.entitlement, book.access))
+        .collect();
+    assert_eq!(
+        terms,
+        [
+            (
+                "B00OWN",
+                ScanEntitlement::Purchase,
+                HoldingAccess::Available
+            ),
+            (
+                "B00PLUS",
+                ScanEntitlement::Membership,
+                HoldingAccess::Available
+            ),
+            ("B00GONE", ScanEntitlement::Membership, HoldingAccess::Ended),
+            // A bought title that cannot play yet (a pre-order) is not ended.
+            (
+                "B00SOON",
+                ScanEntitlement::Purchase,
+                HoldingAccess::Unspecified
+            ),
+            (
+                "B00UNSAID",
+                ScanEntitlement::Unspecified,
+                HoldingAccess::Unspecified
+            ),
+        ]
+    );
+}

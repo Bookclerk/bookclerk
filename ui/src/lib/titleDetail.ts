@@ -11,7 +11,7 @@ import type {
   TitleReview,
   WorkGenre,
 } from "@/lib/api";
-import { acquirableEditions } from "@/lib/api";
+import { acquirableEditions, noLongerIncluded } from "@/lib/api";
 import { withAudibleEditionFromAsin, type CatalogTitle } from "@/lib/catalogTitle";
 
 /**
@@ -95,6 +95,12 @@ export type TitleDetail = {
   /** Distinct wisher count (may exceed `wishers.length`). */
   wish_count?: number;
   acquire_status?: AcquireStatus;
+  /**
+   * True when every holding of the work is one the store keeps in the
+   * holder's library but no longer lets them download or play (a
+   * membership title that left the catalog).
+   */
+  no_longer_included?: boolean;
   source?: string | null;
   marketplace?: string | null;
   account_id?: string | null;
@@ -241,6 +247,7 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     rating_story: work.state?.rating_story ?? null,
     acquire_status: status,
     acquirable_editions: acquirableEditions(work).length,
+    no_longer_included: noLongerIncluded(work),
     source: listing?.store ?? listing?.plugin_key ?? null,
     marketplace: listing?.marketplace ?? null,
     product_id: listing?.product_id ?? null,

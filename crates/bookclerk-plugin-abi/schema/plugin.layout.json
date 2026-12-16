@@ -20065,6 +20065,26 @@
             "kind": "text"
           },
           "offset": 14
+        },
+        {
+          "name": "entitlement",
+          "codeOrder": 21,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "ScanEntitlement"
+          },
+          "offset": 9
+        },
+        {
+          "name": "access",
+          "codeOrder": 22,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "HoldingAccess"
+          },
+          "offset": 10
         }
       ]
     },
@@ -22948,6 +22968,15 @@
         "finished"
       ]
     },
+    "HoldingAccess": {
+      "name": "HoldingAccess",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "unspecified",
+        "available",
+        "ended"
+      ]
+    },
     "IdentifierScheme": {
       "name": "IdentifierScheme",
       "file": "plugin.capnp",
@@ -23214,6 +23243,17 @@
         "blob",
         "boolean",
         "null"
+      ]
+    },
+    "ScanEntitlement": {
+      "name": "ScanEntitlement",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "unspecified",
+        "purchase",
+        "membership",
+        "loan",
+        "free"
       ]
     },
     "SettingGrantState": {

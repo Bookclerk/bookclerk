@@ -768,6 +768,27 @@ export const CREDIT_LEVELS = ["roleDefault", "work", "expression", "edition"] as
 export type CreditLevel = (typeof CREDIT_LEVELS)[number];
 
 /**
+ * On what terms an account holds a scanned title (`ScanBook.entitlement`).
+ *
+ * Ordinal-ordered `ScanEntitlement` wire names (index = Cap'n Proto ordinal).
+ */
+export const SCAN_ENTITLEMENTS = ["unspecified", "purchase", "membership", "loan", "free"] as const;
+
+/** Union of `SCAN_ENTITLEMENTS` wire names. */
+export type ScanEntitlement = (typeof SCAN_ENTITLEMENTS)[number];
+
+/**
+ * Whether an account can download or play a scanned title now
+ * (`ScanBook.access`).
+ *
+ * Ordinal-ordered `HoldingAccess` wire names (index = Cap'n Proto ordinal).
+ */
+export const HOLDING_ACCESSS = ["unspecified", "available", "ended"] as const;
+
+/** Union of `HOLDING_ACCESSS` wire names. */
+export type HoldingAccess = (typeof HOLDING_ACCESSS)[number];
+
+/**
  * What one fetched file is to the edition it belongs to.
  *
  * Ordinal-ordered `FetchedFileRole` wire names (index = Cap'n Proto ordinal).

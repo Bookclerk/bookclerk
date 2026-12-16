@@ -577,6 +577,8 @@ var MEDIA_KINDS = ["unspecified", "audio", "ebook", "print"];
 var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork"];
 var CREDIT_ROLES = ["author", "narrator", "translator", "editor", "illustrator", "publisher", "host", "cast", "adaptor"];
 var CREDIT_LEVELS = ["roleDefault", "work", "expression", "edition"];
+var SCAN_ENTITLEMENTS = ["unspecified", "purchase", "membership", "loan", "free"];
+var HOLDING_ACCESSS = ["unspecified", "available", "ended"];
 var FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive"];
 var CHAPTER_KINDS = ["unknown", "chapters", "tracks"];
 var CATALOG_SORTS = ["relevance", "popularity", "rating", "title", "author"];
@@ -4294,6 +4296,8 @@ var ScanBookCodec = {
     if (v.description !== void 0) {
       s.setText(14, v.description ?? "");
     }
+    s.setUint16(9, ord(SCAN_ENTITLEMENTS, v.entitlement ?? SCAN_ENTITLEMENTS[0], "ScanEntitlement"));
+    s.setUint16(10, ord(HOLDING_ACCESSS, v.access ?? HOLDING_ACCESSS[0], "HoldingAccess"));
   },
   read(s, caps) {
     const out = {
@@ -4308,7 +4312,9 @@ var ScanBookCodec = {
       seriesEntries: s.getStructList(8, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       abridgement: fromOrd(ABRIDGEMENTS, s.getUint16(7), "Abridgement"),
       genres: s.getStructList(13, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
-      explicitness: fromOrd(EXPLICITNESSS, s.getUint16(8), "Explicitness")
+      explicitness: fromOrd(EXPLICITNESSS, s.getUint16(8), "Explicitness"),
+      entitlement: fromOrd(SCAN_ENTITLEMENTS, s.getUint16(9), "ScanEntitlement"),
+      access: fromOrd(HOLDING_ACCESSS, s.getUint16(10), "HoldingAccess")
     };
     const marketplaceValue = s.getText(3);
     if (!(marketplaceValue === "")) {

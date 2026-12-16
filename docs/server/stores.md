@@ -337,6 +337,8 @@ bookclerk library scan --source graphicaudio
 
 - `bitrate` is `hi` or `lo`, for `device` access.
 - `container` is `auto`, `m4b`, `mp3` or `flac`, for `zip` access.
+- `import_samples` (default `false`) also lists the free samples the
+  Access App offers as library titles, for `device` access.
 - `base_url` and `store_url` override the Access App and Magento
   addresses, for testing. Catalog search, details, related titles and
   prices use `store_url` too.

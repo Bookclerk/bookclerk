@@ -270,9 +270,9 @@ The host `EventPublisher` writes straight into the library outbox
   Its payload names the title by the account holding that acquired it
   (`titleId`), its edition (`editionId`), `source`, `asin`, `isbn`,
   `accountId` and the written `pathKeys`.
-  `edition_linked`, `edition_updated` and `holding_added` are written by
-  the library model resolver in the same batch as the store listing they
-  describe, `holding_removed` in the batch that deletes the holding,
+  `edition_linked`, `edition_updated`, `holding_added` and
+  `holding_access_changed` are written by the library model resolver in
+  the same batch as the store listing they describe, `holding_removed` in the batch that deletes the holding,
   `edition_acquire_changed` with an acquire state change other than
   becoming acquired, `ingest_batch_finished` when an upload or storage
   intake batch ends, `wishlist_changed` and `listening_synced` by the
@@ -1285,7 +1285,11 @@ batch as its rows:
   branch library holds the listing (a title a branch shares, with holder
   `node:<node id>`), or holds it again after it was removed;
   `account_id` is the account for an account holder and empty for a
-  branch.
+  branch;
+- `holding_access_changed` (`listingId`, `holder`, `access`) when a scan
+  reports that the store started or ended the holder's access to a listing
+  it still holds (`access` is `available` or `ended`), such as a
+  membership title leaving the catalog.
 
 The host publishes `holding_removed` (`listingId`, `holder`, `holdingId`)
 in the batch that deletes a holding: a scan no longer lists the title (see
@@ -1956,6 +1960,8 @@ records. Both describe a title in structured fields, following the
 | `genres` | `{ path }` labels, each `path` a list of `{ name, sourceId? }` pieces, broadest first. Send a store's category ladder whole (`Science Fiction & Fantasy` > `Fantasy` > `Epic`) and a flat tag as a one-piece path; set `sourceId` to the store's own id for the node, or to a Thema or BISAC code a feed carried. Split a combined string into labels when that is all the store gives, but never map or rename a genre: the host matches every label to the library's genres (see [Genre vocabulary](../adr/genre-vocabulary.md)). The host keeps at most 64 labels of 8 pieces each and drops a piece longer than 256 bytes |
 | `explicitness` | Whether the store marks the edition as explicit (adult) content: `unknown` (the default), `clean` or `explicit`. The host keeps it on the store listing, so a patron scope can hide explicit books |
 | `description` | The store's synopsis of the title (its publisher summary), as the store gives it; it may hold simple HTML. On a `ScanBook` the host keeps it on the store listing and fills the work's description with it when the work has none, so owned books are described before any metadata provider runs. `CatalogHit` carries the same text in its own `description` field |
+| `entitlement` | `ScanBook` only: on what terms the account holds the title. `unspecified` (the default, recorded as a purchase), `purchase`, `membership` (included with a store membership while it lasts, such as Audible Plus), `loan` or `free` |
+| `access` | `ScanBook` only: whether the account can download or play the title now. `unspecified` (the default, treated as available), `available` or `ended`. Report `ended` for a title the store keeps in the account's library but no longer lets it play, such as a membership title that left the catalog: the host keeps the holding, so the book stays in the library and its taste, but never queues a download of it and shows no Acquire button for it |
 | `sampleUrl` | `CatalogHit` only: the absolute `https` URL of the store's public audio sample of this edition, when it publishes one. The host downloads it through a media downloader (`media = audio`) and cuts it into a book sample; a client never sees the URL (see [Book samples](../adr/book-samples.md)) |
 
 Every record names all three kinds. Each kind enum starts with

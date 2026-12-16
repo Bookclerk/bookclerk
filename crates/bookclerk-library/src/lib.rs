@@ -93,7 +93,7 @@ pub use bookclerk_keystore::CREDENTIAL_NAME as SYSTEMD_CREDENTIAL_NAME;
 pub use bookclerk_plugin_abi::{AdapterBackupOps, GuestSqlPolicy, SharedAdapterBackupOps};
 /// The data model's closed vocabularies, as the library's read types carry them.
 pub use bookclerk_resolve::{
-    Abridgement, Entitlement, ExpressionKind, IdentifierScheme, MediaKind, WorkKind,
+    Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, WorkKind,
 };
 pub use bookclerk_storefront::text::{
     decode_html_entities, decode_html_entities_cow, decode_html_entities_in_place,

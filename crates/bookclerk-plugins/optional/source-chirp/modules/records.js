@@ -76,6 +76,9 @@ export function scanBook(book, accountId, marketplace) {
         abridgement: abridgementFromFlag(book.abridged),
         genres: [],
         explicitness: "unknown",
+        // Bought titles: the account keeps them and can always download them.
+        entitlement: "purchase",
+        access: "available",
     };
     if (book.publisher !== undefined)
         row.publisher = book.publisher;

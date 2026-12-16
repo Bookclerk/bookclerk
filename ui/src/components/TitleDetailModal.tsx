@@ -401,6 +401,7 @@ function mergeLibraryWork(detail: TitleDetail, work: TitleDetail): TitleDetail {
     can_edit_state: work.can_edit_state ?? detail.can_edit_state,
     acquire_status: work.acquire_status ?? detail.acquire_status,
     acquirable_editions: work.acquirable_editions ?? detail.acquirable_editions,
+    no_longer_included: work.no_longer_included ?? detail.no_longer_included,
     asin: detail.asin ?? work.asin,
     isbn: detail.isbn ?? work.isbn,
   };
@@ -1243,6 +1244,9 @@ export function TitleDetailModal({
                   <Badge className={cn(statusStyles[detail.acquire_status])}>
                     {detail.acquire_status.replaceAll("_", " ")}
                   </Badge>
+                ) : null}
+                {detail.no_longer_included ? (
+                  <Badge className="bg-ink/8 text-ink/70">No longer included</Badge>
                 ) : null}
                 {wishlisted ? (
                   <Badge className="bg-teal/15 text-teal-text">On wishlist</Badge>

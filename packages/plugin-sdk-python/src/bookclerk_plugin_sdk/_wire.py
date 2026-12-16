@@ -3105,6 +3105,8 @@ def _write_scan_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_u16(8, _ord(A.EXPLICITNESSS, v["explicitness"], "Explicitness"))
     if v.get("description") is not None:
         s.set_text(14, v["description"])
+    s.set_u16(9, _ord(A.SCAN_ENTITLEMENTS, v["entitlement"], "ScanEntitlement"))
+    s.set_u16(10, _ord(A.HOLDING_ACCESSS, v["access"], "HoldingAccess"))
 
 
 def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
@@ -3121,6 +3123,8 @@ def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
         "abridgement": _from_ord(A.ABRIDGEMENTS, s.get_u16(7), "Abridgement"),
         "genres": [_genre_label_codec.read(item, caps) for item in s.get_struct_list(13, 0, 1)],
         "explicitness": _from_ord(A.EXPLICITNESSS, s.get_u16(8), "Explicitness"),
+        "entitlement": _from_ord(A.SCAN_ENTITLEMENTS, s.get_u16(9), "ScanEntitlement"),
+        "access": _from_ord(A.HOLDING_ACCESSS, s.get_u16(10), "HoldingAccess"),
     }
     marketplace = s.get_text(3)
     if not (marketplace == ""):

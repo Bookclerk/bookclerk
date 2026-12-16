@@ -5,7 +5,9 @@ use audible_rs::api::paginator;
 use audible_rs::library_sync::DEFAULT_RESPONSE_GROUPS;
 use audible_rs::models::library as lib_model;
 use bookclerk_plugin_sdk::http::Method;
-use bookclerk_plugin_sdk::{Abridgement, Explicitness, ScanBook, SeriesEntry};
+use bookclerk_plugin_sdk::{
+    Abridgement, Explicitness, HoldingAccess, ScanBook, ScanEntitlement, SeriesEntry,
+};
 use bookclerk_storefront::abi::rfc3339;
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -262,8 +264,37 @@ fn item_to_scan_book(
         genres,
         explicitness,
         description,
+        entitlement: entitlement(item),
+        access: access(item),
     };
     Some(book)
+}
+
+/// On what terms the account holds the item: a title it keeps for good is
+/// a purchase, one it may play only for a while (Audible Plus, Prime
+/// reading) a membership title (`customer_rights.is_consumable_indefinitely`).
+fn entitlement(item: &serde_json::Value) -> ScanEntitlement {
+    match lib_model::is_consumable_indefinitely(item) {
+        Some(true) => ScanEntitlement::Purchase,
+        Some(false) => ScanEntitlement::Membership,
+        None => ScanEntitlement::Unspecified,
+    }
+}
+
+/// Whether the account can still play the item (`customer_rights.is_consumable`):
+/// a membership title that left the catalog stays in the library but is no
+/// longer consumable. Only a membership title's access ends: a purchase
+/// that cannot play yet (a pending pre-order) is still the account's, so it
+/// stays unspecified (available to the host).
+fn access(item: &serde_json::Value) -> HoldingAccess {
+    match (
+        lib_model::is_consumable(item),
+        lib_model::is_consumable_indefinitely(item),
+    ) {
+        (Some(true), _) => HoldingAccess::Available,
+        (Some(false), Some(false)) => HoldingAccess::Ended,
+        (Some(false), Some(true) | None) | (None, _) => HoldingAccess::Unspecified,
+    }
 }
 
 /// The item's synopsis: its publisher summary, else its merchandising

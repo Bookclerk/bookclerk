@@ -76,6 +76,13 @@ Bookclerk signs in the way Amazon's own phone apps do. If downloads stop
 working after a while, connect Audible again from **Accounts** to refresh
 the sign-in.
 
+Books that came with a membership, such as Audible Plus, show up in your
+library alongside the ones you bought. When Audible stops letting you play
+one (the book left the Plus catalog, or the membership ended), it stays in
+your library and still counts toward your taste. Its details say **No
+longer included**, and it has no **Acquire** button until Audible lets you
+play it again. Bookclerk updates this when it scans your library.
+
 ### Libro.fm
 
 Books download as M4B audiobook files by default. The operator can switch

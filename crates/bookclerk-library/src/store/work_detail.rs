@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use bookclerk_resolve::{
-    Abridgement, Entitlement, ExpressionKind, IdentifierScheme, MediaKind, WorkKind,
+    Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, WorkKind,
 };
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
@@ -83,6 +83,8 @@ pub struct ListingHolding {
     pub holder: HoldingHolder,
     /// On what terms the holder has it.
     pub entitlement: Entitlement,
+    /// Whether the holder can download or play it now.
+    pub access: HoldingAccess,
     /// RFC 3339 purchase time, when the store reported one.
     pub purchased_at: Option<String>,
     /// RFC 3339 time the holding was first recorded.
@@ -324,6 +326,8 @@ fn listing_holding(model: holdings::Model) -> Option<ListingHolding> {
     Some(ListingHolding {
         holder,
         entitlement: Entitlement::parse(&model.entitlement)?,
+        // An unknown stored access reads as available, as acquire reads it.
+        access: HoldingAccess::parse(&model.access).unwrap_or(HoldingAccess::Available),
         id: model.id,
         purchased_at: model.purchased_at,
         added_at: model.created_at,
@@ -759,6 +763,7 @@ mod tests {
             node_id: node.map(Into::into),
             user_id: None,
             entitlement: "purchase".into(),
+            access: "available".into(),
             purchased_at: None,
             seen_pass: None,
             share_ref: None,

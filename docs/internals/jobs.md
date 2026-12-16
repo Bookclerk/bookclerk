@@ -387,8 +387,8 @@ library database, so the whole library shares one index:
 
 - **From events.** Every daemon registers the same consumer,
   `host:library-index`, for `edition_linked`, `edition_updated`,
-  `edition_acquire_changed`, `holding_added`, `holding_removed` and
-  `book_acquired`. The catalog folds the registrations into one
+  `edition_acquire_changed`, `holding_added`, `holding_removed`,
+  `holding_access_changed` and `book_acquired`. The catalog folds the registrations into one
   subscriber, so each event is handled once in the library. An edition
   event refreshes its edition's work, a holding event the work of its
   listing, and `book_acquired` the work of its edition (or of its title,
