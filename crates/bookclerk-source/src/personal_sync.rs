@@ -8,6 +8,7 @@
 //! the account and from the daemon's `personal_sync` job.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use bookclerk_library::{
@@ -69,6 +70,72 @@ pub async fn sync_personal_state(
     account_id: &str,
     work_id: Option<&str>,
 ) -> Result<PersonalSyncSummary> {
+    sync_with_store(library, source, scope, account_id, work_id, None).await
+}
+
+/// Syncs one work's patron state with the store before a play session
+/// opens.
+///
+/// Works as [`sync_personal_state`] for `work_id`, except that once
+/// `opened` is set (the player gave up waiting and opened the session at
+/// Bookclerk's position) the run no longer pulls the store's position:
+/// the session plays from where it opened, and its reports would
+/// overwrite a pulled position anyway. The position keeps its old
+/// baseline, so the next run merges it again.
+///
+/// # Arguments
+///
+/// * `library` - The library.
+/// * `source` - The account's storefront.
+/// * `scope` - The storefront's scope over the library.
+/// * `account_id` - The store account.
+/// * `work_id` - The work being opened.
+/// * `opened` - Set by the player once the session opened without this
+///   run.
+///
+/// # Errors
+///
+/// As [`sync_personal_state`].
+pub async fn sync_personal_state_before_play(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    scope: &SourceScope,
+    account_id: &str,
+    work_id: &str,
+    opened: &AtomicBool,
+) -> Result<PersonalSyncSummary> {
+    sync_with_store(
+        library,
+        source,
+        scope,
+        account_id,
+        Some(work_id),
+        Some(opened),
+    )
+    .await
+}
+
+/// The account-level run behind [`sync_personal_state`] and
+/// [`sync_personal_state_before_play`].
+///
+/// # Arguments
+///
+/// * `library`, `source`, `scope`, `account_id`, `work_id` - As
+///   [`sync_personal_state`].
+/// * `opened` - When set, a play session already opened at Bookclerk's
+///   position: the store's position is not pulled.
+///
+/// # Errors
+///
+/// As [`sync_personal_state`].
+async fn sync_with_store(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    scope: &SourceScope,
+    account_id: &str,
+    work_id: Option<&str>,
+    opened: Option<&AtomicBool>,
+) -> Result<PersonalSyncSummary> {
     let support = source.personal_state_support();
     if !support.any() {
         return Ok(PersonalSyncSummary {
@@ -104,6 +171,7 @@ pub async fn sync_personal_state(
         account_id,
         user_id,
         work_id,
+        opened,
         sync_token.unwrap_or_default(),
         &mut run,
     )
@@ -182,7 +250,8 @@ fn library_error(err: bookclerk_library::LibraryError) -> SourceError {
     SourceError::Library(Box::new(err))
 }
 
-/// The run itself; `run` collects what to record on the sync row.
+/// The run itself; `run` collects what to record on the sync row, and a
+/// set `opened` stops the store's position from being pulled.
 #[allow(clippy::too_many_arguments)] // One run's inputs, passed once.
 async fn sync_account(
     library: &LibraryStore,
@@ -191,6 +260,7 @@ async fn sync_account(
     account_id: &str,
     user_id: i64,
     work_id: Option<&str>,
+    opened: Option<&AtomicBool>,
     sync_token: String,
     run: &mut PersonalSyncRun,
 ) -> Result<PersonalSyncSummary> {
@@ -239,8 +309,17 @@ async fn sync_account(
     let mut baselines: Vec<(String, PersonalBaseline)> = Vec::new();
     for (title, plan) in &mut plans {
         if !plan.pull.is_empty() {
+            // A session that opened without this run plays from its own
+            // position: pulling the store's under it would be overwritten
+            // by its next report. The local side was read after the
+            // session opened whenever the flag is seen here; when it was
+            // read before, the pull's change-time guard skips it instead.
+            let mut pull = plan.pull.clone();
+            if opened.is_some_and(|o| o.load(Ordering::SeqCst)) {
+                pull.position = None;
+            }
             let written = library
-                .apply_personal_pull(user_id, title, &plan.pull)
+                .apply_personal_pull(user_id, title, &pull)
                 .await
                 .map_err(library_error)?;
             // A field the patron changed while the store was read keeps
@@ -407,6 +486,9 @@ async fn read_remote(
     if !reads_any {
         return Ok(remote);
     }
+    // The store's new token is kept only once every page has been read: a
+    // failed read must start from the old token next time.
+    let mut token = None;
     for part in titles.chunks(MAX_PERSONAL_STATE_BATCH) {
         let mut query = PersonalStateQuery {
             product_ids: part.iter().map(|t| t.product_id.clone()).collect(),
@@ -428,10 +510,13 @@ async fn read_remote(
                 .read_personal_state(scope, account_id, &query)
                 .await?
             else {
+                if token.is_some() {
+                    run.sync_token = token;
+                }
                 return Ok(remote);
             };
             if !page.sync_token.is_empty() {
-                run.sync_token = Some(page.sync_token.clone());
+                token = Some(page.sync_token.clone());
             }
             for entry in page.entries {
                 remote.insert(entry.product_id.clone(), entry);
@@ -441,6 +526,9 @@ async fn read_remote(
             }
             query.cursor = page.next_cursor;
         }
+    }
+    if token.is_some() {
+        run.sync_token = token;
     }
     Ok(remote)
 }

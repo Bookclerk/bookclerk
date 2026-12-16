@@ -128,6 +128,89 @@ impl ReviewRequest {
     }
 }
 
+/// What a work-state edit says about the patron's review, as sent.
+///
+/// Read from the edit's `review` key with `#[serde(default)]`: a missing
+/// key keeps the stored review, `null` removes it, and an object sets it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ReviewEdit {
+    /// `review` was left out: the stored review stays.
+    #[default]
+    Keep,
+    /// `review` was `null`: the stored review is removed.
+    Remove,
+    /// `review` was an object: it replaces the stored review once checked.
+    Set(ReviewRequest),
+}
+
+impl<'de> Deserialize<'de> for ReviewEdit {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Ok(match Option::<ReviewRequest>::deserialize(d)? {
+            None => Self::Remove,
+            Some(review) => Self::Set(review),
+        })
+    }
+}
+
+/// A [`ReviewEdit`] that passed its checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckedReviewEdit {
+    /// Keep the stored review.
+    Keep,
+    /// Remove the stored review.
+    Remove,
+    /// Store this review.
+    Set(CheckedReview),
+}
+
+impl ReviewEdit {
+    /// Checks a review being set ([`ReviewRequest::validate`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Invalid`] when the review fails its checks.
+    pub fn validate(self) -> Result<CheckedReviewEdit> {
+        Ok(match self {
+            Self::Keep => CheckedReviewEdit::Keep,
+            Self::Remove => CheckedReviewEdit::Remove,
+            Self::Set(review) => CheckedReviewEdit::Set(review.validate()?),
+        })
+    }
+}
+
+/// A work-state edit that carries only its `review` key.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkStateReviewFields {
+    /// `review`; left out keeps the stored review.
+    #[serde(default)]
+    review: ReviewEdit,
+}
+
+/// Reads and checks the `review` key of a work-state edit, as the
+/// work-state route does (it reads the same [`ReviewEdit`] and runs its
+/// `validate`).
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for bytes that are not one JSON object
+/// whose only key is `review`, written at most once, holding `null` or a
+/// review object [`parse_review_request`] accepts.
+pub fn parse_work_state_review(body: &[u8]) -> Result<CheckedReviewEdit> {
+    /// The body, read only from an object.
+    struct Body(ReviewEdit);
+    impl<'de> Deserialize<'de> for Body {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            let fields: WorkStateReviewFields = d.deserialize_map(ObjectOnly(PhantomData))?;
+            Ok(Self(fields.review))
+        }
+    }
+    serde_json::from_slice::<Body>(body)
+        .map_err(|err| LibraryError::Invalid(format!("work state: {err}")))?
+        .0
+        .validate()
+}
+
 /// Reads and checks a review object, as the work-state route does.
 ///
 /// # Errors

@@ -1873,7 +1873,8 @@ it off per account (see the [ADR](../adr/store-personal-state.md)).
    ratings of 0 with no `ratingsChangedAtUnixMs` read as not reported, so
    the host keeps its own: send the change time when the store says the
    patron cleared a rating. The host follows at most 20 pages of one read
-   and fails the sync run when the store still has a `nextCursor`.
+   and fails the sync run when the store still has a `nextCursor`; a
+   failed read keeps the previous `syncToken`, whatever the pages sent.
 2. `writePersonalState` takes `{ accountId, credential, changes }`, at
    most 50 changes, one per product. Each change is `{ fields, entry }`:
    save only the fields named, from `entry`. A rating of 0 clears that

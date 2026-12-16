@@ -11,7 +11,7 @@ use bookclerk_plugin_abi::{
     PersonalWriteStatus, ReadPersonalStateResult,
 };
 
-use super::sync_personal_state;
+use super::{sync_personal_state, sync_personal_state_before_play};
 use crate::traits::{ContentSource, PortalAuthMode};
 use crate::{
     PersonalStateQuery, PersonalStateSupport, Result, SourceAccount, SourceBrand, SourceError,
@@ -50,7 +50,8 @@ struct StoreState {
     reads: Vec<PersonalStateQuery>,
     /// Every write batch.
     writes: Vec<Vec<PersonalStateChange>>,
-    /// Answer every read page with another cursor, never ending.
+    /// Answer every read page with another cursor and a token, never
+    /// ending.
     endless: bool,
     /// Fail the write batch with this index (0 is the first).
     fail_write_batch: Option<usize>,
@@ -135,7 +136,7 @@ impl ContentSource for Scripted {
             return Ok(Some(ReadPersonalStateResult {
                 entries: Vec::new(),
                 next_cursor: next,
-                sync_token: String::new(),
+                sync_token: "tok-partial".into(),
                 refreshed_credentials: None,
             }));
         }
@@ -569,11 +570,23 @@ async fn a_read_that_never_ends_fails_instead_of_merging_part_of_it() {
         .await
         .expect_err("the read never ends");
     assert!(err.to_string().contains("20 pages"), "{err}");
+    {
+        let mut state = state.lock().unwrap();
+        assert_eq!(state.reads.len(), 20);
+        assert!(
+            state.writes.is_empty(),
+            "nothing is sent from a partial read"
+        );
+        state.endless = false;
+    }
+    sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("the next read ends");
     let state = state.lock().unwrap();
-    assert_eq!(state.reads.len(), 20);
-    assert!(
-        state.writes.is_empty(),
-        "nothing is sent from a partial read"
+    assert_eq!(
+        state.reads.get(20).map(|q| q.sync_token.as_str()),
+        Some(""),
+        "a failed read keeps the old token"
     );
 }
 
@@ -670,6 +683,77 @@ async fn a_review_withdrawn_during_the_read_is_not_posted() {
     assert!(change.fields.ratings);
     assert!(!change.fields.review, "the review stays here");
     assert_eq!(change.entry.review_text, None);
+}
+
+/// The local listening position the next sync of `work` would merge.
+async fn local_position(library: &LibraryStore, user: i64, work: &str) -> Option<u64> {
+    library
+        .personal_sync_titles("audible", "riley-acct", user, Some(work))
+        .await
+        .unwrap()
+        .first()
+        .and_then(|t| t.local.position.value)
+}
+
+/// A sync before play that is still running when the session opened (the
+/// player stopped waiting, or another run held the account) does not pull
+/// the store's position under the session; the next run does.
+#[tokio::test]
+async fn a_late_sync_before_play_leaves_the_opened_sessions_position() {
+    let (library, user, works) = library(&["B0PS000012"]).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().entries = vec![store_entry("B0PS000012")];
+    let scope = scope(&library, &source);
+
+    let opened = std::sync::atomic::AtomicBool::new(true);
+    let summary = sync_personal_state_before_play(
+        &library,
+        &source,
+        &scope,
+        "riley-acct",
+        &works[0],
+        &opened,
+    )
+    .await
+    .expect("sync");
+    assert_eq!(summary.pulled, 1, "the rest of the title still syncs");
+    assert!(library
+        .user_review(user, &works[0])
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(local_position(&library, user, &works[0]).await, None);
+    assert!(
+        state.lock().unwrap().writes.is_empty(),
+        "nothing is pushed over the store's newer position"
+    );
+
+    // The position kept its old baseline, so the next run pulls it.
+    sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(
+        local_position(&library, user, &works[0]).await,
+        Some(1_200_000)
+    );
+}
+
+/// A sync before play that finishes before the session opens pulls the
+/// store's position.
+#[tokio::test]
+async fn a_prompt_sync_before_play_pulls_the_position() {
+    let (library, user, works) = library(&["B0PS000013"]).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().entries = vec![store_entry("B0PS000013")];
+    let scope = scope(&library, &source);
+    let opened = std::sync::atomic::AtomicBool::new(false);
+    sync_personal_state_before_play(&library, &source, &scope, "riley-acct", &works[0], &opened)
+        .await
+        .expect("sync");
+    assert_eq!(
+        local_position(&library, user, &works[0]).await,
+        Some(1_200_000)
+    );
 }
 
 /// A pulled field left unwritten keeps its old baseline.

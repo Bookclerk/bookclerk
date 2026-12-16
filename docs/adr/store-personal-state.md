@@ -75,7 +75,8 @@ Constraints:
    report waits 60 seconds and later ones join it, closing the player
    waits 5 seconds, and opening a book syncs before the play session
    starts, waiting at most 3 seconds so a slow store never holds
-   playback. Runs of one account never overlap (one lock per account,
+   playback (a run still going when the session opens no longer pulls
+   the position, which keeps its old baseline for the next run). Runs of one account never overlap (one lock per account,
    shared by scans and these syncs), and a run re-checks the switch and
    the review's consent before it writes. The sync runs on a
    node whose registry holds the storefront; elsewhere the next scan

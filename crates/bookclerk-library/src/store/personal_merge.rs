@@ -327,9 +327,10 @@ pub fn plan_title(
 
     // Position: only between matching timelines the store reported. A zero
     // with a change time is a restart (the start, like Bookclerk's `None`);
-    // a zero without one is no position at all.
+    // a zero without one is no position at all. The wire decodes a zero as
+    // `None`, so an absent position counts as zero here.
     let remote_position = remote.filter(|_| reads.position).and_then(|r| {
-        let position = r.position_ms?;
+        let position = r.position_ms.unwrap_or(0);
         let restarted = r.position_changed_at_unix_ms.is_some_and(|t| t > 0);
         if position == 0 && !restarted {
             return None;
@@ -809,6 +810,39 @@ mod tests {
             "a zero with no change time is unknown"
         );
         assert!(plan.push.is_none());
+    }
+
+    /// A restart read off the wire (where a zero decodes as no position)
+    /// still pulls the start.
+    #[test]
+    fn a_restart_decoded_from_the_wire_pulls_the_start() {
+        let mut sent = store("B01");
+        sent.position_ms = Some(0);
+        sent.runtime_ms = Some(36_000_000);
+        sent.position_changed_at_unix_ms = Some(2_000);
+        let mut message = capnp::message::Builder::new_default();
+        let builder = message
+            .init_root::<bookclerk_plugin_abi::plugin_capnp::personal_state_entry::Builder<'_>>();
+        bookclerk_plugin_abi::generated::write_personal_state_entry(builder, &sent)
+            .expect("encode the entry");
+        let reader = message
+            .get_root_as_reader::<bookclerk_plugin_abi::plugin_capnp::personal_state_entry::Reader<'_>>()
+            .expect("read the entry back");
+        let remote = bookclerk_plugin_abi::generated::read_personal_state_entry(reader)
+            .expect("decode the entry");
+        assert_eq!(remote.position_ms, None, "the wire drops a zero");
+
+        let mut mine = local();
+        mine.position = seen(Some(600_000), 1_000);
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(600_000),
+            }),
+            ..PersonalBaseline::default()
+        };
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 3_000);
+        assert_eq!(plan.pull.position, Some(0));
+        assert_eq!(plan.baseline.position, Some(Agreed { value: None }));
     }
 
     /// A restart here sends a timestamped zero.

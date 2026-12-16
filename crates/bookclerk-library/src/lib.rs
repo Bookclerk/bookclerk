@@ -250,7 +250,8 @@ pub use store::{
         Review, TitlePlan,
     },
     personal_request::{
-        parse_personal_sync_request, parse_review_request, CheckedReview, ReviewRequest,
+        parse_personal_sync_request, parse_review_request, parse_work_state_review, CheckedReview,
+        CheckedReviewEdit, ReviewEdit, ReviewRequest,
     },
     playback::{
         reaches_end, Bookmark, NewPlaybackSession, PlaybackChange, PlaybackEdition, PlaybackEvent,

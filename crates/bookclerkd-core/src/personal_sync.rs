@@ -16,6 +16,7 @@
 //! covers.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
@@ -92,7 +93,7 @@ pub fn queue_personal_sync(state: &AppState, user_id: i64, work_id: &str, reason
         }
         let library = library.read().await.clone();
         let registry = sources.read().await.clone();
-        run_work_sync(&library, &registry, key.0, &key.1).await;
+        run_work_sync(&library, &registry, key.0, &key.1, None).await;
     });
 }
 
@@ -104,10 +105,11 @@ pub const OPEN_SYNC_BUDGET: Duration = Duration::from_secs(3);
 /// the session starts where the store says the patron stopped.
 ///
 /// Waits at most [`OPEN_SYNC_BUDGET`]. A slower store keeps syncing in the
-/// background: the session then starts at Bookclerk's position, and the
-/// store's lands for the next open (the merge pulls it only when the store
-/// changed it, so the session's own reports do not undo it unless they
-/// are newer).
+/// background, but no longer pulls the store's position: the session has
+/// opened at Bookclerk's position by then, and its reports would overwrite
+/// a pulled one. The position keeps its old baseline, so the next run
+/// merges it again against what the session played. Finished, ratings and
+/// the review still sync.
 ///
 /// # Arguments
 ///
@@ -118,10 +120,16 @@ pub async fn sync_before_play(state: &AppState, user_id: i64, work_id: &str) {
     let library = state.library.read().await.clone();
     let registry = state.sources.read().await.clone();
     let work = work_id.to_owned();
+    let opened = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&opened);
     let task = bookclerk_config::task::spawn(async move {
-        run_work_sync(&library, &registry, user_id, &work).await;
+        run_work_sync(&library, &registry, user_id, &work, Some(&flag)).await;
     });
     if tokio::time::timeout(OPEN_SYNC_BUDGET, task).await.is_err() {
+        // Set before the session opens: a run that reads Bookclerk's side
+        // after this sees the flag; one that read it before has its pull
+        // skipped by the change-time guard once the session opens.
+        opened.store(true, Ordering::SeqCst);
         debug!("the store's side was slow; the play session opens at Bookclerk's position");
     }
 }
@@ -192,11 +200,15 @@ async fn wait_until_due(key: &(i64, String), moved: &tokio::sync::Notify) -> boo
 
 /// Syncs `work_id`'s titles on every account linked to `user_id` whose
 /// storefront runs on this node.
+///
+/// `opened`, for a sync before play, is set once the session opened
+/// without it: from then on the store's position is not pulled.
 async fn run_work_sync(
     library: &bookclerk_library::LibraryStore,
     registry: &bookclerk_source::SourceRegistry,
     user_id: i64,
     work_id: &str,
+    opened: Option<&AtomicBool>,
 ) {
     let accounts = match library.personal_sync_accounts_for(user_id, work_id).await {
         Ok(accounts) => accounts,
@@ -220,15 +232,30 @@ async fn run_work_sync(
             continue;
         }
         let scope = bookclerk_source::source_scope(library, source.as_ref());
-        match bookclerk_source::sync_personal_state(
-            library,
-            source.as_ref(),
-            &scope,
-            &account_id,
-            Some(work_id),
-        )
-        .await
-        {
+        let run = match opened {
+            Some(opened) => {
+                bookclerk_source::sync_personal_state_before_play(
+                    library,
+                    source.as_ref(),
+                    &scope,
+                    &account_id,
+                    work_id,
+                    opened,
+                )
+                .await
+            }
+            None => {
+                bookclerk_source::sync_personal_state(
+                    library,
+                    source.as_ref(),
+                    &scope,
+                    &account_id,
+                    Some(work_id),
+                )
+                .await
+            }
+        };
+        match run {
             Ok(summary) => debug!(
                 plugin_key,
                 pulled = summary.pulled,

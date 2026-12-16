@@ -1591,9 +1591,9 @@ pub struct WorkStateEdit {
     #[schema(value_type = Option<String>, nullable, example = "classics reread")]
     tags: Option<Option<String>>,
     /// The caller's review; `null` removes it.
-    #[serde(default, deserialize_with = "present")]
+    #[serde(default)]
     #[schema(value_type = Option<WorkReviewJson>, nullable)]
-    review: Option<Option<bookclerk_library::ReviewRequest>>,
+    review: bookclerk_library::ReviewEdit,
 }
 
 /// Deserializes a field that was present, so `Option<Option<T>>` tells an
@@ -1697,7 +1697,7 @@ pub async fn put_work_state(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<WorkStateEdit>,
 ) -> Result<Json<WorkStateJson>, WorksError> {
-    let review = body.review.map(review_edit).transpose()?;
+    let review = review_edit(body.review)?;
     let edit = bookclerk_library::UserStateEdit {
         is_finished: body.is_finished,
         rating_overall: rating_edit("rating_overall", body.rating_overall)?,
@@ -1714,10 +1714,13 @@ pub async fn put_work_state(
     let library = state.library_snapshot().await;
     // The state and the review commit together, so a failed write leaves
     // neither.
-    let review_change = review.as_ref().map(|review| match review {
-        Some((review, post)) => (Some(review), Some(*post)),
-        None => (None, None),
-    });
+    let review_change = match &review {
+        bookclerk_library::CheckedReviewEdit::Keep => None,
+        bookclerk_library::CheckedReviewEdit::Remove => Some((None, None)),
+        bookclerk_library::CheckedReviewEdit::Set(checked) => {
+            Some((Some(&checked.review), Some(checked.post_to_store)))
+        }
+    };
     let stored = library
         .edit_title_state_and_review(user_id, &id, &edit, review_change)
         .await
@@ -1797,9 +1800,9 @@ fn state_json(
     })
 }
 
-/// Checks a review as sent ([`bookclerk_library::ReviewRequest::validate`],
-/// the check the `personal_request` fuzz target drives) and maps it to the
-/// store's form.
+/// Checks a review edit as sent ([`bookclerk_library::ReviewEdit::validate`],
+/// the check the `personal_request` fuzz target drives through
+/// [`bookclerk_library::parse_work_state_review`]).
 ///
 /// # Errors
 ///
@@ -1807,15 +1810,11 @@ fn state_json(
 /// [`bookclerk_library::MAX_USER_REVIEW_BYTES`] or a headline over
 /// [`bookclerk_library::MAX_USER_REVIEW_TITLE_BYTES`].
 fn review_edit(
-    review: Option<bookclerk_library::ReviewRequest>,
-) -> Result<Option<(bookclerk_library::Review, bool)>, WorksError> {
-    let Some(review) = review else {
-        return Ok(None);
-    };
-    match review.validate() {
-        Ok(checked) => Ok(Some((checked.review, checked.post_to_store))),
-        Err(err) => Err(bad_request(err.to_string())),
-    }
+    review: bookclerk_library::ReviewEdit,
+) -> Result<bookclerk_library::CheckedReviewEdit, WorksError> {
+    review
+        .validate()
+        .map_err(|err| bad_request(err.to_string()))
 }
 
 /// Default page size of `GET /api/library/works/facets/{facet}`.

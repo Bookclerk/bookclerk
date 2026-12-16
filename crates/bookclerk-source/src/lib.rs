@@ -82,7 +82,9 @@ pub struct PersonalStateQuery {
 }
 
 pub use options::DownloadOptions;
-pub use personal_sync::{sync_personal_state, PersonalSyncSummary};
+pub use personal_sync::{
+    sync_personal_state, sync_personal_state_before_play, PersonalSyncSummary,
+};
 pub use registry::SourceRegistry;
 
 /// Each account's refresh lock, by (plugin key, account id).

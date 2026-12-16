@@ -152,7 +152,7 @@ boundary extends it.
 | `taste_request` | What a patron sends the taste routes: the bodies of `POST /api/discover/taste/radar`, `PATCH /api/discover/taste/axes/{axis_id}` and `PATCH /api/discover/taste`, and the axis and work ids in their paths | `bookclerk-library::parse_taste_radar_request`, `parse_taste_axis_request`, `parse_taste_settings_request`, `TasteAxisId::parse`, `TasteWorkId::parse` |
 | `preferences_request` | What a signed-in caller sends `PATCH /api/preferences`: the views, sorts, language, theme, shelf and store lists and My Taste chart | `bookclerk-library::parse_preferences_patch` (the route reads the same type with the JSON extractor) |
 | `follow_request` | What a patron sends the follow routes: the bodies of `PUT /api/follows/{kind}/{id}` and `POST /api/series/{id}/wish`, and the id in their paths (also of `DELETE /api/follows/{kind}/{id}`) | `bookclerk-library::parse_follow_request`, `parse_series_wish_request`, `FollowEntityId::parse` (the routes read the same request types with the JSON extractor) |
-| `personal_request` | What a patron sends about their store sync and reviews: the `review` object of `PATCH /api/library/works/{id}/state` and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync` | `bookclerk-library::parse_review_request` (the route reads the same `ReviewRequest` and runs its `validate`), `parse_personal_sync_request` |
+| `personal_request` | What a patron sends about their store sync and reviews: the `review` object of `PUT /api/library/works/{id}/state` and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync` | `bookclerk-library::parse_review_request`, `parse_work_state_review` (the route reads the same `ReviewEdit` and runs its `validate`), `parse_personal_sync_request` |
 | `work_tags_request` | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags` | `bookclerk-library::parse_work_tags_request` |
 | `collections_request` | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document | `bookclerk-library::control_plane::parse_collections_request` |
 | `connections_request` | A branch Owner's store connections to add to one library, or one to disconnect: the bodies of `POST /api/config/join/connections` and `POST /api/config/join/connections/disconnect` | `bookclerk-library::control_plane::parse_add_connections_request`, `parse_disconnect_request` |
@@ -1617,13 +1617,16 @@ only that. The others check:
   1 to 128 ASCII letters, digits, hyphens or underscores. A refused body
   is `Invalid`. The shared oracle is `fuzz/oracles/follow_request.rs`,
   replayed from `bookclerk-library`.
-- **`personal_request`**: the first byte picks a review object or a
-  personal-sync body. The oracle reads each key by key as untyped JSON
-  values, with no key written twice. A review takes a `text` string whose
-  trimmed text is 1 to 8192 bytes, and otherwise only `title` (`null` or
-  a string of at most 256 bytes once trimmed, none when blank) and
-  `post_to_store` (a boolean, off when absent). A personal-sync body is
-  exactly `{"enabled": <boolean>}`. A refused body is `Invalid`. The
+- **`personal_request`**: the first byte picks a review object, a
+  work-state edit carrying only `review`, or a personal-sync body. The
+  oracle reads each key by key as untyped JSON values, keeping repeated
+  keys, and refuses any key written twice. A review takes a `text` string
+  whose trimmed text is 1 to 8192 bytes, and otherwise only `title`
+  (`null` or a string of at most 256 bytes once trimmed, none when blank)
+  and `post_to_store` (a boolean, off when absent). In a work-state edit
+  a missing `review` keeps the stored one, `null` removes it, and an
+  object is checked as a review. A personal-sync body is exactly
+  `{"enabled": <boolean>}`. A refused body is `Invalid`. The
   shared oracle is `fuzz/oracles/personal_request.rs`, replayed from
   `bookclerk-library`.
 - **`work_tags_request`**: reads the body as an untyped JSON value. It is

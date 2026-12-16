@@ -104,7 +104,9 @@ their store account. The design is in the
   push it back), 5 seconds after the player closes, and before a book
   starts playing. Opening a book waits up to 3 seconds for the store, so
   playback starts where the store says the patron stopped; a slower store
-  finishes in the background and the book opens at Bookclerk's place. A
+  finishes in the background and the book opens at Bookclerk's place.
+  That late run no longer pulls the store's position (the session's own
+  reports would overwrite it); it merges again on the next run. A
   pending sync is kept in memory, so a restart drops it and the next scan
   carries it.
 - One account syncs one run at a time. A run stops without writing on
@@ -123,7 +125,8 @@ their store account. The design is in the
   a restart: from the store it moves the patron to the start, and a
   patron's **Start over** here is sent to the store the same way.
 - A store read that has not ended after 20 pages fails the run rather
-  than merge part of the store's state. A change the store did not save
+  than merge part of the store's state, and keeps the old sync token so
+  the next run reads the same changes again. A change the store did not save
   is sent again on the next run, and **Accounts** shows it as the last
   error until a run saves everything.
 - A review goes to the store only when the patron ticks **Also post on**
