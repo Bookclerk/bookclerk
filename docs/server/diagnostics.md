@@ -1364,7 +1364,7 @@ the collector, and repository maintainers download it here
 
 | Kind | Sent by | Kept |
 | --- | --- | --- |
-| `fuzz-crashes` | `cflite-batch.yml` (batch job) | Until the triage report of the same run is stored, 7 days at most |
+| `fuzz-crashes` | `cflite-batch.yml` (batch job) | Listed until the triage report of the same run is stored, deleted after 7 days |
 | `fuzz-triage` | `cflite-batch.yml` (triage job) | While a draft advisory it backs is open, then 14 days, 90 days at most |
 | `osv-advisories-report` | `osv-advisories.yml` | The newest actionable report of a branch, 30 days at most |
 
@@ -1384,9 +1384,10 @@ answered `200 {"kept": false}` and not stored.
    report ID bound in, stores it in B2 under `sealed/<kind>/<id>.bin` and
    adds a `sealed_reports` row in D1. It answers with the ID and the
    report's page, `/sealed/<id>`. A new OSV report then retires the
-   branch's earlier ones, and a triage report the crashes report of its
-   run (unless its reproduce step failed): their expiry moves to now, and
-   the next sweep deletes them.
+   branch's earlier ones: their expiry moves to now, and the next sweep
+   deletes them. A triage report takes the crashes report of its run off
+   the lists (unless its reproduce step failed); that one stays readable
+   to its run, for a re-run, until its own 7 days are up.
 4. A later job of the same run can read it back with
    `GET /ci/sealed/<id>`; no other run or workflow can.
 

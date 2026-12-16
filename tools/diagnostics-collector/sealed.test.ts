@@ -343,7 +343,7 @@ async function send(
 }
 
 /**
- * IDs of the unexpired reports, oldest first.
+ * IDs of the listed reports (unexpired, not consumed), oldest first.
  *
  * @param env - Bindings.
  * @param now - Unix ms.
@@ -352,7 +352,7 @@ async function send(
 async function live(env: DashboardEnv, now = NOW): Promise<{ id: string; kind: string }[]> {
   return all<{ id: string; kind: string }>(
     env.DASHBOARD_DB,
-    "SELECT id, kind FROM sealed_reports WHERE expires_at > ? ORDER BY created_at, id",
+    "SELECT id, kind FROM sealed_reports WHERE expires_at > ? AND consumed_at IS NULL ORDER BY created_at, id",
     now,
   );
 }
@@ -746,6 +746,20 @@ describe("lifetimes", () => {
     const ids = (await live(env)).map((r) => r.id);
     assert.ok(!ids.includes(crashes.id));
     assert.ok(ids.includes(otherRun.id));
+    // A re-run of the triage job (a later step failed) still reads it back.
+    const again = await ci(
+      env,
+      new Request(`${ORIGIN}/ci/sealed/${crashes.id}`, {
+        headers: {
+          Authorization: `Bearer ${await token(claimsFor("cflite-batch.yml", { run_attempt: "2" }))}`,
+        },
+      }),
+      store,
+    );
+    assert.equal(again.status, 200);
+    assert.equal(await again.text(), "tar bytes");
+    // It is deleted at its own expiry.
+    assert.equal(await sweepSealed(env.DASHBOARD_DB, store, NOW), 0);
   });
 
   it("keeps a triage report until the advisories it backs are closed", async () => {

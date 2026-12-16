@@ -8,9 +8,14 @@
 -- NULL until it has.
 -- sealed_reports.records_checked_at: when the cron last read them (Unix ms),
 -- or NULL.
+-- sealed_reports.consumed_at: when a later report of the same run took this
+-- one over (a fuzz-crashes hand-off once its triage report is in), Unix ms,
+-- or NULL. A consumed report leaves the lists but stays readable to its own
+-- run until it expires, so a re-run of a failed triage job still works.
 ALTER TABLE sealed_reports ADD COLUMN signatures TEXT;
 ALTER TABLE sealed_reports ADD COLUMN records TEXT;
 ALTER TABLE sealed_reports ADD COLUMN records_checked_at INTEGER;
+ALTER TABLE sealed_reports ADD COLUMN consumed_at INTEGER;
 
 -- A latest-only kind retires the earlier reports of its branch.
 CREATE INDEX sealed_reports_kind ON sealed_reports (kind, ref);

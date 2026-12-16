@@ -61,7 +61,7 @@ export const SEALED_KINDS: Readonly<Record<string, SealedKind>> = {
     days: 7,
     label: "Fuzz crashes (inputs and batch log)",
     lifetime:
-      "Handed from the batch job to the triage job; deleted once the triage report of the same run is stored, or after 7 days.",
+      "Handed from the batch job to the triage job; listed until the triage report of the same run is stored, and deleted after 7 days.",
     dailyUploads: 10,
     keep: "each",
     consumes: null,
@@ -205,6 +205,12 @@ export type SealedRow = {
   records: string | null;
   /** When the cron last read them, Unix ms, or null. */
   records_checked_at: number | null;
+  /**
+   * When a later report of its run consumed it, Unix ms, or null. A
+   * consumed report is not listed but stays readable to its run until it
+   * expires.
+   */
+  consumed_at: number | null;
 };
 
 /**
@@ -514,15 +520,17 @@ async function accept(
 }
 
 /**
- * Retires the reports an upload replaces, by moving their expiry to now so
- * the next cron sweep deletes them (they leave the lists at once).
+ * Retires the reports an upload replaces. They leave the lists at once.
  *
  * - A latest-only kind: every earlier report of the kind from the same
  *   branch, since the upload is a newer full snapshot (or, when it was not
- *   kept, says nothing in the snapshot needs a maintainer any more).
+ *   kept, says nothing in the snapshot needs a maintainer any more). Their
+ *   expiry moves to now, so the next cron sweep deletes them.
  * - A kind that consumes another: that kind's reports from the same
  *   workflow run, which the job has read back, unless the upload says the
- *   job did not finish with them (`retires` false).
+ *   job did not finish with them (`retires` false). They are marked
+ *   consumed and keep their expiry, so a re-run of the job (after a later
+ *   step failed) can still read them back.
  *
  * @param db - Index.
  * @param kind - The upload's kind.
@@ -555,7 +563,7 @@ async function retire(
   if (kind.consumes !== null && retiresConsumed) {
     await run(
       db,
-      "UPDATE sealed_reports SET expires_at = ? WHERE kind = ? AND workflow = ? AND run_id = ? AND expires_at > ?",
+      "UPDATE sealed_reports SET consumed_at = ? WHERE kind = ? AND workflow = ? AND run_id = ? AND expires_at > ? AND consumed_at IS NULL",
       now,
       kind.consumes,
       who.workflow,
@@ -642,7 +650,7 @@ export async function openSealed(
 export function listSealed(db: D1Database, now: number): Promise<SealedRow[]> {
   return all<SealedRow>(
     db,
-    "SELECT * FROM sealed_reports WHERE expires_at > ? ORDER BY created_at DESC, id LIMIT ?",
+    "SELECT * FROM sealed_reports WHERE expires_at > ? AND consumed_at IS NULL ORDER BY created_at DESC, id LIMIT ?",
     now,
     LIST_LIMIT,
   );

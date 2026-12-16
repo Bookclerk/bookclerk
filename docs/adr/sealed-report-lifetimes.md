@@ -80,17 +80,19 @@ a triage build, and it names no target.
 
 | Kind | Kept | Uploads a day |
 | --- | --- | --- |
-| `fuzz-crashes` | Until the triage report of the same run is stored, 7 days at most | 10 |
+| `fuzz-crashes` | Listed until the triage report of the same run is stored, deleted after 7 days | 10 |
 | `fuzz-triage` | While a draft advisory it backs is open, then 14 days, 90 days at most | 10 |
 | `osv-advisories-report` | The newest actionable report of a branch, 30 days at most | 100 |
 
 - **Latest only.** Each OSV report is a full snapshot, so a new one, kept
   or not, retires the branch's earlier reports. A branch run keeps its
   own, so a workflow change can still be tried before it merges.
-- **Consumed.** A triage upload, kept or not, retires the crashes report
-  of its run, which it has already read back. When the reproduce step
-  failed, the upload says `retires: false` and the crashes report stays
-  for its 7 days, since it holds the inputs a retry needs.
+- **Consumed.** A triage upload, kept or not, takes the crashes report
+  of its run, which it has already read back, off the lists. The report
+  keeps its 7 days and stays readable to its run, so a re-run of a triage
+  job whose filing step failed still reads it back. When the reproduce
+  step failed, the upload says `retires: false` and the crashes report
+  stays listed, since it holds the inputs a retry needs.
 - **Tracked.** Every 6 hours at most, the cron lists the repository's
   advisories with a read-only token (`repository_advisories: read`),
   matches the `<!-- fuzz-crash-signature: … -->` markers to each triage
@@ -101,9 +103,9 @@ a triage build, and it names no target.
   days), not the current expiry, so an advisory reopened before the
   report is swept gives it its full term back. A listing cut short by its
   page cap moves nothing.
-- **Retired** means the expiry is set to now: the report leaves the lists
-  at once and the next sweep deletes its objects, as for any expired
-  report.
+- **Retired** (latest only) means the expiry is set to now: the report
+  leaves the lists at once and the next sweep deletes its objects, as for
+  any expired report.
 - **Caps** count each kind on its own, kept and unkept uploads alike, in a
   `sealed_uploads` table the sweep empties after a day.
 
