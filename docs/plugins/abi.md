@@ -2119,8 +2119,10 @@ it on a metadata call. `refreshKeptElsewhere` is always true on these
 calls: use the access token as it is. Before each call, when the stored
 sign-in expires within 30 minutes, the host calls the plugin's
 `refreshCredentials` and stores the answer, under the same per-account
-lock that a [single-keeper](#refreshed-credentials) refresh takes, so two
-refreshes never race on a rotating refresh token. A call that fails with
+lock that a [single-keeper](#refreshed-credentials) refresh takes and a
+library lease shared by every node, so two refreshes never race on a
+rotating refresh token. The refresh finishes and stores its answer even
+when the call stops waiting for it. A call that fails with
 `unauthorized` makes the host check the account again before the next
 call.
 
