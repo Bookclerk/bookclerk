@@ -80,6 +80,7 @@ from ci_plan.plan import (  # noqa: E402
     plan_to_json,
     plan_to_summary,
     validate_relations,
+    workspace_manifest_scope,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "ci_plan_fixtures"
@@ -2963,6 +2964,137 @@ class RunnerLayoutTests(unittest.TestCase):
         self.assertEqual(labels, ["npm ci (tools/lint)", "prettier --check", "markdownlint"])
         self.assertEqual(job_outputs(art)["check_needs_cargo"], "false")
         self.assertEqual(job_outputs(art)["check_needs_node"], "true")
+
+
+LOCK_BASE = """version = 4
+
+[[package]]
+name = "bookclerkd"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-config",
+ "serde",
+]
+
+[[package]]
+name = "bookclerk-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "serde"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa"
+"""
+
+ROOT_BASE = """[workspace]
+resolver = "2"
+members = ["crates/bookclerkd", "crates/bookclerk-config"]
+
+[workspace.dependencies]
+bookclerk-config = { path = "crates/bookclerk-config" }
+serde = "1"
+
+[profile.dev]
+debug = 1
+"""
+
+
+class WorkspaceManifestScopeTests(unittest.TestCase):
+    """Root manifest changes confined to members select those members only."""
+
+    def scope(self, path: str, old: str, new: str) -> list[str] | None:
+        return workspace_manifest_scope(path, old, new, INDEX)
+
+    def test_member_edge_in_the_lockfile_selects_that_member(self) -> None:
+        new = LOCK_BASE.replace(' "bookclerk-config",\n "serde",\n]\n\n[[package]]\nname = "bookclerk-config"',
+                                ' "bookclerk-config",\n "bookclerkd",\n "serde",\n]\n\n[[package]]\nname = "bookclerk-config"')
+        self.assertNotEqual(new, LOCK_BASE)
+        self.assertEqual(self.scope("Cargo.lock", LOCK_BASE, new), ["bookclerkd"])
+
+    def test_registry_package_change_stays_full(self) -> None:
+        bumped = LOCK_BASE.replace('version = "1.0.1"', 'version = "1.0.2"')
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, bumped))
+        added = LOCK_BASE + '\n[[package]]\nname = "itoa"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "bb"\n'
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, added))
+
+    def test_lockfile_format_change_stays_full(self) -> None:
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, LOCK_BASE.replace("version = 4", "version = 3")))
+
+    def test_new_member_in_the_lockfile_is_selected(self) -> None:
+        new = LOCK_BASE + '\n[[package]]\nname = "bookclerk-naming"\nversion = "0.1.0"\n'
+        self.assertEqual(self.scope("Cargo.lock", LOCK_BASE, new), ["bookclerk-naming"])
+
+    def test_unknown_path_package_stays_full(self) -> None:
+        new = LOCK_BASE + '\n[[package]]\nname = "not-a-member"\nversion = "0.1.0"\n'
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, new))
+
+    def test_unparsable_or_missing_file_stays_full(self) -> None:
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, "[[package"))
+        self.assertIsNone(self.scope("Cargo.lock", None, LOCK_BASE))
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, None))
+
+    def test_added_member_and_path_dependency_select_the_new_member(self) -> None:
+        new = ROOT_BASE.replace(
+            'members = ["crates/bookclerkd", "crates/bookclerk-config"]',
+            'members = ["crates/bookclerkd", "crates/bookclerk-config", "crates/bookclerk-naming"]',
+        ).replace("serde = \"1\"", "bookclerk-naming = { path = \"crates/bookclerk-naming\" }\nserde = \"1\"")
+        self.assertEqual(self.scope("Cargo.toml", ROOT_BASE, new), ["bookclerk-naming"])
+
+    def test_path_dependency_features_select_that_member(self) -> None:
+        new = ROOT_BASE.replace(
+            'bookclerk-config = { path = "crates/bookclerk-config" }',
+            'bookclerk-config = { path = "crates/bookclerk-config", features = ["x"] }',
+        )
+        self.assertEqual(self.scope("Cargo.toml", ROOT_BASE, new), ["bookclerk-config"])
+
+    def test_root_manifest_changes_past_members_stay_full(self) -> None:
+        for new in (
+            ROOT_BASE.replace('serde = "1"', 'serde = "1.0.200"'),
+            ROOT_BASE.replace("debug = 1", "debug = 0"),
+            ROOT_BASE.replace('resolver = "2"', 'resolver = "3"'),
+            ROOT_BASE.replace(', "crates/bookclerk-config"]', "]"),
+            ROOT_BASE + "\n[patch.crates-io]\nserde = { path = \"../serde\" }\n",
+            ROOT_BASE.replace(
+                'members = ["crates/bookclerkd", "crates/bookclerk-config"]',
+                'members = ["crates/bookclerkd", "crates/bookclerk-config", "crates/not-a-member"]',
+            ),
+        ):
+            with self.subTest(new=new):
+                self.assertIsNone(self.scope("Cargo.toml", ROOT_BASE, new))
+
+    def test_scoped_manifest_selects_members_not_the_full_suite(self) -> None:
+        p = build_plan(["Cargo.lock"], INDEX, RELATIONS, guests=GUESTS, scoped_manifests={"Cargo.lock": ["bookclerkd"]})
+        self.assertFalse(p.full_suite)
+        self.assertIn("bookclerkd", p.changed_packages)
+        self.assertTrue(p.selected("rust_test"))
+        self.assertTrue(plan("Cargo.lock").full_suite)
+
+    def test_git_range_scopes_a_member_only_lockfile_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+            git("init", "-q")
+            git("config", "user.email", "ci@example.invalid")
+            git("config", "user.name", "ci")
+            git("config", "commit.gpgsign", "false")
+            (root / "Cargo.lock").write_text(LOCK_BASE, encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            new = LOCK_BASE + '\n[[package]]\nname = "bookclerk-naming"\nversion = "0.1.0"\n'
+            (root / "Cargo.lock").write_text(new, encoding="utf-8")
+            git("commit", "-qam", "head")
+            head = git("rev-parse", "HEAD")
+            p = plan_from_event(base=base, head=head, workspace_root=root, metadata=META, relations=RELATIONS)
+            self.assertFalse(p.full_suite)
+            self.assertIn("bookclerk-naming", p.changed_packages)
+            forced = plan_from_event(base=base, head=head, workspace_root=root, metadata=META, relations=RELATIONS, paths=["Cargo.lock"])
+            self.assertTrue(forced.full_suite)
 
 
 if __name__ == "__main__":

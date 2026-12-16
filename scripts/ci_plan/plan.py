@@ -809,6 +809,195 @@ def list_changed_paths(
     return sorted({_norm_path(line) for line in out.splitlines() if line.strip()})
 
 
+# Root manifests whose contents the planner reads: a change confined to
+# workspace members (a path-dependency edge, a new member) selects those
+# members like their own manifests instead of the full suite.
+SCOPED_ROOT_MANIFESTS = ("Cargo.lock", "Cargo.toml")
+
+# ``[workspace]`` keys whose changes ``workspace_manifest_scope`` resolves to
+# members; any other root ``Cargo.toml`` change stays a full suite.
+SCOPED_WORKSPACE_KEYS = frozenset({"members", "dependencies"})
+
+
+def _parse_toml(text: str | None) -> dict[str, Any] | None:
+    """Parsed TOML, ``{}`` for an absent file, or ``None`` when it does not parse."""
+    if text is None:
+        return {}
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        return None
+
+
+def _lock_members(lock: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Lockfile ``[[package]]`` entries without a ``source`` (workspace and path packages) by name."""
+    out: dict[str, Any] = {}
+    for pkg in lock.get("package", []):
+        if not isinstance(pkg, dict) or "source" in pkg:
+            continue
+        name = pkg.get("name")
+        if not isinstance(name, str) or name in out:
+            return None
+        out[name] = pkg
+    return out
+
+
+def _lock_external(lock: Mapping[str, Any]) -> list[Any]:
+    """Lockfile ``[[package]]`` entries with a ``source`` (registry and git), in file order."""
+    return [p for p in lock.get("package", []) if not isinstance(p, dict) or "source" in p]
+
+
+def _lock_scope(old: Mapping[str, Any], new: Mapping[str, Any], index: PackageIndex) -> list[str] | None:
+    """Members whose lockfile entries changed, or ``None`` when anything else did."""
+    if {k: v for k, v in old.items() if k != "package"} != {
+        k: v for k, v in new.items() if k != "package"
+    }:
+        return None
+    if _lock_external(old) != _lock_external(new):
+        return None
+    old_members, new_members = _lock_members(old), _lock_members(new)
+    if old_members is None or new_members is None:
+        return None
+    changed = sorted(
+        name
+        for name in old_members.keys() | new_members.keys()
+        if old_members.get(name) != new_members.get(name)
+    )
+    # A removed member, or a path package outside the workspace, stays full.
+    if any(name not in index.by_name for name in changed):
+        return None
+    return changed
+
+
+def _path_dependency_package(
+    key: str, spec: Any, index: PackageIndex
+) -> str | None:
+    """Workspace member a ``[workspace.dependencies]`` path entry names, else ``None``."""
+    if not isinstance(spec, dict) or not isinstance(spec.get("path"), str):
+        return None
+    if "git" in spec or "registry" in spec:
+        return None
+    rel = _norm_path(spec["path"]).removeprefix("./")
+    for manifest_dir, name in index.dirs:
+        if manifest_dir == rel:
+            return name if name == spec.get("package", key) else None
+    return None
+
+
+def _root_manifest_scope(
+    old: Mapping[str, Any], new: Mapping[str, Any], index: PackageIndex
+) -> list[str] | None:
+    """Members a root ``Cargo.toml`` change touches, or ``None`` for any other change."""
+    if {k: v for k, v in old.items() if k != "workspace"} != {
+        k: v for k, v in new.items() if k != "workspace"
+    }:
+        return None
+    old_ws, new_ws = old.get("workspace", {}), new.get("workspace", {})
+    if not isinstance(old_ws, dict) or not isinstance(new_ws, dict):
+        return None
+    for key in old_ws.keys() | new_ws.keys():
+        if key not in SCOPED_WORKSPACE_KEYS and old_ws.get(key) != new_ws.get(key):
+            return None
+    touched: set[str] = set()
+    old_members = old_ws.get("members", [])
+    new_members = new_ws.get("members", [])
+    if not isinstance(old_members, list) or not isinstance(new_members, list):
+        return None
+    if set(map(str, old_members)) - set(map(str, new_members)):
+        # A removed member (or glob) stays full: its files no longer resolve.
+        return None
+    for added in set(map(str, new_members)) - set(map(str, old_members)):
+        name = next((n for d, n in index.dirs if d == _norm_path(added)), None)
+        if name is None:
+            return None
+        touched.add(name)
+    old_deps = old_ws.get("dependencies", {})
+    new_deps = new_ws.get("dependencies", {})
+    if not isinstance(old_deps, dict) or not isinstance(new_deps, dict):
+        return None
+    for key in old_deps.keys() | new_deps.keys():
+        if old_deps.get(key) == new_deps.get(key):
+            continue
+        names = set()
+        for spec in (old_deps.get(key), new_deps.get(key)):
+            if spec is None:
+                continue
+            name = _path_dependency_package(key, spec, index)
+            if name is None:
+                # A registry or git dependency changed: every build may differ.
+                return None
+            names.add(name)
+        touched |= names
+    return sorted(touched)
+
+
+def workspace_manifest_scope(
+    path: str, old_text: str | None, new_text: str | None, index: PackageIndex
+) -> list[str] | None:
+    """Workspace members a root ``Cargo.lock`` or ``Cargo.toml`` change is confined to.
+
+    Args:
+        path: ``Cargo.lock`` or ``Cargo.toml`` (repository root).
+        old_text: The file at the base, or ``None`` when absent there.
+        new_text: The file at the head, or ``None`` when deleted.
+        index: The head's workspace model.
+
+    Returns:
+        The members whose entries changed (possibly empty), or ``None`` when
+        the change reaches past workspace members (a registry or git package,
+        the lockfile format, profiles, lints, patches, a removed member) or
+        a file does not parse, so the full suite runs.
+    """
+    if old_text is None or new_text is None:
+        return None
+    old, new = _parse_toml(old_text), _parse_toml(new_text)
+    if old is None or new is None:
+        return None
+    if path == "Cargo.lock":
+        return _lock_scope(old, new, index)
+    if path == "Cargo.toml":
+        return _root_manifest_scope(old, new, index)
+    return None
+
+
+def _git_show(rev: str, path: str, root: Path) -> str | None:
+    """``path`` at ``rev``, or ``None`` when it does not exist there."""
+    try:
+        return subprocess.check_output(
+            ["git", "show", f"{rev}:{path}"], cwd=root, text=True, stderr=subprocess.DEVNULL
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def scoped_root_manifests(
+    base: str,
+    head: str,
+    changed: Sequence[str],
+    workspace_root: str | Path | None,
+    index: PackageIndex,
+) -> dict[str, list[str]]:
+    """Changed root manifests confined to workspace members, with those members."""
+    root = Path(workspace_root or Path.cwd())
+    out: dict[str, list[str]] = {}
+    merge_base = base
+    try:
+        merge_base = subprocess.check_output(
+            ["git", "merge-base", base, head], cwd=root, text=True
+        ).strip() or base
+    except (OSError, subprocess.CalledProcessError):
+        return out
+    for path in SCOPED_ROOT_MANIFESTS:
+        if path not in changed:
+            continue
+        scope = workspace_manifest_scope(
+            path, _git_show(merge_base, path, root), _git_show(head, path, root), index
+        )
+        if scope is not None:
+            out[path] = scope
+    return out
+
+
 def package_for_path(path: str, index: PackageIndex) -> str | None:
     """Workspace package owning ``path`` (longest manifest-dir prefix)."""
     norm = _norm_path(path)
@@ -1022,8 +1211,16 @@ def build_plan(
     force_full: bool = False,
     force_full_reason: str | None = None,
     guests: Mapping[str, Guest] | None = None,
+    scoped_manifests: Mapping[str, Sequence[str]] | None = None,
 ) -> Plan:
-    """Plans checks for ``changed_paths``."""
+    """Plans checks for ``changed_paths``.
+
+    ``scoped_manifests`` maps a changed root ``Cargo.lock`` / ``Cargo.toml``
+    to the workspace members its change is confined to (see
+    ``scoped_root_manifests``); those select the members as if their own
+    manifests changed instead of forcing the full suite.
+    """
+    scoped = dict(scoped_manifests or {})
     rel = relations or load_relations()
     guest_map = dict(guests) if guests is not None else discover_guests(index.workspace_root, index)
     plan = Plan(changed_paths=sorted({_norm_path(p) for p in changed_paths}))
@@ -1049,6 +1246,11 @@ def build_plan(
         )
         # Plan-job-only files under a full-suite prefix (.cargo/mutants.toml)
         # are read by no build or test the planner selects.
+        if path in scoped:
+            for member in scoped[path]:
+                changed_pkgs.add(member)
+                compiled_seeds[member].append(f"workspace-only change in {path}")
+            continue
         if not fuzz_input and path not in PLAN_JOB_SCRIPT_FILES and (
             path in FULL_SUITE_PATHS or any(path.startswith(p) for p in FULL_SUITE_PATH_PREFIXES)
         ):
@@ -1682,6 +1884,12 @@ def plan_from_event(
         if paths is None and (not base or not head):
             raise PlanError("base and head SHAs are required unless --paths is provided")
         changed = list_changed_paths(base or "", head or "", workspace_root, paths)
+        # Only a git range has contents to compare; explicit paths stay full.
+        scoped = (
+            scoped_root_manifests(base or "", head or "", changed, workspace_root, index)
+            if paths is None and not force_full
+            else {}
+        )
         return build_plan(
             changed,
             index,
@@ -1689,6 +1897,7 @@ def plan_from_event(
             force_full=force_full,
             force_full_reason="forced (main / merge_group)",
             guests=guests,
+            scoped_manifests=scoped,
         )
     except PlanError as exc:
         # A recoverable error (for example an unavailable diff) still runs the
