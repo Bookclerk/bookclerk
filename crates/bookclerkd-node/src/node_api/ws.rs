@@ -709,13 +709,12 @@ async fn session(
     wakes: &mut Option<WakeForwarder>,
     close: watch::Receiver<Option<u16>>,
 ) {
-    let (sink, stream) = socket.split();
+    let (sink, mut stream) = socket.split();
     let (outbox, queue) = mpsc::channel(SEND_QUEUE_FRAMES);
     let queue = Arc::new(AsyncMutex::new(queue));
     let mut writer = bookclerk_config::task::spawn(writer(sink, Arc::clone(&queue)));
-    if let Some((code, reason)) =
-        session_loop(library, stream, &outbox, host, resume, wakes, close).await
-    {
+    let closing = session_loop(library, &mut stream, &outbox, host, resume, wakes, close).await;
+    if let Some((code, reason)) = closing {
         tracing::info!(node_id = %host.node_id, code, reason, "closing branch node connection");
         let close = Message::Close(Some(CloseFrame {
             code,
@@ -725,15 +724,18 @@ async fn session(
     }
     drop(outbox);
     let mut unsent = Vec::new();
-    if tokio::time::timeout(Duration::from_secs(CLOSE_FLUSH_SECS), &mut writer)
+    let flushed = tokio::time::timeout(Duration::from_secs(CLOSE_FLUSH_SECS), &mut writer)
         .await
-        .is_err()
-    {
+        .is_ok();
+    if !flushed {
         // The socket stopped taking writes. Aborting drops the writer's
         // lock on the queue; the frame it was writing stays leased, as a
         // failed write does.
         writer.abort();
         let _ = writer.await;
+    }
+    if closing.is_some() && flushed {
+        await_host_close(&mut stream).await;
     }
     {
         let mut queue = queue.lock().await;
@@ -750,6 +752,23 @@ async fn session(
             if let Ok(frame) = Frame::parse(&text) {
                 work::release_unsent(library, host, &frame).await;
             }
+        }
+    }
+}
+
+/// Reads and drops the host's frames until its close answers ours, the
+/// socket ends, or [`CLOSE_FLUSH_SECS`] pass.
+///
+/// A socket dropped with input still unread is reset, and a reset throws
+/// away what was written but not yet sent: the last answer and the close
+/// itself (a `node.leaving` answer the host then never sees). The host's
+/// other tasks keep sending until they read the close, so there usually
+/// is such input.
+async fn await_host_close(stream: &mut SplitStream<WebSocket>) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(CLOSE_FLUSH_SECS);
+    while let Ok(Some(Ok(message))) = tokio::time::timeout_at(deadline, stream.next()).await {
+        if matches!(message, Message::Close(_)) {
+            break;
         }
     }
 }
@@ -782,7 +801,7 @@ pub async fn deliver(
 /// code and reason to send, or `None` when the connection is already gone.
 async fn session_loop(
     library: &LibraryStore,
-    mut stream: SplitStream<WebSocket>,
+    stream: &mut SplitStream<WebSocket>,
     outbox: &mpsc::Sender<Message>,
     host: &HostContext,
     resume: Vec<HeldFence>,
