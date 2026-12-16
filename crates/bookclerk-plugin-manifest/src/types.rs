@@ -6267,4 +6267,50 @@ binding = "CONFIG"
         });
         assert!(secrets, "{}", u8::from(secrets));
     }
+
+    #[test]
+    fn a_metadata_budget_takes_its_share_and_prices_each_method() {
+        let manifest = MetadataManifest {
+            account: Some(MetadataAccountUse::Lookup),
+            units_per_day: Some(5000),
+            daily_share_percent: None,
+            call_units: Some(MetadataCallUnits {
+                lookup: Some(2),
+                search: None,
+                chapters: Some(0),
+                editions: Some(3),
+            }),
+        };
+        let budget = manifest.budget().expect("a budget");
+        assert_eq!(budget.units_per_day, 2000, "the default 40% share");
+        let costs: Vec<(&str, u64)> = [
+            MetadataMethod::Lookup,
+            MetadataMethod::Search,
+            MetadataMethod::Chapters,
+            MetadataMethod::Editions,
+        ]
+        .into_iter()
+        .map(|method| (method.as_str(), budget.cost(method)))
+        .collect();
+        assert_eq!(
+            costs,
+            [
+                ("lookup", 2),
+                ("search", 1),
+                ("chapters", 0),
+                ("editions", 3)
+            ]
+        );
+        let tiny = MetadataManifest {
+            units_per_day: Some(1),
+            daily_share_percent: Some(1),
+            ..manifest.clone()
+        };
+        assert_eq!(
+            tiny.budget().expect("a budget").units_per_day,
+            1,
+            "at least one"
+        );
+        assert!(MetadataManifest::default().budget().is_none());
+    }
 }

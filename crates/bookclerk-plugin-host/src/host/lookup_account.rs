@@ -297,8 +297,11 @@ impl LookupAccount {
             source.refresh_credentials(&scope, &self.account_id, LOOKUP_REFRESH_AHEAD),
         )
         .await;
-        let recheck =
-            now_ms().saturating_add(u64::try_from(LOOKUP_REFRESH_RECHECK.as_millis()).unwrap_or(0));
+        // `due` refreshes once the expiry is within the ahead window, so a
+        // recheck stands for an expiry that far past the wait.
+        let recheck = now_ms().saturating_add(
+            u64::try_from((LOOKUP_REFRESH_AHEAD + LOOKUP_REFRESH_RECHECK).as_millis()).unwrap_or(0),
+        );
         let valid_until = match refreshed {
             Ok(Ok(Some(refresh))) => match refresh.valid_until_unix_ms {
                 // A newer sign-in replaced the one refreshed: ask again soon.
@@ -336,13 +339,139 @@ fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use bookclerk_integrations::IntegrationError;
+    use bookclerk_library::{LibraryStore, SourceScope, UserRole};
+    use bookclerk_plugin_manifest::{MetadataMethod, PluginManifest};
     use bookclerk_plugin_sdk::ExtensibleConfig;
+    use bookclerk_source::{
+        ContentSource, CredentialRefresh, FetchOptions, LoginOptions, PortalAuthMode, ScanOptions,
+        ScanSummary, SourceAccount, SourceBrand, SourceError, SourceFetch, SourceRegistry,
+    };
+    use tokio::sync::RwLock;
 
-    use super::configured_account;
+    use super::{configured_account, LookupAccount};
 
-    #[test]
-    fn the_configured_account_comes_from_the_account_setting() {
-        let manifest: bookclerk_plugin_manifest::PluginManifest = toml::from_str(
+    /// The provider's PluginKey in these tests.
+    const KEY: &str = "local:lookup";
+
+    /// The provider's instance in these tests.
+    const INSTANCE: &str = "lookup-instance";
+
+    /// How the storefront double answers `refreshCredentials`.
+    #[derive(Clone, Copy)]
+    enum Refresh {
+        /// Renewed; the sign-in lasts a day.
+        Renewed,
+        /// The store refused the sign-in.
+        Refused,
+        /// Nothing renewed and no expiry said.
+        Unknown,
+        /// Never answers in time.
+        Hangs,
+    }
+
+    /// Storefront side of the provider: counts refreshes.
+    struct Store {
+        /// What a refresh answers.
+        refresh: Refresh,
+        /// Refreshes asked.
+        refreshes: AtomicUsize,
+    }
+
+    /// The double's brand (unused by these tests).
+    const BRAND: SourceBrand = SourceBrand {
+        id: "lookup",
+        name: "Lookup",
+        bg: "#000000",
+        fg: "#ffffff",
+        accent: "#888888",
+        icon_url: "",
+    };
+
+    #[async_trait]
+    impl ContentSource for Store {
+        fn id(&self) -> &str {
+            "lookup"
+        }
+
+        fn plugin_key(&self) -> &str {
+            KEY
+        }
+
+        fn plugin_instance_id(&self) -> Option<&str> {
+            Some(INSTANCE)
+        }
+
+        fn portal_auth_mode(&self) -> PortalAuthMode {
+            PortalAuthMode::Oauth
+        }
+
+        fn portal_brand(&self) -> SourceBrand {
+            BRAND
+        }
+
+        async fn login(
+            &self,
+            _scope: &SourceScope,
+            _opts: LoginOptions,
+        ) -> bookclerk_source::Result<SourceAccount> {
+            Err(SourceError::api("not in these tests"))
+        }
+
+        async fn list_accounts(
+            &self,
+            _scope: &SourceScope,
+        ) -> bookclerk_source::Result<Vec<SourceAccount>> {
+            Ok(Vec::new())
+        }
+
+        async fn scan(
+            &self,
+            _scope: &SourceScope,
+            _opts: ScanOptions,
+        ) -> bookclerk_source::Result<ScanSummary> {
+            Ok(ScanSummary::default())
+        }
+
+        async fn fetch_title(
+            &self,
+            _scope: &SourceScope,
+            _account_id: &str,
+            _title_id: &str,
+            _opts: &FetchOptions,
+        ) -> bookclerk_source::Result<SourceFetch> {
+            Err(SourceError::api("not in these tests"))
+        }
+
+        async fn refresh_credentials(
+            &self,
+            _scope: &SourceScope,
+            _account_id: &str,
+            _within: std::time::Duration,
+        ) -> bookclerk_source::Result<Option<CredentialRefresh>> {
+            self.refreshes.fetch_add(1, Ordering::SeqCst);
+            match self.refresh {
+                Refresh::Renewed => Ok(Some(CredentialRefresh {
+                    refreshed: true,
+                    valid_until_unix_ms: Some(super::now_ms() + 24 * 3600 * 1000),
+                })),
+                Refresh::Refused => Err(SourceError::api("refused by the double")),
+                Refresh::Unknown => Ok(None),
+                Refresh::Hangs => {
+                    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    /// A provider manifest; `metadata` is its `[metadata]` table.
+    fn manifest(metadata: &str) -> PluginManifest {
+        toml::from_str(&format!(
             r#"
 api_version = 3
 id = "lookup"
@@ -355,22 +484,265 @@ entrypoints = ["metadata", "storefront"]
 key = "lookup_account"
 type = "account"
 
+{metadata}
+
 [capabilities.network]
 mode = "deny"
-"#,
+"#
+        ))
+        .expect("manifest")
+    }
+
+    /// The `CONFIG` payload naming `account`.
+    fn config(account: &str) -> ExtensibleConfig {
+        ExtensibleConfig::json(&serde_json::json!({ "lookup_account": account }))
+    }
+
+    /// A store with the host schema, a master key, and the account
+    /// `reader` signed in.
+    async fn store() -> LibraryStore {
+        let dir = tempfile::tempdir().expect("tempdir");
+        bookclerk_library::configure_master_key(dir.path()).expect("master key");
+        let db = bookclerk_plugin_database_sqlite::open_memory()
+            .await
+            .expect("memory store");
+        bookclerk_library::apply_host_schema(&db)
+            .await
+            .expect("host schema");
+        let store = LibraryStore::from_connection(db);
+        store
+            .upsert_account(KEY, "reader", "", None, false, "lookup")
+            .await
+            .expect("account");
+        store
+            .scope(KEY, KEY)
+            .save_credentials_json("reader", &serde_json::json!({ "token": "t-1" }))
+            .await
+            .expect("credentials");
+        store
+    }
+
+    /// A lookup account over `store`, its storefront answering `refresh`.
+    fn lookup(
+        store: &LibraryStore,
+        metadata: &str,
+        account: &str,
+        refresh: Refresh,
+    ) -> (LookupAccount, Arc<Store>) {
+        let source = Arc::new(Store {
+            refresh,
+            refreshes: AtomicUsize::new(0),
+        });
+        let mut registry = SourceRegistry::new();
+        registry.register(Arc::clone(&source) as Arc<dyn ContentSource>);
+        let lookup = LookupAccount::for_instance(
+            &manifest(metadata),
+            &config(account),
+            Arc::new(RwLock::new(store.clone())),
+            Arc::new(RwLock::new(registry)),
+            KEY,
+            INSTANCE,
         )
-        .expect("manifest");
-        let config = |doc: serde_json::Value| ExtensibleConfig::json(&doc);
+        .expect("a lookup account");
+        (lookup, source)
+    }
+
+    /// The `[metadata]` table of a provider with a budget of 3 units, a
+    /// lookup costing 2.
+    const BUDGET: &str = "[metadata]\naccount = \"lookup\"\nunits_per_day = 3\n\
+                          daily_share_percent = 100\n\n[metadata.call_units]\nlookup = 2\n";
+
+    #[test]
+    fn the_configured_account_comes_from_the_account_setting() {
+        let manifest = manifest("");
+        assert_eq!(configured_account(&manifest, &config(" reader ")), "reader");
         assert_eq!(
-            configured_account(
-                &manifest,
-                &config(serde_json::json!({ "lookup_account": " reader " }))
-            ),
-            "reader"
+            configured_account(&manifest, &ExtensibleConfig::json(&serde_json::json!({}))),
+            ""
         );
         assert_eq!(
-            configured_account(&manifest, &config(serde_json::json!({}))),
+            configured_account(&self::manifest_without_account(), &config("reader")),
             ""
+        );
+    }
+
+    /// A manifest with no account setting.
+    fn manifest_without_account() -> PluginManifest {
+        toml::from_str(
+            "api_version = 3\nid = \"plain\"\nruntime = \"workerd\"\n\
+             entrypoints = [\"metadata\"]\n\n[capabilities.network]\nmode = \"deny\"\n",
+        )
+        .expect("manifest")
+    }
+
+    #[tokio::test]
+    async fn only_a_lookup_table_makes_a_lookup_account() {
+        let store = store().await;
+        let none = LookupAccount::for_instance(
+            &manifest(""),
+            &config("reader"),
+            Arc::new(RwLock::new(store)),
+            Arc::new(RwLock::new(SourceRegistry::new())),
+            KEY,
+            INSTANCE,
+        );
+        assert!(none.is_none());
+    }
+
+    #[tokio::test]
+    async fn no_account_chosen_hands_an_empty_credential() {
+        let store = store().await;
+        let (lookup, source) = lookup(&store, BUDGET, "", Refresh::Renewed);
+        let credential = lookup.credential(MetadataMethod::Lookup).await.expect("ok");
+        assert!(credential.account_id.is_empty());
+        assert!(credential.credentials.is_empty());
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 0);
+        assert!(format!("{lookup:?}").contains("LookupAccount"));
+    }
+
+    #[tokio::test]
+    async fn calls_carry_the_sign_in_refresh_once_and_stop_at_the_budget() {
+        let store = store().await;
+        let (lookup, source) = lookup(&store, BUDGET, "reader", Refresh::Renewed);
+        let credential = lookup.credential(MetadataMethod::Lookup).await.expect("ok");
+        assert_eq!(credential.account_id, "reader");
+        assert!(credential.refresh_kept_elsewhere);
+        let sent: serde_json::Value =
+            serde_json::from_slice(&credential.credentials).expect("JSON credentials");
+        assert_eq!(sent["token"], "t-1");
+        // A search costs the default 1: the day holds 3.
+        lookup.credential(MetadataMethod::Search).await.expect("ok");
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 1, "refreshed once");
+        match lookup.credential(MetadataMethod::Search).await {
+            Err(IntegrationError::RateLimited { retry_after, .. }) => {
+                let wait = retry_after.expect("a wait");
+                assert!(wait <= std::time::Duration::from_secs(24 * 3600));
+            }
+            other => panic!("expected rate limited, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_refreshes_before_the_next_call() {
+        let store = store().await;
+        let (lookup, source) = lookup(
+            &store,
+            "[metadata]\naccount = \"lookup\"\n",
+            "reader",
+            Refresh::Renewed,
+        );
+        lookup.credential(MetadataMethod::Search).await.expect("ok");
+        lookup.credential(MetadataMethod::Search).await.expect("ok");
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 1);
+        lookup.sign_in_refused();
+        lookup.credential(MetadataMethod::Search).await.expect("ok");
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_unknown_refresh_rechecks_and_still_calls() {
+        let store = store().await;
+        for refresh in [Refresh::Refused, Refresh::Unknown] {
+            let (lookup, source) = lookup(
+                &store,
+                "[metadata]\naccount = \"lookup\"\n",
+                "reader",
+                refresh,
+            );
+            lookup
+                .credential(MetadataMethod::Editions)
+                .await
+                .expect("ok");
+            lookup
+                .credential(MetadataMethod::Editions)
+                .await
+                .expect("ok");
+            assert_eq!(source.refreshes.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_that_hangs_gives_up_and_calls_with_the_stored_sign_in() {
+        let store = store().await;
+        let (lookup, source) = lookup(
+            &store,
+            "[metadata]\naccount = \"lookup\"\n",
+            "reader",
+            Refresh::Hangs,
+        );
+        let credential = lookup
+            .credential(MetadataMethod::Chapters)
+            .await
+            .expect("ok");
+        assert_eq!(credential.account_id, "reader");
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn no_storefront_still_calls_with_the_stored_sign_in() {
+        let store = store().await;
+        let lookup = LookupAccount::for_instance(
+            &manifest("[metadata]\naccount = \"lookup\"\n"),
+            &config("reader"),
+            Arc::new(RwLock::new(store)),
+            Arc::new(RwLock::new(SourceRegistry::new())),
+            KEY,
+            INSTANCE,
+        )
+        .expect("a lookup account");
+        let credential = lookup.credential(MetadataMethod::Lookup).await.expect("ok");
+        assert_eq!(credential.account_id, "reader");
+    }
+
+    #[tokio::test]
+    async fn an_account_with_no_sign_in_fails() {
+        let store = store().await;
+        store
+            .upsert_account(KEY, "gone", "", None, false, "lookup")
+            .await
+            .expect("account");
+        let (lookup, _) = lookup(
+            &store,
+            "[metadata]\naccount = \"lookup\"\n",
+            "gone",
+            Refresh::Unknown,
+        );
+        let err = lookup
+            .credential(MetadataMethod::Lookup)
+            .await
+            .expect_err("no sign-in");
+        assert!(err.to_string().contains("not connected"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_members_own_account_is_refused() {
+        let store = store().await;
+        let user = store
+            .create_user(UserRole::Member, Some("member"), None)
+            .await
+            .expect("user");
+        let identity = store
+            .ensure_local_portal_identity(user.id, Some("member"))
+            .await
+            .expect("identity");
+        store
+            .link_account(identity.id, KEY, "reader", "lookup")
+            .await
+            .expect("link");
+        let (lookup, source) = lookup(&store, BUDGET, "reader", Refresh::Renewed);
+        let err = lookup
+            .credential(MetadataMethod::Lookup)
+            .await
+            .expect_err("a member's account");
+        assert!(err.to_string().contains("member's own account"), "{err}");
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            store
+                .account_units_used(KEY, "reader", chrono::Utc::now())
+                .await
+                .expect("usage"),
+            0,
+            "nothing charged"
         );
     }
 }
