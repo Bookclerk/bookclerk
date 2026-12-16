@@ -19,7 +19,9 @@ use super::person_records::person_change;
 use super::playback::{
     progress_statements, reaches_end, PlaybackMs, PlaybackProgressEdit, ProgressStatements,
 };
-use super::user_title_state::{title_state_edit_statements_at, FieldEdit, UserStateEdit};
+use super::user_title_state::{
+    title_state_edit_statements_at, FieldEdit, FieldTimes, UserStateEdit,
+};
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::entities::{
@@ -151,6 +153,16 @@ pub struct PersonalSyncRun {
 /// Milliseconds since the Unix epoch of `at`, 0 before it.
 fn unix_ms(at: chrono::DateTime<chrono::Utc>) -> u64 {
     u64::try_from(at.timestamp_millis()).unwrap_or(0)
+}
+
+/// A store's change time `ms` (unix milliseconds) as the RFC 3339 text a
+/// field's change time is stored as; `now` when the store gave none.
+fn store_time(ms: u64, now: &str) -> String {
+    i64::try_from(ms)
+        .ok()
+        .filter(|ms| *ms > 0)
+        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+        .map_or_else(|| now.to_owned(), |at| at.to_rfc3339())
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.
@@ -545,7 +557,13 @@ impl LibraryStore {
                         value: progress
                             .and_then(|p| u64::try_from(p.position_ms).ok())
                             .filter(|ms| *ms > 0),
-                        changed_at_ms: progress.map_or(0, |p| unix_ms(parse_dt(&p.updated_at))),
+                        // A row from before positions were dated goes by
+                        // its last write.
+                        changed_at_ms: progress.map_or(0, |p| {
+                            unix_ms(parse_dt(
+                                p.position_changed_at.as_ref().unwrap_or(&p.updated_at),
+                            ))
+                        }),
                     },
                     finished: Observed {
                         value: state.filter(|s| s.is_finished != 0).map(|_| true),
@@ -567,7 +585,9 @@ impl LibraryStore {
                             title: r.title.clone(),
                             text: r.body.clone(),
                         }),
-                        changed_at_ms: review.map_or(0, |r| unix_ms(parse_dt(&r.updated_at))),
+                        changed_at_ms: review.map_or(0, |r| {
+                            unix_ms(parse_dt(r.changed_at.as_ref().unwrap_or(&r.updated_at)))
+                        }),
                     },
                     post_review: review.is_some_and(|r| r.post_to_store != 0),
                     runtime_ms,
@@ -697,6 +717,7 @@ impl LibraryStore {
                     finished: (!at_end).then_some(false),
                 },
                 &now,
+                Some(&store_time(pull.changed_at.position, &now)),
             );
             let mut statements = statements;
             statements.extend(person_change(
@@ -732,8 +753,18 @@ impl LibraryStore {
                 edit.rating_story = rating(ratings.story);
             }
             let now = now_str();
-            let (mut statements, bump) =
-                title_state_edit_statements_at(user_id, &title.work_id, &edit, &now);
+            let finished_at = store_time(pull.changed_at.finished, &now);
+            let ratings_at = store_time(pull.changed_at.ratings, &now);
+            let (mut statements, bump) = title_state_edit_statements_at(
+                user_id,
+                &title.work_id,
+                &edit,
+                &now,
+                Some(FieldTimes {
+                    finished: &finished_at,
+                    ratings: &ratings_at,
+                }),
+            );
             statements.extend(person_change(
                 user_id,
                 PersonKind::TitleState,
@@ -760,8 +791,15 @@ impl LibraryStore {
         if let Some(review) = pull.review.as_ref() {
             let now = now_str();
             // A pulled review keeps the patron's choice about posting.
-            let statements =
-                review_statements(user_id, &title.work_id, review.as_ref(), None, &now);
+            let changed_at = store_time(pull.changed_at.review, &now);
+            let statements = review_statements(
+                user_id,
+                &title.work_id,
+                review.as_ref(),
+                None,
+                &now,
+                &changed_at,
+            );
             let key = RowKey {
                 table: "user_reviews",
                 column: "work_id",
@@ -986,7 +1024,8 @@ impl LibraryStore {
         review: Option<(Option<&Review>, Option<bool>)>,
     ) -> Result<Option<crate::models::UserTitleState>> {
         let now = now_str();
-        let (mut statements, bump) = title_state_edit_statements_at(user_id, work_id, edit, &now);
+        let (mut statements, bump) =
+            title_state_edit_statements_at(user_id, work_id, edit, &now, None);
         statements.extend(person_change(
             user_id,
             PersonKind::TitleState,
@@ -999,6 +1038,7 @@ impl LibraryStore {
                 work_id,
                 review,
                 post_to_store,
+                &now,
                 &now,
             ));
         }
@@ -1037,7 +1077,8 @@ impl LibraryStore {
         review: Option<&Review>,
         post_to_store: Option<bool>,
     ) -> Result<()> {
-        let statements = review_statements(user_id, work_id, review, post_to_store, &now_str());
+        let now = now_str();
+        let statements = review_statements(user_id, work_id, review, post_to_store, &now, &now);
         let operation_id = format!("user-review-{}", uuid::Uuid::new_v4());
         self.execute_host_batch(batch::request(&operation_id, statements))
             .await?;
@@ -1055,13 +1096,16 @@ impl LibraryStore {
 /// * `review` - The review, `None` to remove it.
 /// * `post_to_store` - Whether the store sync may post it; `None` keeps the
 ///   stored choice (off for a new review).
-/// * `now` - The change time to store.
+/// * `now` - The write time to store (`updated_at`).
+/// * `changed_at` - When the text changed: `now`, or the store's change
+///   time for a review the store sync pulled.
 fn review_statements(
     user_id: i64,
     work_id: &str,
     review: Option<&Review>,
     post_to_store: Option<bool>,
     now: &str,
+    changed_at: &str,
 ) -> Vec<bookclerk_plugin_abi::TypedDbStatement> {
     let review = review.filter(|r| !r.text.trim().is_empty());
     match review {
@@ -1081,12 +1125,13 @@ fn review_statements(
             vec![
                 batch::exec(
                     "UPDATE user_reviews SET title = ?, body = ?, \
-                     post_to_store = COALESCE(?, post_to_store), updated_at = ? \
-                     WHERE user_id = ? AND work_id = ?",
+                     post_to_store = COALESCE(?, post_to_store), changed_at = ?, \
+                     updated_at = ? WHERE user_id = ? AND work_id = ?",
                     vec![
                         batch::text_opt(title),
                         batch::text(body),
                         post.clone(),
+                        batch::text(changed_at),
                         batch::text(now),
                         batch::int(user_id),
                         batch::text(work_id),
@@ -1094,14 +1139,15 @@ fn review_statements(
                 ),
                 batch::exec(
                     "INSERT OR IGNORE INTO user_reviews \
-                     (user_id, work_id, title, body, post_to_store, updated_at) \
-                     SELECT ?, ?, ?, ?, COALESCE(?, 0), ? FROM works WHERE id = ?",
+                     (user_id, work_id, title, body, post_to_store, changed_at, updated_at) \
+                     SELECT ?, ?, ?, ?, COALESCE(?, 0), ?, ? FROM works WHERE id = ?",
                     vec![
                         batch::int(user_id),
                         batch::text(work_id),
                         batch::text_opt(title),
                         batch::text(body),
                         post,
+                        batch::text(changed_at),
                         batch::text(now),
                         batch::text(work_id),
                     ],

@@ -1834,6 +1834,7 @@ impl LibraryStore {
                         work_id.as_deref(),
                         &edit,
                         &now,
+                        None,
                     );
                     ImportedWrite {
                         statements: built.statements,

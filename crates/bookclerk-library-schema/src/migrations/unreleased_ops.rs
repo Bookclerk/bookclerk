@@ -542,8 +542,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // One user's own state for a work (docs/adr/library-data-model.md):
     // finished flag, ratings and tags. Members who share a storefront
     // account each keep their own. `finished_changed_at` and
-    // `ratings_changed_at` are when those fields were last written (the
-    // store sync's last-writer-wins order); `NULL` until first written.
+    // `ratings_changed_at` are when those fields were last written, or the
+    // store's own change time for a value the store sync pulled (its
+    // last-writer-wins order); `NULL` until first written.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS user_title_state (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2797,6 +2798,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // reached its end. Keyed by person and edition, so two recordings of
     // one book keep separate positions; "finished" for the book as a whole
     // is `user_title_state.is_finished`, set in the same batch.
+    // `position_changed_at` is when the position was last written, or the
+    // store's own change time for a position the store sync pulled (its
+    // last-writer-wins order); `NULL` until a position is written.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS playback_progress (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2807,6 +2811,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         started_at TEXT NOT NULL,
         finished_at TEXT,
         updated_at TEXT NOT NULL,
+        position_changed_at TEXT,
         PRIMARY KEY (user_id, edition_id)
     )",
     ),
@@ -3406,7 +3411,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // One patron's own review of a work: a title and its text, and whether
     // the store personal-state sync may post it on the store account the
     // patron is linked to (docs/adr/store-personal-state.md). Off until
-    // the patron ticks it.
+    // the patron ticks it. `changed_at` is when the text was last written,
+    // or the store's own change time for a review the sync pulled.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS user_reviews (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -3415,6 +3421,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         body TEXT NOT NULL,
         post_to_store INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL,
+        changed_at TEXT,
         PRIMARY KEY (user_id, work_id)
     )",
     ),

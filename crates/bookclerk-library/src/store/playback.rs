@@ -419,12 +419,16 @@ pub(crate) struct ProgressStatements {
 /// finishes the edition when the row was finished or the position (the
 /// edit's, else the row's) reaches the end of the runtime (the edit's,
 /// else the row's).
+///
+/// A position the edit carries is dated `position_at` when given (the
+/// store's change time for a position the store sync pulled), else `now`.
 pub(crate) fn progress_statements(
     user_id: i64,
     edition_id: &str,
     work_id: Option<&str>,
     edit: &PlaybackProgressEdit,
     now: &str,
+    position_at: Option<&str>,
 ) -> ProgressStatements {
     let (reaches, reaches_binds) = reaches_end_sql(
         &SqlOperand::bound_or(edit.position, "position_ms"),
@@ -442,6 +446,7 @@ pub(crate) fn progress_statements(
     update_binds.extend(finished_binds());
     update_binds.extend([
         batch::text(now),
+        batch::text_opt(edit.position.map(|_| position_at.unwrap_or(now))),
         batch::text(now),
         batch::int(user_id),
         batch::text(edition_id),
@@ -467,7 +472,8 @@ pub(crate) fn progress_statements(
                  duration_ms = COALESCE(?, duration_ms), \
                  is_finished = {finished_sql}, \
                  finished_at = CASE WHEN is_finished = 0 AND {finished_sql} = 1 \
-                 THEN ? ELSE finished_at END, updated_at = ? \
+                 THEN ? ELSE finished_at END, \
+                 position_changed_at = COALESCE(?, position_changed_at), updated_at = ? \
                  WHERE user_id = ? AND edition_id = ?"
             ),
             update_binds,
@@ -822,7 +828,7 @@ impl LibraryStore {
             mut statements,
             probe,
             browse,
-        } = progress_statements(user_id, edition_id, work_id, edit, &now);
+        } = progress_statements(user_id, edition_id, work_id, edit, &now, None);
         statements.extend(person_change(
             user_id,
             PersonKind::Progress,

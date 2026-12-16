@@ -49,9 +49,13 @@ Constraints:
    (`store_personal_baseline`). A side that differs from that baseline
    changed; when only one side changed its value wins, and when both
    changed the newer timestamp wins, Bookclerk on a tie. Bookclerk dates
-   the finished flag and the ratings by when each was last written
-   (`finished_changed_at`, `ratings_changed_at`), so an edit of another
-   field never makes an older rating look newer. A store that
+   each field by its own change time (`playback_progress.position_changed_at`,
+   `user_title_state.finished_changed_at` and `ratings_changed_at`,
+   `user_reviews.changed_at`), so an edit of another field never makes an
+   older rating look newer. A pulled value keeps the store's change time
+   (the write's time when the store gives none), so with one work on two
+   linked accounts a pull from the first never outranks a later change on
+   the second. A store that
    reports no position or review never clears Bookclerk's; a position of
    zero with a change time is a restart and moves the patron to the
    start. A position syncs only when

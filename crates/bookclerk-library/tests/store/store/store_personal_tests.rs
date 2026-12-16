@@ -161,6 +161,7 @@ async fn pulls_land_in_the_patrons_state_and_baselines_read_back_under_every_pro
                 story: Some(5),
             })),
             review: Some(Some(review.clone())),
+            ..PersonalPull::default()
         };
         let written = store
             .apply_personal_pull(user, title, &pull)
@@ -446,6 +447,7 @@ async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_ev
                 title: None,
                 text: "The store's.".into(),
             })),
+            ..PersonalPull::default()
         };
         let written = store
             .apply_personal_pull(user, stale, &pull)
@@ -504,6 +506,91 @@ async fn many_baselines_fit_the_databases_batch_limits_under_every_profile() {
             panic!("{name}: one held title");
         };
         assert_eq!(title.baseline, Some(agreed(42)), "{name}");
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// Pulled fields keep the store's change times, so a pull does not date
+/// them newer than another account's later store change, under every
+/// database profile.
+#[tokio::test]
+async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _) = library(profile, "B0SYNC0006").await;
+        let store = kit.store();
+        let titles = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        let [title] = titles.as_slice() else {
+            panic!("{name}: one held title");
+        };
+        // An hour ago, well before this write.
+        let at = |minutes: u64| {
+            u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() - minutes * 60_000
+        };
+        let times = PulledTimes {
+            position: at(60),
+            finished: at(50),
+            ratings: at(40),
+            review: at(30),
+        };
+        let pull = PersonalPull {
+            position: Some(600_000),
+            finished: Some(true),
+            ratings: Some(Some(Ratings {
+                overall: Some(4),
+                performance: None,
+                story: None,
+            })),
+            review: Some(Some(Review {
+                title: None,
+                text: "From the store.".into(),
+            })),
+            changed_at: times,
+        };
+        let written = store
+            .apply_personal_pull(user, title, &pull)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert!(
+            written.position && written.finished && written.ratings && written.review,
+            "{name}: {written:?}"
+        );
+        let after = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        let [after] = after.as_slice() else {
+            panic!("{name}: one held title");
+        };
+        assert_eq!(after.local.position.changed_at_ms, times.position, "{name}");
+        assert_eq!(after.local.finished.changed_at_ms, times.finished, "{name}");
+        assert_eq!(after.local.ratings.changed_at_ms, times.ratings, "{name}");
+        assert_eq!(after.local.review.changed_at_ms, times.review, "{name}");
+
+        // The patron's own edit is dated now again.
+        store
+            .write_user_review(
+                user,
+                &after.work_id,
+                Some(&Review {
+                    title: None,
+                    text: "Mine now.".into(),
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        let mine = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        assert!(
+            mine[0].local.review.changed_at_ms > times.review + 25 * 60_000,
+            "{name}"
+        );
         assert_eq!(kit.refused_begins(), 0, "{name}");
     }
 }

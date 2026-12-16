@@ -245,6 +245,26 @@ pub struct PersonalPull {
     pub ratings: Option<Option<Ratings>>,
     /// A new review (`Some(None)` removes it).
     pub review: Option<Option<Review>>,
+    /// When the store changed each pulled field, unix milliseconds (UTC),
+    /// clamped to the host's clock; 0 where the store gave no time. Stored
+    /// as the field's change time, so a pulled value keeps its place in
+    /// the last-writer-wins order against another account's store.
+    pub changed_at: PulledTimes,
+}
+
+/// The store's change times of the fields a [`PersonalPull`] writes,
+/// unix milliseconds (UTC); 0 where the store gave none, and the write's
+/// own time is used instead.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PulledTimes {
+    /// The position's change time.
+    pub position: u64,
+    /// The finished flag's change time.
+    pub finished: u64,
+    /// The ratings' change time.
+    pub ratings: u64,
+    /// The review's change time.
+    pub review: u64,
 }
 
 impl PersonalPull {
@@ -351,6 +371,7 @@ pub fn plan_title(
             Merge::Pull(v) => {
                 // `None` is the start: the store restarted the book.
                 plan.pull.position = Some(v.unwrap_or(0));
+                plan.pull.changed_at.position = remote_position.changed_at_ms;
                 plan.baseline.position = Some(Agreed { value: v });
             }
             Merge::Push(Some(v)) if writes.position => {
@@ -395,6 +416,7 @@ pub fn plan_title(
         Merge::Agreed(v) => plan.baseline.finished = Some(Agreed { value: v }),
         Merge::Pull(v) => {
             plan.pull.finished = Some(v.is_some());
+            plan.pull.changed_at.finished = remote_finished.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.finished = Some(Agreed { value: v });
         }
         Merge::Push(v) if writes.finished => {
@@ -437,6 +459,7 @@ pub fn plan_title(
         Merge::Agreed(v) => plan.baseline.ratings = Some(Agreed { value: v }),
         Merge::Pull(v) => {
             plan.pull.ratings = Some(v.clone());
+            plan.pull.changed_at.ratings = remote_ratings.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.ratings = Some(Agreed { value: v });
         }
         Merge::Push(v) if writes.ratings => {
@@ -482,6 +505,7 @@ pub fn plan_title(
         Merge::Agreed(v) => plan.baseline.review = Some(Agreed { value: v }),
         Merge::Pull(v) => {
             plan.pull.review = Some(v.clone());
+            plan.pull.changed_at.review = remote_review.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.review = Some(Agreed { value: v });
         }
         // A review is never removed from the store, and posted only when
@@ -692,9 +716,22 @@ mod tests {
         remote.rating_story = Some(0);
         remote.review_title = Some("Good".into());
         remote.review_text = Some("Really good.".into());
+        remote.ratings_changed_at_unix_ms = Some(70);
+        remote.review_changed_at_unix_ms = Some(5_000);
         let plan = plan_title("B01", &local(), Some(&remote), None, ALL, ALL, 1_000);
         assert_eq!(plan.pull.position, Some(600_000));
         assert_eq!(plan.pull.finished, Some(true));
+        // Each pulled field carries the store's change time, clamped to
+        // the host's clock; 0 where the store gave none.
+        assert_eq!(
+            plan.pull.changed_at,
+            PulledTimes {
+                position: 50,
+                finished: 0,
+                ratings: 70,
+                review: 1_000,
+            }
+        );
         assert_eq!(
             plan.pull.ratings,
             Some(Some(Ratings {

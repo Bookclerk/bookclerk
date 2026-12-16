@@ -307,6 +307,16 @@ pub struct UserStateEdit {
     pub tags: FieldEdit<String>,
 }
 
+/// When the fields an edit writes changed, when that is not the write's
+/// own time: the store's change times of values the store sync pulled.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FieldTimes<'a> {
+    /// The finished flag's change time (RFC 3339).
+    pub(crate) finished: &'a str,
+    /// The ratings' change time (RFC 3339).
+    pub(crate) ratings: &'a str,
+}
+
 /// The two statements that apply `edit` to one user's state for one work,
 /// each guarded so nothing is written for an unknown work.
 ///
@@ -316,11 +326,13 @@ pub struct UserStateEdit {
 /// * `work_id` - The work.
 /// * `edit` - What to change.
 /// * `now` - The write time (RFC 3339).
+/// * `times` - The fields' change times, when not `now`.
 fn user_title_state_edit(
     user_id: i64,
     work_id: &str,
     edit: &UserStateEdit,
     now: &str,
+    times: Option<FieldTimes<'_>>,
 ) -> [TypedDbStatement; 2] {
     let real = |v: &f64| DbValue::Float64(*v);
     let null_real = || DbValue::Null(DbType::Float64);
@@ -333,11 +345,15 @@ fn user_title_state_edit(
     let finished = batch::int_opt(edit.is_finished.map(i64::from));
     // Each field's own change time, so a write of one field never dates
     // another (the store sync orders conflicting changes by them).
-    let finished_at = batch::text_opt(edit.is_finished.is_some().then_some(now));
+    let times = times.unwrap_or(FieldTimes {
+        finished: now,
+        ratings: now,
+    });
+    let finished_at = batch::text_opt(edit.is_finished.is_some().then_some(times.finished));
     let rated = !matches!(edit.rating_overall, FieldEdit::Keep)
         || !matches!(edit.rating_performance, FieldEdit::Keep)
         || !matches!(edit.rating_story, FieldEdit::Keep);
-    let ratings_at = batch::text_opt(rated.then_some(now));
+    let ratings_at = batch::text_opt(rated.then_some(times.ratings));
     [
         batch::exec(
             "UPDATE user_title_state SET \
@@ -522,18 +538,20 @@ pub(crate) fn title_state_edit_statements(
     work_id: &str,
     edit: &UserStateEdit,
 ) -> (Vec<TypedDbStatement>, Option<usize>) {
-    title_state_edit_statements_at(user_id, work_id, edit, &now_str())
+    title_state_edit_statements_at(user_id, work_id, edit, &now_str(), None)
 }
 
 /// [`title_state_edit_statements`] with the change time `now` given, for a
-/// caller that must know the `updated_at` the edit stores.
+/// caller that must know the `updated_at` the edit stores, and the
+/// fields' own change times when they are not `now` (`times`).
 pub(crate) fn title_state_edit_statements_at(
     user_id: i64,
     work_id: &str,
     edit: &UserStateEdit,
     now: &str,
+    times: Option<FieldTimes<'_>>,
 ) -> (Vec<TypedDbStatement>, Option<usize>) {
-    let mut statements = user_title_state_edit(user_id, work_id, edit, now).to_vec();
+    let mut statements = user_title_state_edit(user_id, work_id, edit, now, times).to_vec();
     match &edit.tags {
         FieldEdit::Keep => {}
         FieldEdit::Clear => statements.extend(user_work_tags_replace(user_id, work_id, "")),

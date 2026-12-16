@@ -21,6 +21,10 @@ pub struct Model {
     pub post_to_store: i64,
     /// RFC 3339 time of the last write.
     pub updated_at: String,
+    /// RFC 3339 time the text last changed: the write's time, or the
+    /// store's change time for a review the store sync pulled. `None` on a
+    /// row written before it was kept.
+    pub changed_at: Option<String>,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).
