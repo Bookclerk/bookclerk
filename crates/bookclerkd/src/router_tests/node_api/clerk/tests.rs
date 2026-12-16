@@ -137,7 +137,7 @@ async fn a_consented_code_redeems_once_for_a_labelled_clerk_session() {
     assert_eq!(answer["user"]["id"], member);
     assert_eq!(answer["user"]["display_name"], "Riley");
     assert_eq!(answer["idle_secs"], 90 * 24 * 3600);
-    let library = bookclerk_library::control_plane::load_library_row(&store)
+    let library = bookclerk_control_plane::load_library_row(&store)
         .await
         .unwrap()
         .unwrap();

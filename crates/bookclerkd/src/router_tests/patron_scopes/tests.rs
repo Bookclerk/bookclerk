@@ -334,7 +334,7 @@ async fn an_administrator_sets_the_default_and_a_patrons_own_controls() {
     assert_eq!(body["effective"]["see_prices"], true);
     assert_eq!(body["defaults"]["see_prices"], false);
     assert!(
-        !bookclerk_library::control_plane::member_may_connect_accounts(&library, member)
+        !bookclerk_control_plane::member_may_connect_accounts(&library, member)
             .await
             .unwrap()
     );
@@ -390,7 +390,7 @@ async fn an_administrator_sets_the_default_and_a_patrons_own_controls() {
     assert_eq!(body["effective"]["link_accounts"], false);
     assert_eq!(body["effective"]["see_prices"], true, "not the default");
     assert!(
-        !bookclerk_library::control_plane::member_may_connect_accounts(&library, administrator)
+        !bookclerk_control_plane::member_may_connect_accounts(&library, administrator)
             .await
             .unwrap()
     );
@@ -450,10 +450,10 @@ async fn a_patron_without_requests_is_refused_before_the_ask_is_read() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    bookclerk_library::control_plane::set_member_control_overrides(
+    bookclerk_control_plane::set_member_control_overrides(
         &library,
         member,
-        bookclerk_library::control_plane::ControlOverrides {
+        bookclerk_control_plane::ControlOverrides {
             request_books: Some(false),
             ..Default::default()
         },
@@ -473,9 +473,7 @@ async fn a_patron_without_requests_is_refused_before_the_ask_is_read() {
 
 #[tokio::test]
 async fn the_caller_check_follows_the_callers_controls() {
-    use bookclerk_library::control_plane::{
-        set_member_control_overrides, ControlOverrides, MemberControl,
-    };
+    use bookclerk_control_plane::{set_member_control_overrides, ControlOverrides, MemberControl};
     let (state, _app, library) = phase2_harness("op-token-caller-may").await;
     let member_cookie = portal_cookie_for(&library, "test", "member-ext").await;
     let member = library
@@ -521,10 +519,10 @@ async fn discover_answers_drop_prices_for_a_patron_who_may_not_see_them() {
         .expect("read")
         .and_then(|identity| identity.user_id)
         .expect("member user");
-    bookclerk_library::control_plane::set_member_control_overrides(
+    bookclerk_control_plane::set_member_control_overrides(
         &library,
         member,
-        bookclerk_library::control_plane::ControlOverrides {
+        bookclerk_control_plane::ControlOverrides {
             see_prices: Some(false),
             ..Default::default()
         },
@@ -669,7 +667,7 @@ fn a_wishlist_row_keeps_its_stores_and_loses_prices_and_links() {
 
 #[tokio::test]
 async fn the_operator_sets_the_default_controls_and_a_stale_session_may_not() {
-    use bookclerk_library::control_plane::MemberControl;
+    use bookclerk_control_plane::MemberControl;
     let (state, app, _library) = phase2_harness("op-token-default-controls").await;
     let response = app
         .clone()

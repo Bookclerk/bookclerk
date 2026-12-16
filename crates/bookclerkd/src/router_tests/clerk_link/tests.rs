@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_clerk_links, load_clerk_link, record_library_link, window_view, ClerkLinkState,
     LibraryLinkKeys, LiveTopic, NewLibraryLink,
 };
@@ -397,7 +397,7 @@ async fn a_library_this_install_joined_is_refused_and_members_cannot_sign_in() {
     assert_eq!(expired["error"], "join_expired");
 
     // An active branch link to the library refuses a card for it.
-    let library = bookclerk_library::control_plane::load_library_row(&library_store)
+    let library = bookclerk_control_plane::load_library_row(&library_store)
         .await
         .unwrap()
         .unwrap();
@@ -634,9 +634,9 @@ async fn clerk_with_card(
     origin: &str,
 ) -> (Arc<AppState>, LibraryStore, String) {
     let (state, store) = crate::node_api::tests::test_state(files).await;
-    bookclerk_library::control_plane::record_clerk_link(
+    bookclerk_control_plane::record_clerk_link(
         &store,
-        &bookclerk_library::control_plane::NewClerkLink {
+        &bookclerk_control_plane::NewClerkLink {
             library_id: "fake-library".into(),
             origin: origin.into(),
             spki_pin: None,
@@ -645,7 +645,7 @@ async fn clerk_with_card(
             display_name: None,
             clerk_name: "Laptop".into(),
         },
-        &bookclerk_library::control_plane::LibraryCard::new("c".repeat(43)).unwrap(),
+        &bookclerk_control_plane::LibraryCard::new("c".repeat(43)).unwrap(),
     )
     .await
     .unwrap();
@@ -656,7 +656,7 @@ async fn clerk_with_card(
 /// and attach editions to visible local works using the same route.
 #[tokio::test]
 async fn bounded_window_pages_and_attaches_linked_holdings() {
-    use bookclerk_library::control_plane::{record_window_page, window_read_stamp};
+    use bookclerk_control_plane::{record_window_page, window_read_stamp};
 
     let _dek = crate::auth::tests::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
@@ -746,7 +746,7 @@ async fn bounded_window_pages_and_attaches_linked_holdings() {
 /// A sort alone selects pages, while an unfiltered request still returns the entire window.
 #[tokio::test]
 async fn bounded_window_sort_alone_pages_the_full_legacy_view() {
-    use bookclerk_library::control_plane::{record_window_page, window_read_stamp};
+    use bookclerk_control_plane::{record_window_page, window_read_stamp};
 
     let _dek = crate::auth::tests::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
@@ -816,7 +816,7 @@ async fn bounded_window_sort_alone_pages_the_full_legacy_view() {
 /// A matching work in the tail is returned directly, and an empty result ends on its first page.
 #[tokio::test]
 async fn bounded_window_filters_search_before_selecting_a_page() {
-    use bookclerk_library::control_plane::{record_window_page, window_read_stamp};
+    use bookclerk_control_plane::{record_window_page, window_read_stamp};
 
     let _dek = crate::auth::tests::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
@@ -912,9 +912,9 @@ async fn clerk_with_card_of(
     library_id: &str,
 ) -> LibraryStore {
     let (_state, store) = crate::node_api::tests::test_state(files).await;
-    bookclerk_library::control_plane::record_clerk_link(
+    bookclerk_control_plane::record_clerk_link(
         &store,
-        &bookclerk_library::control_plane::NewClerkLink {
+        &bookclerk_control_plane::NewClerkLink {
             library_id: library_id.into(),
             origin: origin.into(),
             spki_pin: None,
@@ -923,7 +923,7 @@ async fn clerk_with_card_of(
             display_name: None,
             clerk_name: "Laptop".into(),
         },
-        &bookclerk_library::control_plane::LibraryCard::new("c".repeat(43)).unwrap(),
+        &bookclerk_control_plane::LibraryCard::new("c".repeat(43)).unwrap(),
     )
     .await
     .unwrap();
@@ -1209,7 +1209,7 @@ async fn the_supervisor_starts_and_stops_readers_and_shutdown_ends_a_session() {
 
     // The supervisor starts a reader for the active card and stops it once
     // the card is signed out here.
-    bookclerk_library::control_plane::clear_window_books(&store, &library)
+    bookclerk_control_plane::clear_window_books(&store, &library)
         .await
         .unwrap();
     super::spawn_clerk_links(Arc::clone(&state));
@@ -1217,7 +1217,7 @@ async fn the_supervisor_starts_and_stops_readers_and_shutdown_ends_a_session() {
         titles(&store).await == vec!["Title B0SUPER001"]
     })
     .await;
-    bookclerk_library::control_plane::sign_out_clerk_link(&store, &library)
+    bookclerk_control_plane::sign_out_clerk_link(&store, &library)
         .await
         .unwrap();
     super::notify_clerk_links_changed();
@@ -1562,9 +1562,9 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
         .await
         .unwrap()
         .unwrap();
-    bookclerk_library::control_plane::record_clerk_link(
+    bookclerk_control_plane::record_clerk_link(
         &store,
-        &bookclerk_library::control_plane::NewClerkLink {
+        &bookclerk_control_plane::NewClerkLink {
             library_id: link.library_id.clone(),
             origin: link.origin.clone(),
             spki_pin: link.spki_pin.clone(),
@@ -1573,7 +1573,7 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
             display_name: link.display_name.clone(),
             clerk_name: link.clerk_name.clone(),
         },
-        &bookclerk_library::control_plane::LibraryCard::new("d".repeat(43)).unwrap(),
+        &bookclerk_control_plane::LibraryCard::new("d".repeat(43)).unwrap(),
     )
     .await
     .unwrap();
@@ -1598,7 +1598,7 @@ async fn a_grant_answered_after_a_new_sign_in_is_not_used() {
 #[tokio::test]
 async fn a_card_takes_the_librarys_copy_of_its_persons_book() {
     use bookclerk_acquire::LibraryCopies as _;
-    use bookclerk_library::control_plane::books_imported_from_link;
+    use bookclerk_control_plane::books_imported_from_link;
 
     use super::copies::{install_copies, reader_of, CardCopies};
 
@@ -1728,9 +1728,9 @@ async fn a_card_takes_the_librarys_copy_of_its_persons_book() {
         .await
         .unwrap()
         .unwrap();
-    bookclerk_library::control_plane::record_clerk_link(
+    bookclerk_control_plane::record_clerk_link(
         &clerk_store,
-        &bookclerk_library::control_plane::NewClerkLink {
+        &bookclerk_control_plane::NewClerkLink {
             library_id: library_id.clone(),
             origin: link.origin.clone(),
             spki_pin: link.spki_pin.clone(),
@@ -1739,7 +1739,7 @@ async fn a_card_takes_the_librarys_copy_of_its_persons_book() {
             display_name: link.display_name.clone(),
             clerk_name: link.clerk_name.clone(),
         },
-        &bookclerk_library::control_plane::LibraryCard::new("d".repeat(43)).unwrap(),
+        &bookclerk_control_plane::LibraryCard::new("d".repeat(43)).unwrap(),
     )
     .await
     .unwrap();
@@ -1790,7 +1790,7 @@ async fn branch_consent(
 /// card sign-in from the branch leaves the branch (telling the library).
 #[tokio::test]
 async fn a_card_becomes_a_branch_and_a_branch_becomes_a_card() {
-    use bookclerk_library::control_plane::load_library_link;
+    use bookclerk_control_plane::load_library_link;
 
     let _dek = crate::auth::tests::process_dek_lock().await;
     let library_files = tempfile::tempdir().unwrap();
@@ -1970,13 +1970,11 @@ async fn a_card_becomes_a_branch_and_a_branch_becomes_a_card() {
         .unwrap();
     assert_eq!(link.state, "left");
     assert_eq!(card_sessions().await, 1);
-    let credential = bookclerk_library::control_plane::load_node_credential(
-        &library_store,
-        &link.remote_node_id,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let credential =
+        bookclerk_control_plane::load_node_credential(&library_store, &link.remote_node_id)
+            .await
+            .unwrap()
+            .unwrap();
     assert!(
         credential.revoked_at.is_some(),
         "the library revoked the branch it was told left"
@@ -2048,7 +2046,7 @@ async fn a_card_asks_its_library_for_a_copy() {
     .await;
     assert_eq!(status, StatusCode::OK, "{sent}");
     assert_eq!(sent["library_id"], library_id.as_str());
-    let (pages, _) = bookclerk_library::control_plane::person_books_page(
+    let (pages, _) = bookclerk_control_plane::person_books_page(
         &library_store,
         member,
         &bookclerk_node_proto::WindowCursor::parse("zz-branch").unwrap(),
@@ -2056,8 +2054,8 @@ async fn a_card_asks_its_library_for_a_copy() {
     .await
     .unwrap();
     assert_eq!(pages.len(), 1);
-    let stamp = bookclerk_library::control_plane::window_read_stamp();
-    bookclerk_library::control_plane::record_window_page(&clerk_store, &library_id, &stamp, &pages)
+    let stamp = bookclerk_control_plane::window_read_stamp();
+    bookclerk_control_plane::record_window_page(&clerk_store, &library_id, &stamp, &pages)
         .await
         .unwrap();
     let (status, _, view) = call(&clerk, "GET", "/api/config/join/window", None).await;
@@ -2071,15 +2069,15 @@ async fn a_card_asks_its_library_for_a_copy() {
     // clerk's list offers to have the library download it, and the library
     // queues the download on that account.
     let held = crate::download_requests::tests::work_held_without_a_copy(&library_store).await;
-    let (pages, _) = bookclerk_library::control_plane::person_books_page(
+    let (pages, _) = bookclerk_control_plane::person_books_page(
         &library_store,
         member,
         &bookclerk_node_proto::WindowCursor::start(),
     )
     .await
     .unwrap();
-    let stamp = bookclerk_library::control_plane::window_read_stamp();
-    bookclerk_library::control_plane::record_window_page(&clerk_store, &library_id, &stamp, &pages)
+    let stamp = bookclerk_control_plane::window_read_stamp();
+    bookclerk_control_plane::record_window_page(&clerk_store, &library_id, &stamp, &pages)
         .await
         .unwrap();
     let (status, _, view) = call(&clerk, "GET", "/api/config/join/window", None).await;
@@ -2128,10 +2126,10 @@ async fn a_card_asks_its_library_for_a_copy() {
         5,
         30,
     ));
-    bookclerk_library::control_plane::set_member_control_overrides(
+    bookclerk_control_plane::set_member_control_overrides(
         &library_store,
         member,
-        bookclerk_library::control_plane::ControlOverrides {
+        bookclerk_control_plane::ControlOverrides {
             request_books: Some(false),
             ..Default::default()
         },
@@ -2247,7 +2245,7 @@ async fn a_cards_person_keeps_their_listening_in_step_with_the_library() {
     .await;
     // The person's Discover picks were traded once on connecting: neither
     // side's link is due again yet.
-    let card_link = bookclerk_library::control_plane::clerk_card_person_link(&library_id);
+    let card_link = bookclerk_control_plane::clerk_card_person_link(&library_id);
     let clerk_id = crate::node_api::host_person::origin(&clerk_store)
         .await
         .unwrap();
@@ -2283,7 +2281,7 @@ async fn a_cards_person_keeps_their_listening_in_step_with_the_library() {
     assert_eq!(status, StatusCode::OK, "{out}");
     assert_eq!(position(&clerk_store, owner, &here).await, None);
     assert!(clerk_store
-        .person_link(&bookclerk_library::control_plane::clerk_card_person_link(
+        .person_link(&bookclerk_control_plane::clerk_card_person_link(
             &library_id
         ))
         .await
@@ -2337,7 +2335,7 @@ async fn a_branch_patron_links_their_own_account_and_unlinks_it() {
     let library_files = tempfile::tempdir().unwrap();
     let (library_state, library_store, origin, member) = library(&library_files).await;
     hold(&library_store, member, "riley-acct", "B0PATRON10").await;
-    let library_id = bookclerk_library::control_plane::load_library_row(&library_store)
+    let library_id = bookclerk_control_plane::load_library_row(&library_store)
         .await
         .unwrap()
         .unwrap()
@@ -2369,7 +2367,7 @@ async fn a_branch_patron_links_their_own_account_and_unlinks_it() {
     )
     .await
     .unwrap();
-    assert!(bookclerk_library::control_plane::set_library_link_person(
+    assert!(bookclerk_control_plane::set_library_link_person(
         &branch_store,
         &library_id,
         "node-branch",
@@ -2478,7 +2476,7 @@ async fn a_branch_patron_links_their_own_account_and_unlinks_it() {
     assert_eq!(position(&branch_store, pat, &here).await, None);
     assert_eq!(linked_state(&pats, &library_id).await, "not_linked");
     assert!(branch_store
-        .person_link(&bookclerk_library::control_plane::patron_person_link(
+        .person_link(&bookclerk_control_plane::patron_person_link(
             &library_id,
             pat
         ))
@@ -2493,7 +2491,7 @@ async fn a_branch_patron_links_their_own_account_and_unlinks_it() {
 
 #[tokio::test]
 async fn an_unlink_ends_the_link_here_when_the_library_never_answers() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         load_patron_link, patron_person_link, record_patron_link, LibraryCard, NewPatronLink,
     };
 
@@ -2534,7 +2532,7 @@ async fn an_unlink_ends_the_link_here_when_the_library_never_answers() {
     )
     .await
     .unwrap();
-    assert!(bookclerk_library::control_plane::set_library_link_person(
+    assert!(bookclerk_control_plane::set_library_link_person(
         &branch_store,
         "stalled",
         "node-branch",
@@ -2622,7 +2620,7 @@ async fn a_held_step_outlives_an_aborted_reader() {
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     reader.abort();
     // A relink or unlink waits for the hold, which the step still owns.
-    let _hold = bookclerk_library::control_plane::hold_patron_links().await;
+    let _hold = bookclerk_control_plane::hold_patron_links().await;
     assert!(
         done.load(Ordering::SeqCst),
         "the hold ended before the step"

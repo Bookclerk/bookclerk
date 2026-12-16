@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use axum::body::Body;
-use bookclerk_library::control_plane::IngestBatchId;
+use bookclerk_control_plane::IngestBatchId;
 use futures::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};

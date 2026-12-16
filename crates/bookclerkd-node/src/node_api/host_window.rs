@@ -9,7 +9,7 @@
 //! The person is this connection's authenticated node's owner; the frame
 //! names no user, so the marks are always that person's.
 
-use bookclerk_library::control_plane::window_books_page;
+use bookclerk_control_plane::window_books_page;
 use bookclerk_library::LibraryStore;
 use bookclerk_node_proto::{Body, Frame, WindowCursor};
 

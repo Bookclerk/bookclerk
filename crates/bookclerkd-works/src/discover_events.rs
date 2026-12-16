@@ -582,7 +582,7 @@ mod tests {
     #[test]
     fn the_consumer_never_collides_with_a_plugin_or_node() {
         assert!(is_discover_consumer_id(DISCOVER_CONSUMER_ID));
-        assert!(!bookclerk_library::control_plane::is_node_consumer_id(
+        assert!(!bookclerk_control_plane::is_node_consumer_id(
             DISCOVER_CONSUMER_ID
         ));
         assert!(bookclerk_plugin_catalog::PluginKey::parse(DISCOVER_CONSUMER_ID).is_err());

@@ -60,8 +60,9 @@ tempfile = "3"
 bookclerk-config = { path = "../crates/bookclerk-config" }
 bookclerk-intake = { path = "../crates/bookclerk-intake" }
 bookclerk-audible-catalog = { path = "../crates/bookclerk-audible-catalog" }
-# plan_authz drives the scan and acquire planners over an in-memory library.
 bookclerk-library = { path = "../crates/bookclerk-library" }
+# plan_authz drives the scan and acquire planners over an in-memory library.
+bookclerk-control-plane = { path = "../crates/bookclerk-control-plane" }
 bookclerk-player-api = { path = "../crates/bookclerk-player-api" }
 bookclerk-plugin-database-sqlite = { path = "../crates/bookclerk-plugins/platform/database-sqlite", features = ["host-helpers"] }
 bookclerk-storefront = { path = "../crates/bookclerk-storefront" }

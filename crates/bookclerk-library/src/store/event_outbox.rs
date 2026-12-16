@@ -20,7 +20,6 @@ use super::edition_files::TitleHolding;
 use super::result_cap::is_result_too_large;
 use super::{current_trace_parent, now_str, parse_dt, parse_dt_opt, LibraryStore};
 use crate::column_read::SelectColumnExt;
-use crate::control_plane::{bump_if_stamped, bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 use crate::entities::{
     domain_events, event_deliveries, event_outbox_stats, event_subscriber_nodes, plugin_instances,
 };
@@ -36,6 +35,7 @@ use crate::models::{
     EVENT_SUBSCRIBER_HEARTBEAT_TTL_SECS, HOST_CONSUMER_PREFIX, QUEUE_CONTENT_TYPE_BYTES,
     QUEUE_CONTENT_TYPE_JSON, QUEUE_CONTENT_TYPE_TEXT,
 };
+use crate::store_support::{bump_if_stamped, bump_on, exec_bumped_via, sea_probe, Bump, LiveTopic};
 
 /// Whether `event` is a node message whose records were cleared (handled,
 /// or an observability ask or answer past its ten minutes). Reconciliation
@@ -253,15 +253,15 @@ where
                     .map(bookclerk_db_exec::db_value_from_sea)
                     .collect::<std::result::Result<Vec<_>, String>>()
                     .map_err(|err| LibraryError::Other(anyhow!("wake bind: {err}")))?;
-                let wake = crate::control_plane::batch::exec(&sql, binds);
+                let wake = crate::store_support::batch::exec(&sql, binds);
                 if store.admits_statement(&wake) {
                     let reply = store
-                        .execute_host_batch(crate::control_plane::batch::request(
+                        .execute_host_batch(crate::store_support::batch::request(
                             &format!("event-wake:{event_id}:{}", Uuid::new_v4()),
                             vec![wake, bump_if_stamped(LiveTopic::Deliveries, now)?],
                         ))
                         .await?;
-                    crate::control_plane::batch::rows_affected(&reply, 0)
+                    crate::store_support::batch::rows_affected(&reply, 0)
                 } else {
                     let affected = exec_host_sql(db, in_process, &sql, values).await?;
                     if affected > 0 {
@@ -2549,10 +2549,10 @@ impl LibraryStore {
                 .filter(
                     event_deliveries::Column::PluginId.not_like(format!("{HOST_CONSUMER_PREFIX}%")),
                 )
-                .filter(
-                    event_deliveries::Column::PluginId
-                        .not_like(format!("{}%", crate::control_plane::NODE_CONSUMER_PREFIX)),
-                );
+                .filter(event_deliveries::Column::PluginId.not_like(format!(
+                    "{}%",
+                    crate::store_support::node_queue::NODE_CONSUMER_PREFIX
+                )));
             if let Some((created_at, id)) = &after {
                 query = query.filter(claim_keyset_after(created_at, id));
             }
@@ -2954,11 +2954,11 @@ impl LibraryStore {
                      )"
                 );
                 let now = now_str();
-                let expire = crate::control_plane::batch::exec(
+                let expire = crate::store_support::batch::exec(
                     &expire_sql,
                     vec![
-                        crate::control_plane::batch::text(&now),
-                        crate::control_plane::batch::text(&cutoff),
+                        crate::store_support::batch::text(&now),
+                        crate::store_support::batch::text(&cutoff),
                     ],
                 );
                 // The expiry and the counter bump commit as one batch; the
@@ -2966,12 +2966,12 @@ impl LibraryStore {
                 // stamp, so an empty sweep notifies no one.
                 let expired = if self.admits_statement(&expire) {
                     let reply = self
-                        .execute_host_batch(crate::control_plane::batch::request(
+                        .execute_host_batch(crate::store_support::batch::request(
                             &format!("event-prune.stale-node:{}", Uuid::new_v4()),
                             vec![expire, bump_if_stamped(LiveTopic::Deliveries, &now)?],
                         ))
                         .await?;
-                    crate::control_plane::batch::rows_affected(&reply, 0)
+                    crate::store_support::batch::rows_affected(&reply, 0)
                 } else {
                     let expired = exec_host_sql(
                         &self.db,
@@ -3178,7 +3178,7 @@ impl<'a> DeliveryRetention<'a> {
     /// events retention window.
     fn secs_for(&self, plugin_id: &str, event: Option<&DomainEventRecord>) -> Option<i64> {
         if plugin_id.starts_with(HOST_CONSUMER_PREFIX)
-            || crate::control_plane::is_node_consumer_id(plugin_id)
+            || crate::store_support::node_queue::is_node_consumer_id(plugin_id)
         {
             return None;
         }

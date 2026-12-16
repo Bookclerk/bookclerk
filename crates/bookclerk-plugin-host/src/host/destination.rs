@@ -78,7 +78,7 @@ pub async fn storage_role(
     store: &bookclerk_library::LibraryStore,
     plugin_instance_id: &str,
 ) -> PluginResult<StorageRole> {
-    let settings = bookclerk_library::control_plane::intake_settings(store, plugin_instance_id)
+    let settings = bookclerk_control_plane::intake_settings(store, plugin_instance_id)
         .await
         .map_err(|err| {
             crate::PluginError::message(format!(
@@ -631,7 +631,7 @@ pub(crate) async fn spawn_deployed_storage(
     plugin: &DiscoveredPlugin,
     config: &Config,
     store: Option<&bookclerk_library::LibraryStore>,
-    instance_id: Option<&bookclerk_library::control_plane::PluginInstanceId>,
+    instance_id: Option<&bookclerk_control_plane::PluginInstanceId>,
     buckets: Option<Arc<dyn crate::BucketBackends>>,
     prepared: crate::instance_bindings::PreparedOpen,
 ) -> PluginResult<SpawnedDestination> {
@@ -835,7 +835,7 @@ mod registry_tests {
 
     #[tokio::test]
     async fn a_refresh_registers_the_role_stored_since_the_guest_started() {
-        use bookclerk_library::control_plane::{create_plugin_instance, set_intake, ConfigActor};
+        use bookclerk_control_plane::{create_plugin_instance, set_intake, ConfigActor};
         let key_dir = tempfile::tempdir().unwrap();
         bookclerk_library::configure_master_key(key_dir.path()).unwrap();
         let db = bookclerk_plugin_database_sqlite::open_memory()
@@ -856,14 +856,14 @@ mod registry_tests {
             .unwrap();
         // Drop folder settings need a plugin pinned as storage.
         let schema = bookclerk_plugin_abi::SettingsSchema::default();
-        bookclerk_library::control_plane::pin_plugin_schema(
+        bookclerk_control_plane::pin_plugin_schema(
             &store,
-            &bookclerk_library::control_plane::SchemaPin {
+            &bookclerk_control_plane::SchemaPin {
                 plugin_key: "local",
                 manifest_id: "local",
                 package_version: "0.1.0",
                 schema: &schema,
-                families: &[bookclerk_library::control_plane::PluginFamily::Output],
+                families: &[bookclerk_control_plane::PluginFamily::Output],
                 node_id: "node-test",
             },
         )

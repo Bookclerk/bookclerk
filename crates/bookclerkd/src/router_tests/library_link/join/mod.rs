@@ -18,7 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Extension;
 use axum::Json;
 use bookclerk_config::DatabasePluginKind;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     create_pending_join, finish_pending_join, list_library_links, open_pending_join, LiveTopic,
     NewPendingJoin, WindowSearch, WindowSnapshot,
 };

@@ -16,8 +16,8 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use bookclerk_control_plane::{AdminControl, ScanRequester};
 use bookclerk_integrations::identity_from_session;
-use bookclerk_library::control_plane::{AdminControl, ScanRequester};
 use bookclerk_library::{
     hash_token, portal_prefs_key, user_prefs_key, PortalIdentity, UserRole, UserStatus,
     OPERATOR_PREFS_KEY,
@@ -517,7 +517,7 @@ pub async fn user_administers_nodes(
     matches!(
         timeout(
             AUTH_DB_TIMEOUT,
-            bookclerk_library::control_plane::nodes_owned_by(library, user_id),
+            bookclerk_control_plane::nodes_owned_by(library, user_id),
         )
         .await,
         Ok(Ok(nodes)) if !nodes.is_empty()
@@ -1840,12 +1840,12 @@ pub async fn authorize_provisioner(
 pub async fn require_admin_control(
     library: &bookclerk_library::LibraryStore,
     actor: Provisioner,
-    control: bookclerk_library::control_plane::AdminControl,
+    control: bookclerk_control_plane::AdminControl,
 ) -> Result<(), StatusCode> {
     let Provisioner::Administrator { user_id } = actor else {
         return Ok(());
     };
-    match bookclerk_library::control_plane::admin_may(library, user_id, control).await {
+    match bookclerk_control_plane::admin_may(library, user_id, control).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(StatusCode::FORBIDDEN),
         Err(err) => {
@@ -1879,7 +1879,7 @@ pub async fn require_requester_control(
         None => return Err(StatusCode::FORBIDDEN),
     };
     let library = state.library_snapshot().await;
-    match bookclerk_library::control_plane::admin_may(&library, user_id, control).await {
+    match bookclerk_control_plane::admin_may(&library, user_id, control).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(StatusCode::FORBIDDEN),
         Err(err) => {

@@ -872,8 +872,8 @@ when a step matches no test. Name such tests `postgres_*`.
 | `UI visual and accessibility` | A file under `ui/`, `tools/site/`, `tools/diagnostics-collector/` or `assets/brand/` changed, `SECURITY.md` or `crates/bookclerkd/openapi.json` changed, or the full suite | `ui_visual` in the pinned Playwright image; see [UI visual job](#ui-visual-job) |
 | `CI Gate` | Always | The stable required check (see the [contract](#plan--execution-contract)) |
 
-The postgres owners are the library, the db guest, the postgres guest and
-the plugin host's RPC `LIKE`.
+The postgres owners are the library, the control plane, the db guest, the
+postgres guest and the plugin host's RPC `LIKE`.
 
 ### Tool versions
 
@@ -1146,7 +1146,7 @@ binding, and different-library rejection. Then it runs the full
 `library_secret_startup` target with the sqlite guest, the jail,
 `bookclerk-workerd` and pinned `workerd`.
 
-Its job saves no cache. Its `bookclerk-cli` and `bookclerk-library` test
+Its job saves no cache. Its `bookclerk-cli` and `bookclerk-control-plane` test
 builds unify dependency features differently from every other Windows
 command, so on a build-only `main` push the Windows `native-gateway` leg
 also compiles them (`BUILD_ONLY_HOSTED_CHECKS` in

@@ -336,7 +336,7 @@ impl LibraryStore {
             )
         };
         let fits = |part: &[edition_copies::ActiveModel]| {
-            crate::control_plane::sea_exec(&insert(part))
+            crate::store_support::sea_exec(&insert(part))
                 .map_or(true, |stmt| self.admits_read(&stmt))
         };
         let mut recorded = 0;

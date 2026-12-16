@@ -227,7 +227,7 @@ pub struct BinaryBody(
 );
 
 /// The schema of a placement's `replicas`: a replica count (0 stops every
-/// replica) or `"all"`, as [`bookclerk_library::control_plane::Replicas`]
+/// replica) or `"all"`, as [`bookclerk_control_plane::Replicas`]
 /// serializes.
 ///
 /// # Returns

@@ -10,7 +10,7 @@
 //!
 //! A play session is one stretch of listening on one player. Its row is
 //! also the leave to stream the edition's files
-//! ([`crate::control_plane::authorize_playback`] checks it afresh on every
+//! (`bookclerk_control_plane::authorize_playback` checks it afresh on every
 //! request), and it stays as listening history once closed.
 //!
 //! Every write is one atomic batch through the database plugin, never an
@@ -25,9 +25,9 @@ use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder};
 
 use super::person_records::{person_change, person_change_if};
 use super::{now_str, parse_dt, parse_dt_opt, LibraryStore};
-use crate::control_plane::{batch, bump, bump_if_any, read_paged, LiveTopic};
 use crate::entities::{bookmarks, editions, expressions, playback_progress, playback_sessions};
 use crate::error::{LibraryError, Result};
+use crate::store_support::{batch, bump, bump_if_any, read_paged, LiveTopic};
 use bookclerk_node_proto::PersonKind;
 
 /// The longest position or duration the player stores: sixty days, far
@@ -273,7 +273,7 @@ pub struct NewPlaybackSession<'a> {
     /// The destination the files will be read from.
     pub destination: &'a str,
     /// Digest of the edition's file rows on that destination
-    /// ([`crate::control_plane::PlaybackPlan::digest`]).
+    /// (`bookclerk_control_plane::PlaybackPlan::digest`).
     pub files_digest: &'a str,
     /// What kind of player asks.
     pub client_kind: PlayerKind,

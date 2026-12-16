@@ -13,7 +13,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_enrollment_links, load_branch_enrollment, mint_enrollment_link, redeem_enrollment_link,
     revoke_enrollment_link, revoke_node_credential, set_branch_enrollment_enabled,
     verify_library_owner, ConfigActor, EnrollmentActor, EnrollmentLink, EnrollmentSecret,

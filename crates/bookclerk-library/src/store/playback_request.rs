@@ -69,8 +69,10 @@ impl<'de> Deserialize<'de> for PlaybackSyncBody {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let fields: PlaybackSyncFields =
-            crate::control_plane::from_object(deserializer, "a JSON object with position_ms")?;
+        let fields: PlaybackSyncFields = crate::store_support::json::from_object(
+            deserializer,
+            "a JSON object with position_ms",
+        )?;
         Ok(Self {
             position_ms: fields.position_ms,
             listened_ms: fields.listened_ms,
@@ -230,7 +232,7 @@ impl<'de> Deserialize<'de> for OpenSessionBody {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let fields: OpenSessionFields =
-            crate::control_plane::from_object(deserializer, "a JSON object with edition_id")?;
+            crate::store_support::json::from_object(deserializer, "a JSON object with edition_id")?;
         Ok(Self {
             edition_id: fields.edition_id,
             player: fields.player,
@@ -342,7 +344,7 @@ impl<'de> Deserialize<'de> for ProgressEditBody {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let fields: ProgressEditFields =
-            crate::control_plane::from_object(deserializer, "a JSON object")?;
+            crate::store_support::json::from_object(deserializer, "a JSON object")?;
         Ok(Self {
             position_ms: fields.position_ms,
             duration_ms: fields.duration_ms,
@@ -439,8 +441,10 @@ impl<'de> Deserialize<'de> for NewBookmarkBody {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        let fields: NewBookmarkFields =
-            crate::control_plane::from_object(deserializer, "a JSON object with position_ms")?;
+        let fields: NewBookmarkFields = crate::store_support::json::from_object(
+            deserializer,
+            "a JSON object with position_ms",
+        )?;
         Ok(Self {
             position_ms: fields.position_ms,
             title: fields.title,
@@ -521,7 +525,7 @@ impl<'de> Deserialize<'de> for BookmarkEditBody {
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let fields: BookmarkEditFields =
-            crate::control_plane::from_object(deserializer, "a JSON object")?;
+            crate::store_support::json::from_object(deserializer, "a JSON object")?;
         Ok(Self {
             position_ms: fields.position_ms,
             title: fields.title,

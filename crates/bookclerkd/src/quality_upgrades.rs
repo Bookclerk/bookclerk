@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument as _;
 
-use bookclerk_library::control_plane::ScanRequester;
+use bookclerk_control_plane::ScanRequester;
 use bookclerk_library::quality::{held_stream, is_upgrade, StreamQuality};
 use bookclerk_library::{AcquireStatus, AcquireTitle, JobTrigger, LibraryStore};
 use bookclerk_source::ContentSource;

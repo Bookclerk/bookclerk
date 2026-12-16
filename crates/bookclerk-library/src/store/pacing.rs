@@ -12,10 +12,10 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{account_downloads, account_pace};
 use crate::error::{LibraryError, Result};
 use crate::pacing::{DownloadWindow, PaceOverride, BUDGET_WINDOW, LEDGER_RETENTION};
+use crate::store_support::batch;
 
 /// Who started a download, for the ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

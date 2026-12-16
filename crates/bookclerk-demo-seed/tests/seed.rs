@@ -7,13 +7,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bookclerk_control_plane::branch_title_counts;
 use bookclerk_demo_seed::{
     best_match, clear_install_files, committed_records, deploy_on_node, distinct_records, lookups,
     merge_records, parse_mode, parse_records, queue_visitor_fetch, records_json, search_query,
     seed, seed_visitor, JobLimits, Lookup, Mode, SeedReport, Seeded, StoreRecords, VisitorSeeded,
     SAMPLE_BRANCH, SAMPLE_LOGIN, STOREFRONTS, VISITOR_LOGIN, VISITOR_PASSWORD_ENV,
 };
-use bookclerk_library::control_plane::branch_title_counts;
 use bookclerk_library::entities::{editions, nodes, store_listings, works};
 use bookclerk_library::{AcquireStatus, DiscoverSubject, JobKind, LibraryStore, UserRole};
 use bookclerk_source::records::{self, CreditRole, IdentifierScheme};
@@ -186,7 +186,7 @@ async fn bakes_the_visitor_owner_and_queues_its_discover_fetch() {
     );
     assert_eq!(store.count_owners().await.unwrap(), 1);
     // Nothing a template must not hold: the bake still accepts it.
-    bookclerk_library::control_plane::strip_install_state(&store)
+    bookclerk_control_plane::strip_install_state(&store)
         .await
         .unwrap();
 }
@@ -806,7 +806,7 @@ fn finishing_a_bake_reports_a_file_it_cannot_remove() {
 
 #[tokio::test]
 async fn deploys_a_default_instance_on_the_node_once() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         ensure_plugin_deployment, ensure_plugin_instance, load_deployment_for_node, ConfigActor,
         DesiredState,
     };
@@ -855,12 +855,12 @@ async fn deploys_a_default_instance_on_the_node_once() {
 
 #[tokio::test]
 async fn the_store_gets_its_demo_settings_and_observability_turns_on() {
-    use bookclerk_demo_seed::{configure_store, STORE_SETTINGS};
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         default_instance_for_key, ensure_plugin_instance, import_instance_config_if_absent,
         load_instance_config, load_observability_settings, parse_setting_text, pin_plugin_schema,
         ConfigActor, PluginInstanceConfigV1, SchemaPin,
     };
+    use bookclerk_demo_seed::{configure_store, STORE_SETTINGS};
     let dir = tempfile::tempdir().unwrap();
     let store = fresh(dir.path()).await;
     let key = "path:file:///opt/bookclerk/plugins/store#store";

@@ -4,7 +4,7 @@
 //! A clerk signs in to a library as a person ([`api`]: Settings → Library
 //! → Library cards) and is not a node of it: it claims no work, runs none
 //! of that library's plugins, and holds a card instead of node keys
-//! (`bookclerk_library::control_plane::record_clerk_link`).
+//! (`bookclerk_control_plane::record_clerk_link`).
 //!
 //! For every active clerk link, one [`ClerkReader`] keeps the library's
 //! clerk socket (`GET /api/clerk/v1/connect`) open with the card:
@@ -29,7 +29,7 @@
 //!   ([`RECONNECT_MIN`] to [`RECONNECT_MAX`]).
 //!
 //! On a branch, a patron's own link to their account on a library the
-//! branch joined ([`patrons`], `bookclerk_library::control_plane`'s patron
+//! branch joined ([`patrons`], `bookclerk_control_plane`'s patron
 //! links) runs the same reader with [`CardHolder::Patron`]: it dials the
 //! library's clerk socket with the patron's token at the branch link's
 //! address and only keeps that patron's own state and Discover picks in
@@ -53,7 +53,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     clerk_card_person_link, discard_window_read, finish_signed_out_patron_links,
     finish_window_read, list_clerk_links, list_patron_links, load_clerk_card, load_clerk_link,
     load_library_link, load_patron_card, load_patron_link, patron_person_link, record_window_page,
@@ -208,7 +208,7 @@ impl CardHolder {
     }
 
     /// Runs `work`, for a patron's card while holding patron links still
-    /// ([`hold_patron_links`](bookclerk_library::control_plane::hold_patron_links)),
+    /// ([`hold_patron_links`](bookclerk_control_plane::hold_patron_links)),
     /// so a generation check and the local writes after it see no relink
     /// or unlink in between. The held work runs in a task of its own that
     /// owns the hold: if the reader is aborted meanwhile, the work still
@@ -227,7 +227,7 @@ impl CardHolder {
         match self {
             Self::Install => work.await,
             Self::Patron(_) => bookclerk_config::task::spawn(async move {
-                let _hold = bookclerk_library::control_plane::hold_patron_links().await;
+                let _hold = bookclerk_control_plane::hold_patron_links().await;
                 work.await
             })
             .await

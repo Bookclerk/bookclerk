@@ -11,7 +11,7 @@ use crate::jobs::{admit, queue_limits, AdmitJob};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     notify_requests_queued, plan_branch_request, BranchRequestBody, MemberControl,
 };
 use bookclerk_library::{EnqueueJobSpec, JobKind, JobTrigger, LibraryError};

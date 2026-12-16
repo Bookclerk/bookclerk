@@ -30,7 +30,7 @@ use async_trait::async_trait;
 use axum::body::{Body, HttpBody};
 use axum::extract::connect_info::ConnectInfo;
 use axum::http::{header, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     ingress_settings, record_started, ConfigActor, IngressExposure, IngressSettings, OriginReport,
     PluginInstanceId,
 };
@@ -673,7 +673,7 @@ pub async fn status_of(
 ) -> Result<IngressStatus, axum::response::Response> {
     let library = state.library_snapshot().await;
     let plugin_key = match settings.active() {
-        Some(id) => bookclerk_library::control_plane::load_plugin_instance(&library, &id)
+        Some(id) => bookclerk_control_plane::load_plugin_instance(&library, &id)
             .await
             .map_err(crate::config_authority::events_error)?
             .map(|instance| instance.plugin_key),
@@ -742,7 +742,7 @@ pub async fn post_ingress(
     axum::extract::State(state): axum::extract::State<Arc<AppState>>,
     axum::Json(change): axum::Json<IngressChange>,
 ) -> Result<axum::Json<IngressStatus>, axum::response::Response> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         accept_reported_origin, activate_ingress, deactivate_ingress, default_instance_for_key,
         load_plugin_instance, set_ingress_exposure,
     };

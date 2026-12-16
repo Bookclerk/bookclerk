@@ -16,8 +16,8 @@ use axum::Json;
 use axum::Router;
 use bookclerk_config::trace_context::TraceParent;
 use bookclerk_config::{Config, ListenAddrs};
+use bookclerk_control_plane::{AdminControl, ScanRequester};
 use bookclerk_integrations::{portal_spa_routes, PortalState};
-use bookclerk_library::control_plane::{AdminControl, ScanRequester};
 use bookclerk_library::{
     hash_token, ClaimTicketRecord, JobRecord, JobTrigger, LibraryError, LibraryStore, QueueWisher,
     RequestStatus, TitleRequestRecord,
@@ -3049,9 +3049,9 @@ enum SettingsAuthority {
 fn settings_authority(key: &str) -> SettingsAuthority {
     if key.starts_with("events.") {
         SettingsAuthority::Events
-    } else if bookclerk_library::control_plane::is_output_setting_key(key) {
+    } else if bookclerk_control_plane::is_output_setting_key(key) {
         SettingsAuthority::Output
-    } else if bookclerk_library::control_plane::is_cache_setting_key(key) {
+    } else if bookclerk_control_plane::is_cache_setting_key(key) {
         SettingsAuthority::Cache
     } else {
         SettingsAuthority::File
@@ -3091,8 +3091,8 @@ fn allowed_setting_key(key: &str) -> bool {
     ) {
         return true;
     }
-    if bookclerk_library::control_plane::OUTPUT_SETTING_KEYS.contains(&key)
-        || bookclerk_library::control_plane::is_cache_setting_key(key)
+    if bookclerk_control_plane::OUTPUT_SETTING_KEYS.contains(&key)
+        || bookclerk_control_plane::is_cache_setting_key(key)
     {
         return true;
     }
@@ -3119,8 +3119,8 @@ fn allowed_setting_key(key: &str) -> bool {
 
 /// Validates and canonicalizes a Settings value; returns an error string for invalid input.
 fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
-    if bookclerk_library::control_plane::is_cache_setting_key(key) {
-        let mut body = bookclerk_library::control_plane::CacheSettingsV1::default();
+    if bookclerk_control_plane::is_cache_setting_key(key) {
+        let mut body = bookclerk_control_plane::CacheSettingsV1::default();
         body.set(key, value).map_err(|err| err.to_string())?;
         return body
             .get(key)
@@ -3139,10 +3139,10 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
             let n = value
                 .parse::<u32>()
                 .map_err(|_| format!("{key} must be an integer"))?;
-            if !(1..=bookclerk_library::control_plane::MAX_EVENTS_CONCURRENCY).contains(&n) {
+            if !(1..=bookclerk_control_plane::MAX_EVENTS_CONCURRENCY).contains(&n) {
                 return Err(format!(
                     "{key} must be 1..={}",
-                    bookclerk_library::control_plane::MAX_EVENTS_CONCURRENCY
+                    bookclerk_control_plane::MAX_EVENTS_CONCURRENCY
                 ));
             }
             Ok(n.to_string())
@@ -3151,10 +3151,10 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
             let n = value
                 .parse::<u64>()
                 .map_err(|_| format!("{key} must be an integer"))?;
-            if !(1..=bookclerk_library::control_plane::MAX_EVENTS_RETENTION_DAYS).contains(&n) {
+            if !(1..=bookclerk_control_plane::MAX_EVENTS_RETENTION_DAYS).contains(&n) {
                 return Err(format!(
                     "{key} must be 1..={}",
-                    bookclerk_library::control_plane::MAX_EVENTS_RETENTION_DAYS
+                    bookclerk_control_plane::MAX_EVENTS_RETENTION_DAYS
                 ));
             }
             Ok(n.to_string())
@@ -3261,9 +3261,9 @@ fn normalize_setting_value(key: &str, value: &str) -> Result<String, String> {
 /// Adds every `core.output` key to a Settings map.
 fn insert_output_settings(
     settings: &mut std::collections::BTreeMap<String, String>,
-    body: &bookclerk_library::control_plane::OutputSettingsV1,
+    body: &bookclerk_control_plane::OutputSettingsV1,
 ) {
-    for key in bookclerk_library::control_plane::OUTPUT_SETTING_KEYS {
+    for key in bookclerk_control_plane::OUTPUT_SETTING_KEYS {
         if let Some(value) = body.get(key) {
             settings.insert((*key).to_string(), value);
         }
@@ -3792,7 +3792,7 @@ fn instance_settings_group(
     node_id: &str,
     accounts: &[bookclerk_library::AccountRecord],
 ) -> PluginSettingsGroup {
-    use bookclerk_library::control_plane::SettingValue;
+    use bookclerk_control_plane::SettingValue;
     use bookclerk_plugin_abi::SettingKind;
 
     let stored = view.config.as_ref();
@@ -4495,8 +4495,8 @@ async fn bucket_destination_options(
     let mut options = Vec::with_capacity(deployed.len());
     for destination in deployed {
         let id = destination.id.as_str().to_string();
-        let instance = match bookclerk_library::control_plane::PluginInstanceId::parse(&id) {
-            Ok(parsed) => bookclerk_library::control_plane::load_plugin_instance(&library, &parsed)
+        let instance = match bookclerk_control_plane::PluginInstanceId::parse(&id) {
+            Ok(parsed) => bookclerk_control_plane::load_plugin_instance(&library, &parsed)
                 .await
                 .ok()
                 .flatten(),
@@ -4878,7 +4878,7 @@ async fn get_settings(
         .paths
         .as_ref()
         .and_then(|paths| {
-            bookclerk_library::control_plane::load_or_create_node_identity(&paths.files_dir)
+            bookclerk_control_plane::load_or_create_node_identity(&paths.files_dir)
                 .map_err(|err| {
                     tracing::warn!(error = %err, "node identity unavailable for settings");
                 })
@@ -4890,7 +4890,7 @@ async fn get_settings(
     let mut settings = current_settings_snapshot(&cfg);
     // `output.*` comes from the `core.output` document itself, so a relative
     // `widevine_cdm` reads back as stored rather than resolved for this host.
-    let output_revision = match bookclerk_library::control_plane::load_output(&library).await {
+    let output_revision = match bookclerk_control_plane::load_output(&library).await {
         Ok(doc) => {
             insert_output_settings(&mut settings, &doc.body);
             Some(doc.revision)
@@ -4902,10 +4902,10 @@ async fn get_settings(
     };
     // `cache.*` comes from the `core.cache` document, or its defaults when
     // nobody has written one.
-    match bookclerk_library::control_plane::load_cache_settings(&library).await {
+    match bookclerk_control_plane::load_cache_settings(&library).await {
         Ok(doc) => {
             let body = doc.map(|doc| doc.body).unwrap_or_default();
-            for key in bookclerk_library::control_plane::CACHE_SETTING_KEYS {
+            for key in bookclerk_control_plane::CACHE_SETTING_KEYS {
                 if let Some(value) = body.get(key) {
                     settings.insert((*key).to_string(), value);
                 }
@@ -4919,7 +4919,7 @@ async fn get_settings(
     // stored document, which can be a revision ahead until the next wakeup.
     insert_output_settings(
         &mut effective,
-        &bookclerk_library::control_plane::OutputSettingsV1::from_seed_lenient(&cfg.output).0,
+        &bookclerk_control_plane::OutputSettingsV1::from_seed_lenient(&cfg.output).0,
     );
     effective.insert("daemon.auth.enabled".into(), auth.enabled.to_string());
     effective.insert("daemon.listen".into(), cfg.daemon.listen.join_comma());
@@ -5807,13 +5807,13 @@ async fn trigger_acquire(
     titles.extend(body.titles);
     if !body.editions.is_empty() {
         let library = state.library_snapshot().await;
-        match bookclerk_library::control_plane::acquire_titles_of_editions(
+        match bookclerk_control_plane::acquire_titles_of_editions(
             &library,
             requester,
             body.account.as_deref(),
             body.plugin_instance_id.as_deref(),
             &body.editions,
-            bookclerk_library::control_plane::TitleUse::Download,
+            bookclerk_control_plane::TitleUse::Download,
         )
         .await
         {
@@ -5894,13 +5894,13 @@ pub(crate) async fn trigger_convert(
         .collect();
     if !body.editions.is_empty() {
         let library = state.library_snapshot().await;
-        match bookclerk_library::control_plane::acquire_titles_of_editions(
+        match bookclerk_control_plane::acquire_titles_of_editions(
             &library,
             requester,
             None,
             None,
             &body.editions,
-            bookclerk_library::control_plane::TitleUse::StoredCopy,
+            bookclerk_control_plane::TitleUse::StoredCopy,
         )
         .await
         {
@@ -8393,7 +8393,7 @@ mod tests {
     #[tokio::test]
     async fn unroutable_acquire_is_conflict_not_internal_error() {
         use axum::http::StatusCode;
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             create_plugin_instance, ensure_plugin_deployment, resolve_job_requirements,
             ConfigActor, DesiredState,
         };
@@ -9524,7 +9524,7 @@ default_port = 5432
     async fn plugin_consent_lists_and_approves_setting_destinations() {
         use axum::extract::{Path, Query, State};
         use axum::Json;
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             create_plugin_instance, import_instance_config_if_absent, ConfigActor,
             PluginInstanceConfigV1, SettingValue,
         };
@@ -10623,7 +10623,7 @@ default_port = 5432
         use axum::extract::State;
         use axum::http::StatusCode;
         use axum::Json;
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             audit_count, bootstrap_control_plane, change_count, load_events, overlay_events,
             EVENTS_NAMESPACE,
         };
@@ -10713,7 +10713,7 @@ default_port = 5432
         use axum::extract::State;
         use axum::http::StatusCode;
         use axum::Json;
-        use bookclerk_library::control_plane::{bootstrap_control_plane, overlay_events};
+        use bookclerk_control_plane::{bootstrap_control_plane, overlay_events};
         use bookclerk_library::LibraryStore;
         use http_body_util::BodyExt;
 
@@ -10834,9 +10834,7 @@ default_port = 5432
         let _dek = crate::auth::tests::process_dek_lock().await;
         use axum::extract::State;
         use axum::Json;
-        use bookclerk_library::control_plane::{
-            bootstrap_control_plane, load_events, overlay_events,
-        };
+        use bookclerk_control_plane::{bootstrap_control_plane, load_events, overlay_events};
         use bookclerk_library::LibraryStore;
 
         let dir = tempfile::tempdir().unwrap();
@@ -10974,7 +10972,7 @@ default_port = 5432
         let _dek = crate::auth::tests::process_dek_lock().await;
         use axum::extract::State;
         use axum::Json;
-        use bookclerk_library::control_plane::{bootstrap_control_plane, load_cache_settings};
+        use bookclerk_control_plane::{bootstrap_control_plane, load_cache_settings};
         use bookclerk_library::LibraryStore;
 
         let dir = tempfile::tempdir().unwrap();
@@ -11066,7 +11064,7 @@ default_port = 5432
         let _dek = crate::auth::tests::process_dek_lock().await;
         use axum::extract::State;
         use bookclerk_config::NamingProfile;
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             bootstrap_control_plane, overlay_core_documents, replace_output, ConfigActor,
             OutputReplace,
         };
@@ -11139,7 +11137,7 @@ default_port = 5432
         use axum::extract::State;
         use axum::http::StatusCode;
         use axum::Json;
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             audit_count, bootstrap_control_plane, load_output, overlay_core_documents,
             OUTPUT_NAMESPACE,
         };
@@ -11266,7 +11264,7 @@ default_port = 5432
         let _dek = crate::auth::tests::process_dek_lock().await;
         use axum::extract::State;
         use axum::Json;
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             bootstrap_control_plane, load_output, overlay_core_documents, replace_output,
             ConfigActor, OutputReplace,
         };
@@ -11350,12 +11348,10 @@ default_port = 5432
         use std::sync::Arc;
 
         use async_trait::async_trait;
+        use bookclerk_control_plane::{bootstrap_control_plane, load_events, overlay_events};
         use bookclerk_integrations::{
             DomainEvent, EventResult, Integration, IntegrationContext, IntegrationHealth,
             IntegrationRegistry,
-        };
-        use bookclerk_library::control_plane::{
-            bootstrap_control_plane, load_events, overlay_events,
         };
         use bookclerk_library::LibraryStore;
 

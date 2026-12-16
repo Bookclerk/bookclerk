@@ -22,7 +22,7 @@ use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bookclerk_config::{Config, WebhooksExposure};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     find_webhook, store_webhook_request, WebhookRequest, WebhookStoreOutcome, WebhookUrlToken,
 };
 use bookclerk_plugin_abi::webhooks::is_valid_webhook_name;

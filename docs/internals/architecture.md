@@ -95,6 +95,7 @@ or PostgreSQL 16+
 | Branch-node protocol | `bookclerk-node-proto` (node socket frames, handshake signatures, key checks) |
 | Branch-node client | `bookclerk-node-client` (enrollment, pinned owner socket, claimed work, write-back, wakes, resume) |
 | Library DB | `bookclerk-library` (SeaORM plugins + rusqlite store) |
+| Control plane | `bookclerk-control-plane` (identity, enrollment, branches and links, deployments, configuration and the planners above the store; depends on `bookclerk-library`, never the reverse) |
 | Search | `bookclerk-search` |
 | Discovery / recommendations | `bookclerk-discover` (via registered `ContentSource` catalog APIs) |
 | Storage backends | `bookclerk-storage` (local); the `s3`, `r2` and `b2` plugins are TypeScript workerd guests on the SDK's storage helpers, so no build links an AWS SDK |

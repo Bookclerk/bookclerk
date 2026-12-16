@@ -1389,7 +1389,7 @@ async fn origin_from_instance_document(
     library: &bookclerk_library::LibraryStore,
     key: &str,
 ) -> String {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         default_instance_for_key, list_plugin_schemas, load_instance_config, SettingValue,
     };
     let Some((alias, field)) = integration_origin_field(key) else {

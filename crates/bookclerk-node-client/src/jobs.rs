@@ -390,8 +390,7 @@ impl HostJobCtx {
         if self.secrets.get(secret_ref).is_none() {
             return Err(WriteBackError::NotHanded);
         }
-        if value.is_empty() || value.len() > bookclerk_library::control_plane::MAX_WRITE_BACK_BYTES
-        {
+        if value.is_empty() || value.len() > bookclerk_control_plane::MAX_WRITE_BACK_BYTES {
             return Err(WriteBackError::Size);
         }
         self.shared

@@ -1,5 +1,5 @@
 //! Coverage-guided checks of a branch's job cap request
-//! (`bookclerk-library::control_plane::parse_job_cap_request`): the body of
+//! (`bookclerk-control-plane::parse_job_cap_request`): the body of
 //! `POST /api/config/join/capacity`. The oracle in
 //! `fuzz/oracles/job_cap_request.rs` is shared with the replay test.
 

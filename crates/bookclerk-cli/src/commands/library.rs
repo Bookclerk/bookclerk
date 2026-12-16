@@ -2,7 +2,7 @@
 
 use bookclerk_acquire::{match_storage_to_library, AcquireRequest, MatchStorageOptions};
 use bookclerk_config::{AudioQuality, Config};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     library_collections, set_library_collections, ConfigActor, LibraryCollection,
     LibraryCollections,
 };
@@ -1442,7 +1442,7 @@ async fn instance_audio_quality(
     store: &LibraryStore,
     source: &dyn bookclerk_source::ContentSource,
 ) -> AudioQuality {
-    use bookclerk_library::control_plane::{load_instance_config, PluginInstanceId, SettingValue};
+    use bookclerk_control_plane::{load_instance_config, PluginInstanceId, SettingValue};
     let Some(instance_id) = source
         .plugin_instance_id()
         .and_then(|id| PluginInstanceId::parse(id).ok())

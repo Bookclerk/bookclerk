@@ -50,8 +50,8 @@ use serde::{Deserialize, Serialize};
 use super::playback::{PlaybackMs, PlaybackProgressEdit, MAX_BOOKMARKS_PER_EDITION};
 use super::user_title_state::{FieldEdit, UserStateEdit};
 use super::{now_str, DiscoverSubject, FollowKind, LibraryStore, TasteWorkId};
-use crate::control_plane::{batch, bump, LiveTopic};
 use crate::error::{LibraryError, Result};
+use crate::store_support::{batch, bump, LiveTopic};
 
 /// Most change markers one [`LibraryStore::materialize_person_changes`]
 /// pass turns into records.
@@ -534,10 +534,10 @@ impl LibraryStore {
                 continue;
             };
             if let Some(node_id) = link_id.strip_prefix("node:") {
-                crate::control_plane::node_queue::notify_node(
+                crate::store_support::node_queue::notify_node(
                     self,
                     node_id,
-                    crate::control_plane::NodeMessage::PersonChanged {},
+                    crate::store_support::node_queue::NodeMessage::PersonChanged {},
                 )
                 .await;
             }

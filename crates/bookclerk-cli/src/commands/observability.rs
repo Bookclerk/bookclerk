@@ -10,7 +10,7 @@
 //! the daemon, which sends their work.
 
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_all_plugin_instances, load_observability_settings, replace_observability_settings,
     ConfigActor, ObservabilityReplace,
 };

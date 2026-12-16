@@ -678,7 +678,7 @@ pub async fn load_subject_taste(
     // work would otherwise shape where an axis points, what it is called
     // and how a book scores, whatever a page then leaves out. A read
     // that fails builds nothing.
-    let scope = bookclerk_library::control_plane::work_scope_for_subject(library, subject).await?;
+    let scope = bookclerk_control_plane::work_scope_for_subject(library, subject).await?;
     let open_wishes = library
         .list_title_requests(Some(RequestStatus::Open))
         .await?;
@@ -5481,7 +5481,7 @@ mod tests {
     /// is never theirs.
     #[tokio::test]
     async fn hidden_works_and_other_patrons_wishes_shape_no_taste() {
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
         };
         let (library, alice) = two_member_library().await;
@@ -5885,7 +5885,7 @@ mod tests {
     /// of their taste either.
     #[tokio::test]
     async fn a_wish_for_a_hidden_work_shapes_no_taste() {
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
         };
         let (library, alice) = two_member_library().await;
@@ -5928,7 +5928,7 @@ mod tests {
     /// wish for one still shapes their taste.
     #[tokio::test]
     async fn a_scoped_patrons_wish_for_an_unheld_work_shapes_their_taste() {
-        use bookclerk_library::control_plane::{
+        use bookclerk_control_plane::{
             set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
         };
         let (library, alice) = two_member_library().await;
@@ -7364,7 +7364,7 @@ mod tests {
             subject: &DiscoverSubject,
             works: &[String],
         ) {
-            use bookclerk_library::control_plane::{
+            use bookclerk_control_plane::{
                 set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
             };
             match self {

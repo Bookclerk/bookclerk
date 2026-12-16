@@ -23,7 +23,7 @@
 //!
 //! A refused body is `Invalid`, never another error.
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     parse_add_connections_request, parse_disconnect_request, AccountRef,
 };
 use bookclerk_library::LibraryError;

@@ -20,6 +20,7 @@ base64.workspace = true
 bookclerkd-core.workspace = true
 bookclerk-acquire.workspace = true
 bookclerk-config.workspace = true
+bookclerk-control-plane.workspace = true
 bookclerk-discover.workspace = true
 bookclerk-enrich.workspace = true
 bookclerk-genres.workspace = true

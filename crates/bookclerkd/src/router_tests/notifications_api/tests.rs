@@ -721,7 +721,7 @@ async fn the_deliverability_check_needs_an_administrator_and_a_notifier() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_posted_address_is_stored_as_the_running_notifier_normalised_it() {
     use bookclerk_config::{Isolation, Paths};
-    use bookclerk_library::control_plane::{ensure_plugin_instance, ConfigActor};
+    use bookclerk_control_plane::{ensure_plugin_instance, ConfigActor};
     use bookclerk_library::notifications::PatronOffer;
     use bookclerk_plugin_abi::ExtensibleConfig;
     use bookclerk_plugin_host::{

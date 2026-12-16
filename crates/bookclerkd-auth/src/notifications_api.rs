@@ -287,7 +287,7 @@ async fn catalog(
         })
         .unwrap_or_default()
     };
-    let instances = bookclerk_library::control_plane::list_all_plugin_instances(library)
+    let instances = bookclerk_control_plane::list_all_plugin_instances(library)
         .await
         .map_err(|err| store_error("notification_catalog", err))?;
     let mut plugin_types = Vec::new();

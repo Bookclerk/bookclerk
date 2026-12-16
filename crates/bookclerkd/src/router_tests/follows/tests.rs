@@ -360,7 +360,7 @@ async fn the_check_notifies_a_follower_and_wishes_for_new_entries() {
 
 #[tokio::test]
 async fn a_scoped_member_wishes_for_and_hears_of_only_what_they_may_see() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
     };
     let (state, app, library) = crate::auth::tests::phase2_harness(TOKEN).await;

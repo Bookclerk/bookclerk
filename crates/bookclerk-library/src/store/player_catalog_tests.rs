@@ -1,7 +1,7 @@
 //! The player API's catalog reads, under every database profile.
 
 use super::*;
-use crate::control_plane::default_work_scope;
+use crate::config_documents::default_work_scope;
 use crate::models::UserRole;
 use crate::store::library_index::{WorkFilter, WorkSort};
 use crate::store::NewBook;

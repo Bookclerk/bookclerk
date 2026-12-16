@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::routing::{get, post};
 use base64::Engine as _;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_nodes, load_node, set_branch_enrollment_enabled, ConfigActor, NodeKind,
 };
 use bookclerk_library::{UserRole, UserStatus};
@@ -183,7 +183,7 @@ async fn info_describes_the_library_under_the_transport_policy() {
     let as_member = routes(&state, UserCaller::User { user_id: member }, LOOPBACK);
     let (status, _, info) = call(&as_member, "GET", "/api/node/v1/info", None).await;
     assert_eq!(status, StatusCode::OK, "{info}");
-    let library = bookclerk_library::control_plane::load_library_row(&store)
+    let library = bookclerk_control_plane::load_library_row(&store)
         .await
         .unwrap()
         .unwrap();
@@ -292,7 +292,7 @@ async fn a_consented_code_enrolls_one_node_and_retries_replay() {
 #[tokio::test]
 async fn a_revoked_branch_gets_no_connections_on_a_retry() {
     use crate::library_link::join::tests::{connect_account, stage_storefront};
-    use bookclerk_library::control_plane::{revoke_node_credential, EnrollmentActor};
+    use bookclerk_control_plane::{revoke_node_credential, EnrollmentActor};
     let _dek = crate::auth::tests::process_dek_lock().await;
     let files = tempfile::tempdir().unwrap();
     let (state, store, member) = owner(&files).await;
@@ -609,7 +609,7 @@ async fn branch_invites_are_never_cached_and_settings_need_an_admin() {
 /// it stops sharing (or leaves), the owner removes those entries in bulk.
 #[tokio::test]
 async fn branches_show_their_sharing_and_the_owner_removes_what_a_branch_left() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         accept_catalog_batch, begin_catalog, record_node_left, CatalogAccept, CatalogBegin,
     };
     use bookclerk_node_proto::{CatalogFile, CatalogMetadata, CatalogTitle};
@@ -772,9 +772,9 @@ async fn branch_context(state: &Arc<AppState>, node_id: &str) -> super::super::w
         incarnation: "inc-1".into(),
         box_public_key: bookclerk_node_proto::box_public_key(&[4; 32]).to_vec(),
         owner_box_secret: zeroize::Zeroizing::new([3; 32]),
-        settings: bookclerk_library::control_plane::RemoteClaimSettings {
+        settings: bookclerk_control_plane::RemoteClaimSettings {
             lease_secs: cfg.jobs.lease_seconds,
-            limits: bookclerk_library::control_plane::JobClaimLimits {
+            limits: bookclerk_control_plane::JobClaimLimits {
                 class: cfg.jobs.concurrency.network.max(1),
                 plugin_instance: cfg.jobs.concurrency.plugin_instance.max(1),
             },
@@ -806,7 +806,7 @@ fn offered(plugin_key: &str, account_id: &str) -> bookclerk_node_proto::CarriedA
 #[tokio::test]
 async fn a_branch_adds_and_withdraws_its_persons_connections() {
     use crate::library_link::join::tests::{connect_account, stage_storefront};
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         load_library_row, set_member_control_overrides, ControlOverrides,
     };
     let allow_linking = |allowed: bool| ControlOverrides {
@@ -1038,7 +1038,7 @@ fn offered_with(
 #[tokio::test]
 async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
     use crate::library_link::join::tests::{connect_account, stage_storefront};
-    use bookclerk_library::control_plane::{keeping_branch, load_library_row};
+    use bookclerk_control_plane::{keeping_branch, load_library_row};
     use bookclerk_library::secrets::{get_secret, secret_account_type, secret_kind, unseal_secret};
     use bookclerk_node_proto::{
         seal_account_offer, seal_secret_update, AccountBundle, Body, Frame, KeeperOutcome,
@@ -1255,7 +1255,7 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
     // A job handed to another host is told the kept sign-in is not its to
     // refresh; the keeper itself refreshes it, and the library's own
     // account is no branch's.
-    let job_ref = |account: &str| bookclerk_library::control_plane::JobSecretRef {
+    let job_ref = |account: &str| bookclerk_control_plane::JobSecretRef {
         kind: secret_kind::SOURCE_AUTH.into(),
         provider: plugin_key.clone(),
         account_id: account.into(),
@@ -1294,7 +1294,7 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
     .await;
     assert!(!matches!(failed.body, Body::Accepted {}), "{failed:?}");
     let wanted = || async {
-        bookclerk_library::control_plane::refreshes_wanted_from(&store, &node_id)
+        bookclerk_control_plane::refreshes_wanted_from(&store, &node_id)
             .await
             .unwrap()
             .into_iter()
@@ -1312,7 +1312,7 @@ async fn a_keeping_branch_pushes_newer_sign_ins_to_the_library() {
 #[tokio::test]
 async fn a_first_push_over_a_newer_library_refresh_is_answered_with_it() {
     use crate::library_link::join::tests::{connect_account, stage_storefront};
-    use bookclerk_library::control_plane::{load_library_row, record_accounts_sent};
+    use bookclerk_control_plane::{load_library_row, record_accounts_sent};
     use bookclerk_library::secrets::{
         build_sealed_record, secret_account_type, secret_kind, upsert_secret,
     };
@@ -1364,7 +1364,7 @@ async fn a_first_push_over_a_newer_library_refresh_is_answered_with_it() {
     };
 
     // The library sends the account to the branch, then refreshes it.
-    let sent = bookclerk_library::control_plane::accounts_to_carry(&store, member, &|_| true)
+    let sent = bookclerk_control_plane::accounts_to_carry(&store, member, &|_| true)
         .await
         .unwrap();
     record_accounts_sent(&store, &node_id, &sent).await.unwrap();

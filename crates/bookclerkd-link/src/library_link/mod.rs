@@ -74,7 +74,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     acquire_lease, current_process_incarnation, leave_library_link, list_library_links,
     load_library_link, load_library_link_keys, load_or_create_node_identity,
     mark_library_link_revoked, release_lease, remote_job_fence, renew_lease, LibraryLease,
@@ -763,9 +763,7 @@ pub async fn purge_departed_link_state(
     // The person's book list from a library this install left or that
     // revoked it goes too, from the store whose links these are.
     for (library_id, _) in &departed {
-        if let Err(err) =
-            bookclerk_library::control_plane::clear_window_books(library, library_id).await
-        {
+        if let Err(err) = bookclerk_control_plane::clear_window_books(library, library_id).await {
             tracing::warn!(%library_id, error = %err, "could not clear a departed library's window books; retrying at the next start");
         }
         // So does the person's state exchange with it, whether this
@@ -1169,7 +1167,7 @@ async fn start_clients(
             for attempt in 0..5u32 {
                 match mark_library_link_revoked(&library, &library_id, &node_id).await {
                     Ok(true) => {
-                        crate::live::poke(bookclerk_library::control_plane::LiveTopic::Libraries);
+                        crate::live::poke(bookclerk_control_plane::LiveTopic::Libraries);
                         break;
                     }
                     Ok(false) => {

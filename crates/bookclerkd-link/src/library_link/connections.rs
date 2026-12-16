@@ -14,7 +14,7 @@
 //!
 //! Only an active Owner may call them, and each acts only through the links
 //! that Owner joined: the join binds a link to its person
-//! ([`LibraryLink::person_user_id`](bookclerk_library::control_plane::LibraryLink::person_user_id),
+//! ([`LibraryLink::person_user_id`](bookclerk_control_plane::LibraryLink::person_user_id),
 //! the Owner who elevated into the joining session, or else the install's
 //! only Owner), because the library attributes what arrives to the user its
 //! node row names as the branch's owner. Another Owner is refused on add
@@ -29,7 +29,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     account_share_peers, accounts_to_carry_where, link_peer, list_library_links, load_library_link,
     record_accounts_sent_to, withdraw_person_account, AddConnectionsBody, AddConnectionsRequest,
     DisconnectBody, DisconnectRequest, Withdrawn,

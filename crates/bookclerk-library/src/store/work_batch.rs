@@ -87,7 +87,7 @@ struct Assembler<'a> {
     /// only when the library defines collections.
     file_keys_of: HashMap<&'a str, Vec<&'a str>>,
     /// The library's collections.
-    collections: &'a crate::control_plane::LibraryCollections,
+    collections: &'a crate::config_documents::LibraryCollections,
 }
 
 impl Assembler<'_> {
@@ -426,7 +426,7 @@ impl LibraryStore {
         .await?;
         // Collection membership comes from the editions' file keys, read
         // only when the library defines any collection.
-        let collections = crate::control_plane::library_collections(self).await?;
+        let collections = crate::config_documents::library_collections(self).await?;
         let file_rows = if collections.collections.is_empty() {
             Vec::new()
         } else {

@@ -20,7 +20,6 @@ use chrono::{DateTime, Duration, Utc};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 use super::LibraryStore;
-use crate::control_plane::{batch, bump_if_any, LiveTopic};
 use crate::entities::{
     account_links, jobs, notifications, notify_deliveries, notify_destinations, notify_inbox,
     notify_inbox_routes, notify_patron_offers, notify_patron_prefs, notify_patron_targets,
@@ -37,6 +36,7 @@ use crate::notifications::{
     IN_APP_DESTINATION, MAX_DESTINATION_LABEL_BYTES, MAX_ROUTES_PER_TYPE,
     NOTIFICATION_RETENTION_DAYS, PAUSE_AFTER_FAILURES,
 };
+use crate::store_support::{batch, bump_if_any, LiveTopic};
 
 /// Queue limits a `notify_send` admission uses (the daemon's `[jobs]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1263,8 +1263,8 @@ impl LibraryStore {
                 ],
             ));
         }
-        statements.push(crate::control_plane::bump_if_stamped(
-            crate::control_plane::LiveTopic::Jobs,
+        statements.push(crate::store_support::bump_if_stamped(
+            crate::store_support::LiveTopic::Jobs,
             &now,
         )?);
         let reply = self

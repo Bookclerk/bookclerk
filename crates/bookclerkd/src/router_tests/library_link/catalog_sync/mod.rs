@@ -8,7 +8,7 @@ pub(crate) use bookclerkd_link::library_link::catalog_sync::*;
 
 use crate::api::AppState;
 use anyhow::Context as _;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     forwardable_branch_title, forwardable_branch_title_keys_page, load_library_link,
     set_library_link_ancestry, ForwardableBranchKey, ForwardableBranchTitle, OwnerShareFilter,
     FORWARDABLE_KEYS_MAX_PAGE,

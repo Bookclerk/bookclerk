@@ -11,7 +11,7 @@ use std::sync::Arc;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::control_plane::AdminControl;
+use bookclerk_control_plane::AdminControl;
 use bookclerk_library::{LibraryError, WorkTag, WorkTagsBody};
 use serde::Serialize;
 

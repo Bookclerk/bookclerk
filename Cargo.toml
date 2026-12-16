@@ -6,6 +6,7 @@ members = [
     "crates/bookclerk-audible-catalog",
     "crates/bookclerk-cli",
     "crates/bookclerk-config",
+    "crates/bookclerk-control-plane",
     "crates/bookclerk-cover",
     "crates/bookclerk-db-exec",
     "crates/bookclerk-db-guest",
@@ -151,6 +152,7 @@ bookclerk-libav = { path = "crates/bookclerk-libav" }
 bookclerk-media = { path = "crates/bookclerk-media" }
 bookclerk-storage = { path = "crates/bookclerk-storage" }
 bookclerk-library = { path = "crates/bookclerk-library" }
+bookclerk-control-plane = { path = "crates/bookclerk-control-plane" }
 bookclerk-source = { path = "crates/bookclerk-source" }
 bookclerk-storefront = { path = "crates/bookclerk-storefront" }
 bookclerk-resolve = { path = "crates/bookclerk-resolve" }

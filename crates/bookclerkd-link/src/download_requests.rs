@@ -12,7 +12,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     plan_download_request, DownloadRequestBody, MemberControl, ScanRequester,
 };
 use bookclerk_library::{JobTrigger, LibraryError};

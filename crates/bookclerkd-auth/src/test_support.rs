@@ -227,9 +227,9 @@ mode = "outbound"
         .plugin_key()
         .canonical()
         .to_string();
-    let instance = bookclerk_library::control_plane::create_plugin_instance(
+    let instance = bookclerk_control_plane::create_plugin_instance(
         library,
-        &bookclerk_library::control_plane::ConfigActor::Bootstrap,
+        &bookclerk_control_plane::ConfigActor::Bootstrap,
         &key,
         "Mail",
     )

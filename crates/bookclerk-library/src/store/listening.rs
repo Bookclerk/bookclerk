@@ -24,10 +24,10 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::write_batches::WriteBatches;
 use super::{map_listening, now_str, LibraryStore, NewListeningProgress};
-use crate::control_plane::batch;
 use crate::entities::{edition_identifiers, listening_progress, portal_identities};
 use crate::error::Result;
 use crate::models::ListeningProgressRecord;
+use crate::store_support::batch;
 
 /// The identifiers a listening item names its book by, as the provider
 /// reported them (any case and punctuation; normalised here).

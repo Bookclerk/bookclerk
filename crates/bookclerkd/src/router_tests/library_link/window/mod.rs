@@ -6,7 +6,7 @@
 
 pub(crate) use bookclerkd_link::library_link::window::*;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     clear_window_books, discard_window_read, finish_window_read, load_library_link,
     record_window_page, window_read_stamp,
 };

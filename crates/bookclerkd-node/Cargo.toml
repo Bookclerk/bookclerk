@@ -25,6 +25,7 @@ bookclerkd-media.workspace = true
 bookclerkd-works.workspace = true
 bookclerk-acquire.workspace = true
 bookclerk-config.workspace = true
+bookclerk-control-plane.workspace = true
 bookclerk-discover.workspace = true
 bookclerk-library.workspace = true
 bookclerk-node-proto.workspace = true

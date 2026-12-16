@@ -28,7 +28,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_library_link, record_link_request, title_for_request, LibraryLink, ScanRequester,
 };
 use bookclerk_library::{AcquireStatus, AcquireTitle, JobTrigger, LibraryStore};

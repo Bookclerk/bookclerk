@@ -18,6 +18,7 @@ anyhow.workspace = true
 bookclerk-config.workspace = true
 bookclerk-cover.workspace = true
 bookclerk-library.workspace = true
+bookclerk-control-plane.workspace = true
 bookclerk-node-proto.workspace = true
 bookclerk-plugin-host.workspace = true
 bookclerk-resolve.workspace = true

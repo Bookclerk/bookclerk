@@ -381,7 +381,7 @@ fn titles(page: &serde_json::Value) -> Vec<String> {
 
 #[tokio::test]
 async fn conditional_browse_follows_default_scope_and_account_link_revocation() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         revoke_account_link, set_default_patron_scope, ConfigActor, PatronScope, RuleEffect,
         ScopeField, ScopeRule,
     };
@@ -489,7 +489,7 @@ async fn conditional_browse_follows_default_scope_and_account_link_revocation() 
 
 #[tokio::test]
 async fn a_scoped_member_sees_only_their_scope_on_every_library_screen() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
     };
     let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-scope").await;

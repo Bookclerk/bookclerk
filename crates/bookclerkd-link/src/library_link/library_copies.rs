@@ -23,7 +23,7 @@ use std::path::Path;
 use bookclerk_acquire::{
     from_store, LibraryCopies, LibraryCopy, LibraryCopyError, LibraryCopyFile, LibraryCopyListing,
 };
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_library_links, record_copy_taken_from_link, LibraryLink, TakenCopy,
 };
 use bookclerk_library::{FileProbe, LibraryStore};

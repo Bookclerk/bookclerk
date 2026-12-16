@@ -17,13 +17,13 @@ use sea_orm::{QueryOrder, QuerySelect};
 use super::taste_inputs::{taste_input_bump_when, TasteInputKey};
 use super::work_texts::WorkTexts;
 use super::{now_str, parse_dt, LibraryStore};
-use crate::control_plane::{batch, bump_if_any, sea_exec, LiveTopic};
 use crate::entities::{
     edition_enrich_attempts, edition_identifiers, editions, expressions, holdings, store_listings,
     works,
 };
 use crate::error::{LibraryError, Result};
 use crate::store::library_model::{find_chunked, find_chunked_paged};
+use crate::store_support::{batch, bump_if_any, sea_exec, LiveTopic};
 use crate::WorkEnrichment;
 
 /// One held edition, with what an enricher needs to look it up and the

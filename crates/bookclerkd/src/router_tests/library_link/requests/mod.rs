@@ -7,7 +7,7 @@
 pub(crate) use bookclerkd_link::library_link::requests::*;
 
 use crate::api::AppState;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_library_link, record_link_request, title_for_request, LibraryLink, ScanRequester,
 };
 use bookclerk_library::{AcquireStatus, AcquireTitle, JobTrigger, LibraryStore};

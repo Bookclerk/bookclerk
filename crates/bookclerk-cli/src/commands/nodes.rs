@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use bookclerk_config::Config;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     effective_node_labels, list_enrollment_links, list_node_statuses, list_nodes, load_node,
     load_node_runtime, mint_enrollment_link, revoke_enrollment_link, revoke_node_credential,
     set_node_labels, set_node_owner, update_node_runtime, BranchRelationship, ConfigActor,
@@ -196,7 +196,7 @@ async fn invite_origin(config: &Config, store: &bookclerk_library::LibraryStore)
         .map(str::to_owned);
     let ingress = match configured {
         Some(_) => None,
-        None => bookclerk_library::control_plane::ingress_settings(store)
+        None => bookclerk_control_plane::ingress_settings(store)
             .await
             .ok()
             .and_then(|settings| settings.serving_origin().map(str::to_owned)),
@@ -700,7 +700,7 @@ mod tests {
 
     #[test]
     fn the_cache_line_shows_use_budget_and_last_sweep() {
-        let mut status = bookclerk_library::control_plane::NodeStatus {
+        let mut status = bookclerk_control_plane::NodeStatus {
             node_id: "node-a".into(),
             incarnation: "i".into(),
             started_at: String::new(),
@@ -715,7 +715,7 @@ mod tests {
             cpu_used_millicores: None,
             memory_available_bytes: None,
             files_dir_free_bytes: None,
-            reserved: bookclerk_library::control_plane::GuestReservation::default(),
+            reserved: bookclerk_control_plane::GuestReservation::default(),
             running_guests: 0,
             availability_ppm: 1_000_000,
             online_since_ms: 0,

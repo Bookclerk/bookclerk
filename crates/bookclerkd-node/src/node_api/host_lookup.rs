@@ -9,7 +9,7 @@
 //! The branch is this connection's authenticated node, and only questions
 //! stored for it are sent or settled.
 
-use bookclerk_library::control_plane::{pending_questions, record_answers, AnswersRecorded};
+use bookclerk_control_plane::{pending_questions, record_answers, AnswersRecorded};
 use bookclerk_library::{LibraryError, LibraryStore};
 use bookclerk_node_proto::{Body, Frame, LookupAnswer};
 

@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use bookclerk_library::control_plane::works_of_listings;
+use bookclerk_control_plane::works_of_listings;
 use bookclerk_library::{LibraryStore, TitleQuery};
 
 use crate::catalog_search::CatalogSearchHit;

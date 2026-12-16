@@ -148,7 +148,7 @@ pub async fn library_setting_statuses(
     plugin_key: &str,
     grant: Option<&PluginGrant>,
 ) -> bookclerk_library::Result<Vec<InstanceSettingStatuses>> {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         list_plugin_instances_for_key, load_instance_config, SettingValue,
     };
     if network_settings(manifest).next().is_none() {

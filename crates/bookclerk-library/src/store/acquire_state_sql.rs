@@ -4,7 +4,7 @@
 //! operation `setAcquireStatus` (`sql_plan::named`), by a branch upload's
 //! commit batch (`control_plane::uploads`), by an imported file's batch
 //! (`control_plane::ingest::record_ingest_acquired`) and by the companion
-//! PDF batch ([`pdf_status_statements`]). Each takes the row's lock with
+//! PDF batch (`pdf_status_statements`). Each takes the row's lock with
 //! [`lock_edition_row`] before it decides anything, so on an engine whose
 //! batches run at PostgreSQL `READ COMMITTED` every later statement of the
 //! batch sees what the previous writer of the edition committed (#1305).
@@ -43,7 +43,8 @@ pub(crate) fn holds_binds(holding_id: &str, edition_id: &str) -> [DbValue; 2] {
 /// before that holding existed, and replaced its acquired state. A row
 /// that does not exist yet takes no lock; two batches that both create it
 /// are serialized by the insert's conflict instead.
-pub(crate) fn lock_edition_row(edition_id: &str) -> SqlParts {
+#[doc(hidden)]
+pub fn lock_edition_row(edition_id: &str) -> SqlParts {
     (
         "UPDATE edition_acquisitions SET updated_at = updated_at WHERE edition_id = ?".into(),
         vec![text(edition_id)],
@@ -77,7 +78,8 @@ pub(crate) fn announced_key_binds(prefix: &str, edition_id: &str) -> [DbValue; 2
 ///
 /// [`INSERTED_HERE`] tells this batch's insert from an older row with the
 /// same id (an event resubmitted under another operation).
-pub(crate) fn advance_announce_round(edition_id: &str, event_id: &str, now: &str) -> SqlParts {
+#[doc(hidden)]
+pub fn advance_announce_round(edition_id: &str, event_id: &str, now: &str) -> SqlParts {
     let mut binds = vec![text(event_id), text(edition_id)];
     binds.extend(inserted_here_binds(event_id, now));
     (

@@ -628,7 +628,7 @@ async fn the_window_player_decodes_a_track_through_the_stream_route() {
 /// a patron scope hides.
 #[tokio::test]
 async fn the_routes_refuse_what_the_caller_may_not_play() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
     };
 

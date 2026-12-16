@@ -17,9 +17,9 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use super::keyset::{read_keyset, read_keyset_limit, KeyOrder};
 use super::library_model::find_chunked;
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{edition_lookups, store_feed_works};
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 
 /// How long a placed or not-found ISBN stays answered before it is asked
 /// again, so new audio editions of a listed work are found.

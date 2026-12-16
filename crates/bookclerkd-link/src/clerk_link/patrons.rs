@@ -42,7 +42,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     forget_patron_link, list_library_links, list_patron_links, load_library_link, load_patron_card,
     load_patron_link, patron_link_refusal, patron_links_of, sign_out_patron_link, LibraryCard,
     PatronLink, PatronLinkState,
@@ -605,7 +605,7 @@ pub async fn post_linked_library_callback(
     match recorded {
         Ok(recorded) => {
             super::notify_clerk_links_changed();
-            crate::live::poke(bookclerk_library::control_plane::LiveTopic::Libraries);
+            crate::live::poke(bookclerk_control_plane::LiveTopic::Libraries);
             let origin = branch
                 .as_ref()
                 .map_or(link.origin.as_str(), |branch| branch.owner_origin.as_str());
@@ -750,7 +750,7 @@ pub(crate) async fn retire_patron_link(
     }
     forget_patron_link(store, &link.library_id, link.user_id, &link.created_at).await?;
     super::notify_clerk_links_changed();
-    crate::live::poke(bookclerk_library::control_plane::LiveTopic::Libraries);
+    crate::live::poke(bookclerk_control_plane::LiveTopic::Libraries);
     Ok(pending)
 }
 

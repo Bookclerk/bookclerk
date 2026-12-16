@@ -63,7 +63,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::Engine as _;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     load_library_row, load_node_credential, record_node_connected, record_node_left,
     JobClaimLimits, RemoteClaimSettings,
 };
@@ -377,10 +377,9 @@ async fn run(
     tracing::info!(node_id = %authed.node_id, ?peer, "branch node connected");
     // Uploads are received by this node; its own identity file names it
     // (the queue's process-wide id is the consumer's, not necessarily it).
-    let receiving_node_id =
-        bookclerk_library::control_plane::load_or_create_node_identity(&files_dir)
-            .map(|identity| identity.node_id)
-            .unwrap_or_default();
+    let receiving_node_id = bookclerk_control_plane::load_or_create_node_identity(&files_dir)
+        .map(|identity| identity.node_id)
+        .unwrap_or_default();
     let host = HostContext {
         node_id: authed.node_id.clone(),
         incarnation: authed.incarnation,

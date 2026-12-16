@@ -10,9 +10,9 @@ use sea_orm::{
 };
 
 use super::LibraryStore;
-use crate::control_plane::batch;
 use crate::entities::{storage_scan_generations, storage_scan_rows};
 use crate::error::{LibraryError, Result};
+use crate::store_support::batch;
 
 /// Fields for one idempotent scan-row insert.
 struct ScanInsert<'a> {

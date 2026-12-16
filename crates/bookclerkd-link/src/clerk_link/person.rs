@@ -1,10 +1,10 @@
 //! On a clerk: keeping the card's person's own state in step with the
 //! library (`docs/adr/person-state.md`).
 //!
-//! A card bound to a local user ([`bookclerk_library::control_plane::ClerkLink::person_user_id`], the Owner
+//! A card bound to a local user ([`bookclerk_control_plane::ClerkLink::person_user_id`], the Owner
 //! who signed in) exchanges that user's person records with the library
 //! over the clerk socket, on the person link `card:<library id>`
-//! ([`bookclerk_library::control_plane::clerk_card_person_link`]). A pass runs on each connection, on every
+//! ([`bookclerk_control_plane::clerk_card_person_link`]). A pass runs on each connection, on every
 //! `changed` frame naming the `person` topic, on each local commit to the
 //! person tables, and every [`PERSON_POLL`], at most once every
 //! [`PERSON_GAP`]. It:

@@ -486,14 +486,14 @@ async fn the_page_reads_stored_shelves_and_queues_what_is_stale() {
         .create_user(bookclerk_library::UserRole::Member, Some("Patron"), None)
         .await
         .unwrap();
-    bookclerk_library::control_plane::set_patron_scope(
+    bookclerk_control_plane::set_patron_scope(
         &library,
         patron.id,
-        Some(bookclerk_library::control_plane::PatronScope {
-            rules: vec![bookclerk_library::control_plane::ScopeRule {
-                field: bookclerk_library::control_plane::ScopeField::Genre,
+        Some(bookclerk_control_plane::PatronScope {
+            rules: vec![bookclerk_control_plane::ScopeRule {
+                field: bookclerk_control_plane::ScopeField::Genre,
                 value: "Fantasy".into(),
-                effect: bookclerk_library::control_plane::RuleEffect::Exclude,
+                effect: bookclerk_control_plane::RuleEffect::Exclude,
             }],
             explicit: Default::default(),
         }),

@@ -4,7 +4,7 @@
 //! runs that is bound to a plugin instance and declares crons, it finds the
 //! newest fire time at or before now and, when the schedule's cursor is
 //! behind it, claims that fire with
-//! [`bookclerk_library::control_plane::claim_cron_fire`]. The claim is a
+//! [`bookclerk_control_plane::claim_cron_fire`]. The claim is a
 //! compare-and-swap in the shared database, so when several nodes run the
 //! same instance exactly one of them admits the `plugin_scheduled` job; the
 //! job queue then routes it to a node that runs the instance.
@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::Instrument as _;
 
-use bookclerk_library::control_plane::{claim_cron_fire, ensure_cron_cursor, CronFireClaim};
+use bookclerk_control_plane::{claim_cron_fire, ensure_cron_cursor, CronFireClaim};
 use bookclerk_library::LibraryStore;
 use bookclerk_plugin_manifest::{CronSchedule, UnixMinute};
 use tokio::time::MissedTickBehavior;
@@ -196,7 +196,7 @@ pub fn spawn_cron_worker(state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bookclerk_library::control_plane::{create_plugin_instance, ConfigActor};
+    use bookclerk_control_plane::{create_plugin_instance, ConfigActor};
 
     /// In-memory store with one instance.
     async fn store_with_instance() -> (LibraryStore, String) {
@@ -282,11 +282,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(second, TickResult::Idle);
-        let cursor =
-            bookclerk_library::control_plane::load_cron_cursor(&store, &instance, cron.as_str())
-                .await
-                .unwrap()
-                .expect("cursor");
+        let cursor = bookclerk_control_plane::load_cron_cursor(&store, &instance, cron.as_str())
+            .await
+            .unwrap()
+            .expect("cursor");
         assert_eq!(cursor.last_fire_ms, at(90, 0));
     }
 
@@ -405,10 +404,9 @@ mod tests {
         let (state, _probe, _dir) = state_with_probe(store.clone(), &instance, &cron).await;
         let mut ticker = CronTicker::default();
         ticker.pass(&state).await;
-        let cursor =
-            bookclerk_library::control_plane::load_cron_cursor(&store, &instance, cron.as_str())
-                .await
-                .unwrap();
+        let cursor = bookclerk_control_plane::load_cron_cursor(&store, &instance, cron.as_str())
+            .await
+            .unwrap();
         assert!(cursor.is_some(), "the first pass seeds the cursor");
         assert_eq!(ticker.known.len(), 1);
     }

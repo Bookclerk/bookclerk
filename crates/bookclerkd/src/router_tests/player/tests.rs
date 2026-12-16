@@ -728,7 +728,7 @@ async fn play_sync_close_and_progress() {
 /// book's, and its progress route answers as for an unknown item.
 #[tokio::test]
 async fn progress_of_a_book_outside_the_scope_is_not_listed() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
     };
     let world = world().await;
@@ -1248,10 +1248,10 @@ async fn offline_sessions_batches_and_downloads() {
         .await
         .unwrap()
         .unwrap();
-    bookclerk_library::control_plane::set_member_control_overrides(
+    bookclerk_control_plane::set_member_control_overrides(
         &world.store,
         riley.id,
-        bookclerk_library::control_plane::ControlOverrides {
+        bookclerk_control_plane::ControlOverrides {
             download: Some(false),
             ..Default::default()
         },

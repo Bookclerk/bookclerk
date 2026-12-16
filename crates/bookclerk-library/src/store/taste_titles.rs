@@ -1343,7 +1343,7 @@ mod tests {
             // makes the next read a new one.
             assert!(store.taste_titles().await.unwrap().is_empty(), "{name}");
             store
-                .bump_live_topic(crate::control_plane::LiveTopic::Library)
+                .bump_live_topic(crate::store_support::LiveTopic::Library)
                 .await
                 .unwrap();
             let titles = store.taste_titles().await.unwrap();

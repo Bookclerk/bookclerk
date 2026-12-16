@@ -44,7 +44,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     forget_clerk_link, list_clerk_links, load_clerk_card, load_clerk_link, load_library_link,
     sign_out_clerk_link, ClerkLink, ClerkLinkState,
 };
@@ -436,7 +436,7 @@ async fn branch_to_replace(
     state: &Arc<AppState>,
     caller: UserCaller,
     library_id: &str,
-) -> Result<bookclerk_library::control_plane::LibraryLink, Response> {
+) -> Result<bookclerk_control_plane::LibraryLink, Response> {
     match caller {
         UserCaller::Operator => {}
         UserCaller::User { .. } => {
@@ -518,16 +518,16 @@ pub struct LeftBranch {
 async fn bind_card_person(
     store: &bookclerk_library::LibraryStore,
     preferred: Option<i64>,
-    link: &bookclerk_library::control_plane::ClerkLink,
+    link: &bookclerk_control_plane::ClerkLink,
 ) -> Option<i64> {
-    let person = match bookclerk_library::control_plane::branch_person(store, preferred).await {
+    let person = match bookclerk_control_plane::branch_person(store, preferred).await {
         Ok(person) => person?,
         Err(err) => {
             tracing::warn!(error = %err, "could not name who signed in to the library");
             return None;
         }
     };
-    match bookclerk_library::control_plane::set_clerk_link_person(
+    match bookclerk_control_plane::set_clerk_link_person(
         store,
         &link.library_id,
         &link.created_at,
@@ -667,7 +667,7 @@ pub async fn post_clerk_callback(
     match finished {
         Ok((link, left_branch)) => {
             super::notify_clerk_links_changed();
-            crate::live::poke(bookclerk_library::control_plane::LiveTopic::Libraries);
+            crate::live::poke(bookclerk_control_plane::LiveTopic::Libraries);
             Json(ClerkSignedIn {
                 card: clerk_link_json(&link),
                 left_branch,
@@ -765,7 +765,7 @@ pub(crate) async fn end_session_at_library(
     library_id: &str,
     origin: &str,
     spki_pin: Option<&str>,
-    card: &bookclerk_library::control_plane::LibraryCard,
+    card: &bookclerk_control_plane::LibraryCard,
 ) -> bool {
     bookclerk_node_client::end_clerk_session(library_id, origin, spki_pin, card).await
 }
@@ -792,7 +792,7 @@ pub(crate) async fn retire_card(
         Err(err) => Err(err),
     };
     super::notify_clerk_links_changed();
-    crate::live::poke(bookclerk_library::control_plane::LiveTopic::Libraries);
+    crate::live::poke(bookclerk_control_plane::LiveTopic::Libraries);
     signed_out.map(|_| library_signed_out)
 }
 

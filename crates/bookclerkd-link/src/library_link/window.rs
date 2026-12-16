@@ -16,7 +16,7 @@
 
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     clear_window_books, discard_window_read, finish_window_read, load_library_link,
     record_window_page, window_read_stamp,
 };
@@ -178,7 +178,7 @@ impl WindowReader {
                         return Ok(WindowRead::Superseded);
                     }
                     if stored > 0 || dropped > 0 {
-                        crate::live::poke(bookclerk_library::control_plane::LiveTopic::Libraries);
+                        crate::live::poke(bookclerk_control_plane::LiveTopic::Libraries);
                     }
                     return Ok(WindowRead::Read { stored, dropped });
                 }

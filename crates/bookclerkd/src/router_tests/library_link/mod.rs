@@ -9,7 +9,7 @@ pub(crate) use bookclerkd_link::library_link::*;
 use self::remote_bindings::{host_job_bindings, RemoteCatalog};
 use crate::api::AppState;
 use crate::job_handler::{JobCommand, JobExecCtx, JobTransport};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     acquire_lease, current_process_incarnation, leave_library_link, list_library_links,
     load_library_link, load_library_link_keys, load_or_create_node_identity,
     mark_library_link_revoked, release_lease, remote_job_fence, renew_lease, LibraryLease,

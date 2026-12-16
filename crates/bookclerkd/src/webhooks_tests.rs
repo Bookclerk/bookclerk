@@ -62,9 +62,7 @@ mod route {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use bookclerk_config::{Config, WebhooksExposure};
-    use bookclerk_library::control_plane::{
-        bootstrap_control_plane, webhook_url_token, PluginInstanceId,
-    };
+    use bookclerk_control_plane::{bootstrap_control_plane, webhook_url_token, PluginInstanceId};
     use tower::ServiceExt;
 
     use crate::api::AppState;

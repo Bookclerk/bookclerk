@@ -628,7 +628,13 @@ class ScenarioTests(unittest.TestCase):
         self.assertIn("db_guest", guest.params("postgres")["steps"])
         self.assertIn("binding_schema", guest.params("postgres")["steps"])
         lib = plan("crates/bookclerk-library/src/store.rs")
-        self.assertTrue({"library_queue", "library_totp", "library_vectors"} <= set(lib.params("postgres")["steps"]))
+        self.assertTrue(
+            {"library_queue", "control_plane_queue", "library_totp", "library_vectors"}
+            <= set(lib.params("postgres")["steps"])
+        )
+        control_plane = plan("crates/bookclerk-control-plane/src/identity.rs")
+        self.assertIn("control_plane_queue", control_plane.params("postgres")["steps"])
+        self.assertNotIn("library_totp", control_plane.params("postgres")["steps"])
         self.assertNotIn("binding_schema", lib.params("postgres")["steps"])
         pg = plan("crates/bookclerk-plugins/optional/database-postgres/src/main.rs")
         self.assertEqual(
@@ -1651,7 +1657,7 @@ class WindowsClusterTests(unittest.TestCase):
                             "cargo",
                             "test",
                             "-p",
-                            "bookclerk-library",
+                            "bookclerk-control-plane",
                             "--lib",
                             "node_identity_is_stable_and_distinct",
                             "--",
@@ -1661,7 +1667,7 @@ class WindowsClusterTests(unittest.TestCase):
                             "cargo",
                             "test",
                             "-p",
-                            "bookclerk-library",
+                            "bookclerk-control-plane",
                             "--lib",
                             "restart_keeps_node_id_and_distinct_nodes_stay_distinct",
                             "--",
@@ -1671,7 +1677,7 @@ class WindowsClusterTests(unittest.TestCase):
                             "cargo",
                             "test",
                             "-p",
-                            "bookclerk-library",
+                            "bookclerk-control-plane",
                             "--lib",
                             "copied_identity_rejects_a_different_library",
                             "--",

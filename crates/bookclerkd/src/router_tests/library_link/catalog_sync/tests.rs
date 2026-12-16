@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     accept_catalog_batch, begin_catalog, join_cycle, library_ancestry, list_branch_titles,
     load_library_link_keys, load_library_row, load_node, record_node_left,
     remove_detached_branch_titles, set_library_link_sharing, CatalogAccept, CatalogBegin,
@@ -562,7 +562,7 @@ async fn a_tree_of_libraries_shares_books_one_hop_at_a_time() {
     assert!(record_node_left(&b, &c_link.remote_node_id).await.unwrap());
     assert!(!shares(&b, "c1").await);
     assert!(
-        bookclerk_library::control_plane::forwardable_branch_title_keys_page(&b, None, 256)
+        bookclerk_control_plane::forwardable_branch_title_keys_page(&b, None, 256)
             .await
             .unwrap()
             .iter()

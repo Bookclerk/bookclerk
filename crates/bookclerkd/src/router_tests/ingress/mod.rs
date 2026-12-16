@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use axum::body::{Body, HttpBody};
 use axum::extract::connect_info::ConnectInfo;
 use axum::http::{header, HeaderName, HeaderValue, Method, Request, Response, StatusCode};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     ingress_settings, record_started, ConfigActor, IngressExposure, IngressSettings, OriginReport,
     PluginInstanceId,
 };

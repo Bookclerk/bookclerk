@@ -11,7 +11,7 @@ pub struct Model {
     /// The Administrator (`users.id`).
     #[sea_orm(primary_key, auto_increment = false)]
     pub user_id: i64,
-    /// The overrides as JSON (`crate::control_plane::AdminControlOverrides`,
+    /// The overrides as JSON (`bookclerk_control_plane::AdminControlOverrides`,
     /// schema version 1): only the switches that differ from the default.
     pub controls_json: String,
     /// RFC 3339 time the overrides were last set.

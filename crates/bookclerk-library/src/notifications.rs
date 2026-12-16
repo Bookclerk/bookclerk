@@ -362,7 +362,7 @@ struct SettingsBody {
 
 impl<'de> Deserialize<'de> for AccountMailSettingsRequest {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        crate::control_plane::from_object(d, "a JSON object").map(Self)
+        crate::store_support::json::from_object(d, "a JSON object").map(Self)
     }
 }
 
@@ -409,7 +409,7 @@ pub struct VerifyEmailRequest(VerifyBody);
 
 impl<'de> Deserialize<'de> for VerifyEmailRequest {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        crate::control_plane::from_object(d, "a JSON object").map(Self)
+        crate::store_support::json::from_object(d, "a JSON object").map(Self)
     }
 }
 
@@ -547,7 +547,7 @@ struct AskBody {
 
 impl<'de> Deserialize<'de> for PasswordResetAsk {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        crate::control_plane::from_object(d, "a JSON object").map(Self)
+        crate::store_support::json::from_object(d, "a JSON object").map(Self)
     }
 }
 
@@ -593,7 +593,7 @@ impl std::fmt::Debug for PasswordResetLink {
 
 impl<'de> Deserialize<'de> for PasswordResetLink {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        crate::control_plane::from_object(d, "a JSON object").map(Self)
+        crate::store_support::json::from_object(d, "a JSON object").map(Self)
     }
 }
 
@@ -703,7 +703,7 @@ impl std::fmt::Debug for PasswordResetFinish {
 
 impl<'de> Deserialize<'de> for PasswordResetFinish {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        crate::control_plane::from_object(d, "a JSON object").map(Self)
+        crate::store_support::json::from_object(d, "a JSON object").map(Self)
     }
 }
 
@@ -856,7 +856,7 @@ impl std::fmt::Debug for PasswordResetRecovery {
 
 impl<'de> Deserialize<'de> for PasswordResetRecovery {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        crate::control_plane::from_object(d, "a JSON object").map(Self)
+        crate::store_support::json::from_object(d, "a JSON object").map(Self)
     }
 }
 
@@ -919,7 +919,7 @@ impl std::fmt::Debug for RecoveryCancelLink {
 
 impl<'de> Deserialize<'de> for RecoveryCancelLink {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        crate::control_plane::from_object(d, "a JSON object").map(Self)
+        crate::store_support::json::from_object(d, "a JSON object").map(Self)
     }
 }
 
@@ -1011,7 +1011,7 @@ impl std::fmt::Debug for RecoveryPolicyRequest {
 
 impl<'de> Deserialize<'de> for RecoveryPolicyRequest {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        crate::control_plane::from_object(d, "a JSON object").map(Self)
+        crate::store_support::json::from_object(d, "a JSON object").map(Self)
     }
 }
 

@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use bookclerk_config::DatabasePluginKind;
 use bookclerk_config::NodeApiMode;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     accounts_to_carry_where, authorized_enrollment_link, branch_title_counts, check_redeem_request,
     enrollment_link_brings_accounts, library_ancestry, list_nodes, load_branch_enrollment,
     load_library_row, load_node_credential, member_accounts, record_accounts_sent,

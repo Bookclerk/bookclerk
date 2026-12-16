@@ -13,7 +13,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_library_links, list_remote_plugin_consents, load_library_link, revoke_remote_plugin,
     LibraryLink, RemoteApprover, RemotePluginConsent,
 };

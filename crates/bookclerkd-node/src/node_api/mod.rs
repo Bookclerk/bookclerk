@@ -69,7 +69,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     list_enrollment_links, load_branch_enrollment, mint_enrollment_link, redeem_enrollment_link,
     revoke_enrollment_link, revoke_node_credential, set_branch_enrollment_enabled,
     verify_library_owner, ConfigActor, EnrollmentActor, EnrollmentLink, EnrollmentSecret,
@@ -323,10 +323,10 @@ pub async fn post_node_invite(
     // An Owner can turn off inviting branches for one Administrator; their
     // nodes keep running. The switch is read for the caller, who mints.
     if let UserCaller::User { user_id } = caller {
-        match bookclerk_library::control_plane::administrator_switch_allows(
+        match bookclerk_control_plane::administrator_switch_allows(
             &library,
             user_id,
-            bookclerk_library::control_plane::AdminControl::InviteBranches,
+            bookclerk_control_plane::AdminControl::InviteBranches,
         )
         .await
         {
@@ -763,7 +763,7 @@ pub async fn post_enroll(State(state): State<Arc<AppState>>, request: Request) -
 /// not redeem, 400 for malformed keys.
 #[doc(hidden)]
 pub fn redeem_answer(
-    result: bookclerk_library::Result<bookclerk_library::control_plane::EnrolledNode>,
+    result: bookclerk_library::Result<bookclerk_control_plane::EnrolledNode>,
 ) -> Response {
     match result {
         Ok(enrolled) => Json(EnrolledNodeView {

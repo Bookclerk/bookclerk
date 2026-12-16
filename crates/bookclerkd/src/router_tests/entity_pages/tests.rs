@@ -115,7 +115,7 @@ fn names(list: &serde_json::Value) -> Vec<String> {
 
 #[tokio::test]
 async fn pages_show_held_books_then_store_cards_and_respect_a_scope() {
-    use bookclerk_library::control_plane::{
+    use bookclerk_control_plane::{
         set_patron_scope, PatronScope, RuleEffect, ScopeField, ScopeRule,
     };
     let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-pages").await;

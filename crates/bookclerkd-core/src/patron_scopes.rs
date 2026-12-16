@@ -3,7 +3,7 @@
 //! per patron and as the library's default (see
 //! `docs/adr/patron-scopes.md`).
 //!
-//! The scope and the controls live in `bookclerk_library::control_plane`;
+//! The scope and the controls live in `bookclerk_control_plane`;
 //! the library pages apply the scope (see `library_works`), and each
 //! guarded route checks its control.
 
@@ -12,8 +12,8 @@ use std::sync::Arc;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use bookclerk_library::control_plane::AdminControl;
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::AdminControl;
+use bookclerk_control_plane::{
     assigned_member_controls, assigned_patron_scope, change_default_member_controls,
     change_member_control_overrides_for, default_member_controls, load_default_patron_scope,
     replace_default_patron_scope, replace_patron_scope, role_follows_default_controls,
@@ -632,9 +632,7 @@ async fn caller_allowed(
         }
     };
     let allowed = match user_id {
-        Some(user_id) => {
-            bookclerk_library::control_plane::user_may(&library, user_id, control).await
-        }
+        Some(user_id) => bookclerk_control_plane::user_may(&library, user_id, control).await,
         None => default_member_controls(&library)
             .await
             .map(|controls| controls.allows(control)),

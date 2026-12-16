@@ -34,9 +34,9 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use super::library_model::find_chunked_paged;
 use super::write_batches::WriteBatches;
 use super::{now_str, LibraryStore};
-use crate::control_plane::{batch, bump_if_any, LiveTopic};
 use crate::entities::{work_text_parts, works};
 use crate::error::{LibraryError, Result};
+use crate::store_support::{batch, bump_if_any, LiveTopic};
 
 /// Room a work row takes in a reply beside its text columns: the reply's
 /// framing and the column names.
@@ -440,7 +440,7 @@ impl LibraryStore {
     /// reply; the rest in pieces under a new version.
     fn place_work_texts(&self, row: &works::Model, texts: &WorkTexts) -> Placed {
         let caps = self.db_capabilities();
-        let piece = crate::control_plane::chunk_bytes(caps);
+        let piece = crate::store_support::chunk_bytes(caps);
         // The other columns, the version a pieced row names and its new
         // `updated_at` (64 bytes each at most), and the reply's framing.
         let fixed = [
@@ -514,7 +514,7 @@ impl LibraryStore {
         let mut inserts = Vec::new();
         for field in pieced {
             let text = texts.field(field).as_deref().unwrap_or_default();
-            let cut = crate::control_plane::cut_text(text, piece);
+            let cut = crate::store_support::json::cut(text, piece);
             let parts = i64::try_from(cut.len()).unwrap_or(i64::MAX);
             for (seq, body) in (0_i64..).zip(cut) {
                 inserts.push(batch::exec(
@@ -676,7 +676,7 @@ mod tests {
         for profile in Profile::ALL {
             let name = format!("{profile:?}");
             let (store, work_id) = one_work(profile).await;
-            let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+            let piece = crate::store_support::chunk_bytes(store.db_capabilities());
             let description = long_text(piece.saturating_mul(3).min(12_000));
             let subjects = long_text(piece.min(900));
             let categories = String::from("Science Fiction");
@@ -756,7 +756,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_over_a_changed_row_drops_what_it_staged() {
         let (store, work_id) = one_work(Profile::Minimum).await;
-        let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+        let piece = crate::store_support::chunk_bytes(store.db_capabilities());
         let stale = uncapped(works::Entity::find_by_id(work_id.clone()).one(store.db()))
             .await
             .unwrap()
@@ -794,7 +794,7 @@ mod tests {
     #[tokio::test]
     async fn long_categories_are_stored_in_pieces_and_read_back() {
         let (store, work_id) = one_work(Profile::Minimum).await;
-        let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+        let piece = crate::store_support::chunk_bytes(store.db_capabilities());
         let categories = long_text(piece * 2);
         store
             .set_work_enrichment(
@@ -816,7 +816,7 @@ mod tests {
     #[tokio::test]
     async fn a_row_read_before_its_texts_were_replaced_is_read_again() {
         let (store, work_id) = one_work(Profile::Minimum).await;
-        let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+        let piece = crate::store_support::chunk_bytes(store.db_capabilities());
         let enrich = |description: String| WorkEnrichment {
             description: Some(description),
             ..WorkEnrichment::default()
@@ -844,7 +844,7 @@ mod tests {
     #[tokio::test]
     async fn a_work_removed_while_its_texts_were_read_is_refused() {
         let (store, work_id) = one_work(Profile::Minimum).await;
-        let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+        let piece = crate::store_support::chunk_bytes(store.db_capabilities());
         store
             .set_work_enrichment(
                 &work_id,
@@ -920,7 +920,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+        let piece = crate::store_support::chunk_bytes(store.db_capabilities());
         // The first staging batch is applied but its reply is lost.
         kit.lose_next_replies(1);
         let err = store
@@ -944,7 +944,7 @@ mod tests {
         for profile in Profile::ALL {
             let name = format!("{profile:?}");
             let (store, work_id) = one_work(profile).await;
-            let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+            let piece = crate::store_support::chunk_bytes(store.db_capabilities());
             // Each text fits one cell as stored but takes twice its bytes,
             // or more, once a reply escapes it.
             let escaped = |fill: &str| {
@@ -1034,7 +1034,7 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap();
-                let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+                let piece = crate::store_support::chunk_bytes(store.db_capabilities());
                 let description = long_text(piece.saturating_mul(3).min(12_000));
                 // Staging succeeds; only the batch that names the pieces
                 // fails, before it applies or with its reply lost.
@@ -1096,7 +1096,7 @@ mod tests {
         use sea_orm::{ActiveModelTrait, ActiveValue::Set};
 
         let (store, work_id) = one_work(Profile::Minimum).await;
-        let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+        let piece = crate::store_support::chunk_bytes(store.db_capabilities());
         let stale = uncapped(works::Entity::find_by_id(work_id.clone()).one(store.db()))
             .await
             .unwrap()
@@ -1142,7 +1142,7 @@ mod tests {
     #[tokio::test]
     async fn the_same_work_twice_is_completed_twice() {
         let (store, work_id) = one_work(Profile::Minimum).await;
-        let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+        let piece = crate::store_support::chunk_bytes(store.db_capabilities());
         let description = long_text(piece * 2);
         store
             .set_work_enrichment(
@@ -1174,7 +1174,7 @@ mod tests {
     #[tokio::test]
     async fn a_work_missing_a_piece_is_read_again_then_refused() {
         let (store, work_id) = one_work(Profile::Minimum).await;
-        let piece = crate::control_plane::chunk_bytes(store.db_capabilities());
+        let piece = crate::store_support::chunk_bytes(store.db_capabilities());
         store
             .set_work_enrichment(
                 &work_id,

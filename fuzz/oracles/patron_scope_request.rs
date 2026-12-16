@@ -35,7 +35,7 @@
 
 use std::collections::BTreeSet;
 
-use bookclerk_library::control_plane::{
+use bookclerk_library::config_documents::{
     parse_default_scope_request, parse_user_scope_request, ExplicitContent, PatronScope,
     RuleEffect, ScopeField,
 };

@@ -18,10 +18,10 @@ use axum::extract::{FromRequestParts as _, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use bookclerk_library::commit_signal::{self, CommitTopic};
-use bookclerk_library::control_plane::{
+use bookclerk_control_plane::{
     changed_topics, person_books_page, CopyListing, LiveTopic, OpenedCopy,
 };
+use bookclerk_library::commit_signal::{self, CommitTopic};
 use bookclerk_node_proto::{
     parse_clerk_frame, ClerkFrame, ClerkScope, ClerkSocketError, ClerkTopic, LibraryFrame,
     CLERK_CONNECT_PATH, CLERK_SUBPROTOCOL, MAX_CLERK_FRAME_BYTES,

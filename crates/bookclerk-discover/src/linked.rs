@@ -200,7 +200,7 @@ pub async fn linked_feed_for(
     labels: &HashMap<String, String>,
 ) -> Result<LinkedFeed> {
     let subject = DiscoverSubject::User(user_id);
-    let scope = bookclerk_library::control_plane::work_scope_for_subject(library, &subject).await?;
+    let scope = bookclerk_control_plane::work_scope_for_subject(library, &subject).await?;
     let Some(stored) = stored_subject_feed(
         library,
         &subject,

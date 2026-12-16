@@ -47,9 +47,9 @@ async fn enroll_redeems_over_loopback_and_refuses_plain_lan() {
         .create_user(bookclerk_library::UserRole::Member, Some("Riley"), None)
         .await
         .unwrap();
-    let minted = bookclerk_library::control_plane::mint_enrollment_link(
+    let minted = bookclerk_control_plane::mint_enrollment_link(
         &store,
-        &bookclerk_library::control_plane::EnrollmentActor::User { user_id: member.id },
+        &bookclerk_control_plane::EnrollmentActor::User { user_id: member.id },
         member.id,
         "",
         None,
@@ -86,13 +86,10 @@ async fn enroll_redeems_over_loopback_and_refuses_plain_lan() {
     let (status, enrolled) = send(&local, "POST", "/api/node/v1/enroll", body.clone()).await;
     assert_eq!(status, StatusCode::OK, "{enrolled}");
     let node_id = enrolled["node_id"].as_str().unwrap();
-    let node = bookclerk_library::control_plane::load_node(&store, node_id)
+    let node = bookclerk_control_plane::load_node(&store, node_id)
         .await
         .unwrap();
-    assert_eq!(
-        node.kind,
-        bookclerk_library::control_plane::NodeKind::Branch
-    );
+    assert_eq!(node.kind, bookclerk_control_plane::NodeKind::Branch);
     assert_eq!(node.owner_user_id, Some(member.id));
 
     // Single use: different keys are refused with one generic answer.
@@ -331,9 +328,9 @@ async fn a_user_revokes_only_the_hosts_they_own() {
         .create_user(bookclerk_library::UserRole::Member, Some("Sam"), None)
         .await
         .unwrap();
-    let minted = bookclerk_library::control_plane::mint_enrollment_link(
+    let minted = bookclerk_control_plane::mint_enrollment_link(
         &store,
-        &bookclerk_library::control_plane::EnrollmentActor::User { user_id: member.id },
+        &bookclerk_control_plane::EnrollmentActor::User { user_id: member.id },
         member.id,
         "",
         None,

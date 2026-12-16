@@ -3410,7 +3410,7 @@ async fn node_routes_admit_operators_administrators_and_node_owners_only() {
         .await
         .unwrap();
     let files = tempfile::tempdir().unwrap();
-    let node_id = bookclerk_library::control_plane::bootstrap_control_plane(
+    let node_id = bookclerk_control_plane::bootstrap_control_plane(
         &library,
         files.path(),
         &files.path().join("cache"),
@@ -3421,9 +3421,9 @@ async fn node_routes_admit_operators_administrators_and_node_owners_only() {
     .unwrap()
     .node
     .node_id;
-    bookclerk_library::control_plane::set_node_owner(
+    bookclerk_control_plane::set_node_owner(
         &library,
-        &bookclerk_library::control_plane::ConfigActor::Operator {
+        &bookclerk_control_plane::ConfigActor::Operator {
             id: "operator".into(),
         },
         &node_id,

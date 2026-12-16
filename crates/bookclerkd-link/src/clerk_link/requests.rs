@@ -23,7 +23,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use bookclerk_library::control_plane::{is_valid_node_id, load_clerk_card, load_clerk_link};
+use bookclerk_control_plane::{is_valid_node_id, load_clerk_card, load_clerk_link};
 use bookclerk_node_client::OwnerEndpoint;
 use bookclerk_node_proto::{is_work_ref, CLERK_AUTH_SCHEME};
 use serde::{Deserialize, Serialize};
