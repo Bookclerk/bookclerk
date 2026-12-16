@@ -509,9 +509,21 @@ class TransferTests(unittest.TestCase):
                 lines.append(stdout.getvalue())
                 if not actionable:
                     self.assertEqual(out.read_text(), "id=\nurl=\n")
+            # --private-out keeps them out of $GITHUB_OUTPUT.
+            private = Path(tmp, "private.txt")
+            out.write_text("")
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(out)}),
+                mock.patch.object(sr, "collector_origin", return_value=self.origin),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                args = ["upload", "--kind", "fuzz-triage", "--dir", str(src), "--private-out", str(private)]
+                self.assertEqual(sr.main(args), 0)
+            self.assertEqual(out.read_text(), "")
+            self.assertIn(f"url={self.origin}/sealed/", private.read_text())
             self.assertEqual(lines[0], lines[1])
             self.assertNotIn("5e4d3c2b", lines[0])
-            self.assertEqual(_Stand.metas, ['{"actionable":true}', '{"actionable":false}'])
+            self.assertEqual(_Stand.metas, ['{"actionable":true}', '{"actionable":false}', None])
             with self.assertRaisesRegex(sr.ReportError, "unreadable"):
                 sr.upload(self.origin, "fuzz-triage", src, '{"actionable":true,"garbled":1}')
 

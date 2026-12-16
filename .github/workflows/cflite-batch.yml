@@ -199,7 +199,11 @@ jobs:
           set -euo pipefail
           meta="$RUNNER_TEMP/fuzz-triage-meta.json"
           python3 scripts/fuzz-crash-triage.py meta --triage "$RUNNER_TEMP/fuzz-triage" --out "$meta"
-          python3 scripts/sealed_report.py upload --kind fuzz-triage --dir "$RUNNER_TEMP/fuzz-triage" --meta "$meta"
+          # The URL is empty when the report was not kept, so it stays in a
+          # private file: a step output shown in a later step's env would
+          # tell the public log whether a crash reproduced.
+          python3 scripts/sealed_report.py upload --kind fuzz-triage --dir "$RUNNER_TEMP/fuzz-triage" \
+            --meta "$meta" --private-out "$RUNNER_TEMP/fuzz-triage-report.txt"
 
       # Filing only from main: a manual run on another branch still
       # reproduces and seals, which is how a change here is tried out.
@@ -221,10 +225,14 @@ jobs:
         if: steps.find.outputs.found == 'true' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-          REPORT_URL: ${{ steps.seal.outputs.url }}
         run: |
+          set -euo pipefail
+          report_url=""
+          if [ -f "$RUNNER_TEMP/fuzz-triage-report.txt" ]; then
+            report_url="$(sed -n 's/^url=//p' "$RUNNER_TEMP/fuzz-triage-report.txt")"
+          fi
           python3 scripts/fuzz-crash-triage.py file \
-            --triage "$RUNNER_TEMP/fuzz-triage" --report-url "$REPORT_URL"
+            --triage "$RUNNER_TEMP/fuzz-triage" --report-url "$report_url"
 
   prune:
     name: prune corpus

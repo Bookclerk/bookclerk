@@ -12,7 +12,7 @@ dashboard (docs/adr/sealed-ci-reports.md).
 
 Usage::
 
-    sealed_report.py upload --kind fuzz-crashes --dir <dir> [--meta <file>]
+    sealed_report.py upload --kind fuzz-crashes --dir <dir> [--meta <file>] [--private-out <file>]
     sealed_report.py download --id <report id> --out <dir>
 
 ``--meta`` names a JSON file the job wrote about the report: whether a
@@ -22,7 +22,10 @@ collector keeps only actionable reports (docs/adr/sealed-report-lifetimes.md).
 The job log is public, so ``upload`` prints the same line whether or not the
 report was kept, and never its ID. It writes ``id=`` and ``url=`` (the
 maintainers' download page) to ``$GITHUB_OUTPUT``, both empty when the
-report was not kept. ``download`` works only for a report the same workflow
+report was not kept. Whether they are empty says whether the report was
+kept, so a job that would pass them on to a later step (where a step
+``env:`` shows them in the public log) writes them with ``--private-out``
+to a file under ``$RUNNER_TEMP`` instead. ``download`` works only for a report the same workflow
 run uploaded. The collector's address comes from ``DOMAIN``
 (``https://diagnostics.<DOMAIN>``) or else ``DIAGNOSTICS_COLLECTOR_BASE_URL``.
 
@@ -483,6 +486,11 @@ def main(argv: list[str] | None = None) -> int:
     up.add_argument("--kind", required=True, choices=KINDS)
     up.add_argument("--dir", required=True, type=Path)
     up.add_argument("--meta", type=Path, help="JSON file: actionable, retires, and crash signatures")
+    up.add_argument(
+        "--private-out",
+        type=Path,
+        help="write id= and url= to this file instead of $GITHUB_OUTPUT (they say whether it was kept)",
+    )
     down = sub.add_parser("download", help="read back a report from this run")
     down.add_argument("--id", required=True)
     down.add_argument("--out", required=True, type=Path)
@@ -496,7 +504,7 @@ def main(argv: list[str] | None = None) -> int:
             ident, url = upload(origin, args.kind, args.dir, meta)
             # The same line whether or not it was kept: the log is public.
             print(f"{args.kind} report sent")
-            output = os.environ.get("GITHUB_OUTPUT")
+            output = args.private_out or os.environ.get("GITHUB_OUTPUT")
             if output:
                 with open(output, "a", encoding="utf-8") as fh:
                     fh.write(f"id={ident}\nurl={url}\n")

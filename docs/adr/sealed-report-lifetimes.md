@@ -64,7 +64,9 @@ it against the daily cap and still retires the reports it replaces
 ### 2. Public logs say the same thing whatever was found
 
 The upload step prints the same line whether the report was kept, and
-never its ID. The OSV `file` step, and the fuzz `reproduce` and `file`
+never its ID. Its ID and URL, empty when it was not kept, pass to the
+filing step in a private file under `$RUNNER_TEMP`, never through a step's
+`env:`, which the log shows. The OSV `file` step, and the fuzz `reproduce` and `file`
 steps, print fixed lines instead of counts; their counts go to the sealed
 logs. Every fuzz finding, a failed test oracle included, is filed as a
 private draft advisory. The oracle guards an untrusted-input boundary, so
