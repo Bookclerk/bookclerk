@@ -289,6 +289,7 @@ GET /api/portal/sources Public -
 POST /api/portal/sources/{id}/login Public -
 POST /api/portal/sources/{id}/oauth/start Public -
 POST /api/portal/sources/{source}/connections/{account_id}/pace Public -
+POST /api/portal/sources/{source}/connections/{account_id}/personal-sync Public -
 POST /api/portal/sources/{source}/connections/{account_id}/revoke Public -
 GET /api/preferences OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
 PATCH /api/preferences OperatorOrPortal admit_clerk_token > require_operator_or_portal_auth
