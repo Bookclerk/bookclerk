@@ -570,6 +570,60 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
         assert_eq!(after.local.ratings.changed_at_ms, times.ratings, "{name}");
         assert_eq!(after.local.review.changed_at_ms, times.review, "{name}");
 
+        // Listening on moves the position and dates it now; a report at
+        // the same place keeps the date.
+        let session = store
+            .open_playback_session(super::super::playback::NewPlaybackSession {
+                user_id: user,
+                edition_id: &after.edition_id,
+                serving_node_id: "node-1",
+                destination: "local",
+                files_digest: "digest",
+                client_kind: crate::PlayerKind::Web,
+                client_name: "Web",
+            })
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let report = |position: u64| super::super::playback::PlaybackSync {
+            position: PlaybackMs::new(position).unwrap(),
+            listened: PlaybackMs::new(1_000).unwrap(),
+            duration: None,
+            close: false,
+        };
+        let opened = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            opened[0].local.position.changed_at_ms, times.position,
+            "{name}: opening goes on from the pulled position"
+        );
+        store
+            .sync_playback_session(&session, None, &report(600_000))
+            .await
+            .unwrap();
+        let same = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            same[0].local.position.changed_at_ms, times.position,
+            "{name}"
+        );
+        store
+            .sync_playback_session(&session, None, &report(660_000))
+            .await
+            .unwrap();
+        let moved = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        assert_eq!(moved[0].local.position.value, Some(660_000), "{name}");
+        assert!(
+            moved[0].local.position.changed_at_ms > times.position + 55 * 60_000,
+            "{name}"
+        );
+
         // The patron's own edit is dated now again.
         store
             .write_user_review(

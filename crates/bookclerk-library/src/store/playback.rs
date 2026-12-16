@@ -926,9 +926,12 @@ impl LibraryStore {
             batch::exec(
                 "UPDATE playback_progress SET \
                  position_ms = CASE WHEN is_finished = 1 THEN 0 ELSE position_ms END, \
+                 position_changed_at = CASE WHEN is_finished = 1 AND position_ms <> 0 \
+                 THEN ? ELSE position_changed_at END, \
                  is_finished = 0, updated_at = ? \
                  WHERE user_id = ? AND edition_id = ?",
                 vec![
+                    batch::text(&now),
                     batch::text(&now),
                     batch::int(new.user_id),
                     batch::text(new.edition_id),
@@ -1035,6 +1038,8 @@ impl LibraryStore {
         progress_binds.extend(reaches_binds.iter().cloned());
         progress_binds.extend([
             batch::text(&now),
+            batch::int(sync.position.stored()),
+            batch::text(&now),
             batch::text(&now),
             batch::int(session.user_id),
             batch::text(&session.edition_id),
@@ -1090,6 +1095,8 @@ impl LibraryStore {
                      duration_ms = COALESCE(?, duration_ms), \
                      is_finished = CASE WHEN {finishes} THEN 1 ELSE is_finished END, \
                      finished_at = CASE WHEN {finishes} THEN ? ELSE finished_at END, \
+                     position_changed_at = CASE WHEN position_ms = ? \
+                     THEN position_changed_at ELSE ? END, \
                      updated_at = ? \
                      WHERE user_id = ? AND edition_id = ? AND {open_session}"
                 ),
