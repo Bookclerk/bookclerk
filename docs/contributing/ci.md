@@ -707,7 +707,8 @@ paths):
 | `tools/link/**` | The sign-in relay Worker's tests (`link_test`) |
 | Markdown, TypeScript, JavaScript, JSON, YAML or CSS anywhere (not lockfiles) | Formatting and Markdown lint (`lint`), on top of whatever else the file selects |
 | `.prettierrc.json`, `.prettierignore`, `.markdownlint-cli2.jsonc`, `tools/lint/**` | Only `lint` |
-| Root `Cargo.toml` or `Cargo.lock`, the toolchain, `.cargo/`, workflows, the planner, `fuzz/Cargo.*`, unknown paths, planner errors | **Full suite** |
+| Root `Cargo.toml` or `Cargo.lock` changes confined to workspace members (see below) | The members whose entries changed, as if their own manifests changed |
+| Any other root `Cargo.toml` or `Cargo.lock` change, the toolchain, `.cargo/`, workflows, the planner, `fuzz/Cargo.*`, unknown paths, planner errors | **Full suite** |
 | `fuzz/corpus/<target>/**`, `fuzz/oracles/<target>.rs` | The owning crate's tests |
 | `fuzz/fuzz_targets/**`, `fuzz/dictionaries/**` | Nothing here |
 | `packaging/docker/**`, `.dockerignore` | Nothing here |
@@ -744,8 +745,22 @@ and the guest inventory are available; an unavailable diff is the usual
 case. If those inputs are missing, `ci-exec.py resolve` fails instead of
 publishing a plan with empty prerequisites.
 
-`Cargo.lock` stays a full-suite trigger for now. Precision for dependency
-updates can follow.
+On a pull request the planner reads the root `Cargo.lock` and `Cargo.toml`
+at the merge base and at the head, and selects members instead of the full
+suite when a change reaches nothing outside the workspace:
+
+- **`Cargo.lock`**: only entries without a `source` (workspace members)
+  changed, for example a new path-dependency edge or a new crate. Any
+  registry or git package added, removed or bumped, or a lockfile format
+  change, stays a full suite.
+- **Root `Cargo.toml`**: only `[workspace] members` gained entries, or
+  `[workspace.dependencies]` entries that are path dependencies on members
+  changed. A removed member, a registry or git dependency, profiles, lints,
+  patches, the resolver or any other key stays a full suite.
+
+The members found are compiled-affected like any changed package, so their
+consumers run too. A plan from `--paths` has no contents to compare and
+stays a full suite, and the merge queue always runs the full suite.
 
 ### Stage 2: prerequisites
 
