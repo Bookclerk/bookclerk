@@ -1162,3 +1162,24 @@ async fn browser_sign_in_pages_are_served_by_token() {
     }
     panic!("the sign-in path still answers after the sign-in ended");
 }
+
+/// A key failure answers exactly as the library error it converts to: an
+/// invalid nonce is a 400 with the same text, through either error type.
+#[test]
+fn key_errors_answer_like_their_library_error() {
+    let message = "a claim redeem nonce is 64 hex digits";
+    let portal = super::PortalError::from(bookclerk_library::KeyError::Invalid(message.into()));
+    assert_eq!(portal.status, StatusCode::BAD_REQUEST);
+    assert_eq!(portal.message, message);
+
+    let integration =
+        crate::error::IntegrationError::from(bookclerk_library::KeyError::Invalid(message.into()));
+    assert!(matches!(
+        &integration,
+        crate::error::IntegrationError::Library(bookclerk_library::LibraryError::Invalid(m))
+            if m == message
+    ));
+    let portal = super::PortalError::from(integration);
+    assert_eq!(portal.status, StatusCode::BAD_REQUEST);
+    assert!(portal.message.contains(message));
+}
