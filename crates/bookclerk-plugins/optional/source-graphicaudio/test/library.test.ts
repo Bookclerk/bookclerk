@@ -344,7 +344,13 @@ test("a device scan lists owned titles, samples only when the setting asks", asy
   const plus = await scan(CONFIG, scanParams({ importPlusTitles: true }, tokenOnly), undefined);
   assert.equal(plus.books.length, 1);
   const all = await scan({ ...CONFIG, import_samples: true }, scanParams({}, tokenOnly), undefined);
-  assert.equal(all.books.length, 2);
+  assert.deepEqual(
+    all.books.map((b) => [b.productId, b.entitlement]),
+    [
+      ["1", "purchase"],
+      ["2", "free"],
+    ],
+  );
 });
 
 test("a web scan signs in and lists the Browser Player library", async () => {

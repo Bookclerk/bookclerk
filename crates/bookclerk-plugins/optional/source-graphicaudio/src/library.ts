@@ -414,6 +414,8 @@ export function productScanBook(
   if (published !== undefined) row.publishedAt = published;
   const purchased = product.purchasedDate === undefined ? undefined : gaDate(product.purchasedDate);
   if (purchased !== undefined) row.purchasedAt = purchased;
+  // A sample (imported only with `import_samples`) is given away, not bought.
+  if (isSample(product)) row.entitlement = "free";
   return row;
 }
 
