@@ -81101,7 +81101,7 @@
       },
       "RadarAxis": {
         "type": "object",
-        "description": "One spoke of a radar, with the book placed on it: one of the caller's\nfine interests, or one of the book's genres no interest carries\n(`picked` `genre`).",
+        "description": "One spoke of a radar, with the book placed on it: one of the caller's\nfine interests, or one of the book's genres no spoke drawn stands\nfor (`picked` `genre`).",
         "required": [
           "id",
           "interest",
@@ -81208,7 +81208,7 @@
           },
           "picked": {
             "$ref": "#/components/schemas/RadarPick",
-            "description": "Why the spoke is on this radar: `taste` for the parts that weigh\nmost in the caller's taste, on every book's radar; `book` for an\ninterest the book is near that those do not show."
+            "description": "Why the spoke is on this radar: `taste` for the parts that weigh\nmost in the caller's taste, on every book's radar; `book` for an\ninterest shown for this book that those do not show (the one it\nranks by, one carrying its genres even where it misses, or one it\nsits above 0 on); `genre` for a genre of the book's no spoke drawn\nstands for."
           }
         }
       },
@@ -81258,7 +81258,7 @@
               "string",
               "null"
             ],
-            "description": "The library work to place. When set, the other fields are read\nonly while the work has no vector yet, or when the caller may not\nsee it and their taste holds no wish for it, as the store title\nthey describe, and only when its text fields take at most 16,384\nbytes together; otherwise the work waits for its own vector, or\nis refused.",
+            "description": "The library work to place. When set, the other fields are read\nas the store title they describe only when its text fields take\nat most 16,384 bytes together, and then: to measure the book\nwhile the work has no vector yet, while the library knows it by\nits title alone, or when the caller may not see it and their\ntaste holds no wish for it; and `genres` to pick spokes while\nneither the work nor a wish for it has genres. Otherwise the work\nwaits for its own vector, or is refused.",
             "example": "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b"
           },
           "title": {
@@ -85194,7 +85194,7 @@
               "string",
               "null"
             ],
-            "description": "The revision of the caller's taste profile the book was measured\nagainst. A book's scores are the same wherever they are shown\nwhile this stays; absent unless `state` is `ready`.",
+            "description": "The revision of the caller's taste profile the book was measured\nagainst. A book's scores are the same wherever they are shown\nwhile this stays, for the same request: a work known by its title\nalone may be measured by the listing text sent with it, so its id\nsent alone can score otherwise. Absent unless `state` is `ready`.",
             "example": "9f2c4e6a8b0d1f35"
           },
           "axes": {
@@ -85202,7 +85202,7 @@
             "items": {
               "$ref": "#/components/schemas/RadarAxis"
             },
-            "description": "One to six spokes, each one interest or one of the book's genres.\nFour show the parts that weigh most in the caller's taste\n(`picked` `taste`): its broad groups shared out by weight, each\ngroup's spokes its interests that carry the book's genres first,\nthen its heaviest. Then what the book is that those leave out\n(`picked` `book`): the interest it ranks by, interests that carry\nits genres; up to two of its genres no interest carries (`picked`\n`genre`); then interests where its `position` is above 0. An\ninterest named after one work is a spoke only while the caller\nfinished or rated that work, or when it is the one the book ranks\nby (`ranked_by` always names a spoke). Spokes of one broad group sit\ntogether, the heaviest group's first, genre spokes last. Empty\nunless `state` is `ready`."
+            "description": "One to six spokes, each one interest or one of the book's genres.\nFour show the parts that weigh most in the caller's taste\n(`picked` `taste`): its broad groups shared out by weight, each\ngroup's spokes its interests that carry the book's genres first,\nthen its heaviest. Then what the book is that those leave out\n(`picked` `book`): the interest it ranks by, interests that carry\nits genres wherever the book sits on them; up to two of its genres\nno spoke drawn stands for (`picked` `genre`); then interests where\nits `position` is above 0. An\ninterest named after one work is a spoke only while the caller\nfinished or rated that work, or when it is the one the book ranks\nby (`ranked_by` always names a spoke). Spokes of one broad group sit\ntogether, the heaviest group's first, genre spokes last. Empty\nunless `state` is `ready`."
           },
           "ranked_by": {
             "type": [

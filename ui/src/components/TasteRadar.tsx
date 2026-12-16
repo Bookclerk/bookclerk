@@ -148,14 +148,24 @@ const PICKED_GENRE = "A genre of this book";
 
 /**
  * How much of the viewer's taste carries a genre spoke's genre: none, or
- * how many of their books do. The server counts their books other than
- * the one shown, which may be theirs too.
+ * how many of its books do, said as whose they are (`provenance`). The
+ * server counts the taste's books other than the one shown.
  */
 function genreInTaste(axis: TasteRadarAxis): string {
-  if (axis.books === 0) return "None of your other books or wishes are in it";
-  return axis.books === 1
-    ? "One of your other books or wishes is in it, not enough to make a part of your taste"
-    : `${axis.books} of your other books and wishes are in it, not enough to make a part of your taste`;
+  const { books } = axis;
+  const short = "not enough to make a part of your taste";
+  if (axis.provenance === "library") {
+    return books === 1
+      ? `One book on the library's shelves in your taste is in it, ${short}`
+      : `${books} books on the library's shelves in your taste are in it, ${short}`;
+  }
+  if (axis.provenance === "mixed") {
+    return `${books} books and wishes in your taste, yours and the library's, are in it, ${short}`;
+  }
+  if (books === 0) return "None of your other books or wishes are in it";
+  return books === 1
+    ? `One of your other books or wishes is in it, ${short}`
+    : `${books} of your other books and wishes are in it, ${short}`;
 }
 
 /** One line a screen reader hears for an axis. */

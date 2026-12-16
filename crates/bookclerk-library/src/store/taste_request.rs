@@ -26,11 +26,13 @@ pub const MAX_RADAR_TITLE_BYTES: usize = 16 * 1024;
 #[derive(Debug, Default, Clone, PartialEq, Eq, utoipa::ToSchema)]
 pub struct RadarRequest {
     /// The library work to place. When set, the other fields are read
-    /// only while the work has no vector yet, or when the caller may not
-    /// see it and their taste holds no wish for it, as the store title
-    /// they describe, and only when its text fields take at most 16,384
-    /// bytes together; otherwise the work waits for its own vector, or
-    /// is refused.
+    /// as the store title they describe only when its text fields take
+    /// at most 16,384 bytes together, and then: to measure the book
+    /// while the work has no vector yet, while the library knows it by
+    /// its title alone, or when the caller may not see it and their
+    /// taste holds no wish for it; and `genres` to pick spokes while
+    /// neither the work nor a wish for it has genres. Otherwise the work
+    /// waits for its own vector, or is refused.
     #[schema(example = "0b8f6a52-3c1d-4e2f-9a7b-6c5d4e3f2a1b")]
     pub work_id: Option<String>,
     /// Display title of a store title; required without `work_id`.
@@ -89,7 +91,7 @@ impl RadarRequest {
     }
 
     /// The store title a request that names a work also describes, to be
-    /// read while that work has no vector: its display title with the
+    /// read where that work says too little (`work_id`): its display title with the
     /// white space around it removed, when it is not blank and the text
     /// fields fit in [`MAX_RADAR_TITLE_BYTES`] together.
     #[must_use]

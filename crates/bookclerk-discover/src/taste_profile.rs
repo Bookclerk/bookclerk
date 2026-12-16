@@ -2193,6 +2193,16 @@ fn split_mixed(
             groups = tried;
         }
     }
+    // Heaviest first again, as grouping leaves them: a half pushed to the
+    // end may outweigh the interests after the one it came from. Stable,
+    // so equal weights keep their order.
+    let weight = |members: &Vec<usize>| {
+        members
+            .iter()
+            .map(|m| seeds[*m].weight.max(0.0))
+            .sum::<f64>()
+    };
+    groups.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
     groups
 }
 
@@ -2508,6 +2518,10 @@ mod tests {
                 "Thriller & Suspense"
             ]
         );
+        // The halves take their places by weight: one of 8 is not left
+        // behind an interest of 7.
+        let split = split_mixed(vec![(0..16).collect(), (16..23).collect()], &seeds, &books);
+        assert_eq!(split.iter().map(Vec::len).collect::<Vec<_>>(), [8, 8, 7]);
         // An interest named by a narrower rung is left whole, and so is
         // one too small to split.
         let one_kind =

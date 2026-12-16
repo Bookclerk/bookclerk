@@ -4514,7 +4514,11 @@ export interface TasteRadarAxis {
   /**
    * Why the spoke is on this radar: `taste` for the parts that weigh most
    * in the viewer's taste, on every book's radar; `book` for an interest
-   * the book is near that those do not show.
+   * shown for this book that those do not show (the one it ranks by, one
+   * carrying its genres even where it misses, or one it sits above 0 on);
+   * `genre` for a genre of the book's no spoke drawn stands for, with no
+   * examples, the book on it in full and `share` how much of the taste
+   * carries it.
    */
   picked: "taste" | "book" | "genre";
 }
@@ -4531,7 +4535,9 @@ export interface TasteRadar {
   /**
    * The revision of the viewer's taste profile the book was measured
    * against; a book scores the same wherever it is shown while this
-   * stays. Absent unless `state` is `ready`.
+   * stays, for the same query (a work known by its title alone may be
+   * measured by the listing text sent with it). Absent unless `state` is
+   * `ready`.
    */
   profile_revision: string | null;
   /** One to six axes; empty unless `state` is `ready`. */
@@ -4544,8 +4550,9 @@ export interface TasteRadar {
 export interface TasteRadarQuery {
   /**
    * The library work; when set, the other fields are read only while it has
-   * no vector yet, or when the viewer may not see it (a store title sends the
-   * work it is known to be and its text).
+   * no vector yet, while the library knows it by its title alone, or when the
+   * viewer may not see it (a store title sends the work it is known to be and
+   * its text), and `genres` while neither the work nor a wish for it has any.
    */
   work_id?: string | null;
   /** Display title of a store title. */

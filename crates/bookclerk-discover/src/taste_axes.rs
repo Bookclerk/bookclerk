@@ -1037,17 +1037,23 @@ pub(crate) fn axis_labels(genres: &str) -> Vec<(String, String, Vec<String>)> {
                 }
                 continue;
             }
-            match labels.iter_mut().find(|(_, seen, _)| *seen == key) {
-                Some((_, _, ancestors)) => {
-                    for parent in &above {
-                        if !ancestors.contains(parent) {
-                            ancestors.push(parent.clone());
-                        }
-                    }
-                }
+            let at = match labels.iter().position(|(_, seen, _)| *seen == key) {
+                Some(at) => at,
                 // A store that writes its labels in lower case ("science
                 // fiction") is shown in the title case the others use.
-                None => labels.push((phrase_display(label), key.clone(), above.clone())),
+                None => {
+                    labels.push((phrase_display(label), key.clone(), Vec::new()));
+                    labels.len() - 1
+                }
+            };
+            // Each ancestor once and never the label itself, so a ladder
+            // that repeats a rung ("Crime > Crime") counts a work once
+            // under it and a genre is never its own narrower name.
+            let ancestors = &mut labels[at].2;
+            for parent in &above {
+                if *parent != key && !ancestors.contains(parent) {
+                    ancestors.push(parent.clone());
+                }
             }
             above.push(key);
         }
@@ -1268,6 +1274,7 @@ pub fn name_axes(groups: &[Vec<usize>], books: &[AxisBook]) -> Vec<String> {
                     || !shared
                     || !qualified.iter().any(|(_, _, narrower)| {
                         !narrower.phrase
+                            && narrower.key != broader.key
                             && at_least(
                                 narrower
                                     .under
@@ -1910,6 +1917,47 @@ mod tests {
         // No work of the first axis carries technothrillers under crime
         // fiction, so the broader genre is not given up for it.
         assert_eq!(names[0], "Crime Fiction");
+    }
+
+    #[test]
+    fn a_repeated_rung_counts_a_work_once_and_never_replaces_itself() {
+        // A ladder that names a rung twice keeps it as its own key with
+        // each ancestor once.
+        assert_eq!(
+            axis_labels("Crime > Crime > Technothrillers")
+                .into_iter()
+                .map(|(_, key, above)| (key, above))
+                .collect::<Vec<_>>(),
+            [
+                ("crime".to_string(), Vec::<String>::new()),
+                ("technothrillers".to_string(), vec!["crime".to_string()]),
+            ]
+        );
+        // Two technothrillers filed under a doubled crime rung among four
+        // plain crime novels do not carry two thirds of the axis's crime
+        // weight, so crime still names it.
+        let mut books: Vec<AxisBook> = (0..2)
+            .map(|at| {
+                book(
+                    &format!("Techno {at}"),
+                    "Crime > Crime > Technothrillers",
+                    &[],
+                    "",
+                )
+            })
+            .collect();
+        books.extend((0..10).map(|at| book(&format!("Crime {at}"), "Crime", &[], "")));
+        books.extend((0..18).map(|at| book(&format!("Romance {at}"), "Romance", &[], "")));
+        let names = name_axes(&[(0..6).collect(), (6..30).collect()], &books);
+        assert_eq!(names[0], "Crime");
+        // A doubled rung alone is not a narrower name for itself.
+        let mut doubled: Vec<AxisBook> = (0..2)
+            .map(|at| book(&format!("Doubled {at}"), "Crime > Crime", &[], ""))
+            .collect();
+        doubled.extend((0..2).map(|at| book(&format!("Crime {at}"), "Crime", &[], "")));
+        doubled.extend((0..6).map(|at| book(&format!("Romance {at}"), "Romance", &[], "")));
+        let names = name_axes(&[(0..2).collect(), (2..10).collect()], &doubled);
+        assert_eq!(names[0], "Crime");
     }
 
     #[test]

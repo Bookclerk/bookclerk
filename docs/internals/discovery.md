@@ -1183,7 +1183,8 @@ meaning (k-means from its heaviest work and the work least like it,
 with what its works share taken out), and the split is kept when each
 half has at least 5 works and both are named, beside the other axes,
 by something other than the old name, each other's or a work's title.
-One split per axis.
+One split per axis; the axes are then ordered by weight again, heaviest
+first.
 
 A phrase or genre label written all in lower case or all in capitals is
 shown in title case, like the labels beside it ("science fiction" becomes
@@ -1777,8 +1778,12 @@ the book's own genres. Up to six are picked for the book (`picked`):
    path in lower case, such as `genre:science fiction > cyberpunk`). The book sits on such a spoke in full (`position` and
    `score` 1), and its share is how much of the caller's taste carries
    the genre, other than the book itself, often none, so a book of a
-   kind the reader does not hold shows the gap. It has no examples, adds
-   nothing to a ranking and is never `ranked_by`.
+   kind the reader does not hold shows the gap. Its `books` counts the
+   taste's works that carry the genre and its `provenance` says whose
+   they are, as an interest's does. It has no examples, adds
+   nothing to a ranking and is never `ranked_by`. A store title's
+   genres pick these spokes whether it is sent alone or beside a work
+   that has none.
 4. Any room left goes to interests where the book's `position` is above
    0, the highest first, so a radar draws fewer than six spokes when the
    book sits inside no other fit.
@@ -1806,8 +1811,9 @@ says nothing. It is still found in the taste by its id and its own
 vector: a work of the taste's own embedded again since the build
 answers `rebuilding`, the share its own vector has of its axis is taken
 out before the listing is measured, and it is left out of its own
-examples. Where the listing's text cannot be embedded on the node, the
-work's own vector is measured instead. So the same work sent by id
+examples. Where the listing's text cannot be embedded on the node, or
+the model or store does not answer, the work's own vector is measured
+instead. So the same work sent by id
 alone and with its listing's text can have two fits at one
 `profile_revision`; every other work has one.
 
