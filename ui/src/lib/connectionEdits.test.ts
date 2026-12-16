@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PortalConnection } from "./api";
+import type { PortalConnection, PortalPersonalSync } from "./api";
 import { withEditsSince, type ConnectionEdit } from "./connectionEdits";
 
 /**
@@ -12,12 +12,22 @@ function connection(account: string): PortalConnection {
   return { plugin_key: "audible", account_id: account } as PortalConnection;
 }
 
+/** The store sync switched off. */
+const off: PortalPersonalSync = {
+  enabled: false,
+  reads: ["position"],
+  writes: ["position"],
+  pulled_at: null,
+  pushed_at: null,
+  last_error: null,
+};
+
 /** A store-sync change on account `a`, numbered 3. */
 const syncOff: ConnectionEdit = {
   seq: 3,
   plugin_key: "audible",
   account_id: "a",
-  patch: { personal_sync: null },
+  patch: { personal_sync: off },
 };
 
 describe("withEditsSince", () => {
@@ -26,7 +36,7 @@ describe("withEditsSince", () => {
     expect(withEditsSince(refreshed, [syncOff], 2)).toEqual(refreshed);
     const both = [connection("a"), connection("b")];
     const out = withEditsSince(both, [syncOff], 2);
-    expect(out[0]).toHaveProperty("personal_sync", null);
+    expect(out[0]).toHaveProperty("personal_sync", off);
     expect(out[1]).toBe(both[1]);
   });
 

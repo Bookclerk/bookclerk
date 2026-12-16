@@ -280,6 +280,57 @@ async fn a_review_keeps_the_posting_choice_and_blank_text_removes_it_under_every
     }
 }
 
+/// A store position short of the end reopens an edition completed here,
+/// so the next play session starts at the pulled position, under every
+/// database profile.
+#[tokio::test]
+async fn a_pulled_resume_reopens_a_completed_edition_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0009").await;
+        let store = kit.store();
+        let edition = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap()[0]
+            .edition_id
+            .clone();
+        store
+            .set_playback_progress(
+                user,
+                &edition,
+                Some(&work),
+                &PlaybackProgressEdit {
+                    position: PlaybackMs::new(1_000),
+                    duration: None,
+                    finished: Some(true),
+                },
+            )
+            .await
+            .unwrap();
+        let titles = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        let pull = PersonalPull {
+            position: Some(600_000),
+            ..PersonalPull::default()
+        };
+        let written = store
+            .apply_personal_pull(user, &titles[0], &pull)
+            .await
+            .unwrap();
+        assert!(written.position, "{name}");
+        let progress = store
+            .playback_progress(user, &edition)
+            .await
+            .unwrap()
+            .expect("progress");
+        assert_eq!(progress.position.get(), 600_000, "{name}");
+        assert!(!progress.is_finished, "{name}: the edition is reopened");
+    }
+}
+
 /// A pull never overwrites a change made while the store was read, under every database profile.
 #[tokio::test]
 async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_every_profile() {

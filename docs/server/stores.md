@@ -123,7 +123,9 @@ their store account. The design is in the
   gets Bookclerk's. A store that reports no position or review never
   clears one kept in Bookclerk. A position of zero with a change time is
   a restart: from the store it moves the patron to the start, and a
-  patron's **Start over** here is sent to the store the same way.
+  patron's **Start over** here is sent to the store the same way. A
+  pulled position short of the end reopens an edition the patron had
+  finished here, so the next play starts there instead of at the start.
 - A store read that has not ended after 20 pages fails the run rather
   than merge part of the store's state, and keeps the old sync token so
   the next run reads the same changes again. A change the store did not save

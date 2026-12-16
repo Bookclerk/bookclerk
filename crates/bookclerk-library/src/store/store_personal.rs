@@ -16,7 +16,9 @@ use super::personal_merge::{
 use bookclerk_node_proto::PersonKind;
 
 use super::person_records::person_change;
-use super::playback::{progress_statements, PlaybackMs, PlaybackProgressEdit, ProgressStatements};
+use super::playback::{
+    progress_statements, reaches_end, PlaybackMs, PlaybackProgressEdit, ProgressStatements,
+};
 use super::user_title_state::{title_state_edit_statements_at, FieldEdit, UserStateEdit};
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
@@ -669,7 +671,15 @@ impl LibraryStore {
             // Position only: no work is passed, so a pull to the end of the
             // recording never marks the work finished outside the title
             // state's own guarded write below (the store's finished flag
-            // syncs as its own field).
+            // syncs as its own field). A position short of the end means
+            // the patron resumed the edition at the store, so it is no
+            // longer complete here either: a play session opens a complete
+            // edition at the start, which would drop the pulled position.
+            let at_end = title
+                .local
+                .runtime_ms
+                .and_then(PlaybackMs::new)
+                .is_some_and(|runtime| reaches_end(position, runtime));
             let ProgressStatements { statements, .. } = progress_statements(
                 user_id,
                 &title.edition_id,
@@ -677,7 +687,7 @@ impl LibraryStore {
                 &PlaybackProgressEdit {
                     position: Some(position),
                     duration: None,
-                    finished: None,
+                    finished: (!at_end).then_some(false),
                 },
                 &now,
             );
