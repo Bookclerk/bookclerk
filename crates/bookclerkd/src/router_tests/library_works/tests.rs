@@ -338,6 +338,8 @@ async fn a_member_edits_their_own_work_state() {
     assert_eq!(json["error"], "this session has no library user");
 }
 
+/// A member saves, edits and removes a review through the work-state
+/// route, and the posting choice follows each save.
 #[tokio::test]
 async fn a_member_writes_edits_and_removes_their_review() {
     let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-review").await;
@@ -387,9 +389,21 @@ async fn a_member_writes_edits_and_removes_their_review() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(json["error"], "review.title must be at most 256 bytes");
 
+    let (status, json) = put_state(
+        &app,
+        Some(&cookie),
+        &work,
+        r#"{"rating_overall": 4, "review": {"text": "Both at once."}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["rating_overall"], 4.0, "{json}");
+    assert_eq!(json["review"]["text"], "Both at once.");
+
     let (status, json) = put_state(&app, Some(&cookie), &work, r#"{"review": null}"#).await;
     assert_eq!(status, StatusCode::OK, "{json}");
     assert!(json["review"].is_null(), "null removes it: {json}");
+    assert_eq!(json["rating_overall"], 4.0, "the rating stays: {json}");
 }
 
 /// Sends `GET uri` with `cookie` (or the operator token) through the

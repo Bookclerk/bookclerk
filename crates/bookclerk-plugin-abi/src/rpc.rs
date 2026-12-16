@@ -5264,6 +5264,27 @@ fn decode_feed_list_reply(
     }
 }
 
+/// A reply's text field as an owned string.
+///
+/// # Errors
+///
+/// Returns `unavailable` for a malformed pointer or invalid UTF-8.
+fn reply_text(text: capnp::Result<capnp::text::Reader<'_>>) -> Result<String> {
+    text.and_then(|t| Ok(t.to_str()?.to_owned()))
+        .map_err(from_capnp)
+}
+
+/// A reply's optional data field: `None` when empty, as the generated
+/// readers decode it.
+///
+/// # Errors
+///
+/// Returns `unavailable` for a malformed pointer.
+fn reply_data(data: capnp::Result<capnp::data::Reader<'_>>) -> Result<Option<Vec<u8>>> {
+    let data = data.map_err(from_capnp)?;
+    Ok((!data.is_empty()).then(|| data.to_vec()))
+}
+
 /// Refuses a personal-state reply list longer than
 /// [`crate::MAX_PERSONAL_STATE_BATCH`] before any element is read.
 ///
@@ -5286,6 +5307,10 @@ fn check_personal_state_count(method: &str, count: u32) -> Result<()> {
 /// Decodes a `readPersonalState` reply, counting the entries before reading
 /// them so a guest cannot make the host decode an unbounded list.
 ///
+/// Each pointer is followed once, as in [`decode_feed_list_reply`]: the
+/// counted list is the one read, so a valid reply fits a traversal budget
+/// the size of its message.
+///
 /// # Errors
 ///
 /// Returns `LimitExceeded` for more than [`crate::MAX_PERSONAL_STATE_BATCH`]
@@ -5298,7 +5323,17 @@ fn decode_read_personal_state_reply(
             let ok = ok.map_err(from_capnp)?;
             let entries = ok.get_entries().map_err(from_capnp)?;
             check_personal_state_count("readPersonalState", entries.len())?;
-            crate::read_read_personal_state_result(ok).map_err(from_capnp)
+            let entries = entries
+                .iter()
+                .map(crate::read_personal_state_entry)
+                .collect::<capnp::Result<Vec<_>>>()
+                .map_err(from_capnp)?;
+            Ok(ReadPersonalStateResult {
+                entries,
+                next_cursor: reply_text(ok.get_next_cursor())?,
+                sync_token: reply_text(ok.get_sync_token())?,
+                refreshed_credentials: reply_data(ok.get_refreshed_credentials())?,
+            })
         }
         crate::plugin_capnp::read_personal_state_reply::Err(err) => {
             Err(read_error(err.map_err(from_capnp)?))
@@ -5321,7 +5356,15 @@ fn decode_write_personal_state_reply(
             let ok = ok.map_err(from_capnp)?;
             let outcomes = ok.get_outcomes().map_err(from_capnp)?;
             check_personal_state_count("writePersonalState", outcomes.len())?;
-            crate::read_write_personal_state_result(ok).map_err(from_capnp)
+            let outcomes = outcomes
+                .iter()
+                .map(crate::read_personal_write_outcome)
+                .collect::<capnp::Result<Vec<_>>>()
+                .map_err(from_capnp)?;
+            Ok(WritePersonalStateResult {
+                outcomes,
+                refreshed_credentials: reply_data(ok.get_refreshed_credentials())?,
+            })
         }
         crate::plugin_capnp::write_personal_state_reply::Err(err) => {
             Err(read_error(err.map_err(from_capnp)?))
@@ -9647,6 +9690,65 @@ mod tests {
         let reader = tight(&bytes);
         let decoded = decode_feed_page_reply(reader.get_root().unwrap()).unwrap();
         assert_eq!(decoded, page);
+    }
+
+    /// Full personal-state read and write replies decode under a traversal
+    /// budget the size of their own message, the budget the workerd bridge
+    /// reads replies with: the counted list is not read twice.
+    #[test]
+    fn personal_state_replies_decode_within_a_message_sized_traversal_budget() {
+        fn tight(bytes: &[u8]) -> capnp::message::Reader<capnp::serialize::OwnedSegments> {
+            let mut opts = capnp::message::ReaderOptions::new();
+            opts.traversal_limit_in_words(Some(bytes.len() / 8 + 16));
+            capnp::serialize::read_message(&mut std::io::Cursor::new(bytes), opts).unwrap()
+        }
+        let read = ReadPersonalStateResult {
+            entries: (0..crate::MAX_PERSONAL_STATE_BATCH)
+                .map(|n| crate::PersonalStateEntry {
+                    product_id: format!("p{n}"),
+                    ..crate::PersonalStateEntry::default()
+                })
+                .collect(),
+            next_cursor: "next".into(),
+            sync_token: String::new(),
+            refreshed_credentials: Some(vec![1, 2, 3]),
+        };
+        let mut message = capnp::message::Builder::new_default();
+        crate::write_read_personal_state_reply(
+            message.init_root::<crate::plugin_capnp::read_personal_state_reply::Builder<'_>>(),
+            &Ok(read.clone()),
+        )
+        .unwrap();
+        let bytes = capnp::serialize::write_message_to_words(&message);
+        let reader = tight(&bytes);
+        assert_eq!(
+            decode_read_personal_state_reply(reader.get_root().unwrap()).unwrap(),
+            read
+        );
+
+        let write = WritePersonalStateResult {
+            outcomes: (0..crate::MAX_PERSONAL_STATE_BATCH)
+                .map(|n| crate::PersonalWriteOutcome {
+                    product_id: format!("p{n}"),
+                    status: crate::PersonalWriteStatus::Applied,
+                    code: None,
+                    message: None,
+                })
+                .collect(),
+            refreshed_credentials: None,
+        };
+        let mut message = capnp::message::Builder::new_default();
+        crate::write_write_personal_state_reply(
+            message.init_root::<crate::plugin_capnp::write_personal_state_reply::Builder<'_>>(),
+            &Ok(write.clone()),
+        )
+        .unwrap();
+        let bytes = capnp::serialize::write_message_to_words(&message);
+        let reader = tight(&bytes);
+        assert_eq!(
+            decode_write_personal_state_reply(reader.get_root().unwrap()).unwrap(),
+            write
+        );
     }
 
     /// A feed list or page over its bound is refused from its length,

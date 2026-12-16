@@ -71,9 +71,13 @@ Constraints:
    only when the patron ticks "Also post on {store}", because a review is
    public on the store.
 7. **When sync runs.** After every scan of an account, and for one work
-   after the patron edits it or listens: an edit or a listening report
-   waits 60 seconds for more, closing the player waits 5 seconds, and
-   opening a book pulls at once in the background. The sync runs on a
+   after the patron edits it or listens: the first edit or listening
+   report waits 60 seconds and later ones join it, closing the player
+   waits 5 seconds, and opening a book syncs before the play session
+   starts, waiting at most 3 seconds so a slow store never holds
+   playback. Runs of one account never overlap (one lock per account,
+   shared by scans and these syncs), and a run re-checks the switch and
+   the review's consent before it writes. The sync runs on a
    node whose registry holds the storefront; elsewhere the next scan
    carries it. Pending syncs live in memory, so a restart loses them and
    the next scan catches up.

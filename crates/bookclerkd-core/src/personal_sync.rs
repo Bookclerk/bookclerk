@@ -17,8 +17,9 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::api::AppState;
@@ -54,8 +55,6 @@ pub enum SyncReason {
     Listening,
     /// A listening session paused or ended.
     Close,
-    /// The patron opened the work to play: pull first.
-    Open,
 }
 
 impl SyncReason {
@@ -64,7 +63,6 @@ impl SyncReason {
         match self {
             Self::Edit | Self::Listening => EDIT_DELAY,
             Self::Close => CLOSE_DELAY,
-            Self::Open => Duration::ZERO,
         }
     }
 }
@@ -96,6 +94,36 @@ pub fn queue_personal_sync(state: &AppState, user_id: i64, work_id: &str, reason
         let registry = sources.read().await.clone();
         run_work_sync(&library, &registry, key.0, &key.1).await;
     });
+}
+
+/// Longest a play request waits for the store's side before it opens the
+/// session at the position Bookclerk holds.
+pub const OPEN_SYNC_BUDGET: Duration = Duration::from_secs(3);
+
+/// Syncs `work_id`'s titles for `user_id` before a play session opens, so
+/// the session starts where the store says the patron stopped.
+///
+/// Waits at most [`OPEN_SYNC_BUDGET`]. A slower store keeps syncing in the
+/// background: the session then starts at Bookclerk's position, and the
+/// store's lands for the next open (the merge pulls it only when the store
+/// changed it, so the session's own reports do not undo it unless they
+/// are newer).
+///
+/// # Arguments
+///
+/// * `state` - The daemon state.
+/// * `user_id` - The patron.
+/// * `work_id` - The work they opened.
+pub async fn sync_before_play(state: &AppState, user_id: i64, work_id: &str) {
+    let library = state.library.read().await.clone();
+    let registry = state.sources.read().await.clone();
+    let work = work_id.to_owned();
+    let task = bookclerk_config::task::spawn(async move {
+        run_work_sync(&library, &registry, user_id, &work).await;
+    });
+    if tokio::time::timeout(OPEN_SYNC_BUDGET, task).await.is_err() {
+        debug!("the store's side was slow; the play session opens at Bookclerk's position");
+    }
 }
 
 /// Records a sync of `key` due at `due`.
@@ -215,10 +243,12 @@ async fn run_work_sync(
     }
 }
 
+/// The wait list's timing, on Tokio's paused clock.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A change due sooner wakes a sync already waiting for a later time.
     #[tokio::test(start_paused = true)]
     async fn a_sooner_change_wakes_the_waiting_sync() {
         let key = (-7, "work-wakes".to_owned());
@@ -235,11 +265,12 @@ mod tests {
         let moved_at = Instant::now();
         assert!(waiter.await.expect("the waiter"));
         assert!(
-            Instant::now() - moved_at < CLOSE_DELAY + Duration::from_secs(1),
+            Instant::now() - moved_at <= CLOSE_DELAY,
             "the sync ran at the close delay, not the edit delay"
         );
     }
 
+    /// A change due later joins the waiting sync without delaying it.
     #[tokio::test(start_paused = true)]
     async fn a_later_change_folds_into_the_sooner_sync() {
         let key = (-8, "work-folds".to_owned());

@@ -56,12 +56,15 @@ other way round.
   people in the library share is left as it is, because the store can't
   say whose place it holds.
 - Your place, finished marks and ratings go both ways. When both sides
-  changed, the newer change wins.
+  changed, the newer change wins. Your place is shared only for a book the
+  store already has a place for, in the same recording: until you start
+  it in the store's app, Bookclerk keeps its place to itself.
 - A review stays in Bookclerk unless you tick **Also post on** the store
   when you save it, because reviews on a store are public.
-- Changes reach the store about a minute after you stop listening or
-  editing, and come back from the store after each scan and when you open
-  a book.
+- Changes reach the store about a minute after your first change, or a
+  few seconds after you close the player, and come back from the store
+  after each scan and as you start a book, so it plays from where you
+  stopped in the store's app.
 
 ## Disconnect a store
 

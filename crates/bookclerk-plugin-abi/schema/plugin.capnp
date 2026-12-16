@@ -6053,7 +6053,8 @@ struct PersonalStateEntry {
   ratingPerformance @7 :UInt32 $optional;
   # Story rating, 1 to 5; 0 means unrated.
   ratingStory @8 :UInt32 $optional;
-  # When any rating last changed.
+  # When any rating last changed. Three ratings of 0 with this 0 read as
+  # not reported (the host keeps its own); send it with a cleared rating.
   ratingsChangedAtUnixMs @9 :UInt64 $optional;
   # Review headline; at most `maxReviewTitleBytes`. Plain text.
   reviewTitle @10 :Text $optional;
@@ -6096,7 +6097,8 @@ struct PersonalStateChange {
   # store declares in `CatalogCapabilities.personalWrites`.
   fields @0 :PersonalFields;
   # The values to save; `entry.productId` names the title. A rating of 0
-  # clears that rating; an empty review clears the review.
+  # clears that rating; an empty review clears the review; a position of 0
+  # with a change time is a restart (the patron started the book over).
   entry @1 :PersonalStateEntry;
 }
 

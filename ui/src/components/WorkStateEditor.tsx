@@ -79,6 +79,22 @@ export type WorkStateEditorProps = {
   postStore?: string;
 };
 
+/** Longest review headline the server keeps, in UTF-8 bytes. */
+const MAX_REVIEW_TITLE_BYTES = 256;
+
+/** Longest review text the server keeps, in UTF-8 bytes. */
+const MAX_REVIEW_TEXT_BYTES = 8192;
+
+/**
+ * The length of `text` in UTF-8 bytes, the unit the server's limits use.
+ *
+ * @param text - The text.
+ * @returns Its UTF-8 length.
+ */
+function utf8Bytes(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
 /**
  * The signed-in patron's own finished flag, ratings, tags and review for a
  * library work, saved as each control changes (tags and the review on
@@ -121,6 +137,13 @@ export function WorkStateEditor({ workId, state, onSaved, postStore }: WorkState
     reviewTitle.trim() !== (stored.review?.title ?? "") ||
     postReview !== (stored.review?.post_to_store ?? false);
   const postLabel = postStore ? `Also post on ${postStore}` : "Also post on my store account";
+  // The server's limits count UTF-8 bytes, which `maxLength` does not.
+  const reviewLimit =
+    utf8Bytes(reviewTitle.trim()) > MAX_REVIEW_TITLE_BYTES
+      ? `The headline is too long (at most ${MAX_REVIEW_TITLE_BYTES} bytes).`
+      : utf8Bytes(reviewText.trim()) > MAX_REVIEW_TEXT_BYTES
+        ? `The review is too long (at most ${MAX_REVIEW_TEXT_BYTES} bytes).`
+        : null;
 
   return (
     <div className="mt-5 space-y-3 border-t border-ink/10 pt-4">
@@ -187,7 +210,7 @@ export function WorkStateEditor({ workId, state, onSaved, postStore }: WorkState
           onChange={(e) => setReviewTitle(e.target.value)}
           placeholder="Review headline (optional)"
           aria-label="Your review headline"
-          maxLength={256}
+          maxLength={MAX_REVIEW_TITLE_BYTES}
           disabled={busy}
         />
         <textarea
@@ -195,7 +218,7 @@ export function WorkStateEditor({ workId, state, onSaved, postStore }: WorkState
           onChange={(e) => setReviewText(e.target.value)}
           placeholder="Your review"
           aria-label="Your review"
-          maxLength={8192}
+          maxLength={MAX_REVIEW_TEXT_BYTES}
           rows={3}
           disabled={busy}
           className="w-full rounded-md border border-ink/20 bg-card px-3 py-2 text-sm text-ink placeholder:text-ink/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
@@ -210,11 +233,16 @@ export function WorkStateEditor({ workId, state, onSaved, postStore }: WorkState
             />
             {postLabel}
           </label>
-          <Button type="submit" variant="secondary" disabled={busy || !reviewChanged}>
+          <Button
+            type="submit"
+            variant="secondary"
+            disabled={busy || !reviewChanged || reviewLimit !== null}
+          >
             Save review
           </Button>
         </div>
       </form>
+      {reviewLimit ? <p className="text-sm text-brick-text">{reviewLimit}</p> : null}
       {error ? <p className="text-sm text-brick-text">{error}</p> : null}
     </div>
   );

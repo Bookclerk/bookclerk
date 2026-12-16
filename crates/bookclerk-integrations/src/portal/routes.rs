@@ -1105,7 +1105,11 @@ async fn set_connection_personal_sync(
     }) else {
         return Err(PortalError::bad("account not linked to this identity"));
     };
-    let Some(content) = find_source(&state, &link.plugin_key).await else {
+    // A store with nothing to sync has no switch: refuse before writing.
+    let Some(content) = find_source(&state, &link.plugin_key)
+        .await
+        .filter(|content| content.personal_state_support().any())
+    else {
         return Err(PortalError::bad("this store syncs no personal state"));
     };
     library

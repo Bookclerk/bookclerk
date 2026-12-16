@@ -1869,11 +1869,16 @@ it off per account (see the [ADR](../adr/store-personal-state.md)).
    it belongs to: the host ignores a position without one, and one whose
    runtime differs from the library's by more than 1%. A `positionMs` of
    0 with a change time says the patron restarted the book; without a
-   change time the host reads it as no position.
+   change time the host reads it as no position. In the same way, three
+   ratings of 0 with no `ratingsChangedAtUnixMs` read as not reported, so
+   the host keeps its own: send the change time when the store says the
+   patron cleared a rating. The host follows at most 20 pages of one read
+   and fails the sync run when the store still has a `nextCursor`.
 2. `writePersonalState` takes `{ accountId, credential, changes }`, at
    most 50 changes, one per product. Each change is `{ fields, entry }`:
    save only the fields named, from `entry`. A rating of 0 clears that
-   rating and an empty review clears the review. Answer one
+   rating and an empty review clears the review. A `positionMs` of 0 with
+   a change time is a restart: the patron chose to start the book over. Answer one
    `PersonalWriteOutcome` per change: `applied`, `refused` (the store
    will not take it; the host stops resending until the value changes
    again) or `failed` (it may pass, such as throttling; the host retries
@@ -1893,7 +1898,9 @@ over 1,024 bytes, a `nextCursor` or `syncToken` over 512 bytes, a
 their cap. Both methods may return `refreshedCredentials` like `scan`
 (see [Refreshed credentials](#refreshed-credentials)). Fail with
 `unauthorized` when the store refuses the sign-in and `rate_limited`
-when it throttles. The SDK defaults fail with `unsupported`.
+when it throttles. Each call must answer within 60 seconds; the host
+then gives up with `deadline_exceeded`, because the account's other
+store calls wait behind it. The SDK defaults fail with `unsupported`.
 
 The host decides what to read and send with a three-way merge against
 the value both sides last agreed on, so a store needs no merge logic of

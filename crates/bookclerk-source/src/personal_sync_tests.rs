@@ -17,6 +17,7 @@ use crate::{
     PersonalStateQuery, PersonalStateSupport, Result, SourceAccount, SourceBrand, SourceError,
 };
 
+/// The scripted store's brand.
 const BRAND: SourceBrand = SourceBrand {
     id: "audible",
     name: "Audible",
@@ -26,6 +27,7 @@ const BRAND: SourceBrand = SourceBrand {
     icon_url: "https://example.invalid/icon",
 };
 
+/// Every personal-state field.
 const ALL: PersonalFields = PersonalFields {
     position: true,
     finished: true,
@@ -48,11 +50,28 @@ struct StoreState {
     reads: Vec<PersonalStateQuery>,
     /// Every write batch.
     writes: Vec<Vec<PersonalStateChange>>,
+    /// Answer every read page with another cursor, never ending.
+    endless: bool,
+    /// Fail the write batch with this index (0 is the first).
+    fail_write_batch: Option<usize>,
+    /// A patron's change to make here while the store is read, once.
+    during_read: Option<(LibraryStore, DuringRead)>,
+}
+
+/// A change a patron makes here while a sync reads the store.
+enum DuringRead {
+    /// Switch the account's sync off.
+    SwitchOff,
+    /// Untick "Also post on the store" on this patron's review of this
+    /// work.
+    WithdrawReview(i64, String),
 }
 
 /// A storefront that keeps personal state in memory.
 struct Scripted {
+    /// The fields the store declares.
     support: PersonalStateSupport,
+    /// What the store holds and saw, shared with the test.
     state: Arc<Mutex<StoreState>>,
 }
 
@@ -92,8 +111,34 @@ impl ContentSource for Scripted {
         _account_id: &str,
         query: &PersonalStateQuery,
     ) -> Result<Option<ReadPersonalStateResult>> {
+        let during = self.state.lock().unwrap().during_read.take();
+        match during {
+            Some((library, DuringRead::SwitchOff)) => {
+                library
+                    .set_personal_sync_enabled("audible", "riley-acct", false)
+                    .await
+                    .unwrap();
+            }
+            Some((library, DuringRead::WithdrawReview(user, work))) => {
+                let review = library.user_review(user, &work).await.unwrap().unwrap();
+                library
+                    .write_user_review(user, &work, Some(&review.review), Some(false))
+                    .await
+                    .unwrap();
+            }
+            None => {}
+        }
         let mut state = self.state.lock().unwrap();
         state.reads.push(query.clone());
+        if state.endless {
+            let next = state.reads.len().to_string();
+            return Ok(Some(ReadPersonalStateResult {
+                entries: Vec::new(),
+                next_cursor: next,
+                sync_token: String::new(),
+                refreshed_credentials: None,
+            }));
+        }
         if state.fail_reads {
             return Err(SourceError::Other(anyhow::anyhow!("store unavailable")));
         }
@@ -135,6 +180,9 @@ impl ContentSource for Scripted {
     ) -> Result<Vec<PersonalWriteOutcome>> {
         let mut state = self.state.lock().unwrap();
         state.writes.push(changes.to_vec());
+        if state.fail_write_batch == Some(state.writes.len() - 1) {
+            return Err(SourceError::Other(anyhow::anyhow!("store write failed")));
+        }
         let status = state.status.unwrap_or(PersonalWriteStatus::Applied);
         Ok(changes
             .iter()
@@ -232,6 +280,7 @@ async fn library(asins: &[&str]) -> (LibraryStore, i64, Vec<String>) {
     (store, user, works)
 }
 
+/// A scripted store declaring `support`, and its shared state.
 fn scripted(support: PersonalStateSupport) -> (Scripted, Arc<Mutex<StoreState>>) {
     let state = Arc::new(Mutex::new(StoreState::default()));
     (
@@ -243,6 +292,7 @@ fn scripted(support: PersonalStateSupport) -> (Scripted, Arc<Mutex<StoreState>>)
     )
 }
 
+/// Reads and writes of every field.
 fn full_support() -> PersonalStateSupport {
     PersonalStateSupport {
         reads: ALL,
@@ -250,6 +300,8 @@ fn full_support() -> PersonalStateSupport {
     }
 }
 
+/// The store's entry for `asin`: 20 minutes in, finished, four stars and
+/// a review, each changed at 1,000 ms.
 fn store_entry(asin: &str) -> PersonalStateEntry {
     PersonalStateEntry {
         product_id: asin.into(),
@@ -267,10 +319,12 @@ fn store_entry(asin: &str) -> PersonalStateEntry {
     }
 }
 
+/// The scripted store's scope over `library`.
 fn scope(library: &LibraryStore, source: &Scripted) -> SourceScope {
     crate::traits::source_scope(library, source)
 }
 
+/// A first sync pulls the stores state then pushes a later edit.
 #[tokio::test]
 async fn a_first_sync_pulls_the_stores_state_then_pushes_a_later_edit() {
     let (library, user, works) = library(&["B0PS000001"]).await;
@@ -323,6 +377,7 @@ async fn a_first_sync_pulls_the_stores_state_then_pushes_a_later_edit() {
     assert_eq!((summary.pulled, summary.pushed), (0, 0));
 }
 
+/// Refused and failed writes are counted and only refusals settle.
 #[tokio::test]
 async fn refused_and_failed_writes_are_counted_and_only_refusals_settle() {
     let (library, user, works) = library(&["B0PS000002"]).await;
@@ -346,6 +401,18 @@ async fn refused_and_failed_writes_are_counted_and_only_refusals_settle() {
         .await
         .expect("sync");
     assert_eq!((summary.pushed, summary.failed), (1, 1));
+    let status = library
+        .personal_sync_status("audible", "riley-acct")
+        .await
+        .unwrap();
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("1 of 1")),
+        "{status:?}"
+    );
+    assert!(status.pushed_at.is_none(), "a failed write is not a push");
 
     state.lock().unwrap().status = Some(PersonalWriteStatus::Refused);
     let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
@@ -356,6 +423,11 @@ async fn refused_and_failed_writes_are_counted_and_only_refusals_settle() {
         (1, 1),
         "a failure is retried"
     );
+    let status = library
+        .personal_sync_status("audible", "riley-acct")
+        .await
+        .unwrap();
+    assert!(status.last_error.is_none() && status.pushed_at.is_some());
 
     let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
         .await
@@ -364,6 +436,7 @@ async fn refused_and_failed_writes_are_counted_and_only_refusals_settle() {
     assert_eq!(state.lock().unwrap().writes.len(), 2);
 }
 
+/// Reads follow the stores pages.
 #[tokio::test]
 async fn reads_follow_the_stores_pages() {
     let asins = ["B0PS000003", "B0PS000004", "B0PS000005"];
@@ -388,6 +461,7 @@ async fn reads_follow_the_stores_pages() {
     assert!(state.writes.is_empty());
 }
 
+/// A failed read is recorded on the account.
 #[tokio::test]
 async fn a_failed_read_is_recorded_on_the_account() {
     let (library, _user, _works) = library(&["B0PS000006"]).await;
@@ -408,6 +482,7 @@ async fn a_failed_read_is_recorded_on_the_account() {
         .is_some_and(|e| e.contains("store unavailable")));
 }
 
+/// Nothing runs without support a switch or a patron.
 #[tokio::test]
 async fn nothing_runs_without_support_a_switch_or_a_patron() {
     let (library, _user, _works) = library(&["B0PS000007"]).await;
@@ -439,6 +514,7 @@ async fn nothing_runs_without_support_a_switch_or_a_patron() {
     assert!(state.lock().unwrap().reads.is_empty());
 }
 
+/// A scan syncs the accounts it read.
 #[tokio::test]
 async fn a_scan_syncs_the_accounts_it_read() {
     let (library, user, works) = library(&["B0PS000008"]).await;
@@ -463,6 +539,140 @@ async fn a_scan_syncs_the_accounts_it_read() {
     assert_eq!(state.lock().unwrap().reads.len(), 2);
 }
 
+/// Rates every title in `works` `stars` here.
+async fn rate_all(library: &LibraryStore, user: i64, works: &[String], stars: f64) {
+    for work in works {
+        library
+            .edit_user_title_state(
+                user,
+                work,
+                &UserStateEdit {
+                    rating_overall: FieldEdit::Set(stars),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// A store whose cursors never end fails the read instead of merging part
+/// of its state.
+#[tokio::test]
+async fn a_read_that_never_ends_fails_instead_of_merging_part_of_it() {
+    let (library, user, works) = library(&["B0PS000009"]).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().endless = true;
+    rate_all(&library, user, &works, 2.0).await;
+    let scope = scope(&library, &source);
+    let err = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect_err("the read never ends");
+    assert!(err.to_string().contains("20 pages"), "{err}");
+    let state = state.lock().unwrap();
+    assert_eq!(state.reads.len(), 20);
+    assert!(
+        state.writes.is_empty(),
+        "nothing is sent from a partial read"
+    );
+}
+
+/// A failed later write batch keeps what the earlier batches settled.
+#[tokio::test]
+async fn a_failed_later_batch_keeps_the_earlier_batches_outcomes() {
+    let asins: Vec<String> = (0..51).map(|n| format!("B0PB{n:06}")).collect();
+    let refs: Vec<&str> = asins.iter().map(String::as_str).collect();
+    let (library, user, works) = library(&refs).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().fail_write_batch = Some(1);
+    rate_all(&library, user, &works, 3.0).await;
+    let scope = scope(&library, &source);
+    sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect_err("the second batch fails");
+    {
+        let mut state = state.lock().unwrap();
+        assert_eq!(
+            state.writes.iter().map(Vec::len).collect::<Vec<_>>(),
+            [50, 1]
+        );
+        state.fail_write_batch = None;
+    }
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(
+        summary.pushed, 1,
+        "only the failed batch's title is sent again"
+    );
+}
+
+/// Switching the sync off while the store is read stops the run before it
+/// writes anything on either side.
+#[tokio::test]
+async fn a_run_stops_when_the_sync_is_switched_off_during_the_read() {
+    let (library, user, works) = library(&["B0PS000010"]).await;
+    let (source, state) = scripted(full_support());
+    {
+        let mut state = state.lock().unwrap();
+        state.entries = vec![store_entry("B0PS000010")];
+        state.during_read = Some((library.clone(), DuringRead::SwitchOff));
+    }
+    rate_all(&library, user, &works, 1.0).await;
+    let scope = scope(&library, &source);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.skipped, Some(super::SWITCHED_OFF));
+    assert!(library
+        .user_review(user, &works[0])
+        .await
+        .unwrap()
+        .is_none());
+    assert!(state.lock().unwrap().writes.is_empty());
+    let status = library
+        .personal_sync_status("audible", "riley-acct")
+        .await
+        .unwrap();
+    assert!(status.pulled_at.is_none(), "the run records nothing");
+}
+
+/// A review whose posting is withdrawn during the read is not sent; the
+/// rest of the change still is.
+#[tokio::test]
+async fn a_review_withdrawn_during_the_read_is_not_posted() {
+    let (library, user, works) = library(&["B0PS000011"]).await;
+    let (source, state) = scripted(full_support());
+    library
+        .write_user_review(
+            user,
+            &works[0],
+            Some(&Review {
+                title: None,
+                text: "Private after all.".into(),
+            }),
+            Some(true),
+        )
+        .await
+        .unwrap();
+    rate_all(&library, user, &works, 4.0).await;
+    state.lock().unwrap().during_read = Some((
+        library.clone(),
+        DuringRead::WithdrawReview(user, works[0].clone()),
+    ));
+    let scope = scope(&library, &source);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.applied, 1);
+    let state = state.lock().unwrap();
+    let change = &state.writes[0][0];
+    assert!(change.fields.ratings);
+    assert!(!change.fields.review, "the review stays here");
+    assert_eq!(change.entry.review_text, None);
+}
+
+/// A pulled field left unwritten keeps its old baseline.
 #[test]
 fn a_pulled_field_left_unwritten_keeps_its_old_baseline() {
     use bookclerk_library::{

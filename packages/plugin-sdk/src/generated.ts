@@ -6296,7 +6296,8 @@ export interface PersonalStateEntry {
    */
   ratingStory?: number;
   /**
-   * When any rating last changed.
+   * When any rating last changed. Three ratings of 0 with this 0 read as
+   * not reported (the host keeps its own); send it with a cleared rating.
    * Omitted when absent (wire zero value).
    */
   ratingsChangedAtUnixMs?: number;
@@ -6357,7 +6358,8 @@ export interface PersonalStateChange {
   fields: PersonalFields;
   /**
    * The values to save; `entry.productId` names the title. A rating of 0
-   * clears that rating; an empty review clears the review.
+   * clears that rating; an empty review clears the review; a position of 0
+   * with a change time is a restart (the patron started the book over).
    */
   entry: PersonalStateEntry;
 }

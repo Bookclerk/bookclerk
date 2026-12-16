@@ -8,6 +8,7 @@
 //! the account and from the daemon's `personal_sync` job.
 
 use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use bookclerk_library::{
     plan_title, LibraryStore, PersonalBaseline, PersonalSyncRun, PersonalSyncTarget, PersonalTitle,
@@ -76,6 +77,10 @@ pub async fn sync_personal_state(
         });
     }
     let plugin_key = source.plugin_key();
+    // One run per account at a time: a scan's run and a queued run plan
+    // from the same baselines, so they must not overlap.
+    let lock = account_lock(plugin_key, account_id);
+    let _held = lock.lock().await;
     let target = library
         .personal_sync_target(plugin_key, account_id)
         .await
@@ -103,14 +108,65 @@ pub async fn sync_personal_state(
         &mut run,
     )
     .await;
-    if let Err(err) = &result {
-        run.error = Some(err.to_string());
+    match &result {
+        // Switched off (or relinked) during the run: the run stopped, and
+        // the account's row is not the run's to update.
+        Ok(summary) if summary.skipped.is_some() => return result,
+        Ok(summary) if summary.failed > 0 => {
+            run.error = Some(format!(
+                "the store did not save {} of {} changes; they are sent again on the next run",
+                summary.failed, summary.pushed
+            ));
+        }
+        Ok(_) => {}
+        Err(err) => run.error = Some(err.to_string()),
     }
     library
         .finish_personal_sync(plugin_key, account_id, &run)
         .await
         .map_err(library_error)?;
     result
+}
+
+/// A store account, as `(plugin_key, account_id)`.
+type AccountKey = (String, String);
+
+/// The lock one account's sync runs take in turn.
+type AccountLock = Arc<tokio::sync::Mutex<()>>;
+
+/// The lock that keeps one account's sync runs from overlapping, shared by
+/// every caller in this process (the scan and the daemon's job).
+fn account_lock(plugin_key: &str, account_id: &str) -> AccountLock {
+    /// One lock per `(plugin_key, account_id)` with a run in progress.
+    static LOCKS: LazyLock<Mutex<HashMap<AccountKey, AccountLock>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    // Drop the locks no run holds or waits on, so the map stays as small
+    // as the set of accounts syncing now.
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    Arc::clone(
+        locks
+            .entry((plugin_key.to_owned(), account_id.to_owned()))
+            .or_default(),
+    )
+}
+
+/// The reason a run stops when the account's sync was switched off, or
+/// its patron changed, while it ran.
+const SWITCHED_OFF: &str = "sync was switched off during the run";
+
+/// Whether the run for `user_id` may still write: the account's sync is
+/// still on and still for the same patron.
+async fn still_on(
+    library: &LibraryStore,
+    plugin_key: &str,
+    account_id: &str,
+    user_id: i64,
+) -> Result<bool> {
+    library
+        .personal_sync_still_for(plugin_key, account_id, user_id)
+        .await
+        .map_err(library_error)
 }
 
 /// A summary for a run that did not start.
@@ -177,6 +233,9 @@ async fn sync_account(
         );
         plans.push((title, plan));
     }
+    if !still_on(library, plugin_key, account_id, user_id).await? {
+        return Ok(skipped(SWITCHED_OFF));
+    }
     let mut baselines: Vec<(String, PersonalBaseline)> = Vec::new();
     for (title, plan) in &mut plans {
         if !plan.pull.is_empty() {
@@ -187,7 +246,9 @@ async fn sync_account(
             // A field the patron changed while the store was read keeps
             // its old baseline, so the next run merges it again.
             keep_unwritten(plan, title.baseline.as_ref(), written);
-            summary.pulled += 1;
+            if written.any() {
+                summary.pulled += 1;
+            }
         }
         if title.baseline.as_ref() != Some(&plan.baseline) {
             baselines.push((title.product_id.clone(), plan.baseline.clone()));
@@ -198,15 +259,27 @@ async fn sync_account(
         .await
         .map_err(library_error)?;
 
-    let pushes: Vec<(&TitlePlan, PersonalStateChange)> = plans
+    let mut pushes: Vec<(&PersonalTitle, PersonalBaseline, PersonalStateChange)> = plans
         .iter()
-        .filter_map(|(_, plan)| plan.push.clone().map(|change| (plan, change)))
+        .filter_map(|(title, plan)| {
+            let change = plan.push.clone()?;
+            Some((*title, plan.pushed.clone(), change))
+        })
         .collect();
     summary.pushed = pushes.len();
-    let mut pushed: Vec<(String, PersonalBaseline)> = Vec::new();
-    for part in pushes.chunks(MAX_PERSONAL_STATE_BATCH) {
-        let changes: Vec<PersonalStateChange> =
-            part.iter().map(|(_, change)| change.clone()).collect();
+    for part in pushes.chunks_mut(MAX_PERSONAL_STATE_BATCH) {
+        if !still_on(library, plugin_key, account_id, user_id).await? {
+            return Ok(skipped(SWITCHED_OFF));
+        }
+        recheck_review_consent(library, user_id, part).await?;
+        let changes: Vec<PersonalStateChange> = part
+            .iter()
+            .map(|(_, _, change)| change.clone())
+            .filter(has_fields)
+            .collect();
+        if changes.is_empty() {
+            continue;
+        }
         let outcomes = source
             .write_personal_state(scope, account_id, &changes)
             .await?;
@@ -214,7 +287,11 @@ async fn sync_account(
             .iter()
             .map(|outcome| (outcome.product_id.as_str(), outcome.status))
             .collect();
-        for (plan, change) in part {
+        let mut settled: Vec<(String, PersonalBaseline)> = Vec::new();
+        for (_, pushed, change) in part.iter() {
+            if !has_fields(change) {
+                continue;
+            }
             let product_id = change.entry.product_id.as_str();
             match by_product.get(product_id) {
                 // Applied: both sides now hold Bookclerk's values. Refused:
@@ -223,24 +300,73 @@ async fn sync_account(
                 // instead of pushing the same refused change forever.
                 Some(PersonalWriteStatus::Applied) => {
                     summary.applied += 1;
-                    pushed.push((product_id.to_owned(), plan.pushed.clone()));
+                    settled.push((product_id.to_owned(), pushed.clone()));
                 }
                 Some(PersonalWriteStatus::Refused) => {
                     summary.refused += 1;
-                    pushed.push((product_id.to_owned(), plan.pushed.clone()));
+                    settled.push((product_id.to_owned(), pushed.clone()));
                 }
                 Some(PersonalWriteStatus::Failed | PersonalWriteStatus::Unknown) | None => {
                     summary.failed += 1;
                 }
             }
         }
+        // Each batch's outcomes are recorded before the next batch is
+        // sent, so a later batch's failure does not resend this one.
+        library
+            .record_personal_baselines(plugin_key, account_id, &settled)
+            .await
+            .map_err(library_error)?;
     }
-    library
-        .record_personal_baselines(plugin_key, account_id, &pushed)
+    // A run with failed writes has not pushed everything: the account
+    // shows the failure, and its last push time stays where it was.
+    run.pushed = summary.failed == 0;
+    Ok(summary)
+}
+
+/// True when `change` still carries a field to save.
+fn has_fields(change: &PersonalStateChange) -> bool {
+    let fields = &change.fields;
+    fields.position || fields.finished || fields.ratings || fields.review
+}
+
+/// Takes the review out of each change in `part` whose patron no longer
+/// lets it post, or edited it since the run read it; the review's old
+/// baseline stays, so the next run merges it again. The other fields of
+/// the change are still sent.
+async fn recheck_review_consent(
+    library: &LibraryStore,
+    user_id: i64,
+    part: &mut [(&PersonalTitle, PersonalBaseline, PersonalStateChange)],
+) -> Result<()> {
+    let works: Vec<String> = part
+        .iter()
+        .filter(|(_, _, change)| change.fields.review)
+        .map(|(title, _, _)| title.work_id.clone())
+        .collect();
+    if works.is_empty() {
+        return Ok(());
+    }
+    let posting = library
+        .reviews_posting(user_id, &works)
         .await
         .map_err(library_error)?;
-    run.pushed = true;
-    Ok(summary)
+    for (title, pushed, change) in part.iter_mut() {
+        if !change.fields.review {
+            continue;
+        }
+        let same =
+            posting.get(&title.work_id).map(String::as_str) == title.stamps.review.as_deref();
+        if same {
+            continue;
+        }
+        change.fields.review = false;
+        change.entry.review_title = None;
+        change.entry.review_text = None;
+        change.entry.review_changed_at_unix_ms = None;
+        pushed.review = title.baseline.as_ref().and_then(|b| b.review.clone());
+    }
+    Ok(())
 }
 
 /// Puts back the old baseline of each field `plan` pulled but the store
@@ -288,7 +414,16 @@ async fn read_remote(
             cursor: String::new(),
             fields: fields.clone(),
         };
-        for _ in 0..MAX_READ_PAGES {
+        let mut pages = 0;
+        loop {
+            if pages == MAX_READ_PAGES {
+                // Merging part of the store's state could send an older
+                // Bookclerk value over a newer one on an unread page.
+                return Err(SourceError::Api(format!(
+                    "the store's personal-state read did not end within {MAX_READ_PAGES} pages"
+                )));
+            }
+            pages += 1;
             let Some(page) = source
                 .read_personal_state(scope, account_id, &query)
                 .await?

@@ -165,10 +165,12 @@ pub fn parse_personal_sync_request(body: &[u8]) -> Result<bool> {
         .map_err(|err| LibraryError::Invalid(format!("personal-sync body: {err}")))
 }
 
+/// The request bodies' admission rules.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A review is trimmed and its blank headline dropped.
     #[test]
     fn a_review_is_trimmed_and_its_blank_headline_dropped() {
         let got = parse_review_request(br#"{"title":"  ","text":" Good. ","post_to_store":true}"#)
@@ -190,6 +192,7 @@ mod tests {
         }
     }
 
+    /// The sync switch is one boolean.
     #[test]
     fn the_sync_switch_is_one_boolean() {
         assert!(parse_personal_sync_request(br#"{"enabled":true}"#).unwrap());

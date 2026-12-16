@@ -1712,8 +1712,14 @@ pub async fn put_work_state(
         ));
     };
     let library = state.library_snapshot().await;
+    // The state and the review commit together, so a failed write leaves
+    // neither.
+    let review_change = review.as_ref().map(|review| match review {
+        Some((review, post)) => (Some(review), Some(*post)),
+        None => (None, None),
+    });
     let stored = library
-        .edit_user_title_state(user_id, &id, &edit)
+        .edit_title_state_and_review(user_id, &id, &edit, review_change)
         .await
         .map_err(|err| {
             tracing::error!(error = %err, "work state write failed");
@@ -1733,22 +1739,6 @@ pub async fn put_work_state(
                 )),
             )
         })?;
-    if let Some(review) = review {
-        let (review, post) = match review {
-            Some((review, post)) => (Some(review), Some(post)),
-            None => (None, None),
-        };
-        library
-            .write_user_review(user_id, &id, review.as_ref(), post)
-            .await
-            .map_err(|err| {
-                tracing::error!(error = %err, "review write failed");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(ErrorMessage::new("the state could not be written")),
-                )
-            })?;
-    }
     let stored_review = library.user_review(user_id, &id).await.map_err(|err| {
         tracing::error!(error = %err, "review read failed");
         (

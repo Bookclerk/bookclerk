@@ -359,6 +359,17 @@ pub fn plan_title(
                 entry.runtime_ms = local.runtime_ms;
                 sent.position = Some(Agreed { value: Some(v) });
             }
+            // The patron went back to the start (Start over, or a seek to
+            // zero) after the last sync: send a zero with its change time,
+            // which the store reads as a restart. With no change time there
+            // is no progress row here at all, and nothing to send.
+            Merge::Push(None) if writes.position && local.position.changed_at_ms > 0 => {
+                fields.position = true;
+                entry.position_ms = Some(0);
+                entry.position_changed_at_unix_ms = Some(local.position.changed_at_ms);
+                entry.runtime_ms = local.runtime_ms;
+                sent.position = Some(Agreed { value: None });
+            }
             Merge::Push(_) | Merge::Nothing => {}
         }
     }
@@ -439,12 +450,24 @@ pub fn plan_title(
         Merge::Push(_) | Merge::Nothing => {}
     }
 
-    // Review: a store with none never clears Bookclerk's.
+    // Review: a store with none never clears Bookclerk's. The store's text
+    // is trimmed the way Bookclerk stores a review, so the same review
+    // compares equal on both sides and in the baseline.
     let remote_review = remote.filter(|_| reads.review).and_then(|r| {
-        let text = r.review_text.clone().filter(|t| !t.trim().is_empty())?;
+        let text = r
+            .review_text
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())?
+            .to_owned();
         Some(Observed {
             value: Some(Review {
-                title: r.review_title.clone().filter(|t| !t.trim().is_empty()),
+                title: r
+                    .review_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned),
                 text,
             }),
             changed_at_ms: at(r.review_changed_at_unix_ms),
@@ -484,10 +507,12 @@ pub fn plan_title(
     plan
 }
 
+/// The field merge and the title planner, case by case.
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// One side's rating `value`, changed at `at`.
     fn side(value: Option<u32>, at: u64) -> Observed<u32> {
         Observed {
             value,
@@ -495,6 +520,7 @@ mod tests {
         }
     }
 
+    /// Equal sides agree whatever the baseline.
     #[test]
     fn equal_sides_agree_whatever_the_baseline() {
         assert_eq!(
@@ -507,6 +533,7 @@ mod tests {
         );
     }
 
+    /// Only the side that moved from the baseline wins.
     #[test]
     fn only_the_side_that_moved_from_the_baseline_wins() {
         let base = Some(Some(3));
@@ -527,6 +554,7 @@ mod tests {
         );
     }
 
+    /// When both changed the later change wins.
     #[test]
     fn when_both_changed_the_later_change_wins() {
         let base = Some(Some(3));
@@ -562,6 +590,7 @@ mod tests {
         );
     }
 
+    /// The first sync fills the empty side and otherwise trusts the store.
     #[test]
     fn the_first_sync_fills_the_empty_side_and_otherwise_trusts_the_store() {
         assert_eq!(
@@ -582,6 +611,7 @@ mod tests {
         );
     }
 
+    /// An unreported field only pushes a bookclerk change.
     #[test]
     fn an_unreported_field_only_pushes_a_bookclerk_change() {
         assert_eq!(
@@ -602,6 +632,7 @@ mod tests {
         );
     }
 
+    /// Store times are clamped and timelines must agree within a percent.
     #[test]
     fn store_times_are_clamped_and_timelines_must_agree_within_a_percent() {
         assert_eq!(clamp_store_time(500, 400), 400);
@@ -612,6 +643,7 @@ mod tests {
         assert!(!timelines_match(Some(0), Some(0)));
     }
 
+    /// Every personal-state field.
     const ALL: PersonalFields = PersonalFields {
         position: true,
         finished: true,
@@ -619,6 +651,7 @@ mod tests {
         review: true,
     };
 
+    /// An observed `value`, changed at `at`.
     fn seen<T>(value: Option<T>, at: u64) -> Observed<T> {
         Observed {
             value,
@@ -626,6 +659,7 @@ mod tests {
         }
     }
 
+    /// Bookclerk's side with nothing set, on a ten-hour edition.
     fn local() -> LocalPersonal {
         LocalPersonal {
             position: seen(None, 0),
@@ -637,6 +671,7 @@ mod tests {
         }
     }
 
+    /// The store's empty entry for `id`.
     fn store(id: &str) -> PersonalStateEntry {
         PersonalStateEntry {
             product_id: id.into(),
@@ -644,6 +679,7 @@ mod tests {
         }
     }
 
+    /// The first pull fills an empty library from the store.
     #[test]
     fn the_first_pull_fills_an_empty_library_from_the_store() {
         let mut remote = store("B01");
@@ -682,6 +718,7 @@ mod tests {
         );
     }
 
+    /// A position from another recording never crosses.
     #[test]
     fn a_position_from_another_recording_never_crosses() {
         let mut remote = store("B01");
@@ -695,6 +732,7 @@ mod tests {
         assert!(plan.baseline.position.is_none());
     }
 
+    /// Bookclerk changes push only declared fields.
     #[test]
     fn bookclerk_changes_push_only_declared_fields() {
         let mut mine = local();
@@ -745,6 +783,7 @@ mod tests {
         );
     }
 
+    /// A restart in the store moves the patron to the start.
     #[test]
     fn a_restart_in_the_store_moves_the_patron_to_the_start() {
         let mut mine = local();
@@ -772,6 +811,62 @@ mod tests {
         assert!(plan.push.is_none());
     }
 
+    /// A restart here sends a timestamped zero.
+    #[test]
+    fn a_restart_here_sends_a_timestamped_zero() {
+        let mut here = local();
+        here.position = seen(None, 700);
+        let mut remote = store("B01");
+        remote.position_ms = Some(600_000);
+        remote.position_changed_at_unix_ms = Some(50);
+        remote.runtime_ms = Some(36_000_000);
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(600_000),
+            }),
+            ..PersonalBaseline::default()
+        };
+        let plan = plan_title("B01", &here, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        let push = plan.push.expect("the restart is sent");
+        assert!(push.fields.position);
+        assert_eq!(push.entry.position_ms, Some(0));
+        assert_eq!(push.entry.position_changed_at_unix_ms, Some(700));
+        assert_eq!(plan.pushed.position, Some(Agreed { value: None }));
+
+        here.position = seen(None, 0);
+        let plan = plan_title("B01", &here, Some(&remote), Some(&base), ALL, ALL, 1_000);
+        assert!(plan.push.is_none(), "no progress row here: nothing to send");
+    }
+
+    /// A store review is trimmed before it is compared.
+    #[test]
+    fn a_store_review_is_trimmed_before_it_is_compared() {
+        let mut here = local();
+        here.review = seen(
+            Some(Review {
+                title: None,
+                text: "Good".into(),
+            }),
+            10,
+        );
+        let mut remote = store("B01");
+        remote.review_title = Some("  ".into());
+        remote.review_text = Some(" Good \n".into());
+        let plan = plan_title("B01", &here, Some(&remote), None, ALL, ALL, 1_000);
+        assert_eq!(plan.pull.review, None);
+        assert!(plan.push.is_none());
+        assert_eq!(
+            plan.baseline.review,
+            Some(Agreed {
+                value: Some(Review {
+                    title: None,
+                    text: "Good".into(),
+                }),
+            })
+        );
+    }
+
+    /// Settling a push keeps what the same run pulled.
     #[test]
     fn settling_a_push_keeps_what_the_same_run_pulled() {
         let mut mine = local();
@@ -803,6 +898,7 @@ mod tests {
         assert_eq!(plan.pushed.finished, Some(Agreed { value: Some(true) }));
     }
 
+    /// A review posts only when ticked and is never cleared by the store.
     #[test]
     fn a_review_posts_only_when_ticked_and_is_never_cleared_by_the_store() {
         let mut mine = local();
@@ -823,6 +919,7 @@ mod tests {
         assert_eq!(push.entry.review_text.as_deref(), Some("Mine."));
     }
 
+    /// Store times from the future lose to a later bookclerk change.
     #[test]
     fn store_times_from_the_future_lose_to_a_later_bookclerk_change() {
         let mut mine = local();
@@ -851,6 +948,7 @@ mod tests {
         assert!(plan.push.is_some_and(|p| p.fields.ratings));
     }
 
+    /// Fields the store does not read are left alone.
     #[test]
     fn fields_the_store_does_not_read_are_left_alone() {
         let mut remote = store("B01");

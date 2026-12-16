@@ -873,6 +873,36 @@ async fn the_pace_route_sets_each_mode_and_refuses_what_it_should() {
     }
 }
 
+/// The store-sync switch of a store with nothing to sync is refused, and
+/// the refusal leaves the stored switch as it was.
+#[tokio::test]
+async fn the_sync_switch_refuses_a_store_with_nothing_to_sync_before_writing() {
+    let (app, library, cookie) = harness(stores()).await;
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/sources/libro/login",
+        Some(&cookie),
+        Some(credentials()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        "/sources/libro/connections/reader@example.com/personal-sync",
+        Some(&cookie),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let stored = library
+        .personal_sync_status("test:source-libro", "reader@example.com")
+        .await
+        .unwrap();
+    assert!(stored.enabled, "the refused request changed nothing");
+}
+
 /// Overrides the "Link store accounts" member control of `user_id`.
 async fn allow_linking(library: &bookclerk_library::LibraryStore, user_id: i64, allowed: bool) {
     bookclerk_library::control_plane::set_member_control_overrides(

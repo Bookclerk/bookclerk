@@ -6449,7 +6449,8 @@ pub struct PersonalStateEntry {
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating_story: Option<u32>,
-    /// When any rating last changed.
+    /// When any rating last changed. Three ratings of 0 with this 0 read as
+    /// not reported (the host keeps its own); send it with a cleared rating.
     /// `None` when absent (wire zero value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ratings_changed_at_unix_ms: Option<u64>,
@@ -6504,7 +6505,8 @@ pub struct PersonalStateChange {
     #[serde(default)]
     pub fields: PersonalFields,
     /// The values to save; `entry.productId` names the title. A rating of 0
-    /// clears that rating; an empty review clears the review.
+    /// clears that rating; an empty review clears the review; a position of 0
+    /// with a change time is a restart (the patron started the book over).
     #[serde(default)]
     pub entry: PersonalStateEntry,
 }
@@ -7084,7 +7086,8 @@ pub fn write_cli_schema_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_cli_schema_reply(
     r: plugin_capnp::cli_schema_reply::Reader<'_>,
 ) -> capnp::Result<Result<CliSchema, crate::PluginError>> {
@@ -7116,7 +7119,8 @@ pub fn write_cli_invoke_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_cli_invoke_reply(
     r: plugin_capnp::cli_invoke_reply::Reader<'_>,
 ) -> capnp::Result<Result<CliInvokeResult, crate::PluginError>> {
@@ -7217,7 +7221,8 @@ pub fn write_diagnose_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_diagnose_reply(
     r: plugin_capnp::diagnose_reply::Reader<'_>,
 ) -> capnp::Result<Result<DiagnoseResult, crate::PluginError>> {
@@ -7465,7 +7470,8 @@ pub fn write_sign_in_response_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_sign_in_response_reply(
     r: plugin_capnp::sign_in_response_reply::Reader<'_>,
 ) -> capnp::Result<Result<SignInResponse, crate::PluginError>> {
@@ -7579,7 +7585,8 @@ pub fn write_login_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_login_reply(
     r: plugin_capnp::login_reply::Reader<'_>,
 ) -> capnp::Result<Result<LoginResult, crate::PluginError>> {
@@ -7611,7 +7618,8 @@ pub fn write_login_start_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_login_start_reply(
     r: plugin_capnp::login_start_reply::Reader<'_>,
 ) -> capnp::Result<Result<LoginStartResult, crate::PluginError>> {
@@ -8100,7 +8108,8 @@ pub fn write_scan_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_scan_reply(
     r: plugin_capnp::scan_reply::Reader<'_>,
 ) -> capnp::Result<Result<ScanPage, crate::PluginError>> {
@@ -8330,7 +8339,8 @@ pub fn write_source_accounts_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_source_accounts_reply(
     r: plugin_capnp::source_accounts_reply::Reader<'_>,
 ) -> capnp::Result<Result<SourceAccounts, crate::PluginError>> {
@@ -8781,7 +8791,8 @@ pub fn write_catalog_hits_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_catalog_hits_reply(
     r: plugin_capnp::catalog_hits_reply::Reader<'_>,
 ) -> capnp::Result<Result<CatalogHits, crate::PluginError>> {
@@ -8841,7 +8852,8 @@ pub fn write_catalog_detail_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_catalog_detail_reply(
     r: plugin_capnp::catalog_detail_reply::Reader<'_>,
 ) -> capnp::Result<Result<CatalogDetail, crate::PluginError>> {
@@ -9034,7 +9046,8 @@ pub fn write_entity_listing_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_entity_listing_reply(
     r: plugin_capnp::entity_listing_reply::Reader<'_>,
 ) -> capnp::Result<Result<EntityListing, crate::PluginError>> {
@@ -9196,7 +9209,8 @@ pub fn write_feed_list_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_feed_list_reply(
     r: plugin_capnp::feed_list_reply::Reader<'_>,
 ) -> capnp::Result<Result<FeedList, crate::PluginError>> {
@@ -9335,7 +9349,8 @@ pub fn write_feed_page_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_feed_page_reply(
     r: plugin_capnp::feed_page_reply::Reader<'_>,
 ) -> capnp::Result<Result<FeedPage, crate::PluginError>> {
@@ -9496,7 +9511,8 @@ pub fn write_purchase_hint_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_purchase_hint_reply(
     r: plugin_capnp::purchase_hint_reply::Reader<'_>,
 ) -> capnp::Result<Result<PurchaseHintResult, crate::PluginError>> {
@@ -9598,7 +9614,8 @@ pub fn write_purchase_hints_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_purchase_hints_reply(
     r: plugin_capnp::purchase_hints_reply::Reader<'_>,
 ) -> capnp::Result<Result<PurchaseHintsResult, crate::PluginError>> {
@@ -9780,7 +9797,8 @@ pub fn write_quality_offers_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_quality_offers_reply(
     r: plugin_capnp::quality_offers_reply::Reader<'_>,
 ) -> capnp::Result<Result<QualityOffersResult, crate::PluginError>> {
@@ -9902,7 +9920,8 @@ pub fn write_external_user_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_external_user_reply(
     r: plugin_capnp::external_user_reply::Reader<'_>,
 ) -> capnp::Result<Result<ExternalUser, crate::PluginError>> {
@@ -9969,7 +9988,8 @@ pub fn write_event_poll_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_event_poll_reply(
     r: plugin_capnp::event_poll_reply::Reader<'_>,
 ) -> capnp::Result<Result<EventPollResult, crate::PluginError>> {
@@ -10102,7 +10122,8 @@ pub fn write_sync_listening_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_sync_listening_reply(
     r: plugin_capnp::sync_listening_reply::Reader<'_>,
 ) -> capnp::Result<Result<SyncListeningResult, crate::PluginError>> {
@@ -10196,7 +10217,8 @@ pub fn write_publish_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_publish_reply(
     r: plugin_capnp::publish_reply::Reader<'_>,
 ) -> capnp::Result<Result<PublishOk, crate::PluginError>> {
@@ -10359,7 +10381,8 @@ pub fn write_queue_result(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_queue_result(r: plugin_capnp::queue_result::Reader<'_>) -> capnp::Result<QueueResult> {
     Ok(match r.which()? {
         plugin_capnp::queue_result::Ack(()) => QueueResult::Ack,
@@ -10424,7 +10447,8 @@ pub fn write_queue_batch_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_queue_batch_reply(
     r: plugin_capnp::queue_batch_reply::Reader<'_>,
 ) -> capnp::Result<Result<QueueBatchOk, crate::PluginError>> {
@@ -10519,7 +10543,8 @@ pub fn write_queue_send_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_queue_send_reply(
     r: plugin_capnp::queue_send_reply::Reader<'_>,
 ) -> capnp::Result<Result<QueueSendOk, crate::PluginError>> {
@@ -10611,7 +10636,8 @@ pub fn write_kv_get_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_kv_get_reply(
     r: plugin_capnp::kv_get_reply::Reader<'_>,
 ) -> capnp::Result<Result<KvGetOk, crate::PluginError>> {
@@ -10691,7 +10717,8 @@ pub fn write_kv_put_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_kv_put_reply(
     r: plugin_capnp::kv_put_reply::Reader<'_>,
 ) -> capnp::Result<Result<KvPutOk, crate::PluginError>> {
@@ -10723,7 +10750,8 @@ pub fn write_kv_delete_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_kv_delete_reply(
     r: plugin_capnp::kv_delete_reply::Reader<'_>,
 ) -> capnp::Result<Result<KvDeleteOk, crate::PluginError>> {
@@ -10850,7 +10878,8 @@ pub fn write_kv_list_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_kv_list_reply(
     r: plugin_capnp::kv_list_reply::Reader<'_>,
 ) -> capnp::Result<Result<KvListOk, crate::PluginError>> {
@@ -11207,7 +11236,8 @@ pub fn write_metadata_records_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_records_reply(
     r: plugin_capnp::metadata_records_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataRecords, crate::PluginError>> {
@@ -11324,7 +11354,8 @@ pub fn write_metadata_chapters_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_chapters_reply(
     r: plugin_capnp::metadata_chapters_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataChapters, crate::PluginError>> {
@@ -11506,7 +11537,8 @@ pub fn write_metadata_editions_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_editions_reply(
     r: plugin_capnp::metadata_editions_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataEditions, crate::PluginError>> {
@@ -11655,7 +11687,8 @@ pub fn write_metadata_passages_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_passages_reply(
     r: plugin_capnp::metadata_passages_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataPassages, crate::PluginError>> {
@@ -11866,7 +11899,8 @@ pub fn write_download_results_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_download_results_reply(
     r: plugin_capnp::download_results_reply::Reader<'_>,
 ) -> capnp::Result<Result<DownloadResults, crate::PluginError>> {
@@ -12098,7 +12132,8 @@ pub fn write_metadata_file_parse_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_file_parse_reply(
     r: plugin_capnp::metadata_file_parse_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataFileParsed, crate::PluginError>> {
@@ -12238,7 +12273,8 @@ pub fn write_metadata_file_render_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_metadata_file_render_reply(
     r: plugin_capnp::metadata_file_render_reply::Reader<'_>,
 ) -> capnp::Result<Result<MetadataFileRendered, crate::PluginError>> {
@@ -12461,7 +12497,8 @@ pub fn write_notify_send_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_notify_send_reply(
     r: plugin_capnp::notify_send_reply::Reader<'_>,
 ) -> capnp::Result<Result<NotifySent, crate::PluginError>> {
@@ -12549,7 +12586,8 @@ pub fn write_notify_validate_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_notify_validate_reply(
     r: plugin_capnp::notify_validate_reply::Reader<'_>,
 ) -> capnp::Result<Result<NotifyValidated, crate::PluginError>> {
@@ -12724,7 +12762,8 @@ pub fn write_notify_deliverability_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_notify_deliverability_reply(
     r: plugin_capnp::notify_deliverability_reply::Reader<'_>,
 ) -> capnp::Result<Result<NotifyDeliverabilityReport, crate::PluginError>> {
@@ -12841,7 +12880,8 @@ pub fn write_notify_raise_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_notify_raise_reply(
     r: plugin_capnp::notify_raise_reply::Reader<'_>,
 ) -> capnp::Result<Result<NotifyRaised, crate::PluginError>> {
@@ -12927,7 +12967,8 @@ pub fn write_data_point_value(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_data_point_value(
     r: plugin_capnp::data_point_value::Reader<'_>,
 ) -> capnp::Result<DataPointValue> {
@@ -12986,7 +13027,8 @@ pub fn write_write_data_points_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_write_data_points_reply(
     r: plugin_capnp::write_data_points_reply::Reader<'_>,
 ) -> capnp::Result<Result<DataPointsWritten, crate::PluginError>> {
@@ -13096,7 +13138,8 @@ pub fn write_ai_models_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_ai_models_reply(
     r: plugin_capnp::ai_models_reply::Reader<'_>,
 ) -> capnp::Result<Result<AiModelList, crate::PluginError>> {
@@ -13332,7 +13375,8 @@ pub fn write_ai_run_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_ai_run_reply(
     r: plugin_capnp::ai_run_reply::Reader<'_>,
 ) -> capnp::Result<Result<AiRunOk, crate::PluginError>> {
@@ -13366,7 +13410,8 @@ pub fn write_socket_frame(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_socket_frame(r: plugin_capnp::socket_frame::Reader<'_>) -> capnp::Result<SocketFrame> {
     Ok(match r.which()? {
         plugin_capnp::socket_frame::Text(value) => SocketFrame::Text(value?.to_string()?),
@@ -13558,7 +13603,8 @@ pub fn write_socket_connect_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_socket_connect_reply(
     r: plugin_capnp::socket_connect_reply::Reader<'_>,
 ) -> capnp::Result<Result<SocketInfo, crate::PluginError>> {
@@ -13623,7 +13669,8 @@ pub fn write_socket_list_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_socket_list_reply(
     r: plugin_capnp::socket_list_reply::Reader<'_>,
 ) -> capnp::Result<Result<SocketList, crate::PluginError>> {
@@ -13655,7 +13702,8 @@ pub fn write_socket_message_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_socket_message_reply(
     r: plugin_capnp::socket_message_reply::Reader<'_>,
 ) -> capnp::Result<Result<SocketMessageOk, crate::PluginError>> {
@@ -13891,7 +13939,8 @@ pub fn write_origin_connected(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_origin_connected(
     r: plugin_capnp::origin_connected::Reader<'_>,
 ) -> capnp::Result<OriginConnected> {
@@ -13927,7 +13976,8 @@ pub fn write_origin_connect_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_origin_connect_reply(
     r: plugin_capnp::origin_connect_reply::Reader<'_>,
 ) -> capnp::Result<Result<OriginConnected, crate::PluginError>> {
@@ -13985,7 +14035,8 @@ pub fn write_ingress_start_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_ingress_start_reply(
     r: plugin_capnp::ingress_start_reply::Reader<'_>,
 ) -> capnp::Result<Result<IngressStarted, crate::PluginError>> {
@@ -14043,7 +14094,8 @@ pub fn write_webhook_url_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_webhook_url_reply(
     r: plugin_capnp::webhook_url_reply::Reader<'_>,
 ) -> capnp::Result<Result<WebhookUrl, crate::PluginError>> {
@@ -14213,7 +14265,8 @@ pub fn write_webhook_pull_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_webhook_pull_reply(
     r: plugin_capnp::webhook_pull_reply::Reader<'_>,
 ) -> capnp::Result<Result<WebhookPullPage, crate::PluginError>> {
@@ -14275,7 +14328,8 @@ pub fn write_ingress_health_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_ingress_health_reply(
     r: plugin_capnp::ingress_health_reply::Reader<'_>,
 ) -> capnp::Result<Result<IngressHealth, crate::PluginError>> {
@@ -14507,7 +14561,8 @@ pub fn write_provision_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_provision_reply(
     r: plugin_capnp::provision_reply::Reader<'_>,
 ) -> capnp::Result<Result<Provisioned, crate::PluginError>> {
@@ -14603,7 +14658,8 @@ pub fn write_refresh_credentials_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_refresh_credentials_reply(
     r: plugin_capnp::refresh_credentials_reply::Reader<'_>,
 ) -> capnp::Result<Result<RefreshCredentialsResult, crate::PluginError>> {
@@ -14834,7 +14890,8 @@ pub fn write_observability_outcome(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_observability_outcome(
     r: plugin_capnp::observability_outcome::Reader<'_>,
 ) -> capnp::Result<ObservabilityOutcome> {
@@ -14874,7 +14931,8 @@ pub fn write_observability_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_observability_reply(
     r: plugin_capnp::observability_reply::Reader<'_>,
 ) -> capnp::Result<Result<ObservabilityOutcome, crate::PluginError>> {
@@ -15066,7 +15124,8 @@ pub fn write_observability_hot_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_observability_hot_reply(
     r: plugin_capnp::observability_hot_reply::Reader<'_>,
 ) -> capnp::Result<ObservabilityHotReply> {
@@ -15138,7 +15197,8 @@ pub fn write_observability_query_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_observability_query_reply(
     r: plugin_capnp::observability_query_reply::Reader<'_>,
 ) -> capnp::Result<Result<ObservabilityRows, crate::PluginError>> {
@@ -15360,7 +15420,8 @@ pub fn write_read_personal_state_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_read_personal_state_reply(
     r: plugin_capnp::read_personal_state_reply::Reader<'_>,
 ) -> capnp::Result<Result<ReadPersonalStateResult, crate::PluginError>> {
@@ -15536,7 +15597,8 @@ pub fn write_write_personal_state_reply(
 ///
 /// # Errors
 ///
-/// Returns a Cap'n Proto error when the union is unset or a field is malformed.
+/// Returns a Cap'n Proto error when the discriminant names no known arm or a
+/// field is malformed. A default (all-zero) union reads as its first arm.
 pub fn read_write_personal_state_reply(
     r: plugin_capnp::write_personal_state_reply::Reader<'_>,
 ) -> capnp::Result<Result<WritePersonalStateResult, crate::PluginError>> {

@@ -99,18 +99,33 @@ their store account. The design is in the
   while the account's switch is on (the default). The patron changes it
   on **Accounts**; an operator uses `library set-personal-sync`.
 - It runs after every scan of the account, and for one book after the
-  patron edits it or listens: 60 seconds after the last edit or listening
-  report, 5 seconds after the player closes, and at once (in the
-  background) when the patron opens a book. A pending sync is kept in
-  memory, so a restart drops it and the next scan carries it.
+  patron edits it or listens: 60 seconds after the first edit or listening
+  report that has not synced yet (later ones join that sync rather than
+  push it back), 5 seconds after the player closes, and before a book
+  starts playing. Opening a book waits up to 3 seconds for the store, so
+  playback starts where the store says the patron stopped; a slower store
+  finishes in the background and the book opens at Bookclerk's place. A
+  pending sync is kept in memory, so a restart drops it and the next scan
+  carries it.
+- One account syncs one run at a time. A run stops without writing on
+  either side when the account's switch is turned off, or its patron
+  changes, while the store is read, and a review is sent only if the
+  patron still lets it post, unchanged, just before it goes.
 - It runs on a server where the store's plugin is deployed. Elsewhere the
   next scan carries the change.
 - Each field merges against the value both sides last agreed on: a side
   that changed wins, and when both changed the newer change wins. A
-  position syncs only when the store reports the recording's runtime and
-  it matches the library's within 1%. A store that reports no position
-  or review never clears one kept in Bookclerk; a position of zero with a
-  change time is a restart and moves the patron to the start.
+  position syncs, either way, only when the store reports a position for
+  the book together with the recording's runtime, and that runtime matches
+  the library's within 1%; a book the store has no position for never
+  gets Bookclerk's. A store that reports no position or review never
+  clears one kept in Bookclerk. A position of zero with a change time is
+  a restart: from the store it moves the patron to the start, and a
+  patron's **Start over** here is sent to the store the same way.
+- A store read that has not ended after 20 pages fails the run rather
+  than merge part of the store's state. A change the store did not save
+  is sent again on the next run, and **Accounts** shows it as the last
+  error until a run saves everything.
 - A review goes to the store only when the patron ticks **Also post on**
   for it.
 - **Accounts** shows when the account last pulled and pushed, and the last

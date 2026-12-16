@@ -46,11 +46,15 @@ fn has_control(text: &str, allowed: &[char]) -> bool {
     })
 }
 
+/// Whether a product id is non-empty, within its bound and free of
+/// control characters, restated.
+fn id_kept(id: &str) -> bool {
+    !id.is_empty() && id.len() <= PRODUCT_ID_BYTES && !has_control(id, &[])
+}
+
 /// One entry's rules restated.
 fn entry_kept(entry: &PersonalStateEntry) -> bool {
-    let id_ok = !entry.product_id.is_empty()
-        && entry.product_id.len() <= PRODUCT_ID_BYTES
-        && !has_control(&entry.product_id, &[]);
+    let id_ok = id_kept(&entry.product_id);
     let timeline_ok = entry.position_ms.is_none_or(|ms| ms <= TIMELINE_MS)
         && entry.runtime_ms.is_none_or(|ms| ms <= TIMELINE_MS);
     let ratings_ok = [
@@ -112,9 +116,10 @@ fn write_kept(result: &WritePersonalStateResult, sent: &[String]) -> bool {
             true,
         )
         && result.outcomes.iter().all(|o| {
-            o.code
-                .as_deref()
-                .is_none_or(|t| t.len() <= OUTCOME_TEXT_BYTES)
+            id_kept(&o.product_id)
+                && o.code
+                    .as_deref()
+                    .is_none_or(|t| t.len() <= OUTCOME_TEXT_BYTES)
                 && o.message
                     .as_deref()
                     .is_none_or(|t| t.len() <= OUTCOME_TEXT_BYTES)

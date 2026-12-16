@@ -113,6 +113,14 @@ pub struct PulledFields {
     pub review: bool,
 }
 
+impl PulledFields {
+    /// True when at least one field was written.
+    #[must_use]
+    pub fn any(self) -> bool {
+        self.position || self.finished || self.ratings || self.review
+    }
+}
+
 /// One patron's review of one work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserReview {
@@ -229,6 +237,59 @@ impl LibraryStore {
             user_id,
             sync_token: row.and_then(|row| row.sync_token),
         })
+    }
+
+    /// Whether a run that started for `user_id` may still write: the
+    /// account's sync is on, recorded for `user_id`, and `user_id` is still
+    /// the one patron linked to the account. Unlike
+    /// [`Self::personal_sync_target`] it changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn personal_sync_still_for(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        user_id: i64,
+    ) -> Result<bool> {
+        let row = self.personal_sync_row(plugin_key, account_id).await?;
+        if !row.is_some_and(|row| row.enabled != 0 && row.user_id == Some(user_id)) {
+            return Ok(false);
+        }
+        let users = self.users_linked_to_account(plugin_key, account_id).await?;
+        Ok(users == [user_id])
+    }
+
+    /// The reviews of `work_ids` that `user_id` lets the store sync post,
+    /// as each one's `updated_at`: a sync sends a review only while it is
+    /// still here, unchanged since the sync read it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn reviews_posting(
+        &self,
+        user_id: i64,
+        work_ids: &[String],
+    ) -> Result<HashMap<String, String>> {
+        Ok(
+            super::library_model::find_chunked_by::<_, user_reviews::Entity, _>(
+                self,
+                work_ids,
+                1,
+                |part| {
+                    user_reviews::Entity::find()
+                        .filter(user_reviews::Column::UserId.eq(user_id))
+                        .filter(user_reviews::Column::WorkId.is_in(part.iter().cloned()))
+                        .filter(user_reviews::Column::PostToStore.ne(0))
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.work_id, row.updated_at))
+            .collect(),
+        )
     }
 
     /// The account's sync row, when one exists.
@@ -605,12 +666,14 @@ impl LibraryStore {
         let mut written = PulledFields::default();
         if let Some(position) = pull.position.and_then(PlaybackMs::new) {
             let now = now_str();
-            let ProgressStatements {
-                statements, browse, ..
-            } = progress_statements(
+            // Position only: no work is passed, so a pull to the end of the
+            // recording never marks the work finished outside the title
+            // state's own guarded write below (the store's finished flag
+            // syncs as its own field).
+            let ProgressStatements { statements, .. } = progress_statements(
                 user_id,
                 &title.edition_id,
-                Some(&title.work_id),
+                None,
                 &PlaybackProgressEdit {
                     position: Some(position),
                     duration: None,
@@ -631,13 +694,10 @@ impl LibraryStore {
                 user_id,
                 id: &title.edition_id,
             };
-            if let Some(reply) = self
+            written.position = self
                 .run_unchanged(&key, title.stamps.progress.as_deref(), &now, statements)
                 .await?
-            {
-                written.position = true;
-                self.record_browse_change(&reply, browse, &title.work_id);
-            }
+                .is_some();
         }
         if pull.finished.is_some() || pull.ratings.is_some() {
             let rating = |value: Option<u32>| match value {
@@ -880,6 +940,59 @@ impl LibraryStore {
                     updated_at: parse_dt(&row.updated_at),
                 }),
         )
+    }
+
+    /// Applies a patron's state edit and, when `review` is given, their
+    /// review change as one atomic batch, so a failure leaves neither.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The patron.
+    /// * `work_id` - The work.
+    /// * `edit` - The title-state edit (ratings, finished, tags).
+    /// * `review` - `Some((review, post_to_store))` to save (`review`
+    ///   `None` removes it; see [`Self::write_user_review`]), `None` to
+    ///   leave the review alone.
+    ///
+    /// # Returns
+    ///
+    /// The stored title state, `None` for an unknown work.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn edit_title_state_and_review(
+        &self,
+        user_id: i64,
+        work_id: &str,
+        edit: &UserStateEdit,
+        review: Option<(Option<&Review>, Option<bool>)>,
+    ) -> Result<Option<crate::models::UserTitleState>> {
+        let now = now_str();
+        let (mut statements, bump) = title_state_edit_statements_at(user_id, work_id, edit, &now);
+        statements.extend(person_change(
+            user_id,
+            PersonKind::TitleState,
+            work_id,
+            &now,
+        ));
+        if let Some((review, post_to_store)) = review {
+            statements.extend(review_statements(
+                user_id,
+                work_id,
+                review,
+                post_to_store,
+                &now,
+            ));
+        }
+        let operation_id = format!("user-title-state-{}", uuid::Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        if let Some(bump) = bump {
+            self.record_browse_change(&reply, bump, work_id);
+        }
+        self.user_title_state(user_id, work_id).await
     }
 
     /// Saves or removes `user_id`'s review of `work_id`.

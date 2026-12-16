@@ -39,6 +39,7 @@ async fn library(profile: Profile, asin: &str) -> (ProfileStore, i64, String) {
     (kit, user, work)
 }
 
+/// The sync target follows the switch and the linked patron, under every database profile.
 #[tokio::test]
 async fn the_sync_target_follows_the_switch_and_the_linked_patron_under_every_profile() {
     for profile in Profile::ALL {
@@ -128,6 +129,7 @@ async fn the_sync_target_follows_the_switch_and_the_linked_patron_under_every_pr
     }
 }
 
+/// Pulls land in the patrons state and baselines read back, under every database profile.
 #[tokio::test]
 async fn pulls_land_in_the_patrons_state_and_baselines_read_back_under_every_profile() {
     for profile in Profile::ALL {
@@ -230,6 +232,7 @@ async fn pulls_land_in_the_patrons_state_and_baselines_read_back_under_every_pro
     }
 }
 
+/// A review keeps the posting choice and blank text removes it, under every database profile.
 #[tokio::test]
 async fn a_review_keeps_the_posting_choice_and_blank_text_removes_it_under_every_profile() {
     for profile in Profile::ALL {
@@ -277,6 +280,7 @@ async fn a_review_keeps_the_posting_choice_and_blank_text_removes_it_under_every
     }
 }
 
+/// A pull never overwrites a change made while the store was read, under every database profile.
 #[tokio::test]
 async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_every_profile() {
     for profile in Profile::ALL {
@@ -367,6 +371,7 @@ async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_ev
     }
 }
 
+/// Many baselines fit the databases batch limits, under every database profile.
 #[tokio::test]
 async fn many_baselines_fit_the_databases_batch_limits_under_every_profile() {
     for profile in Profile::ALL {

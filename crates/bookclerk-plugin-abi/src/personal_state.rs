@@ -302,6 +302,14 @@ pub fn validate_write_personal_state(
         if !sent.contains(&outcome.product_id) {
             return Err(PersonalStateReplyError::Unasked { index });
         }
+        // The ids the host sends are valid, but `sent` is the caller's
+        // list: an id it carried past the bound is still refused here.
+        if !is_valid_personal_product_id(&outcome.product_id) {
+            return Err(PersonalStateReplyError::Entry {
+                index,
+                field: PersonalStateField::ProductId,
+            });
+        }
         check_product(index, &outcome.product_id, &seen, sent)?;
         seen.push(&outcome.product_id);
         if [outcome.code.as_deref(), outcome.message.as_deref()]
@@ -434,12 +442,14 @@ pub fn encode_write_personal_state_bytes(
     Ok(capnp::serialize::write_message_to_words(&message))
 }
 
+/// The reply rules, one refusal at a time, and the codec round trip.
 #[cfg(test)]
 #[allow(clippy::missing_panics_doc, clippy::expect_used)]
 mod tests {
     use super::*;
     use crate::{FinishedState, PersonalWriteOutcome, PersonalWriteStatus};
 
+    /// A well-formed entry for `id` with every field set.
     fn entry(id: &str) -> PersonalStateEntry {
         PersonalStateEntry {
             product_id: id.into(),
@@ -456,6 +466,7 @@ mod tests {
         }
     }
 
+    /// A last-page read reply carrying `entries`.
     fn read(entries: Vec<PersonalStateEntry>) -> ReadPersonalStateResult {
         ReadPersonalStateResult {
             entries,
@@ -463,6 +474,7 @@ mod tests {
         }
     }
 
+    /// A reply inside every bound validates and survives encode and decode.
     #[test]
     fn a_well_formed_read_reply_passes_and_round_trips() {
         let reply = read(vec![entry("B0A"), entry("B0B")]);
@@ -475,6 +487,7 @@ mod tests {
         );
     }
 
+    /// Each read rule refuses the reply that breaks it, naming the item.
     #[test]
     fn read_replies_break_each_rule() {
         let asked = vec!["B0A".to_owned()];
@@ -545,6 +558,7 @@ mod tests {
         );
     }
 
+    /// An outcome for `id` with `status` and no code or message.
     fn outcome(id: &str, status: PersonalWriteStatus) -> PersonalWriteOutcome {
         PersonalWriteOutcome {
             product_id: id.into(),
@@ -554,6 +568,7 @@ mod tests {
         }
     }
 
+    /// Write outcomes name only sent, valid products, each once.
     #[test]
     fn write_replies_name_only_sent_products_once() {
         let sent = vec!["B0A".to_owned(), "B0B".to_owned()];
@@ -600,14 +615,29 @@ mod tests {
             validate_write_personal_state(&wordy, &sent),
             Err(PersonalStateReplyError::OutcomeText { index: 0 })
         );
+        let long = "B".repeat(MAX_PERSONAL_PRODUCT_ID_BYTES + 1);
+        let echoed = WritePersonalStateResult {
+            outcomes: vec![outcome(&long, PersonalWriteStatus::Applied)],
+            refreshed_credentials: None,
+        };
+        assert_eq!(
+            validate_write_personal_state(&echoed, std::slice::from_ref(&long)),
+            Err(PersonalStateReplyError::Entry {
+                index: 0,
+                field: PersonalStateField::ProductId,
+            }),
+            "an id past the bound is refused even when it was sent"
+        );
     }
 
+    /// A refusal reaches the caller as `invalid_params` carrying its text.
     #[test]
     fn errors_become_invalid_params_with_their_message() {
         let err: PluginError = PersonalStateReplyError::CursorRepeats.into();
         assert!(err.message.contains("repeats"));
     }
 
+    /// Every refusal's message names the rule and the item that broke it.
     #[test]
     fn every_refusal_names_what_broke() {
         let fields = [

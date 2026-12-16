@@ -589,6 +589,10 @@ pub async fn post_session(
         tracing::warn!(error = %err, route = ROUTE, "no node identity to play from");
         unavailable()
     })?;
+    if let Some(work_id) = edition.work_id.as_deref() {
+        // Start where the store says the patron stopped.
+        crate::personal_sync::sync_before_play(&state, user_id, work_id).await;
+    }
     let session = library
         .open_playback_session(NewPlaybackSession {
             user_id,
@@ -616,15 +620,6 @@ pub async fn post_session(
             .await;
     }
     crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
-    if let Some(work_id) = edition.work_id.as_deref() {
-        // Hear where the store says the patron stopped.
-        crate::personal_sync::queue_personal_sync(
-            &state,
-            user_id,
-            work_id,
-            crate::personal_sync::SyncReason::Open,
-        );
-    }
     tracing::info!(session_id = %session.id, edition_id = %edition.edition_id, "opened a play session");
     let duration = progress
         .and_then(|progress| progress.duration)

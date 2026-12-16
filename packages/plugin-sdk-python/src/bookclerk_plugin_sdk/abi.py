@@ -9476,8 +9476,9 @@ class PersonalStateEntry(TypedDict):
             Omitted when absent (wire zero value).
         ratingStory: Story rating, 1 to 5; 0 means unrated. Omitted when absent (wire
             zero value).
-        ratingsChangedAtUnixMs: When any rating last changed. Omitted when absent (wire
-            zero value).
+        ratingsChangedAtUnixMs: When any rating last changed. Three ratings of 0 with
+            this 0 read as not reported (the host keeps its own); send it with a cleared
+            rating. Omitted when absent (wire zero value).
         reviewTitle: Review headline; at most `maxReviewTitleBytes`. Plain text. Omitted
             when absent (wire zero value).
         reviewText: Review body; at most `maxReviewTextBytes`. Plain text, never HTML.
@@ -9565,7 +9566,8 @@ class PersonalStateChange(TypedDict):
         fields: The fields to save; the others in `entry` are ignored. Only fields the
             store declares in `CatalogCapabilities.personalWrites`.
         entry: The values to save; `entry.productId` names the title. A rating of 0
-            clears that rating; an empty review clears the review.
+            clears that rating; an empty review clears the review; a position of 0 with
+            a change time is a restart (the patron started the book over).
     """
 
     fields: PersonalFields

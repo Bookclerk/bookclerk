@@ -466,6 +466,8 @@ pub(crate) async fn post_play(
     } else {
         play.device.name.as_str()
     };
+    // Start where the store says the patron stopped.
+    crate::personal_sync::sync_before_play(&state, patron.user_id(), &item.work_id).await;
     let session = patron
         .library
         .open_playback_session(NewPlaybackSession {
@@ -496,13 +498,6 @@ pub(crate) async fn post_play(
             .await;
     }
     crate::live::poke(LiveTopic::Playback);
-    // Hear where the store says the patron stopped.
-    crate::personal_sync::queue_personal_sync(
-        &state,
-        patron.user_id(),
-        &item.work_id,
-        crate::personal_sync::SyncReason::Open,
-    );
     tracing::info!(session_id = %session.id, edition_id = %item.edition_id, "a player app opened a play session");
     let chapters = chapter_spans(&patron, &item.edition_id, &planned, ROUTE).await?;
     Ok(Json(session_wire(

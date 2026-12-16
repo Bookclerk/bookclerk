@@ -326,6 +326,12 @@ const REVOKE_ACCOUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_se
 /// session before its own [`REVOKE_ACCOUNT_TIMEOUT`] starts.
 const REVOKE_ACCOUNT_QUEUE_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// Longest a guest may spend on one `readPersonalState` or
+/// `writePersonalState` call. The calls run on the account's storefront
+/// session, which takes one storefront call at a time, so a guest that
+/// never answers would otherwise hold every later call on the session.
+const PERSONAL_STATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// External content source backed by a discovered plugin binary.
 pub struct ExternalSource {
     /// Cap'n Proto session (never given `library.db`); opened once with the
@@ -1413,7 +1419,20 @@ impl ContentSource for ExternalSource {
         };
         let mut result = match self
             .session
-            .storefront(move |src| async move { src.read_personal_state(params).await })
+            // The deadline runs on the vat side, so a timed-out call also
+            // frees the session for the next storefront call.
+            .storefront(move |src| async move {
+                tokio::time::timeout(PERSONAL_STATE_TIMEOUT, src.read_personal_state(params))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(bookclerk_plugin_sdk::PluginError::deadline_exceeded(
+                            format!(
+                                "readPersonalState took longer than {} s",
+                                PERSONAL_STATE_TIMEOUT.as_secs()
+                            ),
+                        ))
+                    })
+            })
             .await
         {
             Ok(result) => result,
@@ -1490,7 +1509,20 @@ impl ContentSource for ExternalSource {
         };
         let mut result = match self
             .session
-            .storefront(move |src| async move { src.write_personal_state(params).await })
+            // The deadline runs on the vat side, so a timed-out call also
+            // frees the session for the next storefront call.
+            .storefront(move |src| async move {
+                tokio::time::timeout(PERSONAL_STATE_TIMEOUT, src.write_personal_state(params))
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(bookclerk_plugin_sdk::PluginError::deadline_exceeded(
+                            format!(
+                                "writePersonalState took longer than {} s",
+                                PERSONAL_STATE_TIMEOUT.as_secs()
+                            ),
+                        ))
+                    })
+            })
             .await
         {
             Ok(result) => result,

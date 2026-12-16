@@ -2012,7 +2012,8 @@ def _rs_struct_codec(ctx: _RsCtx, st: cs.Struct) -> list[str]:
         out.append("///")
         out.append("/// # Errors")
         out.append("///")
-        out.append("/// Returns a Cap'n Proto error when the union is unset or a field is malformed.")
+        out.append("/// Returns a Cap'n Proto error when the discriminant names no known arm or a")
+        out.append("/// field is malformed. A default (all-zero) union reads as its first arm.")
         out.append(
             f"pub fn read_{snake}(r: plugin_capnp::{module}::Reader<'_>) -> capnp::Result<{rs_ty}> {{"
         )
@@ -2063,7 +2064,8 @@ def _rs_struct_codec(ctx: _RsCtx, st: cs.Struct) -> list[str]:
         out.append("///")
         out.append("/// # Errors")
         out.append("///")
-        out.append("/// Returns a Cap'n Proto error when the union is unset or a field is malformed.")
+        out.append("/// Returns a Cap'n Proto error when the discriminant names no known arm or a")
+        out.append("/// field is malformed. A default (all-zero) union reads as its first arm.")
         out.append(
             f"pub fn read_{snake}(r: plugin_capnp::{module}::Reader<'_>) -> capnp::Result<{st.name}> {{"
         )
