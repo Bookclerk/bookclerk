@@ -462,6 +462,7 @@ fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
                 store_series_id: Some("B0SEASON".into()),
             }],
             parent_product_id: Some("B0SHOW".into()),
+            description: Some("<p>The show's first trailer.</p>".into()),
             genres: vec![
                 GenreLabel {
                     path: vec![

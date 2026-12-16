@@ -39,6 +39,7 @@ use crate::plan::{DestinationKey, DestinationPlan, Plan};
 use crate::record::{self, ScopedLog};
 use crate::sampling::keep;
 use crate::settings::Redaction;
+use crate::tail::{tail_item, TailCollector};
 
 /// Bytes a lane holds before it drops its oldest records: 8 MiB.
 pub const LANE_BUFFER_BYTES: usize = 8 * 1024 * 1024;
@@ -91,6 +92,8 @@ enum Item {
     Metrics(ExportMetricsServiceRequest),
     /// One custom data point as written, for a local store.
     DataPoint(ScopedLog),
+    /// One tail item, already encoded as JSON.
+    Tail(Vec<u8>),
 }
 
 /// An [`Item`] with its size and times.
@@ -354,6 +357,7 @@ fn abi_signal(signal: ObservabilitySignalKind) -> ObservabilitySignal {
         ObservabilitySignalKind::Traces => ObservabilitySignal::Traces,
         ObservabilitySignalKind::Metrics => ObservabilitySignal::Metrics,
         ObservabilitySignalKind::DataPoints => ObservabilitySignal::DataPoints,
+        ObservabilitySignalKind::Tail => ObservabilitySignal::Tail,
     }
 }
 
@@ -386,6 +390,8 @@ struct Inner {
     metrics: BuiltInMetrics,
     /// Custom metrics from plugins' datasets.
     datasets: DatasetMetrics,
+    /// Logs held until their unit of work ends, for tail consumers.
+    tail: TailCollector,
     /// Wakes the metrics collector when the plan changes.
     metrics_wake: Notify,
     /// Set by [`Pipeline::shutdown`].
@@ -418,6 +424,7 @@ impl Pipeline {
                 sender,
                 metrics: BuiltInMetrics::new(),
                 datasets: DatasetMetrics::default(),
+                tail: TailCollector::default(),
                 metrics_wake: Notify::new(),
                 stopping: AtomicBool::new(false),
             }),
@@ -454,6 +461,7 @@ impl Pipeline {
                     destination.metrics.is_some(),
                 ),
                 (ObservabilitySignalKind::DataPoints, destination.data_points),
+                (ObservabilitySignalKind::Tail, destination.tail),
             ] {
                 if on {
                     wanted.push((
@@ -495,6 +503,10 @@ impl Pipeline {
                     pipeline.run_lane(lane).await;
                 });
             }
+        }
+        if !plan.sends_tail() {
+            // Nothing will take what is held.
+            self.inner.tail.clear();
         }
         *self
             .inner
@@ -731,7 +743,7 @@ impl Pipeline {
                             ..
                         }) => (split_metrics(request), time_unix_nano, at),
                         Some(Queued {
-                            item: Item::Log(_) | Item::Span(_) | Item::DataPoint(_),
+                            item: Item::Log(_) | Item::Span(_) | Item::DataPoint(_) | Item::Tail(_),
                             ..
                         })
                         | None => (Vec::new(), 0, Instant::now()),
@@ -775,7 +787,12 @@ impl Pipeline {
         loop {
             let batch = ObservabilityBatch {
                 signal: abi_signal(lane.signal),
-                encoding: abi_encoding(config.encoding),
+                // A tail body is JSON whatever the plugin's encoding.
+                encoding: if lane.signal == ObservabilitySignalKind::Tail {
+                    ObservabilityEncoding::Records
+                } else {
+                    abi_encoding(config.encoding)
+                },
                 body: body.clone(),
                 record_count,
                 attempt,
@@ -883,7 +900,9 @@ impl Pipeline {
                     .iter()
                     .filter_map(|q| match &q.item {
                         Item::Log(log) => Some(log.clone()),
-                        Item::Span(_) | Item::Metrics(_) | Item::DataPoint(_) => None,
+                        Item::Span(_) | Item::Metrics(_) | Item::DataPoint(_) | Item::Tail(_) => {
+                            None
+                        }
                     })
                     .collect();
                 encode::logs_body(config.resource.clone(), logs, config.encoding)
@@ -893,7 +912,7 @@ impl Pipeline {
                     .iter()
                     .filter_map(|q| match &q.item {
                         Item::DataPoint(point) => Some(point.clone()),
-                        Item::Log(_) | Item::Span(_) | Item::Metrics(_) => None,
+                        Item::Log(_) | Item::Span(_) | Item::Metrics(_) | Item::Tail(_) => None,
                     })
                     .collect();
                 encode(
@@ -906,7 +925,9 @@ impl Pipeline {
                     .iter()
                     .filter_map(|q| match &q.item {
                         Item::Span(span) => Some(span.clone()),
-                        Item::Log(_) | Item::Metrics(_) | Item::DataPoint(_) => None,
+                        Item::Log(_) | Item::Metrics(_) | Item::DataPoint(_) | Item::Tail(_) => {
+                            None
+                        }
                     })
                     .collect();
                 encode(
@@ -916,10 +937,32 @@ impl Pipeline {
             }
             ObservabilitySignalKind::Metrics => match items.first().map(|q| &q.item) {
                 Some(Item::Metrics(request)) => encode(request, config.encoding),
-                Some(Item::Log(_) | Item::Span(_) | Item::DataPoint(_)) | None => {
+                Some(Item::Log(_) | Item::Span(_) | Item::DataPoint(_) | Item::Tail(_)) | None => {
                     Err("no metrics in the batch".into())
                 }
             },
+            ObservabilitySignalKind::Tail => {
+                // A JSON array of the items, whatever the encoding.
+                let mut body = Vec::with_capacity(items.iter().map(|q| q.bytes).sum::<usize>() + 2);
+                body.push(b'[');
+                for (index, item) in items
+                    .iter()
+                    .filter_map(|q| match &q.item {
+                        Item::Tail(json) => Some(json),
+                        Item::Log(_) | Item::Span(_) | Item::Metrics(_) | Item::DataPoint(_) => {
+                            None
+                        }
+                    })
+                    .enumerate()
+                {
+                    if index > 0 {
+                        body.push(b',');
+                    }
+                    body.extend_from_slice(item);
+                }
+                body.push(b']');
+                Ok(body)
+            }
         }
     }
 }
@@ -1100,11 +1143,16 @@ fn split_points(mut request: ExportMetricsServiceRequest) -> Vec<ExportMetricsSe
 impl TelemetrySink for Pipeline {
     fn wants_log(&self, level: &Level, target: &str) -> bool {
         let plan = self.plan();
-        plan.sends_logs() && plan.admits(*level, target)
+        (plan.sends_logs() || plan.sends_tail()) && plan.admits(*level, target)
     }
 
     fn log(&self, log: TapLog) {
-        if !keep(log.trace_id.as_ref(), self.plan().logs_rate) {
+        let plan = self.plan();
+        // Tail consumers see every unit of work: no head sampling.
+        if plan.sends_tail() {
+            self.inner.tail.log(&log);
+        }
+        if !plan.sends_logs() || !keep(log.trace_id.as_ref(), plan.logs_rate) {
             return;
         }
         self.queue_log(|redaction| record::log_record(&log, redaction));
@@ -1112,7 +1160,10 @@ impl TelemetrySink for Pipeline {
 
     fn wants_spans(&self) -> bool {
         let plan = self.plan();
-        plan.sends_traces() || plan.built_in_metrics || (plan.invocation_logs && plan.sends_logs())
+        plan.sends_traces()
+            || plan.built_in_metrics
+            || (plan.invocation_logs && plan.sends_logs())
+            || plan.sends_tail()
     }
 
     fn wants_data_points(&self) -> bool {
@@ -1155,6 +1206,26 @@ impl TelemetrySink for Pipeline {
         let plan = self.plan();
         if plan.built_in_metrics {
             self.inner.metrics.record_span(&data);
+        }
+        if plan.sends_tail() {
+            if let Some(finished) = self.inner.tail.span(&data) {
+                for lane in self.lanes_for(ObservabilitySignalKind::Tail) {
+                    let config = lane.config();
+                    if let Some(item) =
+                        tail_item(&data, &finished, config.redaction, config.max_record_bytes)
+                    {
+                        // At most `max_record_bytes`; the array's commas
+                        // fit in the batch envelope, and the body is
+                        // checked against `max_batch_bytes` when built.
+                        let bytes = item.len();
+                        lane.push(Item::Tail(item), bytes, 1, record::nanos(data.start_time));
+                    } else {
+                        // Too large even without its logs: pushed at an
+                        // impossible size, so the lane counts it dropped.
+                        lane.push(Item::Tail(Vec::new()), usize::MAX, 1, 0);
+                    }
+                }
+            }
         }
         let trace_id = data.span_context.trace_id().to_bytes();
         if plan.invocation_logs

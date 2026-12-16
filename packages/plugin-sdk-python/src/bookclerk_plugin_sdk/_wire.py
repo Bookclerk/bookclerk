@@ -3097,6 +3097,8 @@ def _write_scan_book(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     for item, elem in zip(items, v["genres"], strict=True):
         _genre_label_codec.write(item, elem, caps)
     s.set_u16(8, _ord(A.EXPLICITNESSS, v["explicitness"], "Explicitness"))
+    if v.get("description") is not None:
+        s.set_text(14, v["description"])
 
 
 def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
@@ -3138,15 +3140,18 @@ def _read_scan_book(s: _StructReader, caps: _CapTable) -> Any:
     purchased_at = s.get_text(12)
     if not (purchased_at == ""):
         out["purchasedAt"] = purchased_at
+    description = s.get_text(14)
+    if not (description == ""):
+        out["description"] = description
     return out
 
 
-_scan_book_codec = _Codec(3, 14, _write_scan_book, _read_scan_book)
-"""Wire codec for ``ScanBook`` (3 data words, 14 pointers)."""
+_scan_book_codec = _Codec(3, 15, _write_scan_book, _read_scan_book)
+"""Wire codec for ``ScanBook`` (3 data words, 15 pointers)."""
 
 
 def _write_scan_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["books"]), 3, 14)
+    items = s.init_struct_list(0, len(v["books"]), 3, 15)
     for item, elem in zip(items, v["books"], strict=True):
         _scan_book_codec.write(item, elem, caps)
     s.set_text_list(1, v["removed"])
@@ -3160,7 +3165,7 @@ def _write_scan_page(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 
 def _read_scan_page(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "books": [_scan_book_codec.read(item, caps) for item in s.get_struct_list(0, 3, 14)],
+        "books": [_scan_book_codec.read(item, caps) for item in s.get_struct_list(0, 3, 15)],
         "removed": s.get_text_list(1),
         "nextCursor": s.get_text(2),
         "syncToken": s.get_text(3),
@@ -10769,6 +10774,36 @@ def _read_observability_destination_data_points_results(s: _StructReader, caps: 
 
 _observability_destination_data_points_results_codec = _Codec(0, 1, _write_observability_destination_data_points_results, _read_observability_destination_data_points_results)
 """Wire codec for ``ObservabilityDestinationDataPointsResults`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_tail_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("batch") is not None:
+        _observability_batch_codec.write(s.init_struct(0, 5, 1), v["batch"], caps)
+
+
+def _read_observability_destination_tail_params(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "batch": _observability_batch_codec.read(s.get_struct(0, 5, 1), caps),
+    }
+
+
+_observability_destination_tail_params_codec = _Codec(0, 1, _write_observability_destination_tail_params, _read_observability_destination_tail_params)
+"""Wire codec for ``ObservabilityDestinationTailParams`` (0 data words, 1 pointers)."""
+
+
+def _write_observability_destination_tail_results(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    if v.get("result") is not None:
+        _observability_reply_codec.write(s.init_struct(0, 1, 1), v["result"], caps)
+
+
+def _read_observability_destination_tail_results(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "result": _observability_reply_codec.read(s.get_struct(0, 1, 1), caps),
+    }
+
+
+_observability_destination_tail_results_codec = _Codec(0, 1, _write_observability_destination_tail_results, _read_observability_destination_tail_results)
+"""Wire codec for ``ObservabilityDestinationTailResults`` (0 data words, 1 pointers)."""
 
 
 def _write_webhooks_url_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:

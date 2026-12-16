@@ -118,6 +118,7 @@ jobs:
       check_collector_test: ${{ steps.resolve.outputs.check_collector_test }}
       check_demo_test: ${{ steps.resolve.outputs.check_demo_test }}
       check_catalog_test: ${{ steps.resolve.outputs.check_catalog_test }}
+      check_link_test: ${{ steps.resolve.outputs.check_link_test }}
       check_release: ${{ steps.resolve.outputs.check_release }}
       check_envelope: ${{ steps.resolve.outputs.check_envelope }}
       check_needs_cargo: ${{ steps.resolve.outputs.check_needs_cargo }}
@@ -663,13 +664,13 @@ jobs:
           components: rustfmt, clippy, llvm-tools-preview
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
       - name: Install cargo-llvm-cov
         if: env.CI_BUILD_ONLY != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-llvm-cov@0.9.1
 
@@ -840,7 +841,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -976,7 +977,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -1107,7 +1108,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest@${{ steps.pins.outputs.cargo-nextest }}
 
@@ -1976,6 +1977,7 @@ jobs:
             tools/diagnostics-collector/package-lock.json
             tools/demo/package-lock.json
             tools/catalog/package-lock.json
+            tools/link/package-lock.json
 
       - name: Website tests
         if: needs.plan.outputs.check_site_test == 'true'
@@ -2027,8 +2029,16 @@ jobs:
           CI_WORKER_STARTUP: "1"
         run: python3 scripts/ci-exec.py run catalog_test
 
-      # One artifact for the Workers that ran: site/, collector/, demo/ and
-      # catalog/, each with its JUnit report. Failed tests still upload their
+      - name: Sign-in relay tests
+        if: needs.plan.outputs.check_link_test == 'true'
+        env:
+          CI_COVERAGE_DIR: ${{ runner.temp }}/coverage
+          CI_BUNDLE_DIR: ${{ runner.temp }}/bundles
+          CI_WORKER_STARTUP: "1"
+        run: python3 scripts/ci-exec.py run link_test
+
+      # One artifact for the Workers that ran: site/, collector/, demo/,
+      # catalog/ and link/, each with its JUnit report. Failed tests still upload their
       # results.
       - name: Upload the Workers coverage reports
         if: ${{ !cancelled() && !inputs.private-head }}

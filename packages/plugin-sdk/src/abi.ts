@@ -988,7 +988,7 @@ export type ProvisionGrantKind = (typeof PROVISION_GRANT_KINDS)[number];
  *
  * Ordinal-ordered `ObservabilitySignal` wire names (index = Cap'n Proto ordinal).
  */
-export const OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints"] as const;
+export const OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints", "tail"] as const;
 
 /** Union of `OBSERVABILITY_SIGNALS` wire names. */
 export type ObservabilitySignal = (typeof OBSERVABILITY_SIGNALS)[number];

@@ -84,6 +84,35 @@ describe("Wikidata facts", () => {
     }
   });
 
+  it("carries the plot of the book's article, dropped whole when it does not fit", async () => {
+    const book = parseBookLine(seed("wikidata_line", "book.txt").trim());
+    assert.ok(book);
+    const plot = {
+      text: "What happens. ".repeat(20).trim(),
+      article: "The Lord of the Rings",
+      revision: "7",
+      licence: "CC-BY-SA-4.0",
+    } as const;
+    const entries = await factEntries(
+      book,
+      "book",
+      new Map(),
+      new Map([[book.wikipedia ?? "", plot]]),
+    );
+    for (const e of entries) assert.deepEqual(JSON.parse(e.name).plot, plot);
+    // A plot under another title is not this book's.
+    const other = await factEntries(book, "book", new Map(), new Map([["Other", plot]]));
+    for (const e of other) assert.equal(JSON.parse(e.name).plot, undefined);
+    // Facts too big for a record lose the plot before anything is shortened.
+    const big = factJson({
+      ...bookFacts(book, new Map(), { ...plot, text: "x".repeat(24_000) }),
+      label: "y".repeat(9_000),
+    });
+    const kept = JSON.parse(big) as { plot?: unknown; label: string };
+    assert.equal(kept.plot, undefined);
+    assert.equal(kept.label.length, 9_000);
+  });
+
   it("shortens facts until they fit a record", () => {
     const many = Array.from({ length: 5000 }, (_, i) => ({ qid: `Q${i}`, label: "x".repeat(20) }));
     const json = factJson({

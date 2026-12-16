@@ -22,6 +22,7 @@ import type { NameEntry } from "./name-runs.ts";
 import { RECORD_BYTES, RECORD_KINDS, recordKey } from "./records.ts";
 import type { MediaKind } from "./ol-dump.ts";
 import type { WikidataEntity } from "./wikidata-dump.ts";
+import type { PlotFact } from "./wikipedia-plot.ts";
 
 /** Object key of the facts manifest. */
 export const FACTS_MANIFEST_KEY = "wikidata/manifest.json";
@@ -84,6 +85,11 @@ export interface BookFacts {
   readonly format?: MediaKind;
   /** The edition's page count. */
   readonly pages?: number;
+  /**
+   * The plot section of its English Wikipedia article, with the article's
+   * title and revision, under CC BY-SA 4.0 (wikipedia-plot.ts).
+   */
+  readonly plot?: PlotFact;
 }
 
 /** What the catalog keeps of a person from Wikidata. */
@@ -120,11 +126,13 @@ function linkedFact(qid: string, linked: ReadonlyMap<string, WikidataEntity>): L
  *
  * @param book - The book.
  * @param linked - Entities of the second pass, by id.
+ * @param plot - The plot of its Wikipedia article, when one was read.
  * @returns Its facts.
  */
 export function bookFacts(
   book: WikidataEntity,
   linked: ReadonlyMap<string, WikidataEntity>,
+  plot?: PlotFact,
 ): BookFacts {
   const at = (qid: string): LinkedFact => linkedFact(qid, linked);
   return {
@@ -140,6 +148,7 @@ export function bookFacts(
     ...(book.published === undefined ? {} : { published: book.published }),
     ...(book.format === undefined ? {} : { format: book.format }),
     ...(book.pages === undefined ? {} : { pages: book.pages }),
+    ...(plot === undefined ? {} : { plot }),
   };
 }
 
@@ -160,13 +169,17 @@ export function personFacts(person: WikidataEntity): PersonFacts {
 }
 
 /**
- * JSON of a fact object, within the record size: lists are halved until it fits.
+ * JSON of a fact object, within the record size. A plot that does not fit
+ * is dropped whole, never cut; then lists are halved and long strings
+ * shortened until it fits.
  *
  * @param facts - The facts.
  * @returns The JSON, at most RECORD_BYTES bytes of UTF-8.
  */
 export function factJson(facts: BookFacts | PersonFacts): string {
   let current: Record<string, unknown> = { ...facts };
+  if ("plot" in current && new TextEncoder().encode(JSON.stringify(current)).length > RECORD_BYTES)
+    delete current["plot"];
   for (;;) {
     const json = JSON.stringify(current);
     if (new TextEncoder().encode(json).length <= RECORD_BYTES) return json;
@@ -207,6 +220,8 @@ function kindOf(id: Identifier): (typeof RECORD_KINDS)["edition" | "work" | "per
  * @param role - Whether the entity is filed as a book or as a person.
  * @param linked - Entities of the second pass, by id; a book's links take
  *   their labels from it.
+ * @param plots - Plots of Wikipedia articles, by the article title a
+ *   book's sitelink names.
  * @returns Entries keyed by each identifier's index key in hex: a book is
  *   filed under its ISBNs and Open Library edition and work ids, a person
  *   under their Open Library author ids; other identifiers are skipped.
@@ -215,13 +230,22 @@ export async function factEntries(
   entity: WikidataEntity,
   role: "book" | "person",
   linked: ReadonlyMap<string, WikidataEntity>,
+  plots: ReadonlyMap<string, PlotFact> = new Map(),
 ): Promise<NameEntry[]> {
   const out: NameEntry[] = [];
   let json: string | undefined;
   for (const id of entity.identifiers) {
     const kind = kindOf(id);
     if ((kind === RECORD_KINDS.person) !== (role === "person")) continue;
-    json ??= factJson(role === "person" ? personFacts(entity) : bookFacts(entity, linked));
+    json ??= factJson(
+      role === "person"
+        ? personFacts(entity)
+        : bookFacts(
+            entity,
+            linked,
+            entity.wikipedia === undefined ? undefined : plots.get(entity.wikipedia),
+          ),
+    );
     out.push({ key: recordKey(await indexKey(id)), name: json, kind, cid: NO_CID });
   }
   return out;

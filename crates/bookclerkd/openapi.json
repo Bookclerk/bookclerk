@@ -67729,6 +67729,33 @@
           }
         }
       },
+      "EditionIdentifierJson": {
+        "type": "object",
+        "description": "One identifier of an edition.",
+        "required": [
+          "scheme",
+          "value"
+        ],
+        "properties": {
+          "scheme": {
+            "$ref": "#/components/schemas/IdentifierSchemeJson",
+            "description": "The identifier's scheme."
+          },
+          "value": {
+            "type": "string",
+            "description": "The normalised value: an ISBN-13, an upper-case ASIN, an OpenLibrary id.",
+            "example": "1004032994"
+          },
+          "marketplace": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The marketplace an ASIN belongs to.",
+            "example": "us"
+          }
+        }
+      },
       "EditionJson": {
         "type": "object",
         "description": "One edition of a work.",
@@ -67741,7 +67768,8 @@
           "media_kind",
           "title",
           "acquire_status",
-          "listings"
+          "listings",
+          "identifiers"
         ],
         "properties": {
           "id": {
@@ -67827,6 +67855,13 @@
               "$ref": "#/components/schemas/ListingJson"
             },
             "description": "The edition's store listings."
+          },
+          "identifiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EditionIdentifierJson"
+            },
+            "description": "The edition's identifiers. A listing's product id has no scheme of\nits own (an Audible ASIN can be all digits), so a client names an\nedition's ASIN and ISBN from these."
           }
         }
       },
@@ -69163,6 +69198,16 @@
             "example": "2026-11-14T09:30:00.000000Z"
           }
         }
+      },
+      "IdentifierSchemeJson": {
+        "type": "string",
+        "description": "Scheme of an edition identifier (`edition_identifiers.scheme`).",
+        "enum": [
+          "isbn",
+          "asin",
+          "openlibrary_edition",
+          "openlibrary_work"
+        ]
       },
       "ImpersonateRequest": {
         "type": "object",
@@ -73832,6 +73877,18 @@
           "metrics": {
             "$ref": "#/components/schemas/MetricsSettings",
             "description": "The metrics signal."
+          },
+          "tail_consumers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TailConsumer"
+            },
+            "description": "Tail consumers, as Wrangler's `tail_consumers`: destinations that\nreceive every finished unit of work with the logs and exceptions\nrecorded while it ran. Head sampling does not apply; the logs level\nfilter does. Delivery is bounded: an item keeps at most 1,000 lines\nand fits the plugin's `max_record_bytes`, so lines and exceptions\ncan be cut (the item is then marked `truncated`), and an item too\nlarge even without them is dropped.",
+            "example": [
+              {
+                "service": "tail"
+              }
+            ]
           },
           "destinations": {
             "type": "object",
@@ -85044,6 +85101,21 @@
             "description": "One outcome per entry, in the order sent."
           }
         }
+      },
+      "TailConsumer": {
+        "type": "object",
+        "description": "One tail consumer (`tail_consumers` entry), shaped as Wrangler's.",
+        "required": [
+          "service"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "description": "The destination name of the instance that receives the items; its\nplugin must carry the `tail` signal.",
+            "example": "tail"
+          }
+        },
+        "additionalProperties": false
       },
       "TasteChart": {
         "type": "string",

@@ -104,6 +104,12 @@ ecosystem = "other"
 package = "bookclerk-demo"
 version = "release-tag"
 
+[artifacts.link]
+title = "Sign-in relay Worker"
+ecosystem = "other"
+package = "bookclerk-link"
+version = "release-tag"
+
 # Which lockfile entries each artifact contains, and how that is proven:
 #
 #   cargo       - the dependency closure of `roots` in `cargo metadata`:
@@ -167,6 +173,11 @@ evidence = "npm"
 [[shipped]]
 artifact = "demo"
 lockfile = "tools/demo/package-lock.json"
+evidence = "npm"
+
+[[shipped]]
+artifact = "link"
+lockfile = "tools/link/package-lock.json"
 evidence = "npm"
 
 [[shipped]]

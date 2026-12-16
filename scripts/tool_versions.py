@@ -117,6 +117,7 @@ TYPESCRIPT_DIRS = (
     "tools/catalog",
     "tools/demo",
     "tools/diagnostics-collector",
+    "tools/link",
     "tools/site",
     "tools/site/audit",
     "ui",

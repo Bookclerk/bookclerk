@@ -100,6 +100,10 @@ pub async fn fetch_library_page(
             }
             continue;
         }
+        // A series placeholder is no title anyone holds.
+        if bookclerk_audible_catalog::is_series_placeholder_product(&item) {
+            continue;
+        }
         if !request.import_episodes && lib_model::item_kind(&item) == "episode" {
             continue;
         }
@@ -204,6 +208,7 @@ fn item_to_scan_book(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let description = summary(item);
     let genres = crate::catalog::genre_labels(&bookclerk_audible_catalog::genre_ladders(item));
     let published_at = item
         .get("release_date")
@@ -256,8 +261,21 @@ fn item_to_scan_book(
         purchased_at: purchased_at.map(rfc3339),
         genres,
         explicitness,
+        description,
     };
     Some(book)
+}
+
+/// The item's synopsis: its publisher summary, else its merchandising
+/// summary (both come with the `product_desc` response group), as Audible
+/// gives it (simple HTML); `None` when neither has text.
+fn summary(item: &serde_json::Value) -> Option<String> {
+    ["publisher_summary", "merchandising_summary"]
+        .iter()
+        .filter_map(|key| item.get(*key).and_then(|v| v.as_str()))
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /// Non-empty `name` fields from a library-item authors/narrators array, in order.

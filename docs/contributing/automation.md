@@ -997,7 +997,7 @@ To run it locally:
 
 ## Cloudflare Worker deploys
 
-Three workflows deploy Workers with `wrangler deploy`, sharing the
+Four workflows deploy Workers with `wrangler deploy`, sharing the
 repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
 
 | Workflow | Worker | Custom domain |
@@ -1005,12 +1005,17 @@ repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`:
 | `site-deploy.yml` | `bookclerk-site` | `<DOMAIN>` |
 | `diagnostics-collector-deploy.yml` | `bookclerk-diagnostics` | `diagnostics.<DOMAIN>` |
 | `demo-deploy.yml` | `bookclerk-demo` | `demo.<DOMAIN>` |
+| `link-deploy.yml` | `bookclerk-link` | `link.<DOMAIN>` |
 
 `DOMAIN` is the organization variable (default `bookclerk.app` for the
 site). With `DOMAIN` unset, the diagnostics collector and the demo are
 served on the account's workers.dev subdomain instead (see
 [Diagnostics](../server/diagnostics.md) and
-[`tools/demo/README.md`](../../tools/demo/README.md)).
+[`tools/demo/README.md`](../../tools/demo/README.md)). The sign-in relay
+needs both `DOMAIN` and the `HARDCOVER_CLIENT_ID` organization variable,
+since its redirect URI is registered with Hardcover; without either, its
+deploy posts a notice and deploys nothing (see
+[`tools/link/README.md`](../../tools/link/README.md)).
 
 After each deploy, a step reads the startup time Cloudflare measured from
 wrangler's output and writes it to the run summary, with a warning past

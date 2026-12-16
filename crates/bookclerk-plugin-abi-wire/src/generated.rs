@@ -2177,6 +2177,9 @@ pub enum ObservabilitySignal {
     /// Plugins' custom data points as written (`\[\[metrics.datasets\]\]`),
     /// unaggregated, for a local store (`\[observability\] store = true`).
     DataPoints,
+    /// Finished units of work with the logs and exceptions recorded while
+    /// they ran, for a tail consumer (Cloudflare's Tail Workers).
+    Tail,
 }
 
 impl ObservabilitySignal {
@@ -2188,6 +2191,7 @@ impl ObservabilitySignal {
             Self::Traces => "traces",
             Self::Metrics => "metrics",
             Self::DataPoints => "dataPoints",
+            Self::Tail => "tail",
         }
     }
 
@@ -2199,6 +2203,7 @@ impl ObservabilitySignal {
             "traces" => Some(Self::Traces),
             "metrics" => Some(Self::Metrics),
             "dataPoints" => Some(Self::DataPoints),
+            "tail" => Some(Self::Tail),
             _ => None,
         }
     }
@@ -2211,6 +2216,7 @@ impl From<ObservabilitySignal> for plugin_capnp::ObservabilitySignal {
             ObservabilitySignal::Traces => Self::Traces,
             ObservabilitySignal::Metrics => Self::Metrics,
             ObservabilitySignal::DataPoints => Self::DataPoints,
+            ObservabilitySignal::Tail => Self::Tail,
         }
     }
 }
@@ -2222,6 +2228,7 @@ impl From<plugin_capnp::ObservabilitySignal> for ObservabilitySignal {
             plugin_capnp::ObservabilitySignal::Traces => Self::Traces,
             plugin_capnp::ObservabilitySignal::Metrics => Self::Metrics,
             plugin_capnp::ObservabilitySignal::DataPoints => Self::DataPoints,
+            plugin_capnp::ObservabilitySignal::Tail => Self::Tail,
         }
     }
 }
@@ -3095,6 +3102,12 @@ pub struct ScanBook {
     /// Whether the storefront marks the edition explicit (adult) content.
     #[serde(default)]
     pub explicitness: Explicitness,
+    /// The store's synopsis of the title (its publisher summary), as the store
+    /// gives it (it may hold simple HTML), when known. The host keeps it on the
+    /// listing and fills the work's description with it when the work has none.
+    /// `None` when absent (wire zero value).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// One page of an account's scan pass, the result of `ContentSource.scan`.
@@ -5865,7 +5878,9 @@ pub struct ObservabilityBatch {
     pub encoding: ObservabilityEncoding,
     /// One OTLP export request (`ExportLogsServiceRequest`,
     /// `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-    /// `encoding`, or a records document for `records`, already redacted. At most `maxObservabilityBatchBytes`.
+    /// `encoding`, or a records document for `records`, or for `tail` a JSON
+    /// array of tail items whatever the encoding; already redacted. At most
+    /// `maxObservabilityBatchBytes`.
     #[serde(default, with = "crate::json_bytes::b64")]
     pub body: Vec<u8>,
     /// Log records, spans or metric data points in `body`.
@@ -7458,6 +7473,9 @@ pub fn write_scan_book(
         }
     }
     b.set_explicitness(v.explicitness.into());
+    if let Some(value) = &v.description {
+        b.set_description(value);
+    }
     Ok(())
 }
 
@@ -7504,6 +7522,7 @@ pub fn read_scan_book(r: plugin_capnp::scan_book::Reader<'_>) -> capnp::Result<S
             .map(|item| read_genre_label(item))
             .collect::<capnp::Result<Vec<_>>>()?,
         explicitness: r.get_explicitness()?.into(),
+        description: opt_text(r.get_description()?)?,
     })
 }
 

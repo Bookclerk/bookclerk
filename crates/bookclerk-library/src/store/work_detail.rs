@@ -9,13 +9,16 @@
 
 use std::collections::HashMap;
 
-use bookclerk_resolve::{Abridgement, Entitlement, ExpressionKind, MediaKind, WorkKind};
+use bookclerk_resolve::{
+    Abridgement, Entitlement, ExpressionKind, IdentifierScheme, MediaKind, WorkKind,
+};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::library_model::{find_chunked, find_chunked_paged};
 use super::LibraryStore;
 use crate::entities::{
-    edition_acquisitions, editions, expressions, holdings, store_listings, user_title_state, works,
+    edition_acquisitions, edition_identifiers, editions, expressions, holdings, store_listings,
+    user_title_state, works,
 };
 use crate::error::{LibraryError, Result};
 use crate::models::{AcquireStatus, UserTitleState};
@@ -103,6 +106,17 @@ pub struct EditionListing {
     pub holdings: Vec<ListingHolding>,
 }
 
+/// One identifier of an edition, as `edition_identifiers` stores it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditionIdentifier {
+    /// The identifier's scheme (ISBN, ASIN, OpenLibrary edition).
+    pub scheme: IdentifierScheme,
+    /// The normalised value: an ISBN-13, an upper-case ASIN, an `OL…M` id.
+    pub value: String,
+    /// The marketplace an ASIN belongs to; `None` for a scheme that has none.
+    pub marketplace: Option<String>,
+}
+
 /// One edition of a work with its expression and listings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditionDetail {
@@ -135,6 +149,10 @@ pub struct EditionDetail {
     pub acquire_status: AcquireStatus,
     /// The edition's listings, by id.
     pub listings: Vec<EditionListing>,
+    /// The edition's identifiers, by scheme then value. A store's product
+    /// id says nothing of its scheme (an Audible ASIN can be all digits,
+    /// like an ISBN-10), so these are what name an edition's ASIN and ISBN.
+    pub identifiers: Vec<EditionIdentifier>,
 }
 
 /// A top-level work with everything its detail view shows.
@@ -452,6 +470,44 @@ impl LibraryStore {
                     holdings,
                 });
         }
+        let mut identifiers_by_edition: HashMap<String, Vec<EditionIdentifier>> = HashMap::new();
+        // Paged by the table's key: one edition may carry more identifiers
+        // than a single read returns.
+        let identifier_rows = find_chunked_paged::<edition_identifiers::Entity, _>(
+            self,
+            &edition_ids,
+            &[
+                edition_identifiers::Column::EditionId,
+                edition_identifiers::Column::Scheme,
+                edition_identifiers::Column::Value,
+                edition_identifiers::Column::Marketplace,
+            ],
+            |part| {
+                edition_identifiers::Entity::find()
+                    .filter(edition_identifiers::Column::EditionId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?;
+        // The table's CHECK admits only known schemes; one this build cannot
+        // parse is left out rather than guessed.
+        for (scheme, row) in identifier_rows
+            .into_iter()
+            .filter_map(|row| Some((IdentifierScheme::parse(&row.scheme)?, row)))
+        {
+            identifiers_by_edition
+                .entry(row.edition_id)
+                .or_default()
+                .push(EditionIdentifier {
+                    scheme,
+                    value: row.value,
+                    marketplace: Some(row.marketplace).filter(|m| !m.trim().is_empty()),
+                });
+        }
+        // Rows come back in chunk order; the primary key makes each unique.
+        for identifiers in identifiers_by_edition.values_mut() {
+            identifiers
+                .sort_by(|a, b| (a.scheme.as_str(), &a.value).cmp(&(b.scheme.as_str(), &b.value)));
+        }
         // Stored text, so an unknown status (skipped) stays apart from no
         // acquire row at all (never acquired).
         let statuses: HashMap<String, String> =
@@ -477,6 +533,9 @@ impl LibraryStore {
                     media_kind: MediaKind::parse(&edition.media_kind)?,
                     acquire_status: edition_status(statuses.get(&edition.id))?,
                     listings: listings_by_edition.remove(&edition.id).unwrap_or_default(),
+                    identifiers: identifiers_by_edition
+                        .remove(&edition.id)
+                        .unwrap_or_default(),
                     expression_id: edition.expression_id,
                     title: edition.title,
                     subtitle: edition.subtitle,
