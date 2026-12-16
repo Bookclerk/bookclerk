@@ -4,7 +4,7 @@
 //! person syncs, interlibrary requests, the window mode, the copies a
 //! branch takes from its libraries), clerk links, and branch and download
 //! requests. The route table that serves these handlers is built in
-//! `bookclerkd`, and the tests that drive it stay there (`router_tests`).
+//! `bookclerkd`, and the tests that drive it stay there (its `router` test target).
 //!
 //! It may depend on `bookclerkd-core`, `bookclerkd-auth`, `bookclerkd-works`,
 //! `bookclerkd-media` and `bookclerkd-node` (the daemon crates before it in

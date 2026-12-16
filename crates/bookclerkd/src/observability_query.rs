@@ -624,7 +624,7 @@ pub(crate) mod tests {
         bookclerk_library::LibraryStore,
         tempfile::TempDir,
     ) {
-        let (store, _session, mut config, files) = crate::config_authority::tests::enrolled().await;
+        let (store, _session, mut config, files) = crate::test_support::enrolled().await;
         config.paths = Some(bookclerk_config::Paths::from_files_dir(
             files.path().to_path_buf(),
         ));
@@ -704,7 +704,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn queries_and_traces_reach_the_store() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, library, _files) = daemon().await;
         let rows = CheckedQueryRows {
             columns: vec!["n".into()],
@@ -753,7 +753,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn store_refusals_keep_their_message() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, library, _files) = daemon().await;
         run_store(
             &state,
@@ -774,7 +774,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn without_a_store_the_routes_answer_not_found() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, _library, _files) = daemon().await;
         let body: ObservabilityQueryRequest =
             serde_json::from_value(json!({"sql": "SELECT 1"})).unwrap();

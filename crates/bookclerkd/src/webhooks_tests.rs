@@ -105,7 +105,7 @@ mod route {
 
     #[tokio::test]
     async fn requests_are_refused_until_a_node_runs_the_instance() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let (state, app) = app(files.path()).await;
 

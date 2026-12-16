@@ -179,7 +179,7 @@ mod tests {
     #[tokio::test]
     async fn a_sweep_is_queued_once_per_node_and_runs_only_there() {
         let files = tempfile::tempdir().unwrap();
-        let (state, library) = crate::node_api::tests::test_state_with(&files, "").await;
+        let (state, library) = crate::test_support::test_state_with(&files, "").await;
         let files_dir = state.config.read().await.paths().files_dir.clone();
         let node = bookclerk_control_plane::load_or_create_node_identity(&files_dir)
             .unwrap()
@@ -223,7 +223,7 @@ mod tests {
     #[tokio::test]
     async fn a_sweep_due_while_one_runs_is_asked_for_again() {
         let files = tempfile::tempdir().unwrap();
-        let (mut state, library) = crate::node_api::tests::test_state_with(&files, "").await;
+        let (mut state, library) = crate::test_support::test_state_with(&files, "").await;
         let covers = crate::covers::CoverService::open(
             files.path().join("covers-cache"),
             crate::covers::Limits::default(),

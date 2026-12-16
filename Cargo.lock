@@ -2734,6 +2734,7 @@ dependencies = [
  "bookclerk-tls",
  "bookclerk-tray",
  "bookclerk-window-policy",
+ "bookclerkd",
  "bookclerkd-auth",
  "bookclerkd-core",
  "bookclerkd-link",

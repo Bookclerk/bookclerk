@@ -1697,8 +1697,10 @@ needs a lot of disk.
 
 ### Web API contract
 
-The daemon's test build layers a check over its router
-(`crates/bookclerkd/src/openapi_contract.rs`): every response the tests
+The daemon's test builds layer a check over its router
+(`crates/bookclerkd/src/openapi_contract.rs`): its unit tests, and its
+`router` test target through the crate's `test-support` feature, which
+the crate's dev-dependency on itself turns on in test builds. Every response the tests
 produce is compared with the committed OpenAPI document. The route the
 router matched, the method, the status and the media type must be
 declared, and a JSON body must validate against the declared schema,
