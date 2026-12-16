@@ -1,0 +1,184 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::*;
+
+#[test]
+fn audible_times_read_in_every_shape_it_writes() {
+    let want = 1_765_879_798_000;
+    assert_eq!(parse_audible_time("2025-12-16T10:09:58Z"), Some(want));
+    assert_eq!(
+        parse_audible_time("2025-12-16T10:09:58.000+00:00"),
+        Some(want)
+    );
+    assert_eq!(
+        parse_audible_time("2025-12-16T05:09:58.000-0500"),
+        Some(want)
+    );
+    assert_eq!(parse_audible_time("2025-12-16T10:09:58"), Some(want));
+    assert_eq!(parse_audible_time("yesterday"), None);
+    assert_eq!(parse_audible_time("1969-12-31T23:59:59Z"), None);
+}
+
+#[test]
+fn positions_keep_only_existing_bounded_entries() {
+    let body = br#"{"asin_last_position_heard_annots":[
+        {"asin":"b0book0001","last_position_heard":{"position_ms":61000,"status":"Exists","last_updated":"2025-12-16T10:09:58Z"}},
+        {"asin":"B0BOOK0002","last_position_heard":{"status":"DoesNotExist"}},
+        {"asin":"B0BOOK0003","last_position_heard":{"position_ms":-4,"status":"Exists"}},
+        {"asin":"B0BOOK0004","last_position_heard":{"position_ms":3600000000001,"status":"Exists"}},
+        {"asin":"short","last_position_heard":{"position_ms":5,"status":"Exists"}},
+        {"asin":"B0BOOK0001","last_position_heard":{"position_ms":7,"status":"EXISTS"}},
+        {"asin":"B0BOOK0005","last_position_heard":{"position_ms":0,"status":"exists","last_updated":"soon"}}
+    ]}"#;
+    assert_eq!(
+        parse_last_positions(body).unwrap(),
+        vec![
+            PositionRead {
+                asin: "B0BOOK0001".into(),
+                position_ms: 61_000,
+                changed_at_ms: 1_765_879_798_000,
+            },
+            PositionRead {
+                asin: "B0BOOK0005".into(),
+                position_ms: 0,
+                changed_at_ms: 0,
+            },
+        ]
+    );
+    assert_eq!(parse_last_positions(b"{}").unwrap(), vec![]);
+    assert_eq!(
+        parse_last_positions(b"[]"),
+        Err(PersonalReplyError::MissingList(
+            "asin_last_position_heard_annots"
+        ))
+    );
+    assert_eq!(
+        parse_last_positions(b"<html>"),
+        Err(PersonalReplyError::NotJson)
+    );
+}
+
+#[test]
+fn finished_marks_keep_the_latest_per_title_and_a_sane_token() {
+    let body = br#"{"continuation_token":"abc123","mark_as_finished_status_list":[
+        {"asin":"B0BOOK0001","is_marked_as_finished":true,"event_timestamp":"2025-12-16T10:00:00Z"},
+        {"asin":"B0BOOK0001","is_marked_as_finished":false,"event_timestamp":"2025-12-15T10:00:00Z"},
+        {"asin":"B0BOOK0002","is_marked_as_finished":false,"update_date":"2025-12-16T10:00:00Z"},
+        {"asin":"B0BOOK0003","is_marked_as_finished":"yes"}
+    ]}"#;
+    let page = parse_finished_page(body).unwrap();
+    assert_eq!(page.continuation.as_deref(), Some("abc123"));
+    assert_eq!(
+        page.marks,
+        vec![
+            FinishedRead {
+                asin: "B0BOOK0001".into(),
+                finished: true,
+                changed_at_ms: 1_765_879_200_000,
+            },
+            FinishedRead {
+                asin: "B0BOOK0002".into(),
+                finished: false,
+                changed_at_ms: 1_765_879_200_000,
+            },
+        ]
+    );
+    let spaced = br#"{"continuation_token":"a b","mark_as_finished_status_list":[]}"#;
+    assert_eq!(parse_finished_page(spaced).unwrap().continuation, None);
+}
+
+#[test]
+fn a_review_reads_whole_stars_and_clean_text() {
+    let body = br#"{"review_list":[{
+        "id":"R1","title":"Loved\nit &amp; more","body":"Line one\u0007\nline &lt;two&gt;",
+        "ratings":{"overall_rating":5,"performance_rating":0,"story_rating":4.5},
+        "submission_date":"2025-12-16T10:09:58Z"
+    },{"title":"someone else"}]}"#;
+    assert_eq!(
+        parse_user_review(body).unwrap(),
+        Some(ReviewRead {
+            overall: Some(5),
+            performance: None,
+            story: None,
+            title: Some("Loved it & more".into()),
+            text: Some("Line one\nline <two>".into()),
+            changed_at_ms: 1_765_879_798_000,
+        })
+    );
+    assert_eq!(parse_user_review(br#"{"review_list":[]}"#).unwrap(), None);
+    assert_eq!(
+        parse_user_review(br#"{"review_list":[{"ratings":{}}]}"#).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn long_review_text_is_cut_on_a_character_boundary() {
+    let long = "é".repeat(MAX_REVIEW_TEXT_BYTES);
+    let body =
+        serde_json::to_vec(&json!({ "review_list": [{ "body": long, "title": "t".repeat(400) }] }))
+            .unwrap();
+    let review = parse_user_review(&body).unwrap().unwrap();
+    assert!(review.text.unwrap().len() <= MAX_REVIEW_TEXT_BYTES);
+    assert_eq!(review.title.unwrap().len(), MAX_REVIEW_TITLE_BYTES);
+}
+
+#[test]
+fn a_review_write_sends_set_ratings_and_non_empty_text() {
+    let body = review_request_body(&ReviewWrite {
+        asin: "B0BOOK0001".into(),
+        overall: Some(4),
+        performance: Some(0),
+        story: Some(6),
+        title: Some("  ".into()),
+        text: Some("Great".into()),
+    });
+    assert_eq!(
+        body,
+        json!({"review": {
+            "asin": "B0BOOK0001",
+            "rating_dimensions": [{"dimension": "overall", "rating": 4}],
+            "text": "Great",
+        }})
+    );
+    assert!(review_saved(br#"{"review_id":"R123"}"#));
+    assert!(review_saved(br#"{"review_id":42}"#));
+    assert!(!review_saved(br#"{"message":"nope"}"#));
+    assert!(!review_saved(b"not json"));
+}
+
+#[test]
+fn finished_events_name_the_manual_mark_and_its_time() {
+    let body = finished_events_body(&[
+        FinishedWrite {
+            asin: "B0BOOK0001".into(),
+            finished: true,
+            at_ms: 1_765_879_798_000,
+            runtime_ms: Some(3_600_000),
+        },
+        FinishedWrite {
+            asin: "B0BOOK0002".into(),
+            finished: false,
+            at_ms: 0,
+            runtime_ms: None,
+        },
+    ]);
+    assert_eq!(
+        body,
+        json!({"stats": [
+            {
+                "asin": "B0BOOK0001", "asin_owned": true,
+                "event_type": "ManualMarkAsFinished",
+                "event_timestamp": "2025-12-16T10:09:58.000+0000",
+                "local_timezone": "UTC", "store": "Audible", "length_of_book": 3_600_000,
+            },
+            {
+                "asin": "B0BOOK0002", "asin_owned": true,
+                "event_type": "ManualMarkAsUnfinished",
+                "event_timestamp": "1970-01-01T00:00:00.000+0000",
+                "local_timezone": "UTC", "store": "Audible",
+            },
+        ]})
+    );
+    assert_eq!(finished_start_date(0), "1970-01-01T00:00:00.000Z");
+}

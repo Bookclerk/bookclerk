@@ -53,6 +53,30 @@ does not), and its records carry the product's public `sample_url` as
 a title's details can play
 [Audible's sample](../../../../docs/adr/book-samples.md).
 
+## Personal state
+
+The plugin declares `personalReads` for the position, finished mark,
+ratings and review, and `personalWrites` for the finished mark, ratings
+and review ([store state ADR](../../../../docs/adr/store-personal-state.md)).
+The endpoints come from the Audible Android app; the request bodies and
+reply parsers live in `bookclerk-audible-catalog::personal`, which the
+`audible_personal` fuzz target covers.
+
+| Field | Read | Write |
+| --- | --- | --- |
+| Position | `GET annotations/lastpositions?asins=…`, with the runtime from `GET catalog/products` | Not declared yet |
+| Finished | `GET stats/status/finished` (listed once per account and reused across batches for 2 minutes, or until a finished write) | `PUT stats/events` (`ManualMarkAsFinished` / `ManualMarkAsUnfinished`) |
+| Ratings, review | `GET library/reviews/{asin}`, four at a time | `PUT catalog/review` |
+
+- A position write goes through Audible's whispersync sidecar, whose
+  per-book identity needs a live check with one book first, so the plugin
+  does not declare it.
+- Audible cannot clear a rating or remove a review through this API: a
+  cleared rating is left out of the save, and a cleared review is refused
+  as `unsupported`.
+- A read answers by ASIN only; with no product ids it answers nothing,
+  because Audible has no listing of titles whose state changed.
+
 ## Acquire download path
 
 `fetchTitle` (`guest_fetch_title`):

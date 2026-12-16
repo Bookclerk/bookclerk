@@ -321,7 +321,7 @@ where
 /// A plugin error for an Audible failure, as the host reports it: an
 /// expired sign-in this call may not refresh is
 /// [`PluginError::refresh_kept_elsewhere`], so the host asks its keeper.
-fn internal(err: AudibleError) -> PluginError {
+pub(crate) fn internal(err: AudibleError) -> PluginError {
     if err.is_refresh_kept_elsewhere() {
         PluginError::refresh_kept_elsewhere(err.to_string())
     } else {
@@ -337,7 +337,7 @@ fn internal(err: AudibleError) -> PluginError {
 ///
 /// Returns [`AudibleError::RefreshKeptElsewhere`] for an expired token the
 /// call may not refresh, or the client build error.
-fn client_for(auth: Authenticator, refresh_kept_elsewhere: bool) -> Result<Client> {
+pub(crate) fn client_for(auth: Authenticator, refresh_kept_elsewhere: bool) -> Result<Client> {
     if refresh_kept_elsewhere && auth.access_token_expired() {
         return Err(AudibleError::RefreshKeptElsewhere(
             "the access token has expired".into(),
@@ -1099,13 +1099,13 @@ pub fn credentials_json_from_auth(auth: &Authenticator, widevine: Option<&[u8]>)
 /// access token, exchanged cookies), to hand to the host as the account's
 /// refreshed credentials. Empty while nothing was refreshed.
 #[derive(Clone, Default)]
-struct RefreshCapture(Arc<Mutex<Option<Value>>>);
+pub(crate) struct RefreshCapture(Arc<Mutex<Option<Value>>>);
 
 impl RefreshCapture {
     /// [`Self::credentials`] for a reply: refreshed credentials that do not
     /// encode are logged and left out rather than failing a call whose work
     /// already succeeded (the stored credentials still sign in).
-    fn hand_back(&self, original: &Value) -> Option<Vec<u8>> {
+    pub(crate) fn hand_back(&self, original: &Value) -> Option<Vec<u8>> {
         self.credentials(original).unwrap_or_else(|err| {
             tracing::warn!(error = %err, "could not hand back refreshed credentials");
             None
@@ -1155,7 +1155,7 @@ impl RefreshCapture {
 /// # Errors
 ///
 /// Returns an error when the credentials do not decode.
-fn capturing_authenticator(creds: &Value) -> Result<(Authenticator, RefreshCapture)> {
+pub(crate) fn capturing_authenticator(creds: &Value) -> Result<(Authenticator, RefreshCapture)> {
     let mut auth = authenticator_from_credentials(creds)?;
     let capture = RefreshCapture::default();
     let base = auth.export_value();

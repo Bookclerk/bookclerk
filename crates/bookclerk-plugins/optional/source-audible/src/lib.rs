@@ -21,6 +21,7 @@ mod drm;
 mod error;
 mod guest;
 mod options;
+mod personal;
 pub mod quality;
 mod retry;
 mod sync;
@@ -39,4 +40,8 @@ pub use guest::{
     guest_scan_page, AudibleScanCursor,
 };
 pub use options::{Bitrate, DownloadOptions};
+pub use personal::{
+    guest_read_personal_state, guest_write_personal_state, reads as personal_reads,
+    writes as personal_writes,
+};
 pub use sync::{collect_account_books, fetch_library_page, LibraryPageRequest, LibraryPageRows};

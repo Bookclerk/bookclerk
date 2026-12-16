@@ -1,0 +1,489 @@
+//! The account holder's own state on Audible (listening position, finished
+//! marks, star ratings and review), read from and written to Audible's
+//! signed API by the `audible` guest's `readPersonalState` and
+//! `writePersonalState` (`docs/adr/store-personal-state.md`).
+//!
+//! Everything here is sans-IO: the guest sends the requests and hands the
+//! reply bodies to the parsers, which the `audible_personal` fuzz target and
+//! the corpus replay test drive the same way. A reply is untrusted, so the
+//! parsers keep only what fits the plugin ABI's bounds: ten-character ASINs,
+//! positions within `MAX_PERSONAL_TIMELINE_MS`, whole-star ratings from 1 to
+//! `MAX_STAR_RATING`, and review text within its byte limits with no
+//! control characters the host would refuse.
+//!
+//! The endpoints, as the Audible Android app calls them (paths relative to
+//! `https://api.audible.{tld}/1.0/`):
+//!
+//! | Field | Read | Write |
+//! | --- | --- | --- |
+//! | Position | `GET annotations/lastpositions?asins=…` | not yet (needs the live check) |
+//! | Finished | `GET stats/status/finished` | `PUT stats/events` |
+//! | Ratings, review | `GET library/reviews/{asin}` | `PUT catalog/review` |
+
+use bookclerk_plugin_abi::{
+    MAX_PERSONAL_TIMELINE_MS, MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES, MAX_STAR_RATING,
+};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, TimeZone, Utc};
+use serde_json::{json, Map, Value};
+
+use crate::public_meta::normalize_review_body;
+
+/// Why a personal-state reply could not be read at all; a reply that reads
+/// but carries odd entries drops those entries instead.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PersonalReplyError {
+    /// The body is not JSON.
+    #[error("Audible's reply is not JSON")]
+    NotJson,
+    /// The body is JSON but not an object holding the expected list.
+    #[error("Audible's reply has no `{0}` list")]
+    MissingList(&'static str),
+}
+
+/// One title's listening position on Audible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionRead {
+    /// The title's ASIN, upper-cased.
+    pub asin: String,
+    /// Milliseconds from the start, at most `MAX_PERSONAL_TIMELINE_MS`.
+    pub position_ms: u64,
+    /// When Audible says the position last changed, unix milliseconds; 0
+    /// when it gave no time that parses.
+    pub changed_at_ms: u64,
+}
+
+/// One title's finished mark on Audible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedRead {
+    /// The title's ASIN, upper-cased.
+    pub asin: String,
+    /// Whether the title is marked finished.
+    pub finished: bool,
+    /// When the mark was set, unix milliseconds; 0 when Audible gave no time
+    /// that parses.
+    pub changed_at_ms: u64,
+}
+
+/// One page of Audible's finished marks.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FinishedPage {
+    /// The marks on this page, each ASIN at most once (its latest mark).
+    pub marks: Vec<FinishedRead>,
+    /// The token for the next page; `None` on the last page.
+    pub continuation: Option<String>,
+}
+
+/// The account holder's own rating and review of one title.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReviewRead {
+    /// Overall rating, 1 to `MAX_STAR_RATING`; `None` when unrated.
+    pub overall: Option<u32>,
+    /// Performance rating, 1 to `MAX_STAR_RATING`; `None` when unrated.
+    pub performance: Option<u32>,
+    /// Story rating, 1 to `MAX_STAR_RATING`; `None` when unrated.
+    pub story: Option<u32>,
+    /// Review headline: one line, at most `MAX_REVIEW_TITLE_BYTES`; `None`
+    /// when empty.
+    pub title: Option<String>,
+    /// Review body: plain text, at most `MAX_REVIEW_TEXT_BYTES`; `None` when
+    /// empty.
+    pub text: Option<String>,
+    /// When the review was submitted, unix milliseconds; 0 when Audible gave
+    /// no time that parses.
+    pub changed_at_ms: u64,
+}
+
+/// The longest continuation token kept from a finished page; a longer one
+/// ends the listing rather than travel in a request.
+pub const MAX_FINISHED_CONTINUATION_BYTES: usize = 2_048;
+
+/// Audible's store name in a listening-stats event.
+const STATS_STORE: &str = "Audible";
+
+/// The ASIN in `value`, trimmed and upper-cased, when it is ten ASCII
+/// letters or digits.
+fn asin_of(value: Option<&Value>) -> Option<String> {
+    let asin = value?.as_str()?.trim().to_ascii_uppercase();
+    crate::is_valid_asin(&asin).then_some(asin)
+}
+
+/// Unix milliseconds of an Audible time: RFC 3339 (`2026-12-16T05:10:00Z`,
+/// `…00.123+00:00`), an offset without a colon (`…00.123+0000`) or no zone
+/// at all (read as UTC). `None` for anything else or a time before 1970.
+///
+/// # Arguments
+///
+/// * `text` - The time as Audible wrote it.
+#[must_use]
+pub fn parse_audible_time(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let at = DateTime::parse_from_rfc3339(text)
+        .map(|t| t.with_timezone(&Utc))
+        .or_else(|_| {
+            DateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f%z").map(|t| t.with_timezone(&Utc))
+        })
+        .or_else(|_| {
+            NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
+                .map(|t| Utc.from_utc_datetime(&t))
+        })
+        .ok()?;
+    u64::try_from(at.timestamp_millis()).ok()
+}
+
+/// [`parse_audible_time`] of a JSON string field; 0 when it is missing or
+/// does not parse.
+fn time_field(entry: &Value, key: &str) -> u64 {
+    entry
+        .get(key)
+        .and_then(Value::as_str)
+        .and_then(parse_audible_time)
+        .unwrap_or(0)
+}
+
+/// The top-level list `key` of a JSON object body.
+///
+/// # Errors
+///
+/// [`PersonalReplyError::NotJson`] or [`PersonalReplyError::MissingList`].
+fn reply_list(body: &[u8], key: &'static str) -> Result<(Value, Vec<Value>), PersonalReplyError> {
+    let reply: Value = serde_json::from_slice(body).map_err(|_| PersonalReplyError::NotJson)?;
+    let list = match reply.get(key) {
+        Some(Value::Array(items)) => items.clone(),
+        // Audible leaves the list out when nothing matches.
+        None | Some(Value::Null) if reply.is_object() => Vec::new(),
+        _ => return Err(PersonalReplyError::MissingList(key)),
+    };
+    Ok((reply, list))
+}
+
+/// The positions in Audible's `annotations/lastpositions` reply: one per
+/// ASIN whose `last_position_heard.status` is `Exists` (any case) and whose
+/// `position_ms` is a whole number from 0 to `MAX_PERSONAL_TIMELINE_MS`.
+/// An ASIN listed twice keeps its first entry.
+///
+/// # Arguments
+///
+/// * `body` - The reply body.
+///
+/// # Errors
+///
+/// [`PersonalReplyError`] when the body is not a JSON object with an
+/// `asin_last_position_heard_annots` list.
+pub fn parse_last_positions(body: &[u8]) -> Result<Vec<PositionRead>, PersonalReplyError> {
+    let (_, entries) = reply_list(body, "asin_last_position_heard_annots")?;
+    let mut out: Vec<PositionRead> = Vec::new();
+    for entry in &entries {
+        let Some(asin) = asin_of(entry.get("asin")) else {
+            continue;
+        };
+        let Some(heard) = entry.get("last_position_heard") else {
+            continue;
+        };
+        let exists = heard
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.eq_ignore_ascii_case("exists"));
+        let Some(position_ms) = heard.get("position_ms").and_then(Value::as_u64) else {
+            continue;
+        };
+        if !exists || position_ms > MAX_PERSONAL_TIMELINE_MS || out.iter().any(|p| p.asin == asin) {
+            continue;
+        }
+        out.push(PositionRead {
+            asin,
+            position_ms,
+            changed_at_ms: time_field(heard, "last_updated"),
+        });
+    }
+    Ok(out)
+}
+
+/// One page of Audible's `stats/status/finished` reply: each entry with an
+/// ASIN and a boolean `is_marked_as_finished`, dated by `event_timestamp`
+/// (else `update_date`). An ASIN listed twice keeps its latest mark (the
+/// later one on a tie). The continuation is the non-empty
+/// `continuation_token`, at most [`MAX_FINISHED_CONTINUATION_BYTES`] of
+/// visible ASCII.
+///
+/// # Arguments
+///
+/// * `body` - The reply body.
+///
+/// # Errors
+///
+/// [`PersonalReplyError`] when the body is not a JSON object with a
+/// `mark_as_finished_status_list` list.
+pub fn parse_finished_page(body: &[u8]) -> Result<FinishedPage, PersonalReplyError> {
+    let (reply, entries) = reply_list(body, "mark_as_finished_status_list")?;
+    let mut marks: Vec<FinishedRead> = Vec::new();
+    for entry in &entries {
+        let Some(asin) = asin_of(entry.get("asin")) else {
+            continue;
+        };
+        let Some(finished) = entry.get("is_marked_as_finished").and_then(Value::as_bool) else {
+            continue;
+        };
+        let changed_at_ms = match time_field(entry, "event_timestamp") {
+            0 => time_field(entry, "update_date"),
+            at => at,
+        };
+        let mark = FinishedRead {
+            asin,
+            finished,
+            changed_at_ms,
+        };
+        match marks.iter_mut().find(|m| m.asin == mark.asin) {
+            Some(held) if mark.changed_at_ms >= held.changed_at_ms => *held = mark,
+            Some(_) => {}
+            None => marks.push(mark),
+        }
+    }
+    let continuation = reply
+        .get("continuation_token")
+        .and_then(Value::as_str)
+        .filter(|t| {
+            !t.is_empty()
+                && t.len() <= MAX_FINISHED_CONTINUATION_BYTES
+                && t.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .map(str::to_owned);
+    Ok(FinishedPage {
+        marks,
+        continuation,
+    })
+}
+
+/// A rating field as whole stars: an integer from 1 to `MAX_STAR_RATING`;
+/// anything else (0, absent, a fraction, out of range) is unrated.
+fn stars(ratings: &Value, key: &str) -> Option<u32> {
+    ratings
+        .get(key)?
+        .as_u64()
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| (1..=MAX_STAR_RATING).contains(n))
+}
+
+/// `text` cut to at most `max` bytes on a character boundary.
+fn clip(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut end = max;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    text
+}
+
+/// A review headline as the host accepts it: entities decoded, every
+/// control character (line breaks included) a space, trimmed, within
+/// `MAX_REVIEW_TITLE_BYTES`; `None` when that leaves nothing.
+fn review_title(raw: &str) -> Option<String> {
+    let line: String = normalize_review_body(raw)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let line = clip(line.trim().to_owned(), MAX_REVIEW_TITLE_BYTES);
+    let line = line.trim_end().to_owned();
+    (!line.is_empty()).then_some(line)
+}
+
+/// A review body as the host accepts it: entities decoded, control
+/// characters other than line breaks and tabs dropped, trimmed, within
+/// `MAX_REVIEW_TEXT_BYTES`; `None` when that leaves nothing.
+fn review_text(raw: &str) -> Option<String> {
+    let text: String = normalize_review_body(raw)
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+        .collect();
+    let text = clip(text.trim().to_owned(), MAX_REVIEW_TEXT_BYTES);
+    let text = text.trim_end().to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The account holder's review in Audible's `library/reviews/{asin}`
+/// reply: the first object in `review_list`, with its `ratings`
+/// (`overall_rating`, `performance_rating`, `story_rating`), `title`,
+/// `body` and `submission_date`. `None` when the list is empty or its first
+/// entry carries no rating and no text.
+///
+/// # Arguments
+///
+/// * `body` - The reply body.
+///
+/// # Errors
+///
+/// [`PersonalReplyError`] when the body is not a JSON object with a
+/// `review_list` list.
+pub fn parse_user_review(body: &[u8]) -> Result<Option<ReviewRead>, PersonalReplyError> {
+    let (_, entries) = reply_list(body, "review_list")?;
+    let Some(entry) = entries.first().filter(|e| e.is_object()) else {
+        return Ok(None);
+    };
+    let ratings = entry.get("ratings").cloned().unwrap_or(Value::Null);
+    let read = ReviewRead {
+        overall: stars(&ratings, "overall_rating"),
+        performance: stars(&ratings, "performance_rating"),
+        story: stars(&ratings, "story_rating"),
+        title: entry
+            .get("title")
+            .and_then(Value::as_str)
+            .and_then(review_title),
+        text: entry
+            .get("body")
+            .and_then(Value::as_str)
+            .and_then(review_text),
+        changed_at_ms: time_field(entry, "submission_date"),
+    };
+    let empty = read.overall.is_none()
+        && read.performance.is_none()
+        && read.story.is_none()
+        && read.title.is_none()
+        && read.text.is_none();
+    Ok((!empty).then_some(read))
+}
+
+/// The rating and review to save with `PUT catalog/review`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ReviewWrite {
+    /// The title's ASIN.
+    pub asin: String,
+    /// Overall rating, 1 to `MAX_STAR_RATING`; `None` leaves it out.
+    pub overall: Option<u32>,
+    /// Performance rating; `None` leaves it out.
+    pub performance: Option<u32>,
+    /// Story rating; `None` leaves it out.
+    pub story: Option<u32>,
+    /// Review headline; `None` or empty leaves it out.
+    pub title: Option<String>,
+    /// Review body; `None` or empty leaves it out.
+    pub text: Option<String>,
+}
+
+/// The JSON body of `PUT catalog/review`, as the Audible app sends it: the
+/// ratings set (1 to `MAX_STAR_RATING`) as `rating_dimensions`, and the
+/// title and text only when not empty. Audible has no way to clear a rating
+/// here, so a rating outside 1 to `MAX_STAR_RATING` is left out.
+///
+/// # Arguments
+///
+/// * `write` - What to save.
+#[must_use]
+pub fn review_request_body(write: &ReviewWrite) -> Value {
+    let dimensions: Vec<Value> = [
+        ("overall", write.overall),
+        ("performance", write.performance),
+        ("story", write.story),
+    ]
+    .into_iter()
+    .filter_map(|(dimension, rating)| {
+        rating
+            .filter(|r| (1..=MAX_STAR_RATING).contains(r))
+            .map(|r| json!({ "dimension": dimension, "rating": r }))
+    })
+    .collect();
+    let mut review = Map::new();
+    review.insert("asin".into(), json!(write.asin));
+    review.insert("rating_dimensions".into(), Value::Array(dimensions));
+    for (key, value) in [("title", &write.title), ("text", &write.text)] {
+        if let Some(value) = value.as_deref().filter(|v| !v.trim().is_empty()) {
+            review.insert(key.into(), json!(value));
+        }
+    }
+    json!({ "review": Value::Object(review) })
+}
+
+/// Whether Audible saved a review: its reply carries a non-empty
+/// `review_id` (a string or a number).
+///
+/// # Arguments
+///
+/// * `body` - The reply body of `PUT catalog/review`.
+#[must_use]
+pub fn review_saved(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|reply| reply.get("review_id").cloned())
+        .is_some_and(|id| match id {
+            Value::String(s) => !s.trim().is_empty(),
+            Value::Number(_) => true,
+            _ => false,
+        })
+}
+
+/// One finished mark to save with `PUT stats/events`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedWrite {
+    /// The title's ASIN.
+    pub asin: String,
+    /// Mark finished (`true`) or unfinished.
+    pub finished: bool,
+    /// When the patron set the mark, unix milliseconds.
+    pub at_ms: u64,
+    /// The recording's runtime in milliseconds, when known.
+    pub runtime_ms: Option<u64>,
+}
+
+/// `at_ms` as Audible's stats event time (`2026-12-16T10:09:58.000+0000`),
+/// or the Unix epoch when it is out of range.
+fn event_time(at_ms: u64) -> String {
+    let at = i64::try_from(at_ms)
+        .ok()
+        .and_then(|ms| Utc.timestamp_millis_opt(ms).single())
+        .unwrap_or_default();
+    at.format("%Y-%m-%dT%H:%M:%S%.3f%z").to_string()
+}
+
+/// The JSON body of `PUT stats/events` for `marks`, as the Audible app
+/// sends a manual mark: `ManualMarkAsFinished` or `ManualMarkAsUnfinished`,
+/// the event time in UTC, the store, and the book's length when known.
+///
+/// # Arguments
+///
+/// * `marks` - The marks to save.
+#[must_use]
+pub fn finished_events_body(marks: &[FinishedWrite]) -> Value {
+    let stats: Vec<Value> = marks
+        .iter()
+        .map(|mark| {
+            let mut event = Map::new();
+            event.insert("asin".into(), json!(mark.asin));
+            event.insert("asin_owned".into(), json!(true));
+            event.insert(
+                "event_type".into(),
+                json!(if mark.finished {
+                    "ManualMarkAsFinished"
+                } else {
+                    "ManualMarkAsUnfinished"
+                }),
+            );
+            event.insert("event_timestamp".into(), json!(event_time(mark.at_ms)));
+            event.insert("local_timezone".into(), json!("UTC"));
+            event.insert("store".into(), json!(STATS_STORE));
+            if let Some(length) = mark.runtime_ms.filter(|ms| *ms > 0) {
+                event.insert("length_of_book".into(), json!(length));
+            }
+            Value::Object(event)
+        })
+        .collect();
+    json!({ "stats": stats })
+}
+
+/// `ms` as RFC 3339 in UTC with milliseconds, for the `start_date` of a
+/// finished listing.
+///
+/// # Arguments
+///
+/// * `ms` - Unix milliseconds.
+#[must_use]
+pub fn finished_start_date(ms: u64) -> String {
+    i64::try_from(ms)
+        .ok()
+        .and_then(|ms| Utc.timestamp_millis_opt(ms).single())
+        .unwrap_or_default()
+        .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+#[cfg(test)]
+#[path = "personal_tests.rs"]
+mod tests;

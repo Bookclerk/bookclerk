@@ -1,0 +1,383 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use super::*;
+use audible_rs::auth::Authenticator;
+use bookclerk_plugin_sdk::AccountCredential;
+use serde_json::json;
+use wiremock::matchers::{body_json, method, path, query_param};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// A client whose API calls go to `server`.
+fn client_for_server(server: &MockServer) -> Client {
+    let auth = Authenticator::from_value(json!({
+        "country_code": "us",
+        "identity": {"customer_id": "amzn1.account.TEST"},
+        "bearer": {
+            "access_token": "Atna|synthetic",
+            "refresh_token": "Atnr|synthetic",
+            "expires": 9999999999.0
+        }
+    }))
+    .unwrap();
+    let url = url::Url::parse(&server.uri()).unwrap();
+    Client::builder(auth)
+        .api_base_override(url.clone())
+        .auth_base_override(url)
+        .build()
+        .unwrap()
+}
+
+fn read_params(account: &str, ids: &[&str], fields: PersonalFields) -> ReadPersonalStateParams {
+    ReadPersonalStateParams {
+        account_id: account.into(),
+        product_ids: ids.iter().map(|s| (*s).to_owned()).collect(),
+        fields,
+        ..ReadPersonalStateParams::default()
+    }
+}
+
+#[tokio::test]
+async fn a_read_merges_positions_finished_marks_and_reviews_per_title() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/annotations/lastpositions"))
+        .and(query_param("asins", "B0BOOK0001,B0BOOK0002"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "asin_last_position_heard_annots": [
+                {"asin": "B0BOOK0001", "last_position_heard": {
+                    "position_ms": 61000, "status": "Exists",
+                    "last_updated": "2025-12-16T10:09:58Z"}},
+                {"asin": "B0BOOK0002", "last_position_heard": {"status": "DoesNotExist"}}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/catalog/products"))
+        .and(query_param("asins", "B0BOOK0001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "products": [{"asin": "B0BOOK0001", "title": "One", "runtime_length_min": 600}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/stats/status/finished"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "mark_as_finished_status_list": [
+                {"asin": "B0BOOK0002", "is_marked_as_finished": true,
+                 "event_timestamp": "2025-12-15T10:00:00Z"},
+                {"asin": "B0BOOK0099", "is_marked_as_finished": true}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/library/reviews/B0BOOK0001"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "review_list": [{"title": "Good", "body": "Fun",
+                "ratings": {"overall_rating": 4, "story_rating": 5},
+                "submission_date": "2025-12-14T10:00:00Z"}]
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/library/reviews/B0BOOK0002"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+
+    let client = client_for_server(&server);
+    // Lower case and a repeat are folded; a non-ASIN is dropped.
+    let params = read_params(
+        "acct-merge",
+        &["b0book0001", "B0BOOK0002", "B0BOOK0001", "nope"],
+        reads(),
+    );
+    let asins = vec!["B0BOOK0001".to_owned(), "B0BOOK0002".to_owned()];
+    let entries = read_entries(&client, "us", &params, &asins).await.unwrap();
+    assert_eq!(
+        entries,
+        vec![
+            PersonalStateEntry {
+                product_id: "B0BOOK0001".into(),
+                position_ms: Some(61_000),
+                position_changed_at_unix_ms: Some(1_765_879_798_000),
+                runtime_ms: Some(36_000_000),
+                rating_overall: Some(4),
+                rating_story: Some(5),
+                ratings_changed_at_unix_ms: Some(1_765_706_400_000),
+                review_title: Some("Good".into()),
+                review_text: Some("Fun".into()),
+                review_changed_at_unix_ms: Some(1_765_706_400_000),
+                ..PersonalStateEntry::default()
+            },
+            PersonalStateEntry {
+                product_id: "B0BOOK0002".into(),
+                finished: FinishedState::Finished,
+                finished_changed_at_unix_ms: Some(1_765_792_800_000),
+                ..PersonalStateEntry::default()
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn one_sync_lists_the_finished_marks_once_across_batches() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/stats/status/finished"))
+        .and(query_param("continuation_token", "page2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "mark_as_finished_status_list": [
+                {"asin": "B0BOOK0002", "is_marked_as_finished": false}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/stats/status/finished"))
+        .and(query_param("start_date", "1970-01-01T00:00:00.000Z"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "continuation_token": "page2",
+            "mark_as_finished_status_list": [
+                {"asin": "B0BOOK0001", "is_marked_as_finished": true}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let fields = PersonalFields {
+        finished: true,
+        ..PersonalFields::default()
+    };
+    for asin in ["B0BOOK0001", "B0BOOK0002"] {
+        let params = read_params("acct-batches", &[asin], fields.clone());
+        let entries = read_entries(&client, "us", &params, &[asin.to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 1, "{asin}");
+    }
+    // Each page answered once: the second batch reused the listing.
+}
+
+#[tokio::test]
+async fn a_failed_read_fails_the_call() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/annotations/lastpositions"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let fields = PersonalFields {
+        position: true,
+        ..PersonalFields::default()
+    };
+    let params = read_params("acct-fail", &["B0BOOK0001"], fields);
+    let err = read_entries(&client, "us", &params, &["B0BOOK0001".to_owned()])
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::RateLimited);
+}
+
+#[tokio::test]
+async fn a_read_refuses_another_accounts_credential_and_any_cursor() {
+    let mut params = read_params("acct-a", &["B0BOOK0001"], reads());
+    params.credential = AccountCredential {
+        account_id: "acct-b".into(),
+        credentials: b"{}".to_vec(),
+        refresh_kept_elsewhere: false,
+    };
+    let err = guest_read_personal_state(&params).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::Unauthorized);
+    params.cursor = "next".into();
+    let err = guest_read_personal_state(&params).await.unwrap_err();
+    assert_eq!(err.code, PluginErrorCode::InvalidCursor);
+}
+
+fn change(asin: &str, fields: PersonalFields, entry: PersonalStateEntry) -> PersonalStateChange {
+    PersonalStateChange {
+        fields,
+        entry: PersonalStateEntry {
+            product_id: asin.into(),
+            ..entry
+        },
+    }
+}
+
+#[tokio::test]
+async fn writes_send_finished_marks_together_and_reviews_one_by_one() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/stats/events"))
+        .and(body_json(json!({"stats": [{
+            "asin": "B0BOOK0001", "asin_owned": true,
+            "event_type": "ManualMarkAsFinished",
+            "event_timestamp": "2025-12-16T10:09:58.000+0000",
+            "local_timezone": "UTC", "store": "Audible", "length_of_book": 3_600_000,
+        }]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"message": "ok"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/catalog/review"))
+        .and(body_json(json!({"review": {
+            "asin": "B0BOOK0001",
+            "rating_dimensions": [{"dimension": "overall", "rating": 5}],
+        }})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"review_id": "R1"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/catalog/review"))
+        .and(body_json(json!({"review": {
+            "asin": "B0BOOK0003",
+            "rating_dimensions": [],
+            "title": "Meh",
+        }})))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({"message": "no"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let both = PersonalFields {
+        finished: true,
+        ratings: true,
+        ..PersonalFields::default()
+    };
+    let review = PersonalFields {
+        review: true,
+        ..PersonalFields::default()
+    };
+    let changes = vec![
+        change(
+            "B0BOOK0001",
+            both,
+            PersonalStateEntry {
+                finished: FinishedState::Finished,
+                finished_changed_at_unix_ms: Some(1_765_879_798_000),
+                runtime_ms: Some(3_600_000),
+                rating_overall: Some(5),
+                rating_performance: Some(0),
+                rating_story: Some(0),
+                ..PersonalStateEntry::default()
+            },
+        ),
+        // A cleared review cannot be removed on Audible.
+        change(
+            "B0BOOK0002",
+            review.clone(),
+            PersonalStateEntry {
+                review_title: Some(String::new()),
+                ..PersonalStateEntry::default()
+            },
+        ),
+        change(
+            "B0BOOK0003",
+            review,
+            PersonalStateEntry {
+                review_title: Some("Meh".into()),
+                ..PersonalStateEntry::default()
+            },
+        ),
+        change(
+            "not-an-asin",
+            PersonalFields::default(),
+            PersonalStateEntry::default(),
+        ),
+    ];
+    let mut outcomes = write_changes(&client, "us", &changes).await;
+    outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
+    let statuses: Vec<(&str, PersonalWriteStatus, Option<&str>)> = outcomes
+        .iter()
+        .map(|o| (o.product_id.as_str(), o.status, o.code.as_deref()))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            ("B0BOOK0001", PersonalWriteStatus::Applied, None),
+            (
+                "B0BOOK0002",
+                PersonalWriteStatus::Refused,
+                Some("unsupported")
+            ),
+            (
+                "B0BOOK0003",
+                PersonalWriteStatus::Refused,
+                Some("invalid_params")
+            ),
+            (
+                "not-an-asin",
+                PersonalWriteStatus::Refused,
+                Some("invalid_params")
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_throttled_or_failing_audible_fails_the_change_for_a_retry() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/stats/events"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/catalog/review"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let changes = vec![change(
+        "B0BOOK0001",
+        PersonalFields {
+            finished: true,
+            ratings: true,
+            ..PersonalFields::default()
+        },
+        PersonalStateEntry {
+            finished: FinishedState::Unfinished,
+            rating_overall: Some(3),
+            ..PersonalStateEntry::default()
+        },
+    )];
+    let outcomes = write_changes(&client, "us", &changes).await;
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].status, PersonalWriteStatus::Failed);
+    // The worse of the two failures is kept: both are failures, the first
+    // stays.
+    assert_eq!(outcomes[0].code.as_deref(), Some("unavailable"));
+}
+
+#[test]
+fn the_position_waits_for_the_live_check() {
+    assert!(reads().position);
+    assert!(!writes().position);
+    assert!(writes().finished && writes().ratings && writes().review);
+}
+
+#[tokio::test]
+async fn a_finished_write_forgets_the_listing() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/stats/status/finished"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "mark_as_finished_status_list": []
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    read_finished(&client, "us", "acct-forget").await.unwrap();
+    read_finished(&client, "us", "acct-forget").await.unwrap();
+    forget_finished("acct-forget");
+    read_finished(&client, "us", "acct-forget").await.unwrap();
+}
