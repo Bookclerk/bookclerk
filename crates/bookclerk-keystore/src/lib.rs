@@ -14,7 +14,7 @@
 //! deletes that item's bytes through a [`Vault`], and encodes the pointer
 //! record ([`KeychainPointer`]) that `master.key` holds on a keychain
 //! install. What the item's bytes mean (`BCK1` or `BCK2`, the fingerprint
-//! check) stays in `bookclerk-library`'s `master_key` module.
+//! check) stays in `bookclerk-secrets`' `master_key` module.
 //!
 //! The same stores also keep a hosted database's API token, already sealed
 //! with the DEK, as a second [`ItemKind`] with its own service and

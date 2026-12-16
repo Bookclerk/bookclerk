@@ -1,5 +1,9 @@
 //! Encrypted secrets store — DB-backed credential storage.
 //!
+//! This module holds the sealing half: the formats, sealing and unsealing,
+//! and the process-wide unseal cache. The `encrypted_secrets` table reads and
+//! writes live in `bookclerk_library::secrets`, which re-exports this module.
+//!
 //! # Overview
 //!
 //! Secrets are kept in the `encrypted_secrets` table (M10 migration). Each row
@@ -29,7 +33,7 @@
 //! cannot be stored here. `config.toml` also stays on disk.
 //!
 //! `BOOKCLERK_OPERATOR_TOKEN` is an optional **env override** for the durable
-//! operator token row (`kind = operator_token`); see [`crate::operator_token`].
+//! operator token row (`kind = operator_token`); see `bookclerk_library::operator_token`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -41,11 +45,8 @@ use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,
 };
 use chrono::Utc;
-use sea_orm::sea_query::OnConflict;
-use sea_orm::{ColumnTrait, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, Set};
 use serde::{Deserialize, Serialize};
 
-use crate::entities::encrypted_secrets;
 use crate::error::{LibraryError, Result};
 use crate::master_key::{require_master_key, seal_with_dek, unseal_with_dek};
 
@@ -106,7 +107,7 @@ pub mod secret_kind {
 /// account; they are purged when that account is revoked. Rows tagged
 /// `operator` are destination / control-plane secrets (e.g. S3 keys) that
 /// outlive any individual store account and must never be touched by
-/// [`delete_secrets_for_account`].
+/// `bookclerk_library::secrets::delete_secrets_for_account`.
 pub mod secret_account_type {
     /// Store / portal integration accounts (Audible, Libro, Chirp, GA, Widevine).
     pub const INTEGRATION: &str = "integration";
@@ -134,7 +135,8 @@ pub const FORMAT_SEALED_V1: &str = "sealed-v1";
 
 #[derive(Clone, Eq, PartialEq, Hash)]
 /// Identity columns that uniquely name a sealed `encrypted_secrets` row.
-struct SecretCacheKey {
+#[doc(hidden)]
+pub struct SecretCacheKey {
     /// Secret kind (`source_auth`, `oidc_client`, `s3`, …).
     kind: String,
     /// Provider / plugin id, or empty when the row has no provider.
@@ -173,7 +175,8 @@ fn cache_key_for(record: &EncryptedSecretRecord) -> SecretCacheKey {
 }
 
 /// Builds a cache key from identity parts used by upsert/delete invalidation.
-fn cache_key_parts(
+#[doc(hidden)]
+pub fn cache_key_parts(
     kind: &str,
     provider: Option<&str>,
     account_type: &str,
@@ -232,7 +235,8 @@ fn cache_put(record: &EncryptedSecretRecord, plaintext: &[u8]) {
 }
 
 /// Drops the cached plaintext for one identity after upsert or delete.
-fn cache_invalidate_key(key: &SecretCacheKey) {
+#[doc(hidden)]
+pub fn cache_invalidate_key(key: &SecretCacheKey) {
     if let Ok(mut guard) = plaintext_cache().lock() {
         guard.remove(key);
     }
@@ -539,377 +543,12 @@ pub fn b64_string_to_bytes(s: &str) -> Option<Vec<u8>> {
     s.strip_prefix("b64:").and_then(|b| BASE64.decode(b).ok())
 }
 
-// ── SecretStore ───────────────────────────────────────────────────────────────
-
-/// Thin wrapper around a [`DatabaseConnection`] for `encrypted_secrets` CRUD.
-///
-/// Construct with [`SecretStore::new`] or call the standalone `async fn`
-/// helpers directly. All methods are `async`.
-pub struct SecretStore<'a> {
-    /// SeaORM connection used for `encrypted_secrets` CRUD (ciphertext only; unseal is separate).
-    db: &'a DatabaseConnection,
-}
-
-impl<'a> SecretStore<'a> {
-    /// Constructs a store handle over an existing database connection.
-    ///
-    /// # Arguments
-    ///
-    /// * `db` - SeaORM connection owned by the caller for the lifetime of this handle.
-    ///
-    /// # Returns
-    ///
-    /// A [`SecretStore`] that delegates to the standalone CRUD helpers.
-    pub fn new(db: &'a DatabaseConnection) -> Self {
-        Self { db }
-    }
-
-    /// Inserts or replaces a sealed secret row.
-    ///
-    /// # Arguments
-    ///
-    /// * `record` - Fully populated sealed secret identity and ciphertext.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LibraryError`] when the database write fails.
-    pub async fn upsert(&self, record: &EncryptedSecretRecord) -> Result<()> {
-        upsert_secret(self.db, record).await
-    }
-
-    /// Loads one sealed secret by identity columns, if present.
-    ///
-    /// # Arguments
-    ///
-    /// * `kind` - Secret kind (`source_auth`, `s3`, …).
-    /// * `provider` - Optional provider / plugin id filter.
-    /// * `account_type` - `integration` or `operator`.
-    /// * `account_id` - Optional account id filter.
-    /// * `name` - Logical secret name within that identity.
-    ///
-    /// # Returns
-    ///
-    /// `Ok(Some(record))` when found, `Ok(None)` otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LibraryError`] when the database read fails.
-    pub async fn get(
-        &self,
-        kind: &str,
-        provider: Option<&str>,
-        account_type: &str,
-        account_id: Option<&str>,
-        name: &str,
-    ) -> Result<Option<EncryptedSecretRecord>> {
-        get_secret(self.db, kind, provider, account_type, account_id, name).await
-    }
-
-    /// Lists sealed secrets with the given `kind`.
-    ///
-    /// # Arguments
-    ///
-    /// * `kind` - Secret kind to filter on.
-    ///
-    /// # Returns
-    ///
-    /// All matching sealed rows (ciphertext included).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LibraryError`] when the database read fails.
-    pub async fn list(&self, kind: &str) -> Result<Vec<EncryptedSecretRecord>> {
-        list_secrets(self.db, kind).await
-    }
-
-    /// Deletes one sealed secret by identity columns.
-    ///
-    /// # Arguments
-    ///
-    /// * `kind` - Secret kind (`source_auth`, `s3`, …).
-    /// * `provider` - Optional provider / plugin id filter.
-    /// * `account_type` - `integration` or `operator`.
-    /// * `account_id` - Optional account id filter.
-    /// * `name` - Logical secret name within that identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`LibraryError`] when the database delete fails.
-    pub async fn delete(
-        &self,
-        kind: &str,
-        provider: Option<&str>,
-        account_type: &str,
-        account_id: Option<&str>,
-        name: &str,
-    ) -> Result<()> {
-        delete_secret(self.db, kind, provider, account_type, account_id, name).await
-    }
-}
-
-// ── Standalone CRUD functions (typed SeaORM) ──────────────────────────────────
-
-/// Insert or replace a secret in the DB using a single ON CONFLICT statement.
-///
-/// provider and account_id should always be `Some` for new writes.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub async fn upsert_secret(db: &DatabaseConnection, record: &EncryptedSecretRecord) -> Result<()> {
-    upsert_secret_on(db, record).await
-}
-
-/// Insert or replace a secret using an open connection or transaction.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub async fn upsert_secret_on<C: ConnectionTrait>(
-    db: &C,
-    record: &EncryptedSecretRecord,
-) -> Result<()> {
-    let now = now_str();
-    let am = encrypted_secrets::ActiveModel {
-        id: sea_orm::NotSet,
-        kind: Set(record.kind.clone()),
-        provider: Set(record.provider.clone()),
-        account_type: Set(record.account_type.clone()),
-        account_id: Set(record.account_id.clone()),
-        name: Set(record.name.clone()),
-        format: Set(record.format.clone()),
-        ciphertext: Set(record.ciphertext.clone()),
-        kdf_algorithm: Set(record.kdf_algorithm.clone()),
-        kdf_salt: Set(record.kdf_salt.clone()),
-        kdf_m_cost: Set(record.kdf_m_cost.map(i64::from)),
-        kdf_t_cost: Set(record.kdf_t_cost.map(i64::from)),
-        kdf_p_cost: Set(record.kdf_p_cost.map(i64::from)),
-        cipher_algorithm: Set(record.cipher_algorithm.clone()),
-        cipher_nonce: Set(record.cipher_nonce.clone()),
-        created_at: Set(if record.created_at.is_empty() {
-            now.clone()
-        } else {
-            record.created_at.clone()
-        }),
-        updated_at: Set(now),
-    };
-
-    encrypted_secrets::Entity::insert(am)
-        .on_conflict(
-            OnConflict::columns([
-                encrypted_secrets::Column::Kind,
-                encrypted_secrets::Column::Provider,
-                encrypted_secrets::Column::AccountType,
-                encrypted_secrets::Column::AccountId,
-                encrypted_secrets::Column::Name,
-            ])
-            .update_columns([
-                encrypted_secrets::Column::Format,
-                encrypted_secrets::Column::Ciphertext,
-                encrypted_secrets::Column::KdfAlgorithm,
-                encrypted_secrets::Column::KdfSalt,
-                encrypted_secrets::Column::KdfMCost,
-                encrypted_secrets::Column::KdfTCost,
-                encrypted_secrets::Column::KdfPCost,
-                encrypted_secrets::Column::CipherAlgorithm,
-                encrypted_secrets::Column::CipherNonce,
-                encrypted_secrets::Column::UpdatedAt,
-            ])
-            .to_owned(),
-        )
-        .exec(db)
-        .await
-        .map_err(LibraryError::Orm)?;
-    cache_invalidate_key(&cache_key_parts(
-        &record.kind,
-        record.provider.as_deref(),
-        &record.account_type,
-        record.account_id.as_deref(),
-        &record.name,
-    ));
-    Ok(())
-}
-
-/// Drops the cached plaintext of `record`'s row, for a caller that rewrote
-/// the row without [`upsert_secret_on`] (for example in a host batch).
-#[doc(hidden)]
-pub fn forget_cached_secret(record: &EncryptedSecretRecord) {
-    cache_invalidate_key(&cache_key_parts(
-        &record.kind,
-        record.provider.as_deref(),
-        &record.account_type,
-        record.account_id.as_deref(),
-        &record.name,
-    ));
-}
-
-/// Fetch a single secret by its composite key. Returns `None` if not found.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub async fn get_secret(
-    db: &DatabaseConnection,
-    kind: &str,
-    provider: Option<&str>,
-    account_type: &str,
-    account_id: Option<&str>,
-    name: &str,
-) -> Result<Option<EncryptedSecretRecord>> {
-    Ok(
-        find_model(db, kind, provider, account_type, account_id, name)
-            .await?
-            .map(model_to_record),
-    )
-}
-
-/// List all secrets of a given `kind`.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub async fn list_secrets(
-    db: &DatabaseConnection,
-    kind: &str,
-) -> Result<Vec<EncryptedSecretRecord>> {
-    let rows = encrypted_secrets::Entity::find()
-        .filter(encrypted_secrets::Column::Kind.eq(kind))
-        .all(db)
-        .await
-        .map_err(LibraryError::Orm)?;
-    Ok(rows.into_iter().map(model_to_record).collect())
-}
-
-/// Delete integration-account secrets for `account_id` under `provider`
-/// (the owning plugin key).
-///
-/// Operator-typed secrets (e.g. S3 destination credentials) are never
-/// matched — they have `account_type = "operator"` and survive account
-/// revocation.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub async fn delete_secrets_for_account(
-    db: &DatabaseConnection,
-    provider: &str,
-    account_id: &str,
-) -> Result<()> {
-    encrypted_secrets::Entity::delete_many()
-        .filter(encrypted_secrets::Column::AccountType.eq(secret_account_type::INTEGRATION))
-        .filter(encrypted_secrets::Column::Provider.eq(provider))
-        .filter(encrypted_secrets::Column::AccountId.eq(account_id))
-        .exec(db)
-        .await
-        .map_err(LibraryError::Orm)?;
-    cache_invalidate_account(account_id);
-    Ok(())
-}
-
-/// Delete a secret by its composite key. No-op if it does not exist.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub async fn delete_secret(
-    db: &DatabaseConnection,
-    kind: &str,
-    provider: Option<&str>,
-    account_type: &str,
-    account_id: Option<&str>,
-    name: &str,
-) -> Result<()> {
-    delete_secret_on(db, kind, provider, account_type, account_id, name).await
-}
-
-/// Delete a secret by composite key on an open connection or transaction.
-///
-/// # Errors
-///
-/// Returns an error when the operation fails.
-pub async fn delete_secret_on<C: ConnectionTrait>(
-    db: &C,
-    kind: &str,
-    provider: Option<&str>,
-    account_type: &str,
-    account_id: Option<&str>,
-    name: &str,
-) -> Result<()> {
-    let mut q = encrypted_secrets::Entity::delete_many()
-        .filter(encrypted_secrets::Column::Kind.eq(kind))
-        .filter(encrypted_secrets::Column::AccountType.eq(account_type))
-        .filter(encrypted_secrets::Column::Name.eq(name));
-    q = match provider {
-        Some(p) => q.filter(encrypted_secrets::Column::Provider.eq(p)),
-        None => q.filter(encrypted_secrets::Column::Provider.is_null()),
-    };
-    q = match account_id {
-        Some(a) => q.filter(encrypted_secrets::Column::AccountId.eq(a)),
-        None => q.filter(encrypted_secrets::Column::AccountId.is_null()),
-    };
-    q.exec(db).await.map_err(LibraryError::Orm)?;
-    cache_invalidate_key(&cache_key_parts(
-        kind,
-        provider,
-        account_type,
-        account_id,
-        name,
-    ));
-    Ok(())
-}
-
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
 /// RFC 3339 UTC timestamp for `created_at` / `updated_at`.
-fn now_str() -> String {
+#[doc(hidden)]
+pub fn now_str() -> String {
     Utc::now().to_rfc3339()
-}
-
-/// Loads one `encrypted_secrets` row by composite identity; `None` when missing.
-async fn find_model(
-    db: &DatabaseConnection,
-    kind: &str,
-    provider: Option<&str>,
-    account_type: &str,
-    account_id: Option<&str>,
-    name: &str,
-) -> Result<Option<encrypted_secrets::Model>> {
-    let mut q = encrypted_secrets::Entity::find()
-        .filter(encrypted_secrets::Column::Kind.eq(kind))
-        .filter(encrypted_secrets::Column::AccountType.eq(account_type))
-        .filter(encrypted_secrets::Column::Name.eq(name));
-    q = match provider {
-        Some(p) => q.filter(encrypted_secrets::Column::Provider.eq(p)),
-        None => q.filter(encrypted_secrets::Column::Provider.is_null()),
-    };
-    q = match account_id {
-        Some(a) => q.filter(encrypted_secrets::Column::AccountId.eq(a)),
-        None => q.filter(encrypted_secrets::Column::AccountId.is_null()),
-    };
-    q.one(db).await.map_err(LibraryError::Orm)
-}
-
-/// Maps a SeaORM row onto [`EncryptedSecretRecord`] (ciphertext stays sealed).
-fn model_to_record(model: encrypted_secrets::Model) -> EncryptedSecretRecord {
-    EncryptedSecretRecord {
-        id: Some(model.id),
-        kind: model.kind,
-        provider: model.provider,
-        account_type: model.account_type,
-        account_id: model.account_id,
-        name: model.name,
-        format: model.format,
-        ciphertext: model.ciphertext,
-        kdf_algorithm: model.kdf_algorithm,
-        kdf_salt: model.kdf_salt,
-        kdf_m_cost: model.kdf_m_cost.map(|n| n as u32),
-        kdf_t_cost: model.kdf_t_cost.map(|n| n as u32),
-        kdf_p_cost: model.kdf_p_cost.map(|n| n as u32),
-        cipher_algorithm: model.cipher_algorithm,
-        cipher_nonce: model.cipher_nonce,
-        created_at: model.created_at,
-        updated_at: model.updated_at,
-    }
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
@@ -917,10 +556,7 @@ fn model_to_record(model: encrypted_secrets::Model) -> EncryptedSecretRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::master_key::{
-        configure_master_key, ensure_shared_test_dek, master_key_test_lock,
-        master_key_test_read_lock_async,
-    };
+    use crate::master_key::{configure_master_key, master_key_test_lock};
     use tempfile::tempdir;
 
     fn test_passphrase(tag: &str) -> String {
@@ -929,13 +565,6 @@ mod tests {
 
     fn sample_plaintext() -> Vec<u8> {
         [b"super".as_slice(), b" secret", b" audible token payload"].concat()
-    }
-
-    /// Shared process DEK for sealed-v1 tests (read-locked so mutators wait).
-    async fn setup_dek() -> tokio::sync::RwLockReadGuard<'static, ()> {
-        let guard = master_key_test_read_lock_async().await;
-        ensure_shared_test_dek();
-        guard
     }
 
     #[test]
@@ -960,44 +589,6 @@ mod tests {
         let blob = encrypt_secret(&sample_plaintext(), &good).unwrap();
         let result = decrypt_secret(&blob.ciphertext, &bad, &blob.kdf_salt, &blob.cipher_nonce);
         assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn upsert_sealed_v1_and_get() {
-        let _dek = setup_dek().await;
-        let db = bookclerk_plugin_database_sqlite::open_memory()
-            .await
-            .unwrap();
-        let plaintext = b"test-sealed-payload";
-        let record = build_sealed_record(
-            plaintext,
-            secret_kind::SOURCE_AUTH,
-            "libro",
-            secret_account_type::INTEGRATION,
-            "alice",
-            "alice.libro.auth",
-        )
-        .unwrap();
-        upsert_secret(&db, &record).await.unwrap();
-
-        let fetched = get_secret(
-            &db,
-            secret_kind::SOURCE_AUTH,
-            Some("libro"),
-            secret_account_type::INTEGRATION,
-            Some("alice"),
-            "alice.libro.auth",
-        )
-        .await
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(fetched.format, FORMAT_SEALED_V1);
-        let recovered = unseal_secret(&fetched).unwrap();
-        assert_eq!(recovered, plaintext);
-        // Second unseal must hit the process cache (same ciphertext).
-        let again = unseal_secret(&fetched).unwrap();
-        assert_eq!(again, plaintext);
     }
 
     #[test]
@@ -1025,229 +616,6 @@ mod tests {
             "stale plaintext must not be served after DEK identity change"
         );
         clear_plaintext_cache_for_tests();
-    }
-
-    #[tokio::test]
-    async fn unseal_cache_invalidates_on_upsert() {
-        let _dek = setup_dek().await;
-        clear_plaintext_cache_for_tests();
-        let db = bookclerk_plugin_database_sqlite::open_memory()
-            .await
-            .unwrap();
-        let first = build_sealed_record(
-            b"v1",
-            secret_kind::SOURCE_AUTH,
-            "libro",
-            secret_account_type::INTEGRATION,
-            "bob",
-            "bob.libro.auth",
-        )
-        .unwrap();
-        upsert_secret(&db, &first).await.unwrap();
-        let fetched = get_secret(
-            &db,
-            secret_kind::SOURCE_AUTH,
-            Some("libro"),
-            secret_account_type::INTEGRATION,
-            Some("bob"),
-            "bob.libro.auth",
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(unseal_secret(&fetched).unwrap(), b"v1");
-
-        let second = build_sealed_record(
-            b"v2",
-            secret_kind::SOURCE_AUTH,
-            "libro",
-            secret_account_type::INTEGRATION,
-            "bob",
-            "bob.libro.auth",
-        )
-        .unwrap();
-        upsert_secret(&db, &second).await.unwrap();
-        let fetched2 = get_secret(
-            &db,
-            secret_kind::SOURCE_AUTH,
-            Some("libro"),
-            secret_account_type::INTEGRATION,
-            Some("bob"),
-            "bob.libro.auth",
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(unseal_secret(&fetched2).unwrap(), b"v2");
-    }
-
-    #[tokio::test]
-    async fn upsert_replaces_same_composite_key() {
-        let _dek = setup_dek().await;
-        let db = bookclerk_plugin_database_sqlite::open_memory()
-            .await
-            .unwrap();
-        for i in 0u8..2 {
-            let rec = build_sealed_record(
-                &[i],
-                secret_kind::S3,
-                "s3",
-                secret_account_type::OPERATOR,
-                "default",
-                "default",
-            )
-            .unwrap();
-            upsert_secret(&db, &rec).await.unwrap();
-        }
-        let all = list_secrets(&db, secret_kind::S3).await.unwrap();
-        assert_eq!(all.len(), 1);
-        let recovered = unseal_secret(&all[0]).unwrap();
-        assert_eq!(recovered, &[1u8]);
-    }
-
-    #[tokio::test]
-    async fn list_secrets_by_kind() {
-        let _dek = setup_dek().await;
-        let db = bookclerk_plugin_database_sqlite::open_memory()
-            .await
-            .unwrap();
-        for (provider, account_id, name) in &[
-            ("libro", "alice", "alice.libro.auth"),
-            ("chirp", "bob", "bob.chirp.auth"),
-        ] {
-            let rec = build_sealed_record(
-                b"x",
-                secret_kind::SOURCE_AUTH,
-                provider,
-                secret_account_type::INTEGRATION,
-                account_id,
-                name,
-            )
-            .unwrap();
-            upsert_secret(&db, &rec).await.unwrap();
-        }
-        let secrets = list_secrets(&db, secret_kind::SOURCE_AUTH).await.unwrap();
-        assert_eq!(secrets.len(), 2);
-    }
-
-    #[tokio::test]
-    async fn delete_secret_test() {
-        let _dek = setup_dek().await;
-        let db = bookclerk_plugin_database_sqlite::open_memory()
-            .await
-            .unwrap();
-        let rec = build_sealed_record(
-            b"{}",
-            secret_kind::S3,
-            "s3",
-            secret_account_type::OPERATOR,
-            "default",
-            "default",
-        )
-        .unwrap();
-        upsert_secret(&db, &rec).await.unwrap();
-
-        delete_secret(
-            &db,
-            secret_kind::S3,
-            Some("s3"),
-            secret_account_type::OPERATOR,
-            Some("default"),
-            "default",
-        )
-        .await
-        .unwrap();
-
-        let result = get_secret(
-            &db,
-            secret_kind::S3,
-            Some("s3"),
-            secret_account_type::OPERATOR,
-            Some("default"),
-            "default",
-        )
-        .await
-        .unwrap();
-        assert!(result.is_none());
-    }
-
-    #[tokio::test]
-    async fn delete_secrets_for_account_only_integration() {
-        let _dek = setup_dek().await;
-        let db = bookclerk_plugin_database_sqlite::open_memory()
-            .await
-            .unwrap();
-
-        let auth_rec = build_sealed_record(
-            b"auth",
-            secret_kind::SOURCE_AUTH,
-            "audible",
-            secret_account_type::INTEGRATION,
-            "alice",
-            "alice.audible.auth",
-        )
-        .unwrap();
-        upsert_secret(&db, &auth_rec).await.unwrap();
-
-        // S3 row: account_type=operator, account_id="default" — must never be touched.
-        let s3_rec = build_sealed_record(
-            b"s3creds",
-            secret_kind::S3,
-            "s3",
-            secret_account_type::OPERATOR,
-            "default",
-            "default",
-        )
-        .unwrap();
-        upsert_secret(&db, &s3_rec).await.unwrap();
-
-        // Deleting integration secrets for "alice" must not touch the operator S3 row.
-        delete_secrets_for_account(&db, "audible", "alice")
-            .await
-            .unwrap();
-
-        let auth = get_secret(
-            &db,
-            secret_kind::SOURCE_AUTH,
-            Some("audible"),
-            secret_account_type::INTEGRATION,
-            Some("alice"),
-            "alice.audible.auth",
-        )
-        .await
-        .unwrap();
-        assert!(auth.is_none(), "source_auth for alice should be deleted");
-
-        let s3 = get_secret(
-            &db,
-            secret_kind::S3,
-            Some("s3"),
-            secret_account_type::OPERATOR,
-            Some("default"),
-            "default",
-        )
-        .await
-        .unwrap();
-        assert!(s3.is_some(), "operator S3 row must survive");
-
-        // Also: deleting integration "default" must not delete the operator S3 row.
-        delete_secrets_for_account(&db, "s3", "default")
-            .await
-            .unwrap();
-        let s3_still = get_secret(
-            &db,
-            secret_kind::S3,
-            Some("s3"),
-            secret_account_type::OPERATOR,
-            Some("default"),
-            "default",
-        )
-        .await
-        .unwrap();
-        assert!(
-            s3_still.is_some(),
-            "operator S3 row must survive even when deleting account_id='default' as integration"
-        );
     }
 
     #[tokio::test]

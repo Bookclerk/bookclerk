@@ -1588,6 +1588,14 @@ impl From<bookclerk_library::LibraryError> for PortalError {
     }
 }
 
+impl From<bookclerk_library::KeyError> for PortalError {
+    /// Answers a key or sealing failure exactly as the library error it
+    /// converts to.
+    fn from(value: bookclerk_library::KeyError) -> Self {
+        bookclerk_library::LibraryError::from(value).into()
+    }
+}
+
 impl From<crate::error::IntegrationError> for PortalError {
     fn from(value: crate::error::IntegrationError) -> Self {
         match value {

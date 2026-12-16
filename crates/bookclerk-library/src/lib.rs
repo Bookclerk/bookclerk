@@ -26,7 +26,7 @@ pub mod column_read;
 pub mod commit_signal;
 #[doc(hidden)]
 pub mod config_documents;
-pub mod database_credential;
+pub use bookclerk_secrets::database_credential;
 mod db_atomic;
 pub mod email;
 pub mod entities;
@@ -36,8 +36,8 @@ pub mod error;
 pub mod host_schema;
 mod in_process_atomic;
 pub mod library_link;
-pub mod master_key;
-pub mod master_key_recovery;
+pub use bookclerk_secrets::master_key;
+pub use bookclerk_secrets::master_key_recovery;
 pub mod migrations;
 /// Public library DTOs and status enums (`AcquireStatus`, prefs) re-exported from this crate.
 #[doc(hidden)]
@@ -46,14 +46,15 @@ mod named_atomic;
 pub mod notifications;
 pub mod operator_token;
 pub mod pacing;
-pub mod password;
+pub use bookclerk_secrets::password;
 pub mod proxy_txn;
 pub mod quality;
-pub mod recovery_code;
+pub use bookclerk_secrets::recovery_code;
 #[doc(hidden)]
 pub mod schema_state;
 mod schema_walk;
 pub mod scope;
+#[path = "secrets_table.rs"]
 pub mod secrets;
 mod session_client;
 /// Host-owned generic SQL atomic plans for database adapters.
@@ -66,7 +67,7 @@ pub mod store_txn;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[doc(hidden)]
-pub mod token_hash;
+pub use bookclerk_secrets::token_hash;
 pub mod unsubscribe;
 mod wishlist_merge;
 
@@ -104,6 +105,7 @@ pub use bookclerk_plugin_abi::{AdapterBackupOps, GuestSqlPolicy, SharedAdapterBa
 pub use bookclerk_resolve::{
     Abridgement, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, MediaKind, WorkKind,
 };
+pub use bookclerk_secrets::KeyError;
 pub use bookclerk_storefront::text::{
     decode_html_entities, decode_html_entities_cow, decode_html_entities_in_place,
     decode_html_entities_opt, decode_html_entities_opt_in_place, str_maybe_html_entity,
