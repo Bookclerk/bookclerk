@@ -80,6 +80,7 @@ LIBRARY_ISOLATION_PACKAGES = (
 FORBIDDEN_PRODUCTION_DEPS = (
     "bookclerk-library",
     "bookclerk-library-schema",
+    "bookclerk-secrets",
 )
 
 
@@ -260,6 +261,7 @@ def check_file(path: Path) -> list[str]:
 LIBRARY_BOOTSTRAP_GLOBS = (
     "crates/bookclerk-library/src/**/*.rs",
     "crates/bookclerk-library-schema/src/**/*.rs",
+    "crates/bookclerk-secrets/src/**/*.rs",
     "crates/bookclerk-control-plane/src/**/*.rs",
 )
 
@@ -287,6 +289,7 @@ FORBIDDEN_UNPREFIXED_BOOKKEEPING = (
 UNPREFIXED_BOOKKEEPING_GLOBS = (
     "crates/bookclerk-library/src/**/*.rs",
     "crates/bookclerk-library-schema/src/**/*.rs",
+    "crates/bookclerk-secrets/src/**/*.rs",
     "crates/bookclerk-control-plane/src/**/*.rs",
     "crates/bookclerk-db-exec/src/**/*.rs",
     "crates/bookclerk-db-guest/src/**/*.rs",
@@ -447,6 +450,7 @@ SCHEMA_SPLIT_GLOBS = (
     "crates/bookclerk-plugin-sdk/src/database_adapter/**/*.rs",
     "crates/bookclerk-library/src/**/*.rs",
     "crates/bookclerk-library-schema/src/**/*.rs",
+    "crates/bookclerk-secrets/src/**/*.rs",
     "crates/bookclerk-control-plane/src/**/*.rs",
     "crates/bookclerk-db-exec/src/**/*.rs",
     "crates/bookclerk-db-guest/src/**/*.rs",
@@ -461,6 +465,7 @@ SPLIT_SEMI = re.compile(r"""\.split\(\s*(['"]);\1\s*\)""")
 SQLITE_FALLBACK_GLOBS = (
     "crates/bookclerk-library/src/**/*.rs",
     "crates/bookclerk-library-schema/src/**/*.rs",
+    "crates/bookclerk-secrets/src/**/*.rs",
     "crates/bookclerk-control-plane/src/**/*.rs",
     "crates/bookclerk-plugin-host/src/**/*.rs",
     "crates/bookclerk-db-guest/src/**/*.rs",

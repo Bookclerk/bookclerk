@@ -14,35 +14,73 @@
     clippy::expect_used
 )]
 
+// With `test-support`, the modules the `router` test target (`tests/router`)
+// names are `pub` (and hidden); otherwise they are private.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod api;
+#[cfg(not(feature = "test-support"))]
 mod api;
 mod cache_jobs;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod config_authority;
+#[cfg(not(feature = "test-support"))]
 mod config_authority;
 mod cron_worker;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod daemon_hooks;
+#[cfg(not(feature = "test-support"))]
 mod daemon_hooks;
 mod destination_sync;
 mod diagnostics_lookup;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod event_worker;
+#[cfg(not(feature = "test-support"))]
 mod event_worker;
 mod heartbeat;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod job_handler;
+#[cfg(not(feature = "test-support"))]
 mod job_handler;
 mod job_worker;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod jobs;
+#[cfg(not(feature = "test-support"))]
 mod jobs;
 mod maintenance;
 mod observability;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod observability_fanout;
+#[cfg(not(feature = "test-support"))]
 mod observability_fanout;
 mod observability_query;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod openapi;
+#[cfg(not(feature = "test-support"))]
 mod openapi;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod openapi_contract;
 mod placement;
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub mod plugin_installs;
+#[cfg(not(feature = "test-support"))]
 mod plugin_installs;
 mod quality_upgrades;
 /// Builds the daemon source / integration registry for [`AppState`].
 mod requirements_sweep;
-#[cfg(test)]
-mod router_tests;
 mod scheduler;
 #[cfg(test)]
 mod startup_tests;
+#[cfg(test)]
+mod test_support;
 mod tray_companion;
 mod webhooks;
 
@@ -69,35 +107,16 @@ pub(crate) use bookclerkd_works::{
     my_taste, passage_lookup, search_index, search_rerank, taste_radar, wish_intake, work_tags,
 };
 
-// Modules that moved to `bookclerkd-node` and `bookclerkd-link`. As with
-// the auth modules below, a test build names each one with router-driven
-// tests through its test folder (`router_tests`), which re-exports the
-// moved module and adds its `tests`.
-#[cfg(not(test))]
+// Modules that moved to `bookclerkd-node` and `bookclerkd-link`, under the
+// paths the daemon's files name them by.
 pub(crate) use bookclerkd_link::{branch_requests, clerk_link, download_requests, library_link};
-#[cfg(not(test))]
 pub(crate) use bookclerkd_node::{ingress, node_api};
-#[cfg(test)]
-pub(crate) use router_tests::{branch_requests, clerk_link, download_requests, library_link};
-#[cfg(test)]
-pub(crate) use router_tests::{ingress, node_api};
 
-// Modules that moved to `bookclerkd-auth`. Their router-driven tests stay
-// here (`router_tests`), so a test build names each module through its
-// test folder. Each folder only does `pub(crate) use bookclerkd_auth::<module>::*;`
-// and adds its `tests` (plus private imports for them): every production
-// item resolves to the same `bookclerkd_auth` code in both configurations,
-// and only the `tests` submodule differs.
+// Modules that moved to `bookclerkd-auth`, under the paths the daemon's
+// files name them by. Their router-driven tests are the `router` test
+// target (`tests/router`), which names each module the same way.
 pub(crate) use bookclerkd_auth::notify_jobs;
-#[cfg(test)]
-pub(crate) use bookclerkd_auth::oidc_verify;
-#[cfg(not(test))]
 pub(crate) use bookclerkd_auth::{
-    account_mail, admin_controls, auth, local_wake, master_key_recovery, notifications_api, oidc,
-    oidc_rp, passkeys, password_reset, profile, recovery, recovery_codes, totp, unsubscribe,
-};
-#[cfg(test)]
-pub(crate) use router_tests::{
     account_mail, admin_controls, auth, local_wake, master_key_recovery, notifications_api, oidc,
     oidc_rp, passkeys, password_reset, profile, recovery, recovery_codes, totp, unsubscribe,
 };

@@ -324,7 +324,7 @@ async fn a_rate_limited_store_is_left_alone_for_the_day() {
 #[tokio::test]
 async fn the_setting_gates_the_check_and_upgrades_queue_acquires() {
     let files = tempfile::tempdir().unwrap();
-    let (state, store) = crate::node_api::tests::test_state(&files).await;
+    let (state, store) = crate::test_support::test_state(&files).await;
     acquired(&store, "B00LOW", 64).await;
     let source = Arc::new(OfferingStore::new(&[("B00LOW", lc(128))]));
     state.sources.write().await.register(source.clone());

@@ -172,7 +172,7 @@ mod tests {
 
     #[tokio::test]
     async fn placement_routes_label_place_schedule_and_guard_enable() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let files_path = files.path();
         std::fs::write(files_path.join("config.toml"), "").unwrap();
@@ -342,7 +342,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_node_owner_sees_and_edits_only_its_own_nodes() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let files_path = files.path();
@@ -498,7 +498,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_lists_every_shared_branch_and_a_member_only_its_own() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let files = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let files_path = files.path();

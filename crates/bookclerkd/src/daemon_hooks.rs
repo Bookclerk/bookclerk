@@ -47,6 +47,6 @@ impl DaemonHooks for Hooks {
 /// # Arguments
 ///
 /// * `state` - The state the daemon (or a test) just built.
-pub(crate) fn install(state: &AppState) {
+pub fn install(state: &AppState) {
     let _ = state.hooks.set(Arc::new(Hooks));
 }

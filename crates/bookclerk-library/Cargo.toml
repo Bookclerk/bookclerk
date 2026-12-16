@@ -16,18 +16,18 @@ authors.workspace = true
 test-support = [
     "bookclerk-db-exec/test-support",
     "bookclerk-library-schema/test-support",
+    "bookclerk-secrets/test-support",
     "dep:tempfile",
 ]
 
 [dependencies]
 anyhow.workspace = true
-argon2.workspace = true
 async-trait.workspace = true
-chacha20poly1305.workspace = true
 chrono.workspace = true
 email_address.workspace = true
 bookclerk-config.workspace = true
 bookclerk-keystore.workspace = true
+bookclerk-secrets.workspace = true
 bookclerk-db-exec.workspace = true
 bookclerk-library-schema.workspace = true
 bookclerk-genres.workspace = true
@@ -60,6 +60,7 @@ utoipa.workspace = true
 # crate's own `test-support` feature.
 bookclerk-library = { path = ".", features = ["test-support"] }
 bookclerk-db-exec = { workspace = true, features = ["test-support"] }
+bookclerk-secrets = { workspace = true, features = ["test-support"] }
 bookclerk-plugin-database-sqlite = { workspace = true, features = ["host-helpers"] }
 log = "0.4"
 rusqlite.workspace = true

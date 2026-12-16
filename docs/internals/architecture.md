@@ -102,6 +102,7 @@ or PostgreSQL 16+
 | Storage backends | `bookclerk-storage` (local); the `s3`, `r2` and `b2` plugins are TypeScript workerd guests on the SDK's storage helpers, so no build links an AWS SDK |
 | TLS provider and HTTP client | `bookclerk-tls` (one rustls provider, aws-lc-rs; see [tls.md](tls.md)) |
 | OS keychain | `bookclerk-keystore` (the item that holds the library key on a keychain install; see [Master key store](../adr/master-key-store.md)) |
+| Keys and sealing | `bookclerk-secrets` (`master.key` and the process DEK, `sealed-v1` sealing and the unseal cache, password and token hashing, recovery codes, the database credential; no database: the `encrypted_secrets` table and the operator token stay in `bookclerk-library`, which re-exports these modules at their old paths) |
 | Public Audible catalog | `bookclerk-audible-catalog` (unauthenticated search, genres, ratings and reviews; linked by the Audible guest and `bookclerk-enrich`) |
 | Catalog enrichment | `bookclerk-enrich` (matches other stores' titles to an ASIN; re-exports `bookclerk-audible-catalog`) |
 | Integrations framework + portal | `bookclerk-integrations` (traits / registry / portal; ABS lives in its plugin) |
@@ -142,21 +143,31 @@ offered branch copy, and starting stored-copy jobs. A state without the hooks
 fails these softly (an error, a refused take, or a warning).
 
 Tests travel with their code. A test that drives the router stays in
-`bookclerkd` under `src/router_tests/<area>/`, since only the daemon builds the
-router; shared test state comes from `bookclerkd_core::test_support` (and, for
-the signed-in harness and the mail notifier fixture,
-`bookclerkd_auth::test_support`) behind each crate's `test-support` feature.
-A feature crate whose code a router test must pause mid-request does the
-same: `bookclerkd_works::test_support` holds the library works page's
-pause point, and `bookclerkd_link::test_support` the linked window's
-pause point and the switch that lets tests join without database guests.
-Code that a test build changes (such as the catalog sync's small test page
-size) checks `cfg(any(test, feature = "test-support"))`, so the daemon's
-router tests see the same behavior they did when the code lived in the
-daemon. In a test build the daemon names a moved module through its test folder
-(`crate::auth` is `router_tests::auth`, which re-exports
-`bookclerkd_auth::auth` and adds its `tests`), so tests elsewhere in the
-daemon keep their paths.
+`bookclerkd`, since only the daemon builds the router, but outside the
+daemon's unit tests: the `router` test target (`crates/bookclerkd/tests/router`)
+holds them under `router_tests/<area>/`, so that no single compiler process
+builds the daemon and all of its tests at once. Shared test state comes from
+`bookclerkd_core::test_support` (and, for the signed-in harness and the mail
+notifier fixture, `bookclerkd_auth::test_support`) behind each crate's
+`test-support` feature. A feature crate whose code a router test must pause
+mid-request does the same: `bookclerkd_works::test_support` holds the library
+works page's pause point, and `bookclerkd_link::test_support` the linked
+window's pause point and the switch that lets tests join without database
+guests. Code that a test build changes (such as the catalog sync's small test
+page size) checks `cfg(any(test, feature = "test-support"))`, so the router
+tests see the same behavior they did when the code lived in the daemon.
+
+The test target links `bookclerkd` with its own `test-support` feature, which
+keeps the OpenAPI contract check on the router, and reaches the daemon's
+`api`, `jobs` and the other modules it needs through `pub` modules hidden from
+the docs. Its crate root names every module by the path the daemon's files
+use: a module with router tests through its test folder (`crate::auth` is
+`router_tests::auth`, which re-exports `bookclerkd_auth::auth` and adds its
+`tests`), every other module from its crate. The unit tests of the daemon's
+own `api` and `config_authority` modules, which build the router too, run
+there the same way (`crate::api` re-exports `bookclerkd::api` and adds its
+`tests`), so the daemon's items they reach are `pub` only with
+`test-support`.
 
 `bookclerk-library` keeps most of its store and schema tests out of its own
 unit-test build, so that compile stays small: they run as two integration-test

@@ -1839,7 +1839,6 @@ name = "bookclerk-library"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "argon2",
  "async-trait",
  "base64 0.23.1",
  "bookclerk-config",
@@ -1852,9 +1851,9 @@ dependencies = [
  "bookclerk-plugin-abi",
  "bookclerk-plugin-database-sqlite",
  "bookclerk-resolve",
+ "bookclerk-secrets",
  "bookclerk-storefront",
  "bookclerk-tags",
- "chacha20poly1305 0.11.0",
  "chrono",
  "email_address",
  "flate2",
@@ -1890,6 +1889,7 @@ dependencies = [
  "bookclerk-plugin-abi",
  "bookclerk-plugin-database-sqlite",
  "bookclerk-resolve",
+ "bookclerk-secrets",
  "bookclerk-storefront",
  "chrono",
  "flate2",
@@ -2547,6 +2547,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "bookclerk-secrets"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "base64 0.23.1",
+ "bookclerk-config",
+ "bookclerk-keystore",
+ "chacha20poly1305 0.11.0",
+ "chrono",
+ "hex",
+ "hmac 0.13.0",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "zeroize",
+]
+
+[[package]]
 name = "bookclerk-sentencepiece"
 version = "0.1.0"
 dependencies = [
@@ -2744,6 +2768,7 @@ dependencies = [
  "bookclerk-tls",
  "bookclerk-tray",
  "bookclerk-window-policy",
+ "bookclerkd",
  "bookclerkd-auth",
  "bookclerkd-core",
  "bookclerkd-link",

@@ -67,7 +67,7 @@ impl LibraryStore {
         let hashes = codes
             .iter()
             .map(RecoveryCode::hash)
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         // Statements after the first insert run only when it stored its
         // row: its hash is salted, so no other row can match it.
         let inserted = || {

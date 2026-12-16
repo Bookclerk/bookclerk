@@ -38,7 +38,7 @@ use tracing::{debug, warn};
 
 use crate::api::AppState;
 
-pub(crate) use bookclerkd_core::route_budgets::FAN_OUT_DEADLINE;
+pub use bookclerkd_core::route_budgets::FAN_OUT_DEADLINE;
 /// Most other replicas one query asks (three tables each fill
 /// `maxObservabilityQueryExtraTables`); the rest are named partial.
 pub(crate) const MAX_REPLICAS: usize = 32;
@@ -652,7 +652,7 @@ mod tests {
 
     #[tokio::test]
     async fn asks_and_answers_run_on_the_asked_node() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, library, files) = daemon().await;
         let store = run_store(&state, &library, "aa", Err(PluginError::internal("unused"))).await;
         let me = crate::node_queue::node_id(files.path()).expect("node id");
@@ -724,7 +724,7 @@ mod tests {
 
     #[tokio::test]
     async fn replicas_are_asked_and_the_silent_ones_named() {
-        let _dek = crate::auth::tests::process_dek_lock().await;
+        let _dek = bookclerkd_core::test_support::process_dek_lock().await;
         let (state, library, files) = daemon().await;
         let store = run_store(&state, &library, "aa", Err(PluginError::internal("unused"))).await;
         let instance = PluginInstanceId::parse(&store.instance).expect("instance");

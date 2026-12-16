@@ -333,9 +333,10 @@ impl MasterKey {
     }
 
     /// Fixed DEK for unit tests that must not touch `master.key`.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
     #[must_use]
-    pub(crate) fn from_test_bytes(bytes: [u8; DEK_LEN]) -> Self {
+    pub fn from_test_bytes(bytes: [u8; DEK_LEN]) -> Self {
         Self::from_bytes(bytes)
     }
 }
@@ -1750,6 +1751,8 @@ fn master_key_test_rwlock() -> &'static tokio::sync::RwLock<()> {
 /// Install (or reinstall) the shared process DEK used by sealed-v1 tests.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
+// Test-only helper: a test that cannot get its DEK must stop right there.
+#[allow(clippy::expect_used)]
 pub fn ensure_shared_test_dek() {
     let shared = shared_test_dek_slot().get_or_init(|| {
         let dir = tempfile::tempdir().expect("shared test DEK tempdir");
