@@ -20,7 +20,7 @@
 //!   channels (up to stereo) and about its bit rate. The bytes served are
 //!   never the stored file's or the store's own bytes.
 //! - **Own samples.** An edition's sample starts at its second chapter when
-//!   its first is shorter than [`OPENING_MAX_MS`] (opening credits, a
+//!   its first is shorter than `OPENING_MAX_MS` (opening credits, a
 //!   store's announcement), else at its start, and runs
 //!   [`SAMPLE_LENGTH_MS`]. Anyone who may see the edition may hear it, as
 //!   with streaming; the worker reads the file from the destination one
@@ -52,7 +52,7 @@
 //!   playback plan lists) and their format, so a changed file gets a new
 //!   sample. The least
 //!   recently served are removed once the folder passes
-//!   [`CACHE_BUDGET_BYTES`].
+//!   `CACHE_BUDGET_BYTES`.
 
 use std::sync::Arc;
 
@@ -75,7 +75,7 @@ use crate::library_works::read_failed;
 use crate::node_api::uploads::owner_destinations;
 use crate::playback::{edition_in_scope, listener, playable_here};
 
-pub(crate) use bookclerkd_core::samples::*;
+pub use bookclerkd_core::samples::*;
 
 /// A sample as a response: whole, or the one byte range a `Range` header
 /// asks for. A kept sample is answered from its bytes; a live one as its
@@ -83,7 +83,8 @@ pub(crate) use bookclerkd_core::samples::*;
 /// in it while the cut runs (a range waits only for its own bytes). A live
 /// sample whose source stated no duration has no size until it is kept: it
 /// is answered whole, without `Content-Length`, and ignores `Range`.
-fn sample_response(
+#[doc(hidden)]
+pub fn sample_response(
     body: SampleBody,
     range: Option<&HeaderValue>,
     codec: SampleCodec,
@@ -161,7 +162,8 @@ fn sample_headers(
 /// The query of a sample route: the format to encode it in.
 #[derive(Debug, Default, Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
-pub(crate) struct SampleFormatQuery {
+#[doc(hidden)]
+pub struct SampleFormatQuery {
     /// `opus`, `aac` or `mp3` (the default): one of the `formats` the
     /// title-sample route offers.
     #[param(example = "opus")]
@@ -205,7 +207,8 @@ impl SampleFormatQuery {
         (status = 503, description = "No confined media worker or storage is available; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-pub(crate) async fn get_edition_sample(
+#[doc(hidden)]
+pub async fn get_edition_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(id): AxumPath<String>,
@@ -312,7 +315,8 @@ async fn cut_stored(
 /// `POST /api/discover/title-sample` request: the title as title-meta
 /// sees it, and the edition this library holds of it, when it holds one.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub(crate) struct TitleSampleQuery {
+#[doc(hidden)]
+pub struct TitleSampleQuery {
     /// The title, its identifiers and the stores that list it.
     #[serde(flatten)]
     title: bookclerk_discover::TitleMetaQuery,
@@ -326,7 +330,8 @@ pub(crate) struct TitleSampleQuery {
 
 /// One format a sample is offered in.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct SampleFormatJson {
+#[doc(hidden)]
+pub struct SampleFormatJson {
     /// The `format` to add to the sample path.
     #[schema(example = "opus")]
     format: &'static str,
@@ -339,7 +344,8 @@ pub(crate) struct SampleFormatJson {
 /// none means no sample can be played here, so the app shows no sample
 /// control.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct TitleSampleJson {
+#[doc(hidden)]
+pub struct TitleSampleJson {
     /// Same-origin path of a sample cut from the held edition
     /// (`GET /api/library/editions/{id}/sample`); present when the caller
     /// may hear that edition and this node reaches its audio.
@@ -405,7 +411,8 @@ async fn edition_sample_here(state: &AppState, headers: &HeaderMap, id: &str) ->
         (status = 400, description = "The query is malformed or too large.", body = String, content_type = "text/plain", example = json!("title, asin, or isbn is required")),
     ),
 )]
-pub(crate) async fn post_title_sample(
+#[doc(hidden)]
+pub async fn post_title_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<TitleSampleQuery>,
@@ -465,7 +472,8 @@ pub(crate) async fn post_title_sample(
         (status = 503, description = "No `mediaDownload` plugin or confined media worker is available; retry (`unavailable`).", body = ErrorMessage, example = json!({"error": "unavailable"})),
     ),
 )]
-pub(crate) async fn get_store_sample(
+#[doc(hidden)]
+pub async fn get_store_sample(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     AxumPath(token): AxumPath<String>,
@@ -519,7 +527,8 @@ pub(crate) async fn get_store_sample(
 /// [`SampleFailure::Unavailable`] when no plugin fetches remote media or
 /// every call failed, [`SampleFailure::Refused`] when a plugin answered
 /// and none sent the sample.
-async fn download(
+#[doc(hidden)]
+pub async fn download(
     integrations: &tokio::sync::RwLock<bookclerk_integrations::IntegrationRegistry>,
     url: String,
 ) -> Result<(Downloading, u64), SampleFailure> {
@@ -607,7 +616,3 @@ async fn download(
 /// Chunks of a store sample's download held between the plugin and the
 /// worker; the plugin's download waits once they are full.
 const DOWNLOAD_CHUNKS_AHEAD: usize = 16;
-
-#[cfg(test)]
-#[path = "samples_tests.rs"]
-mod tests;

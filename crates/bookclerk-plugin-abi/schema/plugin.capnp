@@ -1946,6 +1946,15 @@ interface ObservabilityDestination {
   dataPoints @6 (
       batch :ObservabilityBatch  # The points and their attempt.
   ) -> (result :ObservabilityReply);
+  # Receive one batch of finished units of work (`signal = tail`), for a
+  # tail consumer the settings' `tail_consumers` name: the body is a JSON
+  # array of tail items, each one web request, job, event delivery,
+  # scheduled pass or plugin call with the logs and exceptions recorded
+  # while it ran, already redacted. Other destinations answer
+  # `unsupported`.
+  tail @7 (
+      batch :ObservabilityBatch  # The tail items and their attempt.
+  ) -> (result :ObservabilityReply);
 }
 
 # Host-served inbound webhooks, granted through `Bindings.webhooks`.
@@ -5727,6 +5736,9 @@ enum ObservabilitySignal {
   # Plugins' custom data points as written (`[[metrics.datasets]]`),
   # unaggregated, for a local store (`[observability] store = true`).
   dataPoints @3;
+  # Finished units of work with the logs and exceptions recorded while
+  # they ran, for a tail consumer (Cloudflare's Tail Workers).
+  tail @4;
 }
 
 # How `ObservabilityBatch.body` is encoded.
@@ -5760,7 +5772,9 @@ struct ObservabilityBatch {
   encoding @1 :ObservabilityEncoding;
   # One OTLP export request (`ExportLogsServiceRequest`,
   # `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-  # `encoding`, or a records document for `records`, already redacted. At most `maxObservabilityBatchBytes`.
+  # `encoding`, or a records document for `records`, or for `tail` a JSON
+  # array of tail items whatever the encoding; already redacted. At most
+  # `maxObservabilityBatchBytes`.
   body @2 :Data;
   # Log records, spans or metric data points in `body`.
   recordCount @3 :UInt32;

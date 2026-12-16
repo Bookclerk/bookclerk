@@ -2,7 +2,7 @@
 //!
 //! A client declares a batch with a manifest (`POST /api/uploads`), sends
 //! each file's bytes in resumable `PATCH` requests, then commits the batch,
-//! which queues an `ingest_batch` job on this node ([`job`]). The job
+//! which queues an `ingest_batch` job on this node (`job`). The job
 //! expands archives in the confined media worker, groups files into books,
 //! resolves each book through an import listing the uploader holds, and
 //! writes it to the library's storage. See `docs/server/uploads.md` and
@@ -17,7 +17,8 @@ pub(crate) mod chapters;
 pub(crate) mod identify;
 pub(crate) mod intake_copy;
 pub(crate) mod job;
-pub(crate) mod staging;
+#[doc(hidden)]
+pub mod staging;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -43,7 +44,7 @@ use crate::api::AppState;
 use crate::http_error::ErrorMessage;
 use crate::jobs::{admit, queue_limits, AdmitJob};
 
-pub(crate) use job::run_ingest_batch;
+pub use job::run_ingest_batch;
 
 /// Largest manifest body accepted, in bytes: room for the most files a
 /// batch may name with long paths and digests.
@@ -53,10 +54,12 @@ const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
 const LIST_LIMIT: u64 = 50;
 
 /// The media type of a `PATCH` body.
-const OFFSET_STREAM: &str = "application/offset+octet-stream";
+#[doc(hidden)]
+pub const OFFSET_STREAM: &str = "application/offset+octet-stream";
 
 /// The header naming where a `PATCH` resumes, and where it ended.
-const UPLOAD_OFFSET: &str = "upload-offset";
+#[doc(hidden)]
+pub const UPLOAD_OFFSET: &str = "upload-offset";
 
 /// How long after start the prune loop first runs.
 const PRUNE_STARTUP_DELAY: Duration = Duration::from_secs(120);
@@ -210,7 +213,8 @@ impl From<IngestMember> for UploadMemberJson {
 /// One upload.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct UploadJson {
+#[doc(hidden)]
+pub struct UploadJson {
     /// The upload id (32 hex digits).
     #[schema(example = "4f3c2b1a0e9d8c7b6a5f4e3d2c1b0a99")]
     id: String,
@@ -268,7 +272,8 @@ impl UploadJson {
 
 /// The caller's uploads, newest first.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct UploadList {
+#[doc(hidden)]
+pub struct UploadList {
     /// At most 50 uploads, without their files.
     uploads: Vec<UploadJson>,
 }
@@ -294,7 +299,8 @@ pub(crate) struct UploadList {
         (status = 507, description = "The disk would drop below its free-space floor.", body = ErrorMessage, example = json!({"error": "this server is low on disk space"})),
     ),
 )]
-pub(crate) async fn create_upload(
+#[doc(hidden)]
+pub async fn create_upload(
     State(state): State<Arc<AppState>>,
     request: Request,
 ) -> Result<(StatusCode, Json<UploadJson>), UploadError> {
@@ -390,7 +396,8 @@ pub(crate) async fn create_upload(
         (status = 500, description = "The uploads could not be read.", body = ErrorMessage, example = json!({"error": "the upload could not be read or written"})),
     ),
 )]
-pub(crate) async fn list_uploads(
+#[doc(hidden)]
+pub async fn list_uploads(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<UploadList>, UploadError> {
@@ -420,7 +427,8 @@ pub(crate) async fn list_uploads(
         (status = 500, description = "The upload could not be read.", body = ErrorMessage, example = json!({"error": "the upload could not be read or written"})),
     ),
 )]
-pub(crate) async fn get_upload(
+#[doc(hidden)]
+pub async fn get_upload(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -476,7 +484,8 @@ pub(crate) struct ReceivedJson {
         (status = 507, description = "The disk would drop below its free-space floor.", body = ErrorMessage, example = json!({"error": "this server is low on disk space"})),
     ),
 )]
-pub(crate) async fn patch_upload_file(
+#[doc(hidden)]
+pub async fn patch_upload_file(
     State(state): State<Arc<AppState>>,
     Path((id, member_no)): Path<(String, String)>,
     request: Request,
@@ -583,7 +592,8 @@ pub(crate) async fn patch_upload_file(
         (status = 503, description = "The job queue is full; try again later.", body = ErrorMessage, example = json!({"error": "the job queue is full"})),
     ),
 )]
-pub(crate) async fn commit_upload(
+#[doc(hidden)]
+pub async fn commit_upload(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -631,7 +641,8 @@ pub(crate) async fn commit_upload(
 
 /// Why a complete batch could not be queued.
 #[derive(Debug)]
-pub(crate) enum QueueRefusal {
+#[doc(hidden)]
+pub enum QueueRefusal {
     /// The job queue is full; try again later.
     QueueFull,
     /// The batch is no longer open (cancelled or already committed).
@@ -690,7 +701,8 @@ async fn queue_batch(
 
 /// Why an intake batch was not queued.
 #[derive(Debug)]
-pub(crate) enum IntakeError {
+#[doc(hidden)]
+pub enum IntakeError {
     /// The members were refused (empty, too many, clashing paths, bad
     /// references) or the holder may not upload.
     Refused(CreateRefusal),
@@ -720,7 +732,8 @@ pub(crate) enum IntakeError {
 ///
 /// [`IntakeError`] when the members are refused or the job cannot be
 /// queued.
-pub(crate) async fn queue_intake_batch(
+#[doc(hidden)]
+pub async fn queue_intake_batch(
     state: &AppState,
     id: &IngestBatchId,
     user_id: i64,
@@ -757,7 +770,8 @@ pub(crate) async fn queue_intake_batch(
         (status = 500, description = "The upload could not be cancelled.", body = ErrorMessage, example = json!({"error": "the upload could not be read or written"})),
     ),
 )]
-pub(crate) async fn delete_upload(
+#[doc(hidden)]
+pub async fn delete_upload(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
     headers: HeaderMap,
@@ -787,7 +801,8 @@ pub(crate) async fn delete_upload(
 
 /// Query of the review list.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
-pub(crate) struct ReviewQuery {
+#[doc(hidden)]
+pub struct ReviewQuery {
     /// The `next_cursor` of the previous page.
     cursor: Option<String>,
 }
@@ -814,7 +829,8 @@ pub(crate) struct ReviewItemJson {
 
 /// One page of books to review.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub(crate) struct ReviewPage {
+#[doc(hidden)]
+pub struct ReviewPage {
     /// The books, oldest upload first.
     items: Vec<ReviewItemJson>,
     /// Pass as `cursor` for the next page; absent when this page is empty.
@@ -837,7 +853,8 @@ pub(crate) struct ReviewPage {
         (status = 500, description = "The list could not be read.", body = ErrorMessage, example = json!({"error": "the upload could not be read or written"})),
     ),
 )]
-pub(crate) async fn list_upload_review(
+#[doc(hidden)]
+pub async fn list_upload_review(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Query(query): Query<ReviewQuery>,
@@ -880,7 +897,8 @@ pub(crate) async fn list_upload_review(
 }
 
 /// Parses a review cursor (`<upload id>:<member number>`).
-fn parse_review_cursor(raw: &str) -> Option<(IngestBatchId, u32)> {
+#[doc(hidden)]
+pub fn parse_review_cursor(raw: &str) -> Option<(IngestBatchId, u32)> {
     let (id, member) = raw.split_once(':')?;
     if !member.bytes().all(|b| b.is_ascii_digit()) || member.is_empty() {
         return None;
@@ -891,7 +909,8 @@ fn parse_review_cursor(raw: &str) -> Option<(IngestBatchId, u32)> {
 /// Starts this node's upload prune loop: idle uploads are cancelled after
 /// `uploads.idle_ttl_hours`, finished and orphaned staging folders are
 /// removed, and finished uploads' rows go after a week.
-pub(crate) fn spawn_prune(state: Arc<AppState>) {
+#[doc(hidden)]
+pub fn spawn_prune(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("uploads.prune", async move {
         let mut tick = tokio::time::interval_at(
             tokio::time::Instant::now() + PRUNE_STARTUP_DELAY,
@@ -919,7 +938,8 @@ pub(crate) fn spawn_prune(state: Arc<AppState>) {
 /// # Errors
 ///
 /// Returns a library or I/O error; the pass stops at the first.
-pub(crate) async fn prune_once(state: &AppState) -> anyhow::Result<u64> {
+#[doc(hidden)]
+pub async fn prune_once(state: &AppState) -> anyhow::Result<u64> {
     let library = state.library_snapshot().await;
     let (files_dir, idle_ttl) = {
         let cfg = state.config.read().await;
@@ -951,6 +971,3 @@ pub(crate) async fn prune_once(state: &AppState) -> anyhow::Result<u64> {
     removed += u64::try_from(delete_finished_before(&library, finished_before).await?)?;
     Ok(removed)
 }
-
-#[cfg(test)]
-mod tests;

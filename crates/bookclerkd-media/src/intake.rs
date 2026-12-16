@@ -54,14 +54,16 @@ const NOTE_NAMES: u32 = 10;
 
 /// Who holds the books of one drop folder item.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum IntakeHolder {
+#[doc(hidden)]
+pub enum IntakeHolder {
     /// This patron, by user id.
     Patron(i64),
 }
 
 /// One file of a settled item, as the ingest job is given it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SubmittedMember {
+#[doc(hidden)]
+pub struct SubmittedMember {
     /// Its path inside the book: the item's own folder and file names,
     /// without a patron folder (`Dune/01.mp3`, or `Dune.m4b`).
     pub path: String,
@@ -76,7 +78,8 @@ pub(crate) struct SubmittedMember {
 
 /// One settled item handed to the ingest job.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IntakeSubmission {
+#[doc(hidden)]
+pub struct IntakeSubmission {
     /// The batch id to create the batch under; already stored on the
     /// item's record.
     pub batch_id: IngestBatchId,
@@ -95,7 +98,8 @@ pub(crate) struct IntakeSubmission {
 
 /// Why an item was not handed to the ingest job.
 #[derive(Debug)]
-pub(crate) enum HandOffError {
+#[doc(hidden)]
+pub enum HandOffError {
     /// The item can never be ingested as it is (a path or reference the
     /// job refuses, a holder who is not active); it goes to `_failed/`.
     Refused(String),
@@ -107,7 +111,8 @@ pub(crate) enum HandOffError {
 
 /// The ingest job's side of the hand-off.
 #[async_trait]
-pub(crate) trait IngestHandOff: Send + Sync {
+#[doc(hidden)]
+pub trait IngestHandOff: Send + Sync {
     /// Creates and queues the ingest batch `submission.batch_id`.
     ///
     /// # Errors
@@ -118,7 +123,8 @@ pub(crate) trait IngestHandOff: Send + Sync {
 
 /// The daemon's hand-off: one `ingest_batch` job per item, through
 /// [`crate::uploads::queue_intake_batch`].
-pub(crate) struct QueueHandOff<'a> {
+#[doc(hidden)]
+pub struct QueueHandOff<'a> {
     /// The daemon state the job is queued through.
     pub state: &'a AppState,
 }
@@ -164,7 +170,8 @@ impl IngestHandOff for QueueHandOff<'_> {
 
 /// What one pass over a drop folder did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct PassReport {
+#[doc(hidden)]
+pub struct PassReport {
     /// Items the listing showed.
     pub items: usize,
     /// Items handed to the ingest job.
@@ -181,7 +188,8 @@ pub(crate) struct PassReport {
 
 /// One drop folder as the runner works on it.
 #[derive(Clone, Copy)]
-pub(crate) struct Folder<'a> {
+#[doc(hidden)]
+pub struct Folder<'a> {
     /// The library database.
     pub store: &'a LibraryStore,
     /// The drop folder's plugin instance id.
@@ -368,7 +376,8 @@ fn submission_of(
 ///
 /// Returns a listing or database error; nothing is half-stored, since each
 /// record write is idempotent and the next pass reconciles.
-pub(crate) async fn run_pass(
+#[doc(hidden)]
+pub async fn run_pass(
     folder: Folder<'_>,
     now: &(dyn Fn() -> u64 + Sync),
     handoff: Option<&dyn IngestHandOff>,
@@ -617,7 +626,8 @@ async fn batch_stand(store: &LibraryStore, batch_id: &str) -> anyhow::Result<Bat
 ///
 /// Returns a database or listing error that stopped the whole pass, or
 /// the first error among the items; every other item is still attempted.
-pub(crate) async fn finish_ended(folder: Folder<'_>, now_ms: u64) -> anyhow::Result<usize> {
+#[doc(hidden)]
+pub async fn finish_ended(folder: Folder<'_>, now_ms: u64) -> anyhow::Result<usize> {
     let pending: Vec<IntakeItemRecord> = load_intake_items(folder.store, folder.instance_id)
         .await?
         .into_values()
@@ -1601,7 +1611,8 @@ struct FolderClock {
 /// Starts the runner: every [`TICK`] it passes over each drop folder this
 /// node runs whose listing is due, whose change feed has news, or whose
 /// settling item may now be ready.
-pub(crate) fn spawn_intake_runner(state: Arc<AppState>) {
+#[doc(hidden)]
+pub fn spawn_intake_runner(state: Arc<AppState>) {
     bookclerk_config::task::spawn_service("intake", async move {
         let mut clocks: BTreeMap<String, FolderClock> = BTreeMap::new();
         loop {

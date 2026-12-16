@@ -99,7 +99,8 @@ fn outcome(member_no: u32, outcome: MemberOutcome, reason: &str) -> OutcomeUpdat
 /// Returns an error when the batch is missing, staged on another node or
 /// not committed, when the library cannot be read or written, or when the
 /// job is cancelled. The batch is marked failed (or cancelled) first.
-pub(crate) async fn run_ingest_batch(
+#[doc(hidden)]
+pub async fn run_ingest_batch(
     state: &AppState,
     payload: &JobPayload,
     ctx: Option<&JobExecCtx>,
@@ -1064,7 +1065,7 @@ async fn intake_source(
         .into_iter()
         .find(|intake| intake.id.as_str() == instance)
         .map(|intake| intake.backend);
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if deployed.is_none() {
         // Tests stand local folders in for guests they cannot spawn.
         let files_dir = state.config.read().await.paths().files_dir.clone();

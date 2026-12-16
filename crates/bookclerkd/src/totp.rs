@@ -252,9 +252,11 @@ async fn require_user(
         .ok_or(StatusCode::UNAUTHORIZED)?)
 }
 
-pub(crate) use bookclerkd_core::second_factor::{
-    enrollment_blocks, enrollment_exempt, require_second_factor,
-};
+pub(crate) use bookclerkd_core::second_factor::{enrollment_exempt, require_second_factor};
+// The player's sign-in (in `bookclerkd-media`) names it from core; only
+// this module's tests use it here.
+#[cfg(test)]
+pub(crate) use bookclerkd_core::second_factor::enrollment_blocks;
 
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 /// Password accepted, but an authenticator-app code is needed before a session is issued.

@@ -15121,6 +15121,46 @@
         }
       ]
     },
+    "ObservabilityDestination.tail$Params": {
+      "name": "ObservabilityDestination.tail$Params",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "batch",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityBatch"
+          },
+          "offset": 0
+        }
+      ]
+    },
+    "ObservabilityDestination.tail$Results": {
+      "name": "ObservabilityDestination.tail$Results",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 1,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "result",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "ObservabilityReply"
+          },
+          "offset": 0
+        }
+      ]
+    },
     "ObservabilityDestination.traces$Params": {
       "name": "ObservabilityDestination.traces$Params",
       "file": "plugin.capnp",
@@ -22431,7 +22471,8 @@
         "logs",
         "traces",
         "metrics",
-        "dataPoints"
+        "dataPoints",
+        "tail"
       ]
     },
     "OfferedAacProfile": {
@@ -23382,6 +23423,12 @@
           "ordinal": 6,
           "params": "ObservabilityDestination.dataPoints$Params",
           "results": "ObservabilityDestination.dataPoints$Results"
+        },
+        {
+          "name": "tail",
+          "ordinal": 7,
+          "params": "ObservabilityDestination.tail$Params",
+          "results": "ObservabilityDestination.tail$Results"
         }
       ]
     },

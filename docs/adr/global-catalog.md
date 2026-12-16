@@ -544,6 +544,22 @@ genres and awards written into its facts. The facts files use the record
 layout (hex key, facts JSON of at most 32 KB, 250-row groups) under
 `wikidata/<generation>/`, with their own manifest,
 `wikidata/manifest.json`, because the full pass runs on its own schedule.
+A book's facts also carry the plot section of its English Wikipedia
+article, which the Wikidata dump only names. After the filter,
+`scripts/fetch-plots.ts` asks Wikipedia's action API for each distinct
+article's plain text, one request at a time with `maxlag` and a
+`User-Agent` naming the project, waiting whenever Wikipedia asks, and
+`wikipedia-plot.ts` keeps the body under the first level-2 heading
+named Plot, Plot summary, Synopsis, Summary, Plot overview, Story or
+Storyline, subsections included and headings dropped: the same rules as
+the `wikipedia` metadata plugin. A plot under 200 characters is dropped,
+and so is one over 24,000 bytes, whole rather than cut, so the facts fit
+their record. The plot keeps its article's title, the revision it was
+read from and its licence (`CC-BY-SA-4.0`), so a reader can link the
+exact revision (`https://en.wikipedia.org/w/index.php?title=…&oldid=…`)
+and credit it. A plot fetch that fails partway leaves the plots read so
+far; the facts are packed with those.
+
 Since the keys are index keys, the facts share the identifier index's
 20-bit prefixes: `POST /catalog/v1/facts` takes the same body as the
 lookup and answers every identifier's facts under each prefix, so a node
@@ -595,6 +611,11 @@ allowance, so a pass costs about one to two dollars at Containers'
 CPU and memory rates, well under a dollar a month averaged over four
 months.
 
+The plot fetch adds several hours of mostly idle Container time to a
+pass: some tens of thousands of articles at about two requests a second.
+That is under a dollar of Container memory time per pass (estimated, not
+measured), and Wikipedia's API charges nothing.
+
 ### Podcast Index import
 
 Podcast Index publishes its feeds as a weekly SQLite database (about
@@ -642,6 +663,11 @@ node's identity. No IP addresses are stored.
   Library's description is the fallback where no store description is
   corroborated; it is CC0 at its source but is served as a description
   entry like the others.
+- Wikipedia plot summaries are stored in the Wikidata facts under
+  CC BY-SA 4.0, Wikipedia's own licence, with the article title and
+  revision for attribution. They are carved out of the terms of service
+  like the other descriptions: anyone serving one must credit the
+  article and keep the licence.
 - Transcripts are never shared; they stay on the node. Embeddings and
   fingerprints may be shared later.
 - Covers and samples are links to public media that the node fetches,

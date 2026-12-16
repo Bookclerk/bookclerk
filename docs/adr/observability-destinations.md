@@ -1,7 +1,8 @@
 # ADR: Observability destinations
 
 - **Status:** Accepted (decisions made with the maintainer on 2026-12-08);
-  partly implemented (see [Status of the work](#status-of-the-work))
+  implemented except the first-party `downloads` dataset (see
+  [Status of the work](#status-of-the-work))
 - **Date:** 2026-12-08
 - **Related:** [Logging and tracing](observability.md),
   [Observability](../server/observability.md),
@@ -162,7 +163,20 @@ The plan lands in six pull requests:
    `gelf` over TCP use the SDK's `connect()`, and every server comes
    from a network setting the operator approves rather than a wide
    grant.
-6. Tail consumers.
+6. Tail consumers. **Done.** A tail consumer is an observability
+   destination that carries a fifth signal, `tail`, through a `tail`
+   handler on the same entrypoint, rather than a `tail(events)` handler
+   on the default export: it gets the destinations' consent
+   (`observability:tail`), isolation, sleeping, batching and retries
+   without a second delivery path. The settings name consumers as
+   Wrangler does (`tail_consumers = [{ service }]`). Each item is one
+   finished unit of work in Cloudflare's `TailItem` shape (`scriptName`,
+   `event`, `eventTimestamp`, `outcome`, `logs`, `exceptions`), and a
+   batch is a JSON array of them. The host groups tapped lines by span:
+   a unit of work takes its own span's lines and those of the spans that
+   ended inside it, unless a nested unit of work took them, holding at
+   most 8 MiB for 15 minutes. Tail sees every unit of work, so head
+   sampling does not apply.
 
 Not in the first step: gauges, plugin CPU and memory metrics, and
 database client durations.

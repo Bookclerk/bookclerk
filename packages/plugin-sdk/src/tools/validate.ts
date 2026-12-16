@@ -973,7 +973,7 @@ const OBSERVABILITY_KEYS = new Set([
 ]);
 
 /** Signals an `[observability]` table may list. */
-const OBSERVABILITY_SIGNALS = new Set(["logs", "traces", "metrics", "data_points"]);
+const OBSERVABILITY_SIGNALS = new Set(["logs", "traces", "metrics", "data_points", "tail"]);
 
 /** Largest observability batch body, in bytes (the ABI cap). */
 const MAX_OBSERVABILITY_BATCH_BYTES = 491520;
@@ -1037,7 +1037,7 @@ function validateObservability(m: Manifest): void {
   const signals = table.signals;
   if (!Array.isArray(signals) || !signals.every((s) => OBSERVABILITY_SIGNALS.has(String(s)))) {
     throw new Error(
-      "plugin.toml: `[observability].signals` must list `logs`, `traces`, `metrics` or `data_points`",
+      "plugin.toml: `[observability].signals` must list `logs`, `traces`, `metrics`, `data_points` or `tail`",
     );
   }
   if (signals.length === 0) {
@@ -1132,6 +1132,9 @@ function validateObservability(m: Manifest): void {
     throw new Error(
       "plugin.toml: only an observability store (`store = true`) takes `data_points`",
     );
+  }
+  if (table.store === true && signals.includes("tail")) {
+    throw new Error("plugin.toml: an observability store does not take `tail`");
   }
 }
 

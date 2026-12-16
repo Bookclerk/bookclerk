@@ -1562,6 +1562,18 @@
       "error": "plugin.toml: only an observability store (`store = true`) takes `data_points`"
     },
     {
+      "name": "observability tail consumer",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"tail\"]\n",
+      "error": null
+    },
+    {
+      "name": "observability store taking tail",
+      "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
+      "tables": "[observability]\nsignals = [\"logs\", \"tail\"]\nstore = true\n[[buckets]]\nbinding = \"FILES\"\n",
+      "error": "plugin.toml: an observability store does not take `tail`"
+    },
+    {
       "name": "observability store without a bucket",
       "top": "runtime = \"workerd\"\nentrypoints = [\"observabilityDestination\"]\n",
       "tables": "[observability]\nsignals = [\"logs\"]\nstore = true\n",

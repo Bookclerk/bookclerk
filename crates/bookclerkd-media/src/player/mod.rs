@@ -8,8 +8,8 @@
 //! see and play, and the answers.
 //!
 //! **Who.** An app signs in with a player password
-//! ([`sign_in::post_login`]) or through the library's own sign-in page
-//! ([`sign_in::get_openid`]) and gets a **player card**: an access token
+//! (`sign_in::post_login`) or through the library's own sign-in page
+//! (`sign_in::get_openid`) and gets a **player card**: an access token
 //! that lives an hour and a refresh token that lives thirty days, each use
 //! starting the thirty days again (`bookclerk_library::PlayerCard`). The
 //! card shows in the patron's session list and can be revoked there. The
@@ -19,7 +19,7 @@
 //! it drops any cookie and `Authorization` value, reads the card's access
 //! token from `Authorization: Bearer` or `?token=` (apps put it in audio
 //! URLs), resolves it to an active patron, and hands the handler a
-//! [`Patron`] with the patron's scope. A browser session never reaches a
+//! `Patron` with the patron's scope. A browser session never reaches a
 //! `/player` route, and a card never reaches any other route.
 //!
 //! **What.** A library is the whole library the patron may see; an item
@@ -56,7 +56,8 @@ use crate::openapi::{Access, RouteGroup};
 /// The route groups of the player API: sign-in and the socket (no card
 /// needed before the handler), and everything else behind
 /// [`admit_player_card`].
-pub(crate) fn route_groups() -> Vec<RouteGroup> {
+#[doc(hidden)]
+pub fn route_groups() -> Vec<RouteGroup> {
     let open = OpenApiRouter::new()
         .routes(routes!(sign_in::get_status))
         .routes(routes!(sign_in::get_ping))
@@ -349,7 +350,8 @@ pub(crate) const ENROLL_FIRST: &str = "Enroll a second factor on the library's w
 /// # Arguments
 ///
 /// * `doc` - The document, after the routes are collected.
-pub(crate) fn add_error_examples(doc: &mut utoipa::openapi::OpenApi) {
+#[doc(hidden)]
+pub fn add_error_examples(doc: &mut utoipa::openapi::OpenApi) {
     use utoipa::openapi::RefOr;
     for (path, item) in doc.paths.paths.iter_mut() {
         if !path.starts_with("/player/") {
@@ -404,7 +406,8 @@ pub(crate) fn add_error_examples(doc: &mut utoipa::openapi::OpenApi) {
 /// # Returns
 ///
 /// A `text/plain` content with the body the layer sends for that status.
-pub(crate) fn refusal_content(status: &str) -> utoipa::openapi::Content {
+#[doc(hidden)]
+pub fn refusal_content(status: &str) -> utoipa::openapi::Content {
     use utoipa::openapi::schema::{ObjectBuilder, Type};
     let body = match status {
         "403" => ENROLL_FIRST,
@@ -436,7 +439,8 @@ pub(crate) fn card_refusal(refusal: CardRefusal) -> Response {
 /// * `state` - Daemon state.
 /// * `req` - The request, routed to a carded route.
 /// * `next` - The handler.
-pub(crate) async fn admit_player_card(
+#[doc(hidden)]
+pub async fn admit_player_card(
     State(state): State<Arc<AppState>>,
     mut req: Request,
     next: Next,
@@ -467,7 +471,3 @@ pub(crate) fn username(user: &UserRecord) -> String {
         .or_else(|| user.display_name.clone())
         .unwrap_or_else(|| format!("patron-{}", user.id))
 }
-
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;

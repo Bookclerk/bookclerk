@@ -124,7 +124,7 @@ bookclerkd-core < bookclerkd-auth < bookclerkd-works < bookclerkd-media
 | `bookclerkd-core` | What every feature needs: `AppState` and the types of its fields, caller resolution and the auth middleware, job admission (`admit`, `queue_limits`, `notify_queue_limits`, `job_cancelled`), `JobExecCtx` and `JobCommand`, the OpenAPI helpers, HTTP error shapes, cross-origin and CSRF layers, the cover, sample and vector caches, the live socket, the node transport gate and session table |
 | `bookclerkd-auth` | Sign-in, OIDC, passkeys, second factors, recovery, profiles, account mail and notifications |
 | `bookclerkd-works` | Works and the library pages, the library index and search, entity pages, collections and tags, follows, edition lookup, catalog fill and Discover (its jobs and events, the taste radar, My Taste, embeddings, reranking, wish intake) |
-| `bookclerkd-media` | Playback, the player, samples, uploads, intake, chapters and file probes |
+| `bookclerkd-media` | Playback, the player, samples, uploads, intake, chapters and file probes, and the node's output destinations and the streaming of a stored file that they and the node routes read through |
 | `bookclerkd-node` | The node API and the relay ingress |
 | `bookclerkd-link` | Library links, clerk links and the branch and download requests |
 | `bookclerkd` | The router, the job dispatcher, the workers and schedulers, configuration, observability and the binary |

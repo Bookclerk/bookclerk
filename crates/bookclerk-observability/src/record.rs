@@ -284,7 +284,7 @@ fn string_value(value: &str) -> AnyValue {
 
 /// `value` of field `key` at `redaction` (the tap already applied the
 /// secrets level).
-fn redact(redaction: Redaction, key: &str, value: &str) -> String {
+pub(crate) fn redact(redaction: Redaction, key: &str, value: &str) -> String {
     match redaction {
         Redaction::Secrets => value.to_string(),
         Redaction::Reports => bookclerk_config::sanitize_for_remote_upload(key, value),

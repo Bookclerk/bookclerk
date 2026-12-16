@@ -34,7 +34,7 @@ Three constraints shaped the answer:
 
 `bookclerk-player-api` holds everything about the wire: request parsers,
 response shapes and the Socket.IO framing, all sans-IO. `bookclerkd`
-mounts the routes at `/player` (`crates/bookclerkd/src/player/`) and
+mounts the routes at `/player` (`crates/bookclerkd-media/src/player/`) and
 answers them from the playback core and the library's page index. An app
 is given the library's address plus `/player` as its server address.
 
