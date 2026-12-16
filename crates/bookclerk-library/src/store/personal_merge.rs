@@ -277,7 +277,7 @@ pub struct TitlePlan {
 /// A field the store does not declare for reading is merged as not
 /// reported, and a push of a field it does not declare for writing is
 /// dropped. A position syncs only between timelines that match
-/// ([`timelines_match`]), and only when the store reported one: Bookclerk
+/// (`timelines_match`), and only when the store reported one: Bookclerk
 /// never pushes a position the store has not confirmed is the same
 /// recording. A review is pushed only when the patron ticked "Also post on
 /// the store", and a store that reports no position or no review never
