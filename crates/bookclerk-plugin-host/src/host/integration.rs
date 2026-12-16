@@ -91,13 +91,22 @@ impl ExternalIntegration {
     ///
     /// # Errors
     ///
-    /// The lookup account's refusal (budget spent, account not connected).
+    /// The lookup account's refusal (budget spent, account not connected),
+    /// or a grant without the `secrets` binding when there is a sign-in to
+    /// hand over.
     async fn lookup_credential(
         &self,
         method: bookclerk_plugin_manifest::MetadataMethod,
     ) -> bookclerk_integrations::Result<bookclerk_plugin_sdk::AccountCredential> {
         match &self.lookup {
-            Some(lookup) => lookup.credential(method).await,
+            Some(lookup) => {
+                let credential = lookup.credential(method).await?;
+                // A sealed sign-in reaches the guest only with its grant.
+                if !credential.credentials.is_empty() {
+                    self.session.require_binding("secrets")?;
+                }
+                Ok(credential)
+            }
             None => Ok(bookclerk_plugin_sdk::AccountCredential::default()),
         }
     }

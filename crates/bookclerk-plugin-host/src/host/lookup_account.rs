@@ -274,7 +274,15 @@ impl LookupAccount {
             return;
         }
         let lock = bookclerk_source::account_refresh_lock(&self.plugin_key, &self.account_id);
-        let _held = lock.lock().await;
+        // A refresh still running for an earlier call holds the lock: wait
+        // for it at most as long as for a refresh, then call as stored.
+        let Ok(held) = tokio::time::timeout(LOOKUP_REFRESH_TIMEOUT, lock.lock_owned()).await else {
+            tracing::warn!(
+                plugin = %self.plugin_key,
+                "lookup account refresh skipped: another refresh is still running"
+            );
+            return;
+        };
         // Another call may have refreshed while this one waited.
         if !self.due(now_ms()) {
             return;
@@ -292,11 +300,23 @@ impl LookupAccount {
             return;
         };
         let scope = bookclerk_source::source_scope(store, source.as_ref());
-        let refreshed = tokio::time::timeout(
-            LOOKUP_REFRESH_TIMEOUT,
-            source.refresh_credentials(&scope, &self.account_id, LOOKUP_REFRESH_AHEAD),
-        )
-        .await;
+        let account_id = self.account_id.clone();
+        // The refresh runs on its own task, holding the account's lock: if
+        // this call stops waiting, the refresh still stores the rotated
+        // token, since presenting the old one again can revoke the chain.
+        let refresh = bookclerk_config::task::spawn(async move {
+            let _held = held;
+            source
+                .refresh_credentials(&scope, &account_id, LOOKUP_REFRESH_AHEAD)
+                .await
+        });
+        let refreshed = match tokio::time::timeout(LOOKUP_REFRESH_TIMEOUT, refresh).await {
+            Ok(Ok(answer)) => Ok(answer),
+            Ok(Err(join)) => Ok(Err(bookclerk_source::SourceError::api(format!(
+                "refresh task failed: {join}"
+            )))),
+            Err(elapsed) => Err(elapsed),
+        };
         // `due` refreshes once the expiry is within the ahead window, so a
         // recheck stands for an expiry that far past the wait.
         let recheck = now_ms().saturating_add(
@@ -499,8 +519,10 @@ mode = "deny"
     }
 
     /// A store with the host schema, a master key, and the account
-    /// `reader` signed in.
-    async fn store() -> LibraryStore {
+    /// `reader` signed in, with the process key lock the test must hold
+    /// until it is done (another test may swap the process-wide key).
+    async fn store() -> (tokio::sync::MutexGuard<'static, ()>, LibraryStore) {
+        let dek = crate::PROCESS_DEK_TEST_LOCK.lock().await;
         let dir = tempfile::tempdir().expect("tempdir");
         bookclerk_library::configure_master_key(dir.path()).expect("master key");
         let db = bookclerk_plugin_database_sqlite::open_memory()
@@ -519,7 +541,7 @@ mode = "deny"
             .save_credentials_json("reader", &serde_json::json!({ "token": "t-1" }))
             .await
             .expect("credentials");
-        store
+        (dek, store)
     }
 
     /// A lookup account over `store`, its storefront answering `refresh`.
@@ -577,7 +599,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn only_a_lookup_table_makes_a_lookup_account() {
-        let store = store().await;
+        let (_dek, store) = store().await;
         let none = LookupAccount::for_instance(
             &manifest(""),
             &config("reader"),
@@ -591,7 +613,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn no_account_chosen_hands_an_empty_credential() {
-        let store = store().await;
+        let (_dek, store) = store().await;
         let (lookup, source) = lookup(&store, BUDGET, "", Refresh::Renewed);
         let credential = lookup.credential(MetadataMethod::Lookup).await.expect("ok");
         assert!(credential.account_id.is_empty());
@@ -602,7 +624,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn calls_carry_the_sign_in_refresh_once_and_stop_at_the_budget() {
-        let store = store().await;
+        let (_dek, store) = store().await;
         let (lookup, source) = lookup(&store, BUDGET, "reader", Refresh::Renewed);
         let credential = lookup.credential(MetadataMethod::Lookup).await.expect("ok");
         assert_eq!(credential.account_id, "reader");
@@ -624,7 +646,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn a_refused_sign_in_refreshes_before_the_next_call() {
-        let store = store().await;
+        let (_dek, store) = store().await;
         let (lookup, source) = lookup(
             &store,
             "[metadata]\naccount = \"lookup\"\n",
@@ -641,7 +663,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn a_refused_or_unknown_refresh_rechecks_and_still_calls() {
-        let store = store().await;
+        let (_dek, store) = store().await;
         for refresh in [Refresh::Refused, Refresh::Unknown] {
             let (lookup, source) = lookup(
                 &store,
@@ -663,7 +685,7 @@ mode = "deny"
 
     #[tokio::test(start_paused = true)]
     async fn a_refresh_that_hangs_gives_up_and_calls_with_the_stored_sign_in() {
-        let store = store().await;
+        let (_dek, store) = store().await;
         let (lookup, source) = lookup(
             &store,
             "[metadata]\naccount = \"lookup\"\n",
@@ -676,11 +698,18 @@ mode = "deny"
             .expect("ok");
         assert_eq!(credential.account_id, "reader");
         assert_eq!(source.refreshes.load(Ordering::SeqCst), 1);
+        // The refresh keeps running, holding the account's lock: the next
+        // call does not start a second one beside it.
+        lookup
+            .credential(MetadataMethod::Chapters)
+            .await
+            .expect("ok");
+        assert_eq!(source.refreshes.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
     async fn no_storefront_still_calls_with_the_stored_sign_in() {
-        let store = store().await;
+        let (_dek, store) = store().await;
         let lookup = LookupAccount::for_instance(
             &manifest("[metadata]\naccount = \"lookup\"\n"),
             &config("reader"),
@@ -696,7 +725,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn an_account_with_no_sign_in_fails() {
-        let store = store().await;
+        let (_dek, store) = store().await;
         store
             .upsert_account(KEY, "gone", "", None, false, "lookup")
             .await
@@ -716,7 +745,7 @@ mode = "deny"
 
     #[tokio::test]
     async fn a_members_own_account_is_refused() {
-        let store = store().await;
+        let (_dek, store) = store().await;
         let user = store
             .create_user(UserRole::Member, Some("member"), None)
             .await
