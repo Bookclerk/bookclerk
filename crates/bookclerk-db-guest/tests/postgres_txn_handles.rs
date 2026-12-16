@@ -71,7 +71,7 @@ fn one(op: &str, sql: &str, kind: DbPlanStatementKind) -> AdapterExecuteRequest 
             }],
             deadline_unix_ms: 0,
         },
-        &bookclerk_library::migrations::host_sql_type_env(),
+        &bookclerk_library_schema::migrations::host_sql_type_env(),
     )
     .expect("stamp host proofs")
 }
@@ -139,7 +139,7 @@ async fn postgres_transaction_and_snapshot_handles() {
     let db = sea_orm::Database::connect(opt)
         .await
         .expect("connect to the test database");
-    bookclerk_library::apply_host_schema(&db)
+    bookclerk_library_schema::apply_host_schema(&db)
         .await
         .expect("host schema");
     set_connection(db).await;

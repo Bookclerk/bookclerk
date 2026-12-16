@@ -517,7 +517,7 @@ mod tests {
     }
 
     async fn store_with(books: &[(&str, &str, Option<&str>)]) -> (LibraryStore, Vec<String>) {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         store

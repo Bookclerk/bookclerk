@@ -603,13 +603,17 @@ class ScenarioTests(unittest.TestCase):
         # Production consumers of library that have no dev edge to sqlite of
         # their own must not be selected through library's dev edge.
         sqlite = "bookclerk-plugin-database-sqlite"
+        # Tests that open a store through the store-side test kit reach
+        # sqlite through that dev edge.
+        kit = "bookclerk-db-testkit-store"
         production_only = (
             INDEX.compile_consumers["bookclerk-library"]
             - INDEX.dev_consumers[sqlite]
+            - INDEX.dev_consumers.get(kit, set())
             - INDEX.compile_consumers.get(sqlite, set())
-            - {sqlite}
+            - {sqlite, kit}
         )
-        self.assertIn("bookclerk-cli", production_only)
+        self.assertIn("bookclerk-node-client", production_only)
         # CLI tests launch the sqlite guest, so that package is selected for
         # its own tests. It is not pulled in through library's dev edge.
         launchers = {

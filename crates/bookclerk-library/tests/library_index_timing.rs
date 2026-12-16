@@ -32,7 +32,7 @@ async fn rebuild_of_ten_thousand_works() {
     if let Some(source) = &seeded {
         std::fs::copy(source, &path).unwrap();
     }
-    let store = bookclerk_plugin_database_sqlite::open_store(&path)
+    let store = bookclerk_db_testkit_store::sqlite::open_store(&path)
         .await
         .unwrap_or_else(|err| panic!("open library: {err}"));
     if seeded.is_none() {

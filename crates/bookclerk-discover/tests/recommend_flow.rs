@@ -10,7 +10,7 @@ mod integration {
 
     #[tokio::test]
     async fn works_embed_and_recommend_series_gap() {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         store
@@ -174,7 +174,7 @@ mod integration {
 
     #[tokio::test]
     async fn one_known_book_gets_no_similarity_points_from_a_models_vectors() {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         store

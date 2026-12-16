@@ -2027,7 +2027,7 @@ pub(crate) mod tests {
 
         // The pool resolved L1 and C1 into one edition (their stores' detail
         // pages named one ISBN) and G1 into the dramatisation.
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let now = chrono::Utc::now();

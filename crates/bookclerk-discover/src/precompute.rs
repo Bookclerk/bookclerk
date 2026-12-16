@@ -5130,7 +5130,7 @@ mod tests {
     /// A library with two members' books: Alice's account is linked to her
     /// identity, Bob's is not linked to anyone.
     async fn two_member_library() -> (LibraryStore, bookclerk_library::PortalIdentity) {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         for (account, product, title) in [
@@ -5204,7 +5204,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_member_dates_a_shared_book_by_their_own_purchase() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         for (account, product, bought) in [
@@ -5391,7 +5391,7 @@ mod tests {
     #[tokio::test]
     async fn a_large_household_stays_within_the_prior_beside_a_few_wishes() {
         use crate::taste_profile::Evidence;
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -6779,7 +6779,7 @@ mod tests {
 
     #[tokio::test]
     async fn books_nobody_finished_or_downloaded_still_make_a_taste() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -6835,7 +6835,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_book_nothing_is_known_of_is_a_seed_but_joins_no_axis() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -6921,7 +6921,7 @@ mod tests {
     /// axes, and builds the taste again after they leave a work out.
     #[tokio::test]
     async fn a_ranking_follows_the_persons_taste_choices() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -7064,7 +7064,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_taste_whose_inputs_changed_while_it_was_built_is_not_published() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -7214,7 +7214,7 @@ mod tests {
         RecommendOptions,
         Vec<String>,
     ) {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -7839,7 +7839,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_profile_is_measured_from_the_taste_not_the_candidates() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -7962,7 +7962,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stored_taste_groups_books_and_wishes_into_axes() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         library
@@ -8630,7 +8630,7 @@ mod tests {
 
     #[tokio::test]
     async fn replay_skips_an_unanswered_price_reservation_and_spends_only_remaining_slots() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let fetch_id = enqueue_subject_fetch(&library, &DiscoverSubject::Operator).await;
@@ -8681,7 +8681,7 @@ mod tests {
     /// call; a store that does not answer related lists is still asked.
     #[tokio::test]
     async fn a_seed_with_a_fresh_related_list_is_answered_from_the_pool() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let now = Utc::now();
@@ -8781,7 +8781,7 @@ mod tests {
     #[tokio::test]
     async fn a_followed_series_brings_its_books_into_the_fetch() {
         use bookclerk_resolve as resolve;
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let draft = resolve::ListingDraft {
@@ -9018,7 +9018,7 @@ mod tests {
     /// fetch, so a refresh only asks the store about titles it has not priced.
     #[tokio::test]
     async fn a_price_is_asked_for_once_a_day() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let price_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -9052,7 +9052,7 @@ mod tests {
     /// A 429 during a fetch pauses the store, and a paused store is not asked.
     #[tokio::test]
     async fn a_rate_limited_store_is_left_alone_by_the_fetch() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let price_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -9077,7 +9077,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_store_saves_alone_and_a_failed_store_keeps_its_rows() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let subject = DiscoverSubject::User(1);
@@ -9145,7 +9145,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_answer_keeps_the_store_rows_and_is_not_cached() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let subject = DiscoverSubject::User(1);
@@ -9194,7 +9194,7 @@ mod tests {
     /// the taste was thin would otherwise keep its shelf for good.
     #[tokio::test]
     async fn a_silent_store_drops_titles_of_genres_no_longer_browsed() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let subject = DiscoverSubject::User(1);
@@ -9244,7 +9244,7 @@ mod tests {
     /// instance asks the store instead of reading the first's answer.
     #[tokio::test]
     async fn two_instances_of_one_store_keep_their_own_rows_and_answers() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let subject = DiscoverSubject::User(1);
@@ -9514,7 +9514,7 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     struct Cost {
         /// The plain reads.
-        reads: bookclerk_db_testkit::ReadTally,
+        reads: bookclerk_db_testkit_store::ReadTally,
         /// The batches.
         batches: usize,
     }
@@ -9527,7 +9527,7 @@ mod tests {
     }
 
     /// Runs `job` and returns what it cost `db`.
-    async fn cost_of<F, T>(db: &bookclerk_db_testkit::TestDatabase, job: F) -> (T, Cost)
+    async fn cost_of<F, T>(db: &bookclerk_db_testkit_store::TestDatabase, job: F) -> (T, Cost)
     where
         F: std::future::Future<Output = T>,
     {
@@ -9544,11 +9544,12 @@ mod tests {
     /// A library of `works` held books in ten genres, twenty series and
     /// forty authors, each with a synopsis, behind a database that counts
     /// its round trips.
-    async fn counted_library(works: usize) -> bookclerk_db_testkit::TestDatabase {
-        let db =
-            bookclerk_db_testkit::TestDatabase::open(bookclerk_db_testkit::Profile::FirstParty)
-                .await
-                .unwrap();
+    async fn counted_library(works: usize) -> bookclerk_db_testkit_store::TestDatabase {
+        let db = bookclerk_db_testkit_store::TestDatabase::open(
+            bookclerk_db_testkit_store::Profile::FirstParty,
+        )
+        .await
+        .unwrap();
         let library = db.store();
         library
             .upsert_account("audible", "acct", "us", Some("Main"), true, "audible")

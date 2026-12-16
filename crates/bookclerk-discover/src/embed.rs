@@ -1478,7 +1478,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_wished_work_is_embedded_again_when_its_wish_learns_of_the_book() {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let wish = store
@@ -1687,7 +1687,7 @@ mod tests {
 
     /// A library of `total` works, one book each.
     async fn library_of(total: usize) -> LibraryStore {
-        let store = bookclerk_plugin_database_sqlite::open_store_memory()
+        let store = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         store

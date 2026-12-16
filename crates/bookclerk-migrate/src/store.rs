@@ -24,10 +24,11 @@ impl DestStore {
         #[cfg(test)]
         {
             let store = if dry_run {
-                bookclerk_plugin_database_sqlite::open_store_memory().await?
+                bookclerk_db_testkit_store::sqlite::open_store_memory().await?
             } else {
                 std::fs::create_dir_all(files_dir)?;
-                bookclerk_plugin_database_sqlite::open_store(&files_dir.join("library.db")).await?
+                bookclerk_db_testkit_store::sqlite::open_store(&files_dir.join("library.db"))
+                    .await?
             };
             Ok(Self {
                 store,

@@ -358,7 +358,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_wish_pools_only_what_the_stores_report() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let (registry, logs) = registry(vec![
@@ -415,7 +415,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_wish_asks_about_at_most_the_edition_cap() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let (registry, logs) = registry(vec![store("libro", Vec::new(), false)]);
@@ -431,7 +431,7 @@ mod tests {
     /// other stores' answers are still pooled.
     #[tokio::test(start_paused = true)]
     async fn a_slow_store_is_left_out_of_the_wish() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let mut slow = store("chirp", vec![hit("C1", "Dune", 1599)], false);
@@ -458,7 +458,7 @@ mod tests {
     /// another edition does not price this one.
     #[tokio::test]
     async fn only_a_quoted_member_price_reaches_the_pool() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let (registry, _logs) = registry(vec![store(
@@ -496,7 +496,7 @@ mod tests {
     /// looks both up at once) are stored on the pooled listings.
     #[tokio::test]
     async fn member_prices_found_later_reach_the_pooled_listing() {
-        let library = bookclerk_plugin_database_sqlite::open_store_memory()
+        let library = bookclerk_db_testkit_store::sqlite::open_store_memory()
             .await
             .unwrap();
         let (registry, _logs) =

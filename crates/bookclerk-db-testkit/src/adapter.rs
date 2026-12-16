@@ -64,12 +64,12 @@ use std::fmt;
 use bookclerk_db_exec::{
     stamp_adapter_execute, GUEST_RECEIPT_STUB_SUFFIX, GUEST_RECEIPT_WRAP_PREFIX,
 };
-use bookclerk_library::migrations::{
+use bookclerk_library_schema::migrations::{
     host_sql_type_env, plugin_apply_statements, plugin_binding_type_env,
     prove_plugin_migration_sequence, PluginMigrationSequence,
 };
-use bookclerk_library::sql_plan::execute_guest_atomic_with;
-use bookclerk_library::{binding_bootstrap_plan, require_schema_migrations, SchemaState};
+use bookclerk_library_schema::sql_plan::execute_guest_atomic_with;
+use bookclerk_library_schema::{binding_bootstrap_plan, require_schema_migrations, SchemaState};
 use bookclerk_plugin_abi::{
     AdapterDatabaseSession, Database, DbCapabilities, DbPlanStatementKind, DbResultSelection,
     DbType, DbValue, ExecuteReply, ExecuteRequest, ExecuteStreamLimits, GuestSqlPolicy,
@@ -793,7 +793,7 @@ impl SuiteRun {
     fn policy_env(&self) -> bookclerk_plugin_abi::SqlTypeEnv {
         match &self.registered {
             Some(registered) => plugin_binding_type_env(registered, registered.migrations.len()),
-            None => bookclerk_library::migrations::binding_bootstrap_type_env(),
+            None => bookclerk_library_schema::migrations::binding_bootstrap_type_env(),
         }
     }
 

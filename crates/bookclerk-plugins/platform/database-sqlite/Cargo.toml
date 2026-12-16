@@ -23,40 +23,31 @@ path = "src/main.rs"
 
 [features]
 # Production guests ship with no default features so `cargo build -p` /
-# `cargo build-app` does not compile `bookclerk-library` into the sqlite binary.
+# `cargo build-app` does not compile `bookclerk-library-schema` into the sqlite binary.
 default = []
-# Test / CLI helpers that apply host schema (`open_memory`, `open_store`).
-host-helpers = ["dep:bookclerk-library"]
+# Test helper that applies the host schema (`open_memory`). Store openers
+# live in `bookclerk-db-testkit-store`.
+host-helpers = ["dep:bookclerk-library-schema"]
 
 [[test]]
 name = "adapter_conformance"
 required-features = ["host-helpers"]
 
-[[test]]
-name = "claim_redeem_txn"
-required-features = ["host-helpers"]
 
 [[test]]
 name = "guest_txn"
 required-features = ["host-helpers"]
 
-[[test]]
-name = "rpc_row_roundtrip"
-required-features = ["host-helpers"]
 
-[[test]]
-name = "totp_txn"
-required-features = ["host-helpers"]
 
 [[test]]
 name = "typed_conformance"
 required-features = ["host-helpers"]
 
 [dependencies]
-anyhow.workspace = true
 async-trait.workspace = true
 bookclerk-db-exec.workspace = true
-bookclerk-library = { workspace = true, optional = true }
+bookclerk-library-schema = { workspace = true, optional = true }
 bookclerk-db-guest.workspace = true
 bookclerk-plugin-abi = { workspace = true, features = ["host"] }
 bookclerk-plugin-sdk = { workspace = true, features = ["db"] }
@@ -72,7 +63,7 @@ uuid.workspace = true
 bookclerk-db-guest.workspace = true
 bookclerk-db-testkit.workspace = true
 bookclerk-plugin-abi = { workspace = true, features = ["host"] }
-bookclerk-library = { workspace = true, features = ["test-support"] }
+bookclerk-library-schema = { workspace = true, features = ["test-support"] }
 chrono.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
@@ -80,6 +71,3 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 [lints]
 workspace = true
 
-[[test]]
-name = "catalog_snapshot_memo"
-required-features = ["host-helpers"]

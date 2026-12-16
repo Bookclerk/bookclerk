@@ -13,7 +13,7 @@ use bookclerk_db_exec::{
     ExecBudget,
 };
 #[cfg(feature = "host-helpers")]
-use bookclerk_library::{apply_host_schema, LibraryStore};
+use bookclerk_library_schema::apply_host_schema;
 use bookclerk_plugin_abi::{DbCapabilities, LimitExceeded};
 use bookclerk_plugin_sdk::{DbColumn, DbType};
 use rusqlite::Connection;
@@ -1644,16 +1644,16 @@ pub fn drop_unit_files(unit_ref: &str) -> std::result::Result<(), DbErr> {
 /// Opens an in-memory SQLite database, applies host schema, and returns a SeaORM proxy.
 ///
 /// Intended for unit tests and dry-run paths (no durable file). Version
-/// selection lives in [`bookclerk_library::apply_host_schema`].
+/// selection lives in [`bookclerk_library_schema::apply_host_schema`].
 ///
 /// # Errors
 ///
-/// Returns [`bookclerk_library::LibraryError`] when the SeaORM proxy or host schema fails.
+/// Returns [`bookclerk_library_schema::LibraryError`] when the SeaORM proxy or host schema fails.
 #[cfg(feature = "host-helpers")]
-pub async fn open_memory() -> bookclerk_library::Result<DatabaseConnection> {
+pub async fn open_memory() -> bookclerk_library_schema::Result<DatabaseConnection> {
     let db = open_memory_unmigrated()
         .await
-        .map_err(bookclerk_library::LibraryError::Orm)?;
+        .map_err(bookclerk_library_schema::LibraryError::Orm)?;
     apply_host_schema(&db).await?;
     Ok(db)
 }
@@ -1673,37 +1673,6 @@ pub async fn open_memory_unmigrated() -> std::result::Result<DatabaseConnection,
     .await?;
     db.ping().await?;
     Ok(db)
-}
-
-/// Opens SQLite at `path`, applies host schema, and wraps it as a [`LibraryStore`].
-///
-/// Prefer this entry point from CLI / tests that need the high-level library
-/// API rather than a raw [`DatabaseConnection`]. Production guests use [`open`].
-///
-/// # Arguments
-///
-/// * `path` - Absolute path to the SQLite database file.
-///
-/// # Errors
-///
-/// Propagates errors from [`open`] or host schema application.
-#[cfg(feature = "host-helpers")]
-pub async fn open_store(path: &Path) -> bookclerk_library::Result<LibraryStore> {
-    let db = open(path)
-        .await
-        .map_err(bookclerk_library::LibraryError::Orm)?;
-    apply_host_schema(&db).await?;
-    Ok(LibraryStore::from_connection(db))
-}
-
-/// Opens an in-memory [`LibraryStore`] for tests.
-///
-/// # Errors
-///
-/// Propagates errors from [`open_memory`].
-#[cfg(feature = "host-helpers")]
-pub async fn open_store_memory() -> bookclerk_library::Result<LibraryStore> {
-    Ok(LibraryStore::from_connection(open_memory().await?))
 }
 
 #[async_trait]

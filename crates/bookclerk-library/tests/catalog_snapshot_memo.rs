@@ -44,7 +44,7 @@ async fn a_table_created_by_another_connection_is_seen_by_the_next_batch() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.db");
     drop(
-        bookclerk_plugin_database_sqlite::open_store(&path)
+        bookclerk_db_testkit_store::sqlite::open_store(&path)
             .await
             .unwrap(),
     );
@@ -86,7 +86,7 @@ async fn the_snapshot_key_changes_with_the_schema_and_the_ledger() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.db");
     drop(
-        bookclerk_plugin_database_sqlite::open_store(&path)
+        bookclerk_db_testkit_store::sqlite::open_store(&path)
             .await
             .unwrap(),
     );
@@ -149,7 +149,7 @@ async fn a_sqlite_library_has_no_postgres_snapshot_key() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.db");
     drop(
-        bookclerk_plugin_database_sqlite::open_store(&path)
+        bookclerk_db_testkit_store::sqlite::open_store(&path)
             .await
             .unwrap(),
     );
@@ -162,7 +162,7 @@ async fn a_read_view_loads_the_snapshot_it_keys() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("library.db");
     drop(
-        bookclerk_plugin_database_sqlite::open_store(&path)
+        bookclerk_db_testkit_store::sqlite::open_store(&path)
             .await
             .unwrap(),
     );

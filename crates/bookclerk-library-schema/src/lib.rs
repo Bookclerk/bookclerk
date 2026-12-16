@@ -82,6 +82,10 @@ pub mod schema_walk;
 pub mod sql_plan;
 #[doc(hidden)]
 pub mod store_shared;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+#[doc(hidden)]
+pub mod typed_atomic_exec;
 
 /// The old store paths the SQL plans name, kept so the moved files read
 /// as they did in the library.
@@ -179,6 +183,9 @@ pub use proxy_txn::{
     txn_broken_err, AtomicInterruptKind, AtomicInterruptPhase, ExecBudget,
 };
 pub use recording_track::{RecordingKind, RecordingTrack};
+pub use typed_atomic_exec::TypedAtomicExec;
+
+pub use bookclerk_plugin_abi::GuestSqlPolicy;
 pub use schema_state::{SchemaState, SCHEMA_STATE_FROZEN, SCHEMA_STATE_UNRELEASED};
 pub use schema_walk::{plan_schema_walk, plan_schema_walk_from_state, SchemaWalk};
 pub use sql_plan::{

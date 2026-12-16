@@ -18,6 +18,8 @@ use crate::models::{
 use crate::secrets::EncryptedSecretRecord;
 use crate::SessionClientInfo;
 
+pub use bookclerk_library_schema::typed_atomic_exec::TypedAtomicExec;
+
 /// Backend that runs [`crate::LibraryStore`] named security operations as a
 /// single guest atomic batch.
 ///
@@ -168,24 +170,4 @@ pub trait AtomicTxnBackend: Send + Sync {
         resource_class: &str,
         max_in_flight: u32,
     ) -> Result<Option<EventDeliveryRecord>>;
-}
-
-/// Runs a host-authorized typed [`bookclerk_plugin_abi::ExecuteRequest`] as one guest `executeAtomic`.
-///
-/// First-party hosts attach this alongside [`AtomicTxnBackend`] so granted job
-/// sessions do not round-trip through the SeaORM proxy (`BEGIN` + nested
-/// `query`/`execute`). In-process tests leave it unset and run the same
-/// request on the local connection.
-#[async_trait]
-pub trait TypedAtomicExec: Send + Sync {
-    /// Executes `req` as one typed atomic batch.
-    ///
-    /// # Errors
-    ///
-    /// Returns a plugin ABI error when validation, transport, or the engine
-    /// rejects the batch.
-    async fn execute_typed(
-        &self,
-        envelope: bookclerk_db_exec::AdapterExecuteRequest,
-    ) -> std::result::Result<bookclerk_plugin_abi::ExecuteReply, bookclerk_plugin_abi::PluginError>;
 }
