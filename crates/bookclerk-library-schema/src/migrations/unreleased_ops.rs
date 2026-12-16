@@ -297,7 +297,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(r"CREATE INDEX IF NOT EXISTS idx_works_title ON works(title)"),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS work_identifiers (
-        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work')),
+        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition')),
         value TEXT NOT NULL,
         work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
         created_at TEXT NOT NULL,
@@ -346,7 +346,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_identifiers (
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
-        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work')),
+        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition')),
         value TEXT NOT NULL,
         marketplace TEXT NOT NULL DEFAULT '',
         strength TEXT NOT NULL CHECK (strength IN ('strong', 'weak')),
@@ -557,6 +557,11 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         updated_at TEXT NOT NULL,
         finished_changed_at TEXT,
         ratings_changed_at TEXT,
+        reading_status TEXT CHECK (reading_status IN ('want_to_read', 'reading', 'read', 'did_not_finish')),
+        reading_status_changed_at TEXT,
+        started_on TEXT,
+        finished_on TEXT,
+        reading_dates_changed_at TEXT,
         PRIMARY KEY (user_id, work_id)
     )",
     ),

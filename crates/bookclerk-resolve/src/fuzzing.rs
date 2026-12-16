@@ -96,6 +96,10 @@ const ASINS: &[&str] = &["B001", "b001", "B002", "B003"];
 const OL_EDITIONS: &[&str] = &["OL1M", "OL2M"];
 /// OpenLibrary work ids.
 const OL_WORKS: &[&str] = &["OL1W", "OL2W"];
+/// Hardcover book ids.
+const HC_BOOKS: &[&str] = &["101", "102"];
+/// Hardcover edition ids.
+const HC_EDITIONS: &[&str] = &["201", "202"];
 /// Product ids, shared across plugins and marketplaces.
 const PRODUCTS: &[&str] = &["P1", "P2", "P3", "P4", "P5", "P6", "SHOW1", "SHOW2"];
 /// Languages, including a spelling that differs only by case.
@@ -147,6 +151,8 @@ fn decode(cursor: &mut Cursor<'_>) -> (ListingDraft, HoldingDraft, bool) {
             IdentifierScheme::Asin => cursor.pick(ASINS),
             IdentifierScheme::OpenLibraryEdition => cursor.pick(OL_EDITIONS),
             IdentifierScheme::OpenLibraryWork => cursor.pick(OL_WORKS),
+            IdentifierScheme::HardcoverBook => cursor.pick(HC_BOOKS),
+            IdentifierScheme::HardcoverEdition => cursor.pick(HC_EDITIONS),
         };
         let marketplace = cursor.pick(&[None, Some("us"), Some("uk")]);
         identifiers.push((scheme, value.to_string(), marketplace.map(str::to_string)));

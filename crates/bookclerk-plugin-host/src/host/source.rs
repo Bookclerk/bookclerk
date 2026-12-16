@@ -678,6 +678,8 @@ impl ExternalSource {
         let personal_state = bookclerk_source::PersonalStateSupport {
             reads: describe.catalog.personal_reads.clone(),
             writes: describe.catalog.personal_writes.clone(),
+            matching: describe.catalog.personal_match,
+            rating_scale: describe.catalog.rating_scale.clone(),
         };
         let acquire_pace = plugin.manifest.acquire.as_ref().map_or_else(
             bookclerk_library::pacing::AcquirePace::default,
@@ -1393,7 +1395,7 @@ impl ContentSource for ExternalSource {
         query: &bookclerk_source::PersonalStateQuery,
     ) -> bookclerk_source::Result<Option<bookclerk_plugin_abi::ReadPersonalStateResult>> {
         let reads = &self.personal_state.reads;
-        if !(reads.position || reads.finished || reads.ratings || reads.review) {
+        if !bookclerk_plugin_abi::any_personal_field(reads) {
             return Ok(None);
         }
         if query.product_ids.len() > bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH {
@@ -1417,6 +1419,7 @@ impl ContentSource for ExternalSource {
             sync_token: query.sync_token.clone(),
             cursor: query.cursor.clone(),
             fields: query.fields.clone(),
+            titles: query.titles.clone(),
         };
         let mut result = match self
             .session
@@ -1476,12 +1479,11 @@ impl ContentSource for ExternalSource {
                 change.fields.finished &= writes.finished;
                 change.fields.ratings &= writes.ratings;
                 change.fields.review &= writes.review;
+                change.fields.reading_status &= writes.reading_status;
+                change.fields.reading_dates &= writes.reading_dates;
                 change
             })
-            .filter(|change| {
-                let f = &change.fields;
-                f.position || f.finished || f.ratings || f.review
-            })
+            .filter(|change| bookclerk_plugin_abi::any_personal_field(&change.fields))
             .collect();
         if changes.is_empty() {
             return Ok(Vec::new());

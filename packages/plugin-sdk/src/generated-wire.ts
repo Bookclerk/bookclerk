@@ -3458,7 +3458,7 @@ export const PluginDescribeCodec: StructCodec<T.PluginDescribe> = {
       CliSchemaCodec.write(s.initStruct(9, 0, 1), v.cli, caps);
     }
     if (v.catalog != null) {
-      CatalogCapabilitiesCodec.write(s.initStruct(10, 1, 2), v.catalog, caps);
+      CatalogCapabilitiesCodec.write(s.initStruct(10, 1, 3), v.catalog, caps);
     }
     if (v.media != null) {
       MediaSupportCodec.write(s.initStruct(11, 0, 3), v.media, caps);
@@ -3478,7 +3478,7 @@ export const PluginDescribeCodec: StructCodec<T.PluginDescribe> = {
       brand: BrandCodec.read(s.getStruct(7, 0, 6), caps),
       configOptions: s.getStructList(8, 0, 3).map((item) => ConfigOptionCodec.read(item, caps)),
       cli: CliSchemaCodec.read(s.getStruct(9, 0, 1), caps),
-      catalog: CatalogCapabilitiesCodec.read(s.getStruct(10, 1, 2), caps),
+      catalog: CatalogCapabilitiesCodec.read(s.getStruct(10, 1, 3), caps),
       media: MediaSupportCodec.read(s.getStruct(11, 0, 3), caps),
     };
     const passwordEnvVarValue = s.getText(5);
@@ -5826,13 +5826,13 @@ export const PluginCapabilitiesCodec: StructCodec<T.PluginCapabilities> = {
 };
 
 /**
- * Wire codec for `CatalogCapabilities` (1 data words, 2 pointers).
+ * Wire codec for `CatalogCapabilities` (1 data words, 3 pointers).
  *
  * @internal
  */
 export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
   dataWords: 1,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     s.setBool(0, v.detailByIsbn ?? false);
     s.setBool(1, v.priceByIsbn ?? false);
@@ -5849,6 +5849,10 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
     if (v.personalWrites != null) {
       PersonalFieldsCodec.write(s.initStruct(1, 1, 0), v.personalWrites, caps);
     }
+    s.setUint16(1, ord(A.PERSONAL_MATCHS, v.personalMatch ?? A.PERSONAL_MATCHS[0]!, "PersonalMatch"));
+    if (v.ratingScale != null) {
+      RatingScaleCodec.write(s.initStruct(2, 1, 0), v.ratingScale, caps);
+    }
   },
   read(s, caps) {
     return {
@@ -5863,6 +5867,58 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       feeds: s.getBool(8),
       personalReads: PersonalFieldsCodec.read(s.getStruct(0, 1, 0), caps),
       personalWrites: PersonalFieldsCodec.read(s.getStruct(1, 1, 0), caps),
+      personalMatch: fromOrd(A.PERSONAL_MATCHS, s.getUint16(1), "PersonalMatch"),
+      ratingScale: RatingScaleCodec.read(s.getStruct(2, 1, 0), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for `RatingScale` (1 data words, 0 pointers).
+ *
+ * @internal
+ */
+export const RatingScaleCodec: StructCodec<T.RatingScale> = {
+  dataWords: 1,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void caps;
+    s.setUint16(0, ord(A.RATING_SCALE_KINDS, v.kind ?? A.RATING_SCALE_KINDS[0]!, "RatingScaleKind"));
+    s.setUint32(1, v.steps ?? 0);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      kind: fromOrd(A.RATING_SCALE_KINDS, s.getUint16(0), "RatingScaleKind"),
+      steps: s.getUint32(1),
+    };
+  },
+};
+
+/**
+ * Wire codec for `PersonalTitleRef` (0 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const PersonalTitleRefCodec: StructCodec<T.PersonalTitleRef> = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.productId ?? "");
+    {
+      const list = v.identifiers ?? [];
+      const items = s.initStructList(1, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setText(2, v.storeRef ?? "");
+  },
+  read(s, caps) {
+    return {
+      productId: s.getText(0),
+      identifiers: s.getStructList(1, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      storeRef: s.getText(2),
     };
   },
 };
@@ -13799,6 +13855,8 @@ export const PersonalFieldsCodec: StructCodec<T.PersonalFields> = {
     s.setBool(1, v.finished ?? false);
     s.setBool(2, v.ratings ?? false);
     s.setBool(3, v.review ?? false);
+    s.setBool(4, v.readingStatus ?? false);
+    s.setBool(5, v.readingDates ?? false);
   },
   read(s, caps) {
     void caps;
@@ -13807,18 +13865,20 @@ export const PersonalFieldsCodec: StructCodec<T.PersonalFields> = {
       finished: s.getBool(1),
       ratings: s.getBool(2),
       review: s.getBool(3),
+      readingStatus: s.getBool(4),
+      readingDates: s.getBool(5),
     };
   },
 };
 
 /**
- * Wire codec for `ReadPersonalStateParams` (0 data words, 6 pointers).
+ * Wire codec for `ReadPersonalStateParams` (0 data words, 7 pointers).
  *
  * @internal
  */
 export const ReadPersonalStateParamsCodec: StructCodec<T.ReadPersonalStateParams> = {
   dataWords: 0,
-  pointerCount: 6,
+  pointerCount: 7,
   write(s, v, caps) {
     s.setText(0, v.accountId ?? "");
     if (v.credential != null) {
@@ -13830,6 +13890,13 @@ export const ReadPersonalStateParamsCodec: StructCodec<T.ReadPersonalStateParams
     if (v.fields != null) {
       PersonalFieldsCodec.write(s.initStruct(5, 1, 0), v.fields, caps);
     }
+    {
+      const list = v.titles ?? [];
+      const items = s.initStructList(6, list.length, 0, 3);
+      for (let i = 0; i < items.length; i++) {
+        PersonalTitleRefCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
   },
   read(s, caps) {
     return {
@@ -13839,18 +13906,19 @@ export const ReadPersonalStateParamsCodec: StructCodec<T.ReadPersonalStateParams
       syncToken: s.getText(3),
       cursor: s.getText(4),
       fields: PersonalFieldsCodec.read(s.getStruct(5, 1, 0), caps),
+      titles: s.getStructList(6, 0, 3).map((item) => PersonalTitleRefCodec.read(item, caps)),
     };
   },
 };
 
 /**
- * Wire codec for `PersonalStateEntry` (8 data words, 3 pointers).
+ * Wire codec for `PersonalStateEntry` (11 data words, 6 pointers).
  *
  * @internal
  */
 export const PersonalStateEntryCodec: StructCodec<T.PersonalStateEntry> = {
-  dataWords: 8,
-  pointerCount: 3,
+  dataWords: 11,
+  pointerCount: 6,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.productId ?? "");
@@ -13888,12 +13956,32 @@ export const PersonalStateEntryCodec: StructCodec<T.PersonalStateEntry> = {
     if (v.reviewChangedAtUnixMs !== undefined) {
       s.setUint64(7, BigInt(v.reviewChangedAtUnixMs ?? 0));
     }
+    if (v.ratingSteps !== undefined) {
+      s.setUint32(16, v.ratingSteps ?? 0);
+    }
+    s.setUint16(13, ord(A.READING_STATUSS, v.readingStatus ?? A.READING_STATUSS[0]!, "ReadingStatus"));
+    if (v.readingStatusChangedAtUnixMs !== undefined) {
+      s.setUint64(9, BigInt(v.readingStatusChangedAtUnixMs ?? 0));
+    }
+    if (v.startedOn !== undefined) {
+      s.setText(3, v.startedOn ?? "");
+    }
+    if (v.finishedOn !== undefined) {
+      s.setText(4, v.finishedOn ?? "");
+    }
+    if (v.readingDatesChangedAtUnixMs !== undefined) {
+      s.setUint64(10, BigInt(v.readingDatesChangedAtUnixMs ?? 0));
+    }
+    if (v.storeRef !== undefined) {
+      s.setText(5, v.storeRef ?? "");
+    }
   },
   read(s, caps) {
     void caps;
     const out: T.PersonalStateEntry = {
       productId: s.getText(0),
       finished: fromOrd(A.FINISHED_STATES, s.getUint16(12), "FinishedState"),
+      readingStatus: fromOrd(A.READING_STATUSS, s.getUint16(13), "ReadingStatus"),
     };
     const positionMsValue = Number(s.getUint64(0));
     if (!(positionMsValue === 0)) {
@@ -13939,6 +14027,30 @@ export const PersonalStateEntryCodec: StructCodec<T.PersonalStateEntry> = {
     if (!(reviewChangedAtUnixMsValue === 0)) {
       out.reviewChangedAtUnixMs = reviewChangedAtUnixMsValue;
     }
+    const ratingStepsValue = s.getUint32(16);
+    if (!(ratingStepsValue === 0)) {
+      out.ratingSteps = ratingStepsValue;
+    }
+    const readingStatusChangedAtUnixMsValue = Number(s.getUint64(9));
+    if (!(readingStatusChangedAtUnixMsValue === 0)) {
+      out.readingStatusChangedAtUnixMs = readingStatusChangedAtUnixMsValue;
+    }
+    const startedOnValue = s.getText(3);
+    if (!(startedOnValue === "")) {
+      out.startedOn = startedOnValue;
+    }
+    const finishedOnValue = s.getText(4);
+    if (!(finishedOnValue === "")) {
+      out.finishedOn = finishedOnValue;
+    }
+    const readingDatesChangedAtUnixMsValue = Number(s.getUint64(10));
+    if (!(readingDatesChangedAtUnixMsValue === 0)) {
+      out.readingDatesChangedAtUnixMs = readingDatesChangedAtUnixMsValue;
+    }
+    const storeRefValue = s.getText(5);
+    if (!(storeRefValue === "")) {
+      out.storeRef = storeRefValue;
+    }
     return out;
   },
 };
@@ -13954,7 +14066,7 @@ export const ReadPersonalStateResultCodec: StructCodec<T.ReadPersonalStateResult
   write(s, v, caps) {
     {
       const list = v.entries ?? [];
-      const items = s.initStructList(0, list.length, 8, 3);
+      const items = s.initStructList(0, list.length, 11, 6);
       for (let i = 0; i < items.length; i++) {
         PersonalStateEntryCodec.write(items[i]!, list[i]!, caps);
       }
@@ -13967,7 +14079,7 @@ export const ReadPersonalStateResultCodec: StructCodec<T.ReadPersonalStateResult
   },
   read(s, caps) {
     const out: T.ReadPersonalStateResult = {
-      entries: s.getStructList(0, 8, 3).map((item) => PersonalStateEntryCodec.read(item, caps)),
+      entries: s.getStructList(0, 11, 6).map((item) => PersonalStateEntryCodec.read(item, caps)),
       nextCursor: s.getText(1),
       syncToken: s.getText(2),
     };
@@ -14031,13 +14143,13 @@ export const PersonalStateChangeCodec: StructCodec<T.PersonalStateChange> = {
       PersonalFieldsCodec.write(s.initStruct(0, 1, 0), v.fields, caps);
     }
     if (v.entry != null) {
-      PersonalStateEntryCodec.write(s.initStruct(1, 8, 3), v.entry, caps);
+      PersonalStateEntryCodec.write(s.initStruct(1, 11, 6), v.entry, caps);
     }
   },
   read(s, caps) {
     return {
       fields: PersonalFieldsCodec.read(s.getStruct(0, 1, 0), caps),
-      entry: PersonalStateEntryCodec.read(s.getStruct(1, 8, 3), caps),
+      entry: PersonalStateEntryCodec.read(s.getStruct(1, 11, 6), caps),
     };
   },
 };
@@ -19344,12 +19456,12 @@ export const ContentSourceReadPersonalStateParamsCodec: StructCodec<ContentSourc
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      ReadPersonalStateParamsCodec.write(s.initStruct(0, 0, 6), v.params, caps);
+      ReadPersonalStateParamsCodec.write(s.initStruct(0, 0, 7), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: ReadPersonalStateParamsCodec.read(s.getStruct(0, 0, 6), caps),
+      params: ReadPersonalStateParamsCodec.read(s.getStruct(0, 0, 7), caps),
     };
   },
 };

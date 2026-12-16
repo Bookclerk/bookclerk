@@ -28,6 +28,17 @@ pub struct Model {
     pub finished_changed_at: Option<String>,
     /// RFC 3339 time a rating was last written; `None` until then.
     pub ratings_changed_at: Option<String>,
+    /// Where the user is with the work (`want_to_read`, `reading`, `read`,
+    /// `did_not_finish`); `None` when on no shelf.
+    pub reading_status: Option<String>,
+    /// RFC 3339 time `reading_status` was last written; `None` until then.
+    pub reading_status_changed_at: Option<String>,
+    /// The day the user started the work, `YYYY-MM-DD`.
+    pub started_on: Option<String>,
+    /// The day the user finished the work, `YYYY-MM-DD`.
+    pub finished_on: Option<String>,
+    /// RFC 3339 time either date was last written; `None` until then.
+    pub reading_dates_changed_at: Option<String>,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).

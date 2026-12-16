@@ -358,12 +358,13 @@ pub use network_grant::{
     NetworkGrant, SettingGrantState, SettingNetworkGrant, MAX_NETWORK_GRANT_ENTRIES,
 };
 pub use personal_state::{
-    decode_read_personal_state_bytes, decode_write_personal_state_bytes,
+    any_personal_field, decode_read_personal_state_bytes, decode_write_personal_state_bytes,
     encode_read_personal_state_bytes, encode_write_personal_state_bytes,
-    is_valid_personal_product_id, validate_read_personal_state, validate_write_personal_state,
-    PersonalStateField, PersonalStateReplyError, MAX_PERSONAL_OUTCOME_TEXT_BYTES,
-    MAX_PERSONAL_PRODUCT_ID_BYTES, MAX_PERSONAL_STATE_BATCH, MAX_PERSONAL_TIMELINE_MS,
-    MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES, MAX_STAR_RATING,
+    is_valid_personal_product_id, is_valid_reading_day, validate_read_personal_state,
+    validate_write_personal_state, PersonalStateField, PersonalStateReplyError,
+    MAX_PERSONAL_OUTCOME_TEXT_BYTES, MAX_PERSONAL_PRODUCT_ID_BYTES, MAX_PERSONAL_STATE_BATCH,
+    MAX_PERSONAL_STORE_REF_BYTES, MAX_PERSONAL_TIMELINE_MS, MAX_PERSONAL_TITLE_IDENTIFIERS,
+    MAX_RATING_STEPS, MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES, MAX_STAR_RATING,
 };
 pub use quality_offers::{
     decode_quality_offers_bytes, encode_quality_offers_bytes, validate_quality_offers, OfferField,

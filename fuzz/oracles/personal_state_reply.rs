@@ -37,6 +37,24 @@ const OUTCOME_TEXT_BYTES: usize = 1024;
 /// A thousand hours in milliseconds: the longest timeline, restated.
 const TIMELINE_MS: u64 = 3_600_000_000;
 
+/// The top of the largest rating scale (points out of 100), restated.
+const RATING_STEPS: u32 = 100;
+
+/// Longest store reference, restated.
+const STORE_REF_BYTES: usize = 256;
+
+/// Whether `day` is a `YYYY-MM-DD` date from year 1000 on, checked by
+/// chrono's calendar rather than the host's own arithmetic.
+fn day_kept(day: &str) -> bool {
+    day.len() == 10
+        && day.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+        && chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+            .is_ok_and(|d| chrono::Datelike::year(&d) >= 1000)
+}
+
 /// Whether `text` holds a character of Unicode category Cc other than those
 /// `allowed` lists, checked by code point ranges (C0, DEL, C1).
 fn has_control(text: &str, allowed: &[char]) -> bool {
@@ -72,7 +90,15 @@ fn entry_kept(entry: &PersonalStateEntry) -> bool {
         .review_text
         .as_deref()
         .is_none_or(|t| t.len() <= MAX_REVIEW_TEXT_BYTES && !has_control(t, &['\n', '\r', '\t']));
-    id_ok && timeline_ok && ratings_ok && title_ok && text_ok
+    let steps_ok = entry.rating_steps.is_none_or(|s| s <= RATING_STEPS);
+    let days_ok = [entry.started_on.as_deref(), entry.finished_on.as_deref()]
+        .iter()
+        .all(|d| d.is_none_or(day_kept));
+    let ref_ok = entry
+        .store_ref
+        .as_deref()
+        .is_none_or(|r| r.len() <= STORE_REF_BYTES && !has_control(r, &[]));
+    id_ok && timeline_ok && ratings_ok && title_ok && text_ok && steps_ok && days_ok && ref_ok
 }
 
 /// Whether the ids are unique and, when `asked` is not empty, each one of

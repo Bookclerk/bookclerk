@@ -68,6 +68,7 @@ impl PluginWorker for AudibleRoot {
                 // write calls are captured from the Audible app.
                 personal_reads: PersonalFields::default(),
                 personal_writes: PersonalFields::default(),
+                ..CatalogCapabilities::default()
             },
             ..PluginDescribe::default()
         })

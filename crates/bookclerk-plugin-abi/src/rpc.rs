@@ -7841,12 +7841,21 @@ mod tests {
                     finished: true,
                     ratings: true,
                     review: false,
+                    reading_status: true,
+                    reading_dates: false,
                 },
                 personal_writes: crate::PersonalFields {
                     position: false,
                     finished: true,
                     ratings: true,
                     review: true,
+                    reading_status: false,
+                    reading_dates: true,
+                },
+                personal_match: crate::PersonalMatch::Identifiers,
+                rating_scale: crate::RatingScale {
+                    kind: crate::RatingScaleKind::Thumbs,
+                    steps: 3,
                 },
             },
             ..PluginDescribe::default()
@@ -7887,6 +7896,11 @@ mod tests {
         assert!(!back.catalog.detail_by_product_id);
         assert!(!back.catalog.quality_offers);
         assert!(!back.catalog.series_listing);
+        assert_eq!(back.catalog.personal_match, crate::PersonalMatch::Products);
+        assert_eq!(
+            back.catalog.rating_scale.kind,
+            crate::RatingScaleKind::WholeStars
+        );
     }
 
     struct MemDest {

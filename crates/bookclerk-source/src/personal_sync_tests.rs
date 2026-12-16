@@ -5,10 +5,13 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use bookclerk_library::{FieldEdit, LibraryStore, Review, SourceScope, UserRole, UserStateEdit};
+use bookclerk_library::{
+    FieldEdit, LibraryStore, ReadingShelf, Review, SourceScope, UserRole, UserStateEdit,
+};
 use bookclerk_plugin_abi::{
-    FinishedState, PersonalFields, PersonalStateChange, PersonalStateEntry, PersonalWriteOutcome,
-    PersonalWriteStatus, ReadPersonalStateResult,
+    FinishedState, IdentifierScheme, PersonalFields, PersonalMatch, PersonalStateChange,
+    PersonalStateEntry, PersonalWriteOutcome, PersonalWriteStatus, RatingScale, RatingScaleKind,
+    ReadPersonalStateResult, ReadingStatus,
 };
 
 use super::{sync_personal_state, sync_personal_state_before_play};
@@ -33,6 +36,8 @@ const ALL: PersonalFields = PersonalFields {
     finished: true,
     ratings: true,
     review: true,
+    reading_status: true,
+    reading_dates: true,
 };
 
 /// What the scripted store holds and saw.
@@ -298,6 +303,7 @@ fn full_support() -> PersonalStateSupport {
     PersonalStateSupport {
         reads: ALL,
         writes: ALL,
+        ..PersonalStateSupport::default()
     }
 }
 
@@ -445,6 +451,7 @@ async fn reads_follow_the_stores_pages() {
     let (source, state) = scripted(PersonalStateSupport {
         reads: ALL,
         writes: PersonalFields::default(),
+        ..PersonalStateSupport::default()
     });
     {
         let mut state = state.lock().unwrap();
@@ -801,4 +808,117 @@ fn a_pulled_field_left_unwritten_keeps_its_old_baseline() {
         plan.baseline.ratings, pulled.ratings,
         "the written field stays"
     );
+}
+
+/// A store matched by identifiers gets the patron's works with their
+/// identifiers, pulls on its own scale, and is written only once it gave
+/// a reference.
+#[tokio::test]
+async fn a_store_matched_by_identifiers_syncs_the_patrons_works() {
+    let (library, user, works) = library(&["B0PS000009"]).await;
+    let work = works[0].clone();
+    let (source, state) = scripted(PersonalStateSupport {
+        reads: PersonalFields {
+            ratings: true,
+            reading_status: true,
+            reading_dates: true,
+            ..PersonalFields::default()
+        },
+        writes: PersonalFields {
+            ratings: true,
+            reading_status: true,
+            reading_dates: true,
+            ..PersonalFields::default()
+        },
+        matching: PersonalMatch::Identifiers,
+        rating_scale: RatingScale {
+            kind: RatingScaleKind::HalfStars,
+            steps: 0,
+        },
+    });
+    library
+        .edit_user_title_state(
+            user,
+            &work,
+            &UserStateEdit {
+                reading_status: FieldEdit::Set(ReadingShelf::Reading),
+                ..UserStateEdit::default()
+            },
+        )
+        .await
+        .unwrap();
+    let scope = scope(&library, &source);
+
+    // The store has not matched the work yet: nothing is written.
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.titles, 1);
+    assert_eq!(summary.pushed, 0, "no reference, no write");
+    {
+        let state = state.lock().unwrap();
+        let read = &state.reads[0];
+        assert_eq!(read.product_ids, vec![work.clone()]);
+        let title = &read.titles[0];
+        assert_eq!(title.product_id, work);
+        assert!(title.store_ref.is_empty());
+        assert!(
+            title
+                .identifiers
+                .iter()
+                .any(|i| i.scheme == IdentifierScheme::Asin && i.value == "B0PS000009"),
+            "{title:?}"
+        );
+    }
+
+    // It matches the work, with three and a half stars and no shelf.
+    state.lock().unwrap().entries = vec![PersonalStateEntry {
+        product_id: work.clone(),
+        store_ref: Some("hc-42".into()),
+        reading_status: ReadingStatus::None,
+        rating_steps: Some(7),
+        ratings_changed_at_unix_ms: Some(1_000),
+        ..PersonalStateEntry::default()
+    }];
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.pulled, 1);
+    assert_eq!(summary.pushed, 1);
+    {
+        let state = state.lock().unwrap();
+        let change = &state.writes[0][0];
+        assert!(change.fields.reading_status);
+        assert!(!change.fields.ratings, "the pulled rating is not sent back");
+        assert_eq!(change.entry.reading_status, ReadingStatus::Reading);
+        assert_eq!(change.entry.store_ref.as_deref(), Some("hc-42"));
+    }
+    let titles = library
+        .personal_sync_patron_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        titles[0]
+            .local
+            .ratings
+            .value
+            .as_ref()
+            .and_then(|r| r.overall),
+        Some(7)
+    );
+    assert_eq!(
+        titles[0]
+            .baseline
+            .as_ref()
+            .and_then(|b| b.store_ref.as_deref()),
+        Some("hc-42")
+    );
+
+    // The next read names the reference.
+    sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    let state = state.lock().unwrap();
+    assert_eq!(state.reads.last().unwrap().titles[0].store_ref, "hc-42");
+    assert_eq!(state.writes.len(), 1, "nothing new to send");
 }

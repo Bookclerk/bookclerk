@@ -121,6 +121,10 @@ stored_enum! {
         OpenLibraryEdition => "openlibrary_edition",
         /// OpenLibrary work id (`OL…W`); names a work.
         OpenLibraryWork => "openlibrary_work",
+        /// Hardcover book id (decimal); names a work.
+        HardcoverBook => "hardcover_book",
+        /// Hardcover edition id (decimal); a strong edition identifier.
+        HardcoverEdition => "hardcover_edition",
     }
 }
 
@@ -208,8 +212,10 @@ impl IdentifierScheme {
     #[must_use]
     pub const fn level(self) -> Level {
         match self {
-            Self::Isbn | Self::Asin | Self::OpenLibraryEdition => Level::Edition,
-            Self::OpenLibraryWork => Level::Work,
+            Self::Isbn | Self::Asin | Self::OpenLibraryEdition | Self::HardcoverEdition => {
+                Level::Edition
+            }
+            Self::OpenLibraryWork | Self::HardcoverBook => Level::Work,
         }
     }
 
@@ -220,7 +226,11 @@ impl IdentifierScheme {
     pub const fn strength(self) -> Strength {
         match self {
             Self::Isbn => Strength::Weak,
-            Self::Asin | Self::OpenLibraryEdition | Self::OpenLibraryWork => Strength::Strong,
+            Self::Asin
+            | Self::OpenLibraryEdition
+            | Self::OpenLibraryWork
+            | Self::HardcoverBook
+            | Self::HardcoverEdition => Strength::Strong,
         }
     }
 
@@ -229,7 +239,11 @@ impl IdentifierScheme {
     pub const fn marketplace_scoped(self) -> bool {
         match self {
             Self::Asin => true,
-            Self::Isbn | Self::OpenLibraryEdition | Self::OpenLibraryWork => false,
+            Self::Isbn
+            | Self::OpenLibraryEdition
+            | Self::OpenLibraryWork
+            | Self::HardcoverBook
+            | Self::HardcoverEdition => false,
         }
     }
 }

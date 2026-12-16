@@ -63,6 +63,11 @@ const maxPersonalStateBatch :UInt32 = 50;
 const maxReviewTitleBytes :UInt32 = 256;
 # Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`).
 const maxReviewTextBytes :UInt32 = 8192;
+# Maximum identifiers on one `PersonalTitleRef`.
+const maxPersonalTitleIdentifiers :UInt32 = 16;
+# Maximum bytes of a store's own reference for a title
+# (`PersonalStateEntry.storeRef`, `PersonalTitleRef.storeRef`).
+const maxPersonalStoreRefBytes :UInt32 = 256;
 # Maximum bytes of refreshed credentials a storefront hands back
 # (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
 # `QualityOffersResult.refreshedCredentials`,
@@ -2526,6 +2531,77 @@ struct CatalogCapabilities {
   # The parts of a patron's own state `writePersonalState` saves on the
   # store. All false (the default) means the host never sends changes.
   personalWrites @10 :PersonalFields;
+  # How the host names the titles it asks about: by the product ids the
+  # account's scan listed (the default), or, for a store that keeps a
+  # patron's shelves without selling them, by the identifiers of the
+  # patron's titles in the library (`ReadPersonalStateParams.titles`).
+  personalMatch @11 :PersonalMatch;
+  # The scale the store rates on. The host keeps a patron's own rating in
+  # half stars and converts at the boundary
+  # (`docs/adr/store-personal-state.md`). The default is whole stars.
+  ratingScale @12 :RatingScale;
+}
+
+# How `readPersonalState` and `writePersonalState` name titles.
+enum PersonalMatch {
+  # By the store product ids the account's scan listed.
+  products @0;
+  # By the identifiers of the patron's titles in the library: the store
+  # holds no products for the account (a reading tracker such as
+  # Hardcover) and finds each title by ISBN, ASIN or its own id.
+  identifiers @1;
+}
+
+# What kind of scale a store rates titles on.
+enum RatingScaleKind {
+  # Whole stars, 1 to 5 (`PersonalStateEntry.ratingOverall`).
+  wholeStars @0;
+  # Half stars: `PersonalStateEntry.ratingSteps` 1 to 10 is 0.5 to 5 stars.
+  halfStars @1;
+  # Points: `ratingSteps` 1 to `RatingScale.steps` (2 to 100).
+  points @2;
+  # Thumbs: `ratingSteps` 1 is a thumb down and `RatingScale.steps` (2 or
+  # 3) a thumb up; 2 of 3 is neutral.
+  thumbs @3;
+}
+
+# The scale a store rates titles on.
+struct RatingScale {
+  # The kind of scale.
+  kind @0 :RatingScaleKind;
+  # The scale's top step for `points` (2 to 100) and `thumbs` (2 or 3);
+  # ignored for stars.
+  steps @1 :UInt32;
+}
+
+# Where the account holder is with a title on a store that tracks reading.
+enum ReadingStatus {
+  # The store did not say, or the field was not asked for.
+  unknown @0;
+  # The title is on no shelf (never shelved, or taken off).
+  none @1;
+  # Wants to read it.
+  wantToRead @2;
+  # Reading or listening now.
+  reading @3;
+  # Read it.
+  read @4;
+  # Stopped without finishing.
+  didNotFinish @5;
+}
+
+# One title the host asks a store about by its identifiers
+# (`PersonalMatch.identifiers`).
+struct PersonalTitleRef {
+  # The host's key for the title (its work id); entries answer with it as
+  # `PersonalStateEntry.productId`.
+  productId @0 :Text;
+  # The title's identifiers in the library (ISBN, ASIN, the store's own
+  # schemes); at most `maxPersonalTitleIdentifiers`.
+  identifiers @1 :List(Identifier);
+  # The store's own reference for the title, as an earlier entry's
+  # `storeRef` gave it; empty before the store first matched it.
+  storeRef @2 :Text;
 }
 
 # Portal Accounts connect mode for storefronts.
@@ -3009,6 +3085,10 @@ enum IdentifierScheme {
   openLibraryEdition @2;
   # OpenLibrary work id (`OL…W`); names the work, not an edition.
   openLibraryWork @3;
+  # Hardcover book id (decimal); names the work, not an edition.
+  hardcoverBook @4;
+  # Hardcover edition id (decimal); strong.
+  hardcoverEdition @5;
 }
 
 # One external identifier a storefront or metadata provider reports.
@@ -5995,6 +6075,10 @@ struct PersonalFields {
   ratings @2 :Bool;
   # Review title and text.
   review @3 :Bool;
+  # Reading status (want to read, reading, read, did not finish).
+  readingStatus @4 :Bool;
+  # The dates the account holder started and finished the title.
+  readingDates @5 :Bool;
 }
 
 # Whether the account holder marked a title finished on the store.
@@ -6026,6 +6110,10 @@ struct ReadPersonalStateParams {
   cursor @4 :Text;
   # The fields the host wants; the guest may leave the rest unknown.
   fields @5 :PersonalFields;
+  # For a store matched by identifiers (`PersonalMatch.identifiers`): the
+  # titles in `productIds`, in the same order, with their identifiers.
+  # Empty for a store matched by product id.
+  titles @6 :List(PersonalTitleRef);
 }
 
 # One title's own state for the account holder on the store. Every change
@@ -6062,6 +6150,26 @@ struct PersonalStateEntry {
   reviewText @11 :Text $optional;
   # When the review last changed.
   reviewChangedAtUnixMs @12 :UInt64 $optional;
+  # Overall rating in the store's declared `RatingScale` steps, for a store
+  # whose scale is not whole stars (those use `ratingOverall`); 0 means
+  # unrated. Shares `ratingsChangedAtUnixMs`.
+  ratingSteps @13 :UInt32 $optional;
+  # Reading status.
+  readingStatus @14 :ReadingStatus;
+  # When the reading status last changed.
+  readingStatusChangedAtUnixMs @15 :UInt64 $optional;
+  # The day the account holder started the title, `YYYY-MM-DD`; absent
+  # when not set.
+  startedOn @16 :Text $optional;
+  # The day the account holder finished the title, `YYYY-MM-DD`; absent
+  # when not set.
+  finishedOn @17 :Text $optional;
+  # When either date last changed.
+  readingDatesChangedAtUnixMs @18 :UInt64 $optional;
+  # The store's own reference for the title (for example its book id), for
+  # a store matched by identifiers: the host sends it back in
+  # `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`.
+  storeRef @19 :Text $optional;
 }
 
 # Success payload of `ContentSource.readPersonalState`.

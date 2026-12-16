@@ -229,6 +229,7 @@ async fn bookmarks_follows_ratings_and_exclusions_cross_under_every_profile() {
                     rating_performance: FieldEdit::Keep,
                     rating_story: FieldEdit::Keep,
                     tags: FieldEdit::Set("cozy reread".into()),
+                    ..UserStateEdit::default()
                 },
             )
             .await
@@ -458,6 +459,7 @@ async fn follows_and_their_removal_cross_under_every_profile() {
                     rating_performance: FieldEdit::Clear,
                     rating_story: FieldEdit::Clear,
                     tags: FieldEdit::Clear,
+                    ..UserStateEdit::default()
                 },
             )
             .await
@@ -1165,6 +1167,7 @@ async fn an_imported_finish_keeps_the_ratings_that_came_with_it() {
                 rating_performance: FieldEdit::Keep,
                 rating_story: FieldEdit::Keep,
                 tags: FieldEdit::Set("cozy".into()),
+                ..UserStateEdit::default()
             },
         )
         .await

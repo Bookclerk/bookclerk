@@ -305,6 +305,12 @@ pub struct UserStateEdit {
     pub rating_story: FieldEdit<f64>,
     /// Tags, whitespace-separated.
     pub tags: FieldEdit<String>,
+    /// Reading status; clearing takes the work off every shelf.
+    pub reading_status: FieldEdit<crate::models::ReadingShelf>,
+    /// The day the person started the work, `YYYY-MM-DD`.
+    pub started_on: FieldEdit<String>,
+    /// The day the person finished the work, `YYYY-MM-DD`.
+    pub finished_on: FieldEdit<String>,
 }
 
 /// When the fields an edit writes changed, when that is not the write's
@@ -315,6 +321,10 @@ pub(crate) struct FieldTimes<'a> {
     pub(crate) finished: &'a str,
     /// The ratings' change time (RFC 3339).
     pub(crate) ratings: &'a str,
+    /// The reading status's change time (RFC 3339).
+    pub(crate) status: &'a str,
+    /// The reading dates' change time (RFC 3339).
+    pub(crate) dates: &'a str,
 }
 
 /// The two statements that apply `edit` to one user's state for one work,
@@ -342,13 +352,28 @@ fn user_title_state_edit(
     let (tags_set, tags) = edit
         .tags
         .binds(|v: &String| batch::text(v), DbValue::Null(DbType::Text));
+    let text = |v: &String| batch::text(v);
+    let null_text = || DbValue::Null(DbType::Text);
+    let (status_set, status) = edit
+        .reading_status
+        .binds(|v| batch::text(v.as_str()), null_text());
+    let (started_set, started) = edit.started_on.binds(text, null_text());
+    let (finished_on_set, finished_on) = edit.finished_on.binds(text, null_text());
     let finished = batch::int_opt(edit.is_finished.map(i64::from));
     // Each field's own change time, so a write of one field never dates
     // another (the store sync orders conflicting changes by them).
     let times = times.unwrap_or(FieldTimes {
         finished: now,
         ratings: now,
+        status: now,
+        dates: now,
     });
+    let status_at = batch::text_opt(
+        (!matches!(edit.reading_status, FieldEdit::Keep)).then_some(times.status),
+    );
+    let dated = !matches!(edit.started_on, FieldEdit::Keep)
+        || !matches!(edit.finished_on, FieldEdit::Keep);
+    let dates_at = batch::text_opt(dated.then_some(times.dates));
     let finished_at = batch::text_opt(edit.is_finished.is_some().then_some(times.finished));
     let rated = !matches!(edit.rating_overall, FieldEdit::Keep)
         || !matches!(edit.rating_performance, FieldEdit::Keep)
@@ -362,8 +387,13 @@ fn user_title_state_edit(
              rating_performance = CASE WHEN ? = 1 THEN ? ELSE rating_performance END, \
              rating_story = CASE WHEN ? = 1 THEN ? ELSE rating_story END, \
              tags = CASE WHEN ? = 1 THEN ? ELSE tags END, \
+             reading_status = CASE WHEN ? = 1 THEN ? ELSE reading_status END, \
+             started_on = CASE WHEN ? = 1 THEN ? ELSE started_on END, \
+             finished_on = CASE WHEN ? = 1 THEN ? ELSE finished_on END, \
              finished_changed_at = COALESCE(?, finished_changed_at), \
              ratings_changed_at = COALESCE(?, ratings_changed_at), \
+             reading_status_changed_at = COALESCE(?, reading_status_changed_at), \
+             reading_dates_changed_at = COALESCE(?, reading_dates_changed_at), \
              updated_at = ? \
              WHERE user_id = ? AND work_id = ?",
             vec![
@@ -376,8 +406,16 @@ fn user_title_state_edit(
                 story.clone(),
                 tags_set,
                 tags.clone(),
+                status_set,
+                status.clone(),
+                started_set,
+                started.clone(),
+                finished_on_set,
+                finished_on.clone(),
                 finished_at.clone(),
                 ratings_at.clone(),
+                status_at.clone(),
+                dates_at.clone(),
                 batch::text(now),
                 batch::int(user_id),
                 batch::text(work_id),
@@ -386,8 +424,9 @@ fn user_title_state_edit(
         batch::exec(
             "INSERT OR IGNORE INTO user_title_state \
              (user_id, work_id, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, finished_changed_at, ratings_changed_at, updated_at) \
-             SELECT ?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?, ?, ? \
+              tags, reading_status, started_on, finished_on, finished_changed_at, \
+              ratings_changed_at, reading_status_changed_at, reading_dates_changed_at, updated_at) \
+             SELECT ?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? \
              WHERE EXISTS (SELECT 1 FROM works WHERE id = ?)",
             vec![
                 batch::int(user_id),
@@ -397,8 +436,13 @@ fn user_title_state_edit(
                 performance,
                 story,
                 tags,
+                status,
+                started,
+                finished_on,
                 finished_at,
                 ratings_at,
+                status_at,
+                dates_at,
                 batch::text(now),
                 batch::text(work_id),
             ],
@@ -521,6 +565,12 @@ pub(super) fn map_state(m: user_title_state::Model) -> UserTitleState {
         rating_performance: m.rating_performance,
         rating_story: m.rating_story,
         tags: m.tags,
+        reading_status: m
+            .reading_status
+            .as_deref()
+            .and_then(crate::models::ReadingShelf::parse),
+        started_on: m.started_on,
+        finished_on: m.finished_on,
         updated_at: parse_dt(&m.updated_at),
     }
 }

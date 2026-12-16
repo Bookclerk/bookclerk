@@ -92,7 +92,7 @@ impl IdentifierKey {
 ///
 /// ASINs are upper-cased. ISBNs lose hyphens, spaces and Unicode dashes,
 /// are upper-cased (`x` check digit), and a valid ISBN-10 becomes its
-/// ISBN-13. OpenLibrary ids are kept as given.
+/// ISBN-13. OpenLibrary and Hardcover ids are kept as given.
 ///
 /// # Arguments
 ///
@@ -111,9 +111,10 @@ pub fn normalize_identifier(scheme: IdentifierScheme, raw: &str) -> Option<Strin
     let normalised = match scheme {
         IdentifierScheme::Asin => value.to_ascii_uppercase(),
         IdentifierScheme::Isbn => normalize_isbn(value),
-        IdentifierScheme::OpenLibraryEdition | IdentifierScheme::OpenLibraryWork => {
-            value.to_string()
-        }
+        IdentifierScheme::OpenLibraryEdition
+        | IdentifierScheme::OpenLibraryWork
+        | IdentifierScheme::HardcoverBook
+        | IdentifierScheme::HardcoverEdition => value.to_string(),
     };
     (!normalised.is_empty()).then_some(normalised)
 }

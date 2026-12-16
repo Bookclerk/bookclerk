@@ -12,11 +12,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use bookclerk_library::{
-    plan_title, LibraryStore, PersonalBaseline, PersonalSyncRun, PersonalSyncTarget, PersonalTitle,
-    PulledFields, SourceScope, TitlePlan,
+    plan_title_on, LibraryStore, PersonalBaseline, PersonalSyncRun, PersonalSyncTarget,
+    PersonalTitle, PulledFields, SourceScope, StoreTerms, TitlePlan,
 };
 use bookclerk_plugin_abi::{
-    PersonalStateChange, PersonalStateEntry, PersonalWriteStatus, MAX_PERSONAL_STATE_BATCH,
+    any_personal_field, PersonalMatch, PersonalStateChange, PersonalStateEntry, PersonalTitleRef,
+    PersonalWriteStatus, MAX_PERSONAL_STATE_BATCH,
 };
 
 use crate::{ContentSource, PersonalStateQuery, Result, SourceError};
@@ -266,10 +267,20 @@ async fn sync_account(
 ) -> Result<PersonalSyncSummary> {
     let support = source.personal_state_support();
     let plugin_key = source.plugin_key();
-    let titles = library
-        .personal_sync_titles(plugin_key, account_id, user_id, work_id)
-        .await
-        .map_err(library_error)?;
+    // A store matched by product ids syncs the titles the account holds; a
+    // store matched by identifiers (a reading tracker) syncs every work
+    // the patron has state for or holds, by the work's identifiers.
+    let by_identifiers = support.matching == PersonalMatch::Identifiers;
+    let titles = if by_identifiers {
+        library
+            .personal_sync_patron_titles(plugin_key, account_id, user_id, work_id)
+            .await
+    } else {
+        library
+            .personal_sync_titles(plugin_key, account_id, user_id, work_id)
+            .await
+    }
+    .map_err(library_error)?;
     let mut summary = PersonalSyncSummary {
         titles: titles.len(),
         ..PersonalSyncSummary::default()
@@ -281,6 +292,7 @@ async fn sync_account(
         &titles,
         sync_token,
         support.reads.clone(),
+        by_identifiers,
         run,
     )
     .await?;
@@ -290,17 +302,26 @@ async fn sync_account(
         .ok()
         .and_then(|d| u64::try_from(d.as_millis()).ok())
         .unwrap_or(0);
+    let terms = StoreTerms {
+        reads: support.reads.clone(),
+        writes: support.writes.clone(),
+        scale: support.rating_scale,
+    };
     let mut plans: Vec<(&PersonalTitle, TitlePlan)> = Vec::with_capacity(titles.len());
     for title in &titles {
-        let plan = plan_title(
+        let mut plan = plan_title_on(
             &title.product_id,
             &title.local,
             remote.get(&title.product_id),
             title.baseline.as_ref(),
-            support.reads.clone(),
-            support.writes.clone(),
+            &terms,
             now_ms,
         );
+        // A store matched by identifiers can only write a title it has
+        // matched: one it gave a reference for.
+        if by_identifiers && plan.baseline.store_ref.is_none() {
+            plan.push = None;
+        }
         plans.push((title, plan));
     }
     if !still_on(library, plugin_key, account_id, user_id).await? {
@@ -405,8 +426,7 @@ async fn sync_account(
 
 /// True when `change` still carries a field to save.
 fn has_fields(change: &PersonalStateChange) -> bool {
-    let fields = &change.fields;
-    fields.position || fields.finished || fields.ratings || fields.review
+    any_personal_field(&change.fields)
 }
 
 /// Takes the review out of each change in `part` whose patron no longer
@@ -469,6 +489,14 @@ fn keep_unwritten(plan: &mut TitlePlan, old: Option<&PersonalBaseline>, written:
         plan.baseline.review.clone_from(&old.review);
         plan.pushed.review.clone_from(&old.review);
     }
+    if pull.status.is_some() && !written.status {
+        plan.baseline.status.clone_from(&old.status);
+        plan.pushed.status.clone_from(&old.status);
+    }
+    if pull.dates.is_some() && !written.dates {
+        plan.baseline.dates.clone_from(&old.dates);
+        plan.pushed.dates.clone_from(&old.dates);
+    }
 }
 
 /// The store's entries for `titles`, by product id, read in batches.
@@ -479,11 +507,11 @@ async fn read_remote(
     titles: &[PersonalTitle],
     sync_token: String,
     fields: bookclerk_plugin_abi::PersonalFields,
+    by_identifiers: bool,
     run: &mut PersonalSyncRun,
 ) -> Result<HashMap<String, PersonalStateEntry>> {
     let mut remote: HashMap<String, PersonalStateEntry> = HashMap::new();
-    let reads_any = fields.position || fields.finished || fields.ratings || fields.review;
-    if !reads_any {
+    if !any_personal_field(&fields) {
         return Ok(remote);
     }
     // The store's new token is kept only once every page has been read: a
@@ -495,6 +523,21 @@ async fn read_remote(
             sync_token: sync_token.clone(),
             cursor: String::new(),
             fields: fields.clone(),
+            titles: if by_identifiers {
+                part.iter()
+                    .map(|t| PersonalTitleRef {
+                        product_id: t.product_id.clone(),
+                        identifiers: t.identifiers.clone(),
+                        store_ref: t
+                            .baseline
+                            .as_ref()
+                            .and_then(|b| b.store_ref.clone())
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
         };
         let mut pages = 0;
         loop {

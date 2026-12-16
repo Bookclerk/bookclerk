@@ -6,9 +6,12 @@
 //! store.
 
 use bookclerk_plugin_abi::{
-    FinishedState, PersonalFields, PersonalStateChange, PersonalStateEntry,
+    FinishedState, PersonalFields, PersonalStateChange, PersonalStateEntry, RatingScale,
+    RatingScaleKind, ReadingStatus,
 };
 use serde::{Deserialize, Serialize};
+
+use crate::models::ReadingShelf;
 
 /// One side's value of a field and when it last changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,7 +134,11 @@ pub fn timelines_match(store_runtime_ms: Option<u64>, edition_runtime_ms: Option
     }
 }
 
-/// A patron's three ratings of one title, whole stars 1 to 5 each.
+/// A patron's three ratings of one title, each counted in the steps of a
+/// scale: half stars (1 to 10) on Bookclerk's side ([`LocalPersonal`],
+/// [`PersonalPull`]), and the store's declared [`RatingScale`] in a
+/// [`PersonalBaseline`], so a value rounded for the store compares equal to
+/// the store's echo of it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ratings {
     /// Overall rating, when given.
@@ -153,30 +160,252 @@ impl Ratings {
             .then_some(self)
     }
 
-    /// Whole stars from a stored rating (0 to 5, possibly fractional, from
-    /// another library): `None` below half a star.
+    /// Half stars (1 to 10) from a stored rating in stars (0 to 5,
+    /// possibly fractional): rounded to the nearest half star, `None` below
+    /// a quarter star.
     #[must_use]
-    pub fn stars(stored: Option<f64>) -> Option<u32> {
+    pub fn halves(stored: Option<f64>) -> Option<u32> {
         let stored = stored?;
-        if !stored.is_finite() || stored < 0.5 {
+        if !stored.is_finite() || stored < 0.25 {
             return None;
         }
-        let rounded = stored.round().min(f64::from(MAX_STARS));
-        // In 1..=5 after the checks above, so the conversion is exact.
+        let rounded = (stored * 2.0).round().min(f64::from(MAX_HALVES));
+        // In 1..=10 after the checks above, so the conversion is exact.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         Some(rounded as u32)
     }
 
-    /// A store rating as whole stars: 0 (unrated) and values past 5 are
-    /// `None` (validation already refused values past 5).
+    /// A rating in stars, as stored, from half stars.
     #[must_use]
-    pub fn from_store(value: Option<u32>) -> Option<u32> {
-        value.filter(|stars| (1..=MAX_STARS).contains(stars))
+    pub fn stars(halves: u32) -> f64 {
+        f64::from(halves) / 2.0
     }
 }
 
-/// The most stars a rating has.
-const MAX_STARS: u32 = 5;
+/// The most half stars a rating has.
+const MAX_HALVES: u32 = 10;
+
+/// A store's rating scale with its top step resolved, and the conversions
+/// between it and Bookclerk's half stars
+/// (`docs/adr/store-personal-state.md`, "Rating scales").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scale {
+    /// The kind of scale.
+    kind: RatingScaleKind,
+    /// Its top step: 5 for whole stars, 10 for half stars, 2 to 100 for
+    /// points, 2 or 3 for thumbs.
+    top: u32,
+}
+
+impl Scale {
+    /// The scale a store declared; a top step out of range falls back to
+    /// the nearest one allowed (points 2 to 100, thumbs 2 or 3).
+    #[must_use]
+    pub fn of(declared: &RatingScale) -> Self {
+        let top = match declared.kind {
+            RatingScaleKind::WholeStars => 5,
+            RatingScaleKind::HalfStars => MAX_HALVES,
+            RatingScaleKind::Points => declared.steps.clamp(2, 100),
+            RatingScaleKind::Thumbs => {
+                if declared.steps >= 3 {
+                    3
+                } else {
+                    2
+                }
+            }
+        };
+        Self {
+            kind: declared.kind,
+            top,
+        }
+    }
+
+    /// Whether the store rates performance and story apart from overall
+    /// (whole-star stores only).
+    #[must_use]
+    pub fn has_dimensions(self) -> bool {
+        self.kind == RatingScaleKind::WholeStars
+    }
+
+    /// A Bookclerk rating, in half stars, as the store's step.
+    ///
+    /// Stars round half up (3.5 is 4 whole stars); points scale linearly;
+    /// thumbs are up from 4 stars, down at 2 stars or less, and in between
+    /// neutral on three thumbs or no rating on two.
+    #[must_use]
+    pub fn to_store(self, halves: u32) -> Option<u32> {
+        let halves = halves.clamp(1, MAX_HALVES);
+        match self.kind {
+            RatingScaleKind::WholeStars => Some(halves.div_ceil(2)),
+            RatingScaleKind::HalfStars => Some(halves),
+            RatingScaleKind::Points => Some(((halves * self.top + 5) / 10).max(1)),
+            RatingScaleKind::Thumbs => {
+                if halves >= THUMB_UP_HALVES {
+                    Some(self.top)
+                } else if halves <= THUMB_DOWN_HALVES {
+                    Some(1)
+                } else if self.top == 3 {
+                    Some(2)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// A store step as Bookclerk half stars: `None` for 0 (unrated) or a
+    /// step past the top.
+    ///
+    /// A thumb up is 4 stars, neutral 3 and down 2; points scale linearly
+    /// to the nearest half star.
+    #[must_use]
+    pub fn to_local(self, step: u32) -> Option<u32> {
+        if step == 0 || step > self.top {
+            return None;
+        }
+        Some(match self.kind {
+            RatingScaleKind::WholeStars => step * 2,
+            RatingScaleKind::HalfStars => step,
+            RatingScaleKind::Points => ((step * 10 + self.top / 2) / self.top).clamp(1, MAX_HALVES),
+            RatingScaleKind::Thumbs => {
+                if step == self.top {
+                    THUMB_UP_HALVES
+                } else if step == 1 {
+                    THUMB_DOWN_HALVES
+                } else {
+                    THUMB_NEUTRAL_HALVES
+                }
+            }
+        })
+    }
+
+    /// Bookclerk's ratings, in half stars, on the store's scale: performance
+    /// and story only on a whole-star store.
+    fn ratings_to_store(self, local: Option<&Ratings>) -> Option<Ratings> {
+        let local = local?;
+        let dimension = |v: Option<u32>| {
+            if self.has_dimensions() {
+                v.and_then(|h| self.to_store(h))
+            } else {
+                None
+            }
+        };
+        Ratings {
+            overall: local.overall.and_then(|h| self.to_store(h)),
+            performance: dimension(local.performance),
+            story: dimension(local.story),
+        }
+        .into_value()
+    }
+
+    /// The store's ratings, in its steps, as Bookclerk half stars.
+    fn ratings_to_local(self, store: &Ratings) -> Option<Ratings> {
+        Ratings {
+            overall: store.overall.and_then(|s| self.to_local(s)),
+            performance: store.performance.and_then(|s| self.to_local(s)),
+            story: store.story.and_then(|s| self.to_local(s)),
+        }
+        .into_value()
+    }
+
+    /// The ratings a store entry reports, in the store's steps: overall from
+    /// `ratingOverall` on a whole-star store and from `ratingSteps` on any
+    /// other, performance and story from a whole-star store only. A step
+    /// past the top is unrated.
+    fn ratings_of(self, entry: &PersonalStateEntry) -> Ratings {
+        let step = |v: Option<u32>| v.filter(|s| (1..=self.top).contains(s));
+        if self.has_dimensions() {
+            Ratings {
+                overall: step(entry.rating_overall),
+                performance: step(entry.rating_performance),
+                story: step(entry.rating_story),
+            }
+        } else {
+            Ratings {
+                overall: step(entry.rating_steps),
+                performance: None,
+                story: None,
+            }
+        }
+    }
+
+    /// Writes `ratings`, in the store's steps, onto a push entry; 0 clears.
+    fn write(self, ratings: Option<&Ratings>, entry: &mut PersonalStateEntry) {
+        let ratings = ratings.cloned().unwrap_or_default();
+        if self.has_dimensions() {
+            entry.rating_overall = Some(ratings.overall.unwrap_or(0));
+            entry.rating_performance = Some(ratings.performance.unwrap_or(0));
+            entry.rating_story = Some(ratings.story.unwrap_or(0));
+        } else {
+            entry.rating_steps = Some(ratings.overall.unwrap_or(0));
+        }
+    }
+}
+
+/// Half stars from which a rating is a thumb up (4 stars).
+const THUMB_UP_HALVES: u32 = 8;
+
+/// Half stars a neutral thumb reads as (3 stars).
+const THUMB_NEUTRAL_HALVES: u32 = 6;
+
+/// Half stars up to which a rating is a thumb down (2 stars).
+const THUMB_DOWN_HALVES: u32 = 4;
+
+/// The days a patron started and finished a title, `YYYY-MM-DD` each.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadingDates {
+    /// The day they started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_on: Option<String>,
+    /// The day they finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_on: Option<String>,
+}
+
+impl ReadingDates {
+    /// The dates as a field value: `None` when neither is set.
+    #[must_use]
+    pub fn into_value(self) -> Option<Self> {
+        (self.started_on.is_some() || self.finished_on.is_some()).then_some(self)
+    }
+}
+
+/// The store's reading status as a field value: `None` when the store did
+/// not report one, `Some(None)` when the title is on no shelf there.
+fn shelf_of(status: ReadingStatus) -> Option<Option<ReadingShelf>> {
+    match status {
+        ReadingStatus::Unknown => None,
+        ReadingStatus::None => Some(None),
+        ReadingStatus::WantToRead => Some(Some(ReadingShelf::WantToRead)),
+        ReadingStatus::Reading => Some(Some(ReadingShelf::Reading)),
+        ReadingStatus::Read => Some(Some(ReadingShelf::Read)),
+        ReadingStatus::DidNotFinish => Some(Some(ReadingShelf::DidNotFinish)),
+    }
+}
+
+/// The wire status for a Bookclerk shelf; `None` (no shelf) is
+/// [`ReadingStatus::None`].
+fn status_of(shelf: Option<ReadingShelf>) -> ReadingStatus {
+    match shelf {
+        None => ReadingStatus::None,
+        Some(ReadingShelf::WantToRead) => ReadingStatus::WantToRead,
+        Some(ReadingShelf::Reading) => ReadingStatus::Reading,
+        Some(ReadingShelf::Read) => ReadingStatus::Read,
+        Some(ReadingShelf::DidNotFinish) => ReadingStatus::DidNotFinish,
+    }
+}
+
+/// What a store declares for a patron's state: the fields it reads and
+/// writes and the scale it rates on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StoreTerms {
+    /// The fields the store reads.
+    pub reads: PersonalFields,
+    /// The fields the store writes.
+    pub writes: PersonalFields,
+    /// The store's rating scale.
+    pub scale: RatingScale,
+}
 
 /// A patron's review of one title.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +420,7 @@ pub struct Review {
 /// The value both sides last agreed on for one field; absent from a
 /// [`PersonalBaseline`] until that field first synced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(bound(deserialize = "T: Deserialize<'de>"))]
 pub struct Agreed<T> {
     /// The agreed value; `None` means both held none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,6 +443,16 @@ pub struct PersonalBaseline {
     /// The review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Agreed<Review>>,
+    /// The reading status.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Agreed<ReadingShelf>>,
+    /// The reading dates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dates: Option<Agreed<ReadingDates>>,
+    /// The store's own reference for the title, for a store matched by
+    /// identifiers: the last one it reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_ref: Option<String>,
 }
 
 /// Bookclerk's side of one title for one patron.
@@ -223,10 +463,14 @@ pub struct LocalPersonal {
     pub position: Observed<u64>,
     /// `Some(true)` when the patron finished the work, else `None`.
     pub finished: Observed<bool>,
-    /// The patron's ratings of the work.
+    /// The patron's ratings of the work, in half stars.
     pub ratings: Observed<Ratings>,
     /// The patron's review of the work.
     pub review: Observed<Review>,
+    /// The patron's reading status for the work.
+    pub status: Observed<ReadingShelf>,
+    /// The days the patron started and finished the work.
+    pub dates: Observed<ReadingDates>,
     /// True when the patron ticked "Also post on the store" for the review.
     pub post_review: bool,
     /// The edition's runtime, milliseconds, when known.
@@ -241,10 +485,14 @@ pub struct PersonalPull {
     pub position: Option<u64>,
     /// A new finished flag.
     pub finished: Option<bool>,
-    /// New ratings (`Some(None)` clears them).
+    /// New ratings in half stars (`Some(None)` clears them).
     pub ratings: Option<Option<Ratings>>,
     /// A new review (`Some(None)` removes it).
     pub review: Option<Option<Review>>,
+    /// A new reading status (`Some(None)` takes the work off every shelf).
+    pub status: Option<Option<ReadingShelf>>,
+    /// New reading dates (`Some(None)` clears both).
+    pub dates: Option<Option<ReadingDates>>,
     /// When the store changed each pulled field, unix milliseconds (UTC),
     /// clamped to the host's clock; 0 where the store gave no time. Stored
     /// as the field's change time, so a pulled value keeps its place in
@@ -265,6 +513,10 @@ pub struct PulledTimes {
     pub ratings: u64,
     /// The review's change time.
     pub review: u64,
+    /// The reading status's change time.
+    pub status: u64,
+    /// The reading dates' change time.
+    pub dates: u64,
 }
 
 impl PersonalPull {
@@ -275,6 +527,8 @@ impl PersonalPull {
             && self.finished.is_none()
             && self.ratings.is_none()
             && self.review.is_none()
+            && self.status.is_none()
+            && self.dates.is_none()
     }
 }
 
@@ -294,16 +548,7 @@ pub struct TitlePlan {
     pub pushed: PersonalBaseline,
 }
 
-/// Merges one title's four fields.
-///
-/// A field the store does not declare for reading is merged as not
-/// reported, and a push of a field it does not declare for writing is
-/// dropped. A position syncs only between timelines that match
-/// (`timelines_match`), and only when the store reported one: Bookclerk
-/// never pushes a position the store has not confirmed is the same
-/// recording. A review is pushed only when the patron ticked "Also post on
-/// the store", and a store that reports no position or no review never
-/// clears Bookclerk's.
+/// Merges one title on a whole-star store; see [`plan_title_on`].
 ///
 /// # Arguments
 ///
@@ -328,6 +573,56 @@ pub fn plan_title(
     writes: PersonalFields,
     now_ms: u64,
 ) -> TitlePlan {
+    let terms = StoreTerms {
+        reads,
+        writes,
+        scale: RatingScale::default(),
+    };
+    plan_title_on(product_id, local, remote, baseline, &terms, now_ms)
+}
+
+/// Merges one title's fields.
+///
+/// A field the store does not declare for reading is merged as not
+/// reported, and a push of a field it does not declare for writing is
+/// dropped. A position syncs only between timelines that match
+/// (`timelines_match`), and only when the store reported one: Bookclerk
+/// never pushes a position the store has not confirmed is the same
+/// recording. A review is pushed only when the patron ticked "Also post on
+/// the store", and a store that reports no position or no review never
+/// clears Bookclerk's.
+///
+/// Ratings merge on the store's scale: Bookclerk's half stars are rounded
+/// to the store's step first, so a store value replaces Bookclerk's only
+/// when it falls in a different step, and the baseline keeps the step sent
+/// so the store's echo of a rounded rating is no change. On a store
+/// without performance and story ratings, a pull keeps Bookclerk's.
+///
+/// # Arguments
+///
+/// * `product_id` - The store's product id of the title.
+/// * `local` - Bookclerk's side.
+/// * `remote` - The store's entry, when it reported the title.
+/// * `baseline` - The last agreed values, before the first sync `None`.
+/// * `terms` - The fields the store reads and writes, and its scale.
+/// * `now_ms` - The host's time, to clamp store change times.
+///
+/// # Returns
+///
+/// The plan for this title.
+#[must_use]
+#[allow(clippy::too_many_lines)] // One section per field, in wire order.
+pub fn plan_title_on(
+    product_id: &str,
+    local: &LocalPersonal,
+    remote: Option<&PersonalStateEntry>,
+    baseline: Option<&PersonalBaseline>,
+    terms: &StoreTerms,
+    now_ms: u64,
+) -> TitlePlan {
+    let reads = &terms.reads;
+    let writes = &terms.writes;
+    let scale = Scale::of(&terms.scale);
     let base = baseline.cloned().unwrap_or_default();
     let mut plan = TitlePlan {
         pull: PersonalPull::default(),
@@ -335,12 +630,20 @@ pub fn plan_title(
         baseline: base.clone(),
         pushed: PersonalBaseline::default(),
     };
+    // The store's own reference, as last reported.
+    if let Some(store_ref) = remote
+        .and_then(|r| r.store_ref.as_deref())
+        .filter(|r| !r.is_empty())
+    {
+        plan.baseline.store_ref = Some(store_ref.to_owned());
+    }
     // The values the push sends, laid over the post-pull baseline once the
     // merge is done, so settling a push keeps what this run pulled.
     let mut sent = PersonalBaseline::default();
     let at = |t: Option<u64>| clamp_store_time(t.unwrap_or(0), now_ms);
     let mut entry = PersonalStateEntry {
         product_id: product_id.to_owned(),
+        store_ref: plan.baseline.store_ref.clone(),
         ..PersonalStateEntry::default()
     };
     let mut fields = PersonalFields::default();
@@ -432,42 +735,50 @@ pub fn plan_title(
         Merge::Push(_) | Merge::Nothing => {}
     }
 
-    // Ratings.
+    // Ratings, merged in the store's steps.
     let remote_ratings = remote.filter(|_| reads.ratings).and_then(|r| {
         let reported = r.ratings_changed_at_unix_ms.is_some()
             || r.rating_overall.is_some()
             || r.rating_performance.is_some()
-            || r.rating_story.is_some();
+            || r.rating_story.is_some()
+            || r.rating_steps.is_some();
         if !reported {
             return None;
         }
         Some(Observed {
-            value: Ratings {
-                overall: Ratings::from_store(r.rating_overall),
-                performance: Ratings::from_store(r.rating_performance),
-                story: Ratings::from_store(r.rating_story),
-            }
-            .into_value(),
+            value: scale.ratings_of(r).into_value(),
             changed_at_ms: at(r.ratings_changed_at_unix_ms),
         })
     });
+    let local_ratings = Observed {
+        value: scale.ratings_to_store(local.ratings.value.as_ref()),
+        changed_at_ms: local.ratings.changed_at_ms,
+    };
     match merge_field(
-        &local.ratings,
+        &local_ratings,
         remote_ratings.as_ref(),
         base.ratings.as_ref().map(|a| &a.value),
     ) {
         Merge::Agreed(v) => plan.baseline.ratings = Some(Agreed { value: v }),
         Merge::Pull(v) => {
-            plan.pull.ratings = Some(v.clone());
+            let mut pulled = v.as_ref().and_then(|v| scale.ratings_to_local(v));
+            if !scale.has_dimensions() {
+                // The store rates overall only: keep Bookclerk's others.
+                let kept = local.ratings.value.clone().unwrap_or_default();
+                pulled = Ratings {
+                    overall: pulled.and_then(|p| p.overall),
+                    performance: kept.performance,
+                    story: kept.story,
+                }
+                .into_value();
+            }
+            plan.pull.ratings = Some(pulled);
             plan.pull.changed_at.ratings = remote_ratings.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.ratings = Some(Agreed { value: v });
         }
         Merge::Push(v) if writes.ratings => {
             fields.ratings = true;
-            let ratings = v.clone().unwrap_or_default();
-            entry.rating_overall = Some(ratings.overall.unwrap_or(0));
-            entry.rating_performance = Some(ratings.performance.unwrap_or(0));
-            entry.rating_story = Some(ratings.story.unwrap_or(0));
+            scale.write(v.as_ref(), &mut entry);
             entry.ratings_changed_at_unix_ms = Some(local.ratings.changed_at_ms);
             sent.ratings = Some(Agreed { value: v });
         }
@@ -520,7 +831,71 @@ pub fn plan_title(
         Merge::Push(_) | Merge::Nothing => {}
     }
 
-    if fields.position || fields.finished || fields.ratings || fields.review {
+    // Reading status.
+    let remote_status = remote.filter(|_| reads.reading_status).and_then(|r| {
+        Some(Observed {
+            value: shelf_of(r.reading_status)?,
+            changed_at_ms: at(r.reading_status_changed_at_unix_ms),
+        })
+    });
+    match merge_field(
+        &local.status,
+        remote_status.as_ref(),
+        base.status.as_ref().map(|a| &a.value),
+    ) {
+        Merge::Agreed(v) => plan.baseline.status = Some(Agreed { value: v }),
+        Merge::Pull(v) => {
+            plan.pull.status = Some(v);
+            plan.pull.changed_at.status = remote_status.as_ref().map_or(0, |r| r.changed_at_ms);
+            plan.baseline.status = Some(Agreed { value: v });
+        }
+        Merge::Push(v) if writes.reading_status => {
+            fields.reading_status = true;
+            entry.reading_status = status_of(v);
+            entry.reading_status_changed_at_unix_ms = Some(local.status.changed_at_ms);
+            sent.status = Some(Agreed { value: v });
+        }
+        Merge::Push(_) | Merge::Nothing => {}
+    }
+
+    // Reading dates: reported when the store gave either day or a change
+    // time; a push carries both days, an absent one cleared.
+    let remote_dates = remote.filter(|_| reads.reading_dates).and_then(|r| {
+        let dates = ReadingDates {
+            started_on: r.started_on.clone().filter(|d| !d.is_empty()),
+            finished_on: r.finished_on.clone().filter(|d| !d.is_empty()),
+        };
+        let reported = r.reading_dates_changed_at_unix_ms.is_some()
+            || dates.started_on.is_some()
+            || dates.finished_on.is_some();
+        reported.then(|| Observed {
+            value: dates.into_value(),
+            changed_at_ms: at(r.reading_dates_changed_at_unix_ms),
+        })
+    });
+    match merge_field(
+        &local.dates,
+        remote_dates.as_ref(),
+        base.dates.as_ref().map(|a| &a.value),
+    ) {
+        Merge::Agreed(v) => plan.baseline.dates = Some(Agreed { value: v }),
+        Merge::Pull(v) => {
+            plan.pull.dates = Some(v.clone());
+            plan.pull.changed_at.dates = remote_dates.as_ref().map_or(0, |r| r.changed_at_ms);
+            plan.baseline.dates = Some(Agreed { value: v });
+        }
+        Merge::Push(v) if writes.reading_dates => {
+            fields.reading_dates = true;
+            let dates = v.clone().unwrap_or_default();
+            entry.started_on = dates.started_on;
+            entry.finished_on = dates.finished_on;
+            entry.reading_dates_changed_at_unix_ms = Some(local.dates.changed_at_ms);
+            sent.dates = Some(Agreed { value: v });
+        }
+        Merge::Push(_) | Merge::Nothing => {}
+    }
+
+    if bookclerk_plugin_abi::any_personal_field(&fields) {
         plan.push = Some(PersonalStateChange { fields, entry });
     }
     plan.pushed = PersonalBaseline {
@@ -528,6 +903,9 @@ pub fn plan_title(
         finished: sent.finished.or_else(|| plan.baseline.finished.clone()),
         ratings: sent.ratings.or_else(|| plan.baseline.ratings.clone()),
         review: sent.review.or_else(|| plan.baseline.review.clone()),
+        status: sent.status.or_else(|| plan.baseline.status.clone()),
+        dates: sent.dates.or_else(|| plan.baseline.dates.clone()),
+        store_ref: plan.baseline.store_ref.clone(),
     };
     plan
 }
@@ -674,6 +1052,8 @@ mod tests {
         finished: true,
         ratings: true,
         review: true,
+        reading_status: true,
+        reading_dates: true,
     };
 
     /// An observed `value`, changed at `at`.
@@ -691,6 +1071,8 @@ mod tests {
             finished: seen(None, 0),
             ratings: seen(None, 0),
             review: seen(None, 0),
+            status: seen(None, 0),
+            dates: seen(None, 0),
             post_review: false,
             runtime_ms: Some(36_000_000),
         }
@@ -730,15 +1112,18 @@ mod tests {
                 finished: 0,
                 ratings: 70,
                 review: 1_000,
+                status: 0,
+                dates: 0,
             }
         );
         assert_eq!(
             plan.pull.ratings,
             Some(Some(Ratings {
-                overall: Some(4),
+                overall: Some(8),
                 performance: None,
                 story: None,
-            }))
+            })),
+            "four whole stars are eight half stars"
         );
         assert_eq!(
             plan.pull.review,
@@ -778,8 +1163,8 @@ mod tests {
         mine.finished = seen(Some(true), 2_000);
         mine.ratings = seen(
             Some(Ratings {
-                overall: Some(5),
-                performance: Some(4),
+                overall: Some(10),
+                performance: Some(8),
                 story: None,
             }),
             2_000,
@@ -790,7 +1175,7 @@ mod tests {
             }),
             finished: Some(Agreed { value: None }),
             ratings: Some(Agreed { value: None }),
-            review: None,
+            ..PersonalBaseline::default()
         };
         let mut remote = store("B01");
         remote.position_ms = Some(600_000);
@@ -799,8 +1184,7 @@ mod tests {
         let writes = PersonalFields {
             position: true,
             finished: true,
-            ratings: false,
-            review: false,
+            ..PersonalFields::default()
         };
         let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, writes, 3_000);
         assert!(plan.pull.is_empty());
@@ -948,8 +1332,7 @@ mod tests {
                 value: Some(100_000),
             }),
             finished: Some(Agreed { value: None }),
-            ratings: None,
-            review: None,
+            ..PersonalBaseline::default()
         };
         let mut remote = store("B01");
         remote.position_ms = Some(200_000);
@@ -996,7 +1379,7 @@ mod tests {
         let mut mine = local();
         mine.ratings = seen(
             Some(Ratings {
-                overall: Some(2),
+                overall: Some(4),
                 ..Ratings::default()
             }),
             900,
@@ -1035,5 +1418,231 @@ mod tests {
         );
         assert!(plan.pull.is_empty());
         assert!(plan.push.is_none());
+    }
+    /// Rating steps convert both ways on every kind of scale.
+    #[test]
+    fn rating_steps_convert_on_every_scale() {
+        let scale = |kind, steps| Scale::of(&RatingScale { kind, steps });
+        let whole = Scale::of(&RatingScale::default());
+        let half = scale(RatingScaleKind::HalfStars, 0);
+        let points = scale(RatingScaleKind::Points, 100);
+        let thumbs3 = scale(RatingScaleKind::Thumbs, 3);
+        let thumbs2 = scale(RatingScaleKind::Thumbs, 0);
+        // 3.5 stars rounds half up on whole stars.
+        assert_eq!(whole.to_store(7), Some(4));
+        assert_eq!(whole.to_store(1), Some(1));
+        assert_eq!(whole.to_local(4), Some(8));
+        assert_eq!(whole.to_local(6), None, "past the top");
+        assert_eq!(whole.to_local(0), None, "unrated");
+        assert_eq!(half.to_store(7), Some(7));
+        assert_eq!(half.to_local(9), Some(9));
+        assert_eq!(points.to_store(7), Some(70));
+        assert_eq!(points.to_local(64), Some(6));
+        assert_eq!(points.to_local(1), Some(1), "never below half a star");
+        assert_eq!(scale(RatingScaleKind::Points, 1).to_store(10), Some(2));
+        assert_eq!(scale(RatingScaleKind::Points, 500).to_local(100), Some(10));
+        for (halves, three, two) in [
+            (10, Some(3), Some(2)),
+            (8, Some(3), Some(2)),
+            (7, Some(2), None),
+            (5, Some(2), None),
+            (4, Some(1), Some(1)),
+            (1, Some(1), Some(1)),
+        ] {
+            assert_eq!(thumbs3.to_store(halves), three, "{halves} on three thumbs");
+            assert_eq!(thumbs2.to_store(halves), two, "{halves} on two thumbs");
+        }
+        assert_eq!(thumbs3.to_local(3), Some(8));
+        assert_eq!(thumbs3.to_local(2), Some(6));
+        assert_eq!(thumbs3.to_local(1), Some(4));
+        assert_eq!(thumbs2.to_local(2), Some(8));
+        assert_eq!(thumbs2.to_local(1), Some(4));
+        assert_eq!(Ratings::halves(Some(3.4)), Some(7));
+        assert_eq!(Ratings::halves(Some(0.2)), None);
+        assert_eq!(Ratings::halves(Some(f64::NAN)), None);
+        assert_eq!(Ratings::halves(Some(9.0)), Some(10));
+        assert!((Ratings::stars(7) - 3.5).abs() < f64::EPSILON);
+    }
+
+    /// The store's echo of a rounded rating changes nothing here.
+    #[test]
+    fn a_rounded_echo_never_overwrites_the_patrons_rating() {
+        let mut mine = local();
+        mine.ratings = seen(
+            Some(Ratings {
+                overall: Some(7),
+                ..Ratings::default()
+            }),
+            2_000,
+        );
+        // First sync: the store has nothing, so 3.5 stars goes out as 4.
+        let mut remote = store("B01");
+        remote.ratings_changed_at_unix_ms = Some(10);
+        let base = PersonalBaseline {
+            ratings: Some(Agreed { value: None }),
+            ..PersonalBaseline::default()
+        };
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 3_000);
+        let push = plan.push.expect("the rating is sent");
+        assert_eq!(push.entry.rating_overall, Some(4));
+        let settled = plan.pushed;
+        // The store now reports 4; Bookclerk keeps 3.5.
+        remote.rating_overall = Some(4);
+        remote.ratings_changed_at_unix_ms = Some(2_500);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&settled), ALL, ALL, 3_000);
+        assert!(plan.pull.ratings.is_none());
+        assert!(plan.push.is_none());
+        // A change inside the same whole star is not sent either.
+        mine.ratings = seen(
+            Some(Ratings {
+                overall: Some(8),
+                ..Ratings::default()
+            }),
+            2_800,
+        );
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&settled), ALL, ALL, 3_000);
+        assert!(plan.push.is_none());
+        // A store change to another step does replace it.
+        remote.rating_overall = Some(2);
+        remote.ratings_changed_at_unix_ms = Some(2_900);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&settled), ALL, ALL, 3_000);
+        assert_eq!(
+            plan.pull.ratings,
+            Some(Some(Ratings {
+                overall: Some(4),
+                ..Ratings::default()
+            }))
+        );
+    }
+
+    /// A thumbs store sends one value and keeps the other ratings here.
+    #[test]
+    fn a_thumbs_store_sends_one_value_and_keeps_the_others_here() {
+        let terms = StoreTerms {
+            reads: ALL,
+            writes: ALL,
+            scale: RatingScale {
+                kind: RatingScaleKind::Thumbs,
+                steps: 3,
+            },
+        };
+        let mut mine = local();
+        mine.ratings = seen(
+            Some(Ratings {
+                overall: Some(9),
+                performance: Some(6),
+                story: Some(10),
+            }),
+            2_000,
+        );
+        let plan = plan_title_on("B01", &mine, None, None, &terms, 3_000);
+        let push = plan.push.expect("sent");
+        assert_eq!(push.entry.rating_steps, Some(3));
+        assert_eq!(push.entry.rating_overall, None);
+        assert_eq!(push.entry.rating_performance, None);
+        // The store turns it down: overall reads as two stars, the
+        // narration and story ratings stay.
+        let mut remote = store("B01");
+        remote.rating_steps = Some(1);
+        remote.ratings_changed_at_unix_ms = Some(2_500);
+        let plan = plan_title_on("B01", &mine, Some(&remote), Some(&plan.pushed), &terms, 3_000);
+        assert_eq!(
+            plan.pull.ratings,
+            Some(Some(Ratings {
+                overall: Some(4),
+                performance: Some(6),
+                story: Some(10),
+            }))
+        );
+        // A step past the top is unrated.
+        remote.rating_steps = Some(9);
+        let plan = plan_title_on("B01", &local(), Some(&remote), None, &terms, 3_000);
+        assert_eq!(plan.pull.ratings, None);
+    }
+
+    /// Reading status and dates merge like the other fields.
+    #[test]
+    fn reading_status_and_dates_merge_like_the_other_fields() {
+        let mut remote = store("B01");
+        remote.reading_status = ReadingStatus::Reading;
+        remote.reading_status_changed_at_unix_ms = Some(40);
+        remote.started_on = Some("2026-01-02".into());
+        remote.store_ref = Some("hc-1".into());
+        let plan = plan_title("B01", &local(), Some(&remote), None, ALL, ALL, 1_000);
+        assert_eq!(plan.pull.status, Some(Some(ReadingShelf::Reading)));
+        assert_eq!(plan.pull.changed_at.status, 40);
+        assert_eq!(
+            plan.pull.dates,
+            Some(Some(ReadingDates {
+                started_on: Some("2026-01-02".into()),
+                finished_on: None,
+            }))
+        );
+        assert_eq!(plan.baseline.store_ref.as_deref(), Some("hc-1"));
+        assert_eq!(plan.pushed.store_ref.as_deref(), Some("hc-1"));
+
+        // The patron finished it here: both go out, with the store's ref.
+        let mut mine = local();
+        mine.status = seen(Some(ReadingShelf::Read), 2_000);
+        mine.dates = seen(
+            Some(ReadingDates {
+                started_on: Some("2026-01-02".into()),
+                finished_on: Some("2026-02-03".into()),
+            }),
+            2_000,
+        );
+        let plan2 = plan_title("B01", &mine, Some(&remote), Some(&plan.baseline), ALL, ALL, 3_000);
+        let push = plan2.push.expect("sent");
+        assert!(push.fields.reading_status && push.fields.reading_dates);
+        assert_eq!(push.entry.reading_status, ReadingStatus::Read);
+        assert_eq!(push.entry.finished_on.as_deref(), Some("2026-02-03"));
+        assert_eq!(push.entry.store_ref.as_deref(), Some("hc-1"));
+        assert_eq!(
+            plan2.pushed.status,
+            Some(Agreed {
+                value: Some(ReadingShelf::Read)
+            })
+        );
+
+        // Taken off every shelf here: sent as no status, dates cleared.
+        mine.status = seen(None, 2_000);
+        mine.dates = seen(None, 2_000);
+        let plan3 = plan_title("B01", &mine, Some(&remote), Some(&plan.baseline), ALL, ALL, 3_000);
+        let push = plan3.push.expect("sent");
+        assert_eq!(push.entry.reading_status, ReadingStatus::None);
+        assert_eq!(push.entry.started_on, None);
+
+        // A store that says nothing about status leaves it alone, and a
+        // store that does not write status gets nothing.
+        remote.reading_status = ReadingStatus::Unknown;
+        let reads_only = PersonalFields {
+            reading_status: true,
+            ..PersonalFields::default()
+        };
+        let plan4 = plan_title(
+            "B01",
+            &mine,
+            Some(&remote),
+            Some(&plan.baseline),
+            reads_only.clone(),
+            reads_only,
+            3_000,
+        );
+        assert!(plan4.pull.status.is_none());
+        let none = PersonalFields::default();
+        let plan5 = plan_title("B01", &mine, Some(&remote), Some(&plan.baseline), ALL, none, 3_000);
+        assert!(plan5.push.is_none());
+    }
+
+    /// Wire statuses map to shelves and back.
+    #[test]
+    fn wire_statuses_map_to_shelves_and_back() {
+        assert_eq!(shelf_of(ReadingStatus::Unknown), None);
+        for shelf in [None]
+            .into_iter()
+            .chain(ReadingShelf::ALL.iter().copied().map(Some))
+        {
+            assert_eq!(shelf_of(status_of(shelf)), Some(shelf));
+        }
     }
 }
