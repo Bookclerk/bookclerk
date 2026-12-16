@@ -496,6 +496,13 @@ pub(crate) async fn post_play(
             .await;
     }
     crate::live::poke(LiveTopic::Playback);
+    // Hear where the store says the patron stopped.
+    crate::personal_sync::queue_personal_sync(
+        &state,
+        patron.user_id(),
+        &item.work_id,
+        crate::personal_sync::SyncReason::Open,
+    );
     tracing::info!(session_id = %session.id, edition_id = %item.edition_id, "a player app opened a play session");
     let chapters = chapter_spans(&patron, &item.edition_id, &planned, ROUTE).await?;
     Ok(Json(session_wire(
@@ -655,6 +662,7 @@ async fn own_session(patron: &Patron, id: &str, route: &str) -> PlayerResult<Sto
 /// A 400 for a malformed body, a 404 for a session not the patron's, a
 /// 409 for a closed or idle one, a 500 when the library cannot be written.
 async fn report(
+    state: &AppState,
     patron: &Patron,
     id: &str,
     body: &[u8],
@@ -726,6 +734,14 @@ async fn report(
             .await;
     }
     crate::live::poke(LiveTopic::Playback);
+    if let Some(work_id) = work_id.as_deref() {
+        let reason = if close || change.became_finished {
+            crate::personal_sync::SyncReason::Close
+        } else {
+            crate::personal_sync::SyncReason::Listening
+        };
+        crate::personal_sync::queue_personal_sync(state, patron.user_id(), work_id, reason);
+    }
     Ok(ok())
 }
 
@@ -746,13 +762,14 @@ async fn report(
     ),
 )]
 pub(crate) async fn post_session_sync(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
     AxumPath(id): AxumPath<String>,
     body: Body,
 ) -> PlayerResult<Response> {
     const ROUTE: &str = "POST /player/api/session/{id}/sync";
     let body = read_body(body, MAX_BODY_BYTES).await?;
-    report(&patron, &id, &body, false, ROUTE).await
+    report(&state, &patron, &id, &body, false, ROUTE).await
 }
 
 /// Sends a session's last report, if any, and ends it.
@@ -771,13 +788,14 @@ pub(crate) async fn post_session_sync(
     ),
 )]
 pub(crate) async fn post_session_close(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
     AxumPath(id): AxumPath<String>,
     body: Body,
 ) -> PlayerResult<Response> {
     const ROUTE: &str = "POST /player/api/session/{id}/close";
     let body = read_body(body, MAX_BODY_BYTES).await?;
-    report(&patron, &id, &body, true, ROUTE).await
+    report(&state, &patron, &id, &body, true, ROUTE).await
 }
 
 /// Applies one offline session: its position becomes the patron's
@@ -787,7 +805,12 @@ pub(crate) async fn post_session_close(
 ///
 /// A 404 for an item the patron cannot see, a 500 when the library cannot
 /// be read or written.
-async fn apply_local(patron: &Patron, local: &LocalSession, route: &str) -> PlayerResult<()> {
+async fn apply_local(
+    state: &AppState,
+    patron: &Patron,
+    local: &LocalSession,
+    route: &str,
+) -> PlayerResult<()> {
     let item = visible_item(patron, &local.item_id, route).await?;
     let current = patron
         .library
@@ -836,6 +859,12 @@ async fn apply_local(patron: &Patron, local: &LocalSession, route: &str) -> Play
             )
             .await;
     }
+    crate::personal_sync::queue_personal_sync(
+        state,
+        patron.user_id(),
+        &item.work_id,
+        crate::personal_sync::SyncReason::Close,
+    );
     Ok(())
 }
 
@@ -853,13 +882,14 @@ async fn apply_local(patron: &Patron, local: &LocalSession, route: &str) -> Play
     ),
 )]
 pub(crate) async fn post_local_session(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
     body: Body,
 ) -> PlayerResult<Response> {
     const ROUTE: &str = "POST /player/api/session/local";
     let body = read_body(body, MAX_BODY_BYTES).await?;
     let local = parse_local_session(&body).map_err(|_| PlayerError::bad_request())?;
-    apply_local(&patron, &local, ROUTE).await?;
+    apply_local(&state, &patron, &local, ROUTE).await?;
     crate::live::poke(LiveTopic::Playback);
     Ok(ok())
 }
@@ -876,6 +906,7 @@ pub(crate) async fn post_local_session(
     ),
 )]
 pub(crate) async fn post_local_sessions(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
     body: Body,
 ) -> PlayerResult<Json<SyncResults>> {
@@ -887,7 +918,7 @@ pub(crate) async fn post_local_sessions(
         let outcome = match session {
             Ok(local) => {
                 let id = local.id.clone();
-                match apply_local(&patron, &local, ROUTE).await {
+                match apply_local(&state, &patron, &local, ROUTE).await {
                     Ok(()) => SyncResult {
                         id,
                         success: true,
@@ -950,6 +981,7 @@ pub(crate) async fn get_progress(
 /// A 404 for an item the patron cannot see, a 400 for a length out of
 /// range, a 500 when the library cannot be written.
 async fn apply_patch(
+    state: &AppState,
     patron: &Patron,
     id: &str,
     patch: &ProgressPatch,
@@ -995,6 +1027,12 @@ async fn apply_patch(
             )
             .await;
     }
+    crate::personal_sync::queue_personal_sync(
+        state,
+        patron.user_id(),
+        &item.work_id,
+        crate::personal_sync::SyncReason::Close,
+    );
     Ok(())
 }
 
@@ -1014,6 +1052,7 @@ async fn apply_patch(
     ),
 )]
 pub(crate) async fn patch_progress(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
     AxumPath(id): AxumPath<String>,
     body: Body,
@@ -1021,7 +1060,7 @@ pub(crate) async fn patch_progress(
     const ROUTE: &str = "PATCH /player/api/me/progress/{id}";
     let body = read_body(body, MAX_BODY_BYTES).await?;
     let patch = parse_progress_patch(&body).map_err(|_| PlayerError::bad_request())?;
-    apply_patch(&patron, &id, &patch, ROUTE).await?;
+    apply_patch(&state, &patron, &id, &patch, ROUTE).await?;
     crate::live::poke(LiveTopic::Playback);
     Ok(ok())
 }
@@ -1067,6 +1106,7 @@ pub(crate) async fn delete_progress(
     ),
 )]
 pub(crate) async fn patch_progress_batch(
+    State(state): State<Arc<AppState>>,
     Extension(patron): Extension<Patron>,
     body: Body,
 ) -> PlayerResult<Response> {
@@ -1074,7 +1114,7 @@ pub(crate) async fn patch_progress_batch(
     let body = read_body(body, MAX_BATCH_BODY_BYTES).await?;
     let patches = parse_progress_batch(&body).map_err(|_| PlayerError::bad_request())?;
     for (id, patch) in &patches {
-        apply_patch(&patron, id, patch, ROUTE).await?;
+        apply_patch(&state, &patron, id, patch, ROUTE).await?;
     }
     crate::live::poke(LiveTopic::Playback);
     Ok(ok())

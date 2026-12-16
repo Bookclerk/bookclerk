@@ -3378,6 +3378,53 @@ pub(super) const UNRELEASED_OPS: &[MigrationOp] = &[
         UNIQUE (fetch_id, store_id, request_key)
     )",
     ),
+    // One patron's own review of a work: a title and its text, and whether
+    // the store personal-state sync may post it on the store account the
+    // patron is linked to (docs/adr/store-personal-state.md). Off until
+    // the patron ticks it.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS user_reviews (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        title TEXT,
+        body TEXT NOT NULL,
+        post_to_store INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, work_id)
+    )",
+    ),
+    // Store personal-state sync of one store account: whether it runs,
+    // the patron it last synced for (a new patron starts over), the store's
+    // opaque sync token, and when the last pull and push ran.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_personal_sync (
+        plugin_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        user_id INTEGER,
+        sync_token TEXT,
+        pulled_at TEXT,
+        pushed_at TEXT,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, account_id),
+        FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
+    )",
+    ),
+    // What Bookclerk and the store last agreed on for one title of one
+    // store account (JSON, one value per field): the base of the
+    // three-way merge that decides whether a side changed since.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_personal_baseline (
+        plugin_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        synced_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, account_id, product_id),
+        FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
+    )",
+    ),
 ];
 
 #[cfg(test)]

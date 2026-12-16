@@ -15,6 +15,7 @@
 pub mod abi;
 mod fetch;
 mod options;
+mod personal_sync;
 mod registry;
 mod traits;
 
@@ -81,5 +82,6 @@ pub struct PersonalStateQuery {
 }
 
 pub use options::DownloadOptions;
+pub use personal_sync::{sync_personal_state, PersonalSyncSummary};
 pub use registry::SourceRegistry;
 pub use traits::{revoke_credentials_default, source_scope, ContentSource, PortalAuthMode};

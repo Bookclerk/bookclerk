@@ -1,0 +1,803 @@
+//! Store personal-state sync storage (`docs/adr/store-personal-state.md`):
+//! which store accounts sync, the titles each holds with their patron's
+//! own state, the baselines of the three-way merge, and patrons' reviews.
+//!
+//! The merge itself is sans-IO in [`super::personal_merge`]; the daemon's
+//! sync job reads through here, asks the store, and writes back through
+//! here. Writes are atomic batches, never interactive transactions.
+
+use std::collections::{BTreeMap, HashMap};
+
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Value};
+
+use super::personal_merge::{
+    LocalPersonal, Observed, PersonalBaseline, PersonalPull, Ratings, Review,
+};
+use super::playback::{PlaybackMs, PlaybackProgressEdit};
+use super::user_title_state::{FieldEdit, UserStateEdit};
+use super::{now_str, parse_dt, LibraryStore};
+use crate::control_plane::batch;
+use crate::entities::{
+    playback_progress, store_personal_baseline, store_personal_sync, user_reviews, user_title_state,
+};
+use crate::error::{LibraryError, Result};
+
+/// Titles read per page of [`LibraryStore::personal_sync_titles`].
+const TITLES_PAGE: u32 = 200;
+
+/// Baselines written per batch.
+const BASELINES_PER_BATCH: usize = 100;
+
+/// Longest error text kept on a sync row.
+const MAX_SYNC_ERROR_BYTES: usize = 1024;
+
+/// Longest review headline kept.
+pub const MAX_USER_REVIEW_TITLE_BYTES: usize = 256;
+
+/// Longest review text kept.
+pub const MAX_USER_REVIEW_BYTES: usize = 8192;
+
+/// Whether one store account syncs its patron's own state, and for whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersonalSyncTarget {
+    /// The sync is turned off for the account.
+    Disabled,
+    /// No patron is linked to the account, so there is no one to sync for.
+    NoPatron,
+    /// More than one patron is linked to the account: whose state the
+    /// store holds is unknown, so nothing syncs.
+    SharedAccount,
+    /// The sync runs for `user_id`.
+    Ready {
+        /// The linked patron (`users.id`).
+        user_id: i64,
+        /// The store's sync token from the last read, when it gave one.
+        sync_token: Option<String>,
+    },
+}
+
+/// The sync state of one store account, as the Accounts page shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalSyncStatus {
+    /// Whether the sync runs for the account.
+    pub enabled: bool,
+    /// When the last pull finished.
+    pub pulled_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// When the last push finished.
+    pub pushed_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The last run's error, if it failed.
+    pub last_error: Option<String>,
+}
+
+/// One title a store account holds, with its patron's state here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersonalTitle {
+    /// The store's product id.
+    pub product_id: String,
+    /// The edition the listing is.
+    pub edition_id: String,
+    /// The edition's work.
+    pub work_id: String,
+    /// The patron's state here.
+    pub local: LocalPersonal,
+    /// What both sides last agreed on, before the first sync `None`.
+    pub baseline: Option<PersonalBaseline>,
+}
+
+/// One patron's review of one work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserReview {
+    /// The review.
+    pub review: Review,
+    /// True when the store sync may post it on the patron's linked store
+    /// account.
+    pub post_to_store: bool,
+    /// When it last changed.
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// The outcome of one sync run, recorded on the account's sync row.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonalSyncRun {
+    /// The store's new sync token, when it gave one.
+    pub sync_token: Option<String>,
+    /// True when the pull finished.
+    pub pulled: bool,
+    /// True when the push finished.
+    pub pushed: bool,
+    /// The error that stopped the run, if any.
+    pub error: Option<String>,
+}
+
+/// Milliseconds since the Unix epoch of `at`, 0 before it.
+fn unix_ms(at: chrono::DateTime<chrono::Utc>) -> u64 {
+    u64::try_from(at.timestamp_millis()).unwrap_or(0)
+}
+
+/// `text` cut to at most `max` bytes on a character boundary.
+fn truncate_bytes(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+impl LibraryStore {
+    /// Whom the store personal-state sync of one account runs for.
+    ///
+    /// The sync row is created (enabled) on first use. When the linked
+    /// patron is not the one the baselines were recorded for, the baselines
+    /// are dropped, so the new patron's first sync starts over.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin_key` - The account's plugin key.
+    /// * `account_id` - The store's account id.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn personal_sync_target(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+    ) -> Result<PersonalSyncTarget> {
+        let row = self.personal_sync_row(plugin_key, account_id).await?;
+        if row.as_ref().is_some_and(|row| row.enabled == 0) {
+            return Ok(PersonalSyncTarget::Disabled);
+        }
+        let users = self.users_linked_to_account(plugin_key, account_id).await?;
+        let user_id = match users.as_slice() {
+            [] => return Ok(PersonalSyncTarget::NoPatron),
+            [user_id] => *user_id,
+            _ => return Ok(PersonalSyncTarget::SharedAccount),
+        };
+        let same_patron = row.as_ref().and_then(|row| row.user_id) == Some(user_id);
+        if !same_patron {
+            let now = now_str();
+            let statements = vec![
+                batch::exec(
+                    "DELETE FROM store_personal_baseline WHERE plugin_key = ? AND account_id = ?",
+                    vec![batch::text(plugin_key), batch::text(account_id)],
+                ),
+                batch::exec(
+                    "UPDATE store_personal_sync SET user_id = ?, sync_token = NULL, updated_at = ? \
+                     WHERE plugin_key = ? AND account_id = ?",
+                    vec![
+                        batch::int(user_id),
+                        batch::text(&now),
+                        batch::text(plugin_key),
+                        batch::text(account_id),
+                    ],
+                ),
+                batch::exec(
+                    "INSERT OR IGNORE INTO store_personal_sync \
+                     (plugin_key, account_id, enabled, user_id, updated_at) \
+                     SELECT ?, ?, 1, ?, ? FROM accounts WHERE plugin_key = ? AND account_id = ?",
+                    vec![
+                        batch::text(plugin_key),
+                        batch::text(account_id),
+                        batch::int(user_id),
+                        batch::text(&now),
+                        batch::text(plugin_key),
+                        batch::text(account_id),
+                    ],
+                ),
+            ];
+            let operation_id = format!("store-personal-patron-{}", uuid::Uuid::new_v4());
+            self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+            return Ok(PersonalSyncTarget::Ready {
+                user_id,
+                sync_token: None,
+            });
+        }
+        Ok(PersonalSyncTarget::Ready {
+            user_id,
+            sync_token: row.and_then(|row| row.sync_token),
+        })
+    }
+
+    /// The account's sync row, when one exists.
+    async fn personal_sync_row(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+    ) -> Result<Option<store_personal_sync::Model>> {
+        store_personal_sync::Entity::find_by_id((plugin_key.to_owned(), account_id.to_owned()))
+            .one(self.db())
+            .await
+            .map_err(LibraryError::Orm)
+    }
+
+    /// The store personal-state sync state of one account; an account that
+    /// never synced reads as enabled with no runs.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn personal_sync_status(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+    ) -> Result<PersonalSyncStatus> {
+        let row = self.personal_sync_row(plugin_key, account_id).await?;
+        Ok(match row {
+            Some(row) => PersonalSyncStatus {
+                enabled: row.enabled != 0,
+                pulled_at: row.pulled_at.as_deref().map(parse_dt),
+                pushed_at: row.pushed_at.as_deref().map(parse_dt),
+                last_error: row.last_error,
+            },
+            None => PersonalSyncStatus {
+                enabled: true,
+                pulled_at: None,
+                pushed_at: None,
+                last_error: None,
+            },
+        })
+    }
+
+    /// Turns the store personal-state sync of one account on or off.
+    ///
+    /// # Returns
+    ///
+    /// False when no such account exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn set_personal_sync_enabled(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        enabled: bool,
+    ) -> Result<bool> {
+        let now = now_str();
+        let statements = vec![
+            batch::exec(
+                "UPDATE store_personal_sync SET enabled = ?, updated_at = ? \
+                 WHERE plugin_key = ? AND account_id = ?",
+                vec![
+                    batch::int(i64::from(enabled)),
+                    batch::text(&now),
+                    batch::text(plugin_key),
+                    batch::text(account_id),
+                ],
+            ),
+            batch::exec(
+                "INSERT OR IGNORE INTO store_personal_sync \
+                 (plugin_key, account_id, enabled, updated_at) \
+                 SELECT ?, ?, ?, ? FROM accounts WHERE plugin_key = ? AND account_id = ?",
+                vec![
+                    batch::text(plugin_key),
+                    batch::text(account_id),
+                    batch::int(i64::from(enabled)),
+                    batch::text(&now),
+                    batch::text(plugin_key),
+                    batch::text(account_id),
+                ],
+            ),
+            batch::query(
+                "SELECT 1 AS present FROM store_personal_sync \
+                 WHERE plugin_key = ? AND account_id = ?",
+                vec![batch::text(plugin_key), batch::text(account_id)],
+                1,
+            ),
+        ];
+        let operation_id = format!("store-personal-enable-{}", uuid::Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(!batch::rows(&reply, 2).is_empty())
+    }
+
+    /// Records how a sync run of one account ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn finish_personal_sync(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        run: &PersonalSyncRun,
+    ) -> Result<()> {
+        let now = now_str();
+        let error = run
+            .error
+            .as_deref()
+            .map(|error| truncate_bytes(error, MAX_SYNC_ERROR_BYTES));
+        let statements = vec![batch::exec(
+            "UPDATE store_personal_sync SET \
+             sync_token = COALESCE(?, sync_token), \
+             pulled_at = CASE WHEN ? = 1 THEN ? ELSE pulled_at END, \
+             pushed_at = CASE WHEN ? = 1 THEN ? ELSE pushed_at END, \
+             last_error = ?, updated_at = ? \
+             WHERE plugin_key = ? AND account_id = ?",
+            vec![
+                batch::text_opt(run.sync_token.as_deref().filter(|t| !t.is_empty())),
+                batch::int(i64::from(run.pulled)),
+                batch::text(&now),
+                batch::int(i64::from(run.pushed)),
+                batch::text(&now),
+                batch::text_opt(error),
+                batch::text(&now),
+                batch::text(plugin_key),
+                batch::text(account_id),
+            ],
+        )];
+        let operation_id = format!("store-personal-run-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(())
+    }
+
+    /// Every title the account holds (or only those of `work_id`), with
+    /// `user_id`'s state here and the last agreed baseline.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn personal_sync_titles(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        user_id: i64,
+        work_id: Option<&str>,
+    ) -> Result<Vec<PersonalTitle>> {
+        let held = self
+            .personal_sync_holdings(plugin_key, account_id, work_id)
+            .await?;
+        let product_ids: Vec<String> = held.iter().map(|h| h.product_id.clone()).collect();
+        let editions: Vec<String> = held.iter().map(|h| h.edition_id.clone()).collect();
+        let works: Vec<String> = {
+            let mut works: Vec<String> = held.iter().map(|h| h.work_id.clone()).collect();
+            works.sort();
+            works.dedup();
+            works
+        };
+        let progress: HashMap<String, playback_progress::Model> =
+            super::library_model::find_chunked_by::<_, playback_progress::Entity, _>(
+                self,
+                &editions,
+                1,
+                |part| {
+                    playback_progress::Entity::find()
+                        .filter(playback_progress::Column::UserId.eq(user_id))
+                        .filter(playback_progress::Column::EditionId.is_in(part.iter().cloned()))
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.edition_id.clone(), row))
+            .collect();
+        let states: HashMap<String, user_title_state::Model> =
+            super::library_model::find_chunked_by::<_, user_title_state::Entity, _>(
+                self,
+                &works,
+                1,
+                |part| {
+                    user_title_state::Entity::find()
+                        .filter(user_title_state::Column::UserId.eq(user_id))
+                        .filter(user_title_state::Column::WorkId.is_in(part.iter().cloned()))
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.work_id.clone(), row))
+            .collect();
+        let reviews: HashMap<String, user_reviews::Model> =
+            super::library_model::find_chunked_by::<_, user_reviews::Entity, _>(
+                self,
+                &works,
+                1,
+                |part| {
+                    user_reviews::Entity::find()
+                        .filter(user_reviews::Column::UserId.eq(user_id))
+                        .filter(user_reviews::Column::WorkId.is_in(part.iter().cloned()))
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.work_id.clone(), row))
+            .collect();
+        let baselines: HashMap<String, PersonalBaseline> =
+            super::library_model::find_chunked_by::<_, store_personal_baseline::Entity, _>(
+                self,
+                &product_ids,
+                1,
+                |part| {
+                    store_personal_baseline::Entity::find()
+                        .filter(store_personal_baseline::Column::PluginKey.eq(plugin_key))
+                        .filter(store_personal_baseline::Column::AccountId.eq(account_id))
+                        .filter(
+                            store_personal_baseline::Column::ProductId.is_in(part.iter().cloned()),
+                        )
+                },
+            )
+            .await?
+            .into_iter()
+            .filter_map(|row| {
+                // An unreadable baseline is dropped: that title starts over.
+                serde_json::from_str(&row.state)
+                    .ok()
+                    .map(|state| (row.product_id, state))
+            })
+            .collect();
+        Ok(held
+            .into_iter()
+            .map(|h| {
+                let progress = progress.get(&h.edition_id);
+                let state = states.get(&h.work_id);
+                let review = reviews.get(&h.work_id);
+                let state_at = state.map_or(0, |s| unix_ms(parse_dt(&s.updated_at)));
+                let runtime_ms = progress
+                    .and_then(|p| p.duration_ms)
+                    .and_then(|ms| u64::try_from(ms).ok())
+                    .filter(|ms| *ms > 0)
+                    .or(h.runtime_ms);
+                let local = LocalPersonal {
+                    position: Observed {
+                        value: progress
+                            .and_then(|p| u64::try_from(p.position_ms).ok())
+                            .filter(|ms| *ms > 0),
+                        changed_at_ms: progress.map_or(0, |p| unix_ms(parse_dt(&p.updated_at))),
+                    },
+                    finished: Observed {
+                        value: state.filter(|s| s.is_finished != 0).map(|_| true),
+                        changed_at_ms: state_at,
+                    },
+                    ratings: Observed {
+                        value: state.and_then(|s| {
+                            Ratings {
+                                overall: Ratings::stars(s.rating_overall),
+                                performance: Ratings::stars(s.rating_performance),
+                                story: Ratings::stars(s.rating_story),
+                            }
+                            .into_value()
+                        }),
+                        changed_at_ms: state_at,
+                    },
+                    review: Observed {
+                        value: review.map(|r| Review {
+                            title: r.title.clone(),
+                            text: r.body.clone(),
+                        }),
+                        changed_at_ms: review.map_or(0, |r| unix_ms(parse_dt(&r.updated_at))),
+                    },
+                    post_review: review.is_some_and(|r| r.post_to_store != 0),
+                    runtime_ms,
+                };
+                PersonalTitle {
+                    baseline: baselines.get(&h.product_id).cloned(),
+                    product_id: h.product_id,
+                    edition_id: h.edition_id,
+                    work_id: h.work_id,
+                    local,
+                }
+            })
+            .collect())
+    }
+
+    /// The account's held titles (only `work_id`'s when given): product
+    /// id, edition, work and runtime, one per product id, read a page at a
+    /// time.
+    async fn personal_sync_holdings(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        work_id: Option<&str>,
+    ) -> Result<Vec<HeldTitle>> {
+        let work_filter = if work_id.is_some() {
+            "AND x.work_id = ? "
+        } else {
+            ""
+        };
+        let mut out: BTreeMap<String, HeldTitle> = BTreeMap::new();
+        let mut after = String::new();
+        loop {
+            let rows = bookclerk_db_exec::query_canonical(
+                self.db(),
+                &format!(
+                    "SELECT l.product_id AS product_id, l.edition_id AS edition_id, \
+                     x.work_id AS work_id, e.duration_minutes AS duration_minutes \
+                     FROM holdings h \
+                     JOIN store_listings l ON l.id = h.listing_id \
+                     JOIN editions e ON e.id = l.edition_id \
+                     JOIN expressions x ON x.id = e.expression_id \
+                     WHERE h.holder_kind = 'account' AND h.plugin_key = ? AND h.account_id = ? \
+                     {work_filter}AND l.product_id > ? ORDER BY l.product_id LIMIT {TITLES_PAGE}"
+                ),
+                [Value::from(plugin_key), Value::from(account_id)]
+                    .into_iter()
+                    .chain(work_id.map(Value::from))
+                    .chain([Value::from(after.as_str())]),
+            )
+            .await
+            .map_err(LibraryError::Orm)?;
+            let count = rows.len();
+            for row in rows {
+                let product_id: String =
+                    row.try_get("", "product_id").map_err(LibraryError::Orm)?;
+                let edition_id: String =
+                    row.try_get("", "edition_id").map_err(LibraryError::Orm)?;
+                let work_id: String = row.try_get("", "work_id").map_err(LibraryError::Orm)?;
+                let minutes: Option<i64> = row
+                    .try_get("", "duration_minutes")
+                    .map_err(LibraryError::Orm)?;
+                after.clone_from(&product_id);
+                out.entry(product_id.clone()).or_insert(HeldTitle {
+                    product_id,
+                    edition_id,
+                    work_id,
+                    runtime_ms: minutes
+                        .and_then(|m| u64::try_from(m).ok())
+                        .and_then(|m| m.checked_mul(60_000))
+                        .filter(|ms| *ms > 0),
+                });
+            }
+            if count < usize::try_from(TITLES_PAGE).unwrap_or(usize::MAX) {
+                break;
+            }
+        }
+        Ok(out.into_values().collect())
+    }
+
+    /// Writes what a merge pulled from the store for one title as
+    /// `user_id`'s state here.
+    ///
+    /// Position, finished flag and ratings go through the same writes a
+    /// player or the title page makes, so they cross to linked libraries
+    /// as any other change does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn apply_personal_pull(
+        &self,
+        user_id: i64,
+        title: &PersonalTitle,
+        pull: &PersonalPull,
+    ) -> Result<()> {
+        if let Some(position) = pull.position.and_then(PlaybackMs::new) {
+            self.set_playback_progress(
+                user_id,
+                &title.edition_id,
+                Some(&title.work_id),
+                &PlaybackProgressEdit {
+                    position: Some(position),
+                    duration: None,
+                    finished: None,
+                },
+            )
+            .await?;
+        }
+        if pull.finished.is_some() || pull.ratings.is_some() {
+            let rating = |value: Option<u32>| match value {
+                Some(stars) => FieldEdit::Set(f64::from(stars)),
+                None => FieldEdit::Clear,
+            };
+            let mut edit = UserStateEdit {
+                is_finished: pull.finished,
+                ..UserStateEdit::default()
+            };
+            if let Some(ratings) = pull.ratings.as_ref() {
+                let ratings = ratings.clone().unwrap_or_default();
+                edit.rating_overall = rating(ratings.overall);
+                edit.rating_performance = rating(ratings.performance);
+                edit.rating_story = rating(ratings.story);
+            }
+            self.edit_user_title_state(user_id, &title.work_id, &edit)
+                .await?;
+        }
+        if let Some(review) = pull.review.as_ref() {
+            // A pulled review keeps the patron's choice about posting.
+            self.write_user_review(user_id, &title.work_id, review.as_ref(), None)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Records the baselines of several titles of one account.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn record_personal_baselines(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        baselines: &[(String, PersonalBaseline)],
+    ) -> Result<()> {
+        let now = now_str();
+        for part in baselines.chunks(BASELINES_PER_BATCH) {
+            let mut statements = Vec::with_capacity(part.len() * 2);
+            for (product_id, baseline) in part {
+                let state = serde_json::to_string(baseline)
+                    .map_err(|err| LibraryError::Other(err.into()))?;
+                statements.push(batch::exec(
+                    "DELETE FROM store_personal_baseline \
+                     WHERE plugin_key = ? AND account_id = ? AND product_id = ?",
+                    vec![
+                        batch::text(plugin_key),
+                        batch::text(account_id),
+                        batch::text(product_id),
+                    ],
+                ));
+                statements.push(batch::exec(
+                    "INSERT INTO store_personal_baseline \
+                     (plugin_key, account_id, product_id, state, synced_at) \
+                     SELECT ?, ?, ?, ?, ? FROM accounts WHERE plugin_key = ? AND account_id = ?",
+                    vec![
+                        batch::text(plugin_key),
+                        batch::text(account_id),
+                        batch::text(product_id),
+                        batch::text(&state),
+                        batch::text(&now),
+                        batch::text(plugin_key),
+                        batch::text(account_id),
+                    ],
+                ));
+            }
+            let operation_id = format!("store-personal-baseline-{}", uuid::Uuid::new_v4());
+            self.execute_host_batch(batch::request(&operation_id, statements))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The store accounts linked to `user_id` that hold `work_id`, as
+    /// `(plugin_key, account_id)`: the accounts a patron's change to the
+    /// work may sync to.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn personal_sync_accounts_for(
+        &self,
+        user_id: i64,
+        work_id: &str,
+    ) -> Result<Vec<(String, String)>> {
+        let rows = bookclerk_db_exec::query_canonical(
+            self.db(),
+            "SELECT DISTINCT h.plugin_key AS plugin_key, h.account_id AS account_id \
+             FROM holdings h \
+             JOIN store_listings l ON l.id = h.listing_id \
+             JOIN editions e ON e.id = l.edition_id \
+             JOIN expressions x ON x.id = e.expression_id \
+             JOIN account_links a ON a.plugin_key = h.plugin_key AND a.account_id = h.account_id \
+             JOIN portal_identities p ON p.id = a.identity_id \
+             WHERE h.holder_kind = 'account' AND x.work_id = ? AND p.user_id = ? \
+             ORDER BY h.plugin_key, h.account_id LIMIT 50",
+            [Value::from(work_id), Value::from(user_id)],
+        )
+        .await
+        .map_err(LibraryError::Orm)?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    row.try_get("", "plugin_key").map_err(LibraryError::Orm)?,
+                    row.try_get("", "account_id").map_err(LibraryError::Orm)?,
+                ))
+            })
+            .collect()
+    }
+
+    /// `user_id`'s review of `work_id`, when they wrote one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn user_review(&self, user_id: i64, work_id: &str) -> Result<Option<UserReview>> {
+        Ok(
+            user_reviews::Entity::find_by_id((user_id, work_id.to_owned()))
+                .one(self.db())
+                .await
+                .map_err(LibraryError::Orm)?
+                .map(|row| UserReview {
+                    review: Review {
+                        title: row.title,
+                        text: row.body,
+                    },
+                    post_to_store: row.post_to_store != 0,
+                    updated_at: parse_dt(&row.updated_at),
+                }),
+        )
+    }
+
+    /// Saves or removes `user_id`'s review of `work_id`.
+    ///
+    /// Text past [`MAX_USER_REVIEW_BYTES`] (headline past
+    /// [`MAX_USER_REVIEW_TITLE_BYTES`]) is cut; blank text removes the
+    /// review.
+    ///
+    /// # Arguments
+    ///
+    /// * `user_id` - The patron.
+    /// * `work_id` - The work.
+    /// * `review` - The review, `None` to remove it.
+    /// * `post_to_store` - Whether the store sync may post it; `None` keeps
+    ///   the stored choice (off for a new review).
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error, for example for an unknown work on an
+    /// engine that checks foreign keys.
+    pub async fn write_user_review(
+        &self,
+        user_id: i64,
+        work_id: &str,
+        review: Option<&Review>,
+        post_to_store: Option<bool>,
+    ) -> Result<()> {
+        let now = now_str();
+        let review = review.filter(|r| !r.text.trim().is_empty());
+        let statements = match review {
+            None => vec![batch::exec(
+                "DELETE FROM user_reviews WHERE user_id = ? AND work_id = ?",
+                vec![batch::int(user_id), batch::text(work_id)],
+            )],
+            Some(review) => {
+                let title = review
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(|t| truncate_bytes(t, MAX_USER_REVIEW_TITLE_BYTES));
+                let body = truncate_bytes(review.text.trim(), MAX_USER_REVIEW_BYTES);
+                let post = batch::int_opt(post_to_store.map(i64::from));
+                vec![
+                    batch::exec(
+                        "UPDATE user_reviews SET title = ?, body = ?, \
+                         post_to_store = COALESCE(?, post_to_store), updated_at = ? \
+                         WHERE user_id = ? AND work_id = ?",
+                        vec![
+                            batch::text_opt(title),
+                            batch::text(body),
+                            post.clone(),
+                            batch::text(&now),
+                            batch::int(user_id),
+                            batch::text(work_id),
+                        ],
+                    ),
+                    batch::exec(
+                        "INSERT OR IGNORE INTO user_reviews \
+                         (user_id, work_id, title, body, post_to_store, updated_at) \
+                         SELECT ?, ?, ?, ?, COALESCE(?, 0), ? FROM works WHERE id = ?",
+                        vec![
+                            batch::int(user_id),
+                            batch::text(work_id),
+                            batch::text_opt(title),
+                            batch::text(body),
+                            post,
+                            batch::text(&now),
+                            batch::text(work_id),
+                        ],
+                    ),
+                ]
+            }
+        };
+        let operation_id = format!("user-review-{}", uuid::Uuid::new_v4());
+        self.execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(())
+    }
+}
+
+/// One title a store account holds.
+#[derive(Debug, Clone)]
+struct HeldTitle {
+    /// The store's product id.
+    product_id: String,
+    /// The edition the listing is.
+    edition_id: String,
+    /// The edition's work.
+    work_id: String,
+    /// The edition's catalog runtime, milliseconds.
+    runtime_ms: Option<u64>,
+}

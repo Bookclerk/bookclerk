@@ -46,6 +46,20 @@ pub enum LibraryCommand {
         #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
         scan: bool,
     },
+    /// Turn on or off the sync of the linked patron's listening position,
+    /// finished flags, ratings and reviews with an account (GUI: Accounts,
+    /// "Sync my listening and ratings"). On by default for stores that
+    /// support it.
+    SetPersonalSync {
+        /// Account id, auth-file stem, or nickname.
+        account: String,
+        /// Content source, when the same account id exists on several plugins.
+        #[arg(long)]
+        source: Option<String>,
+        /// Sync the patron's own state with this account (default: true).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        sync: bool,
+    },
     /// Show or set how fast Bookclerk downloads from an account when it
     /// starts the downloads itself (auto-acquire, upgrades, requests from
     /// other libraries). With no option, prints the account's pace.
@@ -939,6 +953,36 @@ pub async fn run(command: LibraryCommand, config: &Config) -> anyhow::Result<()>
                 "account {} scan_enabled={}",
                 account_id,
                 if scan { "yes" } else { "no" }
+            ));
+            Ok(())
+        }
+        LibraryCommand::SetPersonalSync {
+            account,
+            source,
+            sync,
+        } => {
+            let plugin_key = match source.as_deref() {
+                Some(needle) => {
+                    let registry = sources(&host).await?;
+                    Some(account_plugin_key(&store, &registry, needle).await?)
+                }
+                None => None,
+            };
+            let acct = store
+                .find_account(&account, plugin_key.as_deref())
+                .await?
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "account `{account}` not found — run `bookclerk library accounts`"
+                    )
+                })?;
+            store
+                .set_personal_sync_enabled(&acct.plugin_key, &acct.account_id, sync)
+                .await?;
+            format_out::line(format!(
+                "account {} personal_sync={}",
+                acct.account_id,
+                if sync { "yes" } else { "no" }
             ));
             Ok(())
         }

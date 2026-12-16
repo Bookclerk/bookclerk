@@ -1410,6 +1410,7 @@ export function TitleDetailModal({
               key={detail.work_id}
               workId={detail.work_id}
               state={detail.user_state ?? null}
+              postStore={detail.sources?.length === 1 ? storeLabel(detail.sources[0]) : undefined}
               onSaved={(state) =>
                 setDetail((d) => ({
                   ...d,

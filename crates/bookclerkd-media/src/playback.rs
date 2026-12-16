@@ -616,6 +616,15 @@ pub async fn post_session(
             .await;
     }
     crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
+    if let Some(work_id) = edition.work_id.as_deref() {
+        // Hear where the store says the patron stopped.
+        crate::personal_sync::queue_personal_sync(
+            &state,
+            user_id,
+            work_id,
+            crate::personal_sync::SyncReason::Open,
+        );
+    }
     tracing::info!(session_id = %session.id, edition_id = %edition.edition_id, "opened a play session");
     let duration = progress
         .and_then(|progress| progress.duration)
@@ -720,6 +729,14 @@ async fn report(
     }
     if close || became_finished {
         crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
+    }
+    if let Some(work_id) = work_id.as_deref() {
+        let reason = if close || became_finished {
+            crate::personal_sync::SyncReason::Close
+        } else {
+            crate::personal_sync::SyncReason::Listening
+        };
+        crate::personal_sync::queue_personal_sync(state, user_id, work_id, reason);
     }
     Ok(Json(SyncJson {
         progress: progress_json(progress, work_id),
@@ -1053,6 +1070,14 @@ pub async fn put_progress(
             .await;
     }
     crate::live::poke(bookclerk_library::control_plane::LiveTopic::Playback);
+    if let Some(work_id) = edition.work_id.as_deref() {
+        crate::personal_sync::queue_personal_sync(
+            &state,
+            user_id,
+            work_id,
+            crate::personal_sync::SyncReason::Close,
+        );
+    }
     Ok(Json(SyncJson {
         progress: progress_json(progress, edition.work_id),
         finished_now: became_finished,

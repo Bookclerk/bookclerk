@@ -646,6 +646,28 @@ pub struct WorkStateJson {
     /// The caller's tags, as one serialized string.
     #[schema(example = "classics")]
     tags: Option<String>,
+    /// The caller's review, when they wrote one.
+    review: Option<WorkReviewJson>,
+}
+
+/// One patron's review of a work.
+#[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[doc(hidden)]
+pub struct WorkReviewJson {
+    /// Its headline, at most 256 bytes.
+    #[serde(default)]
+    #[schema(example = "A quiet masterpiece")]
+    title: Option<String>,
+    /// Its text, plain, 1 to 8192 bytes.
+    #[schema(example = "The narration carries every chapter.")]
+    text: String,
+    /// Whether a store account linked to the caller that holds the work
+    /// also gets the review (the "Also post on the store" tick); off
+    /// unless sent.
+    #[serde(default)]
+    #[schema(example = false)]
+    post_to_store: bool,
 }
 
 /// `GET /api/library/works/{id}` answer.
@@ -959,6 +981,7 @@ fn edition_json(
 fn detail_json(
     detail: WorkDetail,
     state: Option<UserTitleState>,
+    review: Option<bookclerk_library::UserReview>,
     can_edit_state: bool,
     covers: &crate::covers::CoverService,
     stores: &StoreIds,
@@ -976,7 +999,7 @@ fn detail_json(
             .into_iter()
             .map(|e| edition_json(e, covers, stores))
             .collect(),
-        state: state.map(state_json),
+        state: state_json(state, review),
         can_edit_state,
         genres: bookclerk_discover::genre_concepts_json(detail.genres),
         store_genres: detail
@@ -1478,17 +1501,24 @@ pub async fn get_work(
     )
     .await?;
     let user_id = caller_user_id(&state, &headers).await?;
-    let user_state = match user_id {
-        Some(user_id) => library
-            .user_title_state(user_id, &detail.id)
-            .await
-            .map_err(|err| read_failed("GET /api/library/works/{id}", &err))?,
-        None => None,
+    let (user_state, user_review) = match user_id {
+        Some(user_id) => (
+            library
+                .user_title_state(user_id, &detail.id)
+                .await
+                .map_err(|err| read_failed("GET /api/library/works/{id}", &err))?,
+            library
+                .user_review(user_id, &detail.id)
+                .await
+                .map_err(|err| read_failed("GET /api/library/works/{id}", &err))?,
+        ),
+        None => (None, None),
     };
     let stores = store_ids(&*state.sources.read().await);
     Ok(Json(detail_json(
         detail,
         user_state,
+        user_review,
         user_id.is_some(),
         &state.covers,
         &stores,
@@ -1535,6 +1565,10 @@ pub struct WorkStateEdit {
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<String>, nullable, example = "classics reread")]
     tags: Option<Option<String>>,
+    /// The caller's review; `null` removes it.
+    #[serde(default, deserialize_with = "present")]
+    #[schema(value_type = Option<WorkReviewJson>, nullable)]
+    review: Option<Option<WorkReviewJson>>,
 }
 
 /// Deserializes a field that was present, so `Option<Option<T>>` tells an
@@ -1638,6 +1672,7 @@ pub async fn put_work_state(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<WorkStateEdit>,
 ) -> Result<Json<WorkStateJson>, WorksError> {
+    let review = body.review.map(review_edit).transpose()?;
     let edit = bookclerk_library::UserStateEdit {
         is_finished: body.is_finished,
         rating_overall: rating_edit("rating_overall", body.rating_overall)?,
@@ -1673,18 +1708,113 @@ pub async fn put_work_state(
                 )),
             )
         })?;
-    Ok(Json(state_json(stored)))
+    if let Some(review) = review {
+        let (review, post) = match review {
+            Some((review, post)) => (Some(review), Some(post)),
+            None => (None, None),
+        };
+        library
+            .write_user_review(user_id, &id, review.as_ref(), post)
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "review write failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(ErrorMessage::new("the state could not be written")),
+                )
+            })?;
+    }
+    let stored_review = library.user_review(user_id, &id).await.map_err(|err| {
+        tracing::error!(error = %err, "review read failed");
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorMessage::new("the state could not be written")),
+        )
+    })?;
+    // A store account linked to the caller hears of the change once the
+    // edits settle (`docs/adr/store-personal-state.md`).
+    crate::personal_sync::queue_personal_sync(
+        &state,
+        user_id,
+        &id,
+        crate::personal_sync::SyncReason::Edit,
+    );
+    let json = state_json(Some(stored), stored_review).ok_or_else(|| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorMessage::new("the state could not be written")),
+        )
+    })?;
+    Ok(Json(json))
 }
 
-/// The wire form of one user's state.
-fn state_json(s: UserTitleState) -> WorkStateJson {
-    WorkStateJson {
-        is_finished: s.is_finished,
-        rating_overall: s.rating_overall,
-        rating_performance: s.rating_performance,
-        rating_story: s.rating_story,
-        tags: s.tags,
+/// The wire form of one user's state and review; `None` when they hold
+/// neither.
+fn state_json(
+    state: Option<UserTitleState>,
+    review: Option<bookclerk_library::UserReview>,
+) -> Option<WorkStateJson> {
+    if state.is_none() && review.is_none() {
+        return None;
     }
+    let review = review.map(|r| WorkReviewJson {
+        title: r.review.title,
+        text: r.review.text,
+        post_to_store: r.post_to_store,
+    });
+    Some(match state {
+        Some(s) => WorkStateJson {
+            is_finished: s.is_finished,
+            rating_overall: s.rating_overall,
+            rating_performance: s.rating_performance,
+            rating_story: s.rating_story,
+            tags: s.tags,
+            review,
+        },
+        None => WorkStateJson {
+            is_finished: false,
+            rating_overall: None,
+            rating_performance: None,
+            rating_story: None,
+            tags: None,
+            review,
+        },
+    })
+}
+
+/// Checks a review as sent and maps it to the store's form.
+///
+/// # Errors
+///
+/// A 400 for empty text, text over
+/// [`bookclerk_library::MAX_USER_REVIEW_BYTES`] or a headline over
+/// [`bookclerk_library::MAX_USER_REVIEW_TITLE_BYTES`].
+fn review_edit(
+    review: Option<WorkReviewJson>,
+) -> Result<Option<(bookclerk_library::Review, bool)>, WorksError> {
+    let Some(review) = review else {
+        return Ok(None);
+    };
+    let bad = |message: &str| (StatusCode::BAD_REQUEST, Json(ErrorMessage::new(message)));
+    let text = review.text.trim();
+    if text.is_empty() || text.len() > bookclerk_library::MAX_USER_REVIEW_BYTES {
+        return Err(bad("review.text must be 1 to 8192 bytes"));
+    }
+    let title = review
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    if title.is_some_and(|t| t.len() > bookclerk_library::MAX_USER_REVIEW_TITLE_BYTES) {
+        return Err(bad("review.title must be at most 256 bytes"));
+    }
+    Ok(Some((
+        bookclerk_library::Review {
+            title: title.map(str::to_owned),
+            text: text.to_owned(),
+        },
+        review.post_to_store,
+    )))
 }
 
 /// Default page size of `GET /api/library/works/facets/{facet}`.
