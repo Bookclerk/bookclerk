@@ -118,6 +118,19 @@ fn span_attributes_are_redacted_under_their_key() {
 }
 
 #[test]
+fn span_error_descriptions_are_scrubbed() {
+    let mut status = Status::error("upstream said: Authorization Bearer abc.def-123");
+    redact_status(&mut status);
+    let Status::Error { description } = &status else {
+        panic!("still an error");
+    };
+    assert!(!description.contains("abc.def-123"), "{description}");
+    let mut ok = Status::Ok;
+    redact_status(&mut ok);
+    assert_eq!(ok, Status::Ok);
+}
+
+#[test]
 fn hex_ids_parse_only_at_their_length() {
     assert_eq!(hex_bytes::<2>("0aff"), Some([0x0a, 0xff]));
     assert_eq!(hex_bytes::<2>("0af"), None);

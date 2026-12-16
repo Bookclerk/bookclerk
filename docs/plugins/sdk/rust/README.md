@@ -68,6 +68,13 @@ opens mediated TCP sockets, the equivalent of Workers `connect()`, and
 the `http` feature puts an HTTPS client on top. Only hosts the plugin's
 `[capabilities.network]` grants name are reachable.
 
+Like a Workers `fetch`, the client handles compression for the plugin. A
+request that sets no `Accept-Encoding` of its own offers `gzip, deflate,
+br`, and an answer in one of those codings comes back decoded, without its
+`Content-Encoding` and `Content-Length`. An answer in any other coding is
+left as the server sent it. `ClientBuilder::no_gzip` turns both off, for a
+server that refuses requests offering compression.
+
 A protocol that starts in the clear and upgrades (SMTP's `STARTTLS`) or
 speaks TLS without HTTP takes the socket with `Socket::into_stream` and
 calls `http::start_tls(hostname, stream)`, which checks the server's

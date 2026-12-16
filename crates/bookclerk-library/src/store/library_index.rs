@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use bookclerk_resolve::{MediaKind, WorkKind};
+use bookclerk_resolve::{HoldingAccess, MediaKind, WorkKind};
 use chrono::Utc;
 use sea_orm::sea_query::{Expr, Query};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
@@ -947,9 +947,18 @@ pub(crate) fn build_work_row(
         .filter_map(|h| h.purchased_at.as_deref())
         .max()
         .unwrap_or_default();
-    // Held editions an acquire by edition would still queue: never tried,
-    // failed or reset, as opposed to acquired or on the way.
-    let acquirable_editions = held_editions
+    // Editions a holder can download now: a holding whose access the store
+    // ended (a membership title that left the catalog) keeps the work in
+    // the library but offers nothing to acquire.
+    let open_editions: HashSet<&str> = held
+        .iter()
+        .filter(|h| h.access != HoldingAccess::Ended.as_str())
+        .filter_map(|h| inputs.listing_editions.get(&h.listing_id))
+        .map(String::as_str)
+        .collect();
+    // Of those, the ones an acquire by edition would still queue: never
+    // tried, failed or reset, as opposed to acquired or on the way.
+    let acquirable_editions = open_editions
         .iter()
         .filter(|id| {
             matches!(
@@ -3099,6 +3108,7 @@ mod tests {
             node_id: None,
             user_id: None,
             entitlement: "purchase".into(),
+            access: "available".into(),
             purchased_at: None,
             seen_pass: None,
             share_ref: None,

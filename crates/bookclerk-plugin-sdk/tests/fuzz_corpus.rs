@@ -27,6 +27,11 @@ mod html_oracle;
 #[path = "../../../fuzz/oracles/otlp_response.rs"]
 mod otlp_oracle;
 
+/// The `content_coding` oracle, shared with its fuzz target.
+#[cfg(feature = "http")]
+#[path = "../../../fuzz/oracles/content_coding.rs"]
+mod content_coding_oracle;
+
 /// Regular files directly under `fuzz/corpus/<target>/`, canonicalized and
 /// confined to that directory.
 // Test helper: a missing corpus is a failed test, not a handled error.
@@ -213,4 +218,34 @@ fn otlp_response_vectors_are_current() {
         "{} is stale; rerun with UPDATE_FUZZ_SEEDS=1",
         path.display()
     );
+}
+
+/// Every `content_coding` seed (a compressed answer an origin sends the
+/// socket-proxy client, in chunks) decodes the same however it is split and
+/// agrees with the whole-buffer readers.
+#[cfg(feature = "http")]
+#[test]
+fn fuzz_corpus_content_coding_holds_the_oracle() {
+    let mut decoded = 0;
+    for path in corpus_files("content_coding") {
+        let data = std::fs::read(&path).expect("read");
+        content_coding_oracle::check(&data);
+        if let Some(case) = content_coding_oracle::decode(&data) {
+            for chunk in [1, 2, 3, 64, 4096] {
+                content_coding_oracle::check(
+                    &[
+                        &[data[0], u8::try_from(chunk.min(255)).expect("fits")][..],
+                        &case.body,
+                    ]
+                    .concat(),
+                );
+            }
+            if content_coding_oracle::actual(case.coding, &case.body, case.chunk)
+                .is_some_and(|out| !out.is_empty())
+            {
+                decoded += 1;
+            }
+        }
+    }
+    assert!(decoded >= 6, "the corpus holds bodies that decode");
 }

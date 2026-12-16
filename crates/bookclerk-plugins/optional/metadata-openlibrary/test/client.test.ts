@@ -20,6 +20,9 @@ import {
 } from "../src/client.ts";
 import { ProviderFailure } from "../src/openlibrary.ts";
 
+/** The credential a provider without a lookup account receives. */
+const NO_ACCOUNT = { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false };
+
 /** One request the scripted `fetch` saw. */
 interface Seen {
   /** Requested URL. */
@@ -112,6 +115,7 @@ const HOBBIT = readFileSync(new URL("fixtures/search-isbn.json", import.meta.url
 test("lookup sends one identified request and maps the answer", async () => {
   const { options, seen } = scripted(() => new Response(HOBBIT, { status: 200 }));
   const records = await lookup(options, {
+    credential: NO_ACCOUNT,
     identifiers: [{ scheme: "isbn", value: "978-0-547-92822-7" }],
   });
   assert.equal(records.length, 1);
@@ -133,7 +137,10 @@ test("lookup sends one identified request and maps the answer", async () => {
 test("lookup with no served identifier makes no request", async () => {
   const { options, seen } = scripted(() => new Response(HOBBIT));
   assert.deepEqual(
-    await lookup(options, { identifiers: [{ scheme: "asin", value: "B0036S4B2G" }] }),
+    await lookup(options, {
+      credential: NO_ACCOUNT,
+      identifiers: [{ scheme: "asin", value: "B0036S4B2G" }],
+    }),
     [],
   );
   assert.equal(seen.length, 0);
@@ -141,21 +148,21 @@ test("lookup with no served identifier makes no request", async () => {
 
 test("search filters hits by title", async () => {
   const { options, seen } = scripted(() => new Response(HOBBIT));
-  assert.equal((await search(options, { title: "Hobbit" })).length, 1);
-  assert.equal((await search(options, { title: "Dune" })).length, 0);
+  assert.equal((await search(options, { credential: NO_ACCOUNT, title: "Hobbit" })).length, 1);
+  assert.equal((await search(options, { credential: NO_ACCOUNT, title: "Dune" })).length, 0);
   assert.equal(seen.length, 2);
 });
 
 test("a 404 is no match", async () => {
   const { options } = scripted(() => new Response("", { status: 404 }));
-  assert.deepEqual(await search(options, { title: "Hobbit" }), []);
+  assert.deepEqual(await search(options, { credential: NO_ACCOUNT, title: "Hobbit" }), []);
 });
 
 test("error statuses are unavailable", async () => {
   for (const status of [500, 503, 403]) {
     const { options } = scripted(() => new Response("", { status }));
     await rejectsWith(
-      search(options, { title: "Hobbit" }),
+      search(options, { credential: NO_ACCOUNT, title: "Hobbit" }),
       "unavailable",
       new RegExp(`HTTP ${status}`),
     );
@@ -166,12 +173,15 @@ test("HTTP 429 is rate_limited with the asked wait", async () => {
   const { options } = scripted(
     () => new Response("", { status: 429, headers: { "retry-after": "7" } }),
   );
-  await assert.rejects(search(options, { title: "Hobbit" }), (err: unknown) => {
-    assert.ok(err instanceof ProviderFailure);
-    assert.equal(err.code, "rate_limited");
-    assert.equal(err.retryAfterMs, 7000);
-    return true;
-  });
+  await assert.rejects(
+    search(options, { credential: NO_ACCOUNT, title: "Hobbit" }),
+    (err: unknown) => {
+      assert.ok(err instanceof ProviderFailure);
+      assert.equal(err.code, "rate_limited");
+      assert.equal(err.retryAfterMs, 7000);
+      return true;
+    },
+  );
   const bare = scripted(() => new Response("", { status: 429 }));
   await assert.rejects(editions(bare.options, editionsParams(["audio"])), (err: unknown) => {
     assert.ok(err instanceof ProviderFailure);
@@ -189,6 +199,7 @@ test("HTTP 429 is rate_limited with the asked wait", async () => {
  */
 function editionsParams(mediaKinds: MetadataEditionsParams["mediaKinds"]): MetadataEditionsParams {
   return {
+    credential: NO_ACCOUNT,
     identifiers: [
       { scheme: "isbn", value: "9780593135204" },
       { scheme: "isbn", value: "0441172717" },
@@ -249,6 +260,7 @@ test("editions without audio wanted makes one request", async () => {
 test("editions with no ISBN or no placed work stops early", async () => {
   const none = scripted(() => assert.fail("no request"));
   const answer = await editions(none.options, {
+    credential: NO_ACCOUNT,
     identifiers: [{ scheme: "asin", value: "B08FHBV4ZX" }],
     mediaKinds: [],
   });
@@ -263,34 +275,54 @@ test("a network error is unavailable", async () => {
     throw new TypeError("connection reset");
   });
   await rejectsWith(
-    search(options, { title: "Hobbit" }),
+    search(options, { credential: NO_ACCOUNT, title: "Hobbit" }),
     "unavailable",
     /request failed: connection reset/,
   );
   const { options: odd } = scripted(() => {
     throw "boom";
   });
-  await rejectsWith(search(odd, { title: "Hobbit" }), "unavailable", /request failed: boom/);
+  await rejectsWith(
+    search(odd, { credential: NO_ACCOUNT, title: "Hobbit" }),
+    "unavailable",
+    /request failed: boom/,
+  );
 });
 
 test("a body that is not JSON is unavailable", async () => {
   const { options } = scripted(() => new Response("<html>"));
-  await rejectsWith(search(options, { title: "Hobbit" }), "unavailable", /not JSON/);
+  await rejectsWith(
+    search(options, { credential: NO_ACCOUNT, title: "Hobbit" }),
+    "unavailable",
+    /not JSON/,
+  );
 });
 
 test("an oversized body is refused before and after reading", async () => {
   const declared = scripted(
     () => new Response("{}", { headers: { "content-length": String(MAX_BODY_BYTES + 1) } }),
   );
-  await rejectsWith(search(declared.options, { title: "Hobbit" }), "unavailable", /too large/);
+  await rejectsWith(
+    search(declared.options, { credential: NO_ACCOUNT, title: "Hobbit" }),
+    "unavailable",
+    /too large/,
+  );
   const actual = scripted(() => new Response(" ".repeat(MAX_BODY_BYTES + 1)));
-  await rejectsWith(search(actual.options, { title: "Hobbit" }), "unavailable", /too large/);
+  await rejectsWith(
+    search(actual.options, { credential: NO_ACCOUNT, title: "Hobbit" }),
+    "unavailable",
+    /too large/,
+  );
 });
 
 test("a body without a length is cut off at the cap", async () => {
   const { body, state } = endless();
   const chunked = scripted(() => new Response(body));
-  await rejectsWith(search(chunked.options, { title: "Hobbit" }), "unavailable", /too large/);
+  await rejectsWith(
+    search(chunked.options, { credential: NO_ACCOUNT, title: "Hobbit" }),
+    "unavailable",
+    /too large/,
+  );
   assert.equal(state.cancelled, true);
   assert.ok(state.pulled * 64 * 1024 <= MAX_BODY_BYTES + 2 * 64 * 1024);
 });
@@ -302,7 +334,7 @@ test("readCapped reads a missing body as empty", async () => {
 test("a body that fails after the headers is unavailable", async () => {
   const { options } = scripted(() => new Response(broken()));
   await rejectsWith(
-    search(options, { title: "Hobbit" }),
+    search(options, { credential: NO_ACCOUNT, title: "Hobbit" }),
     "unavailable",
     /response failed: connection reset/,
   );
@@ -315,5 +347,9 @@ test("a body that fails after the headers is unavailable", async () => {
         body: { getReader: () => ({ read: () => Promise.reject("boom") }) },
       }) as unknown as Response,
   );
-  await rejectsWith(search(odd, { title: "Hobbit" }), "unavailable", /response failed: boom/);
+  await rejectsWith(
+    search(odd, { credential: NO_ACCOUNT, title: "Hobbit" }),
+    "unavailable",
+    /response failed: boom/,
+  );
 });

@@ -110,7 +110,7 @@ class ConfigTest(unittest.TestCase):
 
     def test_repository_file(self) -> None:
         config = ws.parse_config((ROOT / ws.CONFIG_FILE).read_text(encoding="utf-8"))
-        self.assertEqual(set(config.workers), {"site", "collector", "demo", "catalog"})
+        self.assertEqual(set(config.workers), {"site", "collector", "demo", "catalog", "link"})
         for worker in config.workers.values():
             self.assertTrue((ROOT / worker.path / "wrangler.toml").is_file() or (ROOT / worker.path / "wrangler.jsonc").is_file(), worker.path)
 

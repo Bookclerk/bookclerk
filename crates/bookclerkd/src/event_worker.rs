@@ -240,6 +240,7 @@ fn spawn_delivery_worker(state: Arc<AppState>, deliveries: Arc<tokio::sync::Noti
                         event_id = %delivery.event_id,
                         plugin_id = %delivery.plugin_id,
                         attempt = delivery.attempt_count,
+                        event_type = tracing::field::Empty,
                         outcome = tracing::field::Empty,
                     );
                     // The delivery continues the publisher's trace.
@@ -1175,6 +1176,7 @@ async fn run_delivery(
             .await;
         return;
     };
+    tracing::Span::current().record("event_type", event.event_type.as_str());
     if bookclerk_control_plane::is_node_consumer_id(&delivery.plugin_id) {
         if crate::observability_fanout::try_run_delivery(state, library, &event, &delivery).await {
             return;

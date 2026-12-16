@@ -1,0 +1,1 @@
+{"provider":"hardcover","challenge":"Bi_s9WU_Rdm6pzMRYJfp2XTPExEeIefgEUL1sFt2h7M","scopes":["read:catalog","read:me","offline_access"],"mode":"redirect","returnUrl":"https://books.example.org/api/portal/sign-in/0123456789abcdef0123456789abcdef/callback"}

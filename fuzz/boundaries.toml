@@ -322,6 +322,13 @@ input_from = "peer"
 side = "guest"
 artifacts = ["bookclerk"]
 
+[targets.content_coding]
+crate = "bookclerk-plugin-sdk"
+boundary = "A compressed HTTP answer a native plugin's socket-proxy client decodes as it streams in: the coding and the gzip, zlib or brotli body"
+input_from = "peer"
+side = "guest"
+artifacts = ["bookclerk", "rust-sdk"]
+
 [targets.notify_raise]
 crate = "bookclerk-plugin-abi"
 boundary = "A plugin's NOTIFY.raise: the /notify/raise JSON body and the Cap'n Proto raise, their type id, fields, patron id, link path, group key and alert"

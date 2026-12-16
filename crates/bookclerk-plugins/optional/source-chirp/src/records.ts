@@ -95,6 +95,9 @@ export function scanBook(book: Audiobook, accountId: string, marketplace: string
     abridgement: abridgementFromFlag(book.abridged),
     genres: [],
     explicitness: "unknown",
+    // Bought titles: the account keeps them and can always download them.
+    entitlement: "purchase",
+    access: "available",
   };
   if (book.publisher !== undefined) row.publisher = book.publisher;
   if (book.durationMs !== undefined) row.lengthMinutes = minutes(book.durationMs);

@@ -1,0 +1,166 @@
+/**
+ * The one network call the Hardcover guest makes: a GraphQL `POST`.
+ *
+ * `fetch` is passed in so the unit tests can answer it; in the isolate it is
+ * the global `fetch`, which the host's egress gate limits to the hosts
+ * `plugin.toml` declares.
+ */
+import { GRAPHQL_URL, ProviderFailure, authorization, groupsFromPlacement, planEditions, planLookup, planSearch, recordsFromLookup, recordsFromSearch, retryAfterMs, userAgent, } from "./hardcover.js";
+/** Longest a request may take before it is abandoned, in milliseconds (Hardcover stops queries at 30 s). */
+export const REQUEST_TIMEOUT_MS = 32_000;
+/**
+ * Largest response body read, in bytes; twenty editions with their books,
+ * or fifty placed editions with their siblings, are far smaller.
+ */
+export const MAX_BODY_BYTES = 8 * 1024 * 1024;
+/**
+ * Reads a response body, stopping as soon as it passes `max` bytes.
+ *
+ * The stream is cancelled once the cap is passed, so a body without
+ * `Content-Length` never buffers more than `max` bytes plus one chunk.
+ *
+ * @param response - The response to read.
+ * @param max - Most bytes accepted.
+ * @returns The body, or `undefined` when it is larger than `max`.
+ */
+export async function readCapped(response, max) {
+    const reader = response.body?.getReader();
+    if (reader === undefined)
+        return new Uint8Array();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done)
+            break;
+        total += value.byteLength;
+        if (total > max) {
+            await reader.cancel();
+            return undefined;
+        }
+        chunks.push(value);
+    }
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const chunk of chunks) {
+        out.set(chunk, at);
+        at += chunk.byteLength;
+    }
+    return out;
+}
+/**
+ * Reads a response body as JSON, refusing one larger than `MAX_BODY_BYTES`.
+ *
+ * @param response - The response to read.
+ * @returns The parsed body.
+ * @throws {ProviderFailure} `unavailable` when the body is too large or not JSON.
+ */
+async function readJson(response) {
+    const declared = Number(response.headers.get("content-length") ?? "0");
+    if (declared > MAX_BODY_BYTES) {
+        throw new ProviderFailure("unavailable", "Hardcover sent a response that is too large");
+    }
+    let bytes;
+    try {
+        bytes = await readCapped(response, MAX_BODY_BYTES);
+    }
+    catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new ProviderFailure("unavailable", `Hardcover response failed: ${reason}`);
+    }
+    if (bytes === undefined) {
+        throw new ProviderFailure("unavailable", "Hardcover sent a response that is too large");
+    }
+    try {
+        return JSON.parse(new TextDecoder().decode(bytes));
+    }
+    catch {
+        throw new ProviderFailure("unavailable", "Hardcover sent a response that is not JSON");
+    }
+}
+/**
+ * Sends one GraphQL request and reads its JSON body.
+ *
+ * @param options - How to reach Hardcover.
+ * @param request - The query and its variables.
+ * @returns The parsed body.
+ * @throws {ProviderFailure} `unauthorized` without a linked account or when
+ *   Hardcover refuses its token (HTTP 401 or 403), `rate_limited` on HTTP 429
+ *   (with its `Retry-After`), `unavailable` when the request fails, times
+ *   out or gets another error status.
+ */
+export async function post(options, request) {
+    const auth = authorization(options.accessToken);
+    let response;
+    try {
+        response = await options.fetch(GRAPHQL_URL, {
+            method: "POST",
+            headers: {
+                accept: "application/json",
+                "content-type": "application/json",
+                authorization: auth,
+                "user-agent": userAgent(options.version),
+            },
+            body: JSON.stringify(request),
+            signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        });
+    }
+    catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        throw new ProviderFailure("unavailable", `Hardcover request failed: ${reason}`);
+    }
+    if (response.status === 401 || response.status === 403) {
+        await response.body?.cancel();
+        throw new ProviderFailure("unauthorized", `Hardcover refused the sign-in (HTTP ${response.status}); link the account again from Accounts`);
+    }
+    if (response.status === 429) {
+        await response.body?.cancel();
+        throw new ProviderFailure("rate_limited", "Hardcover asked for fewer requests (HTTP 429)", retryAfterMs(response.headers.get("retry-after"), Date.now()));
+    }
+    if (!response.ok) {
+        await response.body?.cancel();
+        throw new ProviderFailure("unavailable", `Hardcover answered HTTP ${response.status}`);
+    }
+    return readJson(response);
+}
+/**
+ * Answers `MetadataProvider.lookup`.
+ *
+ * @param options - How to reach Hardcover.
+ * @param params - Lookup params from the host.
+ * @returns Records for the editions the ISBNs and ASINs name; empty when no
+ *   identifier is one Hardcover serves.
+ * @throws {ProviderFailure} When the params are invalid or the request fails.
+ */
+export async function lookup(options, params) {
+    const plan = planLookup(params);
+    if (plan.graphql === undefined)
+        return [];
+    return recordsFromLookup(await post(options, plan.graphql), plan);
+}
+/**
+ * Answers `MetadataProvider.search`.
+ *
+ * @param options - How to reach Hardcover.
+ * @param params - Search params from the host.
+ * @returns Records whose title overlaps the asked title.
+ * @throws {ProviderFailure} When the params are invalid or the request fails.
+ */
+export async function search(options, params) {
+    const plan = planSearch(params);
+    return recordsFromSearch(await post(options, plan.graphql), plan);
+}
+/**
+ * Answers `MetadataProvider.editions` with one request.
+ *
+ * @param options - How to reach Hardcover.
+ * @param params - The identifiers to place and the wanted carriers.
+ * @returns One group per asked identifier Hardcover could place.
+ * @throws {ProviderFailure} When the params are invalid or the request fails.
+ */
+export async function editions(options, params) {
+    const plan = planEditions(params);
+    if (plan.graphql === undefined)
+        return { groups: [] };
+    return { groups: groupsFromPlacement(await post(options, plan.graphql), plan) };
+}

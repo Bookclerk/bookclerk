@@ -5,7 +5,9 @@ use audible_rs::api::paginator;
 use audible_rs::library_sync::DEFAULT_RESPONSE_GROUPS;
 use audible_rs::models::library as lib_model;
 use bookclerk_plugin_sdk::http::Method;
-use bookclerk_plugin_sdk::{Abridgement, Explicitness, ScanBook, SeriesEntry};
+use bookclerk_plugin_sdk::{
+    Abridgement, Explicitness, HoldingAccess, ScanBook, ScanEntitlement, SeriesEntry,
+};
 use bookclerk_storefront::abi::rfc3339;
 use bookclerk_storefront::records::{self, CreditRole, IdentifierScheme};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -98,6 +100,10 @@ pub async fn fetch_library_page(
                     rows.removed.push(asin.to_string());
                 }
             }
+            continue;
+        }
+        // A series placeholder is no title anyone holds.
+        if bookclerk_audible_catalog::is_series_placeholder_product(&item) {
             continue;
         }
         if !request.import_episodes && lib_model::item_kind(&item) == "episode" {
@@ -204,6 +210,7 @@ fn item_to_scan_book(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let description = summary(item);
     let genres = crate::catalog::genre_labels(&bookclerk_audible_catalog::genre_ladders(item));
     let published_at = item
         .get("release_date")
@@ -256,8 +263,50 @@ fn item_to_scan_book(
         purchased_at: purchased_at.map(rfc3339),
         genres,
         explicitness,
+        description,
+        entitlement: entitlement(item),
+        access: access(item),
     };
     Some(book)
+}
+
+/// On what terms the account holds the item: a title it keeps for good is
+/// a purchase, one it may play only for a while (Audible Plus, Prime
+/// reading) a membership title (`customer_rights.is_consumable_indefinitely`).
+fn entitlement(item: &serde_json::Value) -> ScanEntitlement {
+    match lib_model::is_consumable_indefinitely(item) {
+        Some(true) => ScanEntitlement::Purchase,
+        Some(false) => ScanEntitlement::Membership,
+        None => ScanEntitlement::Unspecified,
+    }
+}
+
+/// Whether the account can still play the item (`customer_rights.is_consumable`):
+/// a membership title that left the catalog stays in the library but is no
+/// longer consumable. Only a membership title's access ends: a purchase
+/// that cannot play yet (a pending pre-order) is still the account's, so it
+/// stays unspecified (available to the host).
+fn access(item: &serde_json::Value) -> HoldingAccess {
+    match (
+        lib_model::is_consumable(item),
+        lib_model::is_consumable_indefinitely(item),
+    ) {
+        (Some(true), _) => HoldingAccess::Available,
+        (Some(false), Some(false)) => HoldingAccess::Ended,
+        (Some(false), Some(true) | None) | (None, _) => HoldingAccess::Unspecified,
+    }
+}
+
+/// The item's synopsis: its publisher summary, else its merchandising
+/// summary (both come with the `product_desc` response group), as Audible
+/// gives it (simple HTML); `None` when neither has text.
+fn summary(item: &serde_json::Value) -> Option<String> {
+    ["publisher_summary", "merchandising_summary"]
+        .iter()
+        .filter_map(|key| item.get(*key).and_then(|v| v.as_str()))
+        .map(str::trim)
+        .find(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /// Non-empty `name` fields from a library-item authors/narrators array, in order.
