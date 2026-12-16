@@ -35,8 +35,6 @@ import type {
   Abridgement,
   Explicitness,
   FeedKind,
-  FinishedState,
-  PersonalWriteStatus,
   OfferedCodec,
   OfferedAacProfile,
   InvocationPurpose,
@@ -54,6 +52,8 @@ import type {
   ObservabilitySignal,
   ObservabilityEncoding,
   MetricsTemporality,
+  FinishedState,
+  PersonalWriteStatus,
   DbType,
   DbStatementKind,
   DbResultSelection,
@@ -84,8 +84,6 @@ export type {
   Abridgement,
   Explicitness,
   FeedKind,
-  FinishedState,
-  PersonalWriteStatus,
   OfferedCodec,
   OfferedAacProfile,
   InvocationPurpose,
@@ -103,6 +101,8 @@ export type {
   ObservabilitySignal,
   ObservabilityEncoding,
   MetricsTemporality,
+  FinishedState,
+  PersonalWriteStatus,
   DbType,
   DbStatementKind,
   DbResultSelection,
@@ -3965,207 +3965,6 @@ export type FeedPageReply =
   | { kind: "ok"; value: FeedPage } // Success: one page of the feed.
   | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
-/** Which parts of an account holder's own state a call or capability covers. */
-export interface PersonalFields {
-  /** Listening position and runtime. */
-  position: boolean;
-  /** Finished flag. */
-  finished: boolean;
-  /** Overall, performance and story star ratings. */
-  ratings: boolean;
-  /** Review title and text. */
-  review: boolean;
-}
-
-/** Params of `ContentSource.readPersonalState`. */
-export interface ReadPersonalStateParams {
-  /**
-   * Account whose holder's state is read; always one of the plugin's
-   * connected accounts.
-   */
-  accountId: string;
-  /** Host-loaded credential blob for `accountId`. */
-  credential: AccountCredential;
-  /**
-   * Store product ids, as the account's scan listed them; at most
-   * `maxPersonalStateBatch`. Empty asks for every title whose state changed
-   * since `syncToken` (all titles with any state when `syncToken` is empty).
-   */
-  productIds: string[];
-  /**
-   * Opaque token from the previous reply's `syncToken`; empty for a full
-   * read. Ignored when `productIds` is not empty.
-   */
-  syncToken: string;
-  /**
-   * Opaque position from the previous reply's `nextCursor`; empty on the
-   * first page. At most `maxScanCursorBytes`.
-   */
-  cursor: string;
-  /** The fields the host wants; the guest may leave the rest unknown. */
-  fields: PersonalFields;
-}
-
-/**
- * One title's own state for the account holder on the store. Every change
- * time is unix milliseconds (UTC) when the store said when the value last
- * changed, and 0 when it did not (the host then treats a changed value as
- * changed when it read it).
- */
-export interface PersonalStateEntry {
-  /** Store product id, as the account's scan listed it. */
-  productId: string;
-  /**
-   * Listening position in milliseconds from the start; 0 with
-   * `positionChangedAtUnixMs` 0 means unknown.
-   * Omitted when absent (wire zero value).
-   */
-  positionMs?: number;
-  /**
-   * When the position last changed.
-   * Omitted when absent (wire zero value).
-   */
-  positionChangedAtUnixMs?: number;
-  /**
-   * The recording's runtime in milliseconds when known, so the host can
-   * check the position belongs to the same timeline.
-   * Omitted when absent (wire zero value).
-   */
-  runtimeMs?: number;
-  /** Finished flag. */
-  finished: FinishedState;
-  /**
-   * When the finished flag last changed.
-   * Omitted when absent (wire zero value).
-   */
-  finishedChangedAtUnixMs?: number;
-  /**
-   * Overall rating, 1 to 5 whole stars; 0 means unrated.
-   * Omitted when absent (wire zero value).
-   */
-  ratingOverall?: number;
-  /**
-   * Performance (narration) rating, 1 to 5; 0 means unrated.
-   * Omitted when absent (wire zero value).
-   */
-  ratingPerformance?: number;
-  /**
-   * Story rating, 1 to 5; 0 means unrated.
-   * Omitted when absent (wire zero value).
-   */
-  ratingStory?: number;
-  /**
-   * When any rating last changed.
-   * Omitted when absent (wire zero value).
-   */
-  ratingsChangedAtUnixMs?: number;
-  /**
-   * Review headline; at most `maxReviewTitleBytes`. Plain text.
-   * Omitted when absent (wire zero value).
-   */
-  reviewTitle?: string;
-  /**
-   * Review body; at most `maxReviewTextBytes`. Plain text, never HTML.
-   * Omitted when absent (wire zero value).
-   */
-  reviewText?: string;
-  /**
-   * When the review last changed.
-   * Omitted when absent (wire zero value).
-   */
-  reviewChangedAtUnixMs?: number;
-}
-
-/** Success payload of `ContentSource.readPersonalState`. */
-export interface ReadPersonalStateResult {
-  /**
-   * One entry per title with state; at most `maxPersonalStateBatch`. A title
-   * asked for by id with no state on the store may be left out.
-   */
-  entries: PersonalStateEntry[];
-  /**
-   * Opaque cursor for the next page; empty on the last page. At most
-   * `maxScanCursorBytes`.
-   */
-  nextCursor: string;
-  /**
-   * Opaque token for the next delta read, returned on the last page of a
-   * delta or full read; empty when the store has none. At most
-   * `maxScanCursorBytes`.
-   */
-  syncToken: string;
-  /**
-   * New credentials when the guest refreshed the sign-in during the call;
-   * empty otherwise. At most `maxRefreshedCredentialBytes`.
-   * Omitted when absent (wire zero value).
-   */
-  refreshedCredentials?: Uint8Array;
-}
-
-/** Result union of `ContentSource.readPersonalState`. */
-export type ReadPersonalStateReply =
-  | { kind: "ok"; value: ReadPersonalStateResult } // Success: entries and paging.
-  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
-
-/** One title's change in `ContentSource.writePersonalState`. */
-export interface PersonalStateChange {
-  /**
-   * The fields to save; the others in `entry` are ignored. Only fields the
-   * store declares in `CatalogCapabilities.personalWrites`.
-   */
-  fields: PersonalFields;
-  /**
-   * The values to save; `entry.productId` names the title. A rating of 0
-   * clears that rating; an empty review clears the review.
-   */
-  entry: PersonalStateEntry;
-}
-
-/** Params of `ContentSource.writePersonalState`. */
-export interface WritePersonalStateParams {
-  /** Account whose holder's state is saved. */
-  accountId: string;
-  /** Host-loaded credential blob for `accountId`. */
-  credential: AccountCredential;
-  /** The changes; at most `maxPersonalStateBatch`, one per product id. */
-  changes: PersonalStateChange[];
-}
-
-/** The outcome of one change of `ContentSource.writePersonalState`. */
-export interface PersonalWriteOutcome {
-  /** Store product id of the change. */
-  productId: string;
-  /** What happened. */
-  status: PersonalWriteStatus;
-  /**
-   * `PluginErrorCode` wire string when refused or failed; empty when applied.
-   * Omitted when absent (wire zero value).
-   */
-  code?: string;
-  /**
-   * Human-readable reason; never a credential or the review text.
-   * Omitted when absent (wire zero value).
-   */
-  message?: string;
-}
-
-/** Success payload of `ContentSource.writePersonalState`. */
-export interface WritePersonalStateResult {
-  /** One outcome per change, in any order; a change left out is `unknown`. */
-  outcomes: PersonalWriteOutcome[];
-  /**
-   * New credentials when the guest refreshed the sign-in during the call;
-   * empty otherwise. At most `maxRefreshedCredentialBytes`.
-   * Omitted when absent (wire zero value).
-   */
-  refreshedCredentials?: Uint8Array;
-}
-
-/** Result union of `ContentSource.writePersonalState`. */
-export type WritePersonalStateReply =
-  | { kind: "ok"; value: WritePersonalStateResult } // Success: per-change outcomes.
-  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
-
 /** Purchase hint for SPA / CLI purchase deep-links. */
 export interface PurchaseHint {
   /** Storefront product id. */
@@ -6365,6 +6164,207 @@ export interface ObservabilityRows {
 export type ObservabilityQueryReply =
   | { kind: "ok"; value: ObservabilityRows } // The rows.
   | { kind: "err"; value: PluginError }; // Why the query was refused or failed (`invalid_params` for SQL the store does not run, `unsupported` for a destination that is not a store).
+
+/** Which parts of an account holder's own state a call or capability covers. */
+export interface PersonalFields {
+  /** Listening position and runtime. */
+  position: boolean;
+  /** Finished flag. */
+  finished: boolean;
+  /** Overall, performance and story star ratings. */
+  ratings: boolean;
+  /** Review title and text. */
+  review: boolean;
+}
+
+/** Params of `ContentSource.readPersonalState`. */
+export interface ReadPersonalStateParams {
+  /**
+   * Account whose holder's state is read; always one of the plugin's
+   * connected accounts.
+   */
+  accountId: string;
+  /** Host-loaded credential blob for `accountId`. */
+  credential: AccountCredential;
+  /**
+   * Store product ids, as the account's scan listed them; at most
+   * `maxPersonalStateBatch`. Empty asks for every title whose state changed
+   * since `syncToken` (all titles with any state when `syncToken` is empty).
+   */
+  productIds: string[];
+  /**
+   * Opaque token from the previous reply's `syncToken`; empty for a full
+   * read. Ignored when `productIds` is not empty.
+   */
+  syncToken: string;
+  /**
+   * Opaque position from the previous reply's `nextCursor`; empty on the
+   * first page. At most `maxScanCursorBytes`.
+   */
+  cursor: string;
+  /** The fields the host wants; the guest may leave the rest unknown. */
+  fields: PersonalFields;
+}
+
+/**
+ * One title's own state for the account holder on the store. Every change
+ * time is unix milliseconds (UTC) when the store said when the value last
+ * changed, and 0 when it did not (the host then treats a changed value as
+ * changed when it read it).
+ */
+export interface PersonalStateEntry {
+  /** Store product id, as the account's scan listed it. */
+  productId: string;
+  /**
+   * Listening position in milliseconds from the start; 0 with
+   * `positionChangedAtUnixMs` 0 means unknown.
+   * Omitted when absent (wire zero value).
+   */
+  positionMs?: number;
+  /**
+   * When the position last changed.
+   * Omitted when absent (wire zero value).
+   */
+  positionChangedAtUnixMs?: number;
+  /**
+   * The recording's runtime in milliseconds when known, so the host can
+   * check the position belongs to the same timeline.
+   * Omitted when absent (wire zero value).
+   */
+  runtimeMs?: number;
+  /** Finished flag. */
+  finished: FinishedState;
+  /**
+   * When the finished flag last changed.
+   * Omitted when absent (wire zero value).
+   */
+  finishedChangedAtUnixMs?: number;
+  /**
+   * Overall rating, 1 to 5 whole stars; 0 means unrated.
+   * Omitted when absent (wire zero value).
+   */
+  ratingOverall?: number;
+  /**
+   * Performance (narration) rating, 1 to 5; 0 means unrated.
+   * Omitted when absent (wire zero value).
+   */
+  ratingPerformance?: number;
+  /**
+   * Story rating, 1 to 5; 0 means unrated.
+   * Omitted when absent (wire zero value).
+   */
+  ratingStory?: number;
+  /**
+   * When any rating last changed.
+   * Omitted when absent (wire zero value).
+   */
+  ratingsChangedAtUnixMs?: number;
+  /**
+   * Review headline; at most `maxReviewTitleBytes`. Plain text.
+   * Omitted when absent (wire zero value).
+   */
+  reviewTitle?: string;
+  /**
+   * Review body; at most `maxReviewTextBytes`. Plain text, never HTML.
+   * Omitted when absent (wire zero value).
+   */
+  reviewText?: string;
+  /**
+   * When the review last changed.
+   * Omitted when absent (wire zero value).
+   */
+  reviewChangedAtUnixMs?: number;
+}
+
+/** Success payload of `ContentSource.readPersonalState`. */
+export interface ReadPersonalStateResult {
+  /**
+   * One entry per title with state; at most `maxPersonalStateBatch`. A title
+   * asked for by id with no state on the store may be left out.
+   */
+  entries: PersonalStateEntry[];
+  /**
+   * Opaque cursor for the next page; empty on the last page. At most
+   * `maxScanCursorBytes`.
+   */
+  nextCursor: string;
+  /**
+   * Opaque token for the next delta read, returned on the last page of a
+   * delta or full read; empty when the store has none. At most
+   * `maxScanCursorBytes`.
+   */
+  syncToken: string;
+  /**
+   * New credentials when the guest refreshed the sign-in during the call;
+   * empty otherwise. At most `maxRefreshedCredentialBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  refreshedCredentials?: Uint8Array;
+}
+
+/** Result union of `ContentSource.readPersonalState`. */
+export type ReadPersonalStateReply =
+  | { kind: "ok"; value: ReadPersonalStateResult } // Success: entries and paging.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
+
+/** One title's change in `ContentSource.writePersonalState`. */
+export interface PersonalStateChange {
+  /**
+   * The fields to save; the others in `entry` are ignored. Only fields the
+   * store declares in `CatalogCapabilities.personalWrites`.
+   */
+  fields: PersonalFields;
+  /**
+   * The values to save; `entry.productId` names the title. A rating of 0
+   * clears that rating; an empty review clears the review.
+   */
+  entry: PersonalStateEntry;
+}
+
+/** Params of `ContentSource.writePersonalState`. */
+export interface WritePersonalStateParams {
+  /** Account whose holder's state is saved. */
+  accountId: string;
+  /** Host-loaded credential blob for `accountId`. */
+  credential: AccountCredential;
+  /** The changes; at most `maxPersonalStateBatch`, one per product id. */
+  changes: PersonalStateChange[];
+}
+
+/** The outcome of one change of `ContentSource.writePersonalState`. */
+export interface PersonalWriteOutcome {
+  /** Store product id of the change. */
+  productId: string;
+  /** What happened. */
+  status: PersonalWriteStatus;
+  /**
+   * `PluginErrorCode` wire string when refused or failed; empty when applied.
+   * Omitted when absent (wire zero value).
+   */
+  code?: string;
+  /**
+   * Human-readable reason; never a credential or the review text.
+   * Omitted when absent (wire zero value).
+   */
+  message?: string;
+}
+
+/** Success payload of `ContentSource.writePersonalState`. */
+export interface WritePersonalStateResult {
+  /** One outcome per change, in any order; a change left out is `unknown`. */
+  outcomes: PersonalWriteOutcome[];
+  /**
+   * New credentials when the guest refreshed the sign-in during the call;
+   * empty otherwise. At most `maxRefreshedCredentialBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  refreshedCredentials?: Uint8Array;
+}
+
+/** Result union of `ContentSource.writePersonalState`. */
+export type WritePersonalStateReply =
+  | { kind: "ok"; value: WritePersonalStateResult } // Success: per-change outcomes.
+  | { kind: "err"; value: PluginError }; // Typed failure; `code` is a `PluginErrorCode` wire string.
 
 /**
  * One file of a fetched title, streamed to the host. The host drains the

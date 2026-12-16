@@ -849,26 +849,6 @@ export const FEED_KINDS = ["unspecified", "bestseller", "deals", "editorial", "a
 export type FeedKind = (typeof FEED_KINDS)[number];
 
 /**
- * Whether the account holder marked a title finished on the store.
- *
- * Ordinal-ordered `FinishedState` wire names (index = Cap'n Proto ordinal).
- */
-export const FINISHED_STATES = ["unknown", "unfinished", "finished"] as const;
-
-/** Union of `FINISHED_STATES` wire names. */
-export type FinishedState = (typeof FINISHED_STATES)[number];
-
-/**
- * What happened to one change of `ContentSource.writePersonalState`.
- *
- * Ordinal-ordered `PersonalWriteStatus` wire names (index = Cap'n Proto ordinal).
- */
-export const PERSONAL_WRITE_STATUSS = ["unknown", "applied", "refused", "failed"] as const;
-
-/** Union of `PERSONAL_WRITE_STATUSS` wire names. */
-export type PersonalWriteStatus = (typeof PERSONAL_WRITE_STATUSS)[number];
-
-/**
  * Audio codec of a stream a store offers (`QualityOffer.codec`). Spelled as
  * the host's probed codecs are, so an offer compares with a held file.
  *
@@ -1045,6 +1025,26 @@ export const METRICS_TEMPORALITYS = ["cumulative", "delta"] as const;
 
 /** Union of `METRICS_TEMPORALITYS` wire names. */
 export type MetricsTemporality = (typeof METRICS_TEMPORALITYS)[number];
+
+/**
+ * Whether the account holder marked a title finished on the store.
+ *
+ * Ordinal-ordered `FinishedState` wire names (index = Cap'n Proto ordinal).
+ */
+export const FINISHED_STATES = ["unknown", "unfinished", "finished"] as const;
+
+/** Union of `FINISHED_STATES` wire names. */
+export type FinishedState = (typeof FINISHED_STATES)[number];
+
+/**
+ * What happened to one change of `ContentSource.writePersonalState`.
+ *
+ * Ordinal-ordered `PersonalWriteStatus` wire names (index = Cap'n Proto ordinal).
+ */
+export const PERSONAL_WRITE_STATUSS = ["unknown", "applied", "refused", "failed"] as const;
+
+/** Union of `PERSONAL_WRITE_STATUSS` wire names. */
+export type PersonalWriteStatus = (typeof PERSONAL_WRITE_STATUSS)[number];
 
 /**
  * Universal database cell/parameter domain. Engine-native arrays, enums,

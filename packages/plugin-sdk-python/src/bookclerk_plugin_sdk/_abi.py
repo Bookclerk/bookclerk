@@ -712,18 +712,6 @@ FEED_KINDS: tuple[str, ...] = ("unspecified", "bestseller", "deals", "editorial"
 Ordinal-ordered ``FeedKind`` wire names (index = Cap'n Proto ordinal).
 """
 
-FINISHED_STATES: tuple[str, ...] = ("unknown", "unfinished", "finished")
-"""Whether the account holder marked a title finished on the store.
-
-Ordinal-ordered ``FinishedState`` wire names (index = Cap'n Proto ordinal).
-"""
-
-PERSONAL_WRITE_STATUSS: tuple[str, ...] = ("unknown", "applied", "refused", "failed")
-"""What happened to one change of `ContentSource.writePersonalState`.
-
-Ordinal-ordered ``PersonalWriteStatus`` wire names (index = Cap'n Proto ordinal).
-"""
-
 OFFERED_CODECS: tuple[str, ...] = ("unknown", "aac", "alac", "flac", "mp3", "opus", "vorbis", "eac3", "ac4")
 """Audio codec of a stream a store offers (`QualityOffer.codec`). Spelled as
 the host's probed codecs are, so an offer compares with a held file.
@@ -832,6 +820,18 @@ METRICS_TEMPORALITYS: tuple[str, ...] = ("cumulative", "delta")
 """Aggregation temporality of the sums and histograms in a metrics batch.
 
 Ordinal-ordered ``MetricsTemporality`` wire names (index = Cap'n Proto ordinal).
+"""
+
+FINISHED_STATES: tuple[str, ...] = ("unknown", "unfinished", "finished")
+"""Whether the account holder marked a title finished on the store.
+
+Ordinal-ordered ``FinishedState`` wire names (index = Cap'n Proto ordinal).
+"""
+
+PERSONAL_WRITE_STATUSS: tuple[str, ...] = ("unknown", "applied", "refused", "failed")
+"""What happened to one change of `ContentSource.writePersonalState`.
+
+Ordinal-ordered ``PersonalWriteStatus`` wire names (index = Cap'n Proto ordinal).
 """
 
 DB_TYPES: tuple[str, ...] = ("unspecified", "bool", "int64", "float64", "text", "bytes")
@@ -1039,8 +1039,6 @@ __all__ = [
     "ABRIDGEMENTS",
     "EXPLICITNESSS",
     "FEED_KINDS",
-    "FINISHED_STATES",
-    "PERSONAL_WRITE_STATUSS",
     "OFFERED_CODECS",
     "OFFERED_AAC_PROFILES",
     "INVOCATION_PURPOSES",
@@ -1058,6 +1056,8 @@ __all__ = [
     "OBSERVABILITY_SIGNALS",
     "OBSERVABILITY_ENCODINGS",
     "METRICS_TEMPORALITYS",
+    "FINISHED_STATES",
+    "PERSONAL_WRITE_STATUSS",
     "DB_TYPES",
     "DB_STATEMENT_KINDS",
     "DB_RESULT_SELECTIONS",
