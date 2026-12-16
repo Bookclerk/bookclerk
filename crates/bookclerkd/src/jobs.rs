@@ -463,6 +463,37 @@ impl Drop for StoredCopiesRun {
     }
 }
 
+/// The settings [`copies_only_destinations`] changes, as a run had them.
+struct DestinationSettings {
+    /// The run's `output.multi_destination`.
+    multi_destination: bookclerk_config::MultiDestinationMode,
+    /// Each destination's `(download_pdf, overwrite_existing)`, in order.
+    options: Vec<(bool, bool)>,
+}
+
+impl DestinationSettings {
+    /// The settings `destinations` has now.
+    fn of(destinations: &bookclerk_acquire::AcquireDestinations) -> Self {
+        Self {
+            multi_destination: destinations.multi_destination,
+            options: destinations
+                .items
+                .iter()
+                .map(|item| (item.options.download_pdf, item.options.overwrite_existing))
+                .collect(),
+        }
+    }
+
+    /// Puts these settings back on `destinations`.
+    fn restore(&self, destinations: &mut bookclerk_acquire::AcquireDestinations) {
+        destinations.multi_destination = self.multi_destination;
+        for (item, (pdf, overwrite)) in destinations.items.iter_mut().zip(&self.options) {
+            item.options.download_pdf = *pdf;
+            item.options.overwrite_existing = *overwrite;
+        }
+    }
+}
+
 /// Sets the destinations of a [`AcquireMode::copies_only`] run so that
 /// nothing in the library's acquire settings sends it to the store.
 ///
@@ -898,6 +929,9 @@ pub async fn run_acquire(
     } else {
         DownloadStarter::Person
     };
+    // The run's own destination settings, which a title whose store ended
+    // its access sets aside while it is copied.
+    let run_destinations = DestinationSettings::of(&destinations);
     for (idx, book) in targets.into_iter().enumerate() {
         let account_key = (book.plugin_key.clone(), book.account_id.clone());
         if held.contains_key(&account_key) {
@@ -1009,6 +1043,14 @@ pub async fn run_acquire(
         )
         .await?;
         destinations.set_filters(&filters);
+        // A title whose store ended its access only gets a stored copy to a
+        // destination that lacks one, whatever `output.multi_destination`
+        // says, as in a copies-only run.
+        if stored_only {
+            copies_only_destinations(&mut destinations);
+        } else {
+            run_destinations.restore(&mut destinations);
+        }
         let req = AcquireRequest {
             asin: book.product_id.clone(),
             holding_id: Some(book.holding_id.clone()),
