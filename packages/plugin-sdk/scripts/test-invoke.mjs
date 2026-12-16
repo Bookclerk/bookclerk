@@ -287,6 +287,43 @@ class Storefront extends StorefrontEntrypoint {
       ],
     };
   }
+  async readPersonalState(params) {
+    calls.storefront.push(["readPersonalState", params.accountId, params.productIds]);
+    if (params.productIds.includes("missing")) {
+      return {};
+    }
+    return {
+      entries: [
+        {
+          productId: params.productIds[0],
+          positionMs: 61000,
+          positionChangedAtUnixMs: 1765000000000,
+          runtimeMs: 36000000,
+          finished: "unfinished",
+          ratingOverall: 4,
+          ratingPerformance: 5,
+          ratingStory: 0,
+          ratingsChangedAtUnixMs: 1765000000000,
+          reviewText: "Lovely narration.",
+        },
+      ],
+      nextCursor: "",
+      syncToken: "t2",
+    };
+  }
+  async writePersonalState(params) {
+    calls.storefront.push([
+      "writePersonalState",
+      params.accountId,
+      params.changes.map((c) => c.entry.productId),
+    ]);
+    return {
+      outcomes: params.changes.map((c) => ({
+        productId: c.entry.productId,
+        status: c.fields.ratings ? "refused" : "applied",
+      })),
+    };
+  }
   async readFeed(params) {
     calls.storefront.push(["readFeed", params.feedId, params.cursor]);
     if (params.feedId === "missing") {
@@ -1406,6 +1443,68 @@ function decodeReply(reply, resultsCodec, caps) {
   calls.feedsMissing = false;
   assert.equal(noFeeds.kind, "err");
   assert.equal(noFeeds.value.code, "internal");
+}
+
+{
+  // Personal state: entries and outcomes pass through; a reply without its
+  // list is refused rather than read as "nothing".
+  const read = decodeReply(
+    await invoke(
+      "ContentSource",
+      "readPersonalState",
+      W.ContentSourceReadPersonalStateParamsCodec,
+      {
+        params: {
+          accountId: "a1",
+          productIds: ["B001"],
+          syncToken: "t1",
+          cursor: "",
+          fields: { position: true, finished: true, ratings: true, review: true },
+        },
+      },
+    ),
+    W.ContentSourceReadPersonalStateResultsCodec,
+  );
+  assert.equal(read.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), ["readPersonalState", "a1", ["B001"]]);
+  assert.equal(read.value.entries[0].productId, "B001");
+  assert.equal(read.value.entries[0].positionMs, 61000);
+  assert.equal(read.value.entries[0].finished, "unfinished");
+  assert.equal(read.value.entries[0].ratingOverall, 4);
+  assert.equal(read.value.entries[0].reviewText, "Lovely narration.");
+  assert.equal(read.value.syncToken, "t2");
+  const readMissing = decodeReply(
+    await invoke(
+      "ContentSource",
+      "readPersonalState",
+      W.ContentSourceReadPersonalStateParamsCodec,
+      { params: { accountId: "a1", productIds: ["missing"] } },
+    ),
+    W.ContentSourceReadPersonalStateResultsCodec,
+  );
+  assert.equal(readMissing.kind, "err");
+  assert.equal(readMissing.value.code, "internal");
+  const wrote = decodeReply(
+    await invoke(
+      "ContentSource",
+      "writePersonalState",
+      W.ContentSourceWritePersonalStateParamsCodec,
+      {
+        params: {
+          accountId: "a1",
+          changes: [
+            { fields: { position: true }, entry: { productId: "B001", positionMs: 1000 } },
+            { fields: { ratings: true }, entry: { productId: "B002", ratingOverall: 0 } },
+          ],
+        },
+      },
+    ),
+    W.ContentSourceWritePersonalStateResultsCodec,
+  );
+  assert.equal(wrote.kind, "ok");
+  assert.deepEqual(calls.storefront.at(-1), ["writePersonalState", "a1", ["B001", "B002"]]);
+  assert.equal(wrote.value.outcomes[0].status, "applied");
+  assert.equal(wrote.value.outcomes[1].status, "refused");
 }
 
 {

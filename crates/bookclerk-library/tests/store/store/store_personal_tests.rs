@@ -1,0 +1,650 @@
+//! Store personal-state sync storage under every database profile.
+
+use super::*;
+use crate::models::UserRole;
+use crate::test_support::{sqlite, Profile, ProfileStore};
+
+/// A library where Riley's identity is linked to the Audible account
+/// `riley-acct`, which holds `asin` (ten hours long); answers the kit,
+/// Riley's user id and the title's work.
+async fn library(profile: Profile, asin: &str) -> (ProfileStore, i64, String) {
+    let kit = sqlite::memory(profile).await;
+    let store = kit.store();
+    let user = store
+        .create_user(UserRole::Member, Some("Riley"), None)
+        .await
+        .unwrap()
+        .id;
+    store
+        .upsert_account("audible", "riley-acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let identity = store
+        .ensure_local_portal_identity(user, Some("Riley"))
+        .await
+        .unwrap()
+        .id;
+    store
+        .link_account(identity, "audible", "riley-acct", "audible")
+        .await
+        .unwrap();
+    let mut book = crate::NewBook::minimal(asin, "riley-acct", "us", format!("Title {asin}"));
+    book.length_minutes = Some(600);
+    let record = store.upsert_book(&book).await.unwrap();
+    let work = store
+        .work_of_holding(&record.holding_id)
+        .await
+        .unwrap()
+        .unwrap();
+    (kit, user, work)
+}
+
+/// The sync target follows the switch and the linked patron, under every database profile.
+#[tokio::test]
+async fn the_sync_target_follows_the_switch_and_the_linked_patron_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _) = library(profile, "B0SYNC0001").await;
+        let store = kit.store();
+        assert_eq!(
+            store
+                .personal_sync_target("audible", "riley-acct")
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}")),
+            PersonalSyncTarget::Ready {
+                user_id: user,
+                sync_token: None
+            },
+            "{name}"
+        );
+        store
+            .finish_personal_sync(
+                "audible",
+                "riley-acct",
+                &PersonalSyncRun {
+                    sync_token: Some("tok-1".into()),
+                    pulled: true,
+                    pushed: false,
+                    error: Some("é".repeat(600)),
+                },
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let status = store
+            .personal_sync_status("audible", "riley-acct")
+            .await
+            .unwrap();
+        assert!(status.enabled && status.pulled_at.is_some(), "{name}");
+        assert!(status.pushed_at.is_none(), "{name}");
+        assert!(
+            status
+                .last_error
+                .as_deref()
+                .is_some_and(|e| e.len() <= 1024),
+            "{name}: the error is cut on a character boundary"
+        );
+        assert_eq!(
+            store
+                .personal_sync_target("audible", "riley-acct")
+                .await
+                .unwrap(),
+            PersonalSyncTarget::Ready {
+                user_id: user,
+                sync_token: Some("tok-1".into())
+            },
+            "{name}"
+        );
+        assert!(store
+            .set_personal_sync_enabled("audible", "riley-acct", false)
+            .await
+            .unwrap());
+        assert_eq!(
+            store
+                .personal_sync_target("audible", "riley-acct")
+                .await
+                .unwrap(),
+            PersonalSyncTarget::Disabled,
+            "{name}"
+        );
+        assert!(
+            !store
+                .set_personal_sync_enabled("audible", "nobody", true)
+                .await
+                .unwrap(),
+            "{name}: an unknown account has no switch"
+        );
+        store
+            .upsert_account("audible", "unlinked", "us", None, true, "audible")
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .personal_sync_target("audible", "unlinked")
+                .await
+                .unwrap(),
+            PersonalSyncTarget::NoPatron,
+            "{name}"
+        );
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// Pulls land in the patrons state and baselines read back, under every database profile.
+#[tokio::test]
+async fn pulls_land_in_the_patrons_state_and_baselines_read_back_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0002").await;
+        let store = kit.store();
+        let titles = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let [title] = titles.as_slice() else {
+            panic!("{name}: one held title, got {titles:?}");
+        };
+        assert_eq!(title.product_id, "B0SYNC0002", "{name}");
+        assert_eq!(title.work_id, work, "{name}");
+        assert_eq!(title.local.runtime_ms, Some(36_000_000), "{name}");
+        assert!(title.baseline.is_none(), "{name}");
+
+        let review = Review {
+            title: Some("Good".into()),
+            text: "Really good.".into(),
+        };
+        let pull = PersonalPull {
+            position: Some(600_000),
+            finished: Some(true),
+            ratings: Some(Some(Ratings {
+                overall: Some(4),
+                performance: None,
+                story: Some(5),
+            })),
+            review: Some(Some(review.clone())),
+            ..PersonalPull::default()
+        };
+        let written = store
+            .apply_personal_pull(user, title, &pull)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(
+            written,
+            PulledFields {
+                position: true,
+                finished: true,
+                ratings: true,
+                review: true,
+            },
+            "{name}"
+        );
+        let baseline = PersonalBaseline {
+            position: Some(super::super::personal_merge::Agreed {
+                value: Some(600_000),
+            }),
+            ..PersonalBaseline::default()
+        };
+        store
+            .record_personal_baselines(
+                "audible",
+                "riley-acct",
+                &[(title.product_id.clone(), baseline.clone())],
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+
+        let again = store
+            .personal_sync_titles("audible", "riley-acct", user, Some(&work))
+            .await
+            .unwrap();
+        let [title] = again.as_slice() else {
+            panic!("{name}: one title of the work");
+        };
+        assert_eq!(title.local.position.value, Some(600_000), "{name}");
+        assert_eq!(title.local.finished.value, Some(true), "{name}");
+        assert_eq!(
+            title.local.ratings.value,
+            Some(Ratings {
+                overall: Some(4),
+                performance: None,
+                story: Some(5),
+            }),
+            "{name}"
+        );
+        assert_eq!(title.local.review.value, Some(review), "{name}");
+        assert!(
+            !title.local.post_review,
+            "{name}: a pulled review is not posted"
+        );
+        assert_eq!(title.baseline.as_ref(), Some(&baseline), "{name}");
+        assert!(
+            store
+                .personal_sync_titles("audible", "riley-acct", user, Some("no-such-work"))
+                .await
+                .unwrap()
+                .is_empty(),
+            "{name}"
+        );
+        assert_eq!(
+            store.personal_sync_accounts_for(user, &work).await.unwrap(),
+            vec![("audible".to_owned(), "riley-acct".to_owned())],
+            "{name}"
+        );
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// A review keeps the posting choice and blank text removes it, under every database profile.
+#[tokio::test]
+async fn a_review_keeps_the_posting_choice_and_blank_text_removes_it_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0003").await;
+        let store = kit.store();
+        let mine = Review {
+            title: Some("  Headline  ".into()),
+            text: format!("  {}  ", "x".repeat(MAX_USER_REVIEW_BYTES + 10)),
+        };
+        store
+            .write_user_review(user, &work, Some(&mine), Some(true))
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let saved = store.user_review(user, &work).await.unwrap().unwrap();
+        assert_eq!(saved.review.title.as_deref(), Some("Headline"), "{name}");
+        assert_eq!(saved.review.text.len(), MAX_USER_REVIEW_BYTES, "{name}");
+        assert!(saved.post_to_store, "{name}");
+
+        let edited = Review {
+            title: None,
+            text: "Shorter.".into(),
+        };
+        store
+            .write_user_review(user, &work, Some(&edited), None)
+            .await
+            .unwrap();
+        let saved = store.user_review(user, &work).await.unwrap().unwrap();
+        assert_eq!(saved.review, edited, "{name}");
+        assert!(saved.post_to_store, "{name}: None keeps the choice");
+
+        let blank = Review {
+            title: Some("t".into()),
+            text: "   ".into(),
+        };
+        store
+            .write_user_review(user, &work, Some(&blank), None)
+            .await
+            .unwrap();
+        assert!(
+            store.user_review(user, &work).await.unwrap().is_none(),
+            "{name}"
+        );
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// A write of one title-state field (tags here) leaves the ratings' and
+/// the finished flag's change times alone, so the store sync never dates
+/// an older rating by a later unrelated edit, under every database
+/// profile.
+#[tokio::test]
+async fn a_tag_edit_does_not_date_the_ratings_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0010").await;
+        let store = kit.store();
+        let changed = || async {
+            let titles = store
+                .personal_sync_titles("audible", "riley-acct", user, None)
+                .await
+                .unwrap();
+            let local = &titles[0].local;
+            (local.ratings.changed_at_ms, local.finished.changed_at_ms)
+        };
+        store
+            .edit_user_title_state(
+                user,
+                &work,
+                &UserStateEdit {
+                    rating_overall: FieldEdit::Set(3.0),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (rated_at, finished_at) = changed().await;
+        assert!(rated_at > 0, "{name}");
+        assert_eq!(
+            finished_at, 0,
+            "{name}: the finished flag was never written"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        store
+            .edit_user_title_state(
+                user,
+                &work,
+                &UserStateEdit {
+                    tags: FieldEdit::Set("reread".into()),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let (after_tags, _) = changed().await;
+        assert_eq!(
+            after_tags, rated_at,
+            "{name}: the tag edit moved the ratings"
+        );
+    }
+}
+
+/// A store position short of the end reopens an edition completed here,
+/// so the next play session starts at the pulled position, under every
+/// database profile.
+#[tokio::test]
+async fn a_pulled_resume_reopens_a_completed_edition_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0009").await;
+        let store = kit.store();
+        let edition = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap()[0]
+            .edition_id
+            .clone();
+        store
+            .set_playback_progress(
+                user,
+                &edition,
+                Some(&work),
+                &PlaybackProgressEdit {
+                    position: PlaybackMs::new(1_000),
+                    duration: None,
+                    finished: Some(true),
+                },
+            )
+            .await
+            .unwrap();
+        let titles = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        let pull = PersonalPull {
+            position: Some(600_000),
+            ..PersonalPull::default()
+        };
+        let written = store
+            .apply_personal_pull(user, &titles[0], &pull)
+            .await
+            .unwrap();
+        assert!(written.position, "{name}");
+        let progress = store
+            .playback_progress(user, &edition)
+            .await
+            .unwrap()
+            .expect("progress");
+        assert_eq!(progress.position.get(), 600_000, "{name}");
+        assert!(!progress.is_finished, "{name}: the edition is reopened");
+    }
+}
+
+/// A pull never overwrites a change made while the store was read, under every database profile.
+#[tokio::test]
+async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0004").await;
+        let store = kit.store();
+        let titles = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        let [stale] = titles.as_slice() else {
+            panic!("{name}: one held title");
+        };
+        // The patron acts while the store is being read.
+        store
+            .set_playback_progress(
+                user,
+                &stale.edition_id,
+                Some(&work),
+                &PlaybackProgressEdit {
+                    position: PlaybackMs::new(120_000),
+                    duration: None,
+                    finished: None,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .edit_user_title_state(
+                user,
+                &work,
+                &UserStateEdit {
+                    rating_overall: FieldEdit::Set(2.0),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mine = Review {
+            title: None,
+            text: "Mine.".into(),
+        };
+        store
+            .write_user_review(user, &work, Some(&mine), Some(true))
+            .await
+            .unwrap();
+
+        let pull = PersonalPull {
+            position: Some(900_000),
+            finished: None,
+            ratings: Some(Some(Ratings {
+                overall: Some(5),
+                performance: None,
+                story: None,
+            })),
+            review: Some(Some(Review {
+                title: None,
+                text: "The store's.".into(),
+            })),
+            ..PersonalPull::default()
+        };
+        let written = store
+            .apply_personal_pull(user, stale, &pull)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert_eq!(written, PulledFields::default(), "{name}: nothing written");
+        let now = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        let [now] = now.as_slice() else {
+            panic!("{name}: one held title");
+        };
+        assert_eq!(now.local.position.value, Some(120_000), "{name}");
+        assert_eq!(
+            now.local.ratings.value.as_ref().and_then(|r| r.overall),
+            Some(2),
+            "{name}"
+        );
+        assert_eq!(now.local.review.value, Some(mine), "{name}");
+
+        // Read again, the same pull writes.
+        let written = store.apply_personal_pull(user, now, &pull).await.unwrap();
+        assert!(
+            written.position && written.ratings && written.review,
+            "{name}: {written:?}"
+        );
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// Many baselines fit the databases batch limits, under every database profile.
+#[tokio::test]
+async fn many_baselines_fit_the_databases_batch_limits_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, work) = library(profile, "B0SYNC0005").await;
+        let store = kit.store();
+        let agreed = |ms: u64| PersonalBaseline {
+            position: Some(super::super::personal_merge::Agreed { value: Some(ms) }),
+            ..PersonalBaseline::default()
+        };
+        let mut baselines: Vec<(String, PersonalBaseline)> = (0..150u64)
+            .map(|i| (format!("B0MANY{i:04}"), agreed(i)))
+            .collect();
+        baselines.push(("B0SYNC0005".to_owned(), agreed(42)));
+        store
+            .record_personal_baselines("audible", "riley-acct", &baselines)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let titles = store
+            .personal_sync_titles("audible", "riley-acct", user, Some(&work))
+            .await
+            .unwrap();
+        let [title] = titles.as_slice() else {
+            panic!("{name}: one held title");
+        };
+        assert_eq!(title.baseline, Some(agreed(42)), "{name}");
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// Pulled fields keep the store's change times, so a pull does not date
+/// them newer than another account's later store change, under every
+/// database profile.
+#[tokio::test]
+async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _) = library(profile, "B0SYNC0006").await;
+        let store = kit.store();
+        let titles = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        let [title] = titles.as_slice() else {
+            panic!("{name}: one held title");
+        };
+        // An hour ago, well before this write.
+        let at = |minutes: u64| {
+            u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() - minutes * 60_000
+        };
+        let times = PulledTimes {
+            position: at(60),
+            finished: at(50),
+            ratings: at(40),
+            review: at(30),
+        };
+        let pull = PersonalPull {
+            position: Some(600_000),
+            finished: Some(true),
+            ratings: Some(Some(Ratings {
+                overall: Some(4),
+                performance: None,
+                story: None,
+            })),
+            review: Some(Some(Review {
+                title: None,
+                text: "From the store.".into(),
+            })),
+            changed_at: times,
+        };
+        let written = store
+            .apply_personal_pull(user, title, &pull)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        assert!(
+            written.position && written.finished && written.ratings && written.review,
+            "{name}: {written:?}"
+        );
+        let after = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        let [after] = after.as_slice() else {
+            panic!("{name}: one held title");
+        };
+        assert_eq!(after.local.position.changed_at_ms, times.position, "{name}");
+        assert_eq!(after.local.finished.changed_at_ms, times.finished, "{name}");
+        assert_eq!(after.local.ratings.changed_at_ms, times.ratings, "{name}");
+        assert_eq!(after.local.review.changed_at_ms, times.review, "{name}");
+
+        // Listening on moves the position and dates it now; a report at
+        // the same place keeps the date.
+        let session = store
+            .open_playback_session(super::super::playback::NewPlaybackSession {
+                user_id: user,
+                edition_id: &after.edition_id,
+                serving_node_id: "node-1",
+                destination: "local",
+                files_digest: "digest",
+                client_kind: crate::PlayerKind::Web,
+                client_name: "Web",
+            })
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let report = |position: u64| super::super::playback::PlaybackSync {
+            position: PlaybackMs::new(position).unwrap(),
+            listened: PlaybackMs::new(1_000).unwrap(),
+            duration: None,
+            close: false,
+        };
+        let opened = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            opened[0].local.position.changed_at_ms, times.position,
+            "{name}: opening goes on from the pulled position"
+        );
+        store
+            .sync_playback_session(&session, None, &report(600_000))
+            .await
+            .unwrap();
+        let same = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            same[0].local.position.changed_at_ms, times.position,
+            "{name}"
+        );
+        store
+            .sync_playback_session(&session, None, &report(660_000))
+            .await
+            .unwrap();
+        let moved = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        assert_eq!(moved[0].local.position.value, Some(660_000), "{name}");
+        assert!(
+            moved[0].local.position.changed_at_ms > times.position + 55 * 60_000,
+            "{name}"
+        );
+
+        // The patron's own edit is dated now again.
+        store
+            .write_user_review(
+                user,
+                &after.work_id,
+                Some(&Review {
+                    title: None,
+                    text: "Mine now.".into(),
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        let mine = store
+            .personal_sync_titles("audible", "riley-acct", user, None)
+            .await
+            .unwrap();
+        assert!(
+            mine[0].local.review.changed_at_ms > times.review + 25 * 60_000,
+            "{name}"
+        );
+        assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}

@@ -1388,6 +1388,8 @@ methods on [`ContentSource`](../../packages/plugin-sdk/src/plugin.ts) and
 | `listContributor` | `{ storeContributorId, name?, role, region, page, limit }` → `EntityListing`: one page of a person's books, by the id your hits carry as `Credit.storeContributorId`. The host calls it only on a store that declares `catalog.contributorListing` |
 | `listFeeds` | `()` → `FeedList`: the ranked lists the store publishes with its current settings, such as a bestseller list or its deals (see [Feeds](#feeds)). The host calls it only on a store that declares `catalog.feeds` |
 | `readFeed` | `{ feedId, region, cursor, limit }` → `FeedPage`: one page of a feed in rank order. The host calls it only on a store that declares `catalog.feeds` |
+| `readPersonalState` | `{ accountId, credential, productIds, syncToken, cursor, fields }` → `{ entries, nextCursor, syncToken, refreshedCredentials? }`: the account holder's own listening position, finished flag, ratings and review per title (see [Personal state](#personal-state)). The host calls it only on a store that declares `catalog.personalReads` |
+| `writePersonalState` | `{ accountId, credential, changes }` → `{ outcomes, refreshedCredentials? }`: save the account holder's changes on the store, one outcome per change. The host calls it only for fields the store declares in `catalog.personalWrites` |
 | `refreshCredentials` | `{ accountId, credentials, sourceConfig, refreshWithinMs }` → `{ refreshedCredentials?, validUntilUnixMs? }`: renew the sign-in now when its access token expires within `refreshWithinMs` (`0` only an expired one; the largest value always), and say when the token now held expires. The install that keeps a single-keeper account calls it ahead of expiry (see [Refreshed credentials](#refreshed-credentials)). It must not license or download. The default in every SDK fails with `unsupported`; fail with `unauthorized` when the store refuses the sign-in |
 
 #### Browser sign-in
@@ -1840,6 +1842,72 @@ becomes its own shelf in rank order. Discover shows audiobooks: audio
 entries a store sells reach the shelf as they are, and work
 recommendations reach it through the audio editions their lookups find
 (see the [storefront feeds ADR](../adr/storefront-feeds.md)).
+
+#### Personal state
+
+A storefront can keep a patron's own state in step with their store
+account: listening position, finished mark, star ratings (overall,
+performance, story) and review. Declare what the store reads in
+`catalog.personalReads` and what it saves in `catalog.personalWrites`,
+each a `PersonalFields` of four flags (`position`, `finished`, `ratings`,
+`review`). A store that declares no field is never asked. The host only
+syncs an account linked to exactly one patron, and the patron can turn
+it off per account (see the [ADR](../adr/store-personal-state.md)).
+
+1. `readPersonalState` takes `{ accountId, credential, productIds,
+   syncToken, cursor, fields }`. The host sends up to
+   `maxPersonalStateBatch` (50) product ids as the account's scan listed
+   them; an empty list asks for every title whose state changed since
+   `syncToken` (a delta read). Return `{ entries, nextCursor, syncToken }`:
+   one `PersonalStateEntry` per title with state, leaving out titles with
+   none. Each entry carries `positionMs` and `runtimeMs`, `finished`
+   (`unknown`, `unfinished` or `finished`), `ratingOverall`,
+   `ratingPerformance` and `ratingStory` (1 to 5, 0 unrated),
+   `reviewTitle` and `reviewText` (plain text), and for each group the
+   unix millisecond time it last changed when the store says (0 when it
+   does not). Report a position only with the runtime of the recording
+   it belongs to: the host ignores a position without one, and one whose
+   runtime differs from the library's by more than 1%. A `positionMs` of
+   0 with a change time says the patron restarted the book; without a
+   change time the host reads it as no position. In the same way, three
+   ratings of 0 with no `ratingsChangedAtUnixMs` read as not reported, so
+   the host keeps its own: send the change time when the store says the
+   patron cleared a rating. The host follows at most 20 pages of one read
+   and fails the sync run when the store still has a `nextCursor`; a
+   failed read keeps the previous `syncToken`, whatever the pages sent.
+2. `writePersonalState` takes `{ accountId, credential, changes }`, at
+   most 50 changes, one per product. Each change is `{ fields, entry }`:
+   save only the fields named, from `entry`. A rating of 0 clears that
+   rating and an empty review clears the review. A `positionMs` of 0 with
+   a change time is a restart: the patron chose to start the book over. Answer one
+   `PersonalWriteOutcome` per change: `applied`, `refused` (the store
+   will not take it; the host stops resending until the value changes
+   again) or `failed` (it may pass, such as throttling; the host retries
+   later), with a `code` and a short `message` that never repeats the
+   review text or a credential. A change you leave out counts as
+   `unknown` and is retried.
+
+The host refuses the whole reply when it has more than 50 entries or
+outcomes, names a product id it did not ask for (any id is allowed on a
+delta read) or repeats one, has a product id that is empty, over 256
+bytes or holds a control character, a position or runtime over 1,000
+hours, a rating over 5, a review title over 256 bytes or holding a
+control character, a review text over 8 KiB or holding a control
+character other than a line break or tab, an outcome code or message
+over 1,024 bytes, a `nextCursor` or `syncToken` over 512 bytes, a
+`nextCursor` equal to the cursor it sent, or refreshed credentials over
+their cap. Both methods may return `refreshedCredentials` like `scan`
+(see [Refreshed credentials](#refreshed-credentials)). Fail with
+`unauthorized` when the store refuses the sign-in and `rate_limited`
+when it throttles. Each call must answer within 60 seconds; the host
+then gives up with `deadline_exceeded`, because the account's other
+store calls wait behind it. The SDK defaults fail with `unsupported`.
+
+The host decides what to read and send with a three-way merge against
+the value both sides last agreed on, so a store needs no merge logic of
+its own. It syncs after each scan of the account and shortly after the
+patron edits or listens to a book (see
+[Store sync](../server/stores.md#store-sync)).
 
 #### Declaring media
 

@@ -70,6 +70,7 @@ boundary extends it.
 | `observability_query_reply` | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps and the truncated flag, before the web API and CLI show it | `bookclerk-plugin-abi::observability::checked_query_rows` |
 | `observability_store_file` | A Parquet file a local observability store reads back from its `FILES` bucket to answer a query: its columns, time column and values | `bookclerk-plugin-observability-store::files::read_parquet` |
 | `observability_store_key` | An object key a local observability store's `FILES` bucket lists back: the table, row range, writer and sequence it trusts to admit files to a query, delete them past retention and skip files it holds in memory | `bookclerk-plugin-observability-store::files::parse_key` |
+| `personal_state_reply` | A storefront's `readPersonalState` or `writePersonalState` reply: an account holder's listening position, finished flag, star ratings and review per title, the paging cursor and sync token, and the outcome of each change the host pushed | `bookclerk-plugin-abi::validate_read_personal_state`, `validate_write_personal_state` |
 | `observability_store_query` | The SQL an operator sends a local observability store through `POST /api/observability/query`: the tables it may name, the read-only refusal and the answer's columns and rows | `bookclerk-plugin-observability-store::query::referenced_tables`, `run` |
 | `observability_attribute` | The JSON text and key a query hands a local observability store's `attribute(attributes, key)` SQL function: the value it reads out of the object | `bookclerk-plugin-observability-store::functions::attribute_value` |
 | `observability_query_tables` | The SQL an operator sends to `POST /api/observability/query`, read to choose which store tables the other replicas send their unwritten rows of | `bookclerk-observability::query_tables::store_tables_read` |
@@ -151,6 +152,7 @@ boundary extends it.
 | `taste_request` | What a patron sends the taste routes: the bodies of `POST /api/discover/taste/radar`, `PATCH /api/discover/taste/axes/{axis_id}` and `PATCH /api/discover/taste`, and the axis and work ids in their paths | `bookclerk-library::parse_taste_radar_request`, `parse_taste_axis_request`, `parse_taste_settings_request`, `TasteAxisId::parse`, `TasteWorkId::parse` |
 | `preferences_request` | What a signed-in caller sends `PATCH /api/preferences`: the views, sorts, language, theme, shelf and store lists and My Taste chart | `bookclerk-library::parse_preferences_patch` (the route reads the same type with the JSON extractor) |
 | `follow_request` | What a patron sends the follow routes: the bodies of `PUT /api/follows/{kind}/{id}` and `POST /api/series/{id}/wish`, and the id in their paths (also of `DELETE /api/follows/{kind}/{id}`) | `bookclerk-library::parse_follow_request`, `parse_series_wish_request`, `FollowEntityId::parse` (the routes read the same request types with the JSON extractor) |
+| `personal_request` | What a patron sends about their store sync and reviews: the `review` object of `PUT /api/library/works/{id}/state` and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync` | `bookclerk-library::parse_review_request`, `parse_work_state_review` (the route reads the same `ReviewEdit` and runs its `validate`), `parse_personal_sync_request` |
 | `work_tags_request` | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags` | `bookclerk-library::parse_work_tags_request` |
 | `collections_request` | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document | `bookclerk-library::config_documents::parse_collections_request` |
 | `connections_request` | A branch Owner's store connections to add to one library, or one to disconnect: the bodies of `POST /api/config/join/connections` and `POST /api/config/join/connections/disconnect` | `bookclerk-control-plane::parse_add_connections_request`, `parse_disconnect_request` |
@@ -729,6 +731,22 @@ only that. The others check:
   character in a text cell other than tab and newline. The reply
   round-trips through the codec. The shared oracle is
   `fuzz/oracles/observability_query_reply.rs`, replayed from
+  `bookclerk-plugin-abi`.
+- **`personal_state_reply`**: byte 0 picks the reply (even a
+  `readPersonalState`, odd a `writePersonalState`), byte 1 is how many
+  product ids the host asked for or sent (`p0`, `p1`, …), and a read then
+  carries one byte of cursor length and the cursor it sent; the rest is the
+  reply message. A reply is accepted exactly when an independent reading
+  agrees: at most 50 entries or outcomes, each product id 1 to 256 bytes
+  with no control character and never repeated, a read naming only asked
+  ids (any id on a delta read, which asks for none) and a write only ids it
+  sent, timelines within 1,000 hours, ratings within five stars, a review
+  title within 256 bytes with no control character and a review text within
+  8 KiB with only line breaks and tabs as control characters, outcome texts
+  within 1,024 bytes, cursor and sync token within the scan cursor cap, a
+  next cursor that is empty or not the one sent, and refreshed credentials within
+  their cap. An accepted reply round-trips through the codec. The shared
+  oracle is `fuzz/oracles/personal_state_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`observability_store_file`**: one byte that picks the table (`logs`,
   `spans` or `metrics`), then a file as the store's bucket hands it back.
@@ -1599,6 +1617,21 @@ only that. The others check:
   1 to 128 ASCII letters, digits, hyphens or underscores. A refused body
   is `Invalid`. The shared oracle is `fuzz/oracles/follow_request.rs`,
   replayed from `bookclerk-library`.
+- **`personal_request`**: the first byte picks a review object, a
+  work-state edit carrying only `review`, or a personal-sync body. The
+  oracle reads each key by key as untyped JSON values, keeping repeated
+  keys, and refuses any key written twice. A review takes a `text` string
+  whose trimmed text is 1 to 8192 bytes with no control character but
+  line breaks and tabs, and otherwise only `title` (`null` or a string of
+  at most 256 bytes once trimmed with no control character, none when
+  blank) and `post_to_store` (a boolean, off when absent). Those are the
+  characters the plugin ABI refuses in a review a store reads back, so an
+  accepted review survives the round trip. In a work-state edit
+  a missing `review` keeps the stored one, `null` removes it, and an
+  object is checked as a review. A personal-sync body is exactly
+  `{"enabled": <boolean>}`. A refused body is `Invalid`. The
+  shared oracle is `fuzz/oracles/personal_request.rs`, replayed from
+  `bookclerk-library`.
 - **`work_tags_request`**: reads the body as an untyped JSON value. It is
   accepted exactly when it is one object with no repeated keys and exactly
   the key `tags`, an array of strings each at most 256 bytes once trimmed,

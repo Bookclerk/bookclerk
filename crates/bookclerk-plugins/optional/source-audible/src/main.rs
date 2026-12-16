@@ -8,11 +8,11 @@ use bookclerk_plugin_sdk::{
     serve, Bindings, Brand, CatalogCapabilities, CatalogDetailParams, CatalogHit,
     ContentSource as ContentSourceRole, EntityListing, Entrypoints, ExpandCandidatesParams,
     FetchTitleParams, HealthOk, Invocation, ListContributorParams, ListDealsParams,
-    ListSeriesParams, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, PlainFetch,
-    PluginDescribe, PluginError, PluginWorker, PortalAuthMode, PurchaseHint, PurchaseHintParams,
-    PurchaseHintResult, PurchaseHintsParams, QualityOffersParams, QualityOffersResult,
-    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScalarLimits,
-    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse,
+    ListSeriesParams, LoginCompleteParams, LoginParams, LoginResult, LoginStartResult,
+    PersonalFields, PlainFetch, PluginDescribe, PluginError, PluginWorker, PortalAuthMode,
+    PurchaseHint, PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
+    QualityOffersResult, RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams,
+    ScalarLimits, ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse,
     FEATURE_SCALAR_LIMITS, PRODUCT_API_VERSION,
 };
 use bookclerk_plugin_source_audible::catalog;
@@ -63,6 +63,11 @@ impl PluginWorker for AudibleRoot {
                 related_listing: true,
                 // No feeds yet; a store bestseller feed is a later change.
                 feeds: false,
+                // Personal state (position, finished, ratings, review) is
+                // not read or written yet; the plugin side follows once the
+                // write calls are captured from the Audible app.
+                personal_reads: PersonalFields::default(),
+                personal_writes: PersonalFields::default(),
             },
             ..PluginDescribe::default()
         })

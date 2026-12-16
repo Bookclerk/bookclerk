@@ -7991,6 +7991,8 @@ test_visible_mod! {
     mod overrides;
     mod pacing;
     mod person_records;
+    mod personal_merge;
+    mod personal_request;
     mod playback;
     mod playback_request;
     mod player_cards;
@@ -8008,6 +8010,7 @@ test_visible_mod! {
     mod storage_scan;
     mod store_entities;
     mod store_feeds;
+    mod store_personal;
     mod taste_choices;
     mod taste_request;
     mod taste_rows;

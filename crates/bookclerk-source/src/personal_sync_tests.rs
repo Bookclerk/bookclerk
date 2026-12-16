@@ -1,0 +1,804 @@
+//! The sync engine against an in-memory library and a scripted store.
+// Test code: a failed setup step is the test failing.
+#![allow(clippy::expect_used, clippy::unwrap_used, clippy::unimplemented)]
+
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use bookclerk_library::{FieldEdit, LibraryStore, Review, SourceScope, UserRole, UserStateEdit};
+use bookclerk_plugin_abi::{
+    FinishedState, PersonalFields, PersonalStateChange, PersonalStateEntry, PersonalWriteOutcome,
+    PersonalWriteStatus, ReadPersonalStateResult,
+};
+
+use super::{sync_personal_state, sync_personal_state_before_play};
+use crate::traits::{ContentSource, PortalAuthMode};
+use crate::{
+    PersonalStateQuery, PersonalStateSupport, Result, SourceAccount, SourceBrand, SourceError,
+};
+
+/// The scripted store's brand.
+const BRAND: SourceBrand = SourceBrand {
+    id: "audible",
+    name: "Audible",
+    bg: "#000000",
+    fg: "#ffffff",
+    accent: "#111111",
+    icon_url: "https://example.invalid/icon",
+};
+
+/// Every personal-state field.
+const ALL: PersonalFields = PersonalFields {
+    position: true,
+    finished: true,
+    ratings: true,
+    review: true,
+};
+
+/// What the scripted store holds and saw.
+#[derive(Default)]
+struct StoreState {
+    /// Entries the store answers, by product id.
+    entries: Vec<PersonalStateEntry>,
+    /// Entries per page; 0 answers everything on one page.
+    page_size: usize,
+    /// The status every write gets.
+    status: Option<PersonalWriteStatus>,
+    /// Fail reads with this many rate limits first.
+    fail_reads: bool,
+    /// Every read query.
+    reads: Vec<PersonalStateQuery>,
+    /// Every write batch.
+    writes: Vec<Vec<PersonalStateChange>>,
+    /// Answer every read page with another cursor and a token, never
+    /// ending.
+    endless: bool,
+    /// Fail the write batch with this index (0 is the first).
+    fail_write_batch: Option<usize>,
+    /// A patron's change to make here while the store is read, once.
+    during_read: Option<(LibraryStore, DuringRead)>,
+}
+
+/// A change a patron makes here while a sync reads the store.
+enum DuringRead {
+    /// Switch the account's sync off.
+    SwitchOff,
+    /// Untick "Also post on the store" on this patron's review of this
+    /// work.
+    WithdrawReview(i64, String),
+}
+
+/// A storefront that keeps personal state in memory.
+struct Scripted {
+    /// The fields the store declares.
+    support: PersonalStateSupport,
+    /// What the store holds and saw, shared with the test.
+    state: Arc<Mutex<StoreState>>,
+}
+
+#[async_trait]
+impl ContentSource for Scripted {
+    fn id(&self) -> &str {
+        "audible"
+    }
+
+    fn plugin_key(&self) -> &str {
+        "audible"
+    }
+
+    fn plugin_instance_id(&self) -> Option<&str> {
+        None
+    }
+
+    fn aliases(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn portal_auth_mode(&self) -> PortalAuthMode {
+        PortalAuthMode::Password
+    }
+
+    fn portal_brand(&self) -> SourceBrand {
+        BRAND
+    }
+
+    fn personal_state_support(&self) -> PersonalStateSupport {
+        self.support.clone()
+    }
+
+    async fn read_personal_state(
+        &self,
+        _scope: &SourceScope,
+        _account_id: &str,
+        query: &PersonalStateQuery,
+    ) -> Result<Option<ReadPersonalStateResult>> {
+        let during = self.state.lock().unwrap().during_read.take();
+        match during {
+            Some((library, DuringRead::SwitchOff)) => {
+                library
+                    .set_personal_sync_enabled("audible", "riley-acct", false)
+                    .await
+                    .unwrap();
+            }
+            Some((library, DuringRead::WithdrawReview(user, work))) => {
+                let review = library.user_review(user, &work).await.unwrap().unwrap();
+                library
+                    .write_user_review(user, &work, Some(&review.review), Some(false))
+                    .await
+                    .unwrap();
+            }
+            None => {}
+        }
+        let mut state = self.state.lock().unwrap();
+        state.reads.push(query.clone());
+        if state.endless {
+            let next = state.reads.len().to_string();
+            return Ok(Some(ReadPersonalStateResult {
+                entries: Vec::new(),
+                next_cursor: next,
+                sync_token: "tok-partial".into(),
+                refreshed_credentials: None,
+            }));
+        }
+        if state.fail_reads {
+            return Err(SourceError::Other(anyhow::anyhow!("store unavailable")));
+        }
+        let asked: Vec<PersonalStateEntry> = state
+            .entries
+            .iter()
+            .filter(|e| query.product_ids.contains(&e.product_id))
+            .cloned()
+            .collect();
+        let start: usize = query.cursor.parse().unwrap_or(0);
+        let size = if state.page_size == 0 {
+            asked.len().max(1)
+        } else {
+            state.page_size
+        };
+        let end = (start + size).min(asked.len());
+        let next_cursor = if end < asked.len() {
+            end.to_string()
+        } else {
+            String::new()
+        };
+        Ok(Some(ReadPersonalStateResult {
+            entries: asked.get(start..end).unwrap_or_default().to_vec(),
+            sync_token: if next_cursor.is_empty() {
+                "tok-1".into()
+            } else {
+                String::new()
+            },
+            next_cursor,
+            refreshed_credentials: None,
+        }))
+    }
+
+    async fn write_personal_state(
+        &self,
+        _scope: &SourceScope,
+        _account_id: &str,
+        changes: &[PersonalStateChange],
+    ) -> Result<Vec<PersonalWriteOutcome>> {
+        let mut state = self.state.lock().unwrap();
+        state.writes.push(changes.to_vec());
+        if state.fail_write_batch == Some(state.writes.len() - 1) {
+            return Err(SourceError::Other(anyhow::anyhow!("store write failed")));
+        }
+        let status = state.status.unwrap_or(PersonalWriteStatus::Applied);
+        Ok(changes
+            .iter()
+            .map(|change| PersonalWriteOutcome {
+                product_id: change.entry.product_id.clone(),
+                status,
+                code: None,
+                message: None,
+            })
+            .collect())
+    }
+
+    async fn login(
+        &self,
+        _scope: &SourceScope,
+        _opts: crate::LoginOptions,
+    ) -> Result<SourceAccount> {
+        unimplemented!("personal-state stub")
+    }
+
+    async fn list_accounts(&self, _scope: &SourceScope) -> Result<Vec<SourceAccount>> {
+        Ok(vec![SourceAccount {
+            account_id: "riley-acct".into(),
+            source: "audible".into(),
+            marketplace: "us".into(),
+            label: None,
+            scan_enabled: true,
+        }])
+    }
+
+    async fn scan(
+        &self,
+        _scope: &SourceScope,
+        _opts: crate::ScanOptions,
+    ) -> Result<crate::ScanSummary> {
+        Ok(crate::ScanSummary {
+            accounts: 1,
+            ..crate::ScanSummary::default()
+        })
+    }
+
+    async fn fetch_title(
+        &self,
+        _scope: &SourceScope,
+        _account_id: &str,
+        _title_id: &str,
+        _opts: &crate::FetchOptions,
+    ) -> Result<crate::SourceFetch> {
+        unimplemented!("personal-state stub")
+    }
+}
+
+/// A library where Riley's account holds `asins` (ten hours each);
+/// answers the store, Riley and each title's work.
+async fn library(asins: &[&str]) -> (LibraryStore, i64, Vec<String>) {
+    let db = bookclerk_plugin_database_sqlite::open_memory()
+        .await
+        .expect("sqlite");
+    bookclerk_library::apply_host_schema(&db)
+        .await
+        .expect("schema");
+    let store = LibraryStore::from_connection(db);
+    let user = store
+        .create_user(UserRole::Member, Some("Riley"), None)
+        .await
+        .unwrap()
+        .id;
+    store
+        .upsert_account("audible", "riley-acct", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let identity = store
+        .ensure_local_portal_identity(user, Some("Riley"))
+        .await
+        .unwrap()
+        .id;
+    store
+        .link_account(identity, "audible", "riley-acct", "audible")
+        .await
+        .unwrap();
+    let mut works = Vec::new();
+    for asin in asins {
+        let mut book =
+            bookclerk_library::NewBook::minimal(*asin, "riley-acct", "us", format!("Title {asin}"));
+        book.length_minutes = Some(600);
+        let record = store.upsert_book(&book).await.unwrap();
+        works.push(
+            store
+                .work_of_holding(&record.holding_id)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+    }
+    (store, user, works)
+}
+
+/// A scripted store declaring `support`, and its shared state.
+fn scripted(support: PersonalStateSupport) -> (Scripted, Arc<Mutex<StoreState>>) {
+    let state = Arc::new(Mutex::new(StoreState::default()));
+    (
+        Scripted {
+            support,
+            state: Arc::clone(&state),
+        },
+        state,
+    )
+}
+
+/// Reads and writes of every field.
+fn full_support() -> PersonalStateSupport {
+    PersonalStateSupport {
+        reads: ALL,
+        writes: ALL,
+    }
+}
+
+/// The store's entry for `asin`: 20 minutes in, finished, four stars and
+/// a review, each changed at 1,000 ms.
+fn store_entry(asin: &str) -> PersonalStateEntry {
+    PersonalStateEntry {
+        product_id: asin.into(),
+        position_ms: Some(1_200_000),
+        position_changed_at_unix_ms: Some(1_000),
+        runtime_ms: Some(36_000_000),
+        finished: FinishedState::Finished,
+        finished_changed_at_unix_ms: Some(1_000),
+        rating_overall: Some(4),
+        ratings_changed_at_unix_ms: Some(1_000),
+        review_title: Some("Fine".into()),
+        review_text: Some("A fine listen.".into()),
+        review_changed_at_unix_ms: Some(1_000),
+        ..PersonalStateEntry::default()
+    }
+}
+
+/// The scripted store's scope over `library`.
+fn scope(library: &LibraryStore, source: &Scripted) -> SourceScope {
+    crate::traits::source_scope(library, source)
+}
+
+/// A first sync pulls the stores state then pushes a later edit.
+#[tokio::test]
+async fn a_first_sync_pulls_the_stores_state_then_pushes_a_later_edit() {
+    let (library, user, works) = library(&["B0PS000001"]).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().entries = vec![store_entry("B0PS000001")];
+    let scope = scope(&library, &source);
+
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.titles, 1);
+    assert_eq!(summary.pulled, 1);
+    assert_eq!(summary.pushed, 0);
+    let review = library.user_review(user, &works[0]).await.unwrap().unwrap();
+    assert_eq!(review.review.text, "A fine listen.");
+    let status = library
+        .personal_sync_status("audible", "riley-acct")
+        .await
+        .unwrap();
+    assert!(status.pulled_at.is_some() && status.last_error.is_none());
+
+    // Riley rates it five stars here; the next sync sends only that.
+    library
+        .edit_user_title_state(
+            user,
+            &works[0],
+            &UserStateEdit {
+                rating_overall: FieldEdit::Set(5.0),
+                ..UserStateEdit::default()
+            },
+        )
+        .await
+        .unwrap();
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", Some(&works[0]))
+        .await
+        .expect("sync");
+    assert_eq!((summary.pushed, summary.applied), (1, 1));
+    {
+        let state = state.lock().unwrap();
+        let change = &state.writes[0][0];
+        assert!(change.fields.ratings && !change.fields.review);
+        assert_eq!(change.entry.rating_overall, Some(5));
+        assert_eq!(state.reads.last().unwrap().sync_token, "tok-1");
+    }
+    // Applied: nothing left to send.
+    state.lock().unwrap().entries[0].rating_overall = Some(5);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!((summary.pulled, summary.pushed), (0, 0));
+}
+
+/// Refused and failed writes are counted and only refusals settle.
+#[tokio::test]
+async fn refused_and_failed_writes_are_counted_and_only_refusals_settle() {
+    let (library, user, works) = library(&["B0PS000002"]).await;
+    let (source, state) = scripted(full_support());
+    let scope = scope(&library, &source);
+    library
+        .write_user_review(
+            user,
+            &works[0],
+            Some(&Review {
+                title: None,
+                text: "Mine.".into(),
+            }),
+            Some(true),
+        )
+        .await
+        .unwrap();
+
+    state.lock().unwrap().status = Some(PersonalWriteStatus::Failed);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!((summary.pushed, summary.failed), (1, 1));
+    let status = library
+        .personal_sync_status("audible", "riley-acct")
+        .await
+        .unwrap();
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .is_some_and(|e| e.contains("1 of 1")),
+        "{status:?}"
+    );
+    assert!(status.pushed_at.is_none(), "a failed write is not a push");
+
+    state.lock().unwrap().status = Some(PersonalWriteStatus::Refused);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(
+        (summary.pushed, summary.refused),
+        (1, 1),
+        "a failure is retried"
+    );
+    let status = library
+        .personal_sync_status("audible", "riley-acct")
+        .await
+        .unwrap();
+    assert!(status.last_error.is_none() && status.pushed_at.is_some());
+
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.pushed, 0, "a refusal is not resent");
+    assert_eq!(state.lock().unwrap().writes.len(), 2);
+}
+
+/// Reads follow the stores pages.
+#[tokio::test]
+async fn reads_follow_the_stores_pages() {
+    let asins = ["B0PS000003", "B0PS000004", "B0PS000005"];
+    let (library, _user, _works) = library(&asins).await;
+    let (source, state) = scripted(PersonalStateSupport {
+        reads: ALL,
+        writes: PersonalFields::default(),
+    });
+    {
+        let mut state = state.lock().unwrap();
+        state.entries = asins.iter().map(|a| store_entry(a)).collect();
+        state.page_size = 1;
+    }
+    let scope = scope(&library, &source);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.pulled, 3);
+    let state = state.lock().unwrap();
+    assert_eq!(state.reads.len(), 3);
+    assert_eq!(state.reads[1].cursor, "1");
+    assert!(state.writes.is_empty());
+}
+
+/// A failed read is recorded on the account.
+#[tokio::test]
+async fn a_failed_read_is_recorded_on_the_account() {
+    let (library, _user, _works) = library(&["B0PS000006"]).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().fail_reads = true;
+    let scope = scope(&library, &source);
+    let err = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect_err("the read fails");
+    assert!(err.to_string().contains("store unavailable"), "{err}");
+    let status = library
+        .personal_sync_status("audible", "riley-acct")
+        .await
+        .unwrap();
+    assert!(status
+        .last_error
+        .as_deref()
+        .is_some_and(|e| e.contains("store unavailable")));
+}
+
+/// Nothing runs without support a switch or a patron.
+#[tokio::test]
+async fn nothing_runs_without_support_a_switch_or_a_patron() {
+    let (library, _user, _works) = library(&["B0PS000007"]).await;
+    let (bare, _) = scripted(PersonalStateSupport::default());
+    let scope = scope(&library, &bare);
+    let summary = sync_personal_state(&library, &bare, &scope, "riley-acct", None)
+        .await
+        .unwrap();
+    assert_eq!(summary.skipped, Some("store syncs no personal state"));
+
+    let (source, state) = scripted(full_support());
+    library
+        .set_personal_sync_enabled("audible", "riley-acct", false)
+        .await
+        .unwrap();
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .unwrap();
+    assert_eq!(summary.skipped, Some("sync is off for the account"));
+
+    library
+        .upsert_account("audible", "nobody", "us", None, true, "audible")
+        .await
+        .unwrap();
+    let summary = sync_personal_state(&library, &source, &scope, "nobody", None)
+        .await
+        .unwrap();
+    assert_eq!(summary.skipped, Some("no patron is linked to the account"));
+    assert!(state.lock().unwrap().reads.is_empty());
+}
+
+/// A scan syncs the accounts it read.
+#[tokio::test]
+async fn a_scan_syncs_the_accounts_it_read() {
+    let (library, user, works) = library(&["B0PS000008"]).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().entries = vec![store_entry("B0PS000008")];
+    let mut registry = crate::SourceRegistry::new();
+    registry.register(Arc::new(source));
+    registry
+        .scan_all(&library, crate::ScanOptions::default())
+        .await
+        .expect("scan");
+    assert!(library
+        .user_review(user, &works[0])
+        .await
+        .unwrap()
+        .is_some());
+    let named = crate::ScanOptions {
+        accounts: vec!["riley-acct".into()],
+        ..crate::ScanOptions::default()
+    };
+    registry.scan_all(&library, named).await.expect("scan");
+    assert_eq!(state.lock().unwrap().reads.len(), 2);
+}
+
+/// Rates every title in `works` `stars` here.
+async fn rate_all(library: &LibraryStore, user: i64, works: &[String], stars: f64) {
+    for work in works {
+        library
+            .edit_user_title_state(
+                user,
+                work,
+                &UserStateEdit {
+                    rating_overall: FieldEdit::Set(stars),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// A store whose cursors never end fails the read instead of merging part
+/// of its state.
+#[tokio::test]
+async fn a_read_that_never_ends_fails_instead_of_merging_part_of_it() {
+    let (library, user, works) = library(&["B0PS000009"]).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().endless = true;
+    rate_all(&library, user, &works, 2.0).await;
+    let scope = scope(&library, &source);
+    let err = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect_err("the read never ends");
+    assert!(err.to_string().contains("20 pages"), "{err}");
+    {
+        let mut state = state.lock().unwrap();
+        assert_eq!(state.reads.len(), 20);
+        assert!(
+            state.writes.is_empty(),
+            "nothing is sent from a partial read"
+        );
+        state.endless = false;
+    }
+    sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("the next read ends");
+    let state = state.lock().unwrap();
+    assert_eq!(
+        state.reads.get(20).map(|q| q.sync_token.as_str()),
+        Some(""),
+        "a failed read keeps the old token"
+    );
+}
+
+/// A failed later write batch keeps what the earlier batches settled.
+#[tokio::test]
+async fn a_failed_later_batch_keeps_the_earlier_batches_outcomes() {
+    let asins: Vec<String> = (0..51).map(|n| format!("B0PB{n:06}")).collect();
+    let refs: Vec<&str> = asins.iter().map(String::as_str).collect();
+    let (library, user, works) = library(&refs).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().fail_write_batch = Some(1);
+    rate_all(&library, user, &works, 3.0).await;
+    let scope = scope(&library, &source);
+    sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect_err("the second batch fails");
+    {
+        let mut state = state.lock().unwrap();
+        assert_eq!(
+            state.writes.iter().map(Vec::len).collect::<Vec<_>>(),
+            [50, 1]
+        );
+        state.fail_write_batch = None;
+    }
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(
+        summary.pushed, 1,
+        "only the failed batch's title is sent again"
+    );
+}
+
+/// Switching the sync off while the store is read stops the run before it
+/// writes anything on either side.
+#[tokio::test]
+async fn a_run_stops_when_the_sync_is_switched_off_during_the_read() {
+    let (library, user, works) = library(&["B0PS000010"]).await;
+    let (source, state) = scripted(full_support());
+    {
+        let mut state = state.lock().unwrap();
+        state.entries = vec![store_entry("B0PS000010")];
+        state.during_read = Some((library.clone(), DuringRead::SwitchOff));
+    }
+    rate_all(&library, user, &works, 1.0).await;
+    let scope = scope(&library, &source);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.skipped, Some(super::SWITCHED_OFF));
+    assert!(library
+        .user_review(user, &works[0])
+        .await
+        .unwrap()
+        .is_none());
+    assert!(state.lock().unwrap().writes.is_empty());
+    let status = library
+        .personal_sync_status("audible", "riley-acct")
+        .await
+        .unwrap();
+    assert!(status.pulled_at.is_none(), "the run records nothing");
+}
+
+/// A review whose posting is withdrawn during the read is not sent; the
+/// rest of the change still is.
+#[tokio::test]
+async fn a_review_withdrawn_during_the_read_is_not_posted() {
+    let (library, user, works) = library(&["B0PS000011"]).await;
+    let (source, state) = scripted(full_support());
+    library
+        .write_user_review(
+            user,
+            &works[0],
+            Some(&Review {
+                title: None,
+                text: "Private after all.".into(),
+            }),
+            Some(true),
+        )
+        .await
+        .unwrap();
+    rate_all(&library, user, &works, 4.0).await;
+    state.lock().unwrap().during_read = Some((
+        library.clone(),
+        DuringRead::WithdrawReview(user, works[0].clone()),
+    ));
+    let scope = scope(&library, &source);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.applied, 1);
+    let state = state.lock().unwrap();
+    let change = &state.writes[0][0];
+    assert!(change.fields.ratings);
+    assert!(!change.fields.review, "the review stays here");
+    assert_eq!(change.entry.review_text, None);
+}
+
+/// The local listening position the next sync of `work` would merge.
+async fn local_position(library: &LibraryStore, user: i64, work: &str) -> Option<u64> {
+    library
+        .personal_sync_titles("audible", "riley-acct", user, Some(work))
+        .await
+        .unwrap()
+        .first()
+        .and_then(|t| t.local.position.value)
+}
+
+/// A sync before play that is still running when the session opened (the
+/// player stopped waiting, or another run held the account) does not pull
+/// the store's position under the session; the next run does.
+#[tokio::test]
+async fn a_late_sync_before_play_leaves_the_opened_sessions_position() {
+    let (library, user, works) = library(&["B0PS000012"]).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().entries = vec![store_entry("B0PS000012")];
+    let scope = scope(&library, &source);
+
+    let opened = std::sync::atomic::AtomicBool::new(true);
+    let summary = sync_personal_state_before_play(
+        &library,
+        &source,
+        &scope,
+        "riley-acct",
+        &works[0],
+        &opened,
+    )
+    .await
+    .expect("sync");
+    assert_eq!(summary.pulled, 1, "the rest of the title still syncs");
+    assert!(library
+        .user_review(user, &works[0])
+        .await
+        .unwrap()
+        .is_some());
+    assert_eq!(local_position(&library, user, &works[0]).await, None);
+    assert!(
+        state.lock().unwrap().writes.is_empty(),
+        "nothing is pushed over the store's newer position"
+    );
+
+    // The position kept its old baseline, so the next run pulls it.
+    sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(
+        local_position(&library, user, &works[0]).await,
+        Some(1_200_000)
+    );
+}
+
+/// A sync before play that finishes before the session opens pulls the
+/// store's position.
+#[tokio::test]
+async fn a_prompt_sync_before_play_pulls_the_position() {
+    let (library, user, works) = library(&["B0PS000013"]).await;
+    let (source, state) = scripted(full_support());
+    state.lock().unwrap().entries = vec![store_entry("B0PS000013")];
+    let scope = scope(&library, &source);
+    let opened = std::sync::atomic::AtomicBool::new(false);
+    sync_personal_state_before_play(&library, &source, &scope, "riley-acct", &works[0], &opened)
+        .await
+        .expect("sync");
+    assert_eq!(
+        local_position(&library, user, &works[0]).await,
+        Some(1_200_000)
+    );
+}
+
+/// A pulled field left unwritten keeps its old baseline.
+#[test]
+fn a_pulled_field_left_unwritten_keeps_its_old_baseline() {
+    use bookclerk_library::{
+        Agreed, PersonalBaseline, PersonalPull, PulledFields, Ratings, TitlePlan,
+    };
+    let old = PersonalBaseline {
+        position: Some(Agreed { value: Some(100) }),
+        ..PersonalBaseline::default()
+    };
+    let pulled = PersonalBaseline {
+        position: Some(Agreed { value: Some(200) }),
+        ratings: Some(Agreed {
+            value: Some(Ratings {
+                overall: Some(4),
+                performance: None,
+                story: None,
+            }),
+        }),
+        ..PersonalBaseline::default()
+    };
+    let mut plan = TitlePlan {
+        pull: PersonalPull {
+            position: Some(200),
+            ratings: Some(pulled.ratings.clone().and_then(|a| a.value)),
+            ..PersonalPull::default()
+        },
+        push: None,
+        baseline: pulled.clone(),
+        pushed: pulled.clone(),
+    };
+    let written = PulledFields {
+        ratings: true,
+        ..PulledFields::default()
+    };
+    super::keep_unwritten(&mut plan, Some(&old), written);
+    assert_eq!(
+        plan.baseline.position, old.position,
+        "the position merges again"
+    );
+    assert_eq!(plan.pushed.position, old.position);
+    assert_eq!(
+        plan.baseline.ratings, pulled.ratings,
+        "the written field stays"
+    );
+}

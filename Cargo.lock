@@ -1872,6 +1872,7 @@ dependencies = [
  "bookclerk-secrets",
  "bookclerk-storefront",
  "bookclerk-tags",
+ "capnp",
  "chrono",
  "email_address",
  "flate2",

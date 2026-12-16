@@ -1546,6 +1546,42 @@ export interface ContentSourceReadFeedResults {
 }
 
 /**
+ * Params envelope of `ContentSource.readPersonalState`.
+ *
+ * @internal
+ */
+export interface ContentSourceReadPersonalStateParams {
+  params: T.ReadPersonalStateParams;
+}
+
+/**
+ * Results envelope of `ContentSource.readPersonalState`.
+ *
+ * @internal
+ */
+export interface ContentSourceReadPersonalStateResults {
+  result: T.ReadPersonalStateReply;
+}
+
+/**
+ * Params envelope of `ContentSource.writePersonalState`.
+ *
+ * @internal
+ */
+export interface ContentSourceWritePersonalStateParams {
+  params: T.WritePersonalStateParams;
+}
+
+/**
+ * Results envelope of `ContentSource.writePersonalState`.
+ *
+ * @internal
+ */
+export interface ContentSourceWritePersonalStateResults {
+  result: T.WritePersonalStateReply;
+}
+
+/**
  * Params envelope of `RemoteLibrary.health`.
  *
  * @internal
@@ -3422,7 +3458,7 @@ export const PluginDescribeCodec: StructCodec<T.PluginDescribe> = {
       CliSchemaCodec.write(s.initStruct(9, 0, 1), v.cli, caps);
     }
     if (v.catalog != null) {
-      CatalogCapabilitiesCodec.write(s.initStruct(10, 1, 0), v.catalog, caps);
+      CatalogCapabilitiesCodec.write(s.initStruct(10, 1, 2), v.catalog, caps);
     }
     if (v.media != null) {
       MediaSupportCodec.write(s.initStruct(11, 0, 3), v.media, caps);
@@ -3442,7 +3478,7 @@ export const PluginDescribeCodec: StructCodec<T.PluginDescribe> = {
       brand: BrandCodec.read(s.getStruct(7, 0, 6), caps),
       configOptions: s.getStructList(8, 0, 3).map((item) => ConfigOptionCodec.read(item, caps)),
       cli: CliSchemaCodec.read(s.getStruct(9, 0, 1), caps),
-      catalog: CatalogCapabilitiesCodec.read(s.getStruct(10, 1, 0), caps),
+      catalog: CatalogCapabilitiesCodec.read(s.getStruct(10, 1, 2), caps),
       media: MediaSupportCodec.read(s.getStruct(11, 0, 3), caps),
     };
     const passwordEnvVarValue = s.getText(5);
@@ -5790,15 +5826,14 @@ export const PluginCapabilitiesCodec: StructCodec<T.PluginCapabilities> = {
 };
 
 /**
- * Wire codec for `CatalogCapabilities` (1 data words, 0 pointers).
+ * Wire codec for `CatalogCapabilities` (1 data words, 2 pointers).
  *
  * @internal
  */
 export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
   dataWords: 1,
-  pointerCount: 0,
+  pointerCount: 2,
   write(s, v, caps) {
-    void caps;
     s.setBool(0, v.detailByIsbn ?? false);
     s.setBool(1, v.priceByIsbn ?? false);
     s.setBool(2, v.priceByAsin ?? false);
@@ -5808,9 +5843,14 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
     s.setBool(6, v.contributorListing ?? false);
     s.setBool(7, v.relatedListing ?? false);
     s.setBool(8, v.feeds ?? false);
+    if (v.personalReads != null) {
+      PersonalFieldsCodec.write(s.initStruct(0, 1, 0), v.personalReads, caps);
+    }
+    if (v.personalWrites != null) {
+      PersonalFieldsCodec.write(s.initStruct(1, 1, 0), v.personalWrites, caps);
+    }
   },
   read(s, caps) {
-    void caps;
     return {
       detailByIsbn: s.getBool(0),
       priceByIsbn: s.getBool(1),
@@ -5821,6 +5861,8 @@ export const CatalogCapabilitiesCodec: StructCodec<T.CatalogCapabilities> = {
       contributorListing: s.getBool(6),
       relatedListing: s.getBool(7),
       feeds: s.getBool(8),
+      personalReads: PersonalFieldsCodec.read(s.getStruct(0, 1, 0), caps),
+      personalWrites: PersonalFieldsCodec.read(s.getStruct(1, 1, 0), caps),
     };
   },
 };
@@ -13744,6 +13786,401 @@ export const ObservabilityQueryReplyCodec: StructCodec<T.ObservabilityQueryReply
 };
 
 /**
+ * Wire codec for `PersonalFields` (1 data words, 0 pointers).
+ *
+ * @internal
+ */
+export const PersonalFieldsCodec: StructCodec<T.PersonalFields> = {
+  dataWords: 1,
+  pointerCount: 0,
+  write(s, v, caps) {
+    void caps;
+    s.setBool(0, v.position ?? false);
+    s.setBool(1, v.finished ?? false);
+    s.setBool(2, v.ratings ?? false);
+    s.setBool(3, v.review ?? false);
+  },
+  read(s, caps) {
+    void caps;
+    return {
+      position: s.getBool(0),
+      finished: s.getBool(1),
+      ratings: s.getBool(2),
+      review: s.getBool(3),
+    };
+  },
+};
+
+/**
+ * Wire codec for `ReadPersonalStateParams` (0 data words, 6 pointers).
+ *
+ * @internal
+ */
+export const ReadPersonalStateParamsCodec: StructCodec<T.ReadPersonalStateParams> = {
+  dataWords: 0,
+  pointerCount: 6,
+  write(s, v, caps) {
+    s.setText(0, v.accountId ?? "");
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(1, 1, 2), v.credential, caps);
+    }
+    s.setTextList(2, v.productIds ?? []);
+    s.setText(3, v.syncToken ?? "");
+    s.setText(4, v.cursor ?? "");
+    if (v.fields != null) {
+      PersonalFieldsCodec.write(s.initStruct(5, 1, 0), v.fields, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      accountId: s.getText(0),
+      credential: AccountCredentialCodec.read(s.getStruct(1, 1, 2), caps),
+      productIds: s.getTextList(2),
+      syncToken: s.getText(3),
+      cursor: s.getText(4),
+      fields: PersonalFieldsCodec.read(s.getStruct(5, 1, 0), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for `PersonalStateEntry` (8 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const PersonalStateEntryCodec: StructCodec<T.PersonalStateEntry> = {
+  dataWords: 8,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.productId ?? "");
+    if (v.positionMs !== undefined) {
+      s.setUint64(0, BigInt(v.positionMs ?? 0));
+    }
+    if (v.positionChangedAtUnixMs !== undefined) {
+      s.setUint64(1, BigInt(v.positionChangedAtUnixMs ?? 0));
+    }
+    if (v.runtimeMs !== undefined) {
+      s.setUint64(2, BigInt(v.runtimeMs ?? 0));
+    }
+    s.setUint16(12, ord(A.FINISHED_STATES, v.finished ?? A.FINISHED_STATES[0]!, "FinishedState"));
+    if (v.finishedChangedAtUnixMs !== undefined) {
+      s.setUint64(4, BigInt(v.finishedChangedAtUnixMs ?? 0));
+    }
+    if (v.ratingOverall !== undefined) {
+      s.setUint32(7, v.ratingOverall ?? 0);
+    }
+    if (v.ratingPerformance !== undefined) {
+      s.setUint32(10, v.ratingPerformance ?? 0);
+    }
+    if (v.ratingStory !== undefined) {
+      s.setUint32(11, v.ratingStory ?? 0);
+    }
+    if (v.ratingsChangedAtUnixMs !== undefined) {
+      s.setUint64(6, BigInt(v.ratingsChangedAtUnixMs ?? 0));
+    }
+    if (v.reviewTitle !== undefined) {
+      s.setText(1, v.reviewTitle ?? "");
+    }
+    if (v.reviewText !== undefined) {
+      s.setText(2, v.reviewText ?? "");
+    }
+    if (v.reviewChangedAtUnixMs !== undefined) {
+      s.setUint64(7, BigInt(v.reviewChangedAtUnixMs ?? 0));
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.PersonalStateEntry = {
+      productId: s.getText(0),
+      finished: fromOrd(A.FINISHED_STATES, s.getUint16(12), "FinishedState"),
+    };
+    const positionMsValue = Number(s.getUint64(0));
+    if (!(positionMsValue === 0)) {
+      out.positionMs = positionMsValue;
+    }
+    const positionChangedAtUnixMsValue = Number(s.getUint64(1));
+    if (!(positionChangedAtUnixMsValue === 0)) {
+      out.positionChangedAtUnixMs = positionChangedAtUnixMsValue;
+    }
+    const runtimeMsValue = Number(s.getUint64(2));
+    if (!(runtimeMsValue === 0)) {
+      out.runtimeMs = runtimeMsValue;
+    }
+    const finishedChangedAtUnixMsValue = Number(s.getUint64(4));
+    if (!(finishedChangedAtUnixMsValue === 0)) {
+      out.finishedChangedAtUnixMs = finishedChangedAtUnixMsValue;
+    }
+    const ratingOverallValue = s.getUint32(7);
+    if (!(ratingOverallValue === 0)) {
+      out.ratingOverall = ratingOverallValue;
+    }
+    const ratingPerformanceValue = s.getUint32(10);
+    if (!(ratingPerformanceValue === 0)) {
+      out.ratingPerformance = ratingPerformanceValue;
+    }
+    const ratingStoryValue = s.getUint32(11);
+    if (!(ratingStoryValue === 0)) {
+      out.ratingStory = ratingStoryValue;
+    }
+    const ratingsChangedAtUnixMsValue = Number(s.getUint64(6));
+    if (!(ratingsChangedAtUnixMsValue === 0)) {
+      out.ratingsChangedAtUnixMs = ratingsChangedAtUnixMsValue;
+    }
+    const reviewTitleValue = s.getText(1);
+    if (!(reviewTitleValue === "")) {
+      out.reviewTitle = reviewTitleValue;
+    }
+    const reviewTextValue = s.getText(2);
+    if (!(reviewTextValue === "")) {
+      out.reviewText = reviewTextValue;
+    }
+    const reviewChangedAtUnixMsValue = Number(s.getUint64(7));
+    if (!(reviewChangedAtUnixMsValue === 0)) {
+      out.reviewChangedAtUnixMs = reviewChangedAtUnixMsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ReadPersonalStateResult` (0 data words, 4 pointers).
+ *
+ * @internal
+ */
+export const ReadPersonalStateResultCodec: StructCodec<T.ReadPersonalStateResult> = {
+  dataWords: 0,
+  pointerCount: 4,
+  write(s, v, caps) {
+    {
+      const list = v.entries ?? [];
+      const items = s.initStructList(0, list.length, 8, 3);
+      for (let i = 0; i < items.length; i++) {
+        PersonalStateEntryCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    s.setText(1, v.nextCursor ?? "");
+    s.setText(2, v.syncToken ?? "");
+    if (v.refreshedCredentials !== undefined) {
+      s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+  },
+  read(s, caps) {
+    const out: T.ReadPersonalStateResult = {
+      entries: s.getStructList(0, 8, 3).map((item) => PersonalStateEntryCodec.read(item, caps)),
+      nextCursor: s.getText(1),
+      syncToken: s.getText(2),
+    };
+    const refreshedCredentialsValue = s.getData(3);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `ReadPersonalStateReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ReadPersonalStateReplyCodec: StructCodec<T.ReadPersonalStateReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          ReadPersonalStateResultCodec.write(s.initStruct(0, 0, 4), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("ReadPersonalStateReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: ReadPersonalStateResultCodec.read(s.getStruct(0, 0, 4), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("ReadPersonalStateReply", disc);
+    }
+  },
+};
+
+/**
+ * Wire codec for `PersonalStateChange` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const PersonalStateChangeCodec: StructCodec<T.PersonalStateChange> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    if (v.fields != null) {
+      PersonalFieldsCodec.write(s.initStruct(0, 1, 0), v.fields, caps);
+    }
+    if (v.entry != null) {
+      PersonalStateEntryCodec.write(s.initStruct(1, 8, 3), v.entry, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      fields: PersonalFieldsCodec.read(s.getStruct(0, 1, 0), caps),
+      entry: PersonalStateEntryCodec.read(s.getStruct(1, 8, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for `WritePersonalStateParams` (0 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const WritePersonalStateParamsCodec: StructCodec<T.WritePersonalStateParams> = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.accountId ?? "");
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(1, 1, 2), v.credential, caps);
+    }
+    {
+      const list = v.changes ?? [];
+      const items = s.initStructList(2, list.length, 0, 2);
+      for (let i = 0; i < items.length; i++) {
+        PersonalStateChangeCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+  },
+  read(s, caps) {
+    return {
+      accountId: s.getText(0),
+      credential: AccountCredentialCodec.read(s.getStruct(1, 1, 2), caps),
+      changes: s.getStructList(2, 0, 2).map((item) => PersonalStateChangeCodec.read(item, caps)),
+    };
+  },
+};
+
+/**
+ * Wire codec for `PersonalWriteOutcome` (1 data words, 3 pointers).
+ *
+ * @internal
+ */
+export const PersonalWriteOutcomeCodec: StructCodec<T.PersonalWriteOutcome> = {
+  dataWords: 1,
+  pointerCount: 3,
+  write(s, v, caps) {
+    void caps;
+    s.setText(0, v.productId ?? "");
+    s.setUint16(0, ord(A.PERSONAL_WRITE_STATUSS, v.status ?? A.PERSONAL_WRITE_STATUSS[0]!, "PersonalWriteStatus"));
+    if (v.code !== undefined) {
+      s.setText(1, v.code ?? "");
+    }
+    if (v.message !== undefined) {
+      s.setText(2, v.message ?? "");
+    }
+  },
+  read(s, caps) {
+    void caps;
+    const out: T.PersonalWriteOutcome = {
+      productId: s.getText(0),
+      status: fromOrd(A.PERSONAL_WRITE_STATUSS, s.getUint16(0), "PersonalWriteStatus"),
+    };
+    const codeValue = s.getText(1);
+    if (!(codeValue === "")) {
+      out.code = codeValue;
+    }
+    const messageValue = s.getText(2);
+    if (!(messageValue === "")) {
+      out.message = messageValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `WritePersonalStateResult` (0 data words, 2 pointers).
+ *
+ * @internal
+ */
+export const WritePersonalStateResultCodec: StructCodec<T.WritePersonalStateResult> = {
+  dataWords: 0,
+  pointerCount: 2,
+  write(s, v, caps) {
+    {
+      const list = v.outcomes ?? [];
+      const items = s.initStructList(0, list.length, 1, 3);
+      for (let i = 0; i < items.length; i++) {
+        PersonalWriteOutcomeCodec.write(items[i]!, list[i]!, caps);
+      }
+    }
+    if (v.refreshedCredentials !== undefined) {
+      s.setData(1, v.refreshedCredentials ?? EMPTY_BYTES);
+    }
+  },
+  read(s, caps) {
+    const out: T.WritePersonalStateResult = {
+      outcomes: s.getStructList(0, 1, 3).map((item) => PersonalWriteOutcomeCodec.read(item, caps)),
+    };
+    const refreshedCredentialsValue = s.getData(1);
+    if (!(refreshedCredentialsValue.length === 0)) {
+      out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    return out;
+  },
+};
+
+/**
+ * Wire codec for `WritePersonalStateReply` (1 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const WritePersonalStateReplyCodec: StructCodec<T.WritePersonalStateReply> = {
+  dataWords: 1,
+  pointerCount: 1,
+  write(s, v, caps) {
+    switch (v.kind) {
+      case "ok":
+        s.setUint16(0, 0);
+        if (v.value != null) {
+          WritePersonalStateResultCodec.write(s.initStruct(0, 0, 2), v.value, caps);
+        }
+        break;
+      case "err":
+        s.setUint16(0, 1);
+        if (v.value != null) {
+          PluginErrorCodec.write(s.initStruct(0, 0, 3), v.value, caps);
+        }
+        break;
+      default:
+        throw unknownUnion("WritePersonalStateReply", (v as { kind: string }).kind);
+    }
+  },
+  read(s, caps) {
+    const disc = s.getUint16(0);
+    switch (disc) {
+      case 0:
+        return { kind: "ok", value: WritePersonalStateResultCodec.read(s.getStruct(0, 0, 2), caps) };
+      case 1:
+        return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
+      default:
+        throw unknownUnion("WritePersonalStateReply", disc);
+    }
+  },
+};
+
+/**
  * Wire codec for `FetchedStream` (4 data words, 5 pointers).
  *
  * @internal
@@ -18893,6 +19330,86 @@ export const ContentSourceReadFeedResultsCodec: StructCodec<ContentSourceReadFee
   read(s, caps) {
     return {
       result: FeedPageReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.readPersonalState` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceReadPersonalStateParamsCodec: StructCodec<ContentSourceReadPersonalStateParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      ReadPersonalStateParamsCodec.write(s.initStruct(0, 0, 6), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: ReadPersonalStateParamsCodec.read(s.getStruct(0, 0, 6), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.readPersonalState` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceReadPersonalStateResultsCodec: StructCodec<ContentSourceReadPersonalStateResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ReadPersonalStateReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ReadPersonalStateReplyCodec.read(s.getStruct(0, 1, 1), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.writePersonalState` params envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceWritePersonalStateParamsCodec: StructCodec<ContentSourceWritePersonalStateParams> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.params != null) {
+      WritePersonalStateParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      params: WritePersonalStateParamsCodec.read(s.getStruct(0, 0, 3), caps),
+    };
+  },
+};
+
+/**
+ * Wire codec for the `ContentSource.writePersonalState` results envelope (0 data words, 1 pointers).
+ *
+ * @internal
+ */
+export const ContentSourceWritePersonalStateResultsCodec: StructCodec<ContentSourceWritePersonalStateResults> = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      WritePersonalStateReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: WritePersonalStateReplyCodec.read(s.getStruct(0, 1, 1), caps),
     };
   },
 };

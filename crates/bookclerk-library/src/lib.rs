@@ -278,6 +278,14 @@ pub use store::{
     listening::{ListeningIdentifiers, ListeningMatch, ListeningProgressWrite},
     overrides::{ConflictCursor, PinOutcome, ResolutionConflict, MAX_CONFLICT_PAGE},
     pacing::{AccountPaceState, DownloadId, DownloadStarter},
+    personal_merge::{
+        plan_title, Agreed, LocalPersonal, Observed, PersonalBaseline, PersonalPull, PulledTimes,
+        Ratings, Review, TitlePlan,
+    },
+    personal_request::{
+        parse_personal_sync_request, parse_review_request, parse_work_state_review, CheckedReview,
+        CheckedReviewEdit, ReviewEdit, ReviewRequest,
+    },
     playback::{
         reaches_end, Bookmark, NewPlaybackSession, PlaybackChange, PlaybackEdition, PlaybackEvent,
         PlaybackMs, PlaybackProgress, PlaybackProgressEdit, PlaybackSession, PlaybackSync,
@@ -311,6 +319,10 @@ pub use store::{
     set_dispatch_chunk_for_test,
     store_entities::{
         FillTarget, RelationKind, StoreEntityKey, StoreEntityKindKey, StoreEntityProfile,
+    },
+    store_personal::{
+        LocalStamps, PersonalSyncRun, PersonalSyncStatus, PersonalSyncTarget, PersonalTitle,
+        PulledFields, UserReview, MAX_USER_REVIEW_BYTES, MAX_USER_REVIEW_TITLE_BYTES,
     },
     usage::{next_usage_day, usage_day},
     user_title_state::{FieldEdit, UserStateEdit},

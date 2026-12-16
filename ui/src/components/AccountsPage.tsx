@@ -3,6 +3,7 @@ import { Link2, RefreshCw, Share2, Unlink } from "lucide-react";
 import type { AppNavProps } from "@/components/AppNav";
 import { AppTopBar } from "@/components/AppTopBar";
 import { ConnectionPace } from "@/components/ConnectionPace";
+import { ConnectionPersonalSync } from "@/components/ConnectionPersonalSync";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -16,6 +17,12 @@ import {
   type PortalConnection,
   type PortalSource,
 } from "@/lib/api";
+import {
+  MAX_KEPT_EDITS,
+  withEditsSince,
+  type ConnectionEdit,
+  type ConnectionPatch,
+} from "@/lib/connectionEdits";
 import {
   addConnectionsToLibrary,
   connectionsAddedLine,
@@ -63,9 +70,10 @@ export function AccountsPage({
   const [busy, setBusy] = useState(true);
   // Pace saves in flight, so the page is not refreshed under one.
   const [paceSaves, setPaceSaves] = useState(0);
-  // Bumped by every pace change this page applies, so a connections read
-  // that started before it never puts the old pace back.
-  const paceEpoch = useRef(0);
+  // Every pace or store-sync change this page applies, numbered, so a
+  // connections read that started before one keeps the rest of its list
+  // but never puts the old setting back.
+  const localEdits = useRef<{ seq: number; edits: ConnectionEdit[] }>({ seq: 0, edits: [] });
   const [openSource, setOpenSource] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -90,8 +98,8 @@ export function AccountsPage({
             () => [],
           )
         : Promise.resolve([]);
-    // A pace change applied while the read runs wins over what it returns.
-    const epoch = paceEpoch.current;
+    // A setting changed here while the read runs wins over what it returns.
+    const startedAt = localEdits.current.seq;
     const connectionsRead = portalConnections().then(
       (conns) => ({ ok: true as const, conns }),
       (err: unknown) => ({ ok: false as const, err }),
@@ -102,9 +110,7 @@ export function AccountsPage({
       setLibraries(await librariesRead);
       const conns = await connectionsRead;
       if (conns.ok) {
-        if (epoch === paceEpoch.current) {
-          setConnections(conns.conns);
-        }
+        setConnections(withEditsSince(conns.conns, localEdits.current.edits, startedAt));
       } else {
         setConnections([]);
         if (!canConnect) {
@@ -122,6 +128,22 @@ export function AccountsPage({
     } finally {
       setBusy(false);
     }
+  }
+
+  /** Applies one setting change to a connection and records it for reads in flight. */
+  function applyEdit(connection: PortalConnection, patch: ConnectionPatch) {
+    const log = localEdits.current;
+    log.seq += 1;
+    log.edits = [
+      ...log.edits.slice(-(MAX_KEPT_EDITS - 1)),
+      {
+        seq: log.seq,
+        plugin_key: connection.plugin_key,
+        account_id: connection.account_id,
+        patch,
+      },
+    ];
+    setConnections((list) => withEditsSince(list, [log.edits[log.edits.length - 1]], log.seq - 1));
   }
 
   /** Reads again, showing the read in progress. */
@@ -452,16 +474,12 @@ export function AccountsPage({
                       connection={c}
                       busy={busy}
                       onSavingChange={(saving) => setPaceSaves((n) => n + (saving ? 1 : -1))}
-                      onChanged={(pace) => {
-                        paceEpoch.current += 1;
-                        setConnections((list) =>
-                          list.map((item) =>
-                            item.plugin_key === c.plugin_key && item.account_id === c.account_id
-                              ? { ...item, pace }
-                              : item,
-                          ),
-                        );
-                      }}
+                      onChanged={(pace) => applyEdit(c, { pace })}
+                    />
+                    <ConnectionPersonalSync
+                      connection={c}
+                      busy={busy}
+                      onChanged={(personal_sync) => applyEdit(c, { personal_sync })}
                     />
                   </li>
                 ))}

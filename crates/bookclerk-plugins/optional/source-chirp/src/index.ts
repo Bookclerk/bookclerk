@@ -192,6 +192,8 @@ export default class ChirpPlugin extends BookclerkEntrypoint<Env> {
         relatedListing: true,
         // Its top deals and free titles, each a Discover shelf.
         feeds: true,
+        personalReads: { position: false, finished: false, ratings: false, review: false },
+        personalWrites: { position: false, finished: false, ratings: false, review: false },
       },
     });
   }

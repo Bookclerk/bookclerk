@@ -59,6 +59,7 @@ utoipa.workspace = true
 # The integration-test targets under `tests/` reach test helpers through the
 # crate's own `test-support` feature.
 bookclerk-library = { path = ".", features = ["test-support"] }
+capnp.workspace = true
 bookclerk-db-exec = { workspace = true, features = ["test-support"] }
 bookclerk-secrets = { workspace = true, features = ["test-support"] }
 # Store openers and the profile store on the in-process sqlite engine.

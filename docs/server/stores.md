@@ -52,6 +52,7 @@ Commands for the accounts once they are connected:
 | List accounts | `bookclerk library accounts` |
 | Show library status | `bookclerk library status` |
 | Leave an account out of scans | `bookclerk library set-scan <account> --scan false [--source <id>]` |
+| Turn store sync of a patron's place, ratings and review on or off | `bookclerk library set-personal-sync <account> --sync false [--source <id>]` |
 | Disconnect an account (its books stop counting as held; files stay) | `bookclerk library revoke-account <account> [--source <id>]` |
 | Scan one store | `bookclerk library scan --source <id> [--instance <plugin-instance-id>]` |
 | Acquire one title | `bookclerk library acquire <title-id> [--instance <plugin-instance-id>]` |
@@ -85,6 +86,58 @@ after every page, so a large library never has to arrive in one piece.
   asks only for what changed. Libro.fm, Chirp and GraphicAudio scans on a
   host pass on the whole library, since their memory stays on the
   library's own server.
+
+### Store sync
+
+A store that declares personal state (see
+[Personal state](../plugins/abi.md#personal-state)) keeps a patron's
+listening position, finished marks, star ratings and review in step with
+their store account. The design is in the
+[store state ADR](../adr/store-personal-state.md).
+
+- It runs only for an account linked to exactly one patron, and only
+  while the account's switch is on (the default). The patron changes it
+  on **Accounts**; an operator uses `library set-personal-sync`.
+- It runs after every scan of the account, and for one book after the
+  patron edits it or listens: 60 seconds after the first edit or listening
+  report that has not synced yet (later ones join that sync rather than
+  push it back), 5 seconds after the player closes, and before a book
+  starts playing. Opening a book waits up to 3 seconds for the store, so
+  playback starts where the store says the patron stopped; a slower store
+  finishes in the background and the book opens at Bookclerk's place.
+  That late run no longer pulls the store's position (the session's own
+  reports would overwrite it); it merges again on the next run. A
+  pending sync is kept in memory, so a restart drops it and the next scan
+  carries it.
+- One account syncs one run at a time. A run stops without writing on
+  either side when the account's switch is turned off, or its patron
+  changes, while the store is read, and a review is sent only if the
+  patron still lets it post, unchanged, just before it goes.
+- It runs on a server where the store's plugin is deployed. Elsewhere the
+  next scan carries the change.
+- Each field merges against the value both sides last agreed on: a side
+  that changed wins, and when both changed the newer change wins. A
+  position syncs, either way, only when the store reports a position for
+  the book together with the recording's runtime, and that runtime matches
+  the library's within 1%; a book the store has no position for never
+  gets Bookclerk's. A store that reports no position or review never
+  clears one kept in Bookclerk. A position of zero with a change time is
+  a restart: from the store it moves the patron to the start, and a
+  patron's **Start over** here is sent to the store the same way. A
+  pulled position short of the end reopens an edition the patron had
+  finished here, so the next play starts there instead of at the start.
+- A store read that has not ended after 20 pages fails the run rather
+  than merge part of the store's state, and keeps the old sync token so
+  the next run reads the same changes again. A change the store did not save
+  is sent again on the next run, and **Accounts** shows it as the last
+  error until a run saves everything.
+- A review goes to the store only when the patron ticks **Also post on**
+  for it. Its text may hold line breaks and tabs but no other control
+  character, and its headline none, so a store can hand it back as
+  written.
+- **Accounts** shows when the account last pulled and pushed, and the last
+  error. An account whose sign-in another server keeps records an error
+  instead of syncing.
 
 ### Matching to Audible's catalog
 

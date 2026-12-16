@@ -338,6 +338,74 @@ async fn a_member_edits_their_own_work_state() {
     assert_eq!(json["error"], "this session has no library user");
 }
 
+/// A member saves, edits and removes a review through the work-state
+/// route, and the posting choice follows each save.
+#[tokio::test]
+async fn a_member_writes_edits_and_removes_their_review() {
+    let (_state, app, library) = crate::auth::tests::phase2_harness("op-token-review").await;
+    library
+        .upsert_account("audible", "acct", "us", None, true, "audible")
+        .await
+        .expect("account");
+    let work = scan(&library, "B002", "The Silmarillion", "J. R. R. Tolkien").await;
+    let cookie = crate::auth::tests::portal_cookie_for(&library, "test", "member-ext").await;
+
+    let (status, json) = put_state(
+        &app,
+        Some(&cookie),
+        &work,
+        r#"{"review": {"title": "  Dense  ", "text": " Worth it. ", "post_to_store": true}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["review"]["title"], "Dense");
+    assert_eq!(json["review"]["text"], "Worth it.");
+    assert_eq!(json["review"]["post_to_store"], true);
+    let (_, detail) = get_json(&app, Some(&cookie), &format!("/api/library/works/{work}")).await;
+    assert_eq!(detail["state"]["review"]["text"], "Worth it.");
+
+    let (status, json) = put_state(
+        &app,
+        Some(&cookie),
+        &work,
+        r#"{"review": {"text": "Shorter."}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["review"]["title"].is_null());
+    assert_eq!(json["review"]["post_to_store"], false, "left out, off");
+
+    let (status, json) =
+        put_state(&app, Some(&cookie), &work, r#"{"review": {"text": "  "}}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "review.text must be 1 to 8192 bytes");
+    let (status, json) = put_state(
+        &app,
+        Some(&cookie),
+        &work,
+        &serde_json::json!({ "review": { "title": "t".repeat(257), "text": "ok" } }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "review.title must be at most 256 bytes");
+
+    let (status, json) = put_state(
+        &app,
+        Some(&cookie),
+        &work,
+        r#"{"rating_overall": 4, "review": {"text": "Both at once."}}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["rating_overall"], 4.0, "{json}");
+    assert_eq!(json["review"]["text"], "Both at once.");
+
+    let (status, json) = put_state(&app, Some(&cookie), &work, r#"{"review": null}"#).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["review"].is_null(), "null removes it: {json}");
+    assert_eq!(json["rating_overall"], 4.0, "the rating stays: {json}");
+}
+
 /// Sends `GET uri` with `cookie` (or the operator token) through the
 /// router; returns the status and decoded body.
 async fn get_json(

@@ -541,7 +541,10 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     ),
     // One user's own state for a work (docs/adr/library-data-model.md):
     // finished flag, ratings and tags. Members who share a storefront
-    // account each keep their own.
+    // account each keep their own. `finished_changed_at` and
+    // `ratings_changed_at` are when those fields were last written, or the
+    // store's own change time for a value the store sync pulled (its
+    // last-writer-wins order); `NULL` until first written.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS user_title_state (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -552,6 +555,8 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         rating_story REAL,
         tags TEXT,
         updated_at TEXT NOT NULL,
+        finished_changed_at TEXT,
+        ratings_changed_at TEXT,
         PRIMARY KEY (user_id, work_id)
     )",
     ),
@@ -2793,6 +2798,9 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     // reached its end. Keyed by person and edition, so two recordings of
     // one book keep separate positions; "finished" for the book as a whole
     // is `user_title_state.is_finished`, set in the same batch.
+    // `position_changed_at` is when the position was last written, or the
+    // store's own change time for a position the store sync pulled (its
+    // last-writer-wins order); `NULL` until a position is written.
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS playback_progress (
         user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2803,6 +2811,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         started_at TEXT NOT NULL,
         finished_at TEXT,
         updated_at TEXT NOT NULL,
+        position_changed_at TEXT,
         PRIMARY KEY (user_id, edition_id)
     )",
     ),
@@ -3397,6 +3406,55 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         request_key TEXT NOT NULL,
         PRIMARY KEY (fetch_id, store_id, slot),
         UNIQUE (fetch_id, store_id, request_key)
+    )",
+    ),
+    // One patron's own review of a work: a title and its text, and whether
+    // the store personal-state sync may post it on the store account the
+    // patron is linked to (docs/adr/store-personal-state.md). Off until
+    // the patron ticks it. `changed_at` is when the text was last written,
+    // or the store's own change time for a review the sync pulled.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS user_reviews (
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+        title TEXT,
+        body TEXT NOT NULL,
+        post_to_store INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL,
+        changed_at TEXT,
+        PRIMARY KEY (user_id, work_id)
+    )",
+    ),
+    // Store personal-state sync of one store account: whether it runs,
+    // the patron it last synced for (a new patron starts over), the store's
+    // opaque sync token, and when the last pull and push ran.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_personal_sync (
+        plugin_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        user_id INTEGER,
+        sync_token TEXT,
+        pulled_at TEXT,
+        pushed_at TEXT,
+        last_error TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, account_id),
+        FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
+    )",
+    ),
+    // What Bookclerk and the store last agreed on for one title of one
+    // store account (JSON, one value per field): the base of the
+    // three-way merge that decides whether a side changed since.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS store_personal_baseline (
+        plugin_key TEXT NOT NULL,
+        account_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        state TEXT NOT NULL,
+        synced_at TEXT NOT NULL,
+        PRIMARY KEY (plugin_key, account_id, product_id),
+        FOREIGN KEY (plugin_key, account_id) REFERENCES accounts(plugin_key, account_id) ON DELETE CASCADE
     )",
     ),
 ];

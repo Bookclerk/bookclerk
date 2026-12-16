@@ -307,6 +307,16 @@ pub struct UserStateEdit {
     pub tags: FieldEdit<String>,
 }
 
+/// When the fields an edit writes changed, when that is not the write's
+/// own time: the store's change times of values the store sync pulled.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FieldTimes<'a> {
+    /// The finished flag's change time (RFC 3339).
+    pub(crate) finished: &'a str,
+    /// The ratings' change time (RFC 3339).
+    pub(crate) ratings: &'a str,
+}
+
 /// The two statements that apply `edit` to one user's state for one work,
 /// each guarded so nothing is written for an unknown work.
 ///
@@ -316,11 +326,13 @@ pub struct UserStateEdit {
 /// * `work_id` - The work.
 /// * `edit` - What to change.
 /// * `now` - The write time (RFC 3339).
+/// * `times` - The fields' change times, when not `now`.
 fn user_title_state_edit(
     user_id: i64,
     work_id: &str,
     edit: &UserStateEdit,
     now: &str,
+    times: Option<FieldTimes<'_>>,
 ) -> [TypedDbStatement; 2] {
     let real = |v: &f64| DbValue::Float64(*v);
     let null_real = || DbValue::Null(DbType::Float64);
@@ -331,6 +343,17 @@ fn user_title_state_edit(
         .tags
         .binds(|v: &String| batch::text(v), DbValue::Null(DbType::Text));
     let finished = batch::int_opt(edit.is_finished.map(i64::from));
+    // Each field's own change time, so a write of one field never dates
+    // another (the store sync orders conflicting changes by them).
+    let times = times.unwrap_or(FieldTimes {
+        finished: now,
+        ratings: now,
+    });
+    let finished_at = batch::text_opt(edit.is_finished.is_some().then_some(times.finished));
+    let rated = !matches!(edit.rating_overall, FieldEdit::Keep)
+        || !matches!(edit.rating_performance, FieldEdit::Keep)
+        || !matches!(edit.rating_story, FieldEdit::Keep);
+    let ratings_at = batch::text_opt(rated.then_some(times.ratings));
     [
         batch::exec(
             "UPDATE user_title_state SET \
@@ -339,6 +362,8 @@ fn user_title_state_edit(
              rating_performance = CASE WHEN ? = 1 THEN ? ELSE rating_performance END, \
              rating_story = CASE WHEN ? = 1 THEN ? ELSE rating_story END, \
              tags = CASE WHEN ? = 1 THEN ? ELSE tags END, \
+             finished_changed_at = COALESCE(?, finished_changed_at), \
+             ratings_changed_at = COALESCE(?, ratings_changed_at), \
              updated_at = ? \
              WHERE user_id = ? AND work_id = ?",
             vec![
@@ -351,6 +376,8 @@ fn user_title_state_edit(
                 story.clone(),
                 tags_set,
                 tags.clone(),
+                finished_at.clone(),
+                ratings_at.clone(),
                 batch::text(now),
                 batch::int(user_id),
                 batch::text(work_id),
@@ -359,8 +386,8 @@ fn user_title_state_edit(
         batch::exec(
             "INSERT OR IGNORE INTO user_title_state \
              (user_id, work_id, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, updated_at) \
-             SELECT ?, ?, COALESCE(?, 0), ?, ?, ?, ?, ? \
+              tags, finished_changed_at, ratings_changed_at, updated_at) \
+             SELECT ?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?, ?, ? \
              WHERE EXISTS (SELECT 1 FROM works WHERE id = ?)",
             vec![
                 batch::int(user_id),
@@ -370,6 +397,8 @@ fn user_title_state_edit(
                 performance,
                 story,
                 tags,
+                finished_at,
+                ratings_at,
                 batch::text(now),
                 batch::text(work_id),
             ],
@@ -397,6 +426,11 @@ fn user_title_state_upsert(
     now: &str,
 ) -> [TypedDbStatement; 2] {
     let finished = batch::int_opt(fields.is_finished.map(i64::from));
+    let finished_at = batch::text_opt(fields.is_finished.is_some().then_some(now));
+    let rated = fields.rating_overall.is_some()
+        || fields.rating_performance.is_some()
+        || fields.rating_story.is_some();
+    let ratings_at = batch::text_opt(rated.then_some(now));
     [
         batch::exec(
             "UPDATE user_title_state SET \
@@ -405,6 +439,8 @@ fn user_title_state_upsert(
              rating_performance = COALESCE(?, rating_performance), \
              rating_story = COALESCE(?, rating_story), \
              tags = COALESCE(?, tags), \
+             finished_changed_at = COALESCE(?, finished_changed_at), \
+             ratings_changed_at = COALESCE(?, ratings_changed_at), \
              updated_at = ? \
              WHERE user_id = ? AND work_id = ?",
             vec![
@@ -413,6 +449,8 @@ fn user_title_state_upsert(
                 real_opt(fields.rating_performance),
                 real_opt(fields.rating_story),
                 batch::text_opt(fields.tags.as_deref()),
+                finished_at.clone(),
+                ratings_at.clone(),
                 batch::text(now),
                 batch::int(user_id),
                 batch::text(work_id),
@@ -421,8 +459,8 @@ fn user_title_state_upsert(
         batch::exec(
             "INSERT OR IGNORE INTO user_title_state \
              (user_id, work_id, is_finished, rating_overall, rating_performance, rating_story, \
-              tags, updated_at) \
-             VALUES (?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?)",
+              tags, finished_changed_at, ratings_changed_at, updated_at) \
+             VALUES (?, ?, COALESCE(?, 0), ?, ?, ?, ?, ?, ?, ?)",
             vec![
                 batch::int(user_id),
                 batch::text(work_id),
@@ -431,6 +469,8 @@ fn user_title_state_upsert(
                 real_opt(fields.rating_performance),
                 real_opt(fields.rating_story),
                 batch::text_opt(fields.tags.as_deref()),
+                finished_at,
+                ratings_at,
                 batch::text(now),
             ],
         ),
@@ -498,7 +538,20 @@ pub(crate) fn title_state_edit_statements(
     work_id: &str,
     edit: &UserStateEdit,
 ) -> (Vec<TypedDbStatement>, Option<usize>) {
-    let mut statements = user_title_state_edit(user_id, work_id, edit, &now_str()).to_vec();
+    title_state_edit_statements_at(user_id, work_id, edit, &now_str(), None)
+}
+
+/// [`title_state_edit_statements`] with the change time `now` given, for a
+/// caller that must know the `updated_at` the edit stores, and the
+/// fields' own change times when they are not `now` (`times`).
+pub(crate) fn title_state_edit_statements_at(
+    user_id: i64,
+    work_id: &str,
+    edit: &UserStateEdit,
+    now: &str,
+    times: Option<FieldTimes<'_>>,
+) -> (Vec<TypedDbStatement>, Option<usize>) {
+    let mut statements = user_title_state_edit(user_id, work_id, edit, now, times).to_vec();
     match &edit.tags {
         FieldEdit::Keep => {}
         FieldEdit::Clear => statements.extend(user_work_tags_replace(user_id, work_id, "")),

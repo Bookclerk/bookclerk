@@ -61188,6 +61188,175 @@
         "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
       }
     },
+    "/api/portal/sources/{source}/connections/{account_id}/personal-sync": {
+      "post": {
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Turns the sync of the caller's own listening position, finished flags,\nratings and reviews with one of their store accounts on or off.",
+        "description": "On by default for a store that declares personal-state fields; a review\nis still posted only when the patron ticks \"Also post on the store\".",
+        "operationId": "portal_set_connection_personal_sync",
+        "parameters": [
+          {
+            "name": "source",
+            "in": "path",
+            "description": "Source plugin id or PluginKey.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Store account id.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalSyncRequestBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The switch was stored; the account's sync as it now stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalSyncView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not `{\"enabled\": true|false}`, the account is not linked to this identity, or its store syncs no personal state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "invalid": {
+                    "summary": "Not a boolean.",
+                    "value": {
+                      "error": "invalid input: personal-sync body: invalid type: string \"yes\", expected a boolean at line 1 column 16"
+                    }
+                  },
+                  "not_linked": {
+                    "summary": "No link between this identity and the account.",
+                    "value": {
+                      "error": "account not linked to this identity"
+                    }
+                  },
+                  "unsupported": {
+                    "summary": "The store syncs nothing.",
+                    "value": {
+                      "error": "this store syncs no personal state"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The caller is not signed in, or the portal session expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_signed_in": {
+                    "summary": "No portal session cookie.",
+                    "value": {
+                      "error": "not signed in"
+                    }
+                  },
+                  "session_expired": {
+                    "summary": "The cookie names a session that is gone.",
+                    "value": {
+                      "error": "session expired"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A write sent with a session cookie but without a matching `Origin` or `Referer` is refused.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                },
+                "example": {
+                  "error": "forbidden",
+                  "message": "You do not have access to this resource.",
+                  "status": 403
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is longer than 256 bytes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "example": {
+                  "error": "the body is at most 256 bytes"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The request did not declare an `application/json` body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortalErrorBody"
+                },
+                "examples": {
+                  "not_json": {
+                    "summary": "No JSON Content-Type.",
+                    "value": {
+                      "error": "the body must be sent as application/json"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The request ran past the API's time budget.",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                },
+                "example": "request timed out"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "portalSession": []
+          }
+        ],
+        "x-bookclerk-access": "No auth layer. Routes that need a caller say so in `security`; the handler checks it."
+      }
+    },
     "/api/portal/sign-in/{token}": {
       "get": {
         "tags": [
@@ -65682,6 +65851,17 @@
           "pace": {
             "$ref": "#/components/schemas/PaceView",
             "description": "How fast Bookclerk downloads from this account when it starts the\ndownloads itself."
+          },
+          "personal_sync": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PersonalSyncView",
+                "description": "The patron's own state that syncs with this account; absent when\nits store syncs none or its plugin is not deployed here."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -76771,6 +76951,87 @@
             "description": "How many of those the library holds.",
             "example": 4,
             "minimum": 0
+          }
+        }
+      },
+      "PersonalSyncRequestBody": {
+        "type": "object",
+        "description": "Body of the personal-sync route.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the account's position, finished, ratings and reviews sync.",
+            "example": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "PersonalSyncView": {
+        "type": "object",
+        "description": "The patron's own state that syncs with one store account, for the\nAccounts page (`docs/adr/store-personal-state.md`).",
+        "required": [
+          "enabled",
+          "reads",
+          "writes"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether position, finished, ratings and reviews sync with the\naccount.",
+            "example": true
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The fields Bookclerk reads from the store: `position`, `finished`,\n`ratings`, `review`.",
+            "example": [
+              "position",
+              "finished",
+              "ratings",
+              "review"
+            ]
+          },
+          "writes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The fields Bookclerk writes to the store. A review is written only\nwhen the patron ticks \"Also post on the store\" for it.",
+            "example": [
+              "position",
+              "finished",
+              "ratings",
+              "review"
+            ]
+          },
+          "pulled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the last pull finished (RFC 3339).",
+            "example": "2026-12-16T04:00:00Z"
+          },
+          "pushed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the last push finished (RFC 3339).",
+            "example": "2026-12-16T04:01:00Z"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last sync failed, when it did.",
+            "example": null
           }
         }
       },
@@ -88299,6 +88560,34 @@
           "podcast"
         ]
       },
+      "WorkReviewJson": {
+        "type": "object",
+        "description": "One patron's review of a work.",
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Its headline, at most 256 bytes.",
+            "example": "A quiet masterpiece"
+          },
+          "text": {
+            "type": "string",
+            "description": "Its text, plain, 1 to 8192 bytes.",
+            "example": "The narration carries every chapter."
+          },
+          "post_to_store": {
+            "type": "boolean",
+            "description": "Whether a store account linked to the caller that holds the work\nalso gets the review (the \"Also post on the store\" tick); off\nunless sent.",
+            "example": false
+          }
+        },
+        "additionalProperties": false
+      },
       "WorkSplitBody": {
         "type": "object",
         "description": "`POST /api/library/works/{id}/split` body: the expressions to move.",
@@ -88365,6 +88654,17 @@
             ],
             "description": "Tags separated by whitespace (at most 32, each at most 64 bytes,\n1024 bytes in all); `null` or an empty string clears them.",
             "example": "classics reread"
+          },
+          "review": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkReviewJson",
+                "description": "The caller's review; `null` removes it."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false
@@ -88415,6 +88715,17 @@
             ],
             "description": "The caller's tags, as one serialized string.",
             "example": "classics"
+          },
+          "review": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WorkReviewJson",
+                "description": "The caller's review, when they wrote one."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

@@ -53,6 +53,8 @@ pub const METHOD_NAMES: &[&str] = &[
     list_contributor::NAME,
     list_feeds::NAME,
     read_feed::NAME,
+    read_personal_state::NAME,
+    write_personal_state::NAME,
     list_accounts::NAME,
     catalog_detail::NAME,
     revoke_account::NAME,
@@ -518,6 +520,25 @@ pub mod read_feed {
     pub const NAME: &str = "readFeed";
 }
 
+/// Read an account holder's own state on a storefront (position, finished
+/// flag, ratings, review) for some titles or the changes since a token.
+///
+/// Params: [`crate::ReadPersonalStateParams`]. Result:
+/// [`crate::ReadPersonalStateResult`].
+pub mod read_personal_state {
+    /// Wire method name `"readPersonalState"`.
+    pub const NAME: &str = "readPersonalState";
+}
+
+/// Save an account holder's own state on a storefront.
+///
+/// Params: [`crate::WritePersonalStateParams`]. Result:
+/// [`crate::WritePersonalStateResult`].
+pub mod write_personal_state {
+    /// Wire method name `"writePersonalState"`.
+    pub const NAME: &str = "writePersonalState";
+}
+
 /// Refresh one account's sign-in ahead of its expiry.
 ///
 /// Params: [`crate::RefreshCredentialsParams`]. Result:
@@ -676,6 +697,8 @@ pub mod names {
     pub use super::quality_offers::NAME as QUALITY_OFFERS;
     /// Alias of [`super::read_feed::NAME`] (`"readFeed"`).
     pub use super::read_feed::NAME as READ_FEED;
+    /// Alias of [`super::read_personal_state::NAME`] (`"readPersonalState"`).
+    pub use super::read_personal_state::NAME as READ_PERSONAL_STATE;
     /// Alias of [`super::refresh_credentials::NAME`] (`"refreshCredentials"`).
     pub use super::refresh_credentials::NAME as REFRESH_CREDENTIALS;
     /// Alias of [`super::revoke_account::NAME`] (`"revokeAccount"`).
@@ -694,4 +717,6 @@ pub mod names {
     pub use super::stop::NAME as STOP;
     /// Alias of [`super::sync_listening::NAME`] (`"syncListening"`).
     pub use super::sync_listening::NAME as SYNC_LISTENING;
+    /// Alias of [`super::write_personal_state::NAME`] (`"writePersonalState"`).
+    pub use super::write_personal_state::NAME as WRITE_PERSONAL_STATE;
 }

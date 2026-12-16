@@ -103,6 +103,9 @@ page, so another device is usually no more than 15 seconds behind. It can
 be further behind when a report did not reach the server, for example
 while the connection was down.
 
+When your store account keeps your place too, Bookclerk keeps the two in
+step (see [Keep your place in step with the store](stores.md#keep-your-place-in-step-with-the-store)).
+
 ## If a book does not play
 
 - **"This book cannot be played from this server."** The book is not

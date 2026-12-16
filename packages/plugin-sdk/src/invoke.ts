@@ -378,6 +378,44 @@ const okFeedPage = <R>(value: unknown): R => {
   return okPass<R>(value);
 };
 /**
+ * Passes a storefront's `readPersonalState` return through, refusing one
+ * without an `entries` list: a missing list would read as a store that
+ * holds no state for any asked title.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the entries.
+ * @throws {PluginError} `internal` when `value` has no `entries` list.
+ */
+const okPersonalEntries = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { entries?: unknown };
+  if (!Array.isArray(v.entries)) {
+    throw PluginError.fromWire(
+      "internal",
+      "readPersonalState must return an object with an entries list",
+    );
+  }
+  return okPass<R>(value);
+};
+/**
+ * Passes a storefront's `writePersonalState` return through, refusing one
+ * without an `outcomes` list: a missing list would read as every change
+ * failed and retry them all.
+ *
+ * @param value - The author method's return value.
+ * @returns The `ok` arm carrying the outcomes.
+ * @throws {PluginError} `internal` when `value` has no `outcomes` list.
+ */
+const okPersonalOutcomes = <R>(value: unknown): R => {
+  const v = (value ?? {}) as { outcomes?: unknown };
+  if (!Array.isArray(v.outcomes)) {
+    throw PluginError.fromWire(
+      "internal",
+      "writePersonalState must return an object with an outcomes list",
+    );
+  }
+  return okPass<R>(value);
+};
+/**
  * Passes a metadata provider's `editions` return through as
  * `MetadataEditions`, refusing one without a `groups` list: a missing list
  * would read as a provider that knows none of the identifiers.
@@ -1174,6 +1212,20 @@ const METHODS: Readonly<Record<string, Readonly<Record<string, AnySpec>>>> = {
       W.ContentSourceReadFeedParamsCodec,
       W.ContentSourceReadFeedResultsCodec,
       okFeedPage,
+    ),
+    readPersonalState: withParams(
+      "storefront",
+      "readPersonalState",
+      W.ContentSourceReadPersonalStateParamsCodec,
+      W.ContentSourceReadPersonalStateResultsCodec,
+      okPersonalEntries,
+    ),
+    writePersonalState: withParams(
+      "storefront",
+      "writePersonalState",
+      W.ContentSourceWritePersonalStateParamsCodec,
+      W.ContentSourceWritePersonalStateResultsCodec,
+      okPersonalOutcomes,
     ),
   },
   Destination: {

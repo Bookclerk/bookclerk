@@ -46,6 +46,8 @@ pub mod player_catalog;
 pub mod series_siblings;
 /// The library's `store_entities` module, re-exported with its tests beside it.
 pub mod store_entities;
+/// The library's `store_personal` module, re-exported with its tests beside it.
+pub mod store_personal;
 /// The library's `taste_choices` module, re-exported with its tests beside it.
 pub mod taste_choices;
 /// The library's `taste_rows` module, re-exported with its tests beside it.

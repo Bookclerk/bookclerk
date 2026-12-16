@@ -27,6 +27,10 @@ pub struct Model {
     pub finished_at: Option<String>,
     /// RFC 3339 time of the last write; orders Continue listening.
     pub updated_at: String,
+    /// RFC 3339 time the position last changed: the write's time, or the
+    /// store's change time for a position the store sync pulled. `None`
+    /// until a position is written.
+    pub position_changed_at: Option<String>,
 }
 
 /// Declared SeaORM relations (none).

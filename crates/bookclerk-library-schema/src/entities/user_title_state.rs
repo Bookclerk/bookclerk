@@ -24,6 +24,10 @@ pub struct Model {
     pub tags: Option<String>,
     /// RFC 3339 time of the last write.
     pub updated_at: String,
+    /// RFC 3339 time `is_finished` was last written; `None` until then.
+    pub finished_changed_at: Option<String>,
+    /// RFC 3339 time a rating was last written; `None` until then.
+    pub ratings_changed_at: Option<String>,
 }
 
 /// Declared SeaORM relations (none unless FK edges are modeled).

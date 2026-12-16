@@ -290,10 +290,11 @@ impl SourceRegistry {
                     }
                     Err(err) => return Err(err),
                 };
-            match source.scan(&scope, source_opts).await {
+            match source.scan(&scope, source_opts.clone()).await {
                 Ok(summary) => {
                     any = true;
                     total.merge(&summary);
+                    sync_personal_after_scan(library, source.as_ref(), &scope, &source_opts).await;
                 }
                 Err(SourceError::NoAccounts(msg)) => {
                     tracing::debug!(
@@ -312,6 +313,69 @@ impl SourceRegistry {
         }
         Ok(total)
     }
+}
+
+/// Syncs the patron state of the accounts a scan just read, for a store
+/// that declares personal-state fields (`docs/adr/store-personal-state.md`).
+///
+/// Best effort: a failure is logged and recorded on the account's sync
+/// row, and never fails the scan.
+async fn sync_personal_after_scan(
+    library: &LibraryStore,
+    source: &dyn ContentSource,
+    scope: &SourceScope,
+    opts: &ScanOptions,
+) {
+    if !source.personal_state_support().any() || opts.is_cancelled() {
+        return;
+    }
+    let accounts = match source.list_accounts(scope).await {
+        Ok(accounts) => accounts,
+        Err(err) => {
+            tracing::warn!(source = %source.id(), error = %err, "personal-state sync could not list accounts");
+            return;
+        }
+    };
+    for account in accounts {
+        // The same accounts the scan read: the named ones, or every
+        // scan-enabled one.
+        let scanned = if opts.accounts.is_empty() {
+            account.scan_enabled
+        } else {
+            account_needle_matches_one(&opts.accounts, &account, opts.account_match)
+        };
+        if !scanned || opts.is_cancelled() {
+            continue;
+        }
+        match crate::sync_personal_state(library, source, scope, &account.account_id, None).await {
+            Ok(summary) => tracing::info!(
+                source = %source.id(),
+                titles = summary.titles,
+                pulled = summary.pulled,
+                pushed = summary.pushed,
+                refused = summary.refused,
+                failed = summary.failed,
+                skipped = summary.skipped.unwrap_or(""),
+                "personal-state sync after scan finished"
+            ),
+            Err(err) => tracing::warn!(
+                source = %source.id(),
+                error = %err,
+                "personal-state sync after scan failed"
+            ),
+        }
+    }
+}
+
+/// True when one of `needles` picks `account` the way `how` says.
+fn account_needle_matches_one(
+    needles: &[String],
+    account: &SourceAccount,
+    how: AccountMatch,
+) -> bool {
+    needles
+        .iter()
+        .any(|needle| how.matches(needle, &account.account_id, account.label.as_deref()))
 }
 
 /// Returns `None` when an explicit account filter matches nothing on this source.
