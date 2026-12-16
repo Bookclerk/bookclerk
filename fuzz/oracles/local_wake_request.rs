@@ -13,8 +13,8 @@
 //! `person`).
 //! An accepted body yields exactly the named topics.
 
-use bookclerk_library::commit_signal::{parse_wake_request, CommitTopic};
-use bookclerk_library::LibraryError;
+use bookclerk_library_schema::commit_signal::{parse_wake_request, CommitTopic};
+use bookclerk_library_schema::LibraryError;
 use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 

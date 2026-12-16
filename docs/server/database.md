@@ -828,7 +828,8 @@ The rest of this page is for people changing Bookclerk's database code.
 
 | Crate | Owns |
 | --- | --- |
-| [`bookclerk-library`](../../crates/bookclerk-library) | Greenfield DDL ([`migrations`](../../crates/bookclerk-library/src/migrations.rs)), SeaORM entities, domain invariants, host-owned atomic SQL plans, schema application after connect, [`LibraryStore`](../../crates/bookclerk-library) CRUD (`from_connection` only) |
+| [`bookclerk-library-schema`](../../crates/bookclerk-library-schema) | Greenfield DDL ([`migrations`](../../crates/bookclerk-library-schema/src/migrations.rs)), SeaORM entities, host-owned atomic SQL plans, schema application after connect, backups; works on a bare connection |
+| [`bookclerk-library`](../../crates/bookclerk-library) | Domain invariants and [`LibraryStore`](../../crates/bookclerk-library) CRUD (`from_connection` only); re-exports the schema crate at its old paths |
 | `bookclerk-plugin-database-{sqlite,postgres}` | Connection and transport, capability advertisement, bind encoding, generic query, execute and atomic batch, error and timing normalization. **Not** Bookclerk table names, schema version selection, or named domain operations |
 | Host (`bookclerk-plugin-host`) | Spawns the guest, mediates secrets into tagged `DbConnectParams`, negotiates capabilities, applies remaining DDL, compiles plans, validates result envelopes, interprets statement results, forwards SeaORM through the RPC proxy |
 
@@ -919,7 +920,7 @@ method is an `async fn` returning `Result<…>`.
   `LibraryStore::from_connection` when needed.
 
 CRUD runs on typed **SeaORM entities** (see
-[`crate::entities`](../../crates/bookclerk-library/src/entities)): one
+[`crate::entities`](../../crates/bookclerk-library-schema/src/entities)): one
 `DeriveEntityModel` per table (`accounts`, `holdings`, `works`,
 `title_requests`, `title_request_sources`, `encrypted_secrets`, …).
 
@@ -1055,7 +1056,7 @@ and sends the remaining DDL as generic execute.
 
 There is no production freeze yet:
 
-- [`migrations.rs`](../../crates/bookclerk-library/src/migrations.rs)
+- [`migrations.rs`](../../crates/bookclerk-library-schema/src/migrations.rs)
   exposes `current_canonical_schema()` as frozen ups plus
   `unreleased_ops`. Today the frozen plan is empty
   (`host_migration_plan()` is empty), so that helper equals
@@ -1071,7 +1072,7 @@ There is no production freeze yet:
   is the SQL grammar and ABI, not a library schema freeze.
 
 Opening the library compares the explicit
-[`SchemaState`](../../crates/bookclerk-library/src/schema_state.rs).
+[`SchemaState`](../../crates/bookclerk-library-schema/src/schema_state.rs).
 `SCHEMA_VERSION = 0` means there are **no frozen schema revisions**, not
 that a database is "at schema zero".
 

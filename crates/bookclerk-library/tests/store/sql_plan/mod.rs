@@ -12,5 +12,4 @@ pub mod guest_receipt;
 use bookclerk_plugin_abi::{
     encoded_execute_request_bytes, DbCapabilities, ExecuteRequest, LimitExceeded, TypedDbStatement,
 };
-use exec::execute_sql_on;
 use guest_receipt::{unwrap_guest_typed_reply, wrap_guest_typed_request};

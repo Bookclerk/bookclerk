@@ -66,7 +66,7 @@ plus that base. `PRAGMA user_version` is a frozen-version cache only.
 
 ### Unreleased pack until a real release cut
 
-[`host_migration_plan()`](../../crates/bookclerk-library/src/migrations.rs)
+[`host_migration_plan()`](../../crates/bookclerk-library-schema/src/migrations.rs)
 is **empty**. Live schema lives in `unreleased_ops` (already-separated
 `MigrationOp`s). Fresh databases apply those ops (frozen ups, then the
 current unreleased list) and persist
@@ -258,7 +258,7 @@ reconciliation completes. Ordinary execute re-reads the journal and fails
 the session if the digest changed (peer advanced or rewritten history).
 Fencing does not use a plugin-chosen latest ID.
 
-Host-owned binding bootstrap remains [`binding_bootstrap_ops`](../../crates/bookclerk-library/src/migrations.rs)
+Host-owned binding bootstrap remains [`binding_bootstrap_ops`](../../crates/bookclerk-library-schema/src/migrations.rs)
 (`Schema` ops: receipts, SQL catalog, `bookclerk_plugin_migrations`, serialization
 slots). `BINDING_SCHEMA_VERSION = 0` until a binding freeze. Connect:
 
@@ -295,7 +295,7 @@ admitted DDL and `Data` admitted DML, both proven through the SQL-v1
 typechecker before adapter execution. A packer failure on static or imported
 migration SQL fails closed (never checksumed as one opaque statement).
 
-`host_migration_plan()` stays **empty**. Live schema is [`unreleased_ops`](../../crates/bookclerk-library/src/migrations.rs)
+`host_migration_plan()` stays **empty**. Live schema is [`unreleased_ops`](../../crates/bookclerk-library-schema/src/migrations.rs)
 (mostly `Schema`, plus seed `Data` inserts). Checksums hash the
 **length-prefixed ordered statement list**, not a joined script. `db migrate
 --to <older>` applies `down` only when every step has it; otherwise restore a

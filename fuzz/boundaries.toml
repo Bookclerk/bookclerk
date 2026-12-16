@@ -379,7 +379,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.local_wake_request]
-crate = "bookclerk-library"
+crate = "bookclerk-library-schema"
 boundary = "The body of the daemon's local wake route POST /api/local/wake: which topics' workers a local CLI wakes"
 input_from = "any process on the daemon's machine (direct loopback)"
 side = "host"
@@ -1032,7 +1032,7 @@ side = "host"
 artifacts = ["bookclerk"]
 
 [targets.guest_read_relay]
-crate = "bookclerk-library"
+crate = "bookclerk-library-schema"
 boundary = "A plugin binding read relayed frame by frame, each adapter frame checked against the receipt-wrapped request"
 input_from = "guest"
 side = "host"

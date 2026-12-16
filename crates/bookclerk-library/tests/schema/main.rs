@@ -24,6 +24,8 @@ pub use bookclerk_library::*;
 
 /// The library's `backup` module, re-exported with its tests beside it.
 pub mod backup;
+/// The library's `column_read` module, re-exported with its tests beside it.
+pub mod column_read;
 /// The library's `config_documents` module, re-exported with its tests beside it.
 pub mod config_documents;
 /// The library's `host_schema` module, re-exported with its tests beside it.

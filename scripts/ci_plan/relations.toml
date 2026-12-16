@@ -263,6 +263,17 @@ paths = [
     "crates/bookclerk-plugins/optional/notifier-webhook/modules/**",
 ]
 
+# The local wake and guest read relay oracles are shared by their fuzz
+# targets and the bookclerk-library-schema replay test through `#[path]`.
+[[test_input]]
+package = "bookclerk-library-schema"
+paths = [
+    "fuzz/corpus/local_wake_request/**",
+    "fuzz/oracles/local_wake_request.rs",
+    "fuzz/corpus/guest_read_relay/**",
+    "fuzz/oracles/guest_read_relay.rs",
+]
+
 # The guest SQL authorizer oracle is shared by the fuzz target and the
 # bookclerk-library replay test through `#[path]`.
 [[test_input]]
@@ -276,12 +287,8 @@ paths = [
     "fuzz/oracles/notify_cursor.rs",
     "fuzz/corpus/unsubscribe_token/**",
     "fuzz/oracles/unsubscribe_token.rs",
-    "fuzz/corpus/local_wake_request/**",
-    "fuzz/oracles/local_wake_request.rs",
     "fuzz/corpus/guest_sql_authz/**",
     "fuzz/oracles/guest_sql_authz.rs",
-    "fuzz/corpus/guest_read_relay/**",
-    "fuzz/oracles/guest_read_relay.rs",
     "fuzz/corpus/patron_scope_request/**",
     "fuzz/oracles/patron_scope_request.rs",
     "fuzz/corpus/work_split_request/**",
@@ -859,6 +866,7 @@ features = ["host-helpers"]
 # Each runs on every supported major when its owner's tests are selected.
 [postgres.steps]
 library_queue = "bookclerk-library"
+library_schema_queue = "bookclerk-library-schema"
 control_plane_queue = "bookclerk-control-plane"
 library_totp = "bookclerk-library"
 library_vectors = "bookclerk-library"
