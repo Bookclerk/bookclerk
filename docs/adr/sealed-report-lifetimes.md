@@ -43,7 +43,8 @@ drafts.
 ### 1. An upload says whether a maintainer has to act on it
 
 Each upload may carry an `X-Sealed-Meta` header: a JSON object with a
-boolean `actionable` and, for fuzz triage, up to 64 crash `signatures`.
+boolean `actionable`, an optional boolean `retires` and, for fuzz
+triage, up to 64 crash `signatures`.
 The collector parses it sans-IO (`sealed-meta.ts`) and refuses an upload
 whose header doesn't read. An upload without the header is kept, as
 before.
@@ -85,14 +86,19 @@ a triage build, and it names no target.
   or not, retires the branch's earlier reports. A branch run keeps its
   own, so a workflow change can still be tried before it merges.
 - **Consumed.** A triage upload, kept or not, retires the crashes report
-  of its run, which it has already read back.
+  of its run, which it has already read back. When the reproduce step
+  failed, the upload says `retires: false` and the crashes report stays
+  for its 7 days, since it holds the inputs a retry needs.
 - **Tracked.** Every 6 hours at most, the cron lists the repository's
   advisories with a read-only token (`repository_advisories: read`),
   matches the `<!-- fuzz-crash-signature: … -->` markers to each triage
   report's signatures, and records the GHSA IDs and states. Once every
   signature is on an advisory and every such advisory is closed or
   published, the report's expiry moves to 14 days after the last of
-  them. A listing cut short by its page cap moves nothing.
+  them. Each check decides from the kind's cap (upload time plus 90
+  days), not the current expiry, so an advisory reopened before the
+  report is swept gives it its full term back. A listing cut short by its
+  page cap moves nothing.
 - **Retired** means the expiry is set to now: the report leaves the lists
   at once and the next sweep deletes its objects, as for any expired
   report.

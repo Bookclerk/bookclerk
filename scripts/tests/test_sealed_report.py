@@ -229,6 +229,8 @@ class MetaFileTests(unittest.TestCase):
                 '{"actionable": true}': '{"actionable":true}',
                 f'{{"actionable": false, "signatures": ["{sig}"]}}': f'{{"actionable":false,"signatures":["{sig}"]}}',
                 '{"actionable": true, "signatures": []}': '{"actionable":true}',
+                '{"actionable": true, "retires": true}': '{"actionable":true}',
+                '{"actionable": true, "retires": false}': '{"actionable":true,"retires":false}',
             }
             for text, want in cases.items():
                 path.write_text(text)
@@ -238,6 +240,7 @@ class MetaFileTests(unittest.TestCase):
                 "{}",
                 '{"actionable": 1}',
                 '{"actionable": true, "x": 1}',
+                '{"actionable": true, "retires": 0}',
                 f'{{"actionable": true, "signatures": ["{sig}", "{sig}"]}}',
                 '{"actionable": true, "signatures": ["ABC"]}',
                 '{"actionable": true, "signatures": "x"}',

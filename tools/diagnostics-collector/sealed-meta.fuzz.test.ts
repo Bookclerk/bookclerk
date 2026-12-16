@@ -58,7 +58,7 @@ function isGhsa(s: unknown): s is string {
  * @param label - Failure label.
  */
 function checkMeta(text: string, label: string): void {
-  let expected: { actionable: boolean; signatures: string[] } | null = null;
+  let expected: { actionable: boolean; retires: boolean; signatures: string[] } | null = null;
   let v: unknown;
   let parsed = text.length <= MAX_META_CHARS;
   if (parsed) {
@@ -72,15 +72,17 @@ function checkMeta(text: string, label: string): void {
     const o = v as Record<string, unknown>;
     const keys = Object.keys(o);
     const sigs = "signatures" in o && keys.includes("signatures") ? o.signatures : [];
+    const retires = keys.includes("retires") ? o.retires : true;
     if (
-      keys.every((k) => k === "actionable" || k === "signatures") &&
+      keys.every((k) => k === "actionable" || k === "retires" || k === "signatures") &&
       typeof o.actionable === "boolean" &&
+      typeof retires === "boolean" &&
       Array.isArray(sigs) &&
       sigs.length <= MAX_SIGNATURES &&
       sigs.every(isSignature) &&
       new Set(sigs).size === sigs.length
     ) {
-      expected = { actionable: o.actionable, signatures: [...sigs] };
+      expected = { actionable: o.actionable, retires, signatures: [...sigs] };
     }
   }
   assert.deepEqual(parseSealedMeta(text), expected, label);
@@ -234,6 +236,12 @@ describe("sealed report meta header", () => {
     for (const [name, text] of seeds("sealed_meta")) checkMeta(text, name);
     assert.deepEqual(parseSealedMeta(seed("sealed_meta", "quiet.json")), {
       actionable: false,
+      retires: true,
+      signatures: [],
+    });
+    assert.deepEqual(parseSealedMeta(seed("sealed_meta", "unfinished.json")), {
+      actionable: true,
+      retires: false,
       signatures: [],
     });
   });
@@ -248,7 +256,8 @@ describe("sealed report meta header", () => {
   });
 
   it("defaults an absent header and refuses non-strings and oversized values", () => {
-    assert.deepEqual(parseSealedMeta(null), { actionable: true, signatures: [] });
+    assert.deepEqual(parseSealedMeta(null), { actionable: true, retires: true, signatures: [] });
+    assert.equal(parseSealedMeta('{"actionable":true,"retires":"no"}'), null);
     for (const v of [1, {}, ["{}"], true]) assert.equal(parseSealedMeta(v), null);
     const many = Array.from({ length: MAX_SIGNATURES + 1 }, (_, i) =>
       i.toString(16).padStart(64, "0"),
@@ -296,19 +305,19 @@ describe("repository advisory listing", () => {
 
 describe("triage report lifetime", () => {
   /**
-   * Oracle for trackRecords: the expiry moves only when every signature is
-   * on an advisory and every advisory naming one has ended.
+   * Oracle for trackRecords: the expiry is the cap unless every signature
+   * is on an advisory and every advisory naming one has ended.
    *
    * @param sigs - Report signatures.
    * @param advisories - Listing.
-   * @param expiresAt - Current expiry.
+   * @param capAt - The kind's cap.
    * @param grace - Grace, ms.
    * @param label - Failure label.
    */
   function check(
     sigs: string[],
     advisories: AdvisoryRecord[],
-    expiresAt: number,
+    capAt: number,
     grace: number,
     label: string,
   ): void {
@@ -316,12 +325,12 @@ describe("triage report lifetime", () => {
     const covered =
       sigs.length > 0 && sigs.every((s) => named.some((a) => a.signatures.includes(s)));
     const ended = named.every((a) => a.endedAt !== null);
-    let want = expiresAt;
+    let want = capAt;
     if (covered && ended) {
       const latest = Math.max(...named.map((a) => a.endedAt ?? 0));
-      want = Math.min(expiresAt, latest + grace);
+      want = Math.min(capAt, latest + grace);
     }
-    const got = trackRecords(sigs, advisories, expiresAt, grace);
+    const got = trackRecords(sigs, advisories, capAt, grace);
     assert.equal(got.expiresAt, want, label);
     const ids = [...new Set(named.map((a) => a.ghsa))].sort();
     assert.deepEqual(

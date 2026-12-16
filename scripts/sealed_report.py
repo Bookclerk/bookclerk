@@ -222,8 +222,9 @@ def read_meta(path: Path) -> str:
     """Read and check the meta file a job wrote for its report.
 
     Args:
-        path: JSON file with a boolean ``actionable`` and an optional list
-            of crash ``signatures``.
+        path: JSON file with a boolean ``actionable``, an optional boolean
+            ``retires`` (false keeps the reports the job consumed) and an
+            optional list of crash ``signatures``.
 
     Returns:
         The compact JSON to send as ``X-Sealed-Meta``.
@@ -235,10 +236,12 @@ def read_meta(path: Path) -> str:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
         raise ReportError(f"meta file unreadable: {err}") from err
-    if not isinstance(doc, dict) or not set(doc) <= {"actionable", "signatures"}:
-        raise ReportError("meta file must hold only actionable and signatures")
+    if not isinstance(doc, dict) or not set(doc) <= {"actionable", "retires", "signatures"}:
+        raise ReportError("meta file must hold only actionable, retires and signatures")
     if type(doc.get("actionable")) is not bool:
         raise ReportError("meta file needs a boolean actionable")
+    if type(doc.get("retires", True)) is not bool:
+        raise ReportError("meta file retires must be a boolean")
     sigs = doc.get("signatures", [])
     if (
         not isinstance(sigs, list)
@@ -248,6 +251,8 @@ def read_meta(path: Path) -> str:
     ):
         raise ReportError(f"meta signatures must be at most {MAX_SIGNATURES} distinct signatures")
     out: dict[str, object] = {"actionable": doc["actionable"]}
+    if doc.get("retires", True) is False:
+        out["retires"] = False
     if sigs:
         out["signatures"] = sigs
     return json.dumps(out, separators=(",", ":"))
@@ -477,7 +482,7 @@ def main(argv: list[str] | None = None) -> int:
     up = sub.add_parser("upload", help="pack and upload a report directory")
     up.add_argument("--kind", required=True, choices=KINDS)
     up.add_argument("--dir", required=True, type=Path)
-    up.add_argument("--meta", type=Path, help="JSON file: actionable, and crash signatures")
+    up.add_argument("--meta", type=Path, help="JSON file: actionable, retires, and crash signatures")
     down = sub.add_parser("download", help="read back a report from this run")
     down.add_argument("--id", required=True)
     down.add_argument("--out", required=True, type=Path)

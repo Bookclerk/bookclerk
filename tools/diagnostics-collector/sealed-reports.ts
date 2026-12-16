@@ -459,7 +459,7 @@ async function accept(
   if (plain.length === 0) return json({ error: "empty" }, 400);
   await run(cfg.db, "INSERT INTO sealed_uploads (kind, at) VALUES (?, ?)", kindName, now);
   if (!meta.actionable) {
-    await retire(cfg.db, kind, kindName, who, null, now);
+    await retire(cfg.db, kind, kindName, who, null, meta.retires, now);
     return json({ kept: false, kind: kindName }, 200);
   }
   const id = crypto.randomUUID();
@@ -508,7 +508,7 @@ async function accept(
     for (const key of stored) await store.remove(key).catch(() => undefined);
     throw err;
   }
-  await retire(cfg.db, kind, kindName, who, id, now);
+  await retire(cfg.db, kind, kindName, who, id, meta.retires, now);
   const origin = new URL(request.url).origin;
   return json({ id, kind: kindName, expires_at: expiresAt, url: `${origin}/sealed/${id}` }, 201);
 }
@@ -521,13 +521,15 @@ async function accept(
  *   branch, since the upload is a newer full snapshot (or, when it was not
  *   kept, says nothing in the snapshot needs a maintainer any more).
  * - A kind that consumes another: that kind's reports from the same
- *   workflow run, which the job has read back.
+ *   workflow run, which the job has read back, unless the upload says the
+ *   job did not finish with them (`retires` false).
  *
  * @param db - Index.
  * @param kind - The upload's kind.
  * @param kindName - Its name.
  * @param who - The uploading job.
  * @param keptId - The stored report's ID, or null when it was not kept.
+ * @param retiresConsumed - The upload's `retires`.
  * @param now - Unix ms.
  */
 async function retire(
@@ -536,6 +538,7 @@ async function retire(
   kindName: string,
   who: CiIdentity,
   keptId: string | null,
+  retiresConsumed: boolean,
   now: number,
 ): Promise<void> {
   if (kind.keep === "latest") {
@@ -549,7 +552,7 @@ async function retire(
       now,
     );
   }
-  if (kind.consumes !== null) {
+  if (kind.consumes !== null && retiresConsumed) {
     await run(
       db,
       "UPDATE sealed_reports SET expires_at = ? WHERE kind = ? AND workflow = ? AND run_id = ? AND expires_at > ?",
@@ -662,9 +665,11 @@ export async function trackSealedRecords(
   listAdvisories: () => Promise<{ advisories: AdvisoryRecord[]; complete: boolean }>,
   now: number,
 ): Promise<number> {
-  const rows = await all<Pick<SealedRow, "id" | "kind" | "signatures" | "expires_at">>(
+  const rows = await all<
+    Pick<SealedRow, "id" | "kind" | "signatures" | "created_at" | "expires_at">
+  >(
     db,
-    `SELECT id, kind, signatures, expires_at FROM sealed_reports
+    `SELECT id, kind, signatures, created_at, expires_at FROM sealed_reports
        WHERE signatures IS NOT NULL AND expires_at > ?
          AND (records_checked_at IS NULL OR records_checked_at <= ?)
        ORDER BY records_checked_at, id LIMIT ?`,
@@ -672,17 +677,22 @@ export async function trackSealedRecords(
     now - RECORD_CHECK_MS,
     RECORD_BATCH,
   );
-  const tracked = rows.filter((r) => SEALED_KINDS[r.kind]?.tracksAdvisories === true);
+  const tracked = rows.flatMap((r) => {
+    const kind = SEALED_KINDS[r.kind];
+    return kind?.tracksAdvisories === true ? [{ row: r, days: kind.days }] : [];
+  });
   if (tracked.length === 0) return 0;
   const { advisories, complete } = await listAdvisories();
-  for (const row of tracked) {
+  for (const { row, days } of tracked) {
     const meta = parseSealedMeta(
       JSON.stringify({ actionable: true, signatures: parseJson(row.signatures) }),
     );
     const decided = trackRecords(
       meta?.signatures ?? [],
       advisories,
-      Number(row.expires_at),
+      // From the kind's cap, not the current expiry: a reopened advisory
+      // gets back the time an earlier closure took away.
+      Number(row.created_at) + days * 86_400_000,
       RECORD_GRACE_MS,
     );
     await run(

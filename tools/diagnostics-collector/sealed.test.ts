@@ -736,6 +736,10 @@ describe("lifetimes", () => {
     const store = memoryStore();
     const crashes = await uploaded(env, store);
     const otherRun = await uploaded(env, store, "other", { run_id: "5000" });
+    // A triage whose reproduce step failed keeps the crashes for a retry.
+    const failed = await send(env, store, "fuzz-triage", '{"actionable":true,"retires":false}');
+    assert.equal(failed.status, 201);
+    assert.ok((await live(env)).some((r) => r.id === crashes.id));
     // The triage job reads the crashes back first.
     const triage = await send(env, store, "fuzz-triage", '{"actionable":false}');
     assert.equal(triage.status, 200);
@@ -795,6 +799,10 @@ describe("lifetimes", () => {
     complete = true;
     assert.equal(await trackSealedRecords(env.DASHBOARD_DB, list, later + RECORD_CHECK_MS), 1);
     assert.equal((await row())?.expires_at, NOW + 1000 + RECORD_GRACE_MS);
+    // A reopened advisory gives the report back its full term.
+    listed = [adv("GHSA-2222-3333-4444", [sigA], NOW), adv("GHSA-5555-6666-7777", [sigB], null)];
+    assert.equal(await trackSealedRecords(env.DASHBOARD_DB, list, later + 2 * RECORD_CHECK_MS), 1);
+    assert.equal((await row())?.expires_at, expires_at);
   });
 });
 

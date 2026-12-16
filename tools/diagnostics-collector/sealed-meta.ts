@@ -4,7 +4,8 @@
  * Sans-IO, so the fuzz tests drive the same code the Worker runs.
  *
  * - `parseSealedMeta` reads the `X-Sealed-Meta` header of an upload: whether
- *   the report needs a maintainer, and the fuzz crash signatures it holds.
+ *   the report needs a maintainer, whether it retires the reports its job
+ *   consumed, and the fuzz crash signatures it holds.
  * - `decodeAdvisoryPage` reads one page of
  *   `GET /repos/{owner}/{repo}/security-advisories`.
  * - `nextPageUrl` follows that listing's `Link` header.
@@ -46,6 +47,12 @@ export type SealedMeta = {
    * retires the earlier reports it would have replaced).
    */
   actionable: boolean;
+  /**
+   * False when the job did not finish with the reports its kind consumes
+   * (a triage whose reproduce step failed), which are then kept: they hold
+   * the inputs a retry needs. True when absent.
+   */
+  retires: boolean;
   /** Fuzz crash signatures the report holds, unique, at most `MAX_SIGNATURES`. */
   signatures: string[];
 };
@@ -53,6 +60,7 @@ export type SealedMeta = {
 /** The meta of an upload that sends no header: kept, with no signatures. */
 export const DEFAULT_META: Readonly<SealedMeta> = Object.freeze({
   actionable: true,
+  retires: true,
   signatures: [],
 });
 
@@ -62,7 +70,8 @@ export const DEFAULT_META: Readonly<SealedMeta> = Object.freeze({
  * @param text - The header value, or null when it is absent.
  * @returns `DEFAULT_META` when absent; otherwise the meta when the value is
  *   at most `MAX_META_CHARS` characters of a JSON object whose only keys
- *   are a boolean `actionable` (required) and an optional `signatures`, an
+ *   are a boolean `actionable` (required), an optional boolean `retires`
+ *   (true when absent) and an optional `signatures`, an
  *   array of at most `MAX_SIGNATURES` distinct `SIGNATURE` strings; else
  *   null (the upload is refused).
  */
@@ -77,10 +86,12 @@ export function parseSealedMeta(text: unknown): SealedMeta | null {
   }
   if (!isRecordLike(doc) || Array.isArray(doc)) return null;
   for (const key of Object.keys(doc)) {
-    if (key !== "actionable" && key !== "signatures") return null;
+    if (key !== "actionable" && key !== "retires" && key !== "signatures") return null;
   }
   const actionable = doc.actionable;
   if (typeof actionable !== "boolean") return null;
+  const retires = doc.retires === undefined ? true : doc.retires;
+  if (typeof retires !== "boolean") return null;
   const raw = doc.signatures === undefined ? [] : doc.signatures;
   if (!Array.isArray(raw) || raw.length > MAX_SIGNATURES) return null;
   const signatures: string[] = [];
@@ -88,7 +99,7 @@ export function parseSealedMeta(text: unknown): SealedMeta | null {
     if (typeof s !== "string" || !SIGNATURE.test(s) || signatures.includes(s)) return null;
     signatures.push(s);
   }
-  return { actionable, signatures };
+  return { actionable, retires, signatures };
 }
 
 /** One repository advisory, as far as report lifetimes need it. */
@@ -182,18 +193,21 @@ export type ReportRecord = {
  *
  * @param signatures - The report's signatures.
  * @param advisories - Every advisory read (a complete listing).
- * @param expiresAt - The report's current expiry, Unix ms.
+ * @param capAt - The latest the report may be kept: its upload time plus
+ *   its kind's lifetime, Unix ms. Deciding from the cap rather than the
+ *   current expiry lets a reopened advisory restore the time a closure had
+ *   cut short.
  * @param graceMs - How long a report outlives its last advisory.
  * @returns The advisories that name any of the signatures (sorted by GHSA
- *   ID, each once) and the new expiry: `expiresAt` unless every signature
+ *   ID, each once) and the new expiry: `capAt` unless every signature
  *   is on an advisory and all of those have an `endedAt`, else the smaller
- *   of `expiresAt` and the latest `endedAt` plus `graceMs`. With no
+ *   of `capAt` and the latest `endedAt` plus `graceMs`. With no
  *   signatures the report is left as is.
  */
 export function trackRecords(
   signatures: readonly string[],
   advisories: readonly AdvisoryRecord[],
-  expiresAt: number,
+  capAt: number,
   graceMs: number,
 ): { records: ReportRecord[]; expiresAt: number } {
   const byId = new Map<string, AdvisoryRecord>();
@@ -213,7 +227,7 @@ export function trackRecords(
     .map((a) => ({ ghsa: a.ghsa, state: a.state }));
   return {
     records,
-    expiresAt: allEnded ? Math.min(expiresAt, latest + graceMs) : expiresAt,
+    expiresAt: allEnded ? Math.min(capAt, latest + graceMs) : capAt,
   };
 }
 

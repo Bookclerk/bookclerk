@@ -386,9 +386,10 @@ class RouteAndRenderTest(unittest.TestCase):
             triage.triage_meta([{"signature": "A" * 64}])
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp, "meta.json")
-            # A failed reproduce step wrote no findings: the logs are kept.
+            # A failed reproduce step wrote no findings: the logs are kept,
+            # and so is the crashes report with the inputs a retry needs.
             self.assertEqual(triage.main(["meta", "--triage", tmp, "--out", str(out)]), 0)
-            self.assertEqual(json.loads(out.read_text()), {"actionable": True})
+            self.assertEqual(json.loads(out.read_text()), {"actionable": True, "retires": False})
             Path(tmp, "findings.json").write_text("[]")
             self.assertEqual(triage.main(["meta", "--triage", tmp, "--out", str(out)]), 0)
             self.assertEqual(json.loads(out.read_text()), {"actionable": False})

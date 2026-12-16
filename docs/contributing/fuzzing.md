@@ -2374,16 +2374,17 @@ The tests and corpora live in `tools/diagnostics-collector/`.
     checks the routes and the cron.
   - Oracles: written with character walks and string searches instead of
     the module's patterns. A header is accepted only as at most 8 KiB of a
-    JSON object with a boolean `actionable` and at most 64 distinct
-    64-digit lowercase hex `signatures`, and no other key; an absent header
-    reads as actionable with no signatures. An advisory is read only with
+    JSON object with a boolean `actionable`, an optional boolean `retires`
+    and at most 64 distinct 64-digit lowercase hex `signatures`, and no
+    other key; an absent header reads as actionable, retiring, with no
+    signatures. An advisory is read only with
     a well-formed GHSA ID, a known state and a string description of at
     most 64 KiB; its signatures are the markers found by search, each
     once, and its end is `closed_at` or `published_at` by state. A next
     page is followed only from a `rel="next"` entry whose URL stays under
-    the listing's own path. A report's expiry moves only when every
-    signature is on an advisory and all of those have ended, to at most
-    the latest end plus the grace.
+    the listing's own path. A report's expiry is its kind's cap unless
+    every signature is on an advisory and all of those have ended; then it
+    is the smaller of the cap and the latest end plus the grace.
 - **Usage check-in body** (`parseCheckin` in `checkin.ts`). It is the body
   anyone can send to `POST /checkin`, and decides what a check-in row
   stores and which install ID is hashed into the install key.
@@ -4069,7 +4070,8 @@ Instead:
    (`fuzz-crash-triage.py meta`). When nothing reproduced, the collector
    doesn't keep it. Otherwise it keeps it while any draft advisory for
    those signatures is open, then 14 more days, and 90 days at most
-   ([ADR](../adr/sealed-report-lifetimes.md)).
+   ([ADR](../adr/sealed-report-lifetimes.md)). When the reproduce step
+   failed, the run's crashes report is kept too, for a retry.
 4. **File.** `fuzz-crash-triage.py file`, with the
    [automation App](automation.md#automation-app) token, files each
    signature not already on record. A signature is on record when a hidden

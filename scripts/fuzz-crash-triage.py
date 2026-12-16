@@ -1644,8 +1644,9 @@ def triage_meta(findings: list[dict[str, Any]]) -> dict[str, Any]:
 def cmd_meta(args: argparse.Namespace) -> int:
     """Writes the sealed triage report's meta file.
 
-    A missing ``findings.json`` means ``reproduce`` failed, and the report is
-    kept for its logs.
+    A missing ``findings.json`` means ``reproduce`` failed: the report is
+    kept for its logs, and ``retires`` false keeps the run's crashes report,
+    which holds the inputs a retry needs.
 
     Args:
         args: ``--triage`` (the ``reproduce`` output directory) and ``--out``.
@@ -1654,8 +1655,13 @@ def cmd_meta(args: argparse.Namespace) -> int:
         0 on completion.
     """
     path = Path(args.triage) / "findings.json"
-    # Without findings the reproduce step failed: keep the report for its logs.
-    meta = triage_meta(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else {"actionable": True}
+    # Without findings the reproduce step failed: keep the report for its
+    # logs, and the crashes report for a retry.
+    meta = (
+        triage_meta(json.loads(path.read_text(encoding="utf-8")))
+        if path.exists()
+        else {"actionable": True, "retires": False}
+    )
     Path(args.out).write_text(json.dumps(meta), encoding="utf-8")
     return 0
 
