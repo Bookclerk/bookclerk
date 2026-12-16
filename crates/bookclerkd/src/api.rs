@@ -3654,10 +3654,26 @@ async fn plugin_settings_snapshot(
             .iter()
             .any(|spec| spec.kind == bookclerk_plugin_abi::SettingKind::Account)
     }) {
-        library.list_accounts().await.unwrap_or_else(|err| {
+        let all = library.list_accounts().await.unwrap_or_else(|err| {
             tracing::warn!(error = %err, "accounts unavailable for account settings");
             Vec::new()
-        })
+        });
+        // A member's own account is theirs: only accounts an operator,
+        // owner or administrator connected are offered.
+        let mut offered = Vec::with_capacity(all.len());
+        for account in all {
+            match library
+                .account_serves_lookups(&account.plugin_key, &account.account_id)
+                .await
+            {
+                Ok(true) => offered.push(account),
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "account owners unavailable for account settings");
+                }
+            }
+        }
+        offered
     } else {
         Vec::new()
     };
@@ -3739,8 +3755,8 @@ fn setting_column(column: &bookclerk_plugin_abi::SettingSpec) -> PluginSettingCo
 
 /// Dropdown choices of an `account` setting: "None", then each active
 /// account of `plugin_key`, labelled by its label when it has one. A saved
-/// account that is gone (revoked or removed) stays listed so the form shows
-/// what is stored.
+/// account that is not offered (revoked, removed, or only a member's) stays
+/// listed so the form shows what is stored.
 fn account_choices(
     plugin_key: &str,
     accounts: &[bookclerk_library::AccountRecord],
@@ -3759,7 +3775,7 @@ fn account_choices(
     if !saved.is_empty() && !choices.iter().any(|choice| choice.value == saved) {
         choices.push(plugin_setting_choice(
             saved.to_string(),
-            format!("{saved} (not connected)"),
+            format!("{saved} (not available)"),
         ));
     }
     choices
@@ -11542,7 +11558,7 @@ mod instance_settings_tests {
         );
         assert_eq!(
             choices("gone").last(),
-            Some(&("gone".to_string(), "gone (not connected)".to_string()))
+            Some(&("gone".to_string(), "gone (not available)".to_string()))
         );
 
         let spec: SettingSpec = serde_json::from_value(serde_json::json!({

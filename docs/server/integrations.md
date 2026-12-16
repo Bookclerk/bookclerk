@@ -289,7 +289,9 @@ To turn one on:
       code back to your library (see the
       [sign-in relay ADR](../adr/sign-in-relay.md)). This works for a
       branch that is not reachable from the internet too.
-   2. In the plugin's settings, set **Lookup account** to that account, or
+   2. In the plugin's settings, set **Lookup account** to that account
+      (only accounts an administrator connected are offered; members'
+      own Hardcover accounts stay theirs), or
       from the CLI (the id is the one **Accounts** shows):
 
       ```sh

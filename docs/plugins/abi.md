@@ -2105,7 +2105,9 @@ lookups as one account it links itself:
    set `scanEnabled: false`.
 2. Declare one `type = "account"` setting and a
    [`[metadata]`](manifest.md#metadata-lookup-accounts) table with
-   `account = "lookup"`. The person picks the account in that setting.
+   `account = "lookup"`. An administrator picks the account in that
+   setting: one an operator, owner or administrator connected, never a
+   member's own (the host refuses calls as one).
 3. Read `params.credential` on `lookup`, `search`, `chapters` and
    `editions`. It is an `AccountCredential` (`accountId`, `credentials`,
    `refreshKeptElsewhere`), the same the host sends on `scan`. With no

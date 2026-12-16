@@ -16,8 +16,9 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
 use super::LibraryStore;
 use crate::control_plane::batch;
-use crate::entities::account_usage;
+use crate::entities::{account_links, account_usage, portal_identities, users};
 use crate::error::{LibraryError, Result};
+use crate::models::UserRole;
 
 /// `WHERE` guard that keeps a write to rows of an account that exists.
 const ACCOUNT_EXISTS: &str =
@@ -153,11 +154,66 @@ impl LibraryStore {
     }
 }
 
+impl LibraryStore {
+    /// Whether one of a plugin's accounts may serve the library's lookups
+    /// (a metadata provider's lookup account): it is linked to no person
+    /// (an operator connected it), or to an owner or administrator. An
+    /// account only members linked is theirs, so its allowance is never
+    /// spent on the library's lookups.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin_key` - The account's plugin.
+    /// * `account_id` - The account.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the library cannot be read.
+    pub async fn account_serves_lookups(&self, plugin_key: &str, account_id: &str) -> Result<bool> {
+        let links = super::keyset::read_keyset(
+            self,
+            account_links::Entity::find()
+                .filter(account_links::Column::PluginKey.eq(plugin_key))
+                .filter(account_links::Column::AccountId.eq(account_id)),
+            &[account_links::Column::Id],
+        )
+        .await?;
+        if links.is_empty() {
+            return Ok(true);
+        }
+        for link in links {
+            let Some(identity) = portal_identities::Entity::find_by_id(link.identity_id)
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?
+            else {
+                continue;
+            };
+            let Some(user_id) = identity.user_id else {
+                continue;
+            };
+            let Some(user) = users::Entity::find_by_id(user_id)
+                .one(&self.db)
+                .await
+                .map_err(LibraryError::Orm)?
+            else {
+                continue;
+            };
+            match UserRole::parse(&user.role) {
+                Some(UserRole::Owner | UserRole::Administrator) => return Ok(true),
+                Some(UserRole::Member) | None => {}
+            }
+        }
+        Ok(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::{DateTime, TimeZone, Utc};
 
     use super::{next_usage_day, usage_day};
+    use crate::models::UserRole;
     use crate::test_support::{sqlite, Profile};
 
     const KEY: &str = "plugin:hardcover";
@@ -228,6 +284,41 @@ mod tests {
                 .charge_account_units(KEY, "nobody", at(16, 1), 1, 5)
                 .await
                 .unwrap());
+        }
+    }
+
+    /// An account nobody linked, or one an owner or administrator linked,
+    /// serves lookups; one only members linked does not.
+    #[tokio::test]
+    async fn only_unlinked_or_administrator_accounts_serve_lookups() {
+        for profile in Profile::ALL {
+            let store = sqlite::memory(profile).await.into_store();
+            for account in ["operator", "admin", "member"] {
+                store
+                    .upsert_account(KEY, account, "", None, false, "hardcover")
+                    .await
+                    .unwrap();
+            }
+            let link = |role, account: &'static str| {
+                let store = store.clone();
+                async move {
+                    let user = store.create_user(role, Some(account), None).await.unwrap();
+                    let identity = store
+                        .ensure_local_portal_identity(user.id, Some(account))
+                        .await
+                        .unwrap();
+                    store
+                        .link_account(identity.id, KEY, account, "hardcover")
+                        .await
+                        .unwrap();
+                }
+            };
+            link(UserRole::Administrator, "admin").await;
+            link(UserRole::Member, "member").await;
+            let serves = |account| store.account_serves_lookups(KEY, account);
+            assert!(serves("operator").await.unwrap(), "{profile:?}");
+            assert!(serves("admin").await.unwrap(), "{profile:?}");
+            assert!(!serves("member").await.unwrap(), "{profile:?}");
         }
     }
 }

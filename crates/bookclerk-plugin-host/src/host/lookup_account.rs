@@ -2,7 +2,9 @@
 //! "lookup"`).
 //!
 //! The instance's `type = "account"` setting names one of the plugin's own
-//! connected accounts. Before each metadata call the host:
+//! connected accounts: one nobody linked (an operator connected it) or one
+//! an owner or administrator linked. A member's own account is theirs, so
+//! calls fail rather than run as it. Before each metadata call the host:
 //!
 //! 1. charges the call's declared units to the account's UTC day
 //!    (`[metadata].units_per_day` times its daily share), refusing the call
@@ -56,6 +58,9 @@ pub struct LookupAccount {
     /// When the sign-in last known here expires, UTC Unix milliseconds;
     /// `None` until a refresh said, or after the provider refused it.
     valid_until_ms: Mutex<Option<u64>>,
+    /// Until when the account is known to be one the library may look up
+    /// as, UTC Unix milliseconds; `None` until checked.
+    serves_until_ms: Mutex<Option<u64>>,
 }
 
 impl std::fmt::Debug for LookupAccount {
@@ -131,6 +136,7 @@ impl LookupAccount {
             account_id: configured_account(manifest, config),
             budget: metadata.budget(),
             valid_until_ms: Mutex::new(None),
+            serves_until_ms: Mutex::new(None),
         })
     }
 
@@ -155,6 +161,7 @@ impl LookupAccount {
             return Ok(AccountCredential::default());
         }
         let store = self.store.read().await.clone();
+        self.check_serves(&store).await?;
         if let Some(budget) = &self.budget {
             let now = chrono::Utc::now();
             let charged = store
@@ -199,6 +206,44 @@ impl LookupAccount {
             credentials,
             refresh_kept_elsewhere: true,
         })
+    }
+
+    /// Checks, at most every [`LOOKUP_REFRESH_RECHECK`], that the account
+    /// is one the library may look up as
+    /// ([`LibraryStore::account_serves_lookups`]).
+    ///
+    /// # Errors
+    ///
+    /// [`IntegrationError::Message`] when only members linked the account,
+    /// or the library cannot be read.
+    async fn check_serves(&self, store: &LibraryStore) -> bookclerk_integrations::Result<()> {
+        let now = now_ms();
+        let known = self
+            .serves_until_ms
+            .lock()
+            .ok()
+            .and_then(|until| *until)
+            .is_some_and(|until| now < until);
+        if known {
+            return Ok(());
+        }
+        let serves = store
+            .account_serves_lookups(&self.plugin_key, &self.account_id)
+            .await
+            .map_err(|err| IntegrationError::message(err.to_string()))?;
+        if !serves {
+            return Err(IntegrationError::message(format!(
+                "lookup account `{}` is a member's own account; pick one an administrator \
+                 connected",
+                self.account_id
+            )));
+        }
+        if let Ok(mut until) = self.serves_until_ms.lock() {
+            *until = Some(
+                now.saturating_add(u64::try_from(LOOKUP_REFRESH_RECHECK.as_millis()).unwrap_or(0)),
+            );
+        }
+        Ok(())
     }
 
     /// Forgets the sign-in's known expiry after the provider refused it, so

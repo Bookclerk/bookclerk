@@ -796,8 +796,9 @@ type = "secret"              # sealed in the database, delivered in SECRETS; no 
 - `required = true` makes a spawn fail with an `error` observation when
   neither the document nor a default supplies the key.
 - An `account` entry holds the id of one of the plugin's own connected
-  accounts, or nothing. Settings offers the plugin's active accounts to
-  pick from. A plugin declares at most one, with no default; it names the
+  accounts, or nothing. Settings offers the plugin's active accounts that
+  an operator, owner or administrator connected; a member's own account is
+  never offered, and a call fails rather than run as one. A plugin declares at most one, with no default; it names the
   lookup account of a [`[metadata]`](#metadata-lookup-accounts) table.
 - `network = "fetch"` or `"tcp"` on a top-level `string` setting says its
   value names a server the plugin connects to. The value's destination
