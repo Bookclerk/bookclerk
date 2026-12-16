@@ -93,6 +93,17 @@ export function prefersHi(config) {
     return value !== "lo" && value !== "low";
 }
 /**
+ * Whether the settings import the Access App's free samples
+ * (`import_samples`), apart from the titles the account owns.
+ *
+ * @param config - The settings.
+ * @returns `true` only when the setting is on.
+ */
+export function importsSamples(config) {
+    const raw = config?.["import_samples"];
+    return raw === true || (typeof raw === "string" && asciiLower(trim(raw)) === "true");
+}
+/**
  * The ZIP edition the settings prefer.
  *
  * @param config - The settings.
@@ -367,7 +378,7 @@ async function accountBooks(config, auth, params) {
     if (viaDevice) {
         const products = await new AccessClient(accessBaseUrl(config), auth.token).products();
         return products
-            .filter((p) => params.importPlusTitles || !isSample(p))
+            .filter((p) => importsSamples(config) || !isSample(p))
             .map((p) => productScanBook(p, params.accountId, auth.marketplace));
     }
     const store = new MagentoClient(storeBaseUrl(config));

@@ -19,7 +19,7 @@ use super::catalog_lookup::editions_of_works;
 use super::window_books::copies_of_editions;
 use super::ScanRequester;
 use crate::error::{LibraryError, Result};
-use crate::store::{AcquireTitle, LibraryStore};
+use crate::store::LibraryStore;
 use crate::EntityKind;
 use bookclerk_node_proto::is_work_ref;
 
@@ -145,17 +145,11 @@ pub async fn plan_download_request(
         )));
     }
     for edition in editions {
-        // An edition whose holdings all ended (a membership title that left
-        // the catalog) cannot be downloaded; another edition still may be.
-        if !store
-            .held_titles_of_edition(&edition)
-            .await?
-            .iter()
-            .any(AcquireTitle::downloadable)
-        {
-            continue;
-        }
-        let title = super::acquire_titles_of_editions(
+        // With no account or plugin named, the chooser refuses an edition
+        // (`Invalid`) only when the library holds no title of it that the
+        // store still lets its account download (a membership title that
+        // left the catalog); another edition may still be downloaded.
+        let title = match super::acquire_titles_of_editions(
             store,
             ScanRequester::Operator,
             None,
@@ -163,9 +157,12 @@ pub async fn plan_download_request(
             std::slice::from_ref(&edition),
             super::TitleUse::Download,
         )
-        .await?
-        .into_iter()
-        .next();
+        .await
+        {
+            Ok(titles) => titles.into_iter().next(),
+            Err(LibraryError::Invalid(_)) => continue,
+            Err(err) => return Err(err),
+        };
         if let Some(title) = title {
             return Ok(DownloadRequestPlan {
                 edition_id: edition,

@@ -326,7 +326,7 @@ const PRODUCTS = [
   { Type: "owned" },
 ];
 
-test("a device scan lists owned titles, samples only when asked", async () => {
+test("a device scan lists owned titles, samples only when the setting asks", async () => {
   fake = installFake((seen) => {
     assert.equal(seen.url, `${ACCESS}${PRODUCTS_PATH}`);
     assert.equal(seen.headers["authorization"], "tok");
@@ -340,7 +340,10 @@ test("a device scan lists owned titles, samples only when asked", async () => {
   );
   // A token and no password kept scans through the app whatever the access.
   const { password: _unused, ...tokenOnly } = auth;
-  const all = await scan(CONFIG, scanParams({ importPlusTitles: true }, tokenOnly), undefined);
+  // Membership imports do not bring samples; only `import_samples` does.
+  const plus = await scan(CONFIG, scanParams({ importPlusTitles: true }, tokenOnly), undefined);
+  assert.equal(plus.books.length, 1);
+  const all = await scan({ ...CONFIG, import_samples: true }, scanParams({}, tokenOnly), undefined);
   assert.equal(all.books.length, 2);
 });
 

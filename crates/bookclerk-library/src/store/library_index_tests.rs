@@ -2304,6 +2304,14 @@ async fn an_ended_holding_stays_in_the_library_with_nothing_to_acquire() {
             matches!(refused, Err(crate::LibraryError::Invalid(_))),
             "{profile:?}: {refused:?}"
         );
+        // A write that is not a scan (an imported copy) keeps the access
+        // the scan recorded.
+        store
+            .upsert_book(&NewBook::minimal("B0PLUS01", "acct-1", "us", "Red Rising"))
+            .await
+            .unwrap();
+        let titles = store.held_titles_of_edition(&edition).await.unwrap();
+        assert!(titles.iter().all(|t| !t.downloadable()), "{profile:?}");
         // A convert of a stored copy needs no store access.
         let stored = acquire_titles_of_editions(
             &store,

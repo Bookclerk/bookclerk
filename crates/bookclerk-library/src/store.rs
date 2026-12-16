@@ -4475,7 +4475,21 @@ impl LibraryStore {
         let book = decoded_book(book);
         require_plugin_key(&book)?;
         let listing = listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?;
-        let title = ScannedTitle::from(book.into_owned());
+        let mut title = ScannedTitle::from(book.into_owned());
+        // Only a scan says whether the store still lets the account
+        // download the title: any other write (an imported copy, a test
+        // fixture) keeps the access a scan recorded.
+        if let Some(held) = self
+            .acquire_title(
+                &listing.key.plugin_key,
+                &title.book.account_id,
+                &listing.key.marketplace,
+                &listing.key.product_id,
+            )
+            .await?
+        {
+            title.access = held.access;
+        }
         self.record_held_title(&listing, &title.book, &title).await
     }
 
