@@ -2069,6 +2069,28 @@ for a copy restored from the workflow's cache as for a download.
     name ends in ` · lane ` and a lane number below 54 with no leading
     zero, split off with `rpartition` and checked digit by digit.
 
+- **Workspace-only manifest changes** (`workspace_manifest_scope` in
+  `scripts/ci_plan/plan.py`). It reads the root `Cargo.lock` and
+  `Cargo.toml` at a pull request's merge base and head. The pull request's
+  author controls the planner on any push anyway, so it isn't an untrusted
+  boundary. Its output decides whether a manifest change runs only the
+  members it touches instead of the full suite (see
+  [Stage 1: affected checks](ci.md#stage-1-affected-checks)), though, so
+  it is fuzzed the same way.
+  - Test and corpus: `ManifestScopeFuzzTests` in
+    `scripts/tests/test_ci_plan.py`, `scripts/tests/manifest_scope_corpus/`
+    (files named `lock__<case>` or `root__<case>`, each a JSON object with
+    `path`, `base` and `head`), replayed and mutated by lines and bytes.
+  - Oracle: for `Cargo.lock`, canonical JSON of every top-level key but
+    `package` and of the entries with a `source`, in order, must match, and
+    source-less entries need unique string names; the result is the names
+    whose entries differ, all workspace members. For `Cargo.toml`, putting
+    the base's `members` and changed `[workspace.dependencies]` entries back
+    into the head must give the base, members may only be added, and each
+    changed dependency is a path (no `git` or `registry`) to a member's
+    directory under that member's name. Anything else, and any file that
+    does not parse, is the full suite.
+
 - **Dependency cache pruning** (`parse_units`, `unit_dir` and
   `lock_crates` in `scripts/cargo_cache.py`). A job that saves a Cargo
   cache reads the messages its builds printed and the repository's

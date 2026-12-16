@@ -1,0 +1,5 @@
+{
+  "path": "Cargo.toml",
+  "base": "[workspace]\nresolver = \"2\"\nmembers = [\"crates/bookclerkd\", \"crates/bookclerk-config\"]\n\n[workspace.dependencies]\nbookclerk-config = { path = \"crates/bookclerk-config\" }\nserde = \"1\"\n\n[profile.dev]\ndebug = 1\n",
+  "head": "[workspace]\nresolver = \"2\"\nmembers = [\"crates/bookclerkd\", \"crates/bookclerk-config\"]\n\n[workspace.dependencies]\nconfig = { path = \"crates/bookclerk-config\" }\nserde = \"1\"\n\n[profile.dev]\ndebug = 1\n"
+}
