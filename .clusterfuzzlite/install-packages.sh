@@ -27,5 +27,19 @@ for sources in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sou
 done
 
 apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30)
-apt-get "${apt_opts[@]}" update
-apt-get "${apt_opts[@]}" install -y --no-install-recommends "${packages[@]}"
+# Acquire::http::Timeout only catches a silent connection: a mirror that
+# trickles bytes held one build in `apt-get update` until the job's six-hour
+# limit (2026-12-15). Each attempt gets a wall-clock bound instead, and a
+# stalled one is retried.
+bounded() {
+  local attempt
+  for attempt in 1 2 3; do
+    if timeout --kill-after=30s 10m "$@"; then
+      return 0
+    fi
+    echo "install-packages: attempt $attempt of '$*' failed or stalled" >&2
+  done
+  return 1
+}
+bounded apt-get "${apt_opts[@]}" update
+bounded apt-get "${apt_opts[@]}" install -y --no-install-recommends "${packages[@]}"

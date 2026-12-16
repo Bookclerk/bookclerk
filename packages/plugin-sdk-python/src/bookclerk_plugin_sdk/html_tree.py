@@ -38,6 +38,7 @@ wins.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal, NoReturn, Union
 
@@ -748,8 +749,10 @@ def _matches_from(
 
     ``failed`` holds the ``(step, element)`` pairs already known not to match,
     so a descendant chain tries each pair once rather than every ancestor
-    combination. One frame per step keeps a selector as long as the nesting
-    cap within the recursion limit.
+    combination. The search keeps its own stack instead of recursing, so
+    neither a selector as long as the nesting cap nor a tracing wrapper
+    around this function (a coverage or mutation tool) reaches the
+    recursion limit.
 
     Args:
         el: The element.
@@ -760,29 +763,76 @@ def _matches_from(
     Returns:
         Whether it matches.
     """
+    first = _enter_step(el, steps, at, failed)
+    if isinstance(first, bool):
+        return first
+    # Each entry: the pair being tried, its step, and the elements still to
+    # try for the step before it.
+    stack = [first]
+    while stack:
+        key, step_at, candidates = stack[-1]
+        nxt = next(candidates, None)
+        if nxt is None:
+            failed.add(key)
+            stack.pop()
+            continue
+        entered = _enter_step(nxt, steps, step_at - 1, failed)
+        if entered is True:
+            return True
+        if entered is not False:
+            stack.append(entered)
+    return False
+
+
+def _enter_step(
+    el: HtmlElement, steps: list[_Step], at: int, failed: set[tuple[int, int]]
+) -> bool | tuple[tuple[int, int], int, Iterator[HtmlElement]]:
+    """Starts matching step ``at`` on ``el``.
+
+    Args:
+        el: The element.
+        steps: The alternative's steps.
+        at: The step ``el`` must match.
+        failed: The pairs known not to match, as ``(step, id(element))``.
+
+    Returns:
+        ``True`` when ``el`` matches step ``at`` and ``at`` is the first
+        step; ``False`` when the pair is known to fail or ``el`` fails the
+        step's compound (the pair is then recorded in ``failed``);
+        otherwise the pair's key, ``at``, and the elements to try for step
+        ``at - 1``: the parent for a child combinator, every ancestor
+        below the document for a descendant one.
+    """
     key = (at, id(el))
     if key in failed:
         return False
     step = steps[at]
-    if _matches_compound(el, step.compound):
-        if at == 0:
-            return True
-        if step.combinator == "child":
-            parent = el.parent
-            if (
-                parent is not None
-                and parent.name != "#document"
-                and _matches_from(parent, steps, at - 1, failed)
-            ):
-                return True
-        else:
-            up = el.parent
-            while up is not None and up.name != "#document":
-                if _matches_from(up, steps, at - 1, failed):
-                    return True
-                up = up.parent
-    failed.add(key)
-    return False
+    if not _matches_compound(el, step.compound):
+        failed.add(key)
+        return False
+    if at == 0:
+        return True
+    if step.combinator == "child":
+        parent = el.parent
+        if parent is not None and parent.name != "#document":
+            return key, at, iter((parent,))
+        return key, at, iter(())
+    return key, at, _ancestors_below_document(el)
+
+
+def _ancestors_below_document(el: HtmlElement) -> Iterator[HtmlElement]:
+    """Yields ``el``'s ancestors, nearest first, stopping at the document.
+
+    Args:
+        el: The element.
+
+    Yields:
+        Each ancestor element, never the ``#document`` root.
+    """
+    up = el.parent
+    while up is not None and up.name != "#document":
+        yield up
+        up = up.parent
 
 
 def _matches_compound(el: HtmlElement, c: _Compound) -> bool:

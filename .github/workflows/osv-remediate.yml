@@ -80,7 +80,7 @@ jobs:
           count="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&head=$GITHUB_REPOSITORY_OWNER:deps/osv-remediation" \
             --jq "[.[] | select(.head.repo.full_name == \"$GITHUB_REPOSITORY\")] | length")"
           if [[ "$count" -gt 0 ]]; then
-            echo "::notice::a remediation pull request is open; skipping this run"
+            echo "a remediation pull request is open; skipping this run"
             echo "open=true" >> "$GITHUB_OUTPUT"
           else
             echo "open=false" >> "$GITHUB_OUTPUT"

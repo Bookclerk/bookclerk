@@ -678,6 +678,21 @@ A run's annotations list only what needs a reader's attention:
   its step. `test_ci_contract.py` enforces the wrapping.
 - `ci-exec.py` annotates a failed command, not routine progress: a
   prerequisite another check already ran in the same job is a plain log line.
+- Workflows report routine state (what a deploy decided, the mutation
+  watchdog's readings, a build that only checks) as plain log lines. A
+  `::notice::` is kept for something a maintainer may act on, such as a
+  missing secret or a fallback that was taken.
+- An action input the pinned action doesn't declare makes the runner warn
+  "Unexpected input(s)". The App token action has no input for the
+  repository security advisories permission, so steps pass it as an
+  `INPUT_PERMISSION-REPOSITORY-ADVISORIES` variable, which the action
+  reads like its own inputs. `test_ci_contract.py` enforces that.
+- Attestations pushed to a registry create no storage record
+  (`create-storage-record: false`): nothing reads the records, and the API
+  refused them with two warnings per job.
+- When the plan job doesn't succeed (for example a pull request run
+  superseded while the plan waited), `CI Gate` fails with one error and
+  skips the steps that read the plan's artifacts.
 - GitHub adds its own notices, such as the macOS arm64 capacity notice, which
   no workflow can turn off.
 
@@ -1005,7 +1020,10 @@ points apt at several independent mirrors through a `mirror+file:` list
 (Ubuntu's archive, Azure's and kernel.org's), and apt moves to the next one
 when a mirror fails or times out. apt checks every download against the
 archive's signed `Release` file, so a mirror can serve stale files but not
-altered ones.
+altered ones. apt's own timeout only catches a silent connection, so each
+`apt-get` call also gets ten minutes of wall-clock time and up to three
+attempts: a mirror that trickled bytes once held the batch coverage build
+for the job's full six hours.
 
 > [!NOTE]
 > The production and Dev Container images (`packaging/docker/Dockerfile`,

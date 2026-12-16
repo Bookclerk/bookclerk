@@ -214,7 +214,7 @@ jobs:
           elif sudo mkdir -p "$cgroup" \
             && echo "$((cap * 1024 * 1024))" | sudo tee "$cgroup/memory.max" >/dev/null \
             && echo 0 | sudo tee "$cgroup/memory.swap.max" >/dev/null; then
-            echo "::notice::cargo-mutants runs in a cgroup capped at ${cap} MiB of ${total} MiB"
+            echo "cargo-mutants runs in a cgroup capped at ${cap} MiB of ${total} MiB"
           else
             echo "::warning::Could not cap cargo-mutants' memory; running uncapped"
             cgroup=""
@@ -239,7 +239,7 @@ jobs:
             memory=$(awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo)
             checks=$((checks + 1))
             if [ $((checks % 40)) -eq 0 ]; then
-              echo "::notice::Watchdog: ${disk:-?} MiB disk free, ${memory:-?} MiB memory available"
+              echo "Watchdog: ${disk:-?} MiB disk free, ${memory:-?} MiB memory available"
             fi
             if [ -n "$disk" ] && [ "$disk" -lt "$MIN_FREE_DISK_MIB" ]; then
               reason=low-disk
