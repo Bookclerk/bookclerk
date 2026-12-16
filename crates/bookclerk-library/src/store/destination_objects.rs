@@ -232,12 +232,12 @@ pub struct LostCopies {
 }
 
 /// `at` in the stored form: RFC 3339 in UTC to the second.
-fn stored_time(at: DateTime<Utc>) -> String {
+pub fn stored_time(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 /// A stored time; `None` when the text is not RFC 3339.
-fn parse_time(stored: &str) -> Option<DateTime<Utc>> {
+pub fn parse_time(stored: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(stored)
         .ok()
         .map(|at| at.with_timezone(&Utc))
@@ -1001,7 +1001,3 @@ impl LibraryStore {
         Ok(None)
     }
 }
-
-#[cfg(test)]
-#[path = "destination_objects_tests.rs"]
-mod tests;

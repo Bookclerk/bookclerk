@@ -269,7 +269,3 @@ impl LibraryStore {
         self.work_tags(work_id).await
     }
 }
-
-#[cfg(test)]
-#[path = "work_tags_tests.rs"]
-mod tests;

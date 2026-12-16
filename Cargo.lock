@@ -1845,6 +1845,7 @@ dependencies = [
  "bookclerk-db-exec",
  "bookclerk-genres",
  "bookclerk-keystore",
+ "bookclerk-library",
  "bookclerk-node-proto",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-database-sqlite",

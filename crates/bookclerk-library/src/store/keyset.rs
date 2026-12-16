@@ -44,7 +44,8 @@ pub enum KeyOrder {
 /// # Returns
 ///
 /// A condition binding `n (n + 1) / 2` values for an `n`-column key.
-pub(crate) fn after_key<C: ColumnTrait>(key: &[C], last: &[Value]) -> Condition {
+#[doc(hidden)]
+pub fn after_key<C: ColumnTrait>(key: &[C], last: &[Value]) -> Condition {
     past_key(key, last, KeyOrder::Ascending)
 }
 

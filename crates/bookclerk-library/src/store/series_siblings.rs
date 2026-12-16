@@ -270,7 +270,3 @@ impl LibraryStore {
         )
     }
 }
-
-#[cfg(test)]
-#[path = "series_siblings_tests.rs"]
-mod tests;

@@ -76,13 +76,13 @@ impl PlaybackMs {
 
     /// The stored integer. Always fits: the value is at most
     /// [`MAX_PLAYBACK_MS`].
-    fn stored(self) -> i64 {
+    pub fn stored(self) -> i64 {
         i64::try_from(self.0).unwrap_or(i64::MAX)
     }
 
     /// The length a stored integer states, clamped into range (a negative
     /// or oversized cell reads as the nearest valid length).
-    fn from_stored(stored: i64) -> Self {
+    pub fn from_stored(stored: i64) -> Self {
         Self(u64::try_from(stored).unwrap_or(0).min(MAX_PLAYBACK_MS))
     }
 }
@@ -377,7 +377,7 @@ pub(super) fn map_bookmark(m: bookmarks::Model) -> Bookmark {
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.
-fn truncated(text: &str, max: usize) -> &str {
+pub fn truncated(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
@@ -1393,7 +1393,3 @@ impl LibraryStore {
         Ok(batch::rows_affected(&reply, 0) > 0)
     }
 }
-
-#[cfg(test)]
-#[path = "playback_tests.rs"]
-mod tests;

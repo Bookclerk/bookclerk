@@ -185,7 +185,7 @@ fn search_doc(
 
 /// Every author, narrator, series and publisher name of a work, each once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct WorkNames {
+pub struct WorkNames {
     /// Authors (hosts, for a podcast), from the model's credits on the work
     /// and its editions and the listings' author text.
     pub authors: BTreeSet<String>,
@@ -198,7 +198,3 @@ pub(crate) struct WorkNames {
     /// publisher text.
     pub publishers: BTreeSet<String>,
 }
-
-#[cfg(test)]
-#[path = "work_search_tests.rs"]
-mod tests;

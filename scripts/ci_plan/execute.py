@@ -173,7 +173,25 @@ NATIVE_GATEWAY_TESTS = (
 POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
     "library_queue": (
         "Postgres job-queue tests",
-        ["cargo", "test", "-p", "bookclerk-library", "--lib", "postgres_", "--", "--ignored", "--nocapture"],
+        [
+            "cargo",
+            "test",
+            "-p",
+            "bookclerk-library",
+            "--lib",
+            "--test",
+            "store",
+            "--test",
+            "schema",
+            "postgres_",
+            "--",
+            "--ignored",
+            "--nocapture",
+        ],
+    ),
+    "control_plane_queue": (
+        "Postgres control-plane tests",
+        ["cargo", "test", "-p", "bookclerk-control-plane", "--lib", "postgres_", "--", "--ignored", "--nocapture"],
     ),
     "control_plane_queue": (
         "Postgres control-plane tests",
@@ -181,7 +199,7 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
     ),
     "library_totp": (
         "Postgres TOTP atomic tests",
-        ["cargo", "test", "-p", "bookclerk-library", "--lib", "postgres_totp", "--", "--nocapture"],
+        ["cargo", "test", "-p", "bookclerk-library", "--test", "store", "postgres_totp", "--", "--nocapture"],
     ),
     "library_vectors": (
         "Postgres shared SQL-plan vectors",
@@ -190,7 +208,8 @@ POSTGRES_STEPS: dict[str, tuple[str, list[str]]] = {
             "test",
             "-p",
             "bookclerk-library",
-            "--lib",
+            "--test",
+            "schema",
             "typed_shared_vectors_on_postgres",
             "--",
             "--ignored",

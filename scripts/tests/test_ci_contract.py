@@ -1431,7 +1431,8 @@ def _target_of(path: Path, package_dir: Path) -> str:
         return "other" if rel[1:2] in (("main.rs",), ("bin",)) else "lib"
     if rel[0] == "tests" and len(rel) == 2:
         return f"test:{Path(rel[1]).stem}"
-    if rel[0] == "tests" and len(rel) == 3 and rel[2] == "main.rs":
+    # A multi-file target: `tests/<name>/main.rs` and every module beside it.
+    if rel[0] == "tests" and len(rel) >= 3 and (package_dir / "tests" / rel[1] / "main.rs").is_file():
         return f"test:{rel[1]}"
     return "other"
 

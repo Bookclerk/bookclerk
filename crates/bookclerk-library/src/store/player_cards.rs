@@ -116,7 +116,7 @@ fn map_password(m: player_passwords::Model) -> PlayerPassword {
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.
-fn truncated(text: &str, max: usize) -> &str {
+pub fn truncated(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
@@ -590,7 +590,3 @@ impl LibraryStore {
         Ok(batch::rows_affected(&reply, 1) > 0)
     }
 }
-
-#[cfg(test)]
-#[path = "player_cards_tests.rs"]
-mod tests;

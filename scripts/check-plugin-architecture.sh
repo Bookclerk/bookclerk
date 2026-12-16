@@ -49,7 +49,8 @@ for host in bookclerk-cli bookclerkd bookclerk-plugin-host; do
 done
 
 # Test-only helpers (signed-in harness state, test signing keys, OIDC
-# failpoints) sit behind each crate's `test-support` feature. Shipped
+# failpoints, the library modules its integration-test targets reach) sit
+# behind each crate's `test-support` feature. Shipped
 # binaries name it only under [dev-dependencies], so their normal and build
 # graphs never enable it.
 for host in bookclerkd bookclerk-cli bookclerk-desktop; do

@@ -574,7 +574,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the write error.
-    pub(crate) async fn bump_live_topic(&self, topic: LiveTopic) -> Result<()> {
+    #[doc(hidden)]
+    pub async fn bump_live_topic(&self, topic: LiveTopic) -> Result<()> {
         self.execute_host_batch(request(
             &format!("live.{}:{}", topic.as_str(), uuid::Uuid::new_v4()),
             vec![bump(topic)],

@@ -1134,10 +1134,6 @@ impl LibraryStore {
     }
 }
 
-#[cfg(test)]
-#[path = "store_entities_tests.rs"]
-mod tests;
-
 impl LibraryStore {
     /// Whether a listing reports a series or contributor store id that its
     /// work's rows do not carry yet.
@@ -1161,7 +1157,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub(crate) async fn store_ids_unreconciled(
+    #[doc(hidden)]
+    pub async fn store_ids_unreconciled(
         &self,
         listing: &bookclerk_resolve::Listing,
         work_id: &str,

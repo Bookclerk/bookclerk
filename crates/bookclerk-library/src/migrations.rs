@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 
 use crate::error::{LibraryError, Result};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::cell::Cell;
 
 /// Final SQLite DDL for a fresh Bookclerk library database.
@@ -113,9 +113,11 @@ impl MigrationOp {
 }
 
 mod binding_ops;
-mod engine;
-mod plan;
-mod plugin;
+test_visible_mod! {
+    mod engine;
+    mod plan;
+    mod plugin;
+}
 mod unreleased_ops;
 
 pub use engine::{
@@ -562,7 +564,7 @@ pub fn host_stamp_catalog() -> &'static bookclerk_db_exec::StampCatalog {
 /// [`unreleased_ops`] into version 1.
 #[must_use]
 pub fn host_migration_plan() -> Vec<HostMigrationStep> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         if let Some(plan) = HOST_PLAN_OVERRIDE.with(Cell::get) {
             return plan.to_vec();
@@ -577,16 +579,17 @@ fn production_host_migration_plan() -> Vec<HostMigrationStep> {
     Vec::new()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static HOST_PLAN_OVERRIDE: Cell<Option<&'static [HostMigrationStep]>> = const { Cell::new(None) };
 }
 
 /// Test-only: [`host_migration_plan`] returns `plan` until the guard drops.
-#[cfg(test)]
-pub(crate) struct HostPlanOverrideGuard;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub struct HostPlanOverrideGuard;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for HostPlanOverrideGuard {
     fn drop(&mut self) {
         HOST_PLAN_OVERRIDE.with(|cell| cell.set(None));
@@ -594,10 +597,9 @@ impl Drop for HostPlanOverrideGuard {
 }
 
 /// Installs a test-only frozen plan for [`host_migration_plan`] until drop.
-#[cfg(test)]
-pub(crate) fn override_host_migration_plan(
-    plan: &'static [HostMigrationStep],
-) -> HostPlanOverrideGuard {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn override_host_migration_plan(plan: &'static [HostMigrationStep]) -> HostPlanOverrideGuard {
     HOST_PLAN_OVERRIDE.with(|cell| cell.set(Some(plan)));
     HostPlanOverrideGuard
 }

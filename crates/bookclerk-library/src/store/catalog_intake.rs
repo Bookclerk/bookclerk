@@ -65,7 +65,8 @@ pub struct IntakeItem {
 
 /// What an atomic fold of one wish into another did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fold {
+#[doc(hidden)]
+pub enum Fold {
     /// The wish was cancelled and the survivor took its track.
     Done,
     /// The survivor changed or closed first; nothing was written.
@@ -346,7 +347,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    pub(crate) async fn repoint_read_wish(
+    #[doc(hidden)]
+    pub async fn repoint_read_wish(
         &self,
         row: title_requests::Model,
         work: &WishWork,
@@ -473,7 +475,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error; the batch then wrote nothing.
-    pub(crate) async fn fold_into_survivor(
+    #[doc(hidden)]
+    pub async fn fold_into_survivor(
         &self,
         row: &title_requests::Model,
         survivor: &crate::TitleRequestRecord,

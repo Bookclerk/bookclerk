@@ -66,7 +66,7 @@ pub const TASTE_ROWS_LAYOUT: i64 = 2;
 
 /// The `discover_input_revisions` key under which the layout of the last
 /// finished build of the rows is kept (0 when there was none).
-pub(crate) const TASTE_ROWS_LAYOUT_KEY: &str = "*held-layout";
+pub const TASTE_ROWS_LAYOUT_KEY: &str = "*held-layout";
 
 /// Most rows read per keyset page of the rows; narrowed to the database
 /// plugin's `maxResultRows`, and halved when a reply is refused as over a
@@ -107,7 +107,7 @@ const HELD_WORK: &str = "FROM taste_work_rows x WHERE x.work_id = ? AND x.held =
 /// The mark is an upsert pair, and each write gives the mark a new token:
 /// a refresh that read the mark before this write committed holds an
 /// older token, so it leaves this mark for a later refresh.
-pub(crate) fn taste_mark_of_listing(
+pub fn taste_mark_of_listing(
     listing_id: &str,
     marked_at: &str,
 ) -> [bookclerk_plugin_abi::TypedDbStatement; 2] {
@@ -160,7 +160,7 @@ fn mark_statements(
 
 /// The time a marking write records, in the refresh stamp's format so
 /// the two compare as text.
-pub(crate) fn mark_time() -> String {
+pub fn mark_time() -> String {
     super::library_index::stamp(Utc::now())
 }
 
@@ -196,7 +196,7 @@ struct StoredHead {
 
 /// The rows as one read found them.
 #[derive(Debug, Default)]
-pub(crate) struct ReadRows {
+pub struct ReadRows {
     /// The titles of the rows that matched their checksum, in work id
     /// order.
     pub titles: Vec<TasteTitle>,
@@ -210,7 +210,8 @@ pub(crate) struct ReadRows {
 
 impl LibraryStore {
     /// Bytes per piece of a stored title on this store's database plugin.
-    fn taste_row_piece_bytes(&self) -> usize {
+    #[doc(hidden)]
+    pub fn taste_row_piece_bytes(&self) -> usize {
         crate::store_support::chunk_bytes(self.db_capabilities())
             .saturating_sub(PIECE_HEADROOM)
             .max(PIECE_FLOOR)
@@ -334,7 +335,8 @@ impl LibraryStore {
     }
 
     /// The tokens of the marks on `work_ids`, by work id.
-    async fn taste_row_mark_tokens(&self, work_ids: &[String]) -> Result<BTreeMap<String, String>> {
+    #[doc(hidden)]
+    pub async fn taste_row_mark_tokens(&self, work_ids: &[String]) -> Result<BTreeMap<String, String>> {
         Ok(find_chunked(self, work_ids, |part| {
             taste_row_marks::Entity::find()
                 .filter(taste_row_marks::Column::WorkId.is_in(part.iter().cloned()))
@@ -348,7 +350,8 @@ impl LibraryStore {
     /// [`Self::refresh_taste_work_rows`] of the distinct, non-empty `ids`,
     /// removing only the marks that still carry the tokens in `marks`,
     /// which were read before the works.
-    async fn refresh_taste_work_rows_seeing(
+    #[doc(hidden)]
+    pub async fn refresh_taste_work_rows_seeing(
         &self,
         ids: &[String],
         marks: &BTreeMap<String, String>,
@@ -609,7 +612,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`crate::LibraryError::Orm`] when a read fails.
-    pub(crate) async fn read_taste_rows(&self) -> Result<ReadRows> {
+    #[doc(hidden)]
+    pub async fn read_taste_rows(&self) -> Result<ReadRows> {
         self.taste_rows_where(taste_work_rows::Column::Held.eq(1))
             .await
     }
@@ -629,7 +633,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns [`crate::LibraryError::Orm`] when a read fails.
-    pub(crate) async fn read_taste_rows_after(&self, rev: i64) -> Result<ReadRows> {
+    #[doc(hidden)]
+    pub async fn read_taste_rows_after(&self, rev: i64) -> Result<ReadRows> {
         self.taste_rows_where(taste_work_rows::Column::Rev.gt(rev))
             .await
     }
@@ -757,7 +762,3 @@ fn drop_pieces(work_id: &str, refreshed_at: &str) -> bookclerk_plugin_abi::Typed
         ],
     )
 }
-
-#[cfg(test)]
-#[path = "taste_rows_tests.rs"]
-mod tests;

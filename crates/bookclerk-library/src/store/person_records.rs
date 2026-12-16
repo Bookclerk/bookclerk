@@ -63,7 +63,7 @@ pub const PERSON_APPLY_PAGE: u64 = 200;
 
 /// Most pages one [`LibraryStore::apply_pending_person_records`] call
 /// reads, so a pass stays bounded.
-const PERSON_APPLY_PAGES: usize = 10;
+pub const PERSON_APPLY_PAGES: usize = 10;
 
 /// How far a received runtime may differ from the edition's own before
 /// a progress position is not carried over, in parts per thousand.
@@ -91,7 +91,7 @@ fn stamp(at: chrono::DateTime<chrono::Utc>) -> String {
     at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 /// `person_records.applied`: written into (or read from) its local row.
-const APPLY_DONE: i64 = 1;
+pub const APPLY_DONE: i64 = 1;
 /// `person_records.applied`: known here but not carried into a row (a
 /// progress position whose edition differs, or a record a newer one for
 /// the same row replaced).
@@ -112,7 +112,7 @@ const APPLY_SKIPPED: i64 = 2;
 /// * `local_ref` - The local row: an edition id (progress), a bookmark id,
 ///   a work id (title state, exclusion) or `<kind>:<entity id>` (follow).
 /// * `now` - The write's time.
-pub(crate) fn person_change(
+pub fn person_change(
     user_id: i64,
     kind: PersonKind,
     local_ref: &str,
@@ -125,7 +125,7 @@ pub(crate) fn person_change(
 /// (with its parameters `params`) holds when the marker is written: for a
 /// batch whose state change is itself conditional, so a write that
 /// changed nothing leaves no marker.
-pub(crate) fn person_change_if(
+pub fn person_change_if(
     user_id: i64,
     kind: PersonKind,
     local_ref: &str,
@@ -173,7 +173,7 @@ pub(crate) fn person_change_if(
 
 /// The marker for a Discover subject's write: only a first-party user's
 /// state follows them.
-pub(crate) fn subject_change(
+pub fn subject_change(
     subject: &DiscoverSubject,
     kind: PersonKind,
     local_ref: &str,
@@ -253,7 +253,7 @@ fn seed_changes(user_id: i64, now: &str) -> Vec<TypedDbStatement> {
 }
 
 /// The `local_ref` of a follow.
-pub(crate) fn follow_ref(kind: FollowKind, entity_id: &str) -> String {
+pub fn follow_ref(kind: FollowKind, entity_id: &str) -> String {
     format!("{}:{entity_id}", kind.as_str())
 }
 
@@ -308,7 +308,7 @@ fn orm(err: sea_orm::DbErr) -> LibraryError {
 }
 
 /// Reads a text column.
-fn text_col(row: &QueryResult, column: &str) -> Result<String> {
+pub fn text_col(row: &QueryResult, column: &str) -> Result<String> {
     row.try_get("", column).map_err(orm)
 }
 
@@ -318,7 +318,7 @@ fn text_opt_col(row: &QueryResult, column: &str) -> Result<Option<String>> {
 }
 
 /// Reads an integer column.
-fn int_col(row: &QueryResult, column: &str) -> Result<i64> {
+pub fn int_col(row: &QueryResult, column: &str) -> Result<i64> {
     row.try_get("", column).map_err(orm)
 }
 
@@ -348,7 +348,7 @@ fn body_json(state: &PersonState) -> Result<String> {
 }
 
 /// A rating (0 to 5 stars) in tenths of a star, to the nearest tenth.
-fn tenths(rating: Option<f64>) -> Option<u16> {
+pub fn tenths(rating: Option<f64>) -> Option<u16> {
     let scaled = rating.filter(|r| r.is_finite())?.clamp(0.0, 5.0) * 10.0;
     (0..=MAX_RATING_TENTHS).find(|t| (f64::from(*t) - scaled).abs() <= 0.5)
 }
@@ -363,7 +363,7 @@ fn stars(tenths: Option<u16>) -> FieldEdit<f64> {
 
 /// Tags from their stored whitespace-separated text, sorted and without
 /// repeats.
-fn tag_list(tags: Option<&str>) -> Vec<String> {
+pub fn tag_list(tags: Option<&str>) -> Vec<String> {
     let set: BTreeSet<String> = tags
         .unwrap_or("")
         .split_whitespace()
@@ -1360,7 +1360,8 @@ impl LibraryStore {
     /// # Errors
     ///
     /// Returns the database error.
-    async fn marked_rows(&self, user_id: Option<i64>) -> Result<BTreeSet<(i64, String, String)>> {
+    #[doc(hidden)]
+    pub async fn marked_rows(&self, user_id: Option<i64>) -> Result<BTreeSet<(i64, String, String)>> {
         let rows = match user_id {
             Some(user_id) => {
                 bookclerk_db_exec::query_canonical(
@@ -1406,7 +1407,8 @@ impl LibraryStore {
     /// # Returns
     ///
     /// How many records were written.
-    async fn apply_person_rows(
+    #[doc(hidden)]
+    pub async fn apply_person_rows(
         &self,
         rows: &[sea_orm::QueryResult],
         marked: &BTreeSet<(i64, String, String)>,
@@ -2488,7 +2490,7 @@ fn wire_text(text: &str, max: usize) -> String {
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.
-fn truncate_text(text: &str, max: usize) -> String {
+pub fn truncate_text(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
@@ -2842,7 +2844,3 @@ mod held;
 mod linked_cards;
 mod notified;
 mod wishes;
-
-#[cfg(test)]
-#[path = "person_records_tests.rs"]
-mod tests;

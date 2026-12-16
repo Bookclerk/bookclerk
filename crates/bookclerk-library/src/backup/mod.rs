@@ -964,15 +964,15 @@ pub fn extract_backup_archive(archive: &Path, dest: &Path) -> Result<()> {
 
 /// Budgets applied while streaming a recovery-point archive.
 #[derive(Debug, Clone, Copy)]
-struct ArchiveExtractLimits {
+pub struct ArchiveExtractLimits {
     /// Max tar members (files and directories).
-    max_entries: u64,
+    pub max_entries: u64,
     /// Max expanded size of one regular file member.
-    max_entry_bytes: u64,
+    pub max_entry_bytes: u64,
     /// Max total expanded bytes across regular file members.
-    max_total_bytes: u64,
+    pub max_total_bytes: u64,
     /// Max gzip-decoded tar stream bytes.
-    max_stream_bytes: u64,
+    pub max_stream_bytes: u64,
 }
 
 impl Default for ArchiveExtractLimits {
@@ -1034,7 +1034,7 @@ fn map_extract_io(err: io::Error) -> LibraryError {
 ///
 /// Returns when the archive is missing, malformed, a path escapes `dest`, or
 /// an extract budget would be exceeded.
-fn extract_backup_archive_limited(
+pub fn extract_backup_archive_limited(
     archive: &Path,
     dest: &Path,
     limits: ArchiveExtractLimits,
@@ -1171,6 +1171,3 @@ impl Default for SchemaBackupOpts {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

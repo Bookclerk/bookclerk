@@ -1,7 +1,7 @@
 //! Durable, paged storage-scan index on [`LibraryStore`].
 
 use chrono::Utc;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use sea_orm::{
@@ -529,11 +529,11 @@ fn prefix_upper_bound(prefix: &str) -> Option<String> {
 
 /// Test switch: fail `storage_scan_delete` before its batch is sent.
 fn scan_delete_should_fail_before_generation() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     {
         FAIL_STORAGE_SCAN_DELETE_BEFORE_GENERATION.load(Ordering::SeqCst)
     }
-    #[cfg(not(test))]
+    #[cfg(not(any(test, feature = "test-support")))]
     {
         false
     }
@@ -541,5 +541,5 @@ fn scan_delete_should_fail_before_generation() -> bool {
 
 /// When set, [`LibraryStore::storage_scan_delete`] fails before it sends
 /// its batch, so the generation and its rows stay.
-#[cfg(test)]
-pub(crate) static FAIL_STORAGE_SCAN_DELETE_BEFORE_GENERATION: AtomicBool = AtomicBool::new(false);
+#[cfg(any(test, feature = "test-support"))]
+pub static FAIL_STORAGE_SCAN_DELETE_BEFORE_GENERATION: AtomicBool = AtomicBool::new(false);
