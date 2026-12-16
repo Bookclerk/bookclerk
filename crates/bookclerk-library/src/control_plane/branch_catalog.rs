@@ -650,6 +650,7 @@ async fn prepare_catalog_batch(
     let held_by_node = resolve::HoldingDraft {
         holder: holder.clone(),
         entitlement: resolve::Entitlement::Purchase,
+        access: resolve::HoldingAccess::Available,
         purchased_at: None,
     };
     let pass = row.catalog_pass_started_at.clone();

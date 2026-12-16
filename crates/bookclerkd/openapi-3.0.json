@@ -69553,6 +69553,14 @@
         ],
         "description": "Who holds a listing."
       },
+      "HoldingAccessJson": {
+        "type": "string",
+        "description": "Whether a holder can download or play a title now.",
+        "enum": [
+          "available",
+          "ended"
+        ]
+      },
       "HoldingJson": {
         "type": "object",
         "description": "One holding of a listing.",
@@ -69560,6 +69568,7 @@
           "id",
           "holder",
           "entitlement",
+          "access",
           "added_at"
         ],
         "properties": {
@@ -69583,6 +69592,14 @@
               }
             ],
             "description": "On what terms."
+          },
+          "access": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HoldingAccessJson"
+              }
+            ],
+            "description": "Whether the holder can download or play the title now: `ended` when\nthe store keeps it in the holder's library but no longer lets them\n(a membership title that left the catalog), which acquire skips."
           },
           "purchased_at": {
             "type": "string",

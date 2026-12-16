@@ -670,6 +670,7 @@ fn resolve_with(
         listing_id: listing_row.id.clone(),
         holder: holding.holder.clone(),
         entitlement: holding.entitlement,
+        access: holding.access,
         purchased_at: holding
             .purchased_at
             .clone()
@@ -760,6 +761,16 @@ fn resolve_with(
         events.push(Event::HoldingAdded {
             listing_id: listing_row.id.clone(),
             holder: row.holder.clone(),
+        });
+    }
+    if let Some((stored, row)) = stored_holding
+        .zip(holding_row.as_ref())
+        .filter(|(stored, row)| stored.access != row.access)
+    {
+        events.push(Event::HoldingAccessChanged {
+            listing_id: stored.listing_id.clone(),
+            holder: row.holder.clone(),
+            access: row.access,
         });
     }
 

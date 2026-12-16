@@ -1230,15 +1230,27 @@ pub async fn acquire_titles_of_editions(
                 "edition {edition} has no title in that account or on the pinned plugin"
             )));
         }
-        let allowed = titles.iter().find(|title| {
-            owned.as_ref().is_none_or(|owned| {
-                owned.contains(&(title.plugin_key.clone(), title.account_id.clone()))
+        let allowed: Vec<&AcquireTitle> = titles
+            .iter()
+            .filter(|title| {
+                owned.as_ref().is_none_or(|owned| {
+                    owned.contains(&(title.plugin_key.clone(), title.account_id.clone()))
+                })
             })
-        });
-        let Some(title) = allowed else {
+            .collect();
+        if allowed.is_empty() {
             return Err(LibraryError::Forbidden(
                 "that edition is not in a store account linked to this user".into(),
             ));
+        }
+        // A holding whose store ended the account's access (a membership
+        // title that left the catalog) stays in the library but cannot be
+        // downloaded; another account's holding of the edition still can.
+        let Some(title) = allowed.into_iter().find(|title| title.downloadable()) else {
+            return Err(LibraryError::Invalid(format!(
+                "edition {edition} is no longer included for any of its accounts; \
+                 the store keeps it listed but does not let them download it"
+            )));
         };
         out.push(title.holding_id.clone());
     }

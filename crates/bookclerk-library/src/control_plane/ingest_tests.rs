@@ -439,6 +439,7 @@ async fn a_patron_holding_acquires_its_edition() {
                 &HoldingDraft {
                     holder: Holder::Patron(owner.id),
                     entitlement: Entitlement::Own,
+                    access: bookclerk_resolve::HoldingAccess::Available,
                     purchased_at: None,
                 },
             )

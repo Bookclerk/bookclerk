@@ -283,9 +283,20 @@ pub struct LinkHoldingRow {
     pub holding_id: String,
     /// Stored entitlement.
     pub entitlement: String,
+    /// Stored access (`available` or `ended`); `available` when a batch
+    /// written before the field existed leaves it out.
+    #[serde(default = "available_access")]
+    pub access: String,
     /// When the holder bought or added it (RFC 3339).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purchased_at: Option<String>,
+}
+
+/// The access a [`LinkHoldingRow`] without one has.
+fn available_access() -> String {
+    bookclerk_resolve::HoldingAccess::Available
+        .as_str()
+        .to_string()
 }
 
 /// A store's own id for a series or contributor, keyed as

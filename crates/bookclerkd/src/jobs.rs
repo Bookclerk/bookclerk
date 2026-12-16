@@ -806,8 +806,12 @@ pub async fn run_acquire(
     )
     .await?;
 
+    // A holding whose store ended the account's access is never downloaded;
+    // an acquired copy of it may still be given to a destination that lacks
+    // one (`lacking` below).
     let wanted = |t: &AcquireTitle| {
         !mode.copies_only
+            && t.downloadable()
             && acquire_mode_includes(t, mode, options.download_pdf, cfg.library.download_episodes)
     };
     // An acquired title is visited again while a destination that takes

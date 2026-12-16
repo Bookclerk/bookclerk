@@ -22,8 +22,8 @@
 //! [`run_case`], so a corpus file replays exactly what the fuzzer ran.
 
 use crate::kinds::{
-    Abridgement, CreditRole, Entitlement, ExpressionKind, IdentifierScheme, MediaKind, Strength,
-    WorkKind,
+    Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme,
+    MediaKind, Strength, WorkKind,
 };
 use crate::listing::{DraftStoreId, Holder, HoldingDraft, Listing, ListingDraft, StoreEntityKind};
 use crate::memory::MemoryCatalog;
@@ -191,6 +191,7 @@ fn decode(cursor: &mut Cursor<'_>) -> (ListingDraft, HoldingDraft, bool) {
             Holder::Patron(1),
         ]),
         entitlement: Entitlement::Purchase,
+        access: HoldingAccess::Available,
         purchased_at: None,
     };
     (draft, holding, catalog)
@@ -456,7 +457,8 @@ pub fn run_case(data: &[u8]) -> Result<usize, String> {
                 ));
             }
             let announced = plan.events.iter().any(|e| match e {
-                crate::model::Event::HoldingAdded { .. } => true,
+                crate::model::Event::HoldingAdded { .. }
+                | crate::model::Event::HoldingAccessChanged { .. } => true,
                 crate::model::Event::EditionLinked { .. } => plan.listing_is_new,
                 crate::model::Event::EditionUpdated { .. } => false,
             });

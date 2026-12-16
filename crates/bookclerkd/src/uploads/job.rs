@@ -537,6 +537,7 @@ impl Run<'_> {
                 &HoldingDraft {
                     holder: Holder::Patron(self.batch.user_id),
                     entitlement: Entitlement::Own,
+                    access: bookclerk_resolve::HoldingAccess::Available,
                     purchased_at: Some(Utc::now().to_rfc3339()),
                 },
             )

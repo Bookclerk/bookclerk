@@ -3111,6 +3111,40 @@ struct ScanBook {
   # gives it (it may hold simple HTML), when known. The host keeps it on the
   # listing and fills the work's description with it when the work has none.
   description @20 :Text $optional;
+  # On what terms the account holds the title.
+  entitlement @21 :ScanEntitlement;
+  # Whether the account can download or play the title now. A store that
+  # keeps a title listed after its terms end (a membership title that left
+  # the catalog) reports `ended`: the host keeps the title in the library
+  # and acquires it only while access is `available` or unspecified.
+  access @22 :HoldingAccess;
+}
+
+# On what terms an account holds a scanned title (`ScanBook.entitlement`).
+enum ScanEntitlement {
+  # The storefront did not say; the host records a purchase.
+  unspecified @0;
+  # Bought outright: the account keeps it.
+  purchase @1;
+  # Included with a store membership while the title stays in the catalog
+  # and the membership lasts.
+  membership @2;
+  # Borrowed for a time.
+  loan @3;
+  # Given away by the store.
+  free @4;
+}
+
+# Whether an account can download or play a scanned title now
+# (`ScanBook.access`).
+enum HoldingAccess {
+  # The storefront did not say; the host treats the title as available.
+  unspecified @0;
+  # The account can download and play the title now.
+  available @1;
+  # The title stays in the account's library, but the store does not let
+  # the account download or play it now.
+  ended @2;
 }
 
 # One page of an account's scan pass, the result of `ContentSource.scan`.

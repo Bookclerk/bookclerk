@@ -2,7 +2,9 @@
 //! the plan of writes it returns.
 
 use crate::identifiers::IdentifierKey;
-use crate::kinds::{Abridgement, Entitlement, ExpressionKind, Level, MediaKind, WorkKind};
+use crate::kinds::{
+    Abridgement, Entitlement, ExpressionKind, HoldingAccess, Level, MediaKind, WorkKind,
+};
 use crate::listing::{Credit, Holder, ListingKey, SeriesEntry};
 
 /// A stored work (`works`).
@@ -96,6 +98,8 @@ pub struct HoldingRow {
     pub holder: Holder,
     /// How they hold it.
     pub entitlement: Entitlement,
+    /// Whether they can download or play it now.
+    pub access: HoldingAccess,
     /// When they bought or added it (RFC 3339).
     pub purchased_at: Option<String>,
 }
@@ -330,6 +334,17 @@ pub enum Event {
         /// The holder.
         holder: Holder,
     },
+    /// The store started or ended a holder's access to a listing it still
+    /// holds (`holding_access_changed`), such as a membership title
+    /// leaving the catalog.
+    HoldingAccessChanged {
+        /// The listing.
+        listing_id: String,
+        /// The holder.
+        holder: Holder,
+        /// The access the holding has now.
+        access: HoldingAccess,
+    },
 }
 
 impl Event {
@@ -340,6 +355,7 @@ impl Event {
             Self::EditionLinked { .. } => "edition_linked",
             Self::EditionUpdated { .. } => "edition_updated",
             Self::HoldingAdded { .. } => "holding_added",
+            Self::HoldingAccessChanged { .. } => "holding_access_changed",
         }
     }
 }

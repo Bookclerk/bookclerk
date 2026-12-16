@@ -19,7 +19,7 @@ use super::catalog_lookup::editions_of_works;
 use super::window_books::copies_of_editions;
 use super::ScanRequester;
 use crate::error::{LibraryError, Result};
-use crate::store::LibraryStore;
+use crate::store::{AcquireTitle, LibraryStore};
 use crate::EntityKind;
 use bookclerk_node_proto::is_work_ref;
 
@@ -145,7 +145,14 @@ pub async fn plan_download_request(
         )));
     }
     for edition in editions {
-        if store.held_titles_of_edition(&edition).await?.is_empty() {
+        // An edition whose holdings all ended (a membership title that left
+        // the catalog) cannot be downloaded; another edition still may be.
+        if !store
+            .held_titles_of_edition(&edition)
+            .await?
+            .iter()
+            .any(AcquireTitle::downloadable)
+        {
             continue;
         }
         let title = super::acquire_titles_of_editions(

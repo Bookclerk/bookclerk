@@ -409,8 +409,8 @@ function validateQueueName(field: string, name: unknown): void {
 /**
  * Domain event types only the host emits (`book_acquired` is written by the
  * acquire pipeline once a source's acquire handler returns; `edition_linked`,
- * `edition_updated`, `holding_added` and `holding_removed` by the library
- * model; `edition_acquire_changed` when an edition's acquire state moves to
+ * `edition_updated`, `holding_added`, `holding_removed` and
+ * `holding_access_changed` by the library model; `edition_acquire_changed` when an edition's acquire state moves to
  * anything but acquired;
  * `wishlist_changed` and `listening_synced` by the library when a wishlist
  * entry or someone's listening changes; `playback_started`,
@@ -424,6 +424,7 @@ export const HOST_EVENT_TYPES: ReadonlySet<string> = new Set([
   "edition_updated",
   "holding_added",
   "holding_removed",
+  "holding_access_changed",
   "wishlist_changed",
   "listening_synced",
   "playback_started",

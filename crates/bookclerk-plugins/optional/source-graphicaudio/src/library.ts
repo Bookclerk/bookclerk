@@ -371,6 +371,9 @@ function baseRow(
     abridgement: "unknown",
     genres: [],
     explicitness: "unknown",
+    // Bought titles: the account keeps them and can always download them.
+    entitlement: "purchase",
+    access: "available",
   };
 }
 

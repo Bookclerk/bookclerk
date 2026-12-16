@@ -4582,7 +4582,7 @@ impl LibraryStore {
             };
             items.push((
                 listing,
-                holding_from_book(&book),
+                scanned_holding(&book, title),
                 scanned_work_fields(&book, title),
             ));
             details.push(scanned_listing_detail(&book, title));
@@ -4608,7 +4608,7 @@ impl LibraryStore {
         title: &ScannedTitle,
     ) -> Result<AcquireTitle> {
         let plan = self
-            .record_listing(listing, &holding_from_book(book))
+            .record_listing(listing, &scanned_holding(book, title))
             .await?;
         self.record_listing_detail(&plan.listing.id, &scanned_listing_detail(book, title))
             .await?;
@@ -6994,6 +6994,12 @@ pub struct ScannedTitle {
     /// and offered to the work, which takes it only while it has no
     /// description of its own.
     pub description: Option<String>,
+    /// On what terms the account holds the title: bought, or included with
+    /// a membership while it lasts (`holdings.entitlement`).
+    pub entitlement: bookclerk_resolve::Entitlement,
+    /// Whether the account can download or play the title now
+    /// (`holdings.access`); acquire leaves an ended holding alone.
+    pub access: bookclerk_resolve::HoldingAccess,
 }
 
 impl From<NewBook> for ScannedTitle {
@@ -7003,7 +7009,19 @@ impl From<NewBook> for ScannedTitle {
             listing: None,
             is_explicit: None,
             description: None,
+            entitlement: bookclerk_resolve::Entitlement::Purchase,
+            access: bookclerk_resolve::HoldingAccess::Available,
         }
+    }
+}
+
+/// The holding a scanned title records: `book`'s account, with the terms
+/// and the access the scan reported.
+fn scanned_holding(book: &NewBook, title: &ScannedTitle) -> bookclerk_resolve::HoldingDraft {
+    bookclerk_resolve::HoldingDraft {
+        entitlement: title.entitlement,
+        access: title.access,
+        ..holding_from_book(book)
     }
 }
 

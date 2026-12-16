@@ -543,6 +543,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
                 node_id,
                 user_id,
                 j_str(&h.entitlement),
+                j_str(&h.access),
                 j_opt_str(h.purchased_at.as_deref()),
                 j_str(now),
                 j_str(now),
@@ -553,17 +554,19 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
                 &format!(
                     "INSERT OR IGNORE INTO holdings \
                      (id, listing_id, holder, holder_kind, plugin_key, account_id, node_id, \
-                      user_id, entitlement, purchased_at, created_at, updated_at) \
-                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {holder_exists} AND {is_linked}"
+                      user_id, entitlement, access, purchased_at, created_at, updated_at) \
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {holder_exists} AND {is_linked}"
                 ),
                 binds,
             ));
         }
         out.push(sql(
-            "UPDATE holdings SET entitlement = ?, purchased_at = COALESCE(?, purchased_at), \
-             updated_at = ? WHERE listing_id = ? AND holder = ?",
+            "UPDATE holdings SET entitlement = ?, access = ?, \
+             purchased_at = COALESCE(?, purchased_at), updated_at = ? \
+             WHERE listing_id = ? AND holder = ?",
             vec![
                 j_str(&h.entitlement),
+                j_str(&h.access),
                 j_opt_str(h.purchased_at.as_deref()),
                 j_str(now),
                 j_str(&p.listing_id),
