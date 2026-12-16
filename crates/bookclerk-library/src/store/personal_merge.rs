@@ -593,4 +593,202 @@ mod tests {
         assert!(!timelines_match(None, Some(1)));
         assert!(!timelines_match(Some(0), Some(0)));
     }
+
+    const ALL: PersonalFields = PersonalFields {
+        position: true,
+        finished: true,
+        ratings: true,
+        review: true,
+    };
+
+    fn seen<T>(value: Option<T>, at: u64) -> Observed<T> {
+        Observed {
+            value,
+            changed_at_ms: at,
+        }
+    }
+
+    fn local() -> LocalPersonal {
+        LocalPersonal {
+            position: seen(None, 0),
+            finished: seen(None, 0),
+            ratings: seen(None, 0),
+            review: seen(None, 0),
+            post_review: false,
+            runtime_ms: Some(36_000_000),
+        }
+    }
+
+    fn store(id: &str) -> PersonalStateEntry {
+        PersonalStateEntry {
+            product_id: id.into(),
+            ..PersonalStateEntry::default()
+        }
+    }
+
+    #[test]
+    fn the_first_pull_fills_an_empty_library_from_the_store() {
+        let mut remote = store("B01");
+        remote.position_ms = Some(600_000);
+        remote.position_changed_at_unix_ms = Some(50);
+        remote.runtime_ms = Some(36_100_000);
+        remote.finished = FinishedState::Finished;
+        remote.rating_overall = Some(4);
+        remote.rating_story = Some(0);
+        remote.review_title = Some("Good".into());
+        remote.review_text = Some("Really good.".into());
+        let plan = plan_title("B01", &local(), Some(&remote), None, ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, Some(600_000));
+        assert_eq!(plan.pull.finished, Some(true));
+        assert_eq!(
+            plan.pull.ratings,
+            Some(Some(Ratings {
+                overall: Some(4),
+                performance: None,
+                story: None,
+            }))
+        );
+        assert_eq!(
+            plan.pull.review,
+            Some(Some(Review {
+                title: Some("Good".into()),
+                text: "Really good.".into(),
+            }))
+        );
+        assert!(plan.push.is_none());
+        assert_eq!(
+            plan.baseline.position,
+            Some(Agreed {
+                value: Some(600_000)
+            })
+        );
+    }
+
+    #[test]
+    fn a_position_from_another_recording_never_crosses() {
+        let mut remote = store("B01");
+        remote.position_ms = Some(600_000);
+        remote.runtime_ms = Some(20_000_000);
+        let plan = plan_title("B01", &local(), Some(&remote), None, ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, None);
+        remote.runtime_ms = None;
+        let plan = plan_title("B01", &local(), Some(&remote), None, ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, None);
+        assert!(plan.baseline.position.is_none());
+    }
+
+    #[test]
+    fn bookclerk_changes_push_only_declared_fields() {
+        let mut mine = local();
+        mine.position = seen(Some(900_000), 2_000);
+        mine.finished = seen(Some(true), 2_000);
+        mine.ratings = seen(
+            Some(Ratings {
+                overall: Some(5),
+                performance: Some(4),
+                story: None,
+            }),
+            2_000,
+        );
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(600_000),
+            }),
+            finished: Some(Agreed { value: None }),
+            ratings: Some(Agreed { value: None }),
+            review: None,
+        };
+        let mut remote = store("B01");
+        remote.position_ms = Some(600_000);
+        remote.runtime_ms = Some(36_000_000);
+        remote.finished = FinishedState::Unfinished;
+        let writes = PersonalFields {
+            position: true,
+            finished: true,
+            ratings: false,
+            review: false,
+        };
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, writes, 3_000);
+        assert!(plan.pull.is_empty());
+        let push = plan.push.expect("a push");
+        assert!(push.fields.position && push.fields.finished);
+        assert!(!push.fields.ratings && !push.fields.review);
+        assert_eq!(push.entry.position_ms, Some(900_000));
+        assert_eq!(push.entry.finished, FinishedState::Finished);
+        assert_eq!(
+            plan.pushed.position,
+            Some(Agreed {
+                value: Some(900_000)
+            })
+        );
+        assert_eq!(
+            plan.baseline.position, base.position,
+            "the baseline waits for the store to apply the push"
+        );
+    }
+
+    #[test]
+    fn a_review_posts_only_when_ticked_and_is_never_cleared_by_the_store() {
+        let mut mine = local();
+        mine.review = seen(
+            Some(Review {
+                title: None,
+                text: "Mine.".into(),
+            }),
+            2_000,
+        );
+        let plan = plan_title("B01", &mine, Some(&store("B01")), None, ALL, ALL, 3_000);
+        assert!(plan.push.is_none(), "not ticked");
+        assert!(plan.pull.review.is_none(), "the store had none");
+        mine.post_review = true;
+        let plan = plan_title("B01", &mine, Some(&store("B01")), None, ALL, ALL, 3_000);
+        let push = plan.push.expect("ticked");
+        assert!(push.fields.review);
+        assert_eq!(push.entry.review_text.as_deref(), Some("Mine."));
+    }
+
+    #[test]
+    fn store_times_from_the_future_lose_to_a_later_bookclerk_change() {
+        let mut mine = local();
+        mine.ratings = seen(
+            Some(Ratings {
+                overall: Some(2),
+                ..Ratings::default()
+            }),
+            900,
+        );
+        let mut remote = store("B01");
+        remote.rating_overall = Some(5);
+        remote.ratings_changed_at_unix_ms = Some(u64::MAX);
+        let base = PersonalBaseline {
+            ratings: Some(Agreed {
+                value: Some(Ratings {
+                    overall: Some(3),
+                    ..Ratings::default()
+                }),
+            }),
+            ..PersonalBaseline::default()
+        };
+        // The store time clamps to now (800), before Bookclerk's change.
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 800);
+        assert!(plan.pull.ratings.is_none());
+        assert!(plan.push.is_some_and(|p| p.fields.ratings));
+    }
+
+    #[test]
+    fn fields_the_store_does_not_read_are_left_alone() {
+        let mut remote = store("B01");
+        remote.finished = FinishedState::Finished;
+        let plan = plan_title(
+            "B01",
+            &local(),
+            Some(&remote),
+            None,
+            PersonalFields::default(),
+            PersonalFields::default(),
+            1_000,
+        );
+        assert!(plan.pull.is_empty());
+        assert!(plan.push.is_none());
+    }
 }

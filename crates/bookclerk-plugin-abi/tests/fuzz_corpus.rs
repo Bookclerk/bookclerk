@@ -1,4 +1,4 @@
-//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply` and `observability_hot_rows` fuzz corpora in PR CI
+//! Replays the checked-in `abi_decode`, `abi_roundtrip`, `download_sink_key`, `db_stream`, `scan_page`, `quality_offers`, `entity_listing`, `feed_reply`, `metadata_editions_reply`, `metadata_passages_reply`, `plain_fetch`, `fetch_format`, `fetch_resume`, `metadata_file_record`, `notifier_reply`, `notify_address_body`, `notify_raise`, `ai_run_reply`, `ai_run`, `event_read`, `socket_request`, `webhook_message`, `storage_reply`, `origin_request`, `sign_in_answer`, `provision_reply`, `observability_reply`, `observability_query_reply`, `observability_hot_rows` and `personal_state_reply` fuzz corpora in PR CI
 //! (no libFuzzer required), so an input that once crashed a decoder stays
 //! fixed (`docs/adr/untrusted-input-fuzzing.md`).
 // Test code: a failed assertion or a missing corpus file is the test failing,
@@ -4606,4 +4606,191 @@ fn fuzz_corpus_execute_many_admission_holds_invariants() {
     };
     validate_guest_execute_request_for_policy(&request, &GuestSqlPolicy::allow_tables(["notes"]))
         .expect("the guest gate admits a well-formed execute-many insert");
+}
+
+#[path = "../../../fuzz/oracles/personal_state_reply.rs"]
+mod personal_state_reply_oracle;
+
+/// Mirrors `fuzz/fuzz_targets/personal_state_reply.rs` with the shared
+/// oracle.
+// Test code: a missing corpus file is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn fuzz_corpus_personal_state_reply_holds_invariants() {
+    let mut checked = 0;
+    for path in corpus_files("personal_state_reply") {
+        personal_state_reply_oracle::check(&std::fs::read(&path).expect("read"));
+        checked += 1;
+    }
+    assert!(checked > 0, "no personal_state_reply seed");
+}
+
+/// Seeds for `personal_state_reply`: a full read, a delta page with a sync
+/// token, an unasked id, a repeated id, a rating over five stars, a review
+/// with a stray control character, a cursor that repeats the one asked, a
+/// write with each status, an outcome for a change never sent, and refreshed
+/// credentials. Each seed is the frame the oracle reads (selector, asked
+/// count, cursor for reads) then the reply. Refresh with
+/// `UPDATE_FUZZ_SEEDS=1`.
+// Test code: failed encoding is the test failing.
+#[allow(clippy::expect_used)]
+#[test]
+fn personal_state_reply_seeds_are_current() {
+    use bookclerk_plugin_abi::{
+        encode_read_personal_state_bytes, encode_write_personal_state_bytes,
+        validate_read_personal_state, validate_write_personal_state, FinishedState,
+        PersonalStateEntry, PersonalWriteOutcome, PersonalWriteStatus, ReadPersonalStateResult,
+        WritePersonalStateResult,
+    };
+
+    let entry = |id: &str| PersonalStateEntry {
+        product_id: id.into(),
+        position_ms: Some(1_234_000),
+        position_changed_at_unix_ms: Some(1_765_000_000_000),
+        runtime_ms: Some(36_000_000),
+        finished: FinishedState::Unfinished,
+        rating_overall: Some(4),
+        rating_performance: Some(5),
+        rating_story: Some(3),
+        review_title: Some("Worth the wait".into()),
+        review_text: Some("Great narration.\nSlow middle.".into()),
+        ..PersonalStateEntry::default()
+    };
+    let read =
+        |entries: Vec<PersonalStateEntry>, next: &str, token: &str| ReadPersonalStateResult {
+            entries,
+            next_cursor: next.into(),
+            sync_token: token.into(),
+            refreshed_credentials: None,
+        };
+    let mut over_rated = entry("p0");
+    over_rated.rating_story = Some(6);
+    let mut stray = entry("p1");
+    stray.review_title = Some("bell\u{7}".into());
+    let finished = PersonalStateEntry {
+        finished: FinishedState::Finished,
+        ..PersonalStateEntry::default()
+    };
+    let reads: Vec<(&str, u8, &str, ReadPersonalStateResult, bool)> = vec![
+        (
+            "read_ok.bin",
+            2,
+            "",
+            read(vec![entry("p0"), entry("p1")], "", "tok-1"),
+            true,
+        ),
+        (
+            "read_delta_page.bin",
+            0,
+            "page-1",
+            read(
+                vec![PersonalStateEntry {
+                    product_id: "B0ANY".into(),
+                    ..finished.clone()
+                }],
+                "page-2",
+                "",
+            ),
+            true,
+        ),
+        (
+            "read_unasked.bin",
+            1,
+            "",
+            read(vec![entry("p7")], "", ""),
+            false,
+        ),
+        (
+            "read_duplicate.bin",
+            2,
+            "",
+            read(vec![entry("p0"), entry("p0")], "", ""),
+            false,
+        ),
+        (
+            "read_rating_over_five.bin",
+            1,
+            "",
+            read(vec![over_rated], "", ""),
+            false,
+        ),
+        (
+            "read_review_control.bin",
+            2,
+            "",
+            read(vec![stray], "", ""),
+            false,
+        ),
+        (
+            "read_cursor_repeats.bin",
+            0,
+            "page-1",
+            read(Vec::new(), "page-1", ""),
+            false,
+        ),
+    ];
+    for (name, count, cursor, reply, accepted) in reads {
+        let asked: Vec<String> = (0..count).map(|i| format!("p{i}")).collect();
+        assert_eq!(
+            validate_read_personal_state(&reply, &asked, cursor).is_ok(),
+            accepted,
+            "{name}"
+        );
+        let mut seed = vec![0, count, u8::try_from(cursor.len()).expect("short cursor")];
+        seed.extend(cursor.as_bytes());
+        seed.extend(encode_read_personal_state_bytes(&reply).expect("encode"));
+        assert_notify_seed("personal_state_reply", name, &seed);
+    }
+
+    let outcome =
+        |id: &str, status: PersonalWriteStatus, code: Option<&str>| PersonalWriteOutcome {
+            product_id: id.into(),
+            status,
+            code: code.map(Into::into),
+            message: code.map(|c| format!("store said {c}")),
+        };
+    let writes: Vec<(&str, u8, WritePersonalStateResult, bool)> = vec![
+        (
+            "write_mixed.bin",
+            3,
+            WritePersonalStateResult {
+                outcomes: vec![
+                    outcome("p0", PersonalWriteStatus::Applied, None),
+                    outcome("p1", PersonalWriteStatus::Refused, Some("review_rejected")),
+                    outcome("p2", PersonalWriteStatus::Failed, Some("throttled")),
+                ],
+                refreshed_credentials: Some(b"{\"access_token\":\"new\"}".to_vec()),
+            },
+            true,
+        ),
+        (
+            "write_unsent.bin",
+            1,
+            WritePersonalStateResult {
+                outcomes: vec![outcome("p9", PersonalWriteStatus::Applied, None)],
+                refreshed_credentials: None,
+            },
+            false,
+        ),
+        (
+            "write_none_sent.bin",
+            0,
+            WritePersonalStateResult {
+                outcomes: vec![outcome("p0", PersonalWriteStatus::Applied, None)],
+                refreshed_credentials: None,
+            },
+            false,
+        ),
+    ];
+    for (name, count, reply, accepted) in writes {
+        let sent: Vec<String> = (0..count).map(|i| format!("p{i}")).collect();
+        assert_eq!(
+            validate_write_personal_state(&reply, &sent).is_ok(),
+            accepted,
+            "{name}"
+        );
+        let mut seed = vec![1, count];
+        seed.extend(encode_write_personal_state_bytes(&reply).expect("encode"));
+        assert_notify_seed("personal_state_reply", name, &seed);
+    }
 }

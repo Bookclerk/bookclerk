@@ -1037,3 +1037,10 @@ boundary = "A plugin binding read relayed frame by frame, each adapter frame che
 input_from = "guest"
 side = "host"
 artifacts = ["bookclerk"]
+
+[targets.personal_state_reply]
+crate = "bookclerk-plugin-abi"
+boundary = "A storefront's readPersonalState / writePersonalState reply: an account holder's position, finished flag, ratings, review and per-change outcomes"
+input_from = "guest"
+side = "host"
+artifacts = ["bookclerk"]

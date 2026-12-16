@@ -42,6 +42,27 @@ the next automatic one can start.
   early.
 - **Change pace** picks the store's default, your own limits, or no limit.
 
+## Keep your place in step with the store
+
+Bookclerk can keep your listening place, finished books, star ratings and
+reviews in step with your account on a store, so a book you started in the
+store's own app carries on from the same place in Bookclerk, and the
+other way round.
+
+- Under each connection on **Accounts**, **Keep … in step with** turns it
+  on or off. It is on by default for stores that support it, and the line
+  names what that store keeps.
+- It works only when the store account is yours alone. An account several
+  people in the library share is left as it is, because the store can't
+  say whose place it holds.
+- Your place, finished marks and ratings go both ways. When both sides
+  changed, the newer change wins.
+- A review stays in Bookclerk unless you tick **Also post on** the store
+  when you save it, because reviews on a store are public.
+- Changes reach the store about a minute after you stop listening or
+  editing, and come back from the store after each scan and when you open
+  a book.
+
 ## Disconnect a store
 
 On **Accounts**, remove the connection. Books you already downloaded stay

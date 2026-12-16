@@ -70,6 +70,7 @@ boundary extends it.
 | `observability_query_reply` | A local observability store's `query` answer: its column names, the rows body as a JSON array of arrays of scalars, the row and size caps and the truncated flag, before the web API and CLI show it | `bookclerk-plugin-abi::observability::checked_query_rows` |
 | `observability_store_file` | A Parquet file a local observability store reads back from its `FILES` bucket to answer a query: its columns, time column and values | `bookclerk-plugin-observability-store::files::read_parquet` |
 | `observability_store_key` | An object key a local observability store's `FILES` bucket lists back: the table, row range, writer and sequence it trusts to admit files to a query, delete them past retention and skip files it holds in memory | `bookclerk-plugin-observability-store::files::parse_key` |
+| `personal_state_reply` | A storefront's `readPersonalState` or `writePersonalState` reply: an account holder's listening position, finished flag, star ratings and review per title, the paging cursor and sync token, and the outcome of each change the host pushed | `bookclerk-plugin-abi::validate_read_personal_state`, `validate_write_personal_state` |
 | `observability_store_query` | The SQL an operator sends a local observability store through `POST /api/observability/query`: the tables it may name, the read-only refusal and the answer's columns and rows | `bookclerk-plugin-observability-store::query::referenced_tables`, `run` |
 | `observability_attribute` | The JSON text and key a query hands a local observability store's `attribute(attributes, key)` SQL function: the value it reads out of the object | `bookclerk-plugin-observability-store::functions::attribute_value` |
 | `observability_query_tables` | The SQL an operator sends to `POST /api/observability/query`, read to choose which store tables the other replicas send their unwritten rows of | `bookclerk-observability::query_tables::store_tables_read` |
@@ -729,6 +730,22 @@ only that. The others check:
   character in a text cell other than tab and newline. The reply
   round-trips through the codec. The shared oracle is
   `fuzz/oracles/observability_query_reply.rs`, replayed from
+  `bookclerk-plugin-abi`.
+- **`personal_state_reply`**: byte 0 picks the reply (even a
+  `readPersonalState`, odd a `writePersonalState`), byte 1 is how many
+  product ids the host asked for or sent (`p0`, `p1`, …), and a read then
+  carries one byte of cursor length and the cursor it sent; the rest is the
+  reply message. A reply is accepted exactly when an independent reading
+  agrees: at most 50 entries or outcomes, each product id 1 to 256 bytes
+  with no control character and never repeated, a read naming only asked
+  ids (any id on a delta read, which asks for none) and a write only ids it
+  sent, timelines within 1,000 hours, ratings within five stars, a review
+  title within 256 bytes with no control character and a review text within
+  8 KiB with only line breaks and tabs as control characters, outcome texts
+  within 1,024 bytes, cursor and sync token within the scan cursor cap, a
+  next cursor that is not the one sent, and refreshed credentials within
+  their cap. An accepted reply round-trips through the codec. The shared
+  oracle is `fuzz/oracles/personal_state_reply.rs`, replayed from
   `bookclerk-plugin-abi`.
 - **`observability_store_file`**: one byte that picks the table (`logs`,
   `spans` or `metrics`), then a file as the store's bucket hands it back.

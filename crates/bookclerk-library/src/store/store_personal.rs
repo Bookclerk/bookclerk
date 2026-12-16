@@ -801,3 +801,7 @@ struct HeldTitle {
     /// The edition's catalog runtime, milliseconds.
     runtime_ms: Option<u64>,
 }
+
+#[cfg(test)]
+#[path = "store_personal_tests.rs"]
+mod tests;

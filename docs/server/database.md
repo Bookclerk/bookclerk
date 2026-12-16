@@ -1487,6 +1487,19 @@ library holds as works, expressions and editions:
   work, keyed `(user_id, work_id)`. Fields imported for an account reach
   every user linked to that account, and each user edits their own with
   `PUT /api/library/works/{id}/state`. Discover reads its taste from here.
+- `user_reviews`: one user's review of a work (headline and text),
+  keyed `(user_id, work_id)`, with whether the user asked to post it on
+  their store (`post_to_store`). Written with
+  `PUT /api/library/works/{id}/state` and by store sync. Removed with its
+  user or work.
+- `store_personal_sync`: per store account (`plugin_key`, `account_id`),
+  whether [store sync](stores.md#store-sync) is on, the patron it last
+  synced for, the store's sync token, when it last pulled and pushed, and
+  the last error. Removed with its account.
+- `store_personal_baseline`: per store account and product id, the
+  position, finished mark, ratings and review both sides last agreed on
+  (JSON), which the three-way merge compares each side against. Dropped
+  when the account's linked patron changes; removed with its account.
 - `user_work_tags`: one user's tags on a work, one row per tag, written
   in the same batch as `user_title_state.tags` so the library page can
   filter by a tag.

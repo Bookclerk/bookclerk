@@ -1080,3 +1080,10 @@ path = "fuzz_targets/preferences_request.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "personal_state_reply"
+path = "fuzz_targets/personal_state_reply.rs"
+test = false
+doc = false
+bench = false

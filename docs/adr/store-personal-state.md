@@ -1,0 +1,93 @@
+# ADR: A patron's store state syncs both ways
+
+- **Status:** Accepted (2026-12-16). Implemented: the ABI, the SDKs, the
+  host's merge, storage, triggers, web API, CLI and app. No first-party
+  storefront answers the methods yet.
+- **Date:** 2026-12-16
+- **Related:** [State that follows the person](person-state.md),
+  [Library catalog network](library-catalog-network.md),
+  [Untrusted-input fuzzing](untrusted-input-fuzzing.md),
+  [Plugin capabilities v3](plugin-capabilities-v3.md)
+
+## Context
+
+A patron who listens in a store's own app leaves a listening position,
+a finished mark, star ratings and sometimes a review on the store. None
+of that reached Bookclerk, and what the patron did in Bookclerk never
+reached the store. Opening a book in the store's app after listening in
+Bookclerk started where the store last heard, not where the patron was.
+
+Constraints:
+
+- **Plugins, not host special cases.** How a store reads and writes this
+  state is store knowledge. The host keeps one merge for every store.
+- **One patron per account.** A store account belongs to one person.
+  When several patrons share an account, nothing tells whose position
+  the store holds.
+- **Untrusted replies.** The store's answer is guest bytes and gets the
+  same validation and fuzzing as any guest reply.
+- **Never lose a patron's edit.** A store that refuses a change, or a
+  sync that runs while the patron edits, must not overwrite what the
+  patron wrote.
+
+## Decision
+
+1. **Two storefront methods.** `ContentSource.readPersonalState` reads a
+   page of the account holder's state by product id, or a delta since a
+   sync token, and `writePersonalState` sends changes and answers one
+   outcome per change (applied, refused, or failed and retried later).
+   `CatalogCapabilities.personalReads` and `personalWrites` declare which
+   fields (position, finished, ratings, review) the store reads and
+   writes. A store that declares none is never asked.
+2. **The host validates every reply** with a sans-IO check
+   (`bookclerk_plugin_abi::personal_state`) and fuzzes it
+   (`personal_state_reply`): bounded batches, product ids asked for and
+   never repeated, bounded timelines, ratings and review text, a cursor
+   that moves, and capped refreshed credentials.
+3. **A three-way merge per field.** The host keeps, per account and
+   product, the value both sides last agreed on
+   (`store_personal_baseline`). A side that differs from that baseline
+   changed; when only one side changed its value wins, and when both
+   changed the newer timestamp wins, Bookclerk on a tie. The store never
+   clears a Bookclerk position or review, and a position syncs only when
+   the store reports both position and runtime and the two timelines
+   agree within 1%, so a different recording never moves the patron.
+4. **A refused write still becomes the baseline.** The host records the
+   value it pushed, so on the next pull the store's own value differs
+   from the baseline and comes back to Bookclerk. A patron's edit is
+   never retried forever and never silently lost.
+5. **Only an account linked to exactly one patron syncs.** An account
+   shared by several patrons is skipped. When the linked patron changes,
+   the baselines and sync token are dropped and the next sync starts
+   over.
+6. **Reviews get their own table, and post only when asked.** A review
+   is a headline and text in `user_reviews`. Position, finished and
+   ratings sync both ways by default; a review is pushed to the store
+   only when the patron ticks "Also post on {store}", because a review is
+   public on the store.
+7. **When sync runs.** After every scan of an account, and for one work
+   after the patron edits it or listens: an edit or a listening report
+   waits 60 seconds for more, closing the player waits 5 seconds, and
+   opening a book pulls at once in the background. The sync runs on a
+   node whose registry holds the storefront; elsewhere the next scan
+   carries it. Pending syncs live in memory, so a restart loses them and
+   the next scan catches up.
+8. **The patron can turn it off.** Each account has a switch on the
+   Accounts page, in the web API and in the CLI (`library
+   set-personal-sync`); a switched-off account is neither read nor
+   written.
+
+## Consequences
+
+- A store plugin adds this by implementing two methods; the merge,
+  storage and triggers are shared.
+- Reviews stay in the library where they were written. Carrying them
+  across linked libraries, as person state carries ratings, is a later
+  change.
+- Accounts whose sign-in is kept by another branch (single-keeper
+  credentials) record an error instead of syncing until the keeper runs
+  the sync.
+- Delta reads by sync token are in the ABI, but the host reads by product
+  id for now; the token is stored for when it reads deltas.
+- A store that cannot clear a rating keeps its rating when the patron
+  clears one in Bookclerk; the next pull brings it back.
