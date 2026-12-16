@@ -2230,7 +2230,7 @@ mod tests {
     #[tokio::test]
     async fn heartbeat_repairs_only_incomplete_catalogs() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         assert!(state.catalog_lease.lock().await.needs_refresh().await);
         store
             .upsert_event_subscriber("n", "p", &[], false)
@@ -2254,7 +2254,7 @@ mod tests {
     #[tokio::test]
     async fn a_grant_change_refreshes_the_catalog_without_waiting_for_heartbeat() {
         let files = tempfile::tempdir().unwrap();
-        let (state, _) = crate::node_api::tests::test_state(&files).await;
+        let (state, _) = crate::test_support::test_state(&files).await;
         let (changed, grants) = tokio::sync::watch::channel(0);
         let task = bookclerk_config::task::spawn(maintain_catalog(state.clone(), grants));
         changed.send_replace(1);
@@ -2544,7 +2544,7 @@ queue = "other"
     #[tokio::test]
     async fn a_deployed_instance_subscribes_while_its_guest_is_not_loaded() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         discovered_echo(&files.path().join("plugins").join("echo"));
         let config = state.config.read().await.clone();
         let plugin = bookclerk_plugin_host::discover_plugins(&config)
@@ -2681,7 +2681,7 @@ queue = "other"
     #[tokio::test]
     async fn a_deployed_installed_version_subscribes_without_a_local_tree() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         let actor = bookclerk_control_plane::ConfigActor::Bootstrap;
         bookclerk_control_plane::add_plugin_version(
             &store,
@@ -2723,7 +2723,7 @@ queue = "other"
     async fn deployment_backstop_recovers_lost_wakes_without_idle_catalog_writes() {
         use bookclerk_control_plane as cp;
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         let node = event_node_id(files.path());
         let actor = cp::ConfigActor::Bootstrap;
         cp::add_plugin_version(&store, &actor, installed_echo(installed_echo_grant()))
@@ -2828,7 +2828,7 @@ queue = "other"
     #[tokio::test]
     async fn an_unparseable_or_unreadable_install_subscribes_to_nothing() {
         let files = tempfile::tempdir().unwrap();
-        let (_state, store) = crate::node_api::tests::test_state(&files).await;
+        let (_state, store) = crate::test_support::test_state(&files).await;
         let actor = bookclerk_control_plane::ConfigActor::Bootstrap;
         bookclerk_control_plane::add_plugin_version(
             &store,
@@ -2927,7 +2927,7 @@ queue = "other"
     #[tokio::test]
     async fn a_loaded_instance_without_a_deployment_is_catalogued_disabled() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         let instance = deploy_and_heartbeat(&state, &store, files.path(), INSTALLED_ECHO_KEY).await;
         state
             .integrations
@@ -2961,7 +2961,7 @@ queue = "other"
     #[tokio::test]
     async fn an_unreadable_control_plane_leaves_only_loaded_instances() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
         let node_id = event_node_id(files.path());
         deploy_and_heartbeat(&state, &store, files.path(), INSTALLED_ECHO_KEY).await;
         assert_eq!(
@@ -2987,7 +2987,7 @@ queue = "other"
     #[tokio::test]
     async fn a_deployed_plugin_with_nothing_to_run_does_not_subscribe() {
         let files = tempfile::tempdir().unwrap();
-        let (state, store) = crate::node_api::tests::test_state(&files).await;
+        let (state, store) = crate::test_support::test_state(&files).await;
 
         let instance = deploy_and_heartbeat(
             &state,
