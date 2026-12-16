@@ -15,14 +15,16 @@
 //!   booleans where booleans go, sampling rates from 0 to 1, a metrics
 //!   interval of 10 to 3,600 whole seconds, the documented level,
 //!   redaction and temporality names, at most 64 `target=level`
-//!   directives, at most 16 distinct destination names per signal and 64
+//!   directives, at most 16 distinct destination names per signal (tail
+//!   consumers, `{"service": name}` objects, included) and 64
 //!   destination option entries, and names, service names and
 //!   environments of 1 to 128 bytes of text with no control character;
 //! - accepted settings equal the oracle's reading field by field and
 //!   survive a JSON round trip;
 //! - routing them to a fixed set of instances (`otlp` with every signal,
 //!   `loki` with logs only, and two instances sharing the name `twin`) is
-//!   refused exactly when the oracle finds a route to an unknown name, a
+//!   refused exactly when the oracle finds a route (tail consumers
+//!   included) to an unknown name, a
 //!   shared name, or an instance whose plugin does not carry the signal.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,6 +155,8 @@ struct Reading {
     metrics_persist: bool,
     /// `metrics.destinations`: name and temporality, when given.
     metrics: Vec<(String, Option<String>)>,
+    /// `tail_consumers`: service names, in order.
+    tail: Vec<String>,
     /// The `destinations` table.
     options: BTreeMap<String, Options>,
 }
@@ -246,6 +250,7 @@ fn read(data: &[u8]) -> Option<Reading> {
             "logs",
             "traces",
             "metrics",
+            "tail_consumers",
             "destinations",
         ],
     )?;
@@ -334,6 +339,20 @@ fn read(data: &[u8]) -> Option<Reading> {
     {
         return None;
     }
+    let mut tail = Vec::new();
+    if let Some(value) = top.get("tail_consumers") {
+        for entry in value.as_array()? {
+            let entry = table(entry, &["service"])?;
+            let service = entry.get("service")?.as_str()?;
+            if !text_ok(service) || tail.iter().any(|t| t == service) {
+                return None;
+            }
+            tail.push(service.to_string());
+        }
+        if tail.len() > 16 {
+            return None;
+        }
+    }
     let mut options = BTreeMap::new();
     if let Some(value) = top.get("destinations") {
         for (name, entry) in value.as_object()? {
@@ -401,6 +420,7 @@ fn read(data: &[u8]) -> Option<Reading> {
         built_in: flag(metrics, "built_in", true)?,
         metrics_persist: flag(metrics, "persist", true)?,
         metrics: metric_routes,
+        tail,
         options,
     })
 }
@@ -453,6 +473,11 @@ fn reading_of(settings: &ObservabilitySettingsV1) -> Reading {
                     }),
                 ),
             })
+            .collect(),
+        tail: settings
+            .tail_consumers
+            .iter()
+            .map(|c| c.service.clone())
             .collect(),
         options: settings
             .destinations
@@ -508,6 +533,7 @@ fn routes_ok(reading: &Reading) -> bool {
     reading.logs.destinations.iter().all(|n| fits(n, true))
         && reading.traces.destinations.iter().all(|n| fits(n, false))
         && reading.metrics.iter().all(|(n, _)| fits(n, false))
+        && reading.tail.iter().all(|n| fits(n, false))
 }
 
 /// Checks every invariant for one input.

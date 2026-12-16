@@ -38,6 +38,8 @@ use crate::net::{
 use bookclerk_plugin_manifest::{normalize_tcp_host, EgressPolicy};
 
 pub use http::header;
+
+pub mod content_coding;
 pub use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 
 /// Errors from [`Client`] / [`RequestBuilder`].
@@ -258,7 +260,14 @@ impl ClientBuilder {
         self
     }
 
-    /// Do not advertise gzip/br/deflate (CloudFront CENC URLs 403 on those).
+    /// Do not advertise gzip/br/deflate (CloudFront CENC URLs 403 on those),
+    /// and hand back a compressed answer as the origin sent it.
+    ///
+    /// Without it, every request that sets no `Accept-Encoding` of its own
+    /// offers `gzip, deflate, br`, and an answer in one of those codings is
+    /// decoded as it streams in, its `Content-Encoding` and
+    /// `Content-Length` removed (on the socket-proxy path, as reqwest does
+    /// on the ambient one).
     #[must_use]
     pub fn no_gzip(mut self) -> Self {
         self.disable_compression = true;
@@ -325,6 +334,9 @@ struct ProxiedClient {
     cookies: Option<Arc<CookieJar>>,
     redirect: redirect::Policy,
     default_headers: HeaderMap,
+    /// Whether requests offer `gzip, deflate, br` and answers in those
+    /// codings are decoded (off after [`ClientBuilder::no_gzip`]).
+    decompress: bool,
 }
 
 /// Something [`Client::get`] / [`Client::request`] can target.
@@ -484,6 +496,7 @@ impl Client {
                     cookies,
                     redirect: builder.redirect,
                     default_headers: builder.default_headers,
+                    decompress: !builder.disable_compression,
                 })),
             })
         }
@@ -758,6 +771,11 @@ impl RequestBuilder {
                 headers.insert(k, v);
             }
         }
+        if proxy.decompress {
+            headers
+                .entry(header::ACCEPT_ENCODING)
+                .or_insert(HeaderValue::from_static(content_coding::ACCEPT_ENCODING));
+        }
         if let Some(ua) = &proxy.user_agent {
             headers.entry(header::USER_AGENT).or_insert_with(|| {
                 HeaderValue::from_str(ua).unwrap_or(HeaderValue::from_static("bookclerk-plugin"))
@@ -781,7 +799,15 @@ impl RequestBuilder {
                 &mut headers,
             );
             apply_cookies(&proxy.cookies, &url, &mut headers);
-            let resp = proxy_once(&proxy.hyper, &method, &url, &headers, body.clone()).await?;
+            let resp = proxy_once(
+                &proxy.hyper,
+                &method,
+                &url,
+                &headers,
+                body.clone(),
+                proxy.decompress,
+            )
+            .await?;
             store_cookies(&proxy.cookies, &url, &resp.headers);
             if let redirect::Policy::StopOnQueryContains(needle) = proxy.redirect {
                 if url.query().is_some_and(|q| q.contains(needle)) {
@@ -822,7 +848,107 @@ pub struct Response {
 enum ResponseInner {
     Direct(reqwest::Response),
     #[cfg(any(unix, windows))]
-    Proxied(hyper::body::Incoming),
+    Proxied(ProxiedBody),
+}
+
+/// A socket-proxy response body, decoded as it arrives when the origin
+/// compressed it in a coding [`content_coding::Decoder`] handles.
+#[cfg(any(unix, windows))]
+struct ProxiedBody {
+    incoming: hyper::body::Incoming,
+    /// Boxed: the flate2 decoders keep their whole state inline.
+    decoder: Option<Box<content_coding::Decoder>>,
+    /// Set once the body has ended (and the decoder has been finished).
+    done: bool,
+}
+
+#[cfg(any(unix, windows))]
+impl ProxiedBody {
+    /// The next non-empty chunk of the (decoded) body.
+    ///
+    /// # Errors
+    ///
+    /// Returns on an I/O failure or a body that is not valid for its coding.
+    fn poll_chunk(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<HttpResult<Bytes>>> {
+        use std::task::Poll;
+        loop {
+            if self.done {
+                return Poll::Ready(None);
+            }
+            match std::pin::Pin::new(&mut self.incoming).poll_frame(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Err(err))) => {
+                    self.done = true;
+                    return Poll::Ready(Some(Err(Error::new(err.to_string()))));
+                }
+                Poll::Ready(Some(Ok(frame))) => {
+                    let Ok(data) = frame.into_data() else {
+                        continue;
+                    };
+                    let out = match &mut self.decoder {
+                        None => data,
+                        Some(decoder) => match decoder.feed(&data) {
+                            Ok(out) => out,
+                            Err(err) => {
+                                self.done = true;
+                                return Poll::Ready(Some(Err(decode_error(&err))));
+                            }
+                        },
+                    };
+                    if !out.is_empty() {
+                        return Poll::Ready(Some(Ok(out)));
+                    }
+                }
+                Poll::Ready(None) => {
+                    self.done = true;
+                    let Some(decoder) = &mut self.decoder else {
+                        return Poll::Ready(None);
+                    };
+                    return match decoder.finish() {
+                        Ok(out) if out.is_empty() => Poll::Ready(None),
+                        Ok(out) => Poll::Ready(Some(Ok(out))),
+                        Err(err) => Poll::Ready(Some(Err(decode_error(&err)))),
+                    };
+                }
+            }
+        }
+    }
+
+    /// [`Self::poll_chunk`] as a future.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::poll_chunk`].
+    async fn chunk(&mut self) -> HttpResult<Option<Bytes>> {
+        std::future::poll_fn(|cx| self.poll_chunk(cx))
+            .await
+            .transpose()
+    }
+
+    /// The whole (decoded) body.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::poll_chunk`].
+    async fn collect(mut self) -> HttpResult<Bytes> {
+        if self.decoder.is_none() {
+            return collect_incoming(self.incoming).await;
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = self.chunk().await? {
+            out.extend_from_slice(&chunk);
+        }
+        Ok(Bytes::from(out))
+    }
+}
+
+/// The error for a compressed body that does not decode.
+#[cfg(any(unix, windows))]
+fn decode_error(err: &std::io::Error) -> Error {
+    Error::new(format!("response body does not decode: {err}"))
 }
 
 impl Response {
@@ -874,7 +1000,7 @@ impl Response {
         match self.inner {
             ResponseInner::Direct(resp) => Ok(resp.bytes().await?),
             #[cfg(any(unix, windows))]
-            ResponseInner::Proxied(incoming) => collect_incoming(incoming).await,
+            ResponseInner::Proxied(body) => body.collect().await,
         }
     }
 
@@ -907,17 +1033,7 @@ impl Response {
         match &mut self.inner {
             ResponseInner::Direct(resp) => Ok(resp.chunk().await?),
             #[cfg(any(unix, windows))]
-            ResponseInner::Proxied(incoming) => loop {
-                match incoming.frame().await {
-                    None => return Ok(None),
-                    Some(Err(err)) => return Err(Error::new(err.to_string())),
-                    Some(Ok(frame)) => {
-                        if let Ok(data) = frame.into_data() {
-                            return Ok(Some(data));
-                        }
-                    }
-                }
-            },
+            ResponseInner::Proxied(body) => body.chunk().await,
         }
     }
 
@@ -929,8 +1045,8 @@ impl Response {
                 inner: ByteStreamInner::Direct(Box::pin(resp.bytes_stream())),
             },
             #[cfg(any(unix, windows))]
-            ResponseInner::Proxied(incoming) => ByteStream {
-                inner: ByteStreamInner::Proxied(incoming),
+            ResponseInner::Proxied(body) => ByteStream {
+                inner: ByteStreamInner::Proxied(body),
             },
         }
     }
@@ -944,7 +1060,7 @@ pub struct ByteStream {
 enum ByteStreamInner {
     Direct(std::pin::Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>),
     #[cfg(any(unix, windows))]
-    Proxied(hyper::body::Incoming),
+    Proxied(ProxiedBody),
 }
 
 impl Stream for ByteStream {
@@ -965,22 +1081,7 @@ impl Stream for ByteStream {
                 std::task::Poll::Pending => std::task::Poll::Pending,
             },
             #[cfg(any(unix, windows))]
-            ByteStreamInner::Proxied(incoming) => {
-                match std::pin::Pin::new(incoming).poll_frame(cx) {
-                    std::task::Poll::Ready(Some(Ok(frame))) => {
-                        if let Ok(data) = frame.into_data() {
-                            std::task::Poll::Ready(Some(Ok(data)))
-                        } else {
-                            std::pin::Pin::new(this).poll_next(cx)
-                        }
-                    }
-                    std::task::Poll::Ready(Some(Err(err))) => {
-                        std::task::Poll::Ready(Some(Err(Error::new(err.to_string()))))
-                    }
-                    std::task::Poll::Ready(None) => std::task::Poll::Ready(None),
-                    std::task::Poll::Pending => std::task::Poll::Pending,
-                }
-            }
+            ByteStreamInner::Proxied(body) => body.poll_chunk(cx),
         }
     }
 }
@@ -1276,6 +1377,7 @@ async fn proxy_once(
     url: &Url,
     headers: &HeaderMap,
     body: Vec<u8>,
+    decompress: bool,
 ) -> HttpResult<Response> {
     let uri: http::Uri = url
         .as_str()
@@ -1293,12 +1395,28 @@ async fn proxy_once(
         .await
         .map_err(|err| Error::new(err.to_string()))?;
     let status = resp.status();
-    let headers = resp.headers().clone();
+    let mut headers = resp.headers().clone();
+    // A HEAD answer or a 204/304 has no body to decode.
+    let bodiless = *method == Method::HEAD
+        || status == StatusCode::NO_CONTENT
+        || status == StatusCode::NOT_MODIFIED;
+    let decoder = if decompress && !bodiless {
+        content_coding::Decoder::for_headers(&headers).map(Box::new)
+    } else {
+        None
+    };
+    if decoder.is_some() {
+        content_coding::strip_encoding_headers(&mut headers);
+    }
     Ok(Response {
         status,
         headers,
         url: url.clone(),
-        inner: ResponseInner::Proxied(resp.into_body()),
+        inner: ResponseInner::Proxied(ProxiedBody {
+            incoming: resp.into_body(),
+            decoder,
+            done: false,
+        }),
     })
 }
 
@@ -1552,6 +1670,243 @@ mod tests {
             .expect("proxied get");
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(resp.text().await.unwrap(), "ping");
+        server.await.unwrap();
+        std::env::remove_var(SOCKET_PROXY_ENV);
+    }
+
+    /// Serves one proxied request on a fake CONNECT proxy at `path` with
+    /// `answer`, and returns the origin request's head.
+    fn serve_one(
+        listener: tokio::net::UnixListener,
+        answer: Vec<u8>,
+    ) -> tokio::task::JoinHandle<String> {
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0_u8; 1024];
+            let _ = stream.read(&mut buf).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .await
+                .unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0_u8; 1];
+                stream.read_exact(&mut byte).await.unwrap();
+                head.push(byte[0]);
+            }
+            stream.write_all(&answer).await.unwrap();
+            String::from_utf8(head).unwrap().to_ascii_lowercase()
+        })
+    }
+
+    #[tokio::test]
+    async fn proxied_answers_are_decoded_unless_compression_is_off() {
+        use std::io::Write as _;
+        let _guard = SOCKET_PROXY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let page = "<!doctype html><title>Sign in</title>".repeat(200);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(page.as_bytes()).unwrap();
+        let gz = gz.finish().unwrap();
+        // Sent chunked, split mid-stream, so decoding spans frames.
+        let half = gz.len() / 2;
+        let mut answer = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\n\
+             Transfer-Encoding: chunked\r\n\r\n{half:x}\r\n"
+        )
+        .into_bytes();
+        answer.extend_from_slice(&gz[..half]);
+        answer.extend_from_slice(format!("\r\n{:x}\r\n", gz.len() - half).as_bytes());
+        answer.extend_from_slice(&gz[half..]);
+        answer.extend_from_slice(b"\r\n0\r\n\r\n");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("http.sock");
+        std::env::set_var(SOCKET_PROXY_ENV, &path);
+
+        // Default client: offers the codings and hands back the page.
+        let server = serve_one(
+            tokio::net::UnixListener::bind(&path).unwrap(),
+            answer.clone(),
+        );
+        let resp = Client::builder()
+            .build()
+            .unwrap()
+            .get("http://example.test/signin")
+            .send()
+            .await
+            .unwrap();
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html"
+        );
+        assert_eq!(resp.text().await.unwrap(), page);
+        let head = server.await.unwrap();
+        assert!(
+            head.contains("\r\naccept-encoding: gzip, deflate, br\r\n"),
+            "{head}"
+        );
+
+        // The caller's own Accept-Encoding wins; the answer is still decoded.
+        std::fs::remove_file(&path).unwrap();
+        let server = serve_one(
+            tokio::net::UnixListener::bind(&path).unwrap(),
+            answer.clone(),
+        );
+        let mut resp = Client::builder()
+            .build()
+            .unwrap()
+            .get("http://example.test/signin")
+            .header(header::ACCEPT_ENCODING, "identity")
+            .send()
+            .await
+            .unwrap();
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.unwrap() {
+            body.extend_from_slice(&chunk);
+        }
+        assert_eq!(body, page.as_bytes());
+        assert!(server.await.unwrap().contains("accept-encoding: identity"));
+
+        // `no_gzip`: nothing offered, the bytes and their coding left alone.
+        std::fs::remove_file(&path).unwrap();
+        let server = serve_one(tokio::net::UnixListener::bind(&path).unwrap(), answer);
+        let resp = Client::builder()
+            .no_gzip()
+            .build()
+            .unwrap()
+            .get("http://example.test/signin")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        assert_eq!(resp.bytes().await.unwrap(), gz);
+        assert!(!server.await.unwrap().contains("accept-encoding"));
+        std::env::remove_var(SOCKET_PROXY_ENV);
+    }
+
+    /// Sends one request through a fresh fake proxy answering `answer`.
+    async fn proxied_once(path: &std::path::Path, method: Method, answer: &[u8]) -> Response {
+        let _ = std::fs::remove_file(path);
+        let server = serve_one(
+            tokio::net::UnixListener::bind(path).unwrap(),
+            answer.to_vec(),
+        );
+        let resp = Client::builder()
+            .build()
+            .unwrap()
+            .request(method, "http://example.test/x")
+            .send()
+            .await
+            .unwrap();
+        // The fake proxy is done once it has written the answer.
+        let _ = server.await;
+        resp
+    }
+
+    #[tokio::test]
+    async fn proxied_decoding_streams_and_reports_every_ending() {
+        use futures::StreamExt as _;
+        use std::io::Write as _;
+        let _guard = SOCKET_PROXY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("http.sock");
+        std::env::set_var(SOCKET_PROXY_ENV, &path);
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&b"stream me ".repeat(300)).unwrap();
+        let gz = gz.finish().unwrap();
+        let framed = |body: &[u8], length: usize| {
+            let mut answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {length}\r\n\r\n"
+            )
+            .into_bytes();
+            answer.extend_from_slice(body);
+            answer
+        };
+
+        // A decoded body read as a stream.
+        let resp = proxied_once(&path, Method::GET, &framed(&gz, gz.len())).await;
+        let mut stream = resp.bytes_stream();
+        let mut body = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            body.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(body, b"stream me ".repeat(300));
+
+        // Whole framing, half a gzip stream: the end is the error.
+        let half = &gz[..gz.len() / 2];
+        let mut resp = proxied_once(&path, Method::GET, &framed(half, half.len())).await;
+        let mut ended_in_error = false;
+        loop {
+            match resp.chunk().await {
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(err) => {
+                    assert!(err.to_string().contains("does not decode"), "{err}");
+                    ended_in_error = true;
+                    break;
+                }
+            }
+        }
+        assert!(ended_in_error);
+        assert!(
+            resp.chunk().await.unwrap().is_none(),
+            "nothing after the end"
+        );
+
+        // The connection drops before the declared length: the transport's error.
+        let resp = proxied_once(&path, Method::GET, &framed(half, gz.len())).await;
+        assert!(resp.bytes().await.is_err());
+
+        // HEAD and 204 answers keep their coding and are not decoded.
+        let resp = proxied_once(&path, Method::HEAD, &framed(&[], gz.len())).await;
+        assert_eq!(
+            resp.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        let resp = proxied_once(
+            &path,
+            Method::GET,
+            b"HTTP/1.1 204 No Content\r\nContent-Encoding: gzip\r\n\r\n",
+        )
+        .await;
+        assert_eq!(
+            resp.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        assert!(resp.bytes().await.unwrap().is_empty());
+        std::env::remove_var(SOCKET_PROXY_ENV);
+    }
+
+    #[tokio::test]
+    async fn a_proxied_body_that_does_not_decode_is_an_error() {
+        let _guard = SOCKET_PROXY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("http.sock");
+        std::env::set_var(SOCKET_PROXY_ENV, &path);
+        let server = serve_one(
+            tokio::net::UnixListener::bind(&path).unwrap(),
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 9\r\n\r\nnot gzip!"
+                .to_vec(),
+        );
+        let resp = Client::builder()
+            .build()
+            .unwrap()
+            .get("http://example.test/x")
+            .send()
+            .await
+            .unwrap();
+        let err = resp.bytes().await.unwrap_err();
+        assert!(err.to_string().contains("does not decode"), "{err}");
         server.await.unwrap();
         std::env::remove_var(SOCKET_PROXY_ENV);
     }

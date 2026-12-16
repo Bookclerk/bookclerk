@@ -89,6 +89,7 @@ pub async fn look_up_due_editions(
             })
             .collect(),
         media_kinds: vec![MediaKind::Audio],
+        credential: Default::default(),
     };
     let answer = providers.editions(&params).await;
     let any_failed = !answer.failures.is_empty();

@@ -131,6 +131,7 @@ impl PreparedAlignment {
             .chapters(&MetadataChaptersParams {
                 identifiers: vec![asin_identifier(target.asin, marketplace)],
                 marketplace: Some(marketplace.to_string()),
+                credential: Default::default(),
             })
             .await;
         for failure in &answer.failures {

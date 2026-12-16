@@ -49,6 +49,9 @@ pub struct DestinationPlan {
     /// local store does, while `metrics.persist` and `metrics.datasets` are
     /// on.
     pub data_points: bool,
+    /// Whether it is a tail consumer: it receives every finished unit of
+    /// work with its logs, unsampled.
+    pub tail: bool,
 }
 
 /// What the tap records and where it goes, for one node.
@@ -153,7 +156,9 @@ impl Plan {
             } else {
                 None
             };
-            if !logs && !traces && metrics.is_none() {
+            let tail = settings.tail_consumers.iter().any(|c| c.service == name)
+                && wants(ObservabilitySignalKind::Tail);
+            if !logs && !traces && metrics.is_none() && !tail {
                 notes.push(format!(
                     "destination `{name}` receives nothing: its signals are off or its plugin does not carry them"
                 ));
@@ -168,6 +173,7 @@ impl Plan {
                 traces,
                 metrics,
                 data_points: false,
+                tail,
             });
         }
         for (name, store) in stores {
@@ -201,6 +207,7 @@ impl Plan {
                 traces,
                 metrics,
                 data_points,
+                tail: false,
             });
         }
         if stores.len() > 1 {
@@ -238,6 +245,12 @@ impl Plan {
     #[must_use]
     pub fn sends_logs(&self) -> bool {
         self.destinations.iter().any(|d| d.logs)
+    }
+
+    /// Whether any destination is a tail consumer.
+    #[must_use]
+    pub fn sends_tail(&self) -> bool {
+        self.destinations.iter().any(|d| d.tail)
     }
 
     /// Whether any destination receives traces.
@@ -378,6 +391,34 @@ mod tests {
             key: DestinationKey(format!("inst-{name}")),
             manifest: manifest(signals),
         })
+    }
+
+    #[test]
+    fn tail_consumers_need_a_plugin_that_carries_tail_and_no_signal_switch() {
+        let settings: ObservabilitySettingsV1 = serde_json::from_str(
+            r#"{"enabled":true,"logs":{"enabled":false},"tail_consumers":[{"service":"grafana"},{"service":"loki"}]}"#,
+        )
+        .unwrap();
+        let (plan, notes) = Plan::resolve(&settings, ResourceBase::default(), find, &[store()]);
+        let tail: Vec<_> = plan.destinations.iter().filter(|d| d.tail).collect();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].name, "grafana");
+        assert!(!tail[0].logs);
+        assert!(plan.sends_tail());
+        assert!(
+            notes.iter().any(|n| n.contains("`loki` receives nothing")),
+            "{notes:?}"
+        );
+        assert!(
+            plan.destinations
+                .iter()
+                .all(|d| d.name != "store" || !d.tail),
+            "a store is never a tail consumer"
+        );
+        let off: ObservabilitySettingsV1 =
+            serde_json::from_str(r#"{"tail_consumers":[{"service":"grafana"}]}"#).unwrap();
+        let (plan, _) = Plan::resolve(&off, ResourceBase::default(), find, &[]);
+        assert!(!plan.sends_tail(), "the master switch still applies");
     }
 
     #[test]

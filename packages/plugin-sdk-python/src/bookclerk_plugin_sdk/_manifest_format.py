@@ -551,6 +551,8 @@ def _media_tables(m: Table) -> list[tuple[str, Any]]:
     media = _table_at(m, "media")
     acquire = _table_at(m, "acquire")
     metadata_files = _table_at(m, "metadata_files")
+    metadata = _table_at(m, "metadata")
+    call_units = None if metadata is None else _table_at(metadata, "call_units")
     notifier = _table_at(m, "notifier")
     types = [
         t for t in _list_at(_table_at(m, "notifications") or {}, "types") if isinstance(t, dict)
@@ -618,6 +620,29 @@ def _media_tables(m: Table) -> list[tuple[str, Any]]:
             _SKIP
             if metadata_files is None
             else {"dialects": _tables(metadata_files, "dialects", dialect)},
+        ),
+        (
+            "metadata",
+            _SKIP
+            if metadata is None
+            else _table(
+                [
+                    ("account", _opt_str(metadata, "account")),
+                    ("units_per_day", _opt_int(metadata, "units_per_day")),
+                    ("daily_share_percent", _opt_int(metadata, "daily_share_percent")),
+                    (
+                        "call_units",
+                        _SKIP
+                        if call_units is None
+                        else _table(
+                            [
+                                (method, _opt_int(call_units, method))
+                                for method in ("lookup", "search", "chapters", "editions")
+                            ]
+                        ),
+                    ),
+                ]
+            ),
         ),
         (
             "notifier",

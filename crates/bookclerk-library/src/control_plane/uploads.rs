@@ -310,7 +310,7 @@ pub async fn job_titles(
 
 /// True when the acquire `job` still has a title whose audio is not
 /// acquired on its edition (an episode counts only with
-/// `download_episodes`).
+/// `download_episodes`) and whose store still lets its holder download it.
 pub(super) async fn job_titles_remaining(
     store: &LibraryStore,
     node_id: &str,
@@ -324,6 +324,7 @@ pub(super) async fn job_titles_remaining(
         is_downloadable(title.content_kind)
             && (download_episodes || title.content_kind != "episode")
             && title.status != AcquireStatus::Acquired
+            && title.downloadable()
     }))
 }
 

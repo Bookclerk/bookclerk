@@ -125,6 +125,7 @@ mod sdk_wire;
 pub mod settings_schema;
 pub mod sign_in;
 pub mod sockets;
+pub mod tail;
 pub use bookclerk_plugin_abi_sql::sql_desugar;
 #[cfg(feature = "host")]
 use bookclerk_plugin_abi_sql::sql_overflow;

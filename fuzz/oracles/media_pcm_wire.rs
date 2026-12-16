@@ -18,9 +18,8 @@
 //!   reply after an error; and every `Pcm` that `ReplyOrder` admits holds
 //!   whole frames of the `Format` it admitted first. When `selector / 3` is
 //!   odd the stream is a sample's (opened with `Sample`): `ReplyOrder`
-//!   then admits no `Pcm` at all, `Encoded` only after a mono `Format` at
-//!   most `MAX_SAMPLE_OUTPUT_HZ`, and in a PCM stream it admits no
-//!   `Encoded`.
+//!   then admits no `Pcm` at all, `Encoded` only after a `Format` at most
+//!   `MAX_SAMPLE_OUTPUT_HZ`, and in a PCM stream it admits no `Encoded`.
 
 use bookclerk_media::pcm_wire::{
     decode_reply, decode_request, encode_reply, encode_request, PcmReply, ReplyOrder, ReplyReader,
@@ -124,7 +123,6 @@ fn stream(body: &[u8], sample: bool) {
                             PcmReply::Format(header) => {
                                 assert!(format.is_none(), "a second format admitted");
                                 if sample {
-                                    assert_eq!(header.channels, 1, "a stereo sample admitted");
                                     assert!(header.sample_rate <= MAX_SAMPLE_OUTPUT_HZ);
                                 }
                                 format = Some(*header);

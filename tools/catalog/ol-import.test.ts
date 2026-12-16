@@ -20,7 +20,6 @@ import {
   type EntryKind,
   type NameEntry,
   type NameSet,
-  type RunSet,
 } from "./name-runs.ts";
 import { NAME_KINDS, nameForms, nameKeys, type NameKind } from "./names.ts";
 import { editionData, personData, recordKey, workData } from "./records.ts";
@@ -52,6 +51,7 @@ import { readIndexFooter, type IndexRow } from "./parquet-index.ts";
 import { parquetReadObjects } from "hyparquet";
 import { indexPath, MANIFEST_KEY, parseManifest } from "./storage.ts";
 import { rng } from "./test-support/fuzz.ts";
+import { lookalikeStep, nameMergeStep, namePlanStep, nameScratchPath } from "./name-import.ts";
 
 /** Step sizes small enough to spread the test dump over many steps. */
 const SMALL: DecodeLimits = { inputFetch: 65_536, maxOutput: 8_192, maxCarry: 4_096 };
@@ -237,6 +237,9 @@ function authorsText(count: number, seed: number): string {
 
 /**
  * A works dump: works with titles, authors and subjects, plus junk lines.
+ * Every fifth work has a description; works 10, 20 and 30 look alike
+ * (same author and title), and works 50 to 55 share an author and a
+ * title too, too many to be linked.
  *
  * @param count - Lines.
  * @param seed - PRNG seed.
@@ -246,11 +249,20 @@ function worksText(count: number, seed: number): string {
   const rand = rng(seed);
   const lines: string[] = [];
   for (let n = 1; n <= count; n++) {
-    if (rand() < 0.05) lines.push("junk");
-    else
-      lines.push(
-        `/type/work\t/works/OL${n}W\t4\t2020-01-01\t{"title":"Work ${n}","authors":[{"author":{"key":"/authors/OL${n}A"}}],"subjects":["Subject ${n % 7}"]}`,
-      );
+    if (rand() < 0.05) {
+      lines.push("junk");
+      continue;
+    }
+    let title = `Work ${n}`;
+    let author = `OL${n}A`;
+    if (n === 10 || n === 20 || n === 30)
+      [title, author] = [n === 20 ? "the pair book" : "Pair Book", "OL7777A"];
+    if (n >= 50 && n <= 55) [title, author] = ["Poems", "OL8888A"];
+    const description =
+      n % 5 === 0 ? `,"description":{"type":"/type/text","value":"About\\r\\nwork ${n}"}` : "";
+    lines.push(
+      `/type/work\t/works/OL${n}W\t4\t2020-01-01\t{"title":"${title}","authors":[{"author":{"key":"/authors/${author}"}}],"subjects":["Subject ${n % 7}"]${description}}`,
+    );
   }
   return lines.join("\n") + "\n";
 }
@@ -264,6 +276,7 @@ function worksText(count: number, seed: number): string {
  */
 async function expectedRecords(text: string): Promise<NameEntry[]> {
   const out: NameEntry[] = [];
+  const sameWorks = new Map<string, Uint8Array[]>();
   const persons = (olids: readonly string[]): Promise<CatalogId[]> =>
     Promise.all(olids.map(openLibraryPersonId));
   for (const line of text.split("\n")) {
@@ -277,6 +290,16 @@ async function expectedRecords(text: string): Promise<NameEntry[]> {
       const cid = (await openLibraryWorkId(r.olid)).bytes;
       const data = workData(r, await persons(r.authors));
       out.push({ key: recordKey(cid), name: JSON.stringify(data), kind: 2, cid });
+      if (r.description !== undefined)
+        out.push({
+          key: recordKey(cid),
+          name: JSON.stringify({ text: r.description, source: "openlibrary" }),
+          kind: 5,
+          cid,
+        });
+      // Look-alikes meet by author and title, ignoring case and a leading "the".
+      const same = `${r.authors.join()}|${r.title.toLowerCase().replace(/^the /, "")}`;
+      sameWorks.set(same, [...(sameWorks.get(same) ?? []), cid]);
     } else if (r.type === "edition") {
       const cid = (await openLibraryEditionId(r.olid)).bytes;
       const work = r.works[0] === undefined ? undefined : await openLibraryWorkId(r.works[0]);
@@ -284,6 +307,13 @@ async function expectedRecords(text: string): Promise<NameEntry[]> {
       out.push({ key: recordKey(cid), name: JSON.stringify(data), kind: 1, cid });
       if (work !== undefined) out.push({ key: recordKey(work.bytes), name: "~", kind: 4, cid });
     }
+  }
+  // Two to four look-alikes each link to the others.
+  for (const works of sameWorks.values()) {
+    if (works.length < 2 || works.length > 4) continue;
+    for (const a of works)
+      for (const b of works)
+        if (a !== b) out.push({ key: recordKey(a), name: "~", kind: 7, cid: b });
   }
   // At most 64 links per work, the first in sort order.
   const links = new Map<string, number>();
@@ -386,7 +416,7 @@ async function expectedNames(text: string): Promise<Record<NameSet, NameEntry[]>
  * @param set - The set.
  * @returns The entries, in file order.
  */
-async function publishedNames(store: MemoryStore, set: RunSet): Promise<NameEntry[]> {
+async function publishedNames(store: MemoryStore, set: NameSet | "records"): Promise<NameEntry[]> {
   const manifest = parseManifest(
     JSON.parse(new TextDecoder().decode(store.objects.get(MANIFEST_KEY))),
   );
@@ -484,6 +514,9 @@ describe("Open Library import", () => {
       assert.deepEqual(await publishedNames(store, set), expectedSets[set], set);
     const records = await expectedRecords(text + authors + works);
     assert.ok(records.some((e) => e.kind === 4) && records.some((e) => e.kind === 3));
+    assert.equal(records.filter((e) => e.kind === 7).length, 6, "three look-alikes link");
+    assert.ok(records.some((e) => e.kind === 5 && e.name.includes("About\\nwork")));
+    assert.ok(names.includes("look-alike works 0") && names.includes("plan works"));
     assert.deepEqual(await publishedNames(store, "records"), records, "records");
     assert.ok(names.includes("partition records 0"));
     assert.ok(names.includes("plan sounds") && names.includes("partition names 1"));
@@ -743,5 +776,31 @@ describe("Open Library import", () => {
     calls = 0;
     while (!(await cleanupStep(store, "g"))) calls++;
     assert.equal(calls, 3);
+  });
+
+  it("writes look-alike links in bounded runs and leaves large groups alone", async () => {
+    const store = new MemoryStore();
+    const id = (n: number): Uint8Array => new Uint8Array(16).fill(n);
+    const entries: NameEntry[] = [];
+    // Three pairs of look-alikes, then one key shared by six works.
+    for (const [key, ids] of [
+      ["a", [1, 2]],
+      ["b", [3, 4]],
+      ["c", [5, 6]],
+      ["d", [7, 8, 9, 10, 11, 12]],
+    ] as const)
+      for (const n of ids) entries.push({ key, name: "", kind: 2, cid: id(n) });
+    const run = buildNameRun(entries);
+    await store.put(nameScratchPath("g", "works", "run", 0), run);
+    const merged = await nameMergeStep(store, "g", "works", 0, 0, [run.length]);
+    assert.equal(await namePlanStep(store, "g", "works", [merged], 1), 1);
+    const sizes = await lookalikeStep(store, "g", 0, 40, undefined, 4);
+    assert.equal(sizes.length, 2, "six links in runs of at most four");
+    const links = sizes.flatMap((_, i) =>
+      decodeNameRun(store.objects.get(nameScratchPath("g", "records", "run", 40 + i))!),
+    );
+    assert.equal(links.length, 6);
+    assert.ok(links.every((e) => e.kind === 7 && e.cid[0]! <= 6));
+    assert.deepEqual(await lookalikeStep(store, "g", 0, 50, undefined, 4), sizes, "retry");
   });
 });

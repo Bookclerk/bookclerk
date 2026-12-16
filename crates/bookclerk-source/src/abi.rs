@@ -81,7 +81,8 @@ impl DownloadOptions {
     }
 }
 
-/// The title a scan record describes: its scan fields and its listing.
+/// The title a scan record describes: its scan fields, its listing and the
+/// store's synopsis.
 ///
 /// The listing is `None` when the record fails listing validation (the
 /// library then derives the title's listing from its scan fields); see
@@ -108,12 +109,41 @@ pub fn scanned_title(plugin_id: &str, book: abi::ScanBook) -> Option<ScannedTitl
         }
     };
     let is_explicit = bookclerk_storefront::abi::explicitness_to_flag(book.explicitness);
+    let description = book.description.clone();
+    let entitlement = scan_entitlement(book.entitlement);
+    let access = scan_access(book.access);
     let book = scan_book_to_new(plugin_id, book)?;
     Some(ScannedTitle {
         book,
         listing,
         is_explicit,
+        description,
+        entitlement,
+        access,
     })
+}
+
+/// The entitlement a scan row's terms record; a purchase when the
+/// storefront did not say.
+fn scan_entitlement(entitlement: abi::ScanEntitlement) -> bookclerk_resolve::Entitlement {
+    use bookclerk_resolve::Entitlement;
+    match entitlement {
+        abi::ScanEntitlement::Unspecified | abi::ScanEntitlement::Purchase => Entitlement::Purchase,
+        abi::ScanEntitlement::Membership => Entitlement::Plus,
+        abi::ScanEntitlement::Loan => Entitlement::Loan,
+        abi::ScanEntitlement::Free => Entitlement::Free,
+    }
+}
+
+/// The access a scan row records; available when the storefront did not
+/// say, so a store that never reports access acquires as before.
+fn scan_access(access: abi::HoldingAccess) -> bookclerk_resolve::HoldingAccess {
+    match access {
+        abi::HoldingAccess::Unspecified | abi::HoldingAccess::Available => {
+            bookclerk_resolve::HoldingAccess::Available
+        }
+        abi::HoldingAccess::Ended => bookclerk_resolve::HoldingAccess::Ended,
+    }
 }
 
 /// Maps a guest scan row onto the [`NewBook`] fields the library records
@@ -234,6 +264,22 @@ mod tests {
     }
 
     #[test]
+    fn scanned_title_carries_the_stores_synopsis() {
+        let book = abi::ScanBook {
+            account_id: "a".into(),
+            product_id: "p".into(),
+            title: "T".into(),
+            description: Some("<p>Darrow is a Red.</p>".into()),
+            ..audio_book()
+        };
+        let title = scanned_title("echo", book).expect("audiobook title");
+        assert_eq!(
+            title.description.as_deref(),
+            Some("<p>Darrow is a Red.</p>")
+        );
+    }
+
+    #[test]
     fn scan_book_forces_plugin_source() {
         let book = abi::ScanBook {
             account_id: "a".into(),
@@ -301,6 +347,29 @@ mod tests {
             new.categories.as_deref(),
             Some("Science Fiction & Fantasy > Fantasy")
         );
+    }
+
+    /// A scan record's terms and access reach the scanned title; a store
+    /// that says neither records an available purchase.
+    #[test]
+    fn a_scanned_title_carries_its_terms_and_access() {
+        use bookclerk_resolve::{Entitlement, HoldingAccess};
+        for (entitlement, stored) in [
+            (abi::ScanEntitlement::Unspecified, Entitlement::Purchase),
+            (abi::ScanEntitlement::Purchase, Entitlement::Purchase),
+            (abi::ScanEntitlement::Membership, Entitlement::Plus),
+            (abi::ScanEntitlement::Loan, Entitlement::Loan),
+            (abi::ScanEntitlement::Free, Entitlement::Free),
+        ] {
+            assert_eq!(scan_entitlement(entitlement), stored);
+        }
+        for (access, stored) in [
+            (abi::HoldingAccess::Unspecified, HoldingAccess::Available),
+            (abi::HoldingAccess::Available, HoldingAccess::Available),
+            (abi::HoldingAccess::Ended, HoldingAccess::Ended),
+        ] {
+            assert_eq!(scan_access(access), stored);
+        }
     }
 
     /// A scan record's explicit flag reaches the scanned title.

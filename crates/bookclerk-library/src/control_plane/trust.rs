@@ -1144,18 +1144,24 @@ pub async fn plan_acquire(
 ///   is one the pinned plan keeps.
 /// * `editions` - Edition ids (`editions.id`); blanks and repeats are
 ///   skipped.
+/// * `use_for` - What the titles are for: a download needs a holding the
+///   store still lets its account download; work on a stored copy (a
+///   convert) takes any holding, preferring one that can download.
 ///
 /// # Returns
 ///
 /// One title per edition, named by its account holding (`holdings.id`,
 /// which an acquire job's title accepts), in the order the editions were
-/// given.
+/// given. For a download, an edition the store no longer lets any allowed
+/// account download is left out when another edition is picked.
 ///
 /// # Errors
 ///
 /// - [`LibraryError::Invalid`] when every edition id given is blank, the
 ///   pinned instance id does not parse, or an edition has no title in the
-///   library (or none in `account` or on the pinned plugin).
+///   library (or none in `account` or on the pinned plugin), or, for a
+///   download, when the store ended every allowed account's access to
+///   every edition given.
 /// - [`LibraryError::Forbidden`] when an edition's titles are all in
 ///   accounts the requester may not acquire for.
 /// - [`LibraryError::Orm`] when a read fails.
@@ -1165,6 +1171,7 @@ pub async fn acquire_titles_of_editions(
     account: Option<&str>,
     plugin_instance_id: Option<&str>,
     editions: &[String],
+    use_for: TitleUse,
 ) -> Result<Vec<String>> {
     let account = named_account(account)?;
     // An unknown pin is refused by the plan (or at run time), as for titles;
@@ -1204,6 +1211,9 @@ pub async fn acquire_titles_of_editions(
         None => None,
     };
     let mut out = Vec::with_capacity(editions.len());
+    // Editions skipped for a download because the store ended every allowed
+    // account's access; refused only when nothing else is left.
+    let mut ended = Vec::new();
     for edition in editions {
         let titles = store.held_titles_of_edition(edition).await?;
         if titles.is_empty() {
@@ -1230,19 +1240,55 @@ pub async fn acquire_titles_of_editions(
                 "edition {edition} has no title in that account or on the pinned plugin"
             )));
         }
-        let allowed = titles.iter().find(|title| {
-            owned.as_ref().is_none_or(|owned| {
-                owned.contains(&(title.plugin_key.clone(), title.account_id.clone()))
+        let allowed: Vec<&AcquireTitle> = titles
+            .iter()
+            .filter(|title| {
+                owned.as_ref().is_none_or(|owned| {
+                    owned.contains(&(title.plugin_key.clone(), title.account_id.clone()))
+                })
             })
-        });
-        let Some(title) = allowed else {
+            .collect();
+        if allowed.is_empty() {
             return Err(LibraryError::Forbidden(
                 "that edition is not in a store account linked to this user".into(),
             ));
+        }
+        // A holding whose store ended the account's access (a membership
+        // title that left the catalog) stays in the library but cannot be
+        // downloaded; another account's holding of the edition still can.
+        // Work on a stored copy needs no store access.
+        let fallback = match use_for {
+            TitleUse::StoredCopy => allowed.first(),
+            TitleUse::Download => None,
         };
-        out.push(title.holding_id.clone());
+        match allowed
+            .iter()
+            .find(|title| title.downloadable())
+            .or(fallback)
+        {
+            Some(title) => out.push(title.holding_id.clone()),
+            None => ended.push(edition),
+        }
+    }
+    if out.is_empty() && !ended.is_empty() {
+        return Err(LibraryError::Invalid(format!(
+            "no longer included: the store keeps edition {} listed but does not \
+             let any of its accounts download it",
+            ended.join(", ")
+        )));
     }
     Ok(out)
+}
+
+/// What [`acquire_titles_of_editions`] picks titles for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleUse {
+    /// Downloading from the store: only a holding the store still lets its
+    /// account download.
+    Download,
+    /// Work on a copy the library already stored (a convert): any holding,
+    /// preferring one that can download.
+    StoredCopy,
 }
 
 /// `None` when `requester` may act on every account (operator authority,

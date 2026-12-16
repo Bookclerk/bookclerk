@@ -220,6 +220,7 @@ pub async fn enrich_books_from_metadata(
                             identifiers: vec![isbn_identifier(isbn)],
                             marketplace: None,
                             limit: Some(1),
+                            credential: Default::default(),
                         })
                         .await;
                     let matched = answer
@@ -241,6 +242,7 @@ pub async fn enrich_books_from_metadata(
                             language: None,
                             marketplace: None,
                             limit: Some(SEARCH_LIMIT),
+                            credential: Default::default(),
                         })
                         .await;
                     let matched = first_title_match(&answer, &book.title, gaps);

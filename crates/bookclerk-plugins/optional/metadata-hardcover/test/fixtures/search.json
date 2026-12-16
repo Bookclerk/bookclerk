@@ -1,0 +1,61 @@
+{
+  "data": {
+    "search": {
+      "results": {
+        "found": 3,
+        "hits": [
+          {
+            "document": {
+              "id": "427578",
+              "title": "Project Hail Mary",
+              "slug": "project-hail-mary",
+              "description": "A lone astronaut.",
+              "release_year": 2021,
+              "rating": 4.5,
+              "ratings_count": 18234,
+              "image": {
+                "url": "https://assets.hardcover.app/books/427578/cover.jpg"
+              },
+              "author_names": ["Andy Weir"],
+              "contributions": [
+                {
+                  "author": {
+                    "id": 204214,
+                    "name": "Andy Weir"
+                  },
+                  "contribution": null
+                }
+              ],
+              "isbns": ["9780593135204", "9780593395561"],
+              "genres": ["Science fiction", "Fiction"],
+              "featured_series": null,
+              "has_audiobook": true
+            }
+          },
+          {
+            "document": {
+              "id": "999",
+              "title": "The Martian",
+              "author_names": ["Andy Weir"]
+            }
+          },
+          {
+            "document": {
+              "id": "1000",
+              "title": "Project Hail Mary: A Study Guide",
+              "author_names": ["Somebody"],
+              "featured_series": {
+                "position": 2,
+                "details": "2",
+                "series": {
+                  "id": 55,
+                  "name": "Study Guides"
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

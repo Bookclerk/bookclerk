@@ -569,7 +569,7 @@ async fn an_invite_joins_and_starts_at_once_and_a_closed_library_refuses() {
     let logs = super::super::tests::Captured::default();
     let subscriber = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::new(
-            "info,bookclerk_node_client=debug,bookclerkd::node_api=debug,bookclerkd::library_link=debug,tungstenite=debug",
+            "info,bookclerk_node_client=debug,bookclerkd_node::node_api=debug,bookclerkd_link::library_link=debug,tungstenite=debug",
         ))
         .with_ansi(false)
         .with_writer(logs.clone())

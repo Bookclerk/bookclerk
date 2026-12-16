@@ -270,6 +270,9 @@ export function scanBook(book: LibraryBook, accountId: string, marketplace: stri
     abridgement: abridgementFromFlag(typeof abridged === "boolean" ? abridged : undefined),
     genres: flatGenres(row["genres"]),
     explicitness: "unknown",
+    // Bought titles: the account keeps them and can always download them.
+    entitlement: "purchase",
+    access: "available",
   };
   const publisher = row["publisher"];
   if (typeof publisher === "string") out.publisher = publisher;
