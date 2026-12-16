@@ -363,6 +363,8 @@ pub struct ExternalSource {
     related_listing: bool,
     /// Declared `CatalogCapabilities.feeds` from `describe()`.
     feeds: bool,
+    /// Declared `CatalogCapabilities.personalReads` / `personalWrites`.
+    personal_state: bookclerk_source::PersonalStateSupport,
     /// Declared `[acquire]` download pace from the manifest.
     acquire_pace: bookclerk_library::pacing::AcquirePace,
     /// Scoped data directory for this plugin only.
@@ -666,6 +668,10 @@ impl ExternalSource {
         let contributor_listing = describe.catalog.contributor_listing;
         let related_listing = describe.catalog.related_listing;
         let feeds = describe.catalog.feeds;
+        let personal_state = bookclerk_source::PersonalStateSupport {
+            reads: describe.catalog.personal_reads.clone(),
+            writes: describe.catalog.personal_writes.clone(),
+        };
         let acquire_pace = plugin.manifest.acquire.as_ref().map_or_else(
             bookclerk_library::pacing::AcquirePace::default,
             |declared| {
@@ -696,6 +702,7 @@ impl ExternalSource {
             contributor_listing,
             related_listing,
             feeds,
+            personal_state,
             acquire_pace,
             plugin_data_dir,
             source_config,
@@ -1366,6 +1373,144 @@ impl ContentSource for ExternalSource {
                 .collect(),
             next_cursor: page.next_cursor.filter(|cursor| !cursor.is_empty()),
         }))
+    }
+
+    fn personal_state_support(&self) -> bookclerk_source::PersonalStateSupport {
+        self.personal_state.clone()
+    }
+
+    async fn read_personal_state(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        query: &bookclerk_source::PersonalStateQuery,
+    ) -> bookclerk_source::Result<Option<bookclerk_plugin_abi::ReadPersonalStateResult>> {
+        let reads = &self.personal_state.reads;
+        if !(reads.position || reads.finished || reads.ratings || reads.review) {
+            return Ok(None);
+        }
+        if query.product_ids.len() > bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH {
+            return Err(bookclerk_source::SourceError::api(format!(
+                "personal state is read for at most {} titles at once",
+                bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH
+            )));
+        }
+        let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
+            return Ok(None);
+        };
+        let sent_credentials = credentials.clone();
+        let params = bookclerk_plugin_sdk::ReadPersonalStateParams {
+            account_id: account_id.to_string(),
+            credential: bookclerk_plugin_sdk::AccountCredential {
+                account_id: account_id.to_string(),
+                credentials,
+                refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
+            },
+            product_ids: query.product_ids.clone(),
+            sync_token: query.sync_token.clone(),
+            cursor: query.cursor.clone(),
+            fields: query.fields.clone(),
+        };
+        let mut result = match self
+            .session
+            .storefront(move |src| async move { src.read_personal_state(params).await })
+            .await
+        {
+            Ok(result) => result,
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
+                return Err(self.ask_keeper_to_refresh(scope, account_id).await);
+            }
+            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+        };
+        bookclerk_plugin_abi::validate_read_personal_state(
+            &result,
+            &query.product_ids,
+            &query.cursor,
+        )
+        .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        if let Some(refreshed) = result.refreshed_credentials.take() {
+            if !sent_credentials.is_empty() && !refreshed.is_empty() {
+                self.keep_refreshed(Some(scope), account_id, &sent_credentials, refreshed)
+                    .await?;
+            }
+        }
+        Ok(Some(result))
+    }
+
+    async fn write_personal_state(
+        &self,
+        scope: &SourceScope,
+        account_id: &str,
+        changes: &[bookclerk_plugin_abi::PersonalStateChange],
+    ) -> bookclerk_source::Result<Vec<bookclerk_plugin_abi::PersonalWriteOutcome>> {
+        let writes = &self.personal_state.writes;
+        // Only declared fields cross; a change left with none is dropped.
+        let changes: Vec<_> = changes
+            .iter()
+            .cloned()
+            .map(|mut change| {
+                change.fields.position &= writes.position;
+                change.fields.finished &= writes.finished;
+                change.fields.ratings &= writes.ratings;
+                change.fields.review &= writes.review;
+                change
+            })
+            .filter(|change| {
+                let f = &change.fields;
+                f.position || f.finished || f.ratings || f.review
+            })
+            .collect();
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        if changes.len() > bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH {
+            return Err(bookclerk_source::SourceError::api(format!(
+                "personal state is written for at most {} titles at once",
+                bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH
+            )));
+        }
+        let Some(credentials) = self.account_credential_bytes(scope, account_id).await? else {
+            return Err(bookclerk_source::SourceError::Auth(format!(
+                "account `{account_id}` has no stored sign-in"
+            )));
+        };
+        let sent_credentials = credentials.clone();
+        let sent: Vec<String> = changes.iter().map(|c| c.entry.product_id.clone()).collect();
+        let params = bookclerk_plugin_sdk::WritePersonalStateParams {
+            account_id: account_id.to_string(),
+            credential: bookclerk_plugin_sdk::AccountCredential {
+                account_id: account_id.to_string(),
+                credentials,
+                refresh_kept_elsewhere: self.refresh_kept_elsewhere(scope, account_id).await?,
+            },
+            changes,
+        };
+        let mut result = match self
+            .session
+            .storefront(move |src| async move { src.write_personal_state(params).await })
+            .await
+        {
+            Ok(result) => result,
+            Err(crate::PluginError::RateLimited { retry_after, .. }) => {
+                return Err(bookclerk_source::SourceError::RateLimited(retry_after));
+            }
+            Err(crate::PluginError::RefreshKeptElsewhere(_)) => {
+                return Err(self.ask_keeper_to_refresh(scope, account_id).await);
+            }
+            Err(err) => return Err(bookclerk_source::SourceError::api(err.to_string())),
+        };
+        bookclerk_plugin_abi::validate_write_personal_state(&result, &sent)
+            .map_err(|err| bookclerk_source::SourceError::api(err.to_string()))?;
+        if let Some(refreshed) = result.refreshed_credentials.take() {
+            if !sent_credentials.is_empty() && !refreshed.is_empty() {
+                self.keep_refreshed(Some(scope), account_id, &sent_credentials, refreshed)
+                    .await?;
+            }
+        }
+        Ok(result.outcomes)
     }
 
     async fn quality_offers(

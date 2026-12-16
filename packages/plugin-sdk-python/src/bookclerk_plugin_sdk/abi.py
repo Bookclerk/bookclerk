@@ -159,6 +159,12 @@ can hide explicit editions; `unknown` and `clean` editions stay visible.
 FeedKind = Literal["unspecified", "bestseller", "deals", "editorial", "award"]
 """What kind of list a feed is, so the host can word and place its shelf."""
 
+FinishedState = Literal["unknown", "unfinished", "finished"]
+"""Whether the account holder marked a title finished on the store."""
+
+PersonalWriteStatus = Literal["unknown", "applied", "refused", "failed"]
+"""What happened to one change of `ContentSource.writePersonalState`."""
+
 OfferedCodec = Literal[
     "unknown",
     "aac",
@@ -3547,6 +3553,35 @@ class ContentSource(Protocol):
         """
         ...
 
+    async def read_personal_state(self, params: ReadPersonalStateParams) -> ReadPersonalStateReply:
+        """One account holder's own state on the store for some titles: listening
+        position, finished flag, ratings and review. Asked only of a store that
+        declares `CatalogCapabilities.personalReads`; the SDK default answers
+        `unsupported`. It must not download, license or change anything.
+
+        Args:
+            params: Account, credential, titles or delta token.
+
+        Returns:
+            ``ReadPersonalStateReply``
+        """
+        ...
+
+    async def write_personal_state(self, params: WritePersonalStateParams) -> WritePersonalStateReply:
+        """Save one account holder's own state on the store: the host sends only
+        fields it merged as newer than the store's (`docs/adr/store-personal-state.md`).
+        Asked only of a store that declares `CatalogCapabilities.personalWrites`,
+        and only for the fields declared there; the SDK default answers
+        `unsupported`.
+
+        Args:
+            params: Account, credential, changes.
+
+        Returns:
+            ``WritePersonalStateReply``
+        """
+        ...
+
 
 class RemoteLibrary(Protocol):
     """`remoteLibrary` entrypoint: long-running remote-library lifecycle (start /
@@ -4058,6 +4093,11 @@ class CatalogCapabilities(TypedDict):
         feeds: True when `listFeeds` and `readFeed` answer: the store offers ranked
             lists of books (bestsellers, deals, editors' picks) that the host shows as
             Discover shelves. The host asks only stores that declare it.
+        personalReads: The parts of a patron's own state on this store (listening
+            position, finished flag, ratings, review) that `readPersonalState` answers.
+            All false (the default) means the host never asks.
+        personalWrites: The parts of a patron's own state `writePersonalState` saves on
+            the store. All false (the default) means the host never sends changes.
     """
 
     detailByIsbn: bool
@@ -4069,6 +4109,8 @@ class CatalogCapabilities(TypedDict):
     contributorListing: bool
     relatedListing: bool
     feeds: bool
+    personalReads: PersonalFields
+    personalWrites: PersonalFields
 
 
 class Brand(TypedDict):
@@ -5687,6 +5729,249 @@ FeedPageReply = Union[
     FeedPageReplyErr,
 ]
 """Result union of `readFeed`."""
+
+
+class PersonalFields(TypedDict):
+    """Which parts of an account holder's own state a call or capability covers.
+
+    Attributes:
+        position: Listening position and runtime.
+        finished: Finished flag.
+        ratings: Overall, performance and story star ratings.
+        review: Review title and text.
+    """
+
+    position: bool
+    finished: bool
+    ratings: bool
+    review: bool
+
+
+class ReadPersonalStateParams(TypedDict):
+    """Params of `ContentSource.readPersonalState`.
+
+    Attributes:
+        accountId: Account whose holder's state is read; always one of the plugin's
+            connected accounts.
+        credential: Host-loaded credential blob for `accountId`.
+        productIds: Store product ids, as the account's scan listed them; at most
+            `maxPersonalStateBatch`. Empty asks for every title whose state changed
+            since `syncToken` (all titles with any state when `syncToken` is empty).
+        syncToken: Opaque token from the previous reply's `syncToken`; empty for a full
+            read. Ignored when `productIds` is not empty.
+        cursor: Opaque position from the previous reply's `nextCursor`; empty on the
+            first page. At most `maxScanCursorBytes`.
+        fields: The fields the host wants; the guest may leave the rest unknown.
+    """
+
+    accountId: str
+    credential: AccountCredential
+    productIds: list[str]
+    syncToken: str
+    cursor: str
+    fields: PersonalFields
+
+
+class PersonalStateEntry(TypedDict):
+    """One title's own state for the account holder on the store. Every change
+    time is unix milliseconds (UTC) when the store said when the value last
+    changed, and 0 when it did not (the host then treats a changed value as
+    changed when it read it).
+
+    Attributes:
+        productId: Store product id, as the account's scan listed it.
+        positionMs: Listening position in milliseconds from the start; 0 with
+            `positionChangedAtUnixMs` 0 means unknown. Omitted when absent (wire zero
+            value).
+        positionChangedAtUnixMs: When the position last changed. Omitted when absent
+            (wire zero value).
+        runtimeMs: The recording's runtime in milliseconds when known, so the host can
+            check the position belongs to the same timeline. Omitted when absent (wire
+            zero value).
+        finished: Finished flag.
+        finishedChangedAtUnixMs: When the finished flag last changed. Omitted when
+            absent (wire zero value).
+        ratingOverall: Overall rating, 1 to 5 whole stars; 0 means unrated. Omitted when
+            absent (wire zero value).
+        ratingPerformance: Performance (narration) rating, 1 to 5; 0 means unrated.
+            Omitted when absent (wire zero value).
+        ratingStory: Story rating, 1 to 5; 0 means unrated. Omitted when absent (wire
+            zero value).
+        ratingsChangedAtUnixMs: When any rating last changed. Omitted when absent (wire
+            zero value).
+        reviewTitle: Review headline; at most `maxReviewTitleBytes`. Plain text. Omitted
+            when absent (wire zero value).
+        reviewText: Review body; at most `maxReviewTextBytes`. Plain text, never HTML.
+            Omitted when absent (wire zero value).
+        reviewChangedAtUnixMs: When the review last changed. Omitted when absent (wire
+            zero value).
+    """
+
+    productId: str
+    positionMs: NotRequired[int]
+    positionChangedAtUnixMs: NotRequired[int]
+    runtimeMs: NotRequired[int]
+    finished: FinishedState
+    finishedChangedAtUnixMs: NotRequired[int]
+    ratingOverall: NotRequired[int]
+    ratingPerformance: NotRequired[int]
+    ratingStory: NotRequired[int]
+    ratingsChangedAtUnixMs: NotRequired[int]
+    reviewTitle: NotRequired[str]
+    reviewText: NotRequired[str]
+    reviewChangedAtUnixMs: NotRequired[int]
+
+
+class ReadPersonalStateResult(TypedDict):
+    """Success payload of `ContentSource.readPersonalState`.
+
+    Attributes:
+        entries: One entry per title with state; at most `maxPersonalStateBatch`. A
+            title asked for by id with no state on the store may be left out.
+        nextCursor: Opaque cursor for the next page; empty on the last page. At most
+            `maxScanCursorBytes`.
+        syncToken: Opaque token for the next delta read, returned on the last page of a
+            delta or full read; empty when the store has none. At most
+            `maxScanCursorBytes`.
+        refreshedCredentials: New credentials when the guest refreshed the sign-in
+            during the call; empty otherwise. At most `maxRefreshedCredentialBytes`.
+            Omitted when absent (wire zero value).
+    """
+
+    entries: list[PersonalStateEntry]
+    nextCursor: str
+    syncToken: str
+    refreshedCredentials: NotRequired[bytes]
+
+
+class ReadPersonalStateReplyOk(TypedDict):
+    """``ReadPersonalStateReply`` member ``ok``.
+
+    Success: entries and paging.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: entries and paging.
+    """
+
+    kind: Literal["ok"]
+    value: ReadPersonalStateResult
+
+
+class ReadPersonalStateReplyErr(TypedDict):
+    """``ReadPersonalStateReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+ReadPersonalStateReply = Union[
+    ReadPersonalStateReplyOk,
+    ReadPersonalStateReplyErr,
+]
+"""Result union of `ContentSource.readPersonalState`."""
+
+
+class PersonalStateChange(TypedDict):
+    """One title's change in `ContentSource.writePersonalState`.
+
+    Attributes:
+        fields: The fields to save; the others in `entry` are ignored. Only fields the
+            store declares in `CatalogCapabilities.personalWrites`.
+        entry: The values to save; `entry.productId` names the title. A rating of 0
+            clears that rating; an empty review clears the review.
+    """
+
+    fields: PersonalFields
+    entry: PersonalStateEntry
+
+
+class WritePersonalStateParams(TypedDict):
+    """Params of `ContentSource.writePersonalState`.
+
+    Attributes:
+        accountId: Account whose holder's state is saved.
+        credential: Host-loaded credential blob for `accountId`.
+        changes: The changes; at most `maxPersonalStateBatch`, one per product id.
+    """
+
+    accountId: str
+    credential: AccountCredential
+    changes: list[PersonalStateChange]
+
+
+class PersonalWriteOutcome(TypedDict):
+    """The outcome of one change of `ContentSource.writePersonalState`.
+
+    Attributes:
+        productId: Store product id of the change.
+        status: What happened.
+        code: `PluginErrorCode` wire string when refused or failed; empty when applied.
+            Omitted when absent (wire zero value).
+        message: Human-readable reason; never a credential or the review text. Omitted
+            when absent (wire zero value).
+    """
+
+    productId: str
+    status: PersonalWriteStatus
+    code: NotRequired[str]
+    message: NotRequired[str]
+
+
+class WritePersonalStateResult(TypedDict):
+    """Success payload of `ContentSource.writePersonalState`.
+
+    Attributes:
+        outcomes: One outcome per change, in any order; a change left out is `unknown`.
+        refreshedCredentials: New credentials when the guest refreshed the sign-in
+            during the call; empty otherwise. At most `maxRefreshedCredentialBytes`.
+            Omitted when absent (wire zero value).
+    """
+
+    outcomes: list[PersonalWriteOutcome]
+    refreshedCredentials: NotRequired[bytes]
+
+
+class WritePersonalStateReplyOk(TypedDict):
+    """``WritePersonalStateReply`` member ``ok``.
+
+    Success: per-change outcomes.
+
+    Attributes:
+        kind: Always ``"ok"``.
+        value: Success: per-change outcomes.
+    """
+
+    kind: Literal["ok"]
+    value: WritePersonalStateResult
+
+
+class WritePersonalStateReplyErr(TypedDict):
+    """``WritePersonalStateReply`` member ``err``.
+
+    Typed failure; `code` is a `PluginErrorCode` wire string.
+
+    Attributes:
+        kind: Always ``"err"``.
+        value: Typed failure; `code` is a `PluginErrorCode` wire string.
+    """
+
+    kind: Literal["err"]
+    value: PluginError
+
+
+WritePersonalStateReply = Union[
+    WritePersonalStateReplyOk,
+    WritePersonalStateReplyErr,
+]
+"""Result union of `ContentSource.writePersonalState`."""
 
 
 class PurchaseHint(TypedDict):
@@ -11324,6 +11609,8 @@ __all__ = [
     "Abridgement",
     "Explicitness",
     "FeedKind",
+    "FinishedState",
+    "PersonalWriteStatus",
     "OfferedCodec",
     "OfferedAacProfile",
     "InvocationPurpose",
@@ -11620,6 +11907,20 @@ __all__ = [
     "FeedPageReplyOk",
     "FeedPageReplyErr",
     "FeedPageReply",
+    "PersonalFields",
+    "ReadPersonalStateParams",
+    "PersonalStateEntry",
+    "ReadPersonalStateResult",
+    "ReadPersonalStateReplyOk",
+    "ReadPersonalStateReplyErr",
+    "ReadPersonalStateReply",
+    "PersonalStateChange",
+    "WritePersonalStateParams",
+    "PersonalWriteOutcome",
+    "WritePersonalStateResult",
+    "WritePersonalStateReplyOk",
+    "WritePersonalStateReplyErr",
+    "WritePersonalStateReply",
     "PurchaseHint",
     "PurchaseHintResult",
     "PricedRecord",

@@ -32,33 +32,36 @@ use crate::generated::{
     read_metadata_records_reply, read_metadata_search_params, read_plugin_event,
     read_publish_reply, read_purchase_hint_params, read_purchase_hint_reply,
     read_purchase_hints_params, read_purchase_hints_reply, read_quality_offers_params,
-    read_quality_offers_reply, read_read_feed_params, read_refresh_credentials_params,
-    read_refresh_credentials_reply, read_revoke_account_params, read_scan_library_params,
-    read_scan_params, read_scan_reply, read_search_catalog_params, read_sign_in_request,
-    read_sign_in_response_reply, read_source_accounts_reply, read_sync_listening_reply,
-    write_authenticate_user_params, write_brand, write_catalog_detail_params,
-    write_catalog_detail_reply, write_catalog_hits_reply, write_cli_invoke_params,
-    write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply, write_config_option,
-    write_database_adapter_config, write_diagnose_reply, write_download_results_reply,
-    write_entity_listing_reply, write_event_poll_reply, write_expand_candidates_params,
-    write_external_user_reply, write_feed_list_reply, write_feed_page_reply,
-    write_fetch_title_params, write_invocation, write_list_contributor_params,
-    write_list_deals_params, write_list_series_params, write_login_complete_params,
-    write_login_params, write_login_reply, write_login_start_reply, write_media_download_params,
-    write_metadata_chapters_params, write_metadata_chapters_reply, write_metadata_editions_params,
-    write_metadata_editions_reply, write_metadata_lookup_params, write_metadata_passages_params,
-    write_metadata_passages_reply, write_metadata_records_reply, write_metadata_search_params,
-    write_plugin_event, write_publish_reply, write_purchase_hint_params, write_purchase_hint_reply,
-    write_purchase_hints_params, write_purchase_hints_reply, write_quality_offers_params,
-    write_quality_offers_reply, write_read_feed_params, write_refresh_credentials_params,
-    write_refresh_credentials_reply, write_revoke_account_params, write_scan_library_params,
-    write_scan_params, write_scan_reply, write_search_catalog_params, write_sign_in_request,
-    write_sign_in_response_reply, write_source_accounts_reply, write_sync_listening_reply,
-    CatalogDetail, CatalogHits, DiagnoseResult, DownloadResult, DownloadResults, EventPollResult,
-    Invocation, MediaDownloadParams, MetadataChapters, MetadataChaptersParams, MetadataEditions,
-    MetadataEditionsParams, MetadataLookupParams, MetadataPassages, MetadataPassagesParams,
-    MetadataRecord, MetadataRecords, MetadataSearchParams, PluginEvent, PublishOk,
-    PurchaseHintResult, PurchaseHintsResult, SourceAccounts, SyncListeningResult,
+    read_quality_offers_reply, read_read_feed_params, read_read_personal_state_params,
+    read_refresh_credentials_params, read_refresh_credentials_reply, read_revoke_account_params,
+    read_scan_library_params, read_scan_params, read_scan_reply, read_search_catalog_params,
+    read_sign_in_request, read_sign_in_response_reply, read_source_accounts_reply,
+    read_sync_listening_reply, read_write_personal_state_params, write_authenticate_user_params,
+    write_brand, write_catalog_detail_params, write_catalog_detail_reply, write_catalog_hits_reply,
+    write_cli_invoke_params, write_cli_invoke_reply, write_cli_schema, write_cli_schema_reply,
+    write_config_option, write_database_adapter_config, write_diagnose_reply,
+    write_download_results_reply, write_entity_listing_reply, write_event_poll_reply,
+    write_expand_candidates_params, write_external_user_reply, write_feed_list_reply,
+    write_feed_page_reply, write_fetch_title_params, write_invocation,
+    write_list_contributor_params, write_list_deals_params, write_list_series_params,
+    write_login_complete_params, write_login_params, write_login_reply, write_login_start_reply,
+    write_media_download_params, write_metadata_chapters_params, write_metadata_chapters_reply,
+    write_metadata_editions_params, write_metadata_editions_reply, write_metadata_lookup_params,
+    write_metadata_passages_params, write_metadata_passages_reply, write_metadata_records_reply,
+    write_metadata_search_params, write_plugin_event, write_publish_reply,
+    write_purchase_hint_params, write_purchase_hint_reply, write_purchase_hints_params,
+    write_purchase_hints_reply, write_quality_offers_params, write_quality_offers_reply,
+    write_read_feed_params, write_read_personal_state_params, write_read_personal_state_reply,
+    write_refresh_credentials_params, write_refresh_credentials_reply, write_revoke_account_params,
+    write_scan_library_params, write_scan_params, write_scan_reply, write_search_catalog_params,
+    write_sign_in_request, write_sign_in_response_reply, write_source_accounts_reply,
+    write_sync_listening_reply, write_write_personal_state_params,
+    write_write_personal_state_reply, CatalogDetail, CatalogHits, DiagnoseResult, DownloadResult,
+    DownloadResults, EventPollResult, Invocation, MediaDownloadParams, MetadataChapters,
+    MetadataChaptersParams, MetadataEditions, MetadataEditionsParams, MetadataLookupParams,
+    MetadataPassages, MetadataPassagesParams, MetadataRecord, MetadataRecords,
+    MetadataSearchParams, PluginEvent, PublishOk, PurchaseHintResult, PurchaseHintsResult,
+    SourceAccounts, SyncListeningResult,
 };
 #[cfg(feature = "host")]
 use crate::host_roles::HostAdapterDatabaseSession;
@@ -109,10 +112,11 @@ use crate::{
     FetchTitleParams, ListContributorParams, ListDealsParams, ListSeriesParams, ListeningProgress,
     LoginCompleteParams, LoginParams, LoginResult, LoginStartResult, PlainFetch, PluginError,
     PluginMigration, PluginMigrationOp, PurchaseHint, PurchaseHintParams, PurchaseHintsParams,
-    QualityOffersParams, QualityOffersResult, ReadFeedParams, RefreshCredentialsParams,
-    RefreshCredentialsResult, Result, RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams,
-    SearchCatalogParams, SignInRequest, SignInResponse, SourceAccount,
-    MAX_PLUGIN_MIGRATION_ID_BYTES,
+    QualityOffersParams, QualityOffersResult, ReadFeedParams, ReadPersonalStateParams,
+    ReadPersonalStateResult, RefreshCredentialsParams, RefreshCredentialsResult, Result,
+    RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
+    SignInRequest, SignInResponse, SourceAccount, WritePersonalStateParams,
+    WritePersonalStateResult, MAX_PLUGIN_MIGRATION_ID_BYTES,
 };
 
 use crate::generated::RoundTripFailure;
@@ -3197,6 +3201,26 @@ impl content_source_capnp::Server for ContentSourceServer {
         write_feed_page_reply(results.get().init_result(), &outcome)
     }
 
+    async fn read_personal_state(
+        self: Rc<Self>,
+        params: content_source_capnp::ReadPersonalStateParams,
+        mut results: content_source_capnp::ReadPersonalStateResults,
+    ) -> capnp::Result<()> {
+        let params = read_read_personal_state_params(params.get()?.get_params()?)?;
+        let outcome = self.inner.read_personal_state(params).await;
+        write_read_personal_state_reply(results.get().init_result(), &outcome)
+    }
+
+    async fn write_personal_state(
+        self: Rc<Self>,
+        params: content_source_capnp::WritePersonalStateParams,
+        mut results: content_source_capnp::WritePersonalStateResults,
+    ) -> capnp::Result<()> {
+        let params = read_write_personal_state_params(params.get()?.get_params()?)?;
+        let outcome = self.inner.write_personal_state(params).await;
+        write_write_personal_state_reply(results.get().init_result(), &outcome)
+    }
+
     async fn quality_offers(
         self: Rc<Self>,
         params: content_source_capnp::QualityOffersParams,
@@ -5240,6 +5264,71 @@ fn decode_feed_list_reply(
     }
 }
 
+/// Refuses a personal-state reply list longer than
+/// [`crate::MAX_PERSONAL_STATE_BATCH`] before any element is read.
+///
+/// # Errors
+///
+/// Returns `LimitExceeded` naming `method` and `count`.
+fn check_personal_state_count(method: &str, count: u32) -> Result<()> {
+    if usize::try_from(count).map_or(true, |n| n > crate::MAX_PERSONAL_STATE_BATCH) {
+        return Err(PluginError::new(
+            crate::PluginErrorCode::LimitExceeded,
+            format!(
+                "{method} sent {count} items; at most {} are allowed",
+                crate::MAX_PERSONAL_STATE_BATCH
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Decodes a `readPersonalState` reply, counting the entries before reading
+/// them so a guest cannot make the host decode an unbounded list.
+///
+/// # Errors
+///
+/// Returns `LimitExceeded` for more than [`crate::MAX_PERSONAL_STATE_BATCH`]
+/// entries, the guest's own error, or `unavailable` for a malformed message.
+fn decode_read_personal_state_reply(
+    reply: crate::plugin_capnp::read_personal_state_reply::Reader<'_>,
+) -> Result<ReadPersonalStateResult> {
+    match reply.which().map_err(from_capnp)? {
+        crate::plugin_capnp::read_personal_state_reply::Ok(ok) => {
+            let ok = ok.map_err(from_capnp)?;
+            let entries = ok.get_entries().map_err(from_capnp)?;
+            check_personal_state_count("readPersonalState", entries.len())?;
+            crate::read_read_personal_state_result(ok).map_err(from_capnp)
+        }
+        crate::plugin_capnp::read_personal_state_reply::Err(err) => {
+            Err(read_error(err.map_err(from_capnp)?))
+        }
+    }
+}
+
+/// Decodes a `writePersonalState` reply, counting the outcomes first, as
+/// [`decode_read_personal_state_reply`] does.
+///
+/// # Errors
+///
+/// Returns `LimitExceeded` for more than [`crate::MAX_PERSONAL_STATE_BATCH`]
+/// outcomes, the guest's own error, or `unavailable` for a malformed message.
+fn decode_write_personal_state_reply(
+    reply: crate::plugin_capnp::write_personal_state_reply::Reader<'_>,
+) -> Result<WritePersonalStateResult> {
+    match reply.which().map_err(from_capnp)? {
+        crate::plugin_capnp::write_personal_state_reply::Ok(ok) => {
+            let ok = ok.map_err(from_capnp)?;
+            let outcomes = ok.get_outcomes().map_err(from_capnp)?;
+            check_personal_state_count("writePersonalState", outcomes.len())?;
+            crate::read_write_personal_state_result(ok).map_err(from_capnp)
+        }
+        crate::plugin_capnp::write_personal_state_reply::Err(err) => {
+            Err(read_error(err.map_err(from_capnp)?))
+        }
+    }
+}
+
 /// Decodes a `readFeed` reply, counting the entries before reading them.
 ///
 /// Each pointer is followed once, for the reason given on
@@ -5533,6 +5622,32 @@ impl ContentSource for ContentSourceClient {
             .await
             .map_err(|err| unimplemented_as("readFeed", err))?;
         decode_feed_page_reply(reply_result!(reply))
+    }
+    async fn read_personal_state(
+        &self,
+        params: ReadPersonalStateParams,
+    ) -> Result<ReadPersonalStateResult> {
+        let mut req = self.client.read_personal_state_request();
+        write_read_personal_state_params(req.get().init_params(), &params).map_err(from_capnp)?;
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| unimplemented_as("readPersonalState", err))?;
+        decode_read_personal_state_reply(reply_result!(reply))
+    }
+    async fn write_personal_state(
+        &self,
+        params: WritePersonalStateParams,
+    ) -> Result<WritePersonalStateResult> {
+        let mut req = self.client.write_personal_state_request();
+        write_write_personal_state_params(req.get().init_params(), &params).map_err(from_capnp)?;
+        let reply = req
+            .send()
+            .promise
+            .await
+            .map_err(|err| unimplemented_as("writePersonalState", err))?;
+        decode_write_personal_state_reply(reply_result!(reply))
     }
     async fn quality_offers(&self, params: QualityOffersParams) -> Result<QualityOffersResult> {
         let mut req = self.client.quality_offers_request();
@@ -7678,6 +7793,18 @@ mod tests {
                 contributor_listing: false,
                 related_listing: true,
                 feeds: true,
+                personal_reads: crate::PersonalFields {
+                    position: true,
+                    finished: true,
+                    ratings: true,
+                    review: false,
+                },
+                personal_writes: crate::PersonalFields {
+                    position: false,
+                    finished: true,
+                    ratings: true,
+                    review: true,
+                },
             },
             ..PluginDescribe::default()
         };

@@ -43,6 +43,43 @@ pub struct CredentialRefresh {
     /// is unknown here, so the keeper checks it on its next pass.
     pub valid_until_unix_ms: Option<u64>,
 }
+/// Which parts of an account holder's own state a store reads and writes
+/// (the guest's declared `CatalogCapabilities.personalReads` and
+/// `personalWrites`). See `docs/adr/store-personal-state.md`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonalStateSupport {
+    /// Fields `readPersonalState` answers.
+    pub reads: bookclerk_plugin_abi::PersonalFields,
+    /// Fields `writePersonalState` saves.
+    pub writes: bookclerk_plugin_abi::PersonalFields,
+}
+
+impl PersonalStateSupport {
+    /// Whether the store reads or writes any field at all.
+    #[must_use]
+    pub fn any(&self) -> bool {
+        let any = |f: &bookclerk_plugin_abi::PersonalFields| {
+            f.position || f.finished || f.ratings || f.review
+        };
+        any(&self.reads) || any(&self.writes)
+    }
+}
+
+/// One [`ContentSource::read_personal_state`] request.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PersonalStateQuery {
+    /// Store product ids to read, at most
+    /// [`bookclerk_plugin_abi::MAX_PERSONAL_STATE_BATCH`]; empty reads every
+    /// title that changed since `sync_token`.
+    pub product_ids: Vec<String>,
+    /// Token from the previous delta read; empty for a full read.
+    pub sync_token: String,
+    /// Cursor from the previous page; empty for the first page.
+    pub cursor: String,
+    /// The fields the host wants.
+    pub fields: bookclerk_plugin_abi::PersonalFields,
+}
+
 pub use options::DownloadOptions;
 pub use registry::SourceRegistry;
 pub use traits::{revoke_credentials_default, source_scope, ContentSource, PortalAuthMode};

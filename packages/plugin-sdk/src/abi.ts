@@ -39,6 +39,19 @@ export const MAX_SCAN_PAGE_BOOKS = 500 as const;
 export const MAX_SCAN_CURSOR_BYTES = 4096 as const;
 
 /**
+ * Maximum store product ids in one `ContentSource.readPersonalState` call,
+ * changes in one `writePersonalState` call, and entries or outcomes in one
+ * reply to either.
+ */
+export const MAX_PERSONAL_STATE_BATCH = 50 as const;
+
+/** Maximum bytes of a patron's review title (`PersonalStateEntry.reviewTitle`). */
+export const MAX_REVIEW_TITLE_BYTES = 256 as const;
+
+/** Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`). */
+export const MAX_REVIEW_TEXT_BYTES = 8192 as const;
+
+/**
  * Maximum bytes of refreshed credentials a storefront hands back
  * (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
  * `QualityOffersResult.refreshedCredentials`,
@@ -834,6 +847,26 @@ export const FEED_KINDS = ["unspecified", "bestseller", "deals", "editorial", "a
 
 /** Union of `FEED_KINDS` wire names. */
 export type FeedKind = (typeof FEED_KINDS)[number];
+
+/**
+ * Whether the account holder marked a title finished on the store.
+ *
+ * Ordinal-ordered `FinishedState` wire names (index = Cap'n Proto ordinal).
+ */
+export const FINISHED_STATES = ["unknown", "unfinished", "finished"] as const;
+
+/** Union of `FINISHED_STATES` wire names. */
+export type FinishedState = (typeof FINISHED_STATES)[number];
+
+/**
+ * What happened to one change of `ContentSource.writePersonalState`.
+ *
+ * Ordinal-ordered `PersonalWriteStatus` wire names (index = Cap'n Proto ordinal).
+ */
+export const PERSONAL_WRITE_STATUSS = ["unknown", "applied", "refused", "failed"] as const;
+
+/** Union of `PERSONAL_WRITE_STATUSS` wire names. */
+export type PersonalWriteStatus = (typeof PERSONAL_WRITE_STATUSS)[number];
 
 /**
  * Audio codec of a stream a store offers (`QualityOffer.codec`). Spelled as

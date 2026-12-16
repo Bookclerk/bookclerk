@@ -38,6 +38,18 @@ MAX_SCAN_PAGE_BOOKS: int = 500
 MAX_SCAN_CURSOR_BYTES: int = 4096
 """Maximum bytes of a scan cursor or sync token."""
 
+MAX_PERSONAL_STATE_BATCH: int = 50
+"""Maximum store product ids in one `ContentSource.readPersonalState` call,
+changes in one `writePersonalState` call, and entries or outcomes in one
+reply to either.
+"""
+
+MAX_REVIEW_TITLE_BYTES: int = 256
+"""Maximum bytes of a patron's review title (`PersonalStateEntry.reviewTitle`)."""
+
+MAX_REVIEW_TEXT_BYTES: int = 8192
+"""Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`)."""
+
 MAX_REFRESHED_CREDENTIAL_BYTES: int = 65536
 """Maximum bytes of refreshed credentials a storefront hands back
 (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
@@ -700,6 +712,18 @@ FEED_KINDS: tuple[str, ...] = ("unspecified", "bestseller", "deals", "editorial"
 Ordinal-ordered ``FeedKind`` wire names (index = Cap'n Proto ordinal).
 """
 
+FINISHED_STATES: tuple[str, ...] = ("unknown", "unfinished", "finished")
+"""Whether the account holder marked a title finished on the store.
+
+Ordinal-ordered ``FinishedState`` wire names (index = Cap'n Proto ordinal).
+"""
+
+PERSONAL_WRITE_STATUSS: tuple[str, ...] = ("unknown", "applied", "refused", "failed")
+"""What happened to one change of `ContentSource.writePersonalState`.
+
+Ordinal-ordered ``PersonalWriteStatus`` wire names (index = Cap'n Proto ordinal).
+"""
+
 OFFERED_CODECS: tuple[str, ...] = ("unknown", "aac", "alac", "flac", "mp3", "opus", "vorbis", "eac3", "ac4")
 """Audio codec of a stream a store offers (`QualityOffer.codec`). Spelled as
 the host's probed codecs are, so an offer compares with a held file.
@@ -858,6 +882,9 @@ __all__ = [
     "MAX_CHECKPOINT_BYTES",
     "MAX_SCAN_PAGE_BOOKS",
     "MAX_SCAN_CURSOR_BYTES",
+    "MAX_PERSONAL_STATE_BATCH",
+    "MAX_REVIEW_TITLE_BYTES",
+    "MAX_REVIEW_TEXT_BYTES",
     "MAX_REFRESHED_CREDENTIAL_BYTES",
     "MAX_EVENT_CURSOR_BYTES",
     "MAX_IDENTIFIER_BYTES",
@@ -1012,6 +1039,8 @@ __all__ = [
     "ABRIDGEMENTS",
     "EXPLICITNESSS",
     "FEED_KINDS",
+    "FINISHED_STATES",
+    "PERSONAL_WRITE_STATUSS",
     "OFFERED_CODECS",
     "OFFERED_AAC_PROFILES",
     "INVOCATION_PURPOSES",

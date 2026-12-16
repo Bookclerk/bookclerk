@@ -20,11 +20,12 @@ use crate::generated::{
     ObservabilityHotRequest, ObservabilityOutcome, ObservabilityQuery, ObservabilityRows,
     OriginHeader, PluginEvent, ProvisionRequest, Provisioned, PublishOk, PurchaseHint,
     PurchaseHintParams, PurchaseHintResult, PurchaseHintsParams, QualityOffersParams,
-    QualityOffersResult, ReadFeedParams, RefreshCredentialsParams, RefreshCredentialsResult,
-    RevokeAccountParams, ScanLibraryParams, ScanPage, ScanParams, SearchCatalogParams,
-    SignInRequest, SignInResponse, SocketClosed, SocketConnectRequest, SocketFrame, SocketInfo,
-    SocketMessage, SocketMessageOk, SourceAccount, WebhookAckRequest, WebhookDelivered,
-    WebhookPullPage, WebhookPullRequest,
+    QualityOffersResult, ReadFeedParams, ReadPersonalStateParams, ReadPersonalStateResult,
+    RefreshCredentialsParams, RefreshCredentialsResult, RevokeAccountParams, ScanLibraryParams,
+    ScanPage, ScanParams, SearchCatalogParams, SignInRequest, SignInResponse, SocketClosed,
+    SocketConnectRequest, SocketFrame, SocketInfo, SocketMessage, SocketMessageOk, SourceAccount,
+    WebhookAckRequest, WebhookDelivered, WebhookPullPage, WebhookPullRequest,
+    WritePersonalStateParams, WritePersonalStateResult,
 };
 use crate::rpc_types::{
     CopyResult, DomainEvent, EventResult, ExtensibleConfig, JobInvocation, JobOutcome, ListOptions,
@@ -987,6 +988,38 @@ pub trait ContentSource {
     /// `not_found`.
     async fn read_feed(&self, _params: ReadFeedParams) -> Result<FeedPage> {
         Err(PluginError::unsupported("readFeed"))
+    }
+
+    /// The account holder's own state on the store (listening position,
+    /// finished flag, ratings, review) for `params.product_ids`, or every
+    /// title that changed since `params.sync_token` when the list is empty.
+    /// It must not download, license or change anything; the host asks only
+    /// when the guest declares `CatalogCapabilities.personal_reads`.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`.
+    async fn read_personal_state(
+        &self,
+        _params: ReadPersonalStateParams,
+    ) -> Result<ReadPersonalStateResult> {
+        Err(PluginError::unsupported("readPersonalState"))
+    }
+
+    /// Save the account holder's own state on the store, one outcome per
+    /// change. The host sends only fields the guest declares in
+    /// `CatalogCapabilities.personal_writes`.
+    ///
+    /// # Errors
+    ///
+    /// The default answers `unsupported`; a failure of the whole call (bad
+    /// sign-in, store down) is an error, a refusal of one title is its
+    /// outcome.
+    async fn write_personal_state(
+        &self,
+        _params: WritePersonalStateParams,
+    ) -> Result<WritePersonalStateResult> {
+        Err(PluginError::unsupported("writePersonalState"))
     }
 
     /// The audio quality `params.account_id` would download for each title
