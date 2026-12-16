@@ -1598,7 +1598,9 @@ def cmd_file(args: argparse.Namespace) -> int:
             ``--boundaries`` and ``--report-url``.
 
     Returns:
-        0 on completion.
+        0 on completion; 1 when GitHub refused to refresh a draft, after the
+        other findings are filed, so the job fails and a re-run retries it
+        (the line says only that a refresh was refused, never how many).
     """
     triage = Path(args.triage)
     raw = json.loads((triage / "findings.json").read_text(encoding="utf-8"))
@@ -1608,8 +1610,11 @@ def cmd_file(args: argparse.Namespace) -> int:
     run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
     gh = GitHub(repo, os.environ["GH_TOKEN"], os.environ.get("GITHUB_API_URL", API))
     commit = os.environ.get("GITHUB_SHA", "unknown")
-    file_findings(gh, findings, boundaries, triage / "inputs", commit, run_url, args.report_url)
+    counts = file_findings(gh, findings, boundaries, triage / "inputs", commit, run_url, args.report_url)
     print("findings filed as private draft advisories; the sealed report has the details")
+    if counts["failed"]:
+        print("::error::GitHub refused to refresh a draft advisory; re-run this job to retry", file=sys.stderr)
+        return 1
     return 0
 
 

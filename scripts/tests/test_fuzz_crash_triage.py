@@ -11,8 +11,12 @@ import re
 import sys
 import tempfile
 import threading
+import contextlib
+import io
+import os
 import unittest
 import urllib.error
+from unittest import mock
 from pathlib import Path
 from types import ModuleType
 from typing import Any, ClassVar
@@ -559,6 +563,24 @@ class DraftRefreshTest(unittest.TestCase):
         findings = [_finding(), _finding(signature="e" * 64)]
         counts = triage.file_findings(gh, findings, _boundaries(), self.inputs, "c", "https://run", "b")
         self.assertEqual((counts["failed"], counts["advisory"]), (1, 1))
+
+    def test_a_refused_refresh_fails_the_step_with_a_fixed_line(self) -> None:
+        tmp = self.inputs
+        (tmp / "findings.json").write_text("[]")
+        env = {"GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "t", "GITHUB_RUN_ID": "1"}
+        for failed, code in ((0, 0), (1, 1)):
+            counts = {"advisory": 0, "updated": 0, "failed": failed, "known": 0}
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(triage, "file_findings", return_value=counts),
+                mock.patch.object(triage, "load_boundaries", return_value={}),
+                contextlib.redirect_stdout(out),
+                contextlib.redirect_stderr(err),
+            ):
+                self.assertEqual(triage.main(["file", "--triage", str(tmp)]), code)
+            self.assertNotRegex(out.getvalue() + err.getvalue(), r"\d")
+            self.assertEqual("refused" in err.getvalue(), bool(failed))
 
     def test_unset_range_is_filled_once_a_release_exists(self) -> None:
         finding = _finding(target="abi_decode")

@@ -4076,7 +4076,10 @@ Instead:
    [automation App](automation.md#automation-app) token, files each
    signature not already on record. A signature is on record when a hidden
    `<!-- fuzz-crash-signature: … -->` marker is in any repository
-   advisory. See [What gets filed](#what-gets-filed).
+   advisory. See [What gets filed](#what-gets-filed). If GitHub refuses to
+   refresh an existing draft, the step still files the rest, then fails
+   with a fixed line; re-run the job to retry (the crashes report of the
+   run stays readable to it for 7 days).
 
 Every step prints the same fixed line to the public job log whatever it
 found. Counts of unique crashes or filed drafts would tell anyone that an
