@@ -1,8 +1,8 @@
 use super::{MigrationOp, UNRELEASED_OPS};
 use bookclerk_resolve::kinds::sql_check_list;
 use bookclerk_resolve::{
-    Abridgement, CreditRole, Entitlement, ExpressionKind, IdentifierScheme, Level, MediaKind,
-    Strength, WorkKind,
+    Abridgement, CreditRole, Entitlement, ExpressionKind, HoldingAccess, IdentifierScheme, Level,
+    MediaKind, Strength, WorkKind,
 };
 
 /// The `CREATE TABLE` statement for `table`.
@@ -70,6 +70,11 @@ fn library_model_checks_match_the_resolver_kinds() {
         "holdings",
         "entitlement",
         Entitlement::ALL.iter().map(|k| k.as_str()),
+    );
+    assert_check(
+        "holdings",
+        "access",
+        HoldingAccess::ALL.iter().map(|k| k.as_str()),
     );
     assert_check(
         "edition_files",

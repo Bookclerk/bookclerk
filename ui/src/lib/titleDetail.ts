@@ -1,6 +1,7 @@
 import type {
   AcquireStatus,
   WorkDetail,
+  EditionIdentifier,
   WorkState,
   BranchAvailability,
   PurchaseHint,
@@ -10,7 +11,7 @@ import type {
   TitleReview,
   WorkGenre,
 } from "@/lib/api";
-import { acquirableEditions } from "@/lib/api";
+import { acquirableEditions, noLongerIncluded } from "@/lib/api";
 import { withAudibleEditionFromAsin, type CatalogTitle } from "@/lib/catalogTitle";
 
 /**
@@ -94,6 +95,12 @@ export type TitleDetail = {
   /** Distinct wisher count (may exceed `wishers.length`). */
   wish_count?: number;
   acquire_status?: AcquireStatus;
+  /**
+   * True when every holding of the work is one the store keeps in the
+   * holder's library but no longer lets them download or play (a
+   * membership title that left the catalog).
+   */
+  no_longer_included?: boolean;
   source?: string | null;
   marketplace?: string | null;
   account_id?: string | null;
@@ -208,8 +215,10 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     return null;
   };
   const listings = editions.flatMap((e) => e.listings);
-  const isAsin = (id: string) => /^B0[0-9A-Z]{8}$/i.test(id);
-  const isIsbn = (id: string) => /^(97[89])?\d{9}[\dXx]$/.test(id.replace(/-/g, ""));
+  // A product id says nothing of its scheme: an Audible ASIN can be ten
+  // digits, like an ISBN-10. Only the stored identifiers name them.
+  const identifier = (scheme: EditionIdentifier["scheme"]) =>
+    first((e) => e.identifiers?.find((id) => id.scheme === scheme)?.value);
   const abridgement = first((e) => (e.abridgement === "unknown" ? null : e.abridgement));
   const listing = listings[0];
   return {
@@ -218,8 +227,8 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     authors: work.authors.length > 0 ? work.authors.join(", ") : null,
     series: work.series,
     series_index: work.series_position,
-    asin: listings.find((l) => isAsin(l.product_id))?.product_id ?? null,
-    isbn: listings.find((l) => isIsbn(l.product_id))?.product_id ?? null,
+    asin: identifier("asin"),
+    isbn: identifier("isbn"),
     cover_path: first((e) => e.cover_path),
     library_edition_id: first((e) => (e.acquire_status === "acquired" ? e.id : null)),
     work_id: work.id,
@@ -238,6 +247,7 @@ export function titleDetailFromWork(work: WorkDetail, status: AcquireStatus): Ti
     rating_story: work.state?.rating_story ?? null,
     acquire_status: status,
     acquirable_editions: acquirableEditions(work).length,
+    no_longer_included: noLongerIncluded(work),
     source: listing?.store ?? listing?.plugin_key ?? null,
     marketplace: listing?.marketplace ?? null,
     product_id: listing?.product_id ?? null,

@@ -53,6 +53,7 @@ pub fn request(count: u8, audio_only: u8) -> MetadataEditionsParams {
         } else {
             Vec::new()
         },
+        credential: Default::default(),
     }
 }
 

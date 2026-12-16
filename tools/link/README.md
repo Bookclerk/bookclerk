@@ -1,0 +1,62 @@
+# Sign-in relay
+
+The `bookclerk-link` Worker is the one OAuth redirect URI Bookclerk
+registers with providers such as Hardcover. It relays a provider's
+callback to the self-hosted library that started the sign-in, either by
+redirecting the browser there or by sealing the code for a library no
+browser can reach. It holds no client secret, never sees a PKCE verifier
+and never calls the provider. The design is in the
+[sign-in relay ADR](../../docs/adr/sign-in-relay.md).
+
+## What is here
+
+| File                    | What it does                                                                     |
+| ----------------------- | -------------------------------------------------------------------------------- |
+| `worker.ts`             | The routes, security headers, rate limits and browser cookie                      |
+| `requests.ts`           | Sans-IO parsers for registrations, return URLs, callbacks and pickup secrets     |
+| `session.ts`            | The `LinkSession` Durable Object: one sign-in, deleted after ten minutes         |
+| `seal.ts`               | ECDH P-384, HKDF-SHA256 and AES-256-GCM sealing of a callback for pickup         |
+| `pages.ts`              | The confirm, linked and error pages (no scripts, no styles)                      |
+| `requests.fuzz.test.ts` | Seed replay and seeded mutation fuzzing against independent oracles              |
+| `corpus/`               | Seed corpora for registrations, return URLs and callbacks                        |
+
+## Routes
+
+| Route                                | Who calls it | What it does                                                        |
+| ------------------------------------ | ------------ | ------------------------------------------------------------------- |
+| `POST /v1/sessions`                  | A library    | Registers a sign-in and returns its start URL and the client id     |
+| `GET /v1/start/<id>`                 | A browser    | The confirm screen                                                  |
+| `POST /v1/start/<id>`                | A browser    | Binds the browser with a cookie and redirects to the provider       |
+| `GET /v1/hardcover`                  | A browser    | Hardcover's callback: redirect to the library, or seal for pickup   |
+| `GET /v1/sessions/<id>/pickup`       | A library    | Fetches a sealed callback (`200`), or says to wait (`202`)          |
+| `GET /robots.txt`                    | Crawlers     | Disallows everything                                                |
+
+## Develop
+
+```sh
+npm ci
+npm run typecheck
+npm run lint
+npm test            # Vitest in the Workers runtime, fuzzing included
+npm run coverage    # the same, with V8 coverage under coverage/
+```
+
+## Deploy
+
+[`link-deploy.yml`](../../.github/workflows/link-deploy.yml) deploys on a
+push to `main` that changes `tools/link/`, and on demand. It needs:
+
+1. The repository secrets `CLOUDFLARE_API_TOKEN` and
+   `CLOUDFLARE_ACCOUNT_ID`, shared with the other Worker deploys (see
+   [Cloudflare Worker deploys](../../docs/contributing/automation.md#cloudflare-worker-deploys)).
+   The token must be allowed to deploy `bookclerk-link` and add its custom
+   domain.
+2. The organization variable `DOMAIN`. The Worker is served at
+   `link.<DOMAIN>` as a custom domain, which the deploy adds.
+3. The organization variable `HARDCOVER_CLIENT_ID`, the client id of the
+   app registered with Hardcover with the redirect URI
+   `https://link.<DOMAIN>/v1/hardcover`. It is public, not a secret, and is
+   passed to the Worker at deploy, never committed.
+
+Without any of them the deploy posts a notice and deploys nothing. The
+Durable Object needs no setup: its migration runs on the first deploy.

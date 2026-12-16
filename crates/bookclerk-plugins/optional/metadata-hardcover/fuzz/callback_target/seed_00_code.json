@@ -1,0 +1,5 @@
+{
+  "target": "/api/portal/sign-in/0123456789abcdef0123456789abcdef/callback?code=c0de-1&state=AbCdEfGhIjKlMnOpQrStUv&iss=https%3A%2F%2Fapi.hardcover.app",
+  "path": "/api/portal/sign-in/0123456789abcdef0123456789abcdef",
+  "state": "AbCdEfGhIjKlMnOpQrStUv"
+}

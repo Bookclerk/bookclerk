@@ -44,6 +44,22 @@ pub struct FetchedMedia {
     pub headers: CoverHeaders,
 }
 
+/// What a `mediaDownload` plugin streaming one body to the host
+/// ([`crate::Integration::stream_media`]) has sent so far. The bytes are
+/// untrusted, as in [`FetchedMedia`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaBodyEvent {
+    /// The body starts: the length the plugin stated for it (the server's
+    /// `Content-Length`), when it stated one. Untrusted: the bytes that
+    /// follow may run short or long of it.
+    Begin {
+        /// Stated length in bytes; `None` when unknown.
+        content_length: Option<u64>,
+    },
+    /// The next bytes of the body, in order.
+    Bytes(Vec<u8>),
+}
+
 /// The caching headers an image server sent with one answer, verbatim as
 /// the `media_download` plugin passed them on (each at most the ABI's
 /// `maxDownloadHeaderBytes`); `None` for a header it did not send.

@@ -7,6 +7,9 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 
+/** The credential a provider without a lookup account receives. */
+const NO_ACCOUNT = { accountId: "", credentials: new Uint8Array(), refreshKeptElsewhere: false };
+
 /** Stand-in for the SDK's `PluginError`. */
 class PluginError extends Error {
   /** Wire code. */
@@ -82,8 +85,12 @@ test("health answers without a request", async () => {
 
 test("lookup and chapters go through global fetch", async () => {
   seen.length = 0;
-  assert.deepEqual(await metadata.lookup({ identifiers: [ASIN] }), []);
-  assert.equal((await metadata.chapters({ identifiers: [ASIN], marketplace: "uk" })).found, false);
+  assert.deepEqual(await metadata.lookup({ credential: NO_ACCOUNT, identifiers: [ASIN] }), []);
+  assert.equal(
+    (await metadata.chapters({ credential: NO_ACCOUNT, identifiers: [ASIN], marketplace: "uk" }))
+      .found,
+    false,
+  );
   assert.deepEqual(seen, [
     "https://api.audnex.us/books/B002V0QK4C?region=us",
     "https://api.audnex.us/books/B002V0QK4C/chapters?region=uk",
@@ -91,17 +98,23 @@ test("lookup and chapters go through global fetch", async () => {
 });
 
 test("provider failures become PluginErrors with the same code", async () => {
-  await assert.rejects(metadata.lookup({ identifiers: [] }), (err: unknown) => {
-    assert.ok(err instanceof PluginError);
-    assert.equal(err.code, "invalid_params");
-    return true;
-  });
+  await assert.rejects(
+    metadata.lookup({ credential: NO_ACCOUNT, identifiers: [] }),
+    (err: unknown) => {
+      assert.ok(err instanceof PluginError);
+      assert.equal(err.code, "invalid_params");
+      return true;
+    },
+  );
   reply = () => new Response("", { status: 503 });
-  await assert.rejects(metadata.chapters({ identifiers: [ASIN] }), (err: unknown) => {
-    assert.ok(err instanceof PluginError);
-    assert.equal(err.code, "unavailable");
-    return true;
-  });
+  await assert.rejects(
+    metadata.chapters({ credential: NO_ACCOUNT, identifiers: [ASIN] }),
+    (err: unknown) => {
+      assert.ok(err instanceof PluginError);
+      assert.equal(err.code, "unavailable");
+      return true;
+    },
+  );
 });
 
 test("other errors pass through unchanged", async () => {

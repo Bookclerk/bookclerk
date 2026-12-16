@@ -27,6 +27,8 @@ import type {
   IdentifierScheme,
   CreditRole,
   CreditLevel,
+  ScanEntitlement,
+  HoldingAccess,
   FetchedFileRole,
   ChapterKind,
   CatalogSort,
@@ -74,6 +76,8 @@ export type {
   IdentifierScheme,
   CreditRole,
   CreditLevel,
+  ScanEntitlement,
+  HoldingAccess,
   FetchedFileRole,
   ChapterKind,
   CatalogSort,
@@ -1931,6 +1935,18 @@ export interface ObservabilityDestination {
    * @returns {@link ObservabilityReply}
    */
   dataPoints(batch: ObservabilityBatch): Promise<ObservabilityReply>;
+  /**
+   * Receive one batch of finished units of work (`signal = tail`), for a
+   * tail consumer the settings' `tail_consumers` name: the body is a JSON
+   * array of tail items, each one web request, job, event delivery,
+   * scheduled pass or plugin call with the logs and exceptions recorded
+   * while it ran, already redacted. Other destinations answer
+   * `unsupported`.
+   *
+   * @param batch - The tail items and their attempt.
+   * @returns {@link ObservabilityReply}
+   */
+  tail(batch: ObservabilityBatch): Promise<ObservabilityReply>;
 }
 
 /**
@@ -2312,7 +2328,7 @@ export interface MetadataProvider {
    * Free-licensed text about one work, such as an encyclopedia article's
    * plot summary, found by the work's identifiers and never by its title.
    * The host embeds the text into the work's narrative vector and keeps
-   * only the vector, the source URL and the revision, not the text. A
+   * the text with its source URL, revision and licence for its credit. A
    * provider that does not answer it keeps the default `unsupported`.
    *
    * @param params - One work's identifiers and the languages wanted.
@@ -3219,6 +3235,22 @@ export interface ScanBook {
   genres: GenreLabel[];
   /** Whether the storefront marks the edition explicit (adult) content. */
   explicitness: Explicitness;
+  /**
+   * The store's synopsis of the title (its publisher summary), as the store
+   * gives it (it may hold simple HTML), when known. The host keeps it on the
+   * listing and fills the work's description with it when the work has none.
+   * Omitted when absent (wire zero value).
+   */
+  description?: string;
+  /** On what terms the account holds the title. */
+  entitlement: ScanEntitlement;
+  /**
+   * Whether the account can download or play the title now. A store that
+   * keeps a title listed after its terms end (a membership title that left
+   * the catalog) reports `ended`: the host keeps the title in the library
+   * and acquires it only while access is `available` or unspecified.
+   */
+  access: HoldingAccess;
 }
 
 /**
@@ -4488,6 +4520,13 @@ export interface MetadataLookupParams {
    * Omitted when absent (wire zero value).
    */
   limit?: number;
+  /**
+   * The account this provider looks up as, for a provider whose manifest
+   * declares `[metadata] account = "lookup"`: the sealed credential of the
+   * account its `type = "account"` setting names. Empty (`accountId` "")
+   * for every other provider and when no account is chosen; never log it.
+   */
+  credential: AccountCredential;
 }
 
 /** Params of `MetadataProvider.search`. */
@@ -4514,6 +4553,13 @@ export interface MetadataSearchParams {
    * Omitted when absent (wire zero value).
    */
   limit?: number;
+  /**
+   * The account this provider looks up as, for a provider whose manifest
+   * declares `[metadata] account = "lookup"`: the sealed credential of the
+   * account its `type = "account"` setting names. Empty (`accountId` "")
+   * for every other provider and when no account is chosen; never log it.
+   */
+  credential: AccountCredential;
 }
 
 /** Params of `MetadataProvider.chapters`. */
@@ -4525,6 +4571,13 @@ export interface MetadataChaptersParams {
    * Omitted when absent (wire zero value).
    */
   marketplace?: string;
+  /**
+   * The account this provider looks up as, for a provider whose manifest
+   * declares `[metadata] account = "lookup"`: the sealed credential of the
+   * account its `type = "account"` setting names. Empty (`accountId` "")
+   * for every other provider and when no account is chosen; never log it.
+   */
+  credential: AccountCredential;
 }
 
 /**
@@ -4676,6 +4729,13 @@ export interface MetadataEditionsParams {
    * means every carrier.
    */
   mediaKinds: MediaKind[];
+  /**
+   * The account this provider looks up as, for a provider whose manifest
+   * declares `[metadata] account = "lookup"`: the sealed credential of the
+   * account its `type = "account"` setting names. Empty (`accountId` "")
+   * for every other provider and when no account is chosen; never log it.
+   */
+  credential: AccountCredential;
 }
 
 /** What a provider knows about the work one asked identifier belongs to. */
@@ -5939,7 +5999,9 @@ export interface ObservabilityBatch {
   /**
    * One OTLP export request (`ExportLogsServiceRequest`,
    * `ExportTraceServiceRequest` or `ExportMetricsServiceRequest`) in
-   * `encoding`, already redacted. At most `maxObservabilityBatchBytes`.
+   * `encoding`, or a records document for `records`, or for `tail` a JSON
+   * array of tail items whatever the encoding; already redacted. At most
+   * `maxObservabilityBatchBytes`.
    */
   body: Uint8Array;
   /** Log records, spans or metric data points in `body`. */

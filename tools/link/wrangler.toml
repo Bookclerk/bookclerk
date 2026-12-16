@@ -1,0 +1,60 @@
+# Cloudflare Worker for the Bookclerk sign-in relay
+# (docs/adr/sign-in-relay.md), served at link.bookclerk.app. It relays an
+# OAuth provider's redirect to the self-hosted library that started the
+# sign-in, and holds no client secret.
+name = "bookclerk-link"
+main = "worker.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+
+# The route (link.<DOMAIN>, a custom domain) is appended at deploy by
+# .github/workflows/link-deploy.yml.
+
+# HARDCOVER_CLIENT_ID is set at deploy from the HARDCOVER_CLIENT_ID
+# organization variable (wrangler deploy --var), never in this file. It is
+# public, not a secret: every Hardcover sign-in link carries it.
+[vars]
+PUBLIC_ORIGIN = "https://link.bookclerk.app"
+
+# One object per sign-in session (session.ts), deleted by its alarm ten
+# minutes after registration.
+[[durable_objects.bindings]]
+name = "SESSIONS"
+class_name = "LinkSession"
+
+[[migrations]]
+tag = "v1-link-session"
+new_sqlite_classes = ["LinkSession"]
+
+# Rate limits (requests per 60 s). Counters are keyed by client IP in
+# Cloudflare's rate limiter; no IP is stored.
+[[ratelimits]]
+name = "LIMIT_REGISTER"
+namespace_id = "2001"
+simple = { limit = 20, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_BROWSER"
+namespace_id = "2002"
+simple = { limit = 30, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_PICKUP"
+namespace_id = "2003"
+simple = { limit = 60, period = 60 }
+
+[[ratelimits]]
+name = "LIMIT_TOTAL"
+namespace_id = "2004"
+simple = { limit = 600, period = 60 }
+
+# Workers Logs keep only the Worker's own console lines, and it writes none
+# with a code, state, cookie or IP. Invocation logs stay off: they record
+# each request's URL and headers, and the callback URL carries the
+# authorization code. Traces stay off for the same reason.
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+invocation_logs = false

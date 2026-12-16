@@ -112,6 +112,13 @@ id = "flac"
 label = "FLAC"
 
 [[settings]]
+key = "import_samples"
+label = "Import samples"
+type = "bool"
+default = false
+description = "Also list the free samples the Access App offers as library titles (device access only)."
+
+[[settings]]
 key = "base_url"
 label = "Base URL"
 type = "string"

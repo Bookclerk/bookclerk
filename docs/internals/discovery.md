@@ -602,7 +602,7 @@ itself (cover). It is never a bulk catalog backend.
 Per [Open Library API guidelines](https://openlibrary.org/developers/api):
 
 - The `openlibrary` plugin identifies itself with its `contact_email`
-  setting ([integrations](../server/integrations.md#open-library-and-audnexus))
+  setting ([integrations](../server/integrations.md#open-library-audnexus-and-hardcover))
 - The host spaces editions about 400 ms apart and stops after 25 per run.
   It reads the library a page at a time and stops reading once the run's
   requests are spent
@@ -865,9 +865,9 @@ into the work's vector:
    recorded as having no summary.
 4. Of the passages answered, the first in the most preferred language is
    embedded with the work's title, in pieces like a description. The
-   vector is stored as the work's `narrative` row. The text is dropped;
-   `work_passages` keeps the provider, language, revision, page address,
-   licence and page title, for the credit line.
+   vector is stored as the work's `narrative` row. `work_passages` keeps
+   the text with the provider, language, revision, page address, licence
+   and page title, which its licence asks to be shown beside it.
 5. A clean answer with no passage removes the work's `narrative` rows.
    A failed answer keeps a summary already found with the same model.
 6. A job runs at most 15 batches, 2 seconds apart, and stops early when
@@ -2006,10 +2006,17 @@ Candidates are **unowned** storefront hits (plus open wishlist items), scored by
    words such as "Series" or "Sequence", so "The Dune Sequence" matches
    "Dune" but "Midnight World" does not match "Midnight".
    The Audible plugin asks, in order, for the seed's series, more by its
-   author, more by its narrator, and then the titles Audible lists as
-   similar to the seed (`/1.0/catalog/products/{asin}/sims`, its "listeners
-   also enjoyed"), and keeps that order when it cuts the list to the
-   requested size. It never keyword-searches the seed's title: that matched
+   author (at most a third of the requested size), the best sellers of the
+   narrowest genre of each of the seed's genre ladders (*Alternate
+   History*; at most three genres, deepest first, taking turns, never a
+   *Tie-Ins* category, and a third of the requested size, without the
+   seed's author), the titles Audible lists as similar to the
+   seed (`/1.0/catalog/products/{asin}/sims`, its "listeners also
+   enjoyed"), and then more by its narrator, and keeps that order when it
+   cuts the list to the requested size. A prolific author's catalog alone
+   would otherwise fill the answer, and for some authors every similar
+   title is theirs too (all of Audible's similar titles for *The Man in the
+   High Castle* are by Philip K. Dick). It never keyword-searches the seed's title: that matched
    words, not books (*The Great Hunt* found *Turkey Hunting for Kids*).
    A narrator's other titles are kept only when one shares a top-level
    genre (the first rung of an Audible genre ladder) with the seed, looked
@@ -2980,7 +2987,7 @@ retired `chirp_deals` preference still hides Chirp's two deal feeds.
 | Finish these series | `finish_series` | Incomplete series + next index; series take turns |
 | From what you follow | `follows` | Unheld books of the series and people the person [follows](#follows); series take turns |
 | Pick up where you left off | `keep_listening` | Active / multi-book listening in a series; series take turns |
-| Because you wishlisted {Title} | `wish` (`wish:dune`, …) | Titles the stores found from one of the person's own open wishes (newest three wishes) |
+| Because you wishlisted {Title} | `wish` (`wish:dune`, …) | One of the person's own open wishes (newest three): the titles the stores related to it (nearest the wish by meaning first), then the titles nearest its work by meaning (up to 20, nearer than the middle candidate; needs a model's vectors), then related titles farther than that middle (a broad genre list reaches far). At most three by one author and two of one series lead the row; titles held back for that follow them, so a wish known only through its author's books keeps its shelf |
 | More from {Author} | `author` | Liked-author overlap (top authors) |
 | If you like {Author} | `because` | Related/similar titles **not** by that author |
 | Narrated by {Narrator} | `narrator` | Liked-narrator overlap |
@@ -3173,6 +3180,7 @@ then tried again. The single-title route honors the same pauses.
   (`currentUserRelatedAudiobooks`, …)
 - Multi-region storefront merchandising (US only for now)
 - Bulk Open Library harvest (use dumps)
-- Paid WorldCat / Goodreads / Hardcover providers
+- Paid WorldCat / Goodreads providers (Hardcover is an optional metadata
+  plugin, `hardcover`; see [Integrations](../server/integrations.md#open-library-audnexus-and-hardcover))
 - A long-running vector DB sidecar
 - Audible Spatial/Atmos (L1) merchandising

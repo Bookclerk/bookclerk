@@ -1,0 +1,19 @@
+api_version = 3
+id = "store_tail"
+name = "Observability store asking for tail"
+version = "0.1.0"
+runtime = "native"
+command = "./bookclerk-plugin-observability-store"
+entrypoints = ["observabilityDestination"]
+
+[observability]
+signals = ["logs", "tail"]
+encoding = "otlp-protobuf"
+temporality = "cumulative"
+store = true
+
+[capabilities.network]
+mode = "deny"
+
+[[buckets]]
+binding = "FILES"

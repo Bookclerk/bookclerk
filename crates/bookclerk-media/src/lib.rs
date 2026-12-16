@@ -32,6 +32,7 @@
     clippy::unwrap_used
 )]
 
+mod aac_enc;
 mod aac_fdk;
 mod archive;
 pub mod capabilities;
@@ -62,6 +63,8 @@ mod pcm_worker;
 mod pool;
 mod probe;
 mod resample;
+mod sample_enc;
+pub use sample_enc::{source_bitrate, SampleCodec, SampleEncoding, SampleLayout};
 mod tag_worker;
 mod vorbis_tags;
 mod worker_pipe;

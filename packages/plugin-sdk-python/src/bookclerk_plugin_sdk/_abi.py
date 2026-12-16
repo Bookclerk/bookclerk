@@ -651,6 +651,19 @@ a guest sets this only when a credit departs from it.
 Ordinal-ordered ``CreditLevel`` wire names (index = Cap'n Proto ordinal).
 """
 
+SCAN_ENTITLEMENTS: tuple[str, ...] = ("unspecified", "purchase", "membership", "loan", "free")
+"""On what terms an account holds a scanned title (`ScanBook.entitlement`).
+
+Ordinal-ordered ``ScanEntitlement`` wire names (index = Cap'n Proto ordinal).
+"""
+
+HOLDING_ACCESSS: tuple[str, ...] = ("unspecified", "available", "ended")
+"""Whether an account can download or play a scanned title now
+(`ScanBook.access`).
+
+Ordinal-ordered ``HoldingAccess`` wire names (index = Cap'n Proto ordinal).
+"""
+
 FETCHED_FILE_ROLES: tuple[str, ...] = ("unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive")
 """What one fetched file is to the edition it belongs to.
 
@@ -791,14 +804,14 @@ PROVISION_GRANT_KINDS: tuple[str, ...] = ("none", "apiToken", "oauthAccessToken"
 Ordinal-ordered ``ProvisionGrantKind`` wire names (index = Cap'n Proto ordinal).
 """
 
-OBSERVABILITY_SIGNALS: tuple[str, ...] = ("logs", "traces", "metrics", "dataPoints")
+OBSERVABILITY_SIGNALS: tuple[str, ...] = ("logs", "traces", "metrics", "dataPoints", "tail")
 """One of the three observability signals, as Cloudflare Workers
 Observability separates them.
 
 Ordinal-ordered ``ObservabilitySignal`` wire names (index = Cap'n Proto ordinal).
 """
 
-OBSERVABILITY_ENCODINGS: tuple[str, ...] = ("otlpJson", "otlpProtobuf")
+OBSERVABILITY_ENCODINGS: tuple[str, ...] = ("otlpJson", "otlpProtobuf", "records")
 """How `ObservabilityBatch.body` is encoded.
 
 Ordinal-ordered ``ObservabilityEncoding`` wire names (index = Cap'n Proto ordinal).
@@ -1004,6 +1017,8 @@ __all__ = [
     "IDENTIFIER_SCHEMES",
     "CREDIT_ROLES",
     "CREDIT_LEVELS",
+    "SCAN_ENTITLEMENTS",
+    "HOLDING_ACCESSS",
     "FETCHED_FILE_ROLES",
     "CHAPTER_KINDS",
     "CATALOG_SORTS",

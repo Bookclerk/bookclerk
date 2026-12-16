@@ -29,6 +29,7 @@ fn held_by(id: &str) -> resolve::HoldingDraft {
     resolve::HoldingDraft {
         holder: resolve::Holder::Account(id.into()),
         entitlement: resolve::Entitlement::Purchase,
+        access: Some(resolve::HoldingAccess::Available),
         purchased_at: None,
     }
 }
@@ -151,6 +152,7 @@ async fn a_node_holding_needs_its_node() {
         let by_node = resolve::HoldingDraft {
             holder: resolve::Holder::Node("n1".into()),
             entitlement: resolve::Entitlement::Purchase,
+            access: Some(resolve::HoldingAccess::Available),
             purchased_at: None,
         };
         store

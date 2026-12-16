@@ -32,7 +32,11 @@ node, incarnation, nonce and the owner's canonical origin, so a signature
 relayed through another server fails) → `welcome`. An unknown node or a bad
 signature closes with 4401, a revoked node with 4403, a newer connection
 for the same node supersedes the old one with 4409, and a binary or
-malformed frame closes with 4400.
+malformed frame closes with 4400. When the owner closes a session after
+the handshake, it keeps reading after its close frame, and drops what it
+reads, until the host's close (at most 5 s):
+a socket closed with input still unread is reset, and the reset would
+discard the last answer and the close before the host reads them.
 
 **Frames** are JSON text, `{"v":1, "id", "type", ...}`, at most 1 MiB; a
 request is answered by a frame with the same `id`. Both sides ping every

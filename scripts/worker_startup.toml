@@ -31,3 +31,7 @@ extra_args = ["--containers-rollout=none"]
 [workers.catalog]
 path = "tools/catalog"
 limit_ms = 100
+
+[workers.link]
+path = "tools/link"
+limit_ms = 100

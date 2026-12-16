@@ -18,14 +18,15 @@ fn space(model: &str) -> VectorSpace {
     }
 }
 
-fn source() -> PassageSource {
-    PassageSource {
+fn source() -> StoredPassage {
+    StoredPassage {
         provider: "wikipedia".into(),
         language: "en".into(),
         revision: "123".into(),
         source_url: "https://en.wikipedia.org/w/index.php?oldid=123".into(),
         licence: "CC-BY-SA-4.0".into(),
         title: "Dune (novel)".into(),
+        text: "Paul Atreides follows his family to Arrakis.".into(),
     }
 }
 
@@ -170,7 +171,7 @@ async fn works_come_due_once_and_again_after_their_answer_ages() {
             .unwrap()
             .is_empty());
         let sources = store
-            .work_passage_sources(&["w1".into(), "w2".into()])
+            .stored_work_passages(&["w1".into(), "w2".into()])
             .await
             .unwrap();
         assert_eq!(sources.len(), 1);
@@ -223,7 +224,7 @@ async fn works_come_due_once_and_again_after_their_answer_ages() {
             .unwrap()
             .is_empty());
         assert!(store
-            .work_passage_sources(&["w1".into()])
+            .stored_work_passages(&["w1".into()])
             .await
             .unwrap()
             .is_empty());
@@ -253,13 +254,15 @@ async fn passages_at_every_field_cap_record_under_every_profile() {
             let id = format!("w{i:02}");
             add_work(&store, &id, "en", None).await;
             let long = |c: char| c.to_string().repeat(2048);
-            let wide = PassageSource {
+            let wide = StoredPassage {
                 provider: "wikipedia".into(),
                 language: "en".into(),
                 revision: long('9'),
                 source_url: format!("https://{}", long('a')),
                 licence: "CC-BY-SA-4.0".into(),
                 title: long('é').chars().take(2048 / 2).collect(),
+                // The ABI's `maxPassageBytes`, in two-byte characters.
+                text: "ü".repeat(65_536 / 2),
             };
             outcomes.push((
                 PassageWork {
@@ -282,6 +285,11 @@ async fn passages_at_every_field_cap_record_under_every_profile() {
             .await
             .unwrap()
             .is_empty());
+        let stored = store
+            .stored_work_passages(&["w00".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(stored["w00"].text.len(), 65_536, "{profile:?}");
     }
 }
 
@@ -319,7 +327,7 @@ async fn a_refresh_that_fails_keeps_the_found_summary() {
         .unwrap();
     assert_eq!(
         store
-            .work_passage_sources(&["w1".into()])
+            .stored_work_passages(&["w1".into()])
             .await
             .unwrap()
             .len(),

@@ -11,6 +11,7 @@ import copy
 import dataclasses
 import importlib.util
 import json
+import random
 import os
 import shutil
 import subprocess
@@ -80,6 +81,7 @@ from ci_plan.plan import (  # noqa: E402
     plan_to_json,
     plan_to_summary,
     validate_relations,
+    workspace_manifest_scope,
 )
 
 FIXTURES = Path(__file__).resolve().parent / "ci_plan_fixtures"
@@ -250,6 +252,20 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(
             labels,
             ["npm ci (tools/catalog)", "tsc (tools/catalog)", "oxlint (tools/catalog)", "npm test (tools/catalog)"],
+        )
+
+    def test_link_only_runs_its_tests(self) -> None:
+        p = plan("tools/link/requests.ts", "tools/link/corpus/callback/code.txt")
+        self.assertFalse(p.full_suite, p.reasons)
+        self.assertEqual(sorted(p.checks), ["link_test", "lint"])
+        self.assertEqual({j for j, on in p.jobs.items() if on}, {"check", "site"})
+
+    def test_link_test_type_checks_before_testing(self) -> None:
+        art = artifact(plan("tools/link/worker.ts"))
+        labels = [c.label for _, c in planned_commands(art, "link_test", CTX)]
+        self.assertEqual(
+            labels,
+            ["npm ci (tools/link)", "tsc (tools/link)", "oxlint (tools/link)", "npm test (tools/link)"],
         )
 
     def test_openapi_change_runs_the_demo_tests(self) -> None:
@@ -500,7 +516,7 @@ class ScenarioTests(unittest.TestCase):
         e2e_cmd = [c for key, c in planned_commands(artifact(p), "e2e", CTX) if not key][0]
         self.assertEqual(
             e2e_cmd.argv,
-            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination"],
+            ["cargo", "test", "-p", E2E_PACKAGE, "--lib", "--test", "staged_plugins", "--test", "installed_plugin_path", "--test", "cold_start", "--test", "workerd_isolate_egress", "--test", "workerd_email_notifier", "--test", "workerd_notifier_routes", "--test", "workerd_otlp_destination", "--test", "workerd_tail_consumer"],
         )
         self.assertEqual(e2e_cmd.env["BOOKCLERK_STAGED_PLUGINS"], "postgres")
         self.assertEqual(e2e_cmd.env["BOOKCLERK_REQUIRE_STAGED_PLUGINS"], "1")
@@ -1070,6 +1086,7 @@ class CoverageCommandTests(unittest.TestCase):
             ("tools/demo/src/app.ts", "demo_test", "demo"),
             ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
             ("tools/catalog/worker.ts", "catalog_test", "catalog"),
+            ("tools/link/worker.ts", "link_test", "link"),
         ):
             with self.subTest(check=check), self.env():
                 cmds = commands(plan(path), check)
@@ -1263,6 +1280,7 @@ class BundleCommandTests(unittest.TestCase):
                 ("tools/demo/src/app.ts", "demo_test", "demo"),
                 ("tools/diagnostics-collector/index.ts", "collector_test", "collector"),
                 ("tools/catalog/worker.ts", "catalog_test", "catalog"),
+                ("tools/link/worker.ts", "link_test", "link"),
             ):
                 with self.subTest(check=check):
                     cmds = commands(plan(path), check)
@@ -2955,6 +2973,347 @@ class RunnerLayoutTests(unittest.TestCase):
         self.assertEqual(labels, ["npm ci (tools/lint)", "prettier --check", "markdownlint"])
         self.assertEqual(job_outputs(art)["check_needs_cargo"], "false")
         self.assertEqual(job_outputs(art)["check_needs_node"], "true")
+
+
+LOCK_BASE = """version = 4
+
+[[package]]
+name = "bookclerkd"
+version = "0.1.0"
+dependencies = [
+ "bookclerk-config",
+ "serde",
+]
+
+[[package]]
+name = "bookclerk-config"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "serde"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aa"
+"""
+
+ROOT_BASE = """[workspace]
+resolver = "2"
+members = ["crates/bookclerkd", "crates/bookclerk-config"]
+
+[workspace.dependencies]
+bookclerk-config = { path = "crates/bookclerk-config" }
+serde = "1"
+
+[profile.dev]
+debug = 1
+"""
+
+
+class WorkspaceManifestScopeTests(unittest.TestCase):
+    """Root manifest changes confined to members select those members only."""
+
+    def scope(self, path: str, old: str, new: str) -> list[str] | None:
+        return workspace_manifest_scope(path, old, new, INDEX)
+
+    def test_member_edge_in_the_lockfile_selects_that_member(self) -> None:
+        new = LOCK_BASE.replace(' "bookclerk-config",\n "serde",\n]\n\n[[package]]\nname = "bookclerk-config"',
+                                ' "bookclerk-config",\n "bookclerkd",\n "serde",\n]\n\n[[package]]\nname = "bookclerk-config"')
+        self.assertNotEqual(new, LOCK_BASE)
+        self.assertEqual(self.scope("Cargo.lock", LOCK_BASE, new), ["bookclerkd"])
+
+    def test_registry_package_change_stays_full(self) -> None:
+        bumped = LOCK_BASE.replace('version = "1.0.1"', 'version = "1.0.2"')
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, bumped))
+        added = LOCK_BASE + '\n[[package]]\nname = "itoa"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "bb"\n'
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, added))
+
+    def test_lockfile_format_change_stays_full(self) -> None:
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, LOCK_BASE.replace("version = 4", "version = 3")))
+
+    def test_new_member_in_the_lockfile_is_selected(self) -> None:
+        new = LOCK_BASE + '\n[[package]]\nname = "bookclerk-naming"\nversion = "0.1.0"\n'
+        self.assertEqual(self.scope("Cargo.lock", LOCK_BASE, new), ["bookclerk-naming"])
+
+    def test_unknown_path_package_stays_full(self) -> None:
+        new = LOCK_BASE + '\n[[package]]\nname = "not-a-member"\nversion = "0.1.0"\n'
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, new))
+
+    def test_unparsable_or_missing_file_stays_full(self) -> None:
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, "[[package"))
+        self.assertIsNone(self.scope("Cargo.lock", None, LOCK_BASE))
+        self.assertIsNone(self.scope("Cargo.lock", LOCK_BASE, None))
+
+    def test_added_member_and_path_dependency_select_the_new_member(self) -> None:
+        new = ROOT_BASE.replace(
+            'members = ["crates/bookclerkd", "crates/bookclerk-config"]',
+            'members = ["crates/bookclerkd", "crates/bookclerk-config", "crates/bookclerk-naming"]',
+        ).replace("serde = \"1\"", "bookclerk-naming = { path = \"crates/bookclerk-naming\" }\nserde = \"1\"")
+        self.assertEqual(self.scope("Cargo.toml", ROOT_BASE, new), ["bookclerk-naming"])
+
+    def test_path_dependency_features_select_that_member(self) -> None:
+        new = ROOT_BASE.replace(
+            'bookclerk-config = { path = "crates/bookclerk-config" }',
+            'bookclerk-config = { path = "crates/bookclerk-config", features = ["x"] }',
+        )
+        self.assertEqual(self.scope("Cargo.toml", ROOT_BASE, new), ["bookclerk-config"])
+
+    def test_root_manifest_changes_past_members_stay_full(self) -> None:
+        for new in (
+            ROOT_BASE.replace('serde = "1"', 'serde = "1.0.200"'),
+            ROOT_BASE.replace("debug = 1", "debug = 0"),
+            ROOT_BASE.replace('resolver = "2"', 'resolver = "3"'),
+            ROOT_BASE.replace(', "crates/bookclerk-config"]', "]"),
+            ROOT_BASE + "\n[patch.crates-io]\nserde = { path = \"../serde\" }\n",
+            ROOT_BASE.replace(
+                'members = ["crates/bookclerkd", "crates/bookclerk-config"]',
+                'members = ["crates/bookclerkd", "crates/bookclerk-config", "crates/not-a-member"]',
+            ),
+        ):
+            with self.subTest(new=new):
+                self.assertIsNone(self.scope("Cargo.toml", ROOT_BASE, new))
+
+    def test_scoped_manifest_selects_members_not_the_full_suite(self) -> None:
+        p = build_plan(["Cargo.lock"], INDEX, RELATIONS, guests=GUESTS, scoped_manifests={"Cargo.lock": ["bookclerkd"]})
+        self.assertFalse(p.full_suite)
+        self.assertIn("bookclerkd", p.changed_packages)
+        self.assertTrue(p.selected("rust_test"))
+        self.assertTrue(plan("Cargo.lock").full_suite)
+
+    def test_scoped_members_select_what_their_own_manifests_select(self) -> None:
+        for member in ("bookclerk-workerd", "bookclerkd", "bookclerk-dev"):
+            with self.subTest(member=member):
+                manifest = f"{INDEX.by_name[member].manifest_dir}/Cargo.toml"
+                own = build_plan([manifest], INDEX, RELATIONS, guests=GUESTS)
+                scoped = build_plan(
+                    ["Cargo.lock"], INDEX, RELATIONS, guests=GUESTS, scoped_manifests={"Cargo.lock": [member]}
+                )
+                self.assertFalse(scoped.full_suite)
+                self.assertEqual(
+                    sorted(c for c in ALL_CHECKS if scoped.selected(c)),
+                    sorted(c for c in ALL_CHECKS if own.selected(c)),
+                )
+                self.assertEqual(scoped.changed_packages, own.changed_packages)
+
+    def test_git_range_scopes_a_member_only_lockfile_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def git(*args: str) -> str:
+                return subprocess.check_output(["git", *args], cwd=root, text=True).strip()
+            git("init", "-q")
+            git("config", "user.email", "ci@example.invalid")
+            git("config", "user.name", "ci")
+            git("config", "commit.gpgsign", "false")
+            (root / "Cargo.lock").write_text(LOCK_BASE, encoding="utf-8")
+            git("add", ".")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            new = LOCK_BASE + '\n[[package]]\nname = "bookclerk-naming"\nversion = "0.1.0"\n'
+            (root / "Cargo.lock").write_text(new, encoding="utf-8")
+            git("commit", "-qam", "head")
+            head = git("rev-parse", "HEAD")
+            p = plan_from_event(base=base, head=head, workspace_root=root, metadata=META, relations=RELATIONS)
+            self.assertFalse(p.full_suite)
+            self.assertIn("bookclerk-naming", p.changed_packages)
+            forced = plan_from_event(base=base, head=head, workspace_root=root, metadata=META, relations=RELATIONS, paths=["Cargo.lock"])
+            self.assertTrue(forced.full_suite)
+
+
+MANIFEST_CORPUS = Path(__file__).resolve().parent / "manifest_scope_corpus"
+
+
+def _oracle_norm(path: str) -> str:
+    out = path.replace("\\", "/")
+    while out[:2] == "./":
+        out = out[2:]
+    return out
+
+
+def _canon(value: object) -> str:
+    return json.dumps(value, sort_keys=True, default=repr)
+
+
+def oracle_lock_scope(old: dict, new: dict) -> list[str] | None:
+    """Independent model: only source-less entries differ, all of them members."""
+    if _canon({k: v for k, v in old.items() if k != "package"}) != _canon(
+        {k: v for k, v in new.items() if k != "package"}
+    ):
+        return None
+    tables = []
+    for doc in (old, new):
+        pk = doc.get("package", [])
+        if type(pk) is not list or any(type(x) is not dict for x in pk):
+            return None
+        tables.append(pk)
+    if [_canon(x) for x in tables[0] if "source" in x] != [_canon(x) for x in tables[1] if "source" in x]:
+        return None
+    local: list[dict[str, str]] = []
+    for pk in tables:
+        names = [x.get("name") for x in pk if "source" not in x]
+        if any(type(n) is not str for n in names) or len(set(names)) != len(names):
+            return None
+        local.append({x["name"]: _canon(x) for x in pk if "source" not in x})
+    changed = sorted(n for n in set(local[0]) | set(local[1]) if local[0].get(n) != local[1].get(n))
+    return None if any(n not in INDEX.by_name for n in changed) else changed
+
+
+def oracle_root_scope(old: dict, new: dict) -> list[str] | None:
+    """Independent model: undo the member and path-dependency edits on the head; it must equal the base."""
+    old_ws, new_ws = old.get("workspace", {}), new.get("workspace", {})
+    if type(old_ws) is not dict or type(new_ws) is not dict:
+        return None
+    om, nm = old_ws.get("members", []), new_ws.get("members", [])
+    if type(om) is not list or type(nm) is not list or any(type(m) is not str for m in om + nm):
+        return None
+    if not set(om) <= set(nm):
+        return None
+    dir_to_name = {info.manifest_dir: name for name, info in INDEX.by_name.items()}
+    touched: set[str] = set()
+    for added in set(nm) - set(om):
+        if _oracle_norm(added) not in dir_to_name:
+            return None
+        touched.add(dir_to_name[_oracle_norm(added)])
+    od, nd = old_ws.get("dependencies", {}), new_ws.get("dependencies", {})
+    if type(od) is not dict or type(nd) is not dict:
+        return None
+    undone_deps = dict(nd)
+    for key in set(od) | set(nd):
+        if _canon(od.get(key)) == _canon(nd.get(key)) and (key in od) == (key in nd):
+            continue
+        for spec in (od.get(key), nd.get(key)):
+            if spec is None:
+                continue
+            if type(spec) is not dict or type(spec.get("path")) is not str or "git" in spec or "registry" in spec:
+                return None
+            name = dir_to_name.get(_oracle_norm(spec["path"]))
+            if name is None or spec.get("package", key) != name:
+                return None
+            touched.add(name)
+        if key in od:
+            undone_deps[key] = od[key]
+        else:
+            undone_deps.pop(key, None)
+    # Put the base's members and changed path dependencies back into the head.
+    undone = copy.deepcopy(new)
+    ws = dict(new_ws)
+    for key, base_value in (("members", om), ("dependencies", undone_deps)):
+        if key in old_ws:
+            ws[key] = base_value if key == "members" else {**base_value}
+        elif base_value:
+            ws[key] = base_value
+        else:
+            ws.pop(key, None)
+    undone["workspace"] = ws
+    base = copy.deepcopy(old)
+    base["workspace"] = dict(old_ws)
+    for doc in (undone, base):
+        if not doc["workspace"]:
+            del doc["workspace"]
+    return sorted(touched) if _canon(undone) == _canon(base) else None
+
+
+def oracle_manifest_scope(path: str, base: str | None, head: str | None) -> list[str] | None:
+    if base is None or head is None:
+        return None
+    try:
+        old, new = tomllib.loads(base), tomllib.loads(head)
+    except tomllib.TOMLDecodeError:
+        return None
+    return oracle_lock_scope(old, new) if path == "Cargo.lock" else oracle_root_scope(old, new)
+
+
+class ManifestScopeFuzzTests(unittest.TestCase):
+    """Corpus replay and seeded mutation fuzzing of ``workspace_manifest_scope`` against an independent oracle."""
+
+    def seeds(self) -> list[dict[str, str]]:
+        return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(MANIFEST_CORPUS.iterdir())]
+
+    def check(self, path: str, base: str | None, head: str | None, label: str) -> None:
+        self.assertEqual(
+            workspace_manifest_scope(path, base, head, INDEX), oracle_manifest_scope(path, base, head), label
+        )
+
+    def test_corpus_matches_the_oracle(self) -> None:
+        seeds = sorted(MANIFEST_CORPUS.iterdir())
+        self.assertGreaterEqual(len(seeds), 15)
+        for seed in seeds:
+            with self.subTest(seed=seed.name):
+                self.assertIn(seed.name.split("__")[0], ("lock", "root"))
+                case = json.loads(seed.read_text(encoding="utf-8"))
+                self.check(case["path"], case["base"], case["head"], seed.name)
+
+    def test_corpus_has_scoped_and_full_cases(self) -> None:
+        got = {
+            p.stem: workspace_manifest_scope(c["path"], c["base"], c["head"], INDEX)
+            for p in MANIFEST_CORPUS.iterdir()
+            for c in [json.loads(p.read_text(encoding="utf-8"))]
+        }
+        self.assertEqual(got["lock__member_edge"], ["bookclerkd"])
+        self.assertEqual(got["lock__unchanged"], [])
+        self.assertEqual(got["root__new_member"], ["bookclerk-naming"])
+        self.assertEqual(got["root__path_features"], ["bookclerk-config"])
+        for name in (
+            "lock__registry_bump", "lock__registry_added", "lock__format", "lock__unknown_path_package",
+            "lock__duplicate_member", "lock__package_not_a_list", "root__registry_dependency", "root__profile",
+            "root__removed_member", "root__patch", "root__renamed_path_dependency", "root__git_dependency",
+        ):  # fmt: skip
+            self.assertIsNone(got[name], name)
+
+    LINES = [
+        "", "[workspace]", "[[package]]", 'name = "bookclerkd"', 'name = "bookclerk-naming"', 'name = "serde"',
+        'source = "registry+x"', 'version = "9"', "version = 4", 'members = ["crates/bookclerkd"]',
+        'members = ["crates/bookclerk-naming", 3]', 'bookclerk-naming = { path = "crates/bookclerk-naming" }',
+        'serde = { path = "crates/bookclerkd", package = "bookclerkd" }', "package = 3", "[profile.dev]",
+        "[workspace.dependencies]", 'dependencies = [ "bookclerkd" ]', "x = { git = 'g', path = 'crates/bookclerkd' }",
+    ]  # fmt: skip
+
+    def mutate_lines(self, rng: random.Random, text: str) -> str:
+        lines = text.split("\n")
+        for _ in range(rng.randint(1, 3)):
+            i = rng.randrange(len(lines) + 1)
+            op = rng.random()
+            if op < 0.4:
+                lines.insert(i, rng.choice(self.LINES))
+            elif op < 0.7 and lines:
+                del lines[min(i, len(lines) - 1)]
+            elif lines:
+                j = rng.randrange(len(lines))
+                lines.insert(i, lines[j])
+        return "\n".join(lines)
+
+    def mutate_bytes(self, rng: random.Random, text: str) -> str:
+        data = bytearray(text.encode("utf-8"))
+        for _ in range(rng.randint(1, 4)):
+            pos = rng.randint(0, len(data))
+            op = rng.random()
+            if op < 0.4:
+                data[pos:pos] = bytes([rng.choice(b'[]{}"=,.\n 0aA\xff')])
+            elif op < 0.7 and data:
+                del data[min(pos, len(data) - 1)]
+            elif data:
+                data[min(pos, len(data) - 1)] = rng.randrange(256)
+        return data.decode("utf-8", errors="replace")
+
+    def run_mutations(self, rng: random.Random, mutate) -> None:
+        seeds = self.seeds()
+        for i in range(2000):
+            case = rng.choice(seeds)
+            path, base, head = case["path"], case["base"], case["head"]
+            if rng.random() < 0.15:
+                path = "Cargo.toml" if path == "Cargo.lock" else "Cargo.lock"
+            if rng.random() < 0.3:
+                base = mutate(rng, base)
+            else:
+                head = mutate(rng, head)
+            self.check(path, base, head, f"iteration {i}: {path} {base!r} -> {head!r}")
+
+    def test_line_mutations(self) -> None:
+        self.run_mutations(random.Random(20261216), self.mutate_lines)
+
+    def test_byte_mutations(self) -> None:
+        self.run_mutations(random.Random(1920), self.mutate_bytes)
 
 
 if __name__ == "__main__":

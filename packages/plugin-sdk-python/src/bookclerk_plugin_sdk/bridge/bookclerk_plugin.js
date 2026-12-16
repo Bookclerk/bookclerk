@@ -533,6 +533,7 @@ var MAX_KV_VALUE_BYTES = 1048576;
 var MAX_FETCHED_FILES = 512;
 var MAX_FETCH_KEY_BYTES = 64;
 var MAX_FETCH_VALIDATOR_BYTES = 256;
+var MAX_OBSERVABILITY_BATCH_BYTES = 491520;
 var MAX_OBSERVABILITY_MESSAGE_BYTES = 1024;
 var MAX_OBSERVABILITY_RETRY_AFTER_MS = 3e5;
 var MAX_DATA_POINT_BLOBS = 20;
@@ -576,6 +577,8 @@ var MEDIA_KINDS = ["unspecified", "audio", "ebook", "print"];
 var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork"];
 var CREDIT_ROLES = ["author", "narrator", "translator", "editor", "illustrator", "publisher", "host", "cast", "adaptor"];
 var CREDIT_LEVELS = ["roleDefault", "work", "expression", "edition"];
+var SCAN_ENTITLEMENTS = ["unspecified", "purchase", "membership", "loan", "free"];
+var HOLDING_ACCESSS = ["unspecified", "available", "ended"];
 var FETCHED_FILE_ROLES = ["unspecified", "part", "whole", "cover", "catalogRecord", "annotations", "archive"];
 var CHAPTER_KINDS = ["unknown", "chapters", "tracks"];
 var CATALOG_SORTS = ["relevance", "popularity", "rating", "title", "author"];
@@ -596,8 +599,8 @@ var NOTIFY_CHECK_OUTCOMES = ["passed", "warning", "failed", "skipped"];
 var AI_TASKS = ["textEmbeddings"];
 var AI_TEXT_ROLES = ["document", "query"];
 var PROVISION_GRANT_KINDS = ["none", "apiToken", "oauthAccessToken"];
-var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints"];
-var OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf"];
+var OBSERVABILITY_SIGNALS = ["logs", "traces", "metrics", "dataPoints", "tail"];
+var OBSERVABILITY_ENCODINGS = ["otlpJson", "otlpProtobuf", "records"];
 var METRICS_TEMPORALITYS = ["cumulative", "delta"];
 var DB_TYPES = ["unspecified", "bool", "int64", "float64", "text", "bytes"];
 var DB_STATEMENT_KINDS = ["execute", "select", "returning"];
@@ -4226,7 +4229,7 @@ var SeriesEntryCodec = {
 };
 var ScanBookCodec = {
   dataWords: 3,
-  pointerCount: 14,
+  pointerCount: 15,
   write(s, v, caps) {
     s.setText(0, v.accountId ?? "");
     s.setText(1, v.productId ?? "");
@@ -4288,6 +4291,11 @@ var ScanBookCodec = {
       }
     }
     s.setUint16(8, ord(EXPLICITNESSS, v.explicitness ?? EXPLICITNESSS[0], "Explicitness"));
+    if (v.description !== void 0) {
+      s.setText(14, v.description ?? "");
+    }
+    s.setUint16(9, ord(SCAN_ENTITLEMENTS, v.entitlement ?? SCAN_ENTITLEMENTS[0], "ScanEntitlement"));
+    s.setUint16(10, ord(HOLDING_ACCESSS, v.access ?? HOLDING_ACCESSS[0], "HoldingAccess"));
   },
   read(s, caps) {
     const out = {
@@ -4302,7 +4310,9 @@ var ScanBookCodec = {
       seriesEntries: s.getStructList(8, 0, 3).map((item) => SeriesEntryCodec.read(item, caps)),
       abridgement: fromOrd(ABRIDGEMENTS, s.getUint16(7), "Abridgement"),
       genres: s.getStructList(13, 0, 1).map((item) => GenreLabelCodec.read(item, caps)),
-      explicitness: fromOrd(EXPLICITNESSS, s.getUint16(8), "Explicitness")
+      explicitness: fromOrd(EXPLICITNESSS, s.getUint16(8), "Explicitness"),
+      entitlement: fromOrd(SCAN_ENTITLEMENTS, s.getUint16(9), "ScanEntitlement"),
+      access: fromOrd(HOLDING_ACCESSS, s.getUint16(10), "HoldingAccess")
     };
     const marketplaceValue = s.getText(3);
     if (!(marketplaceValue === "")) {
@@ -4336,6 +4346,10 @@ var ScanBookCodec = {
     if (!(purchasedAtValue === "")) {
       out.purchasedAt = purchasedAtValue;
     }
+    const descriptionValue = s.getText(14);
+    if (!(descriptionValue === "")) {
+      out.description = descriptionValue;
+    }
     return out;
   }
 };
@@ -4345,7 +4359,7 @@ var ScanPageCodec = {
   write(s, v, caps) {
     {
       const list = v.books ?? [];
-      const items = s.initStructList(0, list.length, 3, 14);
+      const items = s.initStructList(0, list.length, 3, 15);
       for (let i = 0; i < items.length; i++) {
         ScanBookCodec.write(items[i], list[i], caps);
       }
@@ -4361,7 +4375,7 @@ var ScanPageCodec = {
   },
   read(s, caps) {
     const out = {
-      books: s.getStructList(0, 3, 14).map((item) => ScanBookCodec.read(item, caps)),
+      books: s.getStructList(0, 3, 15).map((item) => ScanBookCodec.read(item, caps)),
       removed: s.getTextList(1),
       nextCursor: s.getText(2),
       syncToken: s.getText(3),
@@ -6286,7 +6300,7 @@ var ScheduledControllerCodec = {
 };
 var MetadataLookupParamsCodec = {
   dataWords: 1,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     {
       const list = v.identifiers ?? [];
@@ -6301,10 +6315,14 @@ var MetadataLookupParamsCodec = {
     if (v.limit !== void 0) {
       s.setUint32(0, v.limit ?? 0);
     }
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
     const out = {
-      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps))
+      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps)
     };
     const marketplaceValue = s.getText(1);
     if (!(marketplaceValue === "")) {
@@ -6319,9 +6337,8 @@ var MetadataLookupParamsCodec = {
 };
 var MetadataSearchParamsCodec = {
   dataWords: 1,
-  pointerCount: 4,
+  pointerCount: 5,
   write(s, v, caps) {
-    void caps;
     s.setText(0, v.title ?? "");
     if (v.author !== void 0) {
       s.setText(1, v.author ?? "");
@@ -6335,11 +6352,14 @@ var MetadataSearchParamsCodec = {
     if (v.limit !== void 0) {
       s.setUint32(0, v.limit ?? 0);
     }
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(4, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
-    void caps;
     const out = {
-      title: s.getText(0)
+      title: s.getText(0),
+      credential: AccountCredentialCodec.read(s.getStruct(4, 1, 2), caps)
     };
     const authorValue = s.getText(1);
     if (!(authorValue === "")) {
@@ -6362,7 +6382,7 @@ var MetadataSearchParamsCodec = {
 };
 var MetadataChaptersParamsCodec = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     {
       const list = v.identifiers ?? [];
@@ -6374,10 +6394,14 @@ var MetadataChaptersParamsCodec = {
     if (v.marketplace !== void 0) {
       s.setText(1, v.marketplace ?? "");
     }
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
     const out = {
-      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps))
+      identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps)
     };
     const marketplaceValue = s.getText(1);
     if (!(marketplaceValue === "")) {
@@ -6665,7 +6689,7 @@ var MetadataChaptersReplyCodec = {
 };
 var MetadataEditionsParamsCodec = {
   dataWords: 0,
-  pointerCount: 2,
+  pointerCount: 3,
   write(s, v, caps) {
     {
       const list = v.identifiers ?? [];
@@ -6675,11 +6699,15 @@ var MetadataEditionsParamsCodec = {
       }
     }
     s.setUint16List(1, (v.mediaKinds ?? []).map((v2) => ord(MEDIA_KINDS, v2, "MediaKind")));
+    if (v.credential != null) {
+      AccountCredentialCodec.write(s.initStruct(2, 1, 2), v.credential, caps);
+    }
   },
   read(s, caps) {
     return {
       identifiers: s.getStructList(0, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
-      mediaKinds: s.getUint16List(1).map((v) => fromOrd(MEDIA_KINDS, v, "MediaKind"))
+      mediaKinds: s.getUint16List(1).map((v) => fromOrd(MEDIA_KINDS, v, "MediaKind")),
+      credential: AccountCredentialCodec.read(s.getStruct(2, 1, 2), caps)
     };
   }
 };
@@ -11150,6 +11178,34 @@ var ObservabilityDestinationDataPointsResultsCodec = {
     };
   }
 };
+var ObservabilityDestinationTailParamsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.batch != null) {
+      ObservabilityBatchCodec.write(s.initStruct(0, 5, 1), v.batch, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      batch: ObservabilityBatchCodec.read(s.getStruct(0, 5, 1), caps)
+    };
+  }
+};
+var ObservabilityDestinationTailResultsCodec = {
+  dataWords: 0,
+  pointerCount: 1,
+  write(s, v, caps) {
+    if (v.result != null) {
+      ObservabilityReplyCodec.write(s.initStruct(0, 1, 1), v.result, caps);
+    }
+  },
+  read(s, caps) {
+    return {
+      result: ObservabilityReplyCodec.read(s.getStruct(0, 1, 1), caps)
+    };
+  }
+};
 var WebhookHandlerDeliveredParamsCodec = {
   dataWords: 0,
   pointerCount: 1,
@@ -12163,12 +12219,12 @@ var MetadataProviderLookupParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataLookupParamsCodec.write(s.initStruct(0, 1, 2), v.params, caps);
+      MetadataLookupParamsCodec.write(s.initStruct(0, 1, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataLookupParamsCodec.read(s.getStruct(0, 1, 2), caps)
+      params: MetadataLookupParamsCodec.read(s.getStruct(0, 1, 3), caps)
     };
   }
 };
@@ -12191,12 +12247,12 @@ var MetadataProviderSearchParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataSearchParamsCodec.write(s.initStruct(0, 1, 4), v.params, caps);
+      MetadataSearchParamsCodec.write(s.initStruct(0, 1, 5), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataSearchParamsCodec.read(s.getStruct(0, 1, 4), caps)
+      params: MetadataSearchParamsCodec.read(s.getStruct(0, 1, 5), caps)
     };
   }
 };
@@ -12219,12 +12275,12 @@ var MetadataProviderChaptersParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataChaptersParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      MetadataChaptersParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataChaptersParamsCodec.read(s.getStruct(0, 0, 2), caps)
+      params: MetadataChaptersParamsCodec.read(s.getStruct(0, 0, 3), caps)
     };
   }
 };
@@ -12247,12 +12303,12 @@ var MetadataProviderEditionsParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      MetadataEditionsParamsCodec.write(s.initStruct(0, 0, 2), v.params, caps);
+      MetadataEditionsParamsCodec.write(s.initStruct(0, 0, 3), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: MetadataEditionsParamsCodec.read(s.getStruct(0, 0, 2), caps)
+      params: MetadataEditionsParamsCodec.read(s.getStruct(0, 0, 3), caps)
     };
   }
 };
@@ -16501,6 +16557,7 @@ var METHODS = {
     traces: observabilitySpec("traces", ObservabilityDestinationTracesParamsCodec, ObservabilityDestinationTracesResultsCodec),
     metrics: observabilitySpec("metrics", ObservabilityDestinationMetricsParamsCodec, ObservabilityDestinationMetricsResultsCodec),
     dataPoints: observabilitySpec("dataPoints", ObservabilityDestinationDataPointsParamsCodec, ObservabilityDestinationDataPointsResultsCodec),
+    tail: observabilitySpec("tail", ObservabilityDestinationTailParamsCodec, ObservabilityDestinationTailResultsCodec),
     query: spec({
       params: ObservabilityDestinationQueryParamsCodec,
       results: ObservabilityDestinationQueryResultsCodec,
@@ -19556,7 +19613,7 @@ var MetadataEntrypoint = class extends NamedEntrypoint {
    * never by its title. Answer only in `params.languages` (any when empty),
    * as plain text, with the page's `https://` address, its revision id and
    * the text's SPDX licence. The host embeds the text into the work's
-   * narrative vector and keeps only the vector, the address and the revision.
+   * narrative vector and keeps the text with its address, revision and licence.
    *
    * @param _params - One work's identifiers (up to `MAX_PASSAGE_IDS`) and the wanted languages.
    * @returns Up to `MAX_PASSAGES` passages, best first (`{ passages: [] }` when none).
@@ -19749,7 +19806,8 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
     "metrics",
     "query",
     "hotRows",
-    "dataPoints"
+    "dataPoints",
+    "tail"
   ]);
   /**
    * Reports whether the platform can be reached with the current settings.
@@ -19824,6 +19882,20 @@ var ObservabilityDestinationEntrypoint = class extends NamedEntrypoint {
    */
   dataPoints(_batch) {
     return Promise.reject(unsupported("dataPoints"));
+  }
+  /**
+   * Receives one batch of tail items, for a tail consumer (a destination
+   * the library's `tail_consumers` names): the body is a JSON array in
+   * which each item is one finished request, job, event delivery, pass or
+   * plugin call with its logs and exceptions; read it with
+   * `parseTailItems`. Other destinations keep this default, which answers
+   * `unsupported`.
+   *
+   * @param _batch - The items and their attempt.
+   * @returns What became of the batch.
+   */
+  tail(_batch) {
+    return Promise.reject(unsupported("tail"));
   }
 };
 var observabilityOutcome = Object.freeze({
@@ -21759,6 +21831,430 @@ function clip(message) {
   return UTF84.decode(bytes.subarray(0, end));
 }
 
+// dist/records.js
+var UTF85 = new TextDecoder("utf-8", { ignoreBOM: true });
+var MAX_U64 = (1n << 64n) - 1n;
+var ENCODER = new TextEncoder();
+function parseRecords(body) {
+  if (body.length > MAX_OBSERVABILITY_BATCH_BYTES) {
+    throw new Error("records: the body is larger than a batch may be");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(UTF85.decode(body));
+  } catch {
+    throw new Error("records: the body is not JSON");
+  }
+  if (!isObject(parsed))
+    throw new Error("records: the body is not an object");
+  const resource = parsed["resource"];
+  const records = parsed["records"];
+  if (!isObject(resource))
+    throw new Error("records: `resource` is not an object");
+  if (!Array.isArray(records))
+    throw new Error("records: `records` is not an array");
+  return {
+    resource,
+    records: records.map((record, index) => parseRecord(record, index))
+  };
+}
+function parseRecord(value, index) {
+  const bad = (field) => new Error(`records: record ${index} has a bad \`${field}\``);
+  if (!isObject(value))
+    throw bad("record");
+  for (const field of ["timeUnixNano", "observedTimeUnixNano"]) {
+    const time = value[field];
+    if (typeof time !== "string" || !/^[0-9]{1,20}$/.test(time) || BigInt(time) > MAX_U64) {
+      throw bad(field);
+    }
+  }
+  if (typeof value["severityNumber"] !== "number" || !Number.isInteger(value["severityNumber"])) {
+    throw bad("severityNumber");
+  }
+  if (typeof value["severityText"] !== "string")
+    throw bad("severityText");
+  if (!isObject(value["attributes"]))
+    throw bad("attributes");
+  if (typeof value["scope"] !== "string")
+    throw bad("scope");
+  for (const field of ["traceId", "spanId", "eventName"]) {
+    if (value[field] !== void 0 && typeof value[field] !== "string")
+      throw bad(field);
+  }
+  if (!("body" in value))
+    throw bad("body");
+  return value;
+}
+function isObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function valueText(value) {
+  if (value === null)
+    return null;
+  if (typeof value === "string")
+    return value;
+  if (typeof value === "boolean" || typeof value === "number")
+    return String(value);
+  return JSON.stringify(value);
+}
+function bodyText(record) {
+  return valueText(record.body) ?? "";
+}
+function syslogSeverity(severityNumber) {
+  if (severityNumber >= 21)
+    return 2;
+  if (severityNumber >= 17)
+    return 3;
+  if (severityNumber >= 13)
+    return 4;
+  if (severityNumber >= 9 || severityNumber <= 0)
+    return 6;
+  return 7;
+}
+function levelName(record) {
+  if (record.severityText !== "")
+    return record.severityText.toLowerCase();
+  const n = record.severityNumber;
+  if (n >= 21)
+    return "fatal";
+  if (n >= 17)
+    return "error";
+  if (n >= 13)
+    return "warn";
+  if (n >= 9)
+    return "info";
+  if (n >= 5)
+    return "debug";
+  if (n >= 1)
+    return "trace";
+  return "unknown";
+}
+function recordTime(record) {
+  const time = BigInt(record.timeUnixNano);
+  return time === 0n ? BigInt(record.observedTimeUnixNano) : time;
+}
+function epochSeconds(nanos) {
+  return Number(nanos / 1000000n) / 1e3;
+}
+function resourceText(resource, key) {
+  const value = resource[key];
+  if (value === void 0)
+    return void 0;
+  const text2 = valueText(value);
+  return text2 === null || text2 === "" ? void 0 : text2;
+}
+function lokiLabelName(name) {
+  let out = name.replace(/[^A-Za-z0-9_]/gu, "_");
+  if (out === "" || /^[0-9]/.test(out))
+    out = `_${out}`;
+  return out;
+}
+function lokiPush(doc, options = {}) {
+  const extra = options.labels ?? [];
+  const withMetadata = options.structuredMetadata ?? true;
+  const streams = /* @__PURE__ */ new Map();
+  const service = resourceText(doc.resource, "service.name");
+  for (const record of doc.records) {
+    const labels = {};
+    if (service !== void 0)
+      labels["service_name"] = service;
+    labels["level"] = levelName(record);
+    const promoted = /* @__PURE__ */ new Set();
+    for (const name of extra) {
+      const value = record.attributes[name] ?? doc.resource[name];
+      const text2 = value === void 0 ? null : valueText(value);
+      if (text2 === null || text2 === "")
+        continue;
+      labels[lokiLabelName(name)] = text2;
+      promoted.add(name);
+    }
+    const key = JSON.stringify(Object.entries(labels).sort(([a], [b]) => a < b ? -1 : 1));
+    let stream = streams.get(key);
+    if (stream === void 0) {
+      stream = { stream: labels, values: [] };
+      streams.set(key, stream);
+    }
+    const time = recordTime(record).toString();
+    const line = bodyText(record);
+    if (!withMetadata) {
+      stream.values.push([time, line]);
+      continue;
+    }
+    const metadata = {};
+    for (const [name, value] of Object.entries(record.attributes)) {
+      if (promoted.has(name))
+        continue;
+      const text2 = valueText(value);
+      if (text2 !== null)
+        metadata[lokiLabelName(name)] = text2;
+    }
+    if (record.traceId !== void 0)
+      metadata["trace_id"] = record.traceId;
+    if (record.spanId !== void 0)
+      metadata["span_id"] = record.spanId;
+    metadata["scope_name"] = record.scope;
+    stream.values.push([time, line, metadata]);
+  }
+  return { streams: [...streams.values()] };
+}
+function hecEvents(doc, options = {}) {
+  const host = options.host ?? resourceText(doc.resource, "host.name") ?? resourceText(doc.resource, "service.instance.id");
+  const source = options.source ?? resourceText(doc.resource, "service.name");
+  const sourcetype = options.sourcetype ?? "bookclerk:log";
+  return doc.records.map((record) => {
+    const fields = {};
+    for (const [name, value] of Object.entries(record.attributes)) {
+      const text2 = valueText(value);
+      if (text2 !== null)
+        fields[name] = text2;
+    }
+    fields["severity"] = levelName(record);
+    if (record.traceId !== void 0)
+      fields["trace_id"] = record.traceId;
+    if (record.spanId !== void 0)
+      fields["span_id"] = record.spanId;
+    fields["scope"] = record.scope;
+    const event = {
+      time: epochSeconds(recordTime(record)),
+      sourcetype,
+      event: bodyText(record),
+      fields
+    };
+    if (host !== void 0)
+      event.host = host;
+    if (source !== void 0)
+      event.source = source;
+    if (options.index !== void 0)
+      event.index = options.index;
+    return event;
+  });
+}
+function hecBody(events) {
+  return events.map((event) => JSON.stringify(event)).join("\n");
+}
+var SYSLOG_DEFAULT_MAX_BYTES = 8192;
+var SYSLOG_MIN_MAX_BYTES = 480;
+var SYSLOG_DEFAULT_SD_ID = "bookclerk@32473";
+function headerField(text2, max) {
+  const kept = (text2 ?? "").replace(/[^\x21-\x7e]/gu, "").slice(0, max);
+  return kept === "" ? "-" : kept;
+}
+function syslogSdName(name) {
+  const out = name.replace(/[^\x21-\x7e]|[= \]"]/gu, "_").slice(0, 32);
+  return out === "" ? "_" : out;
+}
+function sdValue(value) {
+  return value.replace(/["\\\]]/g, (c) => `\\${c}`);
+}
+function syslogTimestamp(nanos) {
+  const millis = nanos / 1000000n;
+  const micros = nanos / 1000n % 1000000n;
+  const iso = new Date(Number(millis)).toISOString();
+  return `${iso.slice(0, 19)}.${micros.toString().padStart(6, "0")}Z`;
+}
+function syslogLine(record, resource, options = {}) {
+  const facility = options.facility ?? 1;
+  if (!Number.isInteger(facility) || facility < 0 || facility > 23) {
+    throw new RangeError("syslog: facility must be 0 to 23");
+  }
+  const maxBytes = options.maxBytes ?? SYSLOG_DEFAULT_MAX_BYTES;
+  if (!Number.isInteger(maxBytes) || maxBytes < SYSLOG_MIN_MAX_BYTES) {
+    throw new RangeError(`syslog: maxBytes must be at least ${SYSLOG_MIN_MAX_BYTES}`);
+  }
+  const pri = facility * 8 + syslogSeverity(record.severityNumber);
+  const time = recordTime(record);
+  const hostname = headerField(options.hostname ?? resourceText(resource, "host.name") ?? resourceText(resource, "service.instance.id"), 255);
+  const appName = headerField(options.appName ?? resourceText(resource, "service.name"), 48);
+  const msgid = headerField(options.msgid, 32);
+  const header = `<${pri}>1 ${time === 0n ? "-" : syslogTimestamp(time)} ${hostname} ${appName} - ${msgid}`;
+  const params = [];
+  if (record.traceId !== void 0)
+    params.push(`trace_id="${sdValue(record.traceId)}"`);
+  if (record.spanId !== void 0)
+    params.push(`span_id="${sdValue(record.spanId)}"`);
+  params.push(`scope="${sdValue(record.scope)}"`);
+  for (const [name, value] of Object.entries(record.attributes)) {
+    const text2 = valueText(value);
+    if (text2 !== null)
+      params.push(`${syslogSdName(name)}="${sdValue(text2)}"`);
+  }
+  let sd = `[${syslogSdName(options.structuredDataId ?? SYSLOG_DEFAULT_SD_ID)} ${params.join(" ")}]`;
+  if (byteLength(`${header} ${sd} `) > maxBytes)
+    sd = "-";
+  const head = `${header} ${sd} `;
+  const message = `${options.bom === true ? "\uFEFF" : ""}${bodyText(record)}`;
+  return head + cutUtf8(message, maxBytes - byteLength(head));
+}
+function syslogFrame(line) {
+  const message = ENCODER.encode(line);
+  const prefix = ENCODER.encode(`${message.length} `);
+  const out = new Uint8Array(prefix.length + message.length);
+  out.set(prefix);
+  out.set(message, prefix.length);
+  return out;
+}
+function gelfFieldName(name) {
+  let out = name.replace(/[^A-Za-z0-9_.-]/gu, "_");
+  if (out === "id")
+    out = "id_";
+  return `_${out}`;
+}
+function gelfMessage(record, resource, options = {}) {
+  const body = bodyText(record);
+  const newline = body.indexOf("\n");
+  const line = newline === -1 ? body : body.slice(0, newline);
+  const first = line.endsWith("\r") ? line.slice(0, -1) : line;
+  const message = {
+    version: "1.1",
+    host: options.host ?? resourceText(resource, "host.name") ?? resourceText(resource, "service.instance.id") ?? resourceText(resource, "service.name") ?? "bookclerk",
+    short_message: first === "" ? "-" : first,
+    timestamp: epochSeconds(recordTime(record)),
+    level: syslogSeverity(record.severityNumber)
+  };
+  if (newline !== -1)
+    message.full_message = body;
+  for (const [name, value] of Object.entries(record.attributes)) {
+    if (value === null)
+      continue;
+    message[gelfFieldName(name)] = typeof value === "number" && Number.isFinite(value) ? value : valueText(value) ?? "";
+  }
+  message["_severity"] = levelName(record);
+  if (record.traceId !== void 0)
+    message["_trace_id"] = record.traceId;
+  if (record.spanId !== void 0)
+    message["_span_id"] = record.spanId;
+  message["_scope"] = record.scope;
+  return message;
+}
+function byteLength(text2) {
+  return ENCODER.encode(text2).length;
+}
+function cutUtf8(text2, max) {
+  const bytes = ENCODER.encode(text2);
+  if (bytes.length <= max)
+    return text2;
+  if (max <= 0)
+    return "";
+  let end = max;
+  while (end > 0 && ((bytes[end] ?? 0) & 192) === 128)
+    end--;
+  return UTF85.decode(bytes.subarray(0, end));
+}
+
+// dist/tail.js
+var TAIL_HOST_SCRIPT_NAME = "bookclerkd";
+var MAX_TAIL_ITEM_LOGS = 1e3;
+var KINDS2 = /* @__PURE__ */ new Set(["request", "job", "event", "scheduled", "pluginCall"]);
+var OUTCOMES = /* @__PURE__ */ new Set(["ok", "exception", "exceededDeadline", "canceled"]);
+var EVENT_TEXT = [
+  "method",
+  "route",
+  "jobKind",
+  "eventType",
+  "service",
+  "plugin",
+  "rpcMethod"
+];
+var UTF86 = new TextDecoder("utf-8", { ignoreBOM: true });
+function isObject2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function isCount2(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+function parseTailItems(body) {
+  if (body.length > MAX_OBSERVABILITY_BATCH_BYTES) {
+    throw new Error("tail: the body is larger than a batch may be");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(UTF86.decode(body));
+  } catch {
+    throw new Error("tail: the body is not JSON");
+  }
+  if (!Array.isArray(parsed))
+    throw new Error("tail: the body is not an array");
+  return parsed.map((item, index) => parseItem(item, index));
+}
+function parseItem(value, index) {
+  const bad = (field) => new Error(`tail: item ${index} has a bad \`${field}\``);
+  if (!isObject2(value))
+    throw bad("item");
+  const text2 = (field) => {
+    const got = value[field];
+    if (typeof got !== "string")
+      throw bad(field);
+    return got;
+  };
+  const count = (field) => {
+    const got = value[field];
+    if (!isCount2(got))
+      throw bad(field);
+    return got;
+  };
+  const event = value["event"];
+  if (!isObject2(event) || typeof event["kind"] !== "string" || !KINDS2.has(event["kind"])) {
+    throw bad("event");
+  }
+  const parsedEvent = { kind: event["kind"] };
+  for (const field of EVENT_TEXT) {
+    const got = event[field];
+    if (got === void 0 || got === null)
+      continue;
+    if (typeof got !== "string")
+      throw bad(`event.${field}`);
+    parsedEvent[field] = got;
+  }
+  const status = event["status"];
+  if (status !== void 0 && status !== null) {
+    if (!isCount2(status) || status > 65535)
+      throw bad("event.status");
+    parsedEvent.status = status;
+  }
+  const outcome = value["outcome"];
+  if (typeof outcome !== "string" || !OUTCOMES.has(outcome))
+    throw bad("outcome");
+  const logs = value["logs"] === void 0 ? [] : value["logs"];
+  if (!Array.isArray(logs))
+    throw bad("logs");
+  const exceptions = value["exceptions"] === void 0 ? [] : value["exceptions"];
+  if (!Array.isArray(exceptions))
+    throw bad("exceptions");
+  const truncated = value["truncated"] === void 0 ? false : value["truncated"];
+  if (typeof truncated !== "boolean")
+    throw bad("truncated");
+  return {
+    scriptName: text2("scriptName"),
+    event: parsedEvent,
+    eventTimestamp: count("eventTimestamp"),
+    wallTimeMs: count("wallTimeMs"),
+    outcome,
+    logs: logs.map((line) => {
+      if (!isObject2(line) || !isCount2(line["timestamp"]) || typeof line["level"] !== "string" || typeof line["message"] !== "string") {
+        throw bad("logs");
+      }
+      const fields = line["fields"] === void 0 ? {} : line["fields"];
+      if (!isObject2(fields))
+        throw bad("logs");
+      return {
+        timestamp: line["timestamp"],
+        level: line["level"],
+        message: line["message"],
+        fields
+      };
+    }),
+    exceptions: exceptions.map((error) => {
+      if (!isObject2(error) || !isCount2(error["timestamp"]) || typeof error["name"] !== "string" || typeof error["message"] !== "string") {
+        throw bad("exceptions");
+      }
+      return { timestamp: error["timestamp"], name: error["name"], message: error["message"] };
+    }),
+    traceId: text2("traceId"),
+    spanId: text2("spanId"),
+    truncated
+  };
+}
+
 // dist/scan-delta.js
 var SCAN_STATE_BINDING = "SCAN_STATE";
 var SCAN_DELTA_RETENTION_SECONDS = 21 * 24 * 60 * 60;
@@ -21766,7 +22262,7 @@ var LAYOUT = "hd1";
 var FINGERPRINT_DOMAIN = "bookclerk-scan-delta-fingerprint-v1\0";
 var GENERATION_DOMAIN = "bookclerk-scan-delta-generation-v1\0";
 var KEY_DOMAIN = "bookclerk-scan-delta-key-v1\0";
-var UTF85 = new TextEncoder();
+var UTF87 = new TextEncoder();
 function scanDeltaMigrations() {
   return [
     {
@@ -21813,7 +22309,7 @@ var ScanDelta = class _ScanDelta {
    */
   static async open(db, params) {
     const base = params.syncToken === "" ? void 0 : parseScanDeltaToken(params.syncToken);
-    const delta = new _ScanDelta(db, await scanDeltaKey(UTF85.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
+    const delta = new _ScanDelta(db, await scanDeltaKey(UTF87.encode(params.accountId)), base, await scanDeltaGeneration(params.accountId, params.syncToken));
     if (db === void 0) {
       if (base !== void 0)
         throw staleToken();
@@ -21842,7 +22338,7 @@ var ScanDelta = class _ScanDelta {
     const db = this.db;
     if (db === void 0)
       return { books, removed: [], syncToken: "", complete: last };
-    const pageKey = await scanDeltaKey(UTF85.encode(storeCursor));
+    const pageKey = await scanDeltaKey(UTF87.encode(storeCursor));
     const inserts = [];
     for (const book of books) {
       inserts.push(db.prepare("INSERT OR IGNORE INTO scan_delta_titles (account, generation, page, product_id, fingerprint) VALUES (?, ?, ?, ?, ?)").bind(text(this.account), text(this.generation), text(pageKey), text(book.productId), int(await scanBookFingerprint(book))).asRun());
@@ -21949,15 +22445,15 @@ function parseScanDeltaToken(token) {
   return match[1];
 }
 async function scanDeltaGeneration(accountId, syncToken) {
-  const digest = await sha256(concat(UTF85.encode(GENERATION_DOMAIN), UTF85.encode(accountId), new Uint8Array([0]), UTF85.encode(syncToken)));
+  const digest = await sha256(concat(UTF87.encode(GENERATION_DOMAIN), UTF87.encode(accountId), new Uint8Array([0]), UTF87.encode(syncToken)));
   return hex(digest.subarray(0, 16));
 }
 async function scanDeltaKey(raw) {
-  const digest = await sha256(concat(UTF85.encode(KEY_DOMAIN), raw));
+  const digest = await sha256(concat(UTF87.encode(KEY_DOMAIN), raw));
   return hex(digest.subarray(0, 8));
 }
 async function scanBookFingerprint(book) {
-  const digest = await sha256(concat(UTF85.encode(FINGERPRINT_DOMAIN), UTF85.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
+  const digest = await sha256(concat(UTF87.encode(FINGERPRINT_DOMAIN), UTF87.encode(JSON.stringify(book, (_key, value) => typeof value === "bigint" ? value.toString() : value))));
   return new DataView(digest.buffer, digest.byteOffset, 8).getBigInt64(0, false);
 }
 async function sha256(bytes) {
@@ -22033,7 +22529,7 @@ var WS = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u2
 var WS_RUN = new RegExp(`[${WS}]+`, "u");
 var WS_EDGES = new RegExp(`^[${WS}]+|[${WS}]+$`, "gu");
 var WS_OR_CONTROL = new RegExp(`[${WS}\\p{Cc}]`, "u");
-var UTF86 = new TextEncoder();
+var UTF88 = new TextEncoder();
 function decodeHtmlEntities(raw) {
   if (!raw.includes("&"))
     return raw;
@@ -22219,7 +22715,7 @@ function normalizeLanguage(raw) {
   const named2 = LANGUAGE_NAMES.get(primary);
   if (named2 !== void 0)
     return named2;
-  const bytes = UTF86.encode(primary).length;
+  const bytes = UTF88.encode(primary).length;
   return bytes === 2 || bytes === 3 ? primary : void 0;
 }
 var DEFAULT_PREFERRED_LANGUAGE = "en";
@@ -23016,9 +23512,9 @@ var STAGE_FOLDER = ".bookclerk-stage";
 var MAX_HOST_KEY_BYTES = 1024;
 var MAX_OBJECT_KEY_BYTES = 1024;
 var MAX_KEPT_EXTENSION_BYTES = 16;
-var ENCODER = new TextEncoder();
+var ENCODER2 = new TextEncoder();
 function utf8Length(text2) {
-  return ENCODER.encode(text2).length;
+  return ENCODER2.encode(text2).length;
 }
 function isControl(char) {
   const code = char.codePointAt(0) ?? 0;
@@ -23175,7 +23671,7 @@ async function stageKey(token, key, prefixBytes = 0) {
   const plain = `${STAGE_FOLDER}/${t}/${key}`;
   if (utf8Length(plain) + prefixBytes <= MAX_OBJECT_KEY_BYTES)
     return plain;
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", ENCODER.encode(key)));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", ENCODER2.encode(key)));
   const hex2 = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
   const bounded = `${STAGE_FOLDER}/${t}/${STAGE_DIGEST_MARK}${hex2}`;
   if (utf8Length(bounded) + prefixBytes > MAX_OBJECT_KEY_BYTES) {
@@ -24043,12 +24539,16 @@ export {
   MAX_HOST_KEY_BYTES,
   MAX_LIST_PAGE,
   MAX_OBJECT_KEY_BYTES,
+  MAX_OBSERVABILITY_BATCH_BYTES,
+  MAX_OBSERVABILITY_MESSAGE_BYTES,
+  MAX_OBSERVABILITY_RETRY_AFTER_MS,
   MAX_PENDING_FETCH_STREAMS,
   MAX_PLUGIN_MIGRATION_OPS,
   MAX_PLUGIN_MIGRATION_REGISTRATION_BYTES,
   MAX_PLUGIN_MIGRATION_TOTAL_OPS,
   MAX_SCALAR_BYTES,
   MAX_STREAM_WINDOW_BYTES,
+  MAX_TAIL_ITEM_LOGS,
   MAX_TCP_FRAME_PAYLOAD,
   MAX_TLS_FAILURE_REASON_BYTES,
   MAX_WRITE_KEY_BYTES,
@@ -24083,15 +24583,20 @@ export {
   STARTTLS_HOST_SUFFIX,
   STREAM_COPY_COMMAND,
   STREAM_FRAME_TARGET_BYTES,
+  SYSLOG_DEFAULT_MAX_BYTES,
+  SYSLOG_DEFAULT_SD_ID,
+  SYSLOG_MIN_MAX_BYTES,
   ScanDelta,
   Selector,
   Source,
   StorageEntrypoint,
   StorefrontEntrypoint,
+  TAIL_HOST_SCRIPT_NAME,
   TRIGGER_FAMILIES,
   WriteChunksError,
   abridgementFromFlag,
   allowedEntrypointFamilies,
+  bodyText,
   canonicalExecuteRequestHash,
   checkByteRange,
   chunkIndexes,
@@ -24119,6 +24624,7 @@ export {
   encodeExecuteStream,
   encodeStartTlsFrame,
   entityPageWindow,
+  epochSeconds,
   eventBatchResults,
   executeAdapterBatch,
   executeAdapterBatchStreamed,
@@ -24126,16 +24632,23 @@ export {
   executeStreamLimits,
   fetchResume,
   fromBridgeJson,
+  gelfFieldName,
+  gelfMessage,
   guestBatchIsReadOnly,
   guestReceiptFinalizeStatements,
   guestReplayPayload,
   gzip,
+  hecBody,
+  hecEvents,
   identifier,
   invocationOf,
   isValidFetchKey,
   jobOutcomeFor,
   jsonPayload,
   languageRank,
+  levelName,
+  lokiLabelName,
+  lokiPush,
   metricsDatasetBinding,
   metricsWriteBodies,
   normalizeIdentifier,
@@ -24151,13 +24664,16 @@ export {
   parseHtml,
   parsePartialSuccess,
   parseQueueCursor,
+  parseRecords,
   parseRetryAfter,
   parseSelector,
+  parseTailItems,
   parseTcpAddress,
   provisioned,
   queueBatchResults,
   rawStreamCeiling,
   readKeyed,
+  recordTime,
   requireDisjointPrefixes,
   requirePluginMigrationApplyFits,
   requirePluginMigrationRegistration,
@@ -24178,9 +24694,15 @@ export {
   streamCopyCommitToken,
   streamsIncrementally,
   streamsResults,
+  syslogFrame,
+  syslogLine,
+  syslogSdName,
+  syslogSeverity,
+  syslogTimestamp,
   toBridgeJson,
   translateForObjectStore,
   unpackEmbeddingVectors,
+  valueText,
   webhookQueue,
   wireDataPoint,
   wrapPluginFromBinding,

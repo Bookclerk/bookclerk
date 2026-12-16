@@ -11,9 +11,10 @@
 //! player, which reads only as fast as it plays.
 //!
 //! Asked for a `Sample` instead, the worker decodes from the start position
-//! for the sample's length only, folds it to mono and encodes it as MP3
-//! ([`crate::mp3::Mp3Stream`]), sending `Encoded` frames: the bytes a book's
-//! details play are never the stored file's own bytes.
+//! for the sample's length only and encodes it in the format the host named
+//! at about the source's own bit rate and channels
+//! ([`crate::sample_enc::SampleEncoder`]), sending `Encoded` frames: the
+//! bytes a book's details play are never the stored file's own bytes.
 
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,12 +25,11 @@ use symphonia::core::units::Time;
 
 use crate::decode::{open_audio, OutChannels, Primed};
 use crate::error::{MediaError, Result};
-use crate::mp3::Mp3Stream;
 use crate::pcm_wire::{
     body_len, decode_request, encode_reply, PcmHeader, PcmReply, PcmRequest, MAX_ENCODED_BYTES,
     MAX_NEED_BYTES, MAX_PCM_SAMPLES, MAX_POSITION_MS, MAX_REQUEST_BODY, MAX_SAMPLE_MS,
-    MAX_SAMPLE_OUTPUT_HZ,
 };
+use crate::sample_enc::{source_bitrate, SampleCodec, SampleEncoder, SampleEncoding, SampleLayout};
 
 /// Bytes asked for at a time: large enough that a sequential read costs
 /// few round trips, small enough that a seek wastes little.
@@ -193,11 +193,13 @@ where
             size,
             start_ms,
             length_ms,
+            codec,
         } => sample(
             &pipes,
             size,
             start_ms.min(MAX_POSITION_MS),
             length_ms.min(MAX_SAMPLE_MS),
+            codec,
         ),
         PcmRequest::Data { .. } => return Err("the first request was not Open or Sample".into()),
     };
@@ -321,13 +323,19 @@ where
 }
 
 /// Opens the file through the host, seeks to `start_ms`, and streams
-/// `length_ms` of it folded to mono and encoded as MP3.
+/// `length_ms` of it encoded in `codec`.
 ///
 /// # Errors
 ///
 /// What the decode front or the encoder returns, a failed seek, or a pipe
 /// failure.
-fn sample<R, W>(pipes: &Shared<R, W>, size: u64, start_ms: u64, length_ms: u64) -> Result<()>
+fn sample<R, W>(
+    pipes: &Shared<R, W>,
+    size: u64,
+    start_ms: u64,
+    length_ms: u64,
+    codec: SampleCodec,
+) -> Result<()>
 where
     R: Read + Send + Sync + 'static,
     W: Write + Send + Sync + 'static,
@@ -337,21 +345,39 @@ where
         actual_ms,
         duration_ms,
     } = open_at(pipes, size, start_ms)?;
-    let source_hz = opened.pcm_format(OutChannels::Mono).sample_rate;
-    let (mut encoder, encoded_hz) = Mp3Stream::new(source_hz, MAX_SAMPLE_OUTPUT_HZ)?;
+    let source = opened.pcm_format(OutChannels::SourceUpToStereo);
+    let encoding = SampleEncoding::for_source(
+        codec,
+        source.sample_rate,
+        source.channels,
+        source_bitrate(size, duration_ms),
+    );
+    let layout_channels = if encoding.channels == 1 {
+        OutChannels::Mono
+    } else {
+        OutChannels::SourceUpToStereo
+    };
     send(
         pipes,
         &PcmReply::Format(PcmHeader {
-            sample_rate: encoded_hz,
-            channels: 1,
+            sample_rate: encoding.rate_hz,
+            channels: encoding.channels,
             start_ms: actual_ms,
             duration_ms,
         }),
     )?;
-    // Frames still to encode, at the source rate.
-    let mut left = usize::try_from(length_ms.saturating_mul(u64::from(source_hz)) / 1000)
-        .unwrap_or(usize::MAX);
-    opened.decode_while(OutChannels::Mono, |pcm| {
+    // Samples still to encode, at the source rate, interleaved: whole
+    // frames only.
+    let channels = u64::from(encoding.channels);
+    let mut left =
+        usize::try_from(length_ms.saturating_mul(u64::from(source.sample_rate)) / 1000 * channels)
+            .unwrap_or(usize::MAX);
+    // A file that states its length says how long the sample runs: the
+    // stream holds to exactly the size its layout states, which the host
+    // computes the same way and answers with.
+    let layout = SampleLayout::of(encoding, actual_ms, duration_ms, length_ms);
+    let mut encoder = SampleEncoder::new(encoding, source.sample_rate, layout)?;
+    opened.decode_while(layout_channels, |pcm| {
         let take = pcm.len().min(left);
         left -= take;
         send_encoded(pipes, &encoder.push(&pcm[..take])?)?;

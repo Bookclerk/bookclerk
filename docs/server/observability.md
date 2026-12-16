@@ -12,8 +12,10 @@ covers every platform that takes OTLP over HTTP with a token, through a
 preset per platform or a custom endpoint. Three more first-party plugins
 cover the cloud platforms that sign in their own way:
 [`cloudwatch`](#amazon-cloudwatch), [`google_cloud`](#google-cloud) and
-[`azure_monitor`](#azure-monitor). Nothing is sent anywhere until you
-turn observability on and name a destination.
+[`azure_monitor`](#azure-monitor). Four more send logs to platforms that
+don't take OTLP: [`loki`](#grafana-loki), [`splunk_hec`](#splunk),
+[`syslog`](#syslog) and [`gelf`](#gelf-and-graylog). Nothing is sent
+anywhere until you turn observability on and name a destination.
 
 > [!NOTE]
 > Elsewhere in Bookclerk a "destination" is where books are stored. On
@@ -36,6 +38,8 @@ turn observability on and name a destination.
   ids that log lines and diagnostics reports carry.
 - **Metrics**: built-in metrics, collected every `interval` seconds,
   and the [custom metrics](#custom-metrics) plugins write.
+- **Tail**: every finished unit of work, with the log lines and errors
+  recorded while it ran, for [tail consumers](#tail-consumers).
 
 | Metric | Kind | Dimensions |
 | --- | --- | --- |
@@ -278,6 +282,105 @@ or cluster for the managed identity's token; set only `client_id` to
 pick a user-assigned identity. The identity needs the Monitoring
 Metrics Publisher role on the rule. The plugin signs in to Azure's
 public cloud only.
+
+## Log platforms
+
+Grafana Loki, Splunk, syslog receivers and Graylog take logs in their
+own formats rather than OTLP. Each has a plugin that takes logs only:
+name it in `logs.destinations`, never in `traces.destinations` or
+`metrics.destinations`. Set one up as in
+[Set up a destination](#set-up-a-destination), using its id in place of
+`otlp`.
+
+These plugins name their server in a setting rather than asking for
+every public host. Setting it grants nothing:
+`bookclerk plugins approve <id>` (or the consent form in Settings)
+approves the one host and port it names, and a changed value waits for
+approval again (see [Network settings](../plugins/capabilities.md#network-settings)).
+A server on your own network works without adding an address range.
+
+The host hands each batch to the plugin as **records**, one entry per
+log line with its time, level, text, attributes and trace and span IDs,
+and the plugin writes it in the platform's format with the plugin SDK's
+[record helpers](../plugins/abi.md#records-batches). Redaction and
+sampling happen before, as for every destination.
+
+### Grafana Loki
+
+The `loki` plugin pushes logs to Loki's push API
+(`/loki/api/v1/push`), gzipped, in one request per batch. It works with
+Grafana Cloud Logs and a self-hosted Loki.
+
+| Setting | Meaning |
+| --- | --- |
+| `url` | Required. Loki's address, such as `https://logs-prod-012.grafana.net` or `http://loki.home.arpa:3100`. The push path is added when the URL has none |
+| `username`, `password` | HTTP basic sign-in (`password` is a secret). On Grafana Cloud, the stack's numeric Loki user and an access policy token with `logs:write`. A password without a user name is sent as a bearer token |
+| `tenant_id` | Sent as `X-Scope-OrgID`, for a Loki that runs with several tenants |
+| `labels` | Attributes to send as stream labels besides `service_name` and `level`, separated by commas; at most 8 |
+| `structured_metadata` | Default on. Sends the other attributes, the trace and span IDs and the scope as structured metadata. Turn it off for a Loki older than 3.0, which refuses it |
+
+Each distinct label value starts a stream in Loki, so keep `labels` to
+attributes with few values.
+
+### Splunk
+
+The `splunk_hec` plugin sends logs to Splunk Enterprise or Splunk Cloud
+Platform through the HTTP Event Collector
+(`/services/collector/event`), gzipped, one event per log line.
+
+| Setting | Meaning |
+| --- | --- |
+| `url` | Required. The collector's address, such as `https://http-inputs-acme.splunkcloud.com` or `https://splunk.example.com:8088` |
+| `token` | Secret. The collector token |
+| `index`, `source`, `sourcetype`, `host` | The events' metadata. `sourcetype` defaults to `bookclerk:log`; the others to what the token sets |
+
+Each event's text is the log line; its level, trace and span IDs,
+scope and attributes are indexed fields. When Splunk refuses one event
+of a batch, the events before it were indexed and the batch counts as
+partly delivered. A busy collector is retried.
+
+### Syslog
+
+The `syslog` plugin sends logs as RFC 5424 messages to rsyslog,
+syslog-ng or a SIEM's collector, over TLS (RFC 5425) or plain TCP
+(RFC 6587), one connection per batch. Messages are framed by length
+(octet counting), which both RFCs allow.
+
+| Setting | Meaning |
+| --- | --- |
+| `server` | Required. The receiver, as `host` or `host:port`. Port 6514 is used when none is given |
+| `tls` | Default on. Speaks TLS and checks the receiver's certificate. Turn it off only on a network you trust |
+| `facility` | `user` (default), `daemon` or `local0` to `local7`. The severity comes from each line's level |
+| `hostname`, `app_name`, `msgid` | The header fields. Default the node's host name, the service name (`bookclerkd`) and none |
+| `max_bytes` | Longest message the receiver takes, 480 to 65536 (default 8192). A longer message loses the end of its text, then its structured data |
+
+The trace and span IDs, the scope and the attributes go in one
+structured data element, `bookclerk@32473`. A receiver whose
+certificate does not verify, that refuses the TLS handshake, or that
+you have not approved fails the batch; any other connection failure is retried. Syslog has no answer,
+so a batch counts as delivered once its bytes are written, and a batch
+retried after a broken connection may repeat some lines.
+
+### GELF and Graylog
+
+The `gelf` plugin sends logs as GELF 1.1 messages to Graylog or another
+GELF receiver.
+
+| Setting | Meaning |
+| --- | --- |
+| `transport` | `http` (default) for a GELF HTTP input, or `tcp` for a GELF TCP input |
+| `url` | For HTTP: the input's address, such as `https://graylog.example.com:12201`. The path `/gelf` is added when the URL has none |
+| `auth_header`, `auth_value` | For HTTP: the header the input checks (its Authorization Header Name, default `Authorization`) and its value (a secret) |
+| `server` | For TCP: the input, as `host` or `host:port`. Port 12201 is used when none is given |
+| `tls` | For TCP. Default on; turn it off only on a network you trust |
+| `host` | The messages' `host` field. Defaults to the node's host name |
+
+Over HTTP a batch is one gzipped request of newline-separated messages,
+so turn on **Enable Bulk Receiving** on the input; without it Graylog
+reads the batch as one message. Over TCP each message ends with a null
+byte, as GELF TCP inputs expect. `short_message` is a log line's first
+line, `full_message` the whole text when it has more, and the level
+name, trace and span IDs, scope and attributes are additional fields.
 
 ## The local store
 
@@ -570,6 +673,50 @@ its records until a later pass.
 A [branch](branches.md) of another library keeps its own store, so its
 records are not part of the library's queries.
 
+## Tail consumers
+
+A tail consumer is a destination plugin that receives every finished
+unit of work (a web request, a job, an event delivery, a scheduled pass
+or a plugin call) with the log lines and errors recorded while it ran,
+as Cloudflare's Tail Workers do. Use one to act on what happens: alert on
+failed jobs, keep a request's lines together, or forward errors to a
+platform of your own.
+
+1. Install and deploy a plugin whose `[observability]` table carries the
+   `tail` signal, and approve its grant (`observability:tail`). The
+   [local store](#the-local-store) is never a tail consumer.
+2. Name it in `tail_consumers`, shaped as in a Wrangler file:
+
+   ```sh
+   bookclerk observability set enabled true
+   bookclerk observability set tail_consumers my-tail
+   ```
+
+Each item names who ran the work (`scriptName`: `bookclerkd`, or the
+plugin's key for a plugin call), what started it (`event`: its kind and,
+by kind, the HTTP method, route and status, the job kind, the event
+type, the service, or the plugin and its method), when it started and
+how long it ran, its `outcome` (`ok`, `exception`, `exceededDeadline` or
+`canceled`), its `logs` and `exceptions`, and its trace and span ids.
+The plugin SDKs read a batch with `parseTailItems` (TypeScript),
+`parse_tail_items` (Python) or `bookclerk_plugin_sdk::tail` (Rust).
+
+- A unit of work takes the lines of its own span and of the spans it
+  ran that ended inside it, except those a nested unit of work took:
+  a plugin call made by a job is its own item.
+- Head sampling does not apply: a tail consumer sees every unit of work.
+  The `logs.level` and `logs.targets` filters do, and the logs signal
+  need not be on.
+- An error is a line logged at `ERROR` (its `error.type` field, when it
+  has one, names it) or the error the unit of work ended with.
+- The host holds at most 8 MiB of lines waiting for their unit of work
+  to end, dropping the least recently active trace first, and drops a
+  trace idle for 15 minutes. An item carries at most 1,000 lines and
+  fits the plugin's `max_record_bytes`; when lines are cut, or its trace
+  was dropped before it ended, its `truncated` flag is set.
+- Redaction, batching, sleeping and retries are a destination's: see
+  [Redaction](#redaction) and [Delivery](#delivery).
+
 ## Settings
 
 The settings are one library-wide document, `core.observability`, in the
@@ -599,6 +746,7 @@ key has a default, so `{}` is valid: observability off.
     "datasets": true,
     "destinations": [{ "name": "otlp", "temporality": "delta" }]
   },
+  "tail_consumers": [{ "service": "my-tail" }],
   "destinations": {
     "otlp": { "redaction": "secrets", "environment": "home" }
   }
@@ -621,6 +769,7 @@ key has a default, so `{}` is valid: observability off.
 | `metrics.built_in` | `true` | Record the built-in metrics |
 | `metrics.datasets` | `true` | Record the metrics plugins write through [metrics datasets](#custom-metrics) |
 | `<signal>.destinations` | none | Destination names, at most 16. A metrics entry may be `{ "name", "temporality" }` with `cumulative` (Prometheus, Mimir, Grafana Cloud) or `delta` (Datadog, New Relic); the plugin's declared temporality applies otherwise |
+| `tail_consumers` | none | `[{ "service": "<name>" }]`, at most 16: destinations that receive every finished unit of work (see [Tail consumers](#tail-consumers)) |
 | `<signal>.persist` | `true` | Also keep the signal in the [local store](#the-local-store) running on the node, when there is one |
 | `destinations.<name>.redaction` | `secrets` | See [Redaction](#redaction) |
 | `destinations.<name>.service_name` | `bookclerkd` | `service.name` sent |
@@ -648,8 +797,8 @@ list is refused too.
 
 On the command line, `get` prints the document or one dotted key, and
 `set` changes one key. Lists are comma-separated, an empty value clears
-a list or an optional value, and a metrics destination is `name` or
-`name:delta`:
+a list or an optional value, a metrics destination is `name` or
+`name:delta`, and `tail_consumers` takes the names alone:
 
 ```sh
 bookclerk observability get

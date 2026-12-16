@@ -8,14 +8,15 @@
 //! manifest's declared mode; no binding takes the reserved `NETWORK` name;
 //! a validated network setting is a string with a nonzero port (if any), only
 //! a network setting carries `default_port`, and a destination derived from
-//! its default names a host and a nonzero port.
+//! its default names a host and a nonzero port; only an observability
+//! store takes `data_points`, and a store never takes `tail`.
 
 #![no_main]
 
 use bookclerk_plugin_abi::SettingKind;
 use bookclerk_plugin_manifest::{
     consent_domains_for, derive_setting_destination, format_manifest, parse, EgressPolicy,
-    NetworkMode, NETWORK_BINDING,
+    NetworkMode, ObservabilitySignalKind, NETWORK_BINDING,
 };
 use libfuzzer_sys::fuzz_target;
 
@@ -36,6 +37,16 @@ fuzz_target!(|data: &[u8]| {
         .validate()
         .expect("parse() validated; validate() must agree");
     let _ = manifest.primary_family();
+    if let Some(table) = &manifest.observability {
+        assert!(
+            !table.sends(ObservabilitySignalKind::DataPoints) || table.store,
+            "data_points outside a store"
+        );
+        assert!(
+            !(table.store && table.sends(ObservabilitySignalKind::Tail)),
+            "a store took tail"
+        );
+    }
 
     // A manifest that parsed and validated must format, or the round-trip
     // oracle below is skipped exactly where the formatter regressed.
