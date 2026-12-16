@@ -98,8 +98,10 @@ pub struct HoldingRow {
     pub holder: Holder,
     /// How they hold it.
     pub entitlement: Entitlement,
-    /// Whether they can download or play it now.
-    pub access: HoldingAccess,
+    /// Whether they can download or play it now; in a plan, `None` when the
+    /// write does not report it, so the stored value stays (a stored row
+    /// always has one).
+    pub access: Option<HoldingAccess>,
     /// When they bought or added it (RFC 3339).
     pub purchased_at: Option<String>,
 }

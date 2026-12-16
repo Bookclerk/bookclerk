@@ -884,7 +884,7 @@ mod tests {
         resolve::HoldingDraft {
             holder: resolve::Holder::Account(id.into()),
             entitlement: resolve::Entitlement::Purchase,
-            access: resolve::HoldingAccess::Available,
+            access: Some(resolve::HoldingAccess::Available),
             purchased_at: None,
         }
     }
@@ -1007,7 +1007,7 @@ mod tests {
             let by_node = resolve::HoldingDraft {
                 holder: resolve::Holder::Node("n1".into()),
                 entitlement: resolve::Entitlement::Purchase,
-                access: resolve::HoldingAccess::Available,
+                access: Some(resolve::HoldingAccess::Available),
                 purchased_at: None,
             };
             store

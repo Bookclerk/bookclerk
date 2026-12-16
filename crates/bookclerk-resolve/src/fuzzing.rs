@@ -191,7 +191,7 @@ fn decode(cursor: &mut Cursor<'_>) -> (ListingDraft, HoldingDraft, bool) {
             Holder::Patron(1),
         ]),
         entitlement: Entitlement::Purchase,
-        access: HoldingAccess::Available,
+        access: Some(HoldingAccess::Available),
         purchased_at: None,
     };
     (draft, holding, catalog)

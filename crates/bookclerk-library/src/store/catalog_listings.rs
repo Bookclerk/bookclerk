@@ -2028,7 +2028,7 @@ mod tests {
         let holding = resolve::HoldingDraft {
             holder: resolve::Holder::Account(String::from("a1")),
             entitlement: resolve::Entitlement::Purchase,
-            access: resolve::HoldingAccess::Available,
+            access: Some(resolve::HoldingAccess::Available),
             purchased_at: None,
         };
         let plan = store.record_listing(&listing, &holding).await.unwrap();

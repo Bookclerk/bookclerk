@@ -535,7 +535,7 @@ async fn works_held_since_reads_only_new_holdings() {
                     &resolve::HoldingDraft {
                         holder: resolve::Holder::Account("acct-1".into()),
                         entitlement: resolve::Entitlement::Purchase,
-                        access: resolve::HoldingAccess::Available,
+                        access: Some(resolve::HoldingAccess::Available),
                         purchased_at: None,
                     },
                 )
@@ -596,7 +596,7 @@ async fn a_held_listings_related_list_is_stored_and_replaced() {
                 &resolve::HoldingDraft {
                     holder: resolve::Holder::Account("acct-1".into()),
                     entitlement: resolve::Entitlement::Purchase,
-                    access: resolve::HoldingAccess::Available,
+                    access: Some(resolve::HoldingAccess::Available),
                     purchased_at: None,
                 },
             )

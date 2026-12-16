@@ -4475,22 +4475,17 @@ impl LibraryStore {
         let book = decoded_book(book);
         require_plugin_key(&book)?;
         let listing = listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?;
-        let mut title = ScannedTitle::from(book.into_owned());
+        let title = ScannedTitle::from(book.into_owned());
         // Only a scan says whether the store still lets the account
         // download the title: any other write (an imported copy, a test
-        // fixture) keeps the access a scan recorded.
-        if let Some(held) = self
-            .acquire_title(
-                &listing.key.plugin_key,
-                &title.book.account_id,
-                &listing.key.marketplace,
-                &listing.key.product_id,
-            )
-            .await?
-        {
-            title.access = held.access;
-        }
-        self.record_held_title(&listing, &title.book, &title).await
+        // fixture) reports none, so the write keeps the stored access even
+        // when a scan commits between this call's read and its write.
+        let holding = bookclerk_resolve::HoldingDraft {
+            access: None,
+            ..scanned_holding(&title.book, &title)
+        };
+        self.record_held_title(&listing, &title.book, &title, &holding)
+            .await
     }
 
     /// Updates a title's store text and the fields it offers its work,
@@ -4549,7 +4544,8 @@ impl LibraryStore {
             }
             None => listing_from_book(&book).map_err(|err| invalid_listing(&book, &err))?,
         };
-        self.record_held_title(&listing, &book, title).await
+        self.record_held_title(&listing, &book, title, &scanned_holding(&book, title))
+            .await
     }
 
     /// Records a page of scanned titles as [`Self::upsert_scanned_title`]
@@ -4609,7 +4605,8 @@ impl LibraryStore {
     /// Records `listing` as held by `book`'s account, with `book`'s store
     /// text and the fields it offers its work, and reads the title back.
     /// `title` adds what the scan knew beyond `book`: the store's explicit
-    /// flag and its synopsis.
+    /// flag and its synopsis; `holding` is the holding written (its access
+    /// is `None` when the write is not a scan).
     ///
     /// # Errors
     ///
@@ -4620,10 +4617,9 @@ impl LibraryStore {
         listing: &bookclerk_resolve::Listing,
         book: &NewBook,
         title: &ScannedTitle,
+        holding: &bookclerk_resolve::HoldingDraft,
     ) -> Result<AcquireTitle> {
-        let plan = self
-            .record_listing(listing, &scanned_holding(book, title))
-            .await?;
+        let plan = self.record_listing(listing, holding).await?;
         self.record_listing_detail(&plan.listing.id, &scanned_listing_detail(book, title))
             .await?;
         self.fill_work_from_book(&plan.listing.edition_id, &scanned_work_fields(book, title))
@@ -7034,7 +7030,7 @@ impl From<NewBook> for ScannedTitle {
 fn scanned_holding(book: &NewBook, title: &ScannedTitle) -> bookclerk_resolve::HoldingDraft {
     bookclerk_resolve::HoldingDraft {
         entitlement: title.entitlement,
-        access: title.access,
+        access: Some(title.access),
         ..holding_from_book(book)
     }
 }

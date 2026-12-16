@@ -1152,14 +1152,16 @@ pub async fn plan_acquire(
 ///
 /// One title per edition, named by its account holding (`holdings.id`,
 /// which an acquire job's title accepts), in the order the editions were
-/// given.
+/// given. For a download, an edition the store no longer lets any allowed
+/// account download is left out when another edition is picked.
 ///
 /// # Errors
 ///
 /// - [`LibraryError::Invalid`] when every edition id given is blank, the
 ///   pinned instance id does not parse, or an edition has no title in the
 ///   library (or none in `account` or on the pinned plugin), or, for a
-///   download, when the store ended every allowed account's access to it.
+///   download, when the store ended every allowed account's access to
+///   every edition given.
 /// - [`LibraryError::Forbidden`] when an edition's titles are all in
 ///   accounts the requester may not acquire for.
 /// - [`LibraryError::Orm`] when a read fails.
@@ -1209,6 +1211,9 @@ pub async fn acquire_titles_of_editions(
         None => None,
     };
     let mut out = Vec::with_capacity(editions.len());
+    // Editions skipped for a download because the store ended every allowed
+    // account's access; refused only when nothing else is left.
+    let mut ended = Vec::new();
     for edition in editions {
         let titles = store.held_titles_of_edition(edition).await?;
         if titles.is_empty() {
@@ -1256,17 +1261,21 @@ pub async fn acquire_titles_of_editions(
             TitleUse::StoredCopy => allowed.first(),
             TitleUse::Download => None,
         };
-        let Some(title) = allowed
+        match allowed
             .iter()
             .find(|title| title.downloadable())
             .or(fallback)
-        else {
-            return Err(LibraryError::Invalid(format!(
-                "edition {edition} is no longer included for any of its accounts; \
-                 the store keeps it listed but does not let them download it"
-            )));
-        };
-        out.push(title.holding_id.clone());
+        {
+            Some(title) => out.push(title.holding_id.clone()),
+            None => ended.push(edition),
+        }
+    }
+    if out.is_empty() && !ended.is_empty() {
+        return Err(LibraryError::Invalid(format!(
+            "no longer included: the store keeps edition {} listed but does not \
+             let any of its accounts download it",
+            ended.join(", ")
+        )));
     }
     Ok(out)
 }

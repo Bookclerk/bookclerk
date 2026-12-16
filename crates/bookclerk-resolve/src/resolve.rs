@@ -677,9 +677,17 @@ fn resolve_with(
             .or_else(|| stored_holding.and_then(|h| h.purchased_at.clone())),
     });
     let holding_is_new = holding_row.is_some() && stored_holding.is_none();
+    // A write that does not report access leaves the stored one, so that
+    // alone is no change.
     let holding_changed = stored_holding
         .zip(holding_row.as_ref())
-        .is_some_and(|(stored, row)| stored != row);
+        .is_some_and(|(stored, row)| {
+            *stored
+                != HoldingRow {
+                    access: row.access.or(stored.access),
+                    ..row.clone()
+                }
+        });
 
     // An episode first seen before its show is stored without one; link it
     // once the show's listing has been resolved.
@@ -763,14 +771,15 @@ fn resolve_with(
             holder: row.holder.clone(),
         });
     }
-    if let Some((stored, row)) = stored_holding
+    if let Some((stored, row, access)) = stored_holding
         .zip(holding_row.as_ref())
-        .filter(|(stored, row)| stored.access != row.access)
+        .and_then(|(stored, row)| row.access.map(|access| (stored, row, access)))
+        .filter(|(stored, _, access)| stored.access != Some(*access))
     {
         events.push(Event::HoldingAccessChanged {
             listing_id: stored.listing_id.clone(),
             holder: row.holder.clone(),
-            access: row.access,
+            access,
         });
     }
 

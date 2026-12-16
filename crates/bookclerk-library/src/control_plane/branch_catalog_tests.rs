@@ -1282,7 +1282,7 @@ async fn insert_node_holding(
             &bookclerk_resolve::HoldingDraft {
                 holder: bookclerk_resolve::Holder::Node(BRANCH.into()),
                 entitlement: bookclerk_resolve::Entitlement::Purchase,
-                access: bookclerk_resolve::HoldingAccess::Available,
+                access: Some(bookclerk_resolve::HoldingAccess::Available),
                 purchased_at: None,
             },
         )

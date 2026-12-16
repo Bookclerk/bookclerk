@@ -763,7 +763,7 @@ fn link_params(
             holder: h.holder.stored(),
             holding_id: holding_id.clone(),
             entitlement: h.entitlement.as_str().to_string(),
-            access: h.access.as_str().to_string(),
+            access: h.access.map(|access| access.as_str().to_string()),
             purchased_at: h.purchased_at.clone(),
         }),
         conflicts: plan.conflicts.iter().map(conflict_row).collect(),
@@ -1567,13 +1567,14 @@ fn planned_work_id(plan: &resolve::Plan, snapshot: &resolve::Snapshot) -> Option
         .map(|e| e.work_id.clone())
 }
 
-/// The holding a flat library row describes.
+/// The holding a flat library row describes. A flat row says nothing about
+/// access, so a stored holding keeps the access a scan recorded.
 #[must_use]
 pub fn holding_from_book(book: &NewBook) -> resolve::HoldingDraft {
     resolve::HoldingDraft {
         holder: resolve::Holder::Account(book.account_id.clone()),
         entitlement: resolve::Entitlement::Purchase,
-        access: resolve::HoldingAccess::Available,
+        access: None,
         purchased_at: book.purchased_at.map(|t| t.to_rfc3339()),
     }
 }
@@ -1679,7 +1680,7 @@ impl LibraryStore {
         let holding = resolve::HoldingDraft {
             holder: holder.clone(),
             entitlement: resolve::Entitlement::Purchase,
-            access: resolve::HoldingAccess::Available,
+            access: None,
             purchased_at: None,
         };
         let snapshot = self.listing_snapshot(listing, &holder).await?;
@@ -2642,7 +2643,11 @@ impl LibraryStore {
                             &m.entitlement,
                             resolve::Entitlement::parse,
                         )?,
-                        access: parse_stored("access", &m.access, resolve::HoldingAccess::parse)?,
+                        access: Some(parse_stored(
+                            "access",
+                            &m.access,
+                            resolve::HoldingAccess::parse,
+                        )?),
                         listing_id: m.listing_id,
                         purchased_at: m.purchased_at,
                     })
@@ -3410,7 +3415,7 @@ mod store_tests {
         resolve::HoldingDraft {
             holder: resolve::Holder::Account(id.into()),
             entitlement: resolve::Entitlement::Purchase,
-            access: resolve::HoldingAccess::Available,
+            access: Some(resolve::HoldingAccess::Available),
             purchased_at: None,
         }
     }

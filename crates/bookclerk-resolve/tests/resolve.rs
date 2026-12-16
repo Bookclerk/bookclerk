@@ -39,7 +39,7 @@ fn holding(holder: &str) -> HoldingDraft {
     HoldingDraft {
         holder: Holder::Account(holder.into()),
         entitlement: Entitlement::Purchase,
-        access: HoldingAccess::Available,
+        access: Some(HoldingAccess::Available),
         purchased_at: None,
     }
 }
@@ -457,7 +457,7 @@ fn a_holding_that_gains_a_purchase_date_is_not_a_noop() {
     // The store ending the holder's access changes the holding and is
     // announced, so the library's views drop the title's Acquire.
     let ended = HoldingDraft {
-        access: HoldingAccess::Ended,
+        access: Some(HoldingAccess::Ended),
         ..loan.clone()
     };
     let plan = c.record(&listing, &ended).unwrap();
@@ -470,8 +470,18 @@ fn a_holding_that_gains_a_purchase_date_is_not_a_noop() {
             access: HoldingAccess::Ended,
         }]
     );
-    assert_eq!(plan.holding.unwrap().access, HoldingAccess::Ended);
-    // And so is the store giving it back.
+    assert_eq!(plan.holding.unwrap().access, Some(HoldingAccess::Ended));
+    // A write that does not know the access (an imported copy) neither
+    // changes nor announces it.
+    let unreported = HoldingDraft {
+        access: None,
+        ..ended.clone()
+    };
+    let plan = c.record(&listing, &unreported).unwrap();
+    assert!(!plan.holding_changed);
+    assert!(plan.events.is_empty(), "{:?}", plan.events);
+    assert_eq!(plan.holding.unwrap().access, None);
+    // And the store giving it back is announced.
     let plan = c.record(&listing, &loan).unwrap();
     assert!(matches!(
         plan.events.as_slice(),

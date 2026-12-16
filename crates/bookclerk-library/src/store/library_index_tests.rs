@@ -2304,6 +2304,37 @@ async fn an_ended_holding_stays_in_the_library_with_nothing_to_acquire() {
             matches!(refused, Err(crate::LibraryError::Invalid(_))),
             "{profile:?}: {refused:?}"
         );
+        // Asked together with an edition that can still be downloaded, the
+        // ended one is left out instead of refusing the whole request.
+        store
+            .upsert_scanned_titles(&[ScannedTitle::from(NewBook::minimal(
+                "B0OPEN01",
+                "acct-1",
+                "us",
+                "Golden Son",
+            ))])
+            .await
+            .unwrap();
+        let open_title = store
+            .acquire_title("audible", "acct-1", "us", "B0OPEN01")
+            .await
+            .unwrap()
+            .expect("held");
+        let mixed = acquire_titles_of_editions(
+            &store,
+            ScanRequester::Operator,
+            None,
+            None,
+            &[edition.clone(), open_title.edition_id.clone()],
+            crate::control_plane::TitleUse::Download,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            mixed,
+            std::slice::from_ref(&open_title.holding_id),
+            "{profile:?}"
+        );
         // A write that is not a scan (an imported copy) keeps the access
         // the scan recorded.
         store

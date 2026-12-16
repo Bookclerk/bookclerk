@@ -3046,6 +3046,12 @@ mod tests {
         for mode in [pdf_only, forced_pdf, forced, plain] {
             assert!(!acquire_mode_includes(&ended, mode, true, true));
         }
+        // Nor planned for a remote host, which uses the shared rule.
+        let mut ended_pending = ended.clone();
+        ended_pending.status = AcquireStatus::NotAcquired;
+        assert!(!acquire_job_includes_title(&ended_pending, true, true));
+        ended_pending.access = bookclerk_library::HoldingAccess::Available;
+        assert!(acquire_job_includes_title(&ended_pending, true, true));
     }
 
     /// One title is found by any of its ids on the account; without a

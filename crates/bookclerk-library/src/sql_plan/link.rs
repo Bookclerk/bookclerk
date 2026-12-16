@@ -543,7 +543,7 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
                 node_id,
                 user_id,
                 j_str(&h.entitlement),
-                j_str(&h.access),
+                j_opt_str(h.access.as_deref()),
                 j_opt_str(h.purchased_at.as_deref()),
                 j_str(now),
                 j_str(now),
@@ -555,18 +555,22 @@ pub(super) fn plan_link_listing(p: &ListingLinkParams, now: &str) -> Vec<SqlStmt
                     "INSERT OR IGNORE INTO holdings \
                      (id, listing_id, holder, holder_kind, plugin_key, account_id, node_id, \
                       user_id, entitlement, access, purchased_at, created_at, updated_at) \
-                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {holder_exists} AND {is_linked}"
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 'available'), ?, ?, ? \
+                     WHERE {holder_exists} AND {is_linked}"
                 ),
                 binds,
             ));
         }
         out.push(sql(
-            "UPDATE holdings SET entitlement = ?, access = ?, \
+            // Only a scan reports access; any other write keeps the stored
+            // one in the same statement, so a scan that commits first is
+            // never undone.
+            "UPDATE holdings SET entitlement = ?, access = COALESCE(?, access), \
              purchased_at = COALESCE(?, purchased_at), updated_at = ? \
              WHERE listing_id = ? AND holder = ?",
             vec![
                 j_str(&h.entitlement),
-                j_str(&h.access),
+                j_opt_str(h.access.as_deref()),
                 j_opt_str(h.purchased_at.as_deref()),
                 j_str(now),
                 j_str(&p.listing_id),
