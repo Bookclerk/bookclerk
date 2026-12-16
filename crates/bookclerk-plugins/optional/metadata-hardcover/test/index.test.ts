@@ -249,3 +249,40 @@ test("the storefront scans nothing and refreshes only near expiry", async () => 
   const page = await storefront.loginRequest({ sessionId: "unknown", target: "/x" } as never);
   assert.equal(page.status, 404);
 });
+
+test("the storefront links an account through the relay", async () => {
+  const storefront = new Storefront({} as never, {
+    CONFIG: { lookup_account: undefined },
+    SECRETS: {},
+    OAUTH: {},
+  });
+  const session = "AbCdEfGhIjKlMnOpQrStUv";
+  const path = "/api/portal/sign-in/0123456789abcdef0123456789abcdef";
+  const answers = [
+    {
+      session,
+      state: session,
+      startUrl: `https://link.bookclerk.app/v1/start/${session}`,
+      clientId: "client-1",
+      redirectUri: "https://link.bookclerk.app/v1/hardcover",
+      issuer: "https://api.hardcover.app",
+      expiresAt: 0,
+    },
+    { access_token: "a-1", refresh_token: "r-1", token_type: "Bearer", expires_in: 604800 },
+    { data: { me: [{ id: 42, username: "reader" }] } },
+  ];
+  reply = () => new Response(JSON.stringify(answers.shift()), { status: 201 });
+  const started = await storefront.loginStart({
+    signIn: { path, origin: "https://library.example" },
+  } as never);
+  assert.equal(started.sessionId, session);
+  reply = () => new Response(JSON.stringify(answers.shift()));
+  const target = `${path}/callback?code=c-1&state=${session}&iss=${encodeURIComponent("https://api.hardcover.app")}`;
+  const page = await storefront.loginRequest({ sessionId: session, target } as never);
+  assert.equal(page.status, 200);
+  const linked = await storefront.loginComplete({ sessionId: session } as never);
+  assert.equal(linked.account.accountId, "42");
+  assert.equal(linked.account.label, "reader");
+  assert.equal(linked.account.scanEnabled, false);
+  assert.ok((linked.credentials?.length ?? 0) > 0);
+});

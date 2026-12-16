@@ -376,3 +376,78 @@ test("refresh renews only near expiry and keeps a rotated token", async () => {
   const busy = scripted([() => json({}, 429)]);
   await assert.rejects(refresh(busy.options, stored, 7_200_000), /fewer requests/);
 });
+
+/**
+ * Options for a pickup sign-in whose relay hands back `message`, then
+ * answers the later requests with `rest`.
+ *
+ * @param message - The sealed callback.
+ * @param rest - Answers after the pickup.
+ * @returns The scripted options.
+ */
+function pickupWith(
+  message: unknown,
+  rest: Array<(seen: Seen) => Response | Promise<Response>>,
+): ReturnType<typeof scripted> {
+  let publicKey: Uint8Array = new Uint8Array();
+  return scripted([
+    (req) => {
+      const body = JSON.parse(req.body) as Record<string, unknown>;
+      publicKey = fromBase64Url(String(body["pickupKey"])) ?? new Uint8Array();
+      return json(relayAnswer(true), 201);
+    },
+    async () => json({ sealed: await seal(publicKey, message) }),
+    ...rest,
+  ]);
+}
+
+test("a declined, unusable or nameless sign-in fails with the reason", async () => {
+  resetPending();
+  const cases: Array<[ReturnType<typeof scripted>, RegExp]> = [
+    [pickupWith({ error: "access_denied" }, []), /did not link the account \(access_denied\)/],
+    [
+      pickupWith({ code: "c", iss: ISSUER }, [() => json({ error: "invalid_grant" }, 400)]),
+      /refused the sign-in/,
+    ],
+    [
+      pickupWith({ code: "c", iss: ISSUER }, [() => json({ access_token: "a" })]),
+      /token answer was not usable \(HTTP 200\)/,
+    ],
+    [
+      pickupWith({ code: "c", iss: ISSUER }, [() => json(TOKEN), () => json({}, 401)]),
+      /did not say who signed in \(HTTP 401\)/,
+    ],
+    [
+      pickupWith({ code: "c", iss: ISSUER }, [
+        () => json(TOKEN),
+        () => new Response("not json", { status: 200 }),
+      ]),
+      /did not say who signed in/,
+    ],
+  ];
+  for (const [{ options }, reason] of cases) {
+    const started = await start(options, { path: "/p" });
+    await assert.rejects(complete(options, started.sessionId), reason);
+  }
+});
+
+test("a pickup nobody finishes gives up after ten minutes", async () => {
+  resetPending();
+  const pending = (): Response => json({ status: "pending" }, 202);
+  const { options } = scripted([
+    () => json(relayAnswer(true), 201),
+    ...Array.from({ length: 400 }, () => pending),
+  ]);
+  const started = await start(options, { path: "/p" });
+  await assert.rejects(complete(options, started.sessionId), /within ten minutes/);
+});
+
+test("a relay that cannot be reached fails as unavailable", async () => {
+  resetPending();
+  const { options } = scripted([
+    () => {
+      throw new Error("connection reset");
+    },
+  ]);
+  await assert.rejects(start(options, { path: "/p" }), /failed: connection reset/);
+});
