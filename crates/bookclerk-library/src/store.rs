@@ -7961,6 +7961,7 @@ pub(crate) mod overrides;
 pub(crate) mod pacing;
 pub(crate) mod person_records;
 pub(crate) mod personal_merge;
+pub(crate) mod personal_request;
 pub(crate) mod playback;
 pub(crate) mod playback_request;
 pub(crate) mod player_cards;

@@ -249,6 +249,9 @@ pub use store::{
         plan_title, Agreed, LocalPersonal, Observed, PersonalBaseline, PersonalPull, Ratings,
         Review, TitlePlan,
     },
+    personal_request::{
+        parse_personal_sync_request, parse_review_request, CheckedReview, ReviewRequest,
+    },
     playback::{
         reaches_end, Bookmark, NewPlaybackSession, PlaybackChange, PlaybackEdition, PlaybackEvent,
         PlaybackMs, PlaybackProgress, PlaybackProgressEdit, PlaybackSession, PlaybackSync,

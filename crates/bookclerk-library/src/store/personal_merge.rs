@@ -236,7 +236,8 @@ pub struct LocalPersonal {
 /// The changes a merge writes to Bookclerk for one title.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PersonalPull {
-    /// A new listening position.
+    /// A new listening position; `Some(0)` is the start, when the store
+    /// restarted the book.
     pub position: Option<u64>,
     /// A new finished flag.
     pub finished: Option<bool>,
@@ -324,11 +325,17 @@ pub fn plan_title(
     };
     let mut fields = PersonalFields::default();
 
-    // Position: only between matching timelines the store reported.
+    // Position: only between matching timelines the store reported. A zero
+    // with a change time is a restart (the start, like Bookclerk's `None`);
+    // a zero without one is no position at all.
     let remote_position = remote.filter(|_| reads.position).and_then(|r| {
-        let position = r.position_ms.filter(|ms| *ms > 0)?;
+        let position = r.position_ms?;
+        let restarted = r.position_changed_at_unix_ms.is_some_and(|t| t > 0);
+        if position == 0 && !restarted {
+            return None;
+        }
         timelines_match(r.runtime_ms, local.runtime_ms).then(|| Observed {
-            value: Some(position),
+            value: (position > 0).then_some(position),
             changed_at_ms: at(r.position_changed_at_unix_ms),
         })
     });
@@ -341,7 +348,8 @@ pub fn plan_title(
         match merged {
             Merge::Agreed(v) => plan.baseline.position = Some(Agreed { value: v }),
             Merge::Pull(v) => {
-                plan.pull.position = v;
+                // `None` is the start: the store restarted the book.
+                plan.pull.position = Some(v.unwrap_or(0));
                 plan.baseline.position = Some(Agreed { value: v });
             }
             Merge::Push(Some(v)) if writes.position => {
@@ -735,6 +743,33 @@ mod tests {
             plan.baseline.position, base.position,
             "the baseline waits for the store to apply the push"
         );
+    }
+
+    #[test]
+    fn a_restart_in_the_store_moves_the_patron_to_the_start() {
+        let mut mine = local();
+        mine.position = seen(Some(600_000), 1_000);
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(600_000),
+            }),
+            ..PersonalBaseline::default()
+        };
+        let mut remote = store("B01");
+        remote.position_ms = Some(0);
+        remote.runtime_ms = Some(36_000_000);
+        remote.position_changed_at_unix_ms = Some(2_000);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 3_000);
+        assert_eq!(plan.pull.position, Some(0));
+        assert_eq!(plan.baseline.position, Some(Agreed { value: None }));
+
+        remote.position_changed_at_unix_ms = None;
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 3_000);
+        assert_eq!(
+            plan.pull.position, None,
+            "a zero with no change time is unknown"
+        );
+        assert!(plan.push.is_none());
     }
 
     #[test]

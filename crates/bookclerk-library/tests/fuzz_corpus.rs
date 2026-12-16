@@ -1013,3 +1013,26 @@ fn guest_read_relay_seeds_are_current() {
         guest_read_relay_oracle::check(&bytes);
     }
 }
+
+/// The `personal_request` oracle, shared with the fuzz target: a review
+/// object or personal-sync body is accepted exactly when it has the
+/// documented shape and limits.
+#[path = "../../../fuzz/oracles/personal_request.rs"]
+mod personal_request_oracle;
+
+#[test]
+// A missing or unreadable seed is the test failing.
+#[allow(clippy::expect_used)]
+fn fuzz_corpus_personal_request_replays() {
+    let (mut accepted, mut refused) = (0, 0);
+    for path in corpus_files("personal_request") {
+        if personal_request_oracle::check(&std::fs::read(&path).expect("read")) {
+            accepted += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    // The seeds reach both sides.
+    assert!(accepted > 0, "no personal_request seed was accepted");
+    assert!(refused > 0, "every personal_request seed was accepted");
+}

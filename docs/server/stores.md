@@ -108,8 +108,9 @@ their store account. The design is in the
 - Each field merges against the value both sides last agreed on: a side
   that changed wins, and when both changed the newer change wins. A
   position syncs only when the store reports the recording's runtime and
-  it matches the library's within 1%. The store never clears a position
-  or review kept in Bookclerk.
+  it matches the library's within 1%. A store that reports no position
+  or review never clears one kept in Bookclerk; a position of zero with a
+  change time is a restart and moves the patron to the start.
 - A review goes to the store only when the patron ticks **Also post on**
   for it.
 - **Accounts** shows when the account last pulled and pushed, and the last

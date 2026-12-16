@@ -1037,8 +1037,11 @@ fn seconds_rfc3339(at: chrono::DateTime<chrono::Utc>) -> String {
 const MAX_PERSONAL_SYNC_BODY_BYTES: usize = 256;
 
 /// Body of the personal-sync route.
+// Describes the body for the API document; the route reads it with
+// `bookclerk_library::parse_personal_sync_request`.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[allow(dead_code)]
 struct PersonalSyncRequestBody {
     /// Whether the account's position, finished, ratings and reviews sync.
     #[schema(example = false)]
@@ -1092,8 +1095,8 @@ async fn set_connection_personal_sync(
     let body = axum::body::to_bytes(body, MAX_PERSONAL_SYNC_BODY_BYTES)
         .await
         .map_err(|_| PortalError::too_large(MAX_PERSONAL_SYNC_BODY_BYTES))?;
-    let request: PersonalSyncRequestBody = serde_json::from_slice(&body)
-        .map_err(|err| PortalError::bad(format!("invalid input: personal-sync body: {err}")))?;
+    let enabled = bookclerk_library::parse_personal_sync_request(&body)
+        .map_err(|err| PortalError::bad(format!("invalid input: {err}")))?;
     let library = state.library_snapshot().await;
     let links = library.list_account_links(identity.id).await?;
     let Some(link) = links.iter().find(|l| {
@@ -1106,7 +1109,7 @@ async fn set_connection_personal_sync(
         return Err(PortalError::bad("this store syncs no personal state"));
     };
     library
-        .set_personal_sync_enabled(&link.plugin_key, &link.account_id, request.enabled)
+        .set_personal_sync_enabled(&link.plugin_key, &link.account_id, enabled)
         .await?;
     personal_sync_view(
         &library,

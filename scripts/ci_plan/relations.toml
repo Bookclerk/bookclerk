@@ -319,6 +319,8 @@ paths = [
     "fuzz/oracles/connections_request.rs",
     "fuzz/corpus/follow_request/**",
     "fuzz/oracles/follow_request.rs",
+    "fuzz/corpus/personal_request/**",
+    "fuzz/oracles/personal_request.rs",
     "fuzz/corpus/taste_request/**",
     "fuzz/oracles/taste_request.rs",
     "fuzz/corpus/preferences_request/**",

@@ -1087,3 +1087,10 @@ path = "fuzz_targets/personal_state_reply.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "personal_request"
+path = "fuzz_targets/personal_request.rs"
+test = false
+doc = false
+bench = false

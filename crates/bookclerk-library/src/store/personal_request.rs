@@ -1,0 +1,206 @@
+//! What a patron sends about their store sync and reviews, read sans IO.
+//!
+//! The `review` object of `PATCH /api/library/works/{id}/state` and the
+//! body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync`
+//! are a signed-in patron's bytes. The routes read them as
+//! [`ReviewRequest`] (then [`ReviewRequest::validate`]) and with
+//! [`parse_personal_sync_request`]; [`parse_review_request`] does the
+//! review's read over raw bytes. The `personal_request` fuzz target and
+//! its corpus replay drive them (`docs/contributing/fuzzing.md`).
+
+use std::marker::PhantomData;
+
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+
+use super::personal_merge::Review;
+use super::store_personal::{MAX_USER_REVIEW_BYTES, MAX_USER_REVIEW_TITLE_BYTES};
+use crate::{LibraryError, Result};
+
+/// A patron's review as sent, before its checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewRequest {
+    /// The headline, when sent.
+    pub title: Option<String>,
+    /// The text.
+    pub text: String,
+    /// Whether the store sync may post it ("Also post on the store"); off
+    /// unless sent.
+    pub post_to_store: bool,
+}
+
+/// A review that passed its checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedReview {
+    /// The review, trimmed, with a blank headline dropped.
+    pub review: Review,
+    /// Whether the store sync may post it.
+    pub post_to_store: bool,
+}
+
+/// The review object as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewFields {
+    /// `title`, absent or `null` for none.
+    #[serde(default)]
+    title: Option<String>,
+    /// `text`.
+    text: String,
+    /// `post_to_store`, absent for false.
+    #[serde(default)]
+    post_to_store: bool,
+}
+
+/// The personal-sync body as written.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PersonalSyncFields {
+    /// `enabled`.
+    enabled: bool,
+}
+
+/// Reads `T` only from a JSON object, never from the array form a derived
+/// struct also accepts.
+struct ObjectOnly<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectOnly<T> {
+    type Value = T;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> std::result::Result<T, A::Error> {
+        T::deserialize(MapAccessDeserializer::new(map))
+    }
+}
+
+impl<'de> Deserialize<'de> for ReviewRequest {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        let fields: ReviewFields = d.deserialize_map(ObjectOnly(PhantomData))?;
+        Ok(Self {
+            title: fields.title,
+            text: fields.text,
+            post_to_store: fields.post_to_store,
+        })
+    }
+}
+
+impl ReviewRequest {
+    /// Checks the review and trims it.
+    ///
+    /// # Returns
+    ///
+    /// The trimmed review: text 1 to [`MAX_USER_REVIEW_BYTES`] bytes, and a
+    /// headline of at most [`MAX_USER_REVIEW_TITLE_BYTES`] bytes, dropped
+    /// when blank.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LibraryError::Invalid`] for blank or longer text, or a
+    /// longer headline.
+    pub fn validate(self) -> Result<CheckedReview> {
+        let text = self.text.trim();
+        if text.is_empty() || text.len() > MAX_USER_REVIEW_BYTES {
+            return Err(LibraryError::Invalid(format!(
+                "review.text must be 1 to {MAX_USER_REVIEW_BYTES} bytes"
+            )));
+        }
+        let title = self
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        if title.is_some_and(|t| t.len() > MAX_USER_REVIEW_TITLE_BYTES) {
+            return Err(LibraryError::Invalid(format!(
+                "review.title must be at most {MAX_USER_REVIEW_TITLE_BYTES} bytes"
+            )));
+        }
+        Ok(CheckedReview {
+            review: Review {
+                title: title.map(str::to_owned),
+                text: text.to_owned(),
+            },
+            post_to_store: self.post_to_store,
+        })
+    }
+}
+
+/// Reads and checks a review object, as the work-state route does.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for bytes that are not one JSON object
+/// with `text` (a string), and optionally `title` (`null` or a string) and
+/// `post_to_store` (a boolean), each written at most once and nothing else,
+/// or whose review fails [`ReviewRequest::validate`].
+pub fn parse_review_request(body: &[u8]) -> Result<CheckedReview> {
+    let request: ReviewRequest = serde_json::from_slice(body)
+        .map_err(|err| LibraryError::Invalid(format!("review: {err}")))?;
+    request.validate()
+}
+
+/// Reads the body of the personal-sync route.
+///
+/// # Returns
+///
+/// Whether the account's personal state should sync.
+///
+/// # Errors
+///
+/// Returns [`LibraryError::Invalid`] for bytes that are not one JSON object
+/// whose only key is `enabled`, a boolean, written once.
+pub fn parse_personal_sync_request(body: &[u8]) -> Result<bool> {
+    struct Body(bool);
+    impl<'de> Deserialize<'de> for Body {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            let fields: PersonalSyncFields = d.deserialize_map(ObjectOnly(PhantomData))?;
+            Ok(Self(fields.enabled))
+        }
+    }
+    serde_json::from_slice::<Body>(body)
+        .map(|body| body.0)
+        .map_err(|err| LibraryError::Invalid(format!("personal-sync body: {err}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_review_is_trimmed_and_its_blank_headline_dropped() {
+        let got = parse_review_request(br#"{"title":"  ","text":" Good. ","post_to_store":true}"#)
+            .unwrap();
+        assert_eq!(got.review.title, None);
+        assert_eq!(got.review.text, "Good.");
+        assert!(got.post_to_store);
+        for bad in [
+            &br#"{"text":"   "}"#[..],
+            br#"["t","text",false]"#,
+            br#"{"text":"a","text":"b"}"#,
+            br#"{"text":"a","extra":1}"#,
+        ] {
+            assert!(
+                matches!(parse_review_request(bad), Err(LibraryError::Invalid(_))),
+                "{}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+    }
+
+    #[test]
+    fn the_sync_switch_is_one_boolean() {
+        assert!(parse_personal_sync_request(br#"{"enabled":true}"#).unwrap());
+        assert!(!parse_personal_sync_request(br#"{"enabled":false}"#).unwrap());
+        for bad in [
+            &b"{}"[..],
+            br#"{"enabled":"yes"}"#,
+            br#"[true]"#,
+            br#"{"enabled":true,"enabled":false}"#,
+        ] {
+            assert!(parse_personal_sync_request(bad).is_err());
+        }
+    }
+}

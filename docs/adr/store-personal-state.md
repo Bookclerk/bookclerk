@@ -48,8 +48,10 @@ Constraints:
    product, the value both sides last agreed on
    (`store_personal_baseline`). A side that differs from that baseline
    changed; when only one side changed its value wins, and when both
-   changed the newer timestamp wins, Bookclerk on a tie. The store never
-   clears a Bookclerk position or review, and a position syncs only when
+   changed the newer timestamp wins, Bookclerk on a tie. A store that
+   reports no position or review never clears Bookclerk's; a position of
+   zero with a change time is a restart and moves the patron to the
+   start. A position syncs only when
    the store reports both position and runtime and the two timelines
    agree within 1%, so a different recording never moves the patron.
    A pulled value is written only over the row the merge read: when the

@@ -1863,7 +1863,9 @@ it off per account (see the [ADR](../adr/store-personal-state.md)).
    unix millisecond time it last changed when the store says (0 when it
    does not). Report a position only with the runtime of the recording
    it belongs to: the host ignores a position without one, and one whose
-   runtime differs from the library's by more than 1%.
+   runtime differs from the library's by more than 1%. A `positionMs` of
+   0 with a change time says the patron restarted the book; without a
+   change time the host reads it as no position.
 2. `writePersonalState` takes `{ accountId, credential, changes }`, at
    most 50 changes, one per product. Each change is `{ fields, entry }`:
    save only the fields named, from `entry`. A rating of 0 clears that

@@ -1568,7 +1568,7 @@ pub struct WorkStateEdit {
     /// The caller's review; `null` removes it.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<WorkReviewJson>, nullable)]
-    review: Option<Option<WorkReviewJson>>,
+    review: Option<Option<bookclerk_library::ReviewRequest>>,
 }
 
 /// Deserializes a field that was present, so `Option<Option<T>>` tells an
@@ -1782,7 +1782,9 @@ fn state_json(
     })
 }
 
-/// Checks a review as sent and maps it to the store's form.
+/// Checks a review as sent ([`bookclerk_library::ReviewRequest::validate`],
+/// the check the `personal_request` fuzz target drives) and maps it to the
+/// store's form.
 ///
 /// # Errors
 ///
@@ -1790,31 +1792,15 @@ fn state_json(
 /// [`bookclerk_library::MAX_USER_REVIEW_BYTES`] or a headline over
 /// [`bookclerk_library::MAX_USER_REVIEW_TITLE_BYTES`].
 fn review_edit(
-    review: Option<WorkReviewJson>,
+    review: Option<bookclerk_library::ReviewRequest>,
 ) -> Result<Option<(bookclerk_library::Review, bool)>, WorksError> {
     let Some(review) = review else {
         return Ok(None);
     };
-    let bad = |message: &str| (StatusCode::BAD_REQUEST, Json(ErrorMessage::new(message)));
-    let text = review.text.trim();
-    if text.is_empty() || text.len() > bookclerk_library::MAX_USER_REVIEW_BYTES {
-        return Err(bad("review.text must be 1 to 8192 bytes"));
+    match review.validate() {
+        Ok(checked) => Ok(Some((checked.review, checked.post_to_store))),
+        Err(err) => Err(bad_request(err.to_string())),
     }
-    let title = review
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty());
-    if title.is_some_and(|t| t.len() > bookclerk_library::MAX_USER_REVIEW_TITLE_BYTES) {
-        return Err(bad("review.title must be at most 256 bytes"));
-    }
-    Ok(Some((
-        bookclerk_library::Review {
-            title: title.map(str::to_owned),
-            text: text.to_owned(),
-        },
-        review.post_to_store,
-    )))
 }
 
 /// Default page size of `GET /api/library/works/facets/{facet}`.
