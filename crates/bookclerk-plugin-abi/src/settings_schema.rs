@@ -50,11 +50,19 @@ pub enum SettingKind {
     /// leave out a column that is not required, so adding a column keeps
     /// existing rows valid.
     Table,
+    /// One of this plugin's connected accounts, by account id (the
+    /// `accounts` row of the plugin's PluginKey); empty when none is
+    /// chosen. Settings offers the
+    /// accounts that exist; the host hands the chosen account's sealed
+    /// credential to the calls that act as it (a metadata provider whose
+    /// manifest declares `[metadata] account = "lookup"`), and the guest
+    /// receives only the id in `CONFIG`.
+    Account,
 }
 
 impl SettingKind {
     /// Wire / UI name (`string`, `bool`, `integer`, `enum`, `secret`,
-    /// `table`).
+    /// `table`, `account`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -64,6 +72,7 @@ impl SettingKind {
             Self::Enum => "enum",
             Self::Secret => "secret",
             Self::Table => "table",
+            Self::Account => "account",
         }
     }
 
@@ -73,7 +82,7 @@ impl SettingKind {
     pub fn is_scalar(self) -> bool {
         match self {
             Self::String | Self::Bool | Self::Integer | Self::Enum => true,
-            Self::Secret | Self::Table => false,
+            Self::Secret | Self::Table | Self::Account => false,
         }
     }
 }
@@ -219,6 +228,19 @@ impl SettingSpec {
                 )),
             },
             SettingKind::Table => self.check_rows(value),
+            SettingKind::Account => match value.as_str() {
+                // Empty means no account is chosen.
+                Some(text)
+                    if text.len() <= MAX_SETTING_STRING_BYTES
+                        && !text.chars().any(char::is_control) =>
+                {
+                    Ok(())
+                }
+                Some(_) => Err(format!(
+                    "setting `{key}` must name an account (at most {MAX_SETTING_STRING_BYTES} bytes, no control characters)"
+                )),
+                None => Err(format!("setting `{key}` must be an account id string")),
+            },
         }
     }
 
@@ -465,6 +487,7 @@ impl SettingsSchema {
             return Err(format!("at most {MAX_SETTINGS} settings may be declared"));
         }
         let mut seen = std::collections::HashSet::new();
+        let mut account_setting: Option<&str> = None;
         for spec in &self.settings {
             let key = &spec.key;
             if !is_valid_setting_key(key) {
@@ -478,6 +501,17 @@ impl SettingsSchema {
             spec.validate_values()?;
             spec.validate_columns()?;
             spec.validate_network()?;
+            if spec.kind == SettingKind::Account {
+                if let Some(first) = account_setting {
+                    return Err(format!(
+                        "account setting `{key}` duplicates `{first}`: declare at most one"
+                    ));
+                }
+                account_setting = Some(key);
+                if spec.default.is_some() {
+                    return Err(format!("account setting `{key}` may not declare a default"));
+                }
+            }
             if spec.kind == SettingKind::Secret {
                 if spec.default.is_some() {
                     return Err(format!("secret setting `{key}` may not declare a default"));
@@ -498,6 +532,14 @@ impl SettingsSchema {
             }
         }
         Ok(())
+    }
+
+    /// The one [`SettingKind::Account`] entry, when declared.
+    #[must_use]
+    pub fn account_setting(&self) -> Option<&SettingSpec> {
+        self.settings
+            .iter()
+            .find(|spec| spec.kind == SettingKind::Account)
     }
 
     /// Entry for `key`.
@@ -1024,5 +1066,45 @@ mod tests {
             ..mappings_spec()
         }]);
         assert!(bad_default.validate(true, true).is_err());
+    }
+
+    #[test]
+    fn account_settings_take_one_account_id_and_no_default() {
+        let account = spec("lookup_account", SettingKind::Account);
+        assert_eq!(account.kind.as_str(), "account");
+        assert!(!account.kind.is_scalar());
+        account.check_value(&serde_json::json!("reader-1")).unwrap();
+        account.check_value(&serde_json::json!("")).unwrap();
+        for bad in [
+            serde_json::json!("a\nb"),
+            serde_json::json!(3),
+            serde_json::json!("x".repeat(MAX_SETTING_STRING_BYTES + 1)),
+        ] {
+            assert!(account.check_value(&bad).is_err(), "{bad}");
+        }
+
+        let schema = SettingsSchema::new(vec![account.clone()]);
+        schema.validate(true, false).unwrap();
+        assert_eq!(
+            schema.account_setting().map(|spec| spec.key.as_str()),
+            Some("lookup_account")
+        );
+
+        let two = SettingsSchema::new(vec![account.clone(), spec("other", SettingKind::Account)]);
+        let err = two.validate(true, false).unwrap_err();
+        assert!(err.contains("at most one"), "{err}");
+
+        let defaulted = SettingsSchema::new(vec![SettingSpec {
+            default: Some(serde_json::json!("reader-1")),
+            ..account
+        }]);
+        let err = defaulted.validate(true, false).unwrap_err();
+        assert!(err.contains("may not declare a default"), "{err}");
+
+        let as_column = SettingsSchema::new(vec![SettingSpec {
+            columns: vec![spec("who", SettingKind::Account)],
+            ..spec("rows", SettingKind::Table)
+        }]);
+        assert!(as_column.validate(true, false).is_err());
     }
 }

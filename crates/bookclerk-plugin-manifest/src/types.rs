@@ -306,6 +306,218 @@ impl AcquireManifest {
     }
 }
 
+/// Most units a day `[metadata].units_per_day` may declare.
+pub const MAX_METADATA_UNITS_PER_DAY: i64 = 10_000_000;
+
+/// Most units one call may cost in `[metadata.call_units]`.
+pub const MAX_METADATA_CALL_UNITS: i64 = 1_000;
+
+/// Share of the daily units the host spends on lookups when
+/// `[metadata].daily_share_percent` is not declared.
+pub const DEFAULT_METADATA_DAILY_SHARE_PERCENT: i64 = 40;
+
+/// Which account a metadata provider's calls act as (`[metadata].account`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataAccountUse {
+    /// Every call carries the sealed credential of the account the
+    /// instance's `type = "account"` setting names (`credential` on the
+    /// metadata params), so the service answers as that account.
+    Lookup,
+}
+
+/// Units one metadata call costs, per method (`[metadata.call_units]`).
+///
+/// A method left out costs one unit. The host charges the declared cost
+/// before it asks the provider, so a call that the service counts as
+/// several requests (a query that names several top-level fields) is
+/// charged as several.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetadataCallUnits {
+    /// Units of one `lookup`, from 0 to [`MAX_METADATA_CALL_UNITS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup: Option<i64>,
+    /// Units of one `search`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search: Option<i64>,
+    /// Units of one `chapters`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chapters: Option<i64>,
+    /// Units of one `editions`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editions: Option<i64>,
+    /// Units of one `passages`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passages: Option<i64>,
+}
+
+/// `[metadata]`: how a metadata provider's calls reach its service.
+///
+/// Optional, and only for a plugin with the `metadata` entrypoint. A
+/// provider whose service wants a signed-in account declares
+/// `account = "lookup"` together with a `type = "account"` setting and the
+/// `storefront` entrypoint (the account is one the plugin connects through
+/// its sign-in). A service that limits each account to a number of
+/// requests a day declares `units_per_day`; the host then keeps its own
+/// ledger per account and UTC day, and spends at most
+/// `daily_share_percent` of the units on lookups, leaving the rest for the
+/// account's other uses.
+///
+/// The fields are signed so a negative value reaches validation and gets
+/// the same message in every author tool, rather than a parser error.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetadataManifest {
+    /// Which account the provider's calls act as; `None` for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<MetadataAccountUse>,
+    /// Units the service allows one account per UTC day, from 1 to
+    /// [`MAX_METADATA_UNITS_PER_DAY`]; `None` for no budget. Needs
+    /// `account`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units_per_day: Option<i64>,
+    /// Percent of `units_per_day` the host may spend on lookups, from 1 to
+    /// 100; `None` for [`DEFAULT_METADATA_DAILY_SHARE_PERCENT`]. Needs
+    /// `units_per_day`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_share_percent: Option<i64>,
+    /// Units each call costs; needs `units_per_day`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_units: Option<MetadataCallUnits>,
+}
+
+/// A metadata provider method, for its declared cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MetadataMethod {
+    /// `lookup`.
+    Lookup,
+    /// `search`.
+    Search,
+    /// `chapters`.
+    Chapters,
+    /// `editions`.
+    Editions,
+    /// `passages`.
+    Passages,
+}
+
+impl MetadataMethod {
+    /// Wire / manifest name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lookup => "lookup",
+            Self::Search => "search",
+            Self::Chapters => "chapters",
+            Self::Editions => "editions",
+            Self::Passages => "passages",
+        }
+    }
+}
+
+/// One account's daily lookup budget, from a validated [`MetadataManifest`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetadataBudget {
+    /// Units the host may spend on lookups per account and UTC day:
+    /// `units_per_day` times the daily share, at least one.
+    pub units_per_day: u64,
+    /// Units per call, by method (one when undeclared).
+    pub call_units: MetadataCallUnits,
+}
+
+impl MetadataBudget {
+    /// Units one call of `method` costs.
+    #[must_use]
+    pub fn cost(&self, method: MetadataMethod) -> u64 {
+        let declared = match method {
+            MetadataMethod::Lookup => self.call_units.lookup,
+            MetadataMethod::Search => self.call_units.search,
+            MetadataMethod::Chapters => self.call_units.chapters,
+            MetadataMethod::Editions => self.call_units.editions,
+            MetadataMethod::Passages => self.call_units.passages,
+        };
+        declared.map_or(1, |units| u64::try_from(units).unwrap_or(0))
+    }
+}
+
+impl MetadataManifest {
+    /// The daily lookup budget, when `units_per_day` is declared.
+    #[must_use]
+    pub fn budget(&self) -> Option<MetadataBudget> {
+        let per_day = u64::try_from(self.units_per_day?).ok()?;
+        let share = u64::try_from(
+            self.daily_share_percent
+                .unwrap_or(DEFAULT_METADATA_DAILY_SHARE_PERCENT),
+        )
+        .ok()?;
+        Some(MetadataBudget {
+            units_per_day: (per_day.saturating_mul(share) / 100).max(1),
+            call_units: self.call_units.clone().unwrap_or_default(),
+        })
+    }
+
+    /// Checks each declared value and what it needs, without the plugin's
+    /// entrypoints and settings ([`PluginManifest`] checks those).
+    ///
+    /// The same rules, with the same messages, run in the TypeScript and
+    /// Python author tools (`manifest-cases.json`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Message`] naming the first field that is out of its
+    /// range or declared without the field it needs.
+    pub fn validate(&self) -> Result<()> {
+        if let Some(units) = self.units_per_day {
+            if self.account.is_none() {
+                return Err(Error::message(
+                    "plugin.toml: `[metadata].units_per_day` needs `account`",
+                ));
+            }
+            if !(1..=MAX_METADATA_UNITS_PER_DAY).contains(&units) {
+                return Err(Error::message(format!(
+                    "plugin.toml: `[metadata].units_per_day` must be between 1 and {MAX_METADATA_UNITS_PER_DAY}"
+                )));
+            }
+        }
+        if let Some(share) = self.daily_share_percent {
+            if self.units_per_day.is_none() {
+                return Err(Error::message(
+                    "plugin.toml: `[metadata].daily_share_percent` needs `units_per_day`",
+                ));
+            }
+            if !(1..=100).contains(&share) {
+                return Err(Error::message(
+                    "plugin.toml: `[metadata].daily_share_percent` must be between 1 and 100",
+                ));
+            }
+        }
+        if let Some(units) = &self.call_units {
+            if self.units_per_day.is_none() {
+                return Err(Error::message(
+                    "plugin.toml: `[metadata.call_units]` needs `units_per_day`",
+                ));
+            }
+            for (field, value) in [
+                ("lookup", units.lookup),
+                ("search", units.search),
+                ("chapters", units.chapters),
+                ("editions", units.editions),
+                ("passages", units.passages),
+            ] {
+                if let Some(value) = value {
+                    if !(0..=MAX_METADATA_CALL_UNITS).contains(&value) {
+                        return Err(Error::message(format!(
+                            "plugin.toml: `[metadata.call_units].{field}` must be between 0 and {MAX_METADATA_CALL_UNITS}"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// `[ingress]`: how an `ingress` plugin gives the library its public
 /// address. Required for that entrypoint and forbidden without it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2063,6 +2275,10 @@ pub struct PluginManifest {
     /// other plugin; see [`MetadataFilesManifest`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata_files: Option<MetadataFilesManifest>,
+    /// How a metadata provider's calls reach its service (`[metadata]`):
+    /// optional, metadata providers only; see [`MetadataManifest`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<MetadataManifest>,
     /// What a notifier carries (`[notifier]`): required for plugins that
     /// export the `notifier` entrypoint and forbidden for every other
     /// plugin; see [`NotifierManifest`].
@@ -2729,6 +2945,46 @@ impl PluginManifest {
         )
         .map(|version| version.to_string())
         .map_err(|detail| Error::message(format!("plugin.toml: {detail}")))
+    }
+
+    /// Checks the `[metadata]` table against the plugin's entrypoints and
+    /// settings, then its own values ([`MetadataManifest::validate`]).
+    ///
+    /// The same rules, with the same messages, run in the TypeScript and
+    /// Python author tools (`manifest-cases.json`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Message`] when a plugin without the `metadata`
+    /// entrypoint declares the table, when `account` is declared without
+    /// the `storefront` entrypoint or a `type = "account"` setting, or when
+    /// a value is out of range.
+    fn validate_metadata(&self) -> Result<()> {
+        let Some(metadata) = &self.metadata else {
+            return Ok(());
+        };
+        if !self.has_entrypoint(Entrypoint::Metadata) {
+            return Err(Error::message(
+                "plugin.toml: `[metadata]` needs the `metadata` entrypoint",
+            ));
+        }
+        if metadata.account.is_some() {
+            if !self.has_entrypoint(Entrypoint::Storefront) {
+                return Err(Error::message(
+                    "plugin.toml: `[metadata].account` needs the `storefront` entrypoint (the account is one this plugin connects)",
+                ));
+            }
+            if !self
+                .settings
+                .iter()
+                .any(|s| s.kind == bookclerk_plugin_abi::SettingKind::Account)
+            {
+                return Err(Error::message(
+                    "plugin.toml: `[metadata].account` needs a `type = \"account\"` entry in [[settings]]",
+                ));
+            }
+        }
+        metadata.validate()
     }
 
     /// Checks the `[acquire]` table against the plugin's entrypoints and its
@@ -3631,6 +3887,7 @@ impl PluginManifest {
         }
         self.validate_media()?;
         self.validate_acquire()?;
+        self.validate_metadata()?;
         crate::validate_webhooks(&self.webhooks, |key| {
             self.settings
                 .iter()
