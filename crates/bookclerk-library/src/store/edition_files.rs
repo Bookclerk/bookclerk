@@ -26,8 +26,10 @@ use sea_orm::{
 use super::keyset::read_keyset;
 use super::{now_str, LibraryStore};
 use crate::entities::{
-    accounts, edition_acquisitions, edition_files, editions, holdings, store_listings,
+    accounts, edition_acquisitions, edition_file_streams, edition_files, editions, holdings,
+    store_listings,
 };
+use crate::store_support::batch;
 use crate::error::{LibraryError, Result};
 use crate::models::AcquireStatus;
 
@@ -83,18 +85,6 @@ impl std::fmt::Display for CopyHolder {
 /// its own (a branch's import of its owner's title), and the prefix of
 /// every acquire run's own writer ([`AcquireWriter`]).
 pub const ACQUIRE_WRITER: &str = "acquire";
-
-/// Whether storing a probe also marks the row write-complete
-/// ([`LibraryStore::set_written_file_probe`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Completes {
-    /// The probe comes from the write that recorded the row, after its
-    /// bytes reached the destination.
-    Yes,
-    /// The probe names only the owner, not the write, so it leaves the
-    /// row's completion as it is.
-    No,
-}
 
 /// The `writer` one acquire run records its keys under:
 /// `acquire:<32 hex>`, unique to the run, or for the run that takes a
@@ -364,18 +354,38 @@ impl FileProbe {
     }
 }
 
-/// What a probe found about the audio stream of one file, besides its
-/// [`FileProbe`]: the encoding, channels, sample rate and the running time
-/// a player sees.
+/// What a probe found about one audio stream of a stored file, besides
+/// the file's [`FileProbe`] (`edition_file_streams`): which language it
+/// reads in, what it is to a listener, its encoding and the running time a
+/// player sees.
 ///
-/// Each value is `None` when the file's headers do not state it; nothing
-/// is decoded to find them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// A file can carry several streams (languages, a commentary, a second
+/// quality) and every one is kept (`docs/adr/audio-streams.md`). Each value
+/// is `None` when the file's headers do not state it; nothing is decoded
+/// to find them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AudioStream {
+    /// The container's own id for the stream (an MP4 track id, an Ogg
+    /// serial; 0 for a container with one stream).
+    pub track_ref: u32,
+    /// Normalized primary language code (`en`, `es`); `None` when the file
+    /// does not say.
+    pub language: Option<String>,
+    /// The stream's own title, when the container names one.
+    pub name: Option<String>,
+    /// What the stream is to a listener.
+    pub role: bookclerk_tags::StreamRole,
+    /// True for the one stream a player without a track picker plays.
+    pub is_default: bool,
+    /// MP4 alternate group: streams in one group are alternatives.
+    pub alt_group: Option<u16>,
     /// The audio encoding.
     pub codec: Option<bookclerk_tags::AudioCodec>,
     /// Channels, sample rate and, for AAC, the profile.
     pub format: bookclerk_tags::AudioFormat,
+    /// The stream's own average bitrate in kilobits per second, when the
+    /// container states it.
+    pub bitrate_kbps: Option<u32>,
     /// The playable running time in milliseconds, as the container states
     /// it after edit lists and encoder priming; never zero
     /// ([`Self::is_well_formed`]).
@@ -383,13 +393,89 @@ pub struct AudioStream {
 }
 
 impl AudioStream {
+    /// The stream a tag record describes, with its language normalized to
+    /// the primary code the library compares (`eng`, `en-US` -> `en`).
+    ///
+    /// # Returns
+    ///
+    /// `None` when the container's id for the stream does not fit the
+    /// column (no reader produces one above `u32::MAX`).
+    #[must_use]
+    pub fn from_tags(stream: &bookclerk_tags::AudioStream) -> Option<Self> {
+        Some(Self {
+            track_ref: u32::try_from(stream.track_ref).ok()?,
+            language: stream
+                .language
+                .as_deref()
+                .and_then(bookclerk_resolve::language::normalize_language),
+            name: stream.name.clone(),
+            role: stream.role,
+            is_default: stream.is_default,
+            alt_group: stream.alt_group,
+            codec: stream.codec,
+            format: stream.format,
+            bitrate_kbps: stream.bitrate_kbps,
+            // An empty track states a zero running time; read it as none,
+            // as the file's probe does.
+            duration_ms: stream
+                .duration
+                .map(|duration| duration.ms)
+                .filter(|&ms| ms > 0),
+        })
+    }
+
+    /// Every stream of a tag record, in its order, as
+    /// [`Self::from_tags`] reads each; a stream whose id does not fit is
+    /// left out.
+    ///
+    /// # Arguments
+    ///
+    /// * `streams` - The record's streams.
+    /// * `playable_ms` - The file's playable running time (after edit
+    ///   lists and encoder priming). The only stream of a file takes it
+    ///   when known, since it is what a player of the file sees; in a file
+    ///   with several, which may differ in length, each keeps its own, and
+    ///   one that states none stays unknown rather than borrow another's.
+    #[must_use]
+    pub fn all_from_tags(
+        streams: &[bookclerk_tags::AudioStream],
+        playable_ms: Option<u64>,
+    ) -> Vec<Self> {
+        let only = streams.len() == 1;
+        streams
+            .iter()
+            .filter_map(Self::from_tags)
+            .map(|mut stream| {
+                if only && playable_ms.is_some() {
+                    stream.duration_ms = playable_ms;
+                }
+                stream
+            })
+            .collect()
+    }
+
     /// True when every stated value is in range: channels and a sample
     /// rate above zero and within the tag reader's limits, an AAC profile
-    /// only on AAC, and a running time above zero that a database integer
-    /// holds and [`bookclerk_tags::MAX_DURATION_MS`] allows.
+    /// only on AAC, a running time above zero that a database integer
+    /// holds and [`bookclerk_tags::MAX_DURATION_MS`] allows, a bitrate
+    /// within [`bookclerk_tags::MAX_STREAM_BITRATE_KBPS`], a short
+    /// lowercase language code, a short name without NUL and an alternate
+    /// group above zero.
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
         let format = self.format;
+        let language_ok = self.language.as_deref().is_none_or(|code| {
+            !code.is_empty()
+                && code.len() <= bookclerk_tags::MAX_LANGUAGE_BYTES
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        let name_ok = self.name.as_deref().is_none_or(|name| {
+            !name.is_empty()
+                && name.len() <= bookclerk_tags::MAX_STREAM_NAME_BYTES
+                && !name.contains('\0')
+        });
         format
             .channels
             .is_none_or(|channels| (1..=bookclerk_tags::MAX_CHANNELS).contains(&channels))
@@ -400,6 +486,28 @@ impl AudioStream {
             && self
                 .duration_ms
                 .is_none_or(|ms| (1..=bookclerk_tags::MAX_DURATION_MS).contains(&ms))
+            && self
+                .bitrate_kbps
+                .is_none_or(|kbps| (1..=bookclerk_tags::MAX_STREAM_BITRATE_KBPS).contains(&kbps))
+            && self.alt_group != Some(0)
+            && language_ok
+            && name_ok
+    }
+
+    /// True when `streams` can be one probe's streams: at most
+    /// [`bookclerk_tags::MAX_STREAMS`], each well formed, distinct
+    /// container ids, and at most one default (a reader takes the first
+    /// stream when none is marked).
+    #[must_use]
+    pub fn are_well_formed(streams: &[Self]) -> bool {
+        let defaults = streams.iter().filter(|stream| stream.is_default).count();
+        let mut refs: Vec<u32> = streams.iter().map(|stream| stream.track_ref).collect();
+        refs.sort_unstable();
+        refs.dedup();
+        streams.len() <= bookclerk_tags::MAX_STREAMS
+            && refs.len() == streams.len()
+            && defaults <= 1
+            && streams.iter().all(Self::is_well_formed)
     }
 }
 
@@ -418,16 +526,61 @@ pub struct ProbedAudioFile {
     pub copy: Option<bookclerk_config::OutputCopy>,
     /// What the last probe found; `None` until the file has been probed.
     pub probe: Option<FileProbe>,
-    /// What the last probe found about the stream; all `None` until the
-    /// file has been probed, or for a probe from before streams were
-    /// stored.
-    pub stream: AudioStream,
+    /// The audio streams the last probe found, in container order; empty
+    /// until the file has been probed, or when the probe found none it
+    /// could describe.
+    pub streams: Vec<AudioStream>,
 }
 
-/// The row of an audio file read back into a [`ProbedAudioFile`]. Stored
-/// values this build cannot read (an unknown codec name, a negative count)
-/// read as unknown.
-fn probed_audio_file(row: edition_files::Model) -> ProbedAudioFile {
+impl ProbedAudioFile {
+    /// The stream a player without a track picker plays: the one marked
+    /// default, else the first.
+    #[must_use]
+    pub fn default_stream(&self) -> Option<&AudioStream> {
+        self.streams
+            .iter()
+            .find(|stream| stream.is_default)
+            .or_else(|| self.streams.first())
+    }
+
+    /// The running time a player sees, from the default stream; `None`
+    /// when no probe stated it.
+    #[must_use]
+    pub fn duration_ms(&self) -> Option<u64> {
+        self.default_stream().and_then(|stream| stream.duration_ms)
+    }
+
+    /// The stream reading in `language` (a normalized primary code): the
+    /// default one when it is a reading in that language, else the first
+    /// such reading, else the default (also when no stream reads in it);
+    /// `None` only for a file with no streams.
+    #[must_use]
+    pub fn stream_in(&self, language: Option<&str>) -> Option<&AudioStream> {
+        let default = self.default_stream()?;
+        let Some(language) = language else {
+            return Some(default);
+        };
+        if default.role.is_reading() && default.language.as_deref() == Some(language) {
+            return Some(default);
+        }
+        Some(
+            self.streams
+                .iter()
+                .find(|stream| stream.role.is_reading() && stream.language.as_deref() == Some(language))
+                .unwrap_or(default),
+        )
+    }
+}
+
+/// Stream rows grouped by the file and probe that wrote them:
+/// `(destination, storage key, probed_at)` to the rows in stream order.
+type StreamsByProbe =
+    std::collections::HashMap<(String, String, String), Vec<edition_file_streams::Model>>;
+
+/// The row of an audio file read back into a [`ProbedAudioFile`], with the
+/// stream rows its current probe wrote. Stored values this build cannot
+/// read (an unknown codec name, a negative count) read as unknown.
+fn probed_audio_file(row: edition_files::Model, streams: &mut StreamsByProbe) -> ProbedAudioFile {
     let probe = row.probed_at.as_ref().and_then(|_| {
         Some(FileProbe {
             content_type: row.content_type.clone()?,
@@ -436,27 +589,17 @@ fn probed_audio_file(row: edition_files::Model) -> ProbedAudioFile {
             source_store: row.source_store.clone(),
         })
     });
-    let codec = row
-        .codec
-        .as_deref()
-        .and_then(bookclerk_tags::AudioCodec::parse);
-    let stream = AudioStream {
-        codec,
-        format: bookclerk_tags::AudioFormat {
-            channels: row
-                .channels
-                .and_then(|channels| u8::try_from(channels).ok()),
-            sample_rate_hz: row.sample_rate_hz.and_then(|rate| u32::try_from(rate).ok()),
-            aac_profile: row
-                .aac_profile
-                .as_deref()
-                .and_then(bookclerk_tags::AacProfile::parse),
-        },
-        duration_ms: row
-            .duration_ms
-            .and_then(|ms| u64::try_from(ms).ok())
-            .filter(|&ms| ms > 0),
-    };
+    let mine = row
+        .probed_at
+        .as_ref()
+        .and_then(|stamp| {
+            streams.remove(&(
+                row.destination.clone(),
+                row.storage_key.clone(),
+                stamp.clone(),
+            ))
+        })
+        .unwrap_or_default();
     ProbedAudioFile {
         copy: row.copy_format.as_deref().and_then(|format| {
             Some(bookclerk_config::OutputCopy {
@@ -468,40 +611,94 @@ fn probed_audio_file(row: edition_files::Model) -> ProbedAudioFile {
         destination: row.destination,
         storage_key: row.storage_key,
         probe,
-        stream,
+        streams: mine.into_iter().map(stored_stream).collect(),
     }
 }
 
-/// Clears the stream columns of an `edition_files` update, as a new claim
-/// of a key clears its probe: the old file's stream says nothing about the
-/// new one.
-trait ClearStream {
-    /// The update with every [`AudioStream`] column set to null.
-    fn clear_stream(self) -> Self;
+/// One `edition_file_streams` row read back into an [`AudioStream`].
+fn stored_stream(row: edition_file_streams::Model) -> AudioStream {
+    AudioStream {
+        track_ref: u32::try_from(row.track_ref).unwrap_or_default(),
+        language: row.language,
+        name: row.name,
+        role: bookclerk_tags::StreamRole::parse(&row.role).unwrap_or_default(),
+        is_default: row.is_default != 0,
+        alt_group: row
+            .alt_group
+            .and_then(|group| u16::try_from(group).ok())
+            .filter(|&group| group > 0),
+        codec: row
+            .codec
+            .as_deref()
+            .and_then(bookclerk_tags::AudioCodec::parse),
+        format: bookclerk_tags::AudioFormat {
+            channels: row
+                .channels
+                .and_then(|channels| u8::try_from(channels).ok()),
+            sample_rate_hz: row.sample_rate_hz.and_then(|rate| u32::try_from(rate).ok()),
+            aac_profile: row
+                .aac_profile
+                .as_deref()
+                .and_then(bookclerk_tags::AacProfile::parse),
+        },
+        bitrate_kbps: row
+            .bitrate_kbps
+            .and_then(|kbps| u32::try_from(kbps).ok())
+            .filter(|&kbps| kbps > 0),
+        duration_ms: row
+            .duration_ms
+            .and_then(|ms| u64::try_from(ms).ok())
+            .filter(|&ms| ms > 0),
+    }
 }
 
-impl ClearStream for sea_orm::UpdateMany<edition_files::Entity> {
-    fn clear_stream(self) -> Self {
-        self.col_expr(
-            edition_files::Column::Codec,
-            Expr::value(Option::<String>::None),
-        )
-        .col_expr(
-            edition_files::Column::AacProfile,
-            Expr::value(Option::<String>::None),
-        )
-        .col_expr(
-            edition_files::Column::Channels,
-            Expr::value(Option::<i64>::None),
-        )
-        .col_expr(
-            edition_files::Column::SampleRateHz,
-            Expr::value(Option::<i64>::None),
-        )
-        .col_expr(
-            edition_files::Column::DurationMs,
-            Expr::value(Option::<i64>::None),
-        )
+/// Which row a probe may be written on: what, besides the destination and
+/// key, the row must still say when the probe's batch runs.
+enum ProbeHolder<'a> {
+    /// The row still names this owner.
+    Owner(&'a FileOwner),
+    /// The row still names this owner and the write that recorded it; the
+    /// probe marks it write-complete.
+    Written(&'a FileOwner, &'a AcquireWriter),
+    /// The row is still the unprobed, complete file the backfill walk
+    /// read.
+    Backfill(&'a UnprobedFile),
+}
+
+impl ProbeHolder<'_> {
+    /// The `WHERE` terms beyond destination and key, and their values.
+    fn condition(&self) -> (&'static str, Vec<bookclerk_plugin_abi::DbValue>) {
+        match self {
+            Self::Owner(owner) => (
+                "owner_kind = ? AND owner_id = ?",
+                vec![batch::text(owner.kind()), batch::text(owner.id())],
+            ),
+            Self::Written(owner, writer) => (
+                "owner_kind = ? AND owner_id = ? AND writer = ?",
+                vec![
+                    batch::text(owner.kind()),
+                    batch::text(owner.id()),
+                    batch::text(writer.as_str()),
+                ],
+            ),
+            Self::Backfill(file) => (
+                "owner_kind = ? AND owner_id = ? AND written_at = ? \
+                 AND write_complete = 1 AND probed_at IS NULL",
+                vec![
+                    batch::text(file.owner.kind()),
+                    batch::text(file.owner.id()),
+                    batch::text(&file.written_at),
+                ],
+            ),
+        }
+    }
+
+    /// True when the probe marks the row write-complete.
+    fn completes(&self) -> bool {
+        match self {
+            Self::Written(..) => true,
+            Self::Owner(_) | Self::Backfill(_) => false,
+        }
     }
 }
 
@@ -791,11 +988,6 @@ impl LibraryStore {
             sha256: Set(None),
             copy_format: Set(copy_format.clone()),
             copy_quality: Set(copy_quality.clone()),
-            codec: Set(None),
-            aac_profile: Set(None),
-            channels: Set(None),
-            sample_rate_hz: Set(None),
-            duration_ms: Set(None),
             writer: Set(writer.to_string()),
             written_at: Set(now.clone()),
             write_complete: Set(complete),
@@ -848,7 +1040,6 @@ impl LibraryStore {
                 edition_files::Column::ProbedAt,
                 Expr::value(Option::<String>::None),
             )
-            .clear_stream()
             .col_expr(
                 edition_files::Column::Sha256,
                 Expr::value(Option::<String>::None),
@@ -1095,7 +1286,6 @@ impl LibraryStore {
                 edition_files::Column::ProbedAt,
                 Expr::value(Option::<String>::None),
             )
-            .clear_stream()
             // A new `written_at`, so a walk that read the row before the
             // clear cannot store its probe of the old bytes after it.
             .col_expr(edition_files::Column::WrittenAt, Expr::value(now_str()))
@@ -1113,11 +1303,12 @@ impl LibraryStore {
     }
 
     /// Stores what a probe found in `owner`'s file at `key` on
-    /// `destination`, stamped with the time of the write.
+    /// `destination`, its probe and its audio streams, stamped with the
+    /// time of the write.
     ///
     /// The row is changed only while `owner` still holds the key, so a
     /// probe that finishes after another edition took the key over
-    /// describes nothing.
+    /// describes nothing. The probe and the streams land in one batch.
     ///
     /// # Returns
     ///
@@ -1125,19 +1316,18 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when `probe` is not well formed
-    /// ([`FileProbe::is_well_formed`]) or the write fails.
+    /// Returns an error when `probe` or `streams` is not well formed
+    /// ([`FileProbe::is_well_formed`], [`AudioStream::are_well_formed`])
+    /// or the write fails.
     pub async fn set_edition_file_probe(
         &self,
         destination: &str,
         key: &str,
         owner: &FileOwner,
         probe: &FileProbe,
+        streams: &[AudioStream],
     ) -> Result<bool> {
-        let held = Condition::all()
-            .add(edition_files::Column::OwnerKind.eq(owner.kind()))
-            .add(edition_files::Column::OwnerId.eq(owner.id()));
-        self.write_file_probe(destination, key, held, probe, Completes::No)
+        self.write_file_probe(destination, key, &ProbeHolder::Owner(owner), probe, streams)
             .await
     }
 
@@ -1155,8 +1345,8 @@ impl LibraryStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when `probe` is not well formed
-    /// ([`FileProbe::is_well_formed`]) or the write fails.
+    /// Returns an error when `probe` or `streams` is not well formed or the
+    /// write fails.
     pub async fn set_written_file_probe(
         &self,
         destination: &str,
@@ -1164,86 +1354,129 @@ impl LibraryStore {
         owner: &FileOwner,
         writer: &AcquireWriter,
         probe: &FileProbe,
+        streams: &[AudioStream],
     ) -> Result<bool> {
-        let written = Condition::all()
-            .add(edition_files::Column::OwnerKind.eq(owner.kind()))
-            .add(edition_files::Column::OwnerId.eq(owner.id()))
-            .add(edition_files::Column::Writer.eq(writer.as_str()));
-        self.write_file_probe(destination, key, written, probe, Completes::Yes)
-            .await
+        self.write_file_probe(
+            destination,
+            key,
+            &ProbeHolder::Written(owner, writer),
+            probe,
+            streams,
+        )
+        .await
     }
 
     /// Writes `probe` on the row of `key` on `destination` when it also
-    /// matches `holder`, and marks the row write-complete when `completes`
-    /// says `holder` names the write that recorded it.
+    /// matches `holder`, and replaces the row's streams with `streams`, in
+    /// one batch.
+    ///
+    /// The stream rows carry the probe's stamp and are written only when
+    /// the row carries it after the update, so a probe that matched no row
+    /// leaves the streams as they were, and readers pair a file only with
+    /// the streams of its current probe.
     async fn write_file_probe(
         &self,
         destination: &str,
         key: &str,
-        holder: Condition,
+        holder: &ProbeHolder<'_>,
         probe: &FileProbe,
-        completes: Completes,
+        streams: &[AudioStream],
     ) -> Result<bool> {
         if !probe.is_well_formed() {
             return Err(LibraryError::Invalid(
                 "a file probe has a malformed media type, store or bitrate".to_string(),
             ));
         }
-        let mut update = probe_columns(edition_files::Entity::update_many(), probe);
-        match completes {
-            // A probe by the recording write is of the bytes it just
-            // wrote, so the row is complete.
-            Completes::Yes => {
-                update = update.col_expr(edition_files::Column::WriteComplete, Expr::value(1));
-            }
-            Completes::No => {}
-        }
-        let updated = update
-            .filter(edition_files::Column::Destination.eq(destination))
-            .filter(edition_files::Column::StorageKey.eq(key))
-            .filter(holder)
-            .exec(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(updated.rows_affected > 0)
-    }
-
-    /// Stores what a probe found about the audio stream of `owner`'s file
-    /// at `key` on `destination` ([`AudioStream`]), beside the probe
-    /// [`Self::set_edition_file_probe`] stores.
-    ///
-    /// The row is changed only while `owner` still holds the key, as for
-    /// the probe.
-    ///
-    /// # Returns
-    ///
-    /// `true` when the row was `owner`'s and now carries `stream`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when `stream` is not well formed
-    /// ([`AudioStream::is_well_formed`]) or the write fails.
-    pub async fn set_edition_file_stream(
-        &self,
-        destination: &str,
-        key: &str,
-        owner: &FileOwner,
-        stream: &AudioStream,
-    ) -> Result<bool> {
-        if !stream.is_well_formed() {
+        if !AudioStream::are_well_formed(streams) {
             return Err(LibraryError::Invalid(
-                "an audio stream has a zero or out-of-range value".to_string(),
+                "a file probe's audio streams are too many, repeat an id, mark two defaults \
+                 or have an out-of-range value"
+                    .to_string(),
             ));
         }
-        let updated = stream_columns(edition_files::Entity::update_many(), stream)
-            .filter(edition_files::Column::Destination.eq(destination))
-            .filter(edition_files::Column::StorageKey.eq(key))
-            .filter(edition_files::Column::OwnerKind.eq(owner.kind()))
-            .filter(edition_files::Column::OwnerId.eq(owner.id()))
-            .exec(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(updated.rows_affected > 0)
+        let stamp = now_str();
+        let (held, held_values) = holder.condition();
+        let complete = if holder.completes() {
+            ", write_complete = 1"
+        } else {
+            ""
+        };
+        let mut values = vec![
+            batch::text(&probe.content_type),
+            batch::int_opt(probe.bitrate_kbps.map(i64::from)),
+            batch::int(i64::from(probe.lossless)),
+            batch::text_opt(probe.source_store.as_deref()),
+            batch::text(&stamp),
+            batch::text(destination),
+            batch::text(key),
+        ];
+        values.extend(held_values);
+        let mut statements = vec![batch::exec(
+            &format!(
+                "UPDATE edition_files SET content_type = ?, bitrate_kbps = ?, lossless = ?, \
+                 source_store = ?, probed_at = ?{complete} \
+                 WHERE destination = ? AND storage_key = ? AND {held}"
+            ),
+            values,
+        )];
+        let guard = "EXISTS (SELECT 1 FROM edition_files WHERE destination = ? \
+                     AND storage_key = ? AND probed_at = ?)";
+        let guard_values = || {
+            vec![
+                batch::text(destination),
+                batch::text(key),
+                batch::text(&stamp),
+            ]
+        };
+        let mut delete = vec![batch::text(destination), batch::text(key)];
+        delete.extend(guard_values());
+        statements.push(batch::exec(
+            &format!(
+                "DELETE FROM edition_file_streams WHERE destination = ? AND storage_key = ? \
+                 AND {guard}"
+            ),
+            delete,
+        ));
+        for (index, stream) in (0_i64..).zip(streams) {
+            let mut values = vec![
+                batch::text(destination),
+                batch::text(key),
+                batch::int(index),
+                batch::text(&stamp),
+                batch::int(i64::from(stream.track_ref)),
+                batch::text_opt(stream.language.as_deref()),
+                batch::text_opt(stream.name.as_deref()),
+                batch::text(stream.role.as_str()),
+                batch::int(i64::from(stream.is_default)),
+                batch::int_opt(stream.alt_group.map(i64::from)),
+                batch::text_opt(stream.codec.map(bookclerk_tags::AudioCodec::as_str)),
+                batch::text_opt(
+                    stream
+                        .format
+                        .aac_profile
+                        .map(bookclerk_tags::AacProfile::as_str),
+                ),
+                batch::int_opt(stream.format.channels.map(i64::from)),
+                batch::int_opt(stream.format.sample_rate_hz.map(i64::from)),
+                batch::int_opt(stream.bitrate_kbps.map(i64::from)),
+                batch::int_opt(stream.duration_ms.and_then(|ms| i64::try_from(ms).ok())),
+            ];
+            values.extend(guard_values());
+            statements.push(batch::exec(
+                &format!(
+                    "INSERT INTO edition_file_streams (destination, storage_key, stream_index, \
+                     probed_at, track_ref, language, name, role, is_default, alt_group, codec, \
+                     aac_profile, channels, sample_rate_hz, bitrate_kbps, duration_ms) \
+                     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE {guard}"
+                ),
+                values,
+            ));
+        }
+        let operation_id = format!("file-probe-{}", uuid::Uuid::new_v4());
+        let reply = self
+            .execute_host_batch(batch::request(&operation_id, statements))
+            .await?;
+        Ok(batch::rows_affected(&reply, 0) > 0)
     }
 
     /// Every audio file (primary audio, parts and chapters) recorded for
@@ -1271,7 +1504,45 @@ impl LibraryStore {
             ],
         )
         .await?;
-        Ok(rows.into_iter().map(probed_audio_file).collect())
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows_of_streams = read_keyset(
+            self,
+            edition_file_streams::Entity::find().filter(
+                edition_file_streams::Column::StorageKey.in_subquery(
+                    Query::select()
+                        .column(edition_files::Column::StorageKey)
+                        .from(edition_files::Entity)
+                        .and_where(edition_files::Column::OwnerKind.eq(owner.kind()))
+                        .and_where(edition_files::Column::OwnerId.eq(owner.id()))
+                        .to_owned(),
+                ),
+            ),
+            &[
+                edition_file_streams::Column::Destination,
+                edition_file_streams::Column::StorageKey,
+                edition_file_streams::Column::StreamIndex,
+            ],
+        )
+        .await?;
+        // Grouped once, in stream order (the keyset order), so each file
+        // takes its own rows without scanning the rest.
+        let mut streams = StreamsByProbe::new();
+        for stream in rows_of_streams {
+            streams
+                .entry((
+                    stream.destination.clone(),
+                    stream.storage_key.clone(),
+                    stream.probed_at.clone(),
+                ))
+                .or_default()
+                .push(stream);
+        }
+        Ok(rows
+            .into_iter()
+            .map(|row| probed_audio_file(row, &mut streams))
+            .collect())
     }
 
     /// One page of audio files (primary, parts and chapters) on
@@ -1344,7 +1615,7 @@ impl LibraryStore {
     }
 
     /// Stores what a probe of `file` found, its probe and its audio
-    /// stream, in one update.
+    /// streams, in one batch.
     ///
     /// The row is changed only while it is still unprobed, `file`'s owner
     /// still holds the key and the file is the one that was written at
@@ -1354,44 +1625,26 @@ impl LibraryStore {
     ///
     /// # Returns
     ///
-    /// `true` when the row matched and now carries `probe` and `stream`.
+    /// `true` when the row matched and now carries `probe` and `streams`.
     ///
     /// # Errors
     ///
-    /// Returns an error when `probe` or `stream` is not well formed or the
+    /// Returns an error when `probe` or `streams` is not well formed or the
     /// write fails.
     pub async fn set_backfilled_file_probe(
         &self,
         file: &UnprobedFile,
         probe: &FileProbe,
-        stream: &AudioStream,
+        streams: &[AudioStream],
     ) -> Result<bool> {
-        if !probe.is_well_formed() {
-            return Err(LibraryError::Invalid(
-                "a file probe has a malformed media type, store or bitrate".to_string(),
-            ));
-        }
-        if !stream.is_well_formed() {
-            return Err(LibraryError::Invalid(
-                "an audio stream has a zero or out-of-range value".to_string(),
-            ));
-        }
-        let update = stream_columns(
-            probe_columns(edition_files::Entity::update_many(), probe),
-            stream,
-        );
-        let updated = update
-            .filter(edition_files::Column::Destination.eq(file.destination.as_str()))
-            .filter(edition_files::Column::StorageKey.eq(file.storage_key.as_str()))
-            .filter(edition_files::Column::OwnerKind.eq(file.owner.kind()))
-            .filter(edition_files::Column::OwnerId.eq(file.owner.id()))
-            .filter(edition_files::Column::WrittenAt.eq(file.written_at.as_str()))
-            .filter(edition_files::Column::WriteComplete.eq(1))
-            .filter(edition_files::Column::ProbedAt.is_null())
-            .exec(self.db())
-            .await
-            .map_err(LibraryError::Orm)?;
-        Ok(updated.rows_affected > 0)
+        self.write_file_probe(
+            &file.destination,
+            &file.storage_key,
+            &ProbeHolder::Backfill(file),
+            probe,
+            streams,
+        )
+        .await
     }
 
     /// The one storefront that holds `edition_id`: the plain store id
@@ -1611,67 +1864,49 @@ fn one_file_after(prefix: &str) -> Condition {
         ))
 }
 
-/// `update` with the columns of `probe` set and `probed_at` stamped now.
-fn probe_columns(
-    update: sea_orm::UpdateMany<edition_files::Entity>,
-    probe: &FileProbe,
-) -> sea_orm::UpdateMany<edition_files::Entity> {
-    update
-        .col_expr(
-            edition_files::Column::ContentType,
-            Expr::value(probe.content_type.clone()),
-        )
-        .col_expr(
-            edition_files::Column::BitrateKbps,
-            Expr::value(probe.bitrate_kbps.map(i64::from)),
-        )
-        .col_expr(
-            edition_files::Column::Lossless,
-            Expr::value(i64::from(probe.lossless)),
-        )
-        .col_expr(
-            edition_files::Column::SourceStore,
-            Expr::value(probe.source_store.clone()),
-        )
-        .col_expr(edition_files::Column::ProbedAt, Expr::value(now_str()))
-}
-
-/// `update` with the columns of `stream` set.
-fn stream_columns(
-    update: sea_orm::UpdateMany<edition_files::Entity>,
-    stream: &AudioStream,
-) -> sea_orm::UpdateMany<edition_files::Entity> {
-    update
-        .col_expr(
-            edition_files::Column::Codec,
-            Expr::value(stream.codec.map(|codec| codec.as_str().to_owned())),
-        )
-        .col_expr(
-            edition_files::Column::AacProfile,
-            Expr::value(
-                stream
-                    .format
-                    .aac_profile
-                    .map(|profile| profile.as_str().to_owned()),
-            ),
-        )
-        .col_expr(
-            edition_files::Column::Channels,
-            Expr::value(stream.format.channels.map(i64::from)),
-        )
-        .col_expr(
-            edition_files::Column::SampleRateHz,
-            Expr::value(stream.format.sample_rate_hz.map(i64::from)),
-        )
-        .col_expr(
-            edition_files::Column::DurationMs,
-            Expr::value(stream.duration_ms.and_then(|ms| i64::try_from(ms).ok())),
-        )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_of_several_streams_keeps_its_own_running_time() {
+        let stream = |track_ref, is_default, ms: Option<u64>| bookclerk_tags::AudioStream {
+            track_ref,
+            language: Some("eng".into()),
+            name: None,
+            role: bookclerk_tags::StreamRole::Main,
+            is_default,
+            alt_group: None,
+            codec: Some(bookclerk_tags::AudioCodec::Aac),
+            format: bookclerk_tags::AudioFormat::default(),
+            bitrate_kbps: None,
+            duration: ms.map(|ms| bookclerk_tags::Duration {
+                ms,
+                precision: bookclerk_tags::DurationPrecision::Exact,
+            }),
+        };
+        // The only stream takes the file's playable time.
+        let one = AudioStream::all_from_tags(&[stream(0, true, Some(59_000))], Some(60_000));
+        assert_eq!(one[0].duration_ms, Some(60_000));
+        assert_eq!(one[0].language.as_deref(), Some("en"));
+        // Several keep their own; one that states none, or zero, stays
+        // unknown.
+        let several = AudioStream::all_from_tags(
+            &[
+                stream(1, true, Some(60_000)),
+                stream(2, false, Some(72_500)),
+                stream(3, false, None),
+                stream(4, false, Some(0)),
+            ],
+            Some(72_500),
+        );
+        let ms: Vec<_> = several.iter().map(|s| s.duration_ms).collect();
+        assert_eq!(ms, [Some(60_000), Some(72_500), None, None]);
+        // An empty track's zero is no running time, so the probe stays whole.
+        assert!(AudioStream::are_well_formed(&several));
+        let empty = AudioStream::all_from_tags(&[stream(0, true, Some(0))], None);
+        assert_eq!(empty[0].duration_ms, None);
+    }
 
     #[test]
     fn roles_follow_the_extension() {

@@ -261,16 +261,16 @@ async fn the_probe_backfill_writes_only_the_row_it_read() {
         ..first[0].clone()
     };
     assert!(!store
-        .set_backfilled_file_probe(&stale, &probe, &stream)
+        .set_backfilled_file_probe(&stale, &probe, std::slice::from_ref(&stream))
         .await
         .unwrap());
     assert!(store
-        .set_backfilled_file_probe(&first[0], &probe, &stream)
+        .set_backfilled_file_probe(&first[0], &probe, std::slice::from_ref(&stream))
         .await
         .unwrap());
     // A probed row is not probed twice, and drops out of the walk.
     assert!(!store
-        .set_backfilled_file_probe(&first[0], &probe, &stream)
+        .set_backfilled_file_probe(&first[0], &probe, std::slice::from_ref(&stream))
         .await
         .unwrap());
     let left = store
@@ -337,7 +337,7 @@ async fn the_probe_walk_waits_for_an_acquires_write_to_complete() {
         source_store: None,
     };
     assert!(!store
-        .set_backfilled_file_probe(&early, &probe, &crate::AudioStream::default())
+        .set_backfilled_file_probe(&early, &probe, &[])
         .await
         .unwrap());
     // The acquire's probe failed after the write: its clear completes the row.
@@ -391,7 +391,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
         source_store: None,
     };
     assert!(store
-        .set_backfilled_file_probe(&row, &probe, &crate::AudioStream::default())
+        .set_backfilled_file_probe(&row, &probe, &[])
         .await
         .unwrap());
     assert!(store
@@ -413,7 +413,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
         .await
         .unwrap());
     assert!(!store
-        .set_backfilled_file_probe(&left[0], &probe, &crate::AudioStream::default())
+        .set_backfilled_file_probe(&left[0], &probe, &[])
         .await
         .unwrap());
     assert_eq!(
@@ -452,7 +452,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
         .await
         .unwrap());
     assert!(!store
-        .set_written_file_probe("local", "C/C.m4b", &owner, &writer, &probe)
+        .set_written_file_probe("local", "C/C.m4b", &owner, &writer, &probe, &[])
         .await
         .unwrap());
     assert!(store
@@ -462,7 +462,7 @@ async fn a_cleared_probe_returns_the_row_to_the_walk() {
         .is_empty());
     // The later write's own probe completes it.
     assert!(store
-        .set_written_file_probe("local", "C/C.m4b", &owner, &later, &probe)
+        .set_written_file_probe("local", "C/C.m4b", &owner, &later, &probe, &[])
         .await
         .unwrap());
     assert_eq!(

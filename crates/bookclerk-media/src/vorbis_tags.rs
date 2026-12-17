@@ -139,7 +139,7 @@ pub(crate) fn fixup_vorbis(req: &FixupRequest) -> Result<()> {
 /// [`MediaError::Native`] for any other container or codec.
 fn layout_of(path: &Path) -> Result<Layout> {
     let record = read_tag_record(path)?;
-    match record.as_ref().map(|r| (r.container, r.codec)) {
+    match record.as_ref().map(|r| (r.container, r.codec())) {
         Some((bookclerk_tags::Container::Flac, _)) => Ok(Layout::Flac),
         Some((bookclerk_tags::Container::Ogg, Some(bookclerk_tags::AudioCodec::Opus))) => {
             Ok(Layout::OggOpus)

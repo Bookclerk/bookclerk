@@ -595,8 +595,7 @@ mod tests {
             chapters: Vec::new(),
             chapter_source: None,
             duration: None,
-            codec: None,
-            format: bookclerk_tags::AudioFormat::default(),
+            streams: Vec::new(),
             cover: None,
             region: bookclerk_tags::RegionDigest {
                 version: bookclerk_tags::REGION_HASH_VERSION,

@@ -54,6 +54,9 @@ a later change supersedes one, its **Status** says so.
 - [Edition chapters](edition-chapters.md): chapters belong to the
   edition, each source's list is a claim, and Bookclerk's aligned result
   wins unless an Administrator edits or pins.
+- [Audio streams](audio-streams.md): every audio stream of a file
+  (languages, commentary, qualities) is recorded and kept, one row per
+  stream.
 - [Patron scopes and linked sign-in](patron-scopes.md): which part of the
   library a Member sees, and how a linked server's permissions and
   suspensions follow one authority.

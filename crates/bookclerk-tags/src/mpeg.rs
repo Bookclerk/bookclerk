@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(duration.precision, DurationPrecision::Exact);
         assert_eq!(duration.ms, 261);
         assert_eq!(
-            drive(&file).expect("read").format,
+            drive(&file).expect("read").format(),
             crate::AudioFormat {
                 channels: Some(2),
                 sample_rate_hz: Some(44_100),

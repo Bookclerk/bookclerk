@@ -437,11 +437,11 @@ async fn a_probe_is_stored_on_the_owners_file_row_only() {
     // Another edition's probe of the same key describes nothing.
     let other = FileOwner::Edition("another-edition".into());
     assert!(!store
-        .set_edition_file_probe("local", "A/T.m4b", &other, &probe)
+        .set_edition_file_probe("local", "A/T.m4b", &other, &probe, &[])
         .await
         .unwrap());
     assert!(!store
-        .set_edition_file_probe("local", "A/Missing.m4b", &owner, &probe)
+        .set_edition_file_probe("local", "A/Missing.m4b", &owner, &probe, &[])
         .await
         .unwrap());
     assert_eq!(
@@ -449,7 +449,7 @@ async fn a_probe_is_stored_on_the_owners_file_row_only() {
         None
     );
     assert!(store
-        .set_edition_file_probe("local", "A/T.m4b", &owner, &probe)
+        .set_edition_file_probe("local", "A/T.m4b", &owner, &probe, &[])
         .await
         .unwrap());
     assert_eq!(
@@ -464,7 +464,7 @@ async fn a_probe_is_stored_on_the_owners_file_row_only() {
         source_store: None,
     };
     assert!(store
-        .set_edition_file_probe("local", "A/T.m4b", &owner, &lossless)
+        .set_edition_file_probe("local", "A/T.m4b", &owner, &lossless, &[])
         .await
         .unwrap());
     assert_eq!(
@@ -495,7 +495,7 @@ async fn a_probe_is_stored_on_the_owners_file_row_only() {
         },
     ] {
         assert!(store
-            .set_edition_file_probe("local", "A/T.m4b", &owner, &bad)
+            .set_edition_file_probe("local", "A/T.m4b", &owner, &bad, &[])
             .await
             .is_err());
     }
@@ -528,55 +528,107 @@ async fn an_editions_audio_files_read_back_with_their_streams() {
         source_store: Some("audible".into()),
     };
     let stream = AudioStream {
+        track_ref: 1,
+        language: Some("en".into()),
+        name: Some("English".into()),
+        is_default: true,
+        alt_group: Some(1),
         codec: Some(AudioCodec::Aac),
         format: AudioFormat {
             channels: Some(2),
             sample_rate_hz: Some(44_100),
             aac_profile: Some(AacProfile::Lc),
         },
+        bitrate_kbps: Some(125),
         duration_ms: Some(3_600_000),
+        ..AudioStream::default()
     };
-    assert!(store
-        .set_edition_file_probe("local", "A/T.m4b", &owner, &probe)
-        .await
-        .unwrap());
-    assert!(store
-        .set_edition_file_stream("local", "A/T.m4b", &owner, &stream)
-        .await
-        .unwrap());
-    // Another edition's stream of the key describes nothing.
-    assert!(!store
-        .set_edition_file_stream(
-            "local",
-            "A/T.m4b",
-            &FileOwner::Edition("another".into()),
-            &AudioStream::default(),
-        )
-        .await
-        .unwrap());
-    // Out-of-range values are refused before any write.
+    let spanish = AudioStream {
+        track_ref: 2,
+        language: Some("es".into()),
+        name: None,
+        role: bookclerk_tags::StreamRole::Dub,
+        is_default: false,
+        ..stream.clone()
+    };
+    let streams = [stream.clone(), spanish.clone()];
+    // Out-of-range values, a repeated id and two defaults are refused
+    // before any write.
     for bad in [
-        AudioStream {
+        vec![AudioStream {
             duration_ms: Some(0),
-            ..stream
-        },
-        AudioStream {
+            ..stream.clone()
+        }],
+        vec![AudioStream {
             codec: Some(AudioCodec::Mp3),
-            ..stream
-        },
-        AudioStream {
+            ..stream.clone()
+        }],
+        vec![AudioStream {
             format: AudioFormat {
                 channels: Some(0),
                 ..stream.format
             },
-            ..stream
-        },
+            ..stream.clone()
+        }],
+        vec![AudioStream {
+            language: Some("EN".into()),
+            ..stream.clone()
+        }],
+        vec![AudioStream {
+            name: Some("a\0b".into()),
+            ..stream.clone()
+        }],
+        vec![AudioStream {
+            alt_group: Some(0),
+            ..stream.clone()
+        }],
+        vec![
+            stream.clone(),
+            AudioStream {
+                track_ref: 1,
+                ..spanish.clone()
+            },
+        ],
+        vec![
+            stream.clone(),
+            AudioStream {
+                is_default: true,
+                ..spanish.clone()
+            },
+        ],
     ] {
         assert!(store
-            .set_edition_file_stream("local", "A/T.m4b", &owner, &bad)
+            .set_edition_file_probe("local", "A/T.m4b", &owner, &probe, &bad)
             .await
             .is_err());
     }
+    // A first probe with one stream, then a second with both: the second
+    // replaces the first's streams.
+    assert!(store
+        .set_edition_file_probe(
+            "local",
+            "A/T.m4b",
+            &owner,
+            &probe,
+            std::slice::from_ref(&spanish)
+        )
+        .await
+        .unwrap());
+    assert!(store
+        .set_edition_file_probe("local", "A/T.m4b", &owner, &probe, &streams)
+        .await
+        .unwrap());
+    // Another edition's probe of the key writes no streams either.
+    assert!(!store
+        .set_edition_file_probe(
+            "local",
+            "A/T.m4b",
+            &FileOwner::Edition("another".into()),
+            &probe,
+            &[AudioStream::default()],
+        )
+        .await
+        .unwrap());
 
     let files = store.edition_audio_files("an-edition").await.unwrap();
     assert_eq!(
@@ -590,9 +642,12 @@ async fn an_editions_audio_files_read_back_with_their_streams() {
         ]
     );
     assert_eq!(files[0].probe, None);
-    assert_eq!(files[0].stream, AudioStream::default());
+    assert!(files[0].streams.is_empty());
     assert_eq!(files[1].probe, Some(probe));
-    assert_eq!(files[1].stream, stream);
+    assert_eq!(files[1].streams, streams);
+    assert_eq!(files[1].default_stream(), Some(&stream));
+    assert_eq!(files[1].duration_ms(), Some(3_600_000));
+    assert_eq!(files[1].stream_in(Some("es")), Some(&spanish));
     assert_eq!(files[1].copy, Some(copy.clone()));
 
     // A new write of the key clears what the old file's probe said.
@@ -602,7 +657,10 @@ async fn an_editions_audio_files_read_back_with_their_streams() {
         .unwrap());
     let files = store.edition_audio_files("an-edition").await.unwrap();
     assert_eq!(files[1].probe, None);
-    assert_eq!(files[1].stream, AudioStream::default());
+    assert!(
+        files[1].streams.is_empty(),
+        "the old probe's streams retire with it"
+    );
     assert!(store
         .edition_audio_files("another")
         .await

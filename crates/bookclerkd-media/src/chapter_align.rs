@@ -123,7 +123,7 @@ pub async fn run_chapter_align(
         marketplace,
     };
     let copy_ms = copy.iter().fold(0u64, |sum, file| {
-        sum.saturating_add(file.stream.duration_ms.unwrap_or_default())
+        sum.saturating_add(file.duration_ms().unwrap_or_default())
     });
     let providers = state.integrations.read().await.clone();
     let Some(plan) =
@@ -151,7 +151,7 @@ pub async fn run_chapter_align(
         if job_cancelled(ctx, &library).await {
             anyhow::bail!("cancelled");
         }
-        let duration_ms = file.stream.duration_ms.unwrap_or_default();
+        let duration_ms = file.duration_ms().unwrap_or_default();
         let end = offset.saturating_add(duration_ms);
         let path = scratch.join(format!("{index:04}.{}", extension(&file.storage_key)));
         if plan.needs_audio(offset, end) {
@@ -275,7 +275,7 @@ fn copy_here<'a>(
             let timed = !copy.is_empty()
                 && copy
                     .iter()
-                    .all(|file| file.stream.duration_ms.is_some_and(|ms| ms > 0));
+                    .all(|file| file.duration_ms().is_some_and(|ms| ms > 0));
             timed.then_some((destination, copy))
         })
     })

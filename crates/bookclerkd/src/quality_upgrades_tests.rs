@@ -178,11 +178,8 @@ async fn acquired(store: &LibraryStore, asin: &str, kbps: u32) -> AcquireTitle {
         lossless: false,
         source_store: Some("audible".into()),
     };
-    assert!(store
-        .set_edition_file_probe("local", &key, &owner, &probe)
-        .await
-        .unwrap());
     let stream = AudioStream {
+        is_default: true,
         codec: Some(AudioCodec::Aac),
         format: AudioFormat {
             channels: Some(2),
@@ -190,9 +187,10 @@ async fn acquired(store: &LibraryStore, asin: &str, kbps: u32) -> AcquireTitle {
             aac_profile: Some(AacProfile::Lc),
         },
         duration_ms: Some(3_600_000),
+        ..AudioStream::default()
     };
     assert!(store
-        .set_edition_file_stream("local", &key, &owner, &stream)
+        .set_edition_file_probe("local", &key, &owner, &probe, &[stream])
         .await
         .unwrap());
     store

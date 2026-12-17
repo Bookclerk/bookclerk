@@ -212,13 +212,9 @@ async fn probe_one(
         lossless: probed.lossless,
         source_store: library.sole_store_of_edition(file.owner.id()).await?,
     };
-    let stream = AudioStream {
-        codec: probed.codec,
-        format: probed.format,
-        duration_ms: probed.duration_ms,
-    };
+    let streams = AudioStream::all_from_tags(&probed.streams, probed.duration_ms);
     if !library
-        .set_backfilled_file_probe(file, &probe, &stream)
+        .set_backfilled_file_probe(file, &probe, &streams)
         .await?
     {
         return Ok(Probed::Moved);

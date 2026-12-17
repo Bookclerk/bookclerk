@@ -156,7 +156,7 @@ fn the_least_encoded_copy_is_the_source() {
         role: FileRole::Audio,
         copy: copy.map(output_copy),
         probe: None,
-        stream: bookclerk_library::AudioStream::default(),
+        streams: Vec::new(),
     };
     let tmp = tempfile::tempdir().unwrap();
     let mut destinations = title_named_destinations(tmp.path(), Arc::new(AtomicUsize::new(0)));

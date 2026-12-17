@@ -215,6 +215,14 @@ impl LibraryCopySource {
         self
     }
 
+    /// The same source asking no one: the acquire takes only the store's
+    /// own delivery.
+    #[must_use]
+    pub(crate) fn store_only(mut self) -> Self {
+        self.copies = None;
+        self
+    }
+
     /// Who is asked, if anyone.
     pub(crate) fn copies(&self) -> Option<&dyn LibraryCopies> {
         self.copies.as_deref()
@@ -556,7 +564,7 @@ pub(crate) async fn fetch_library_copy(
             Taken::Metadata => fetch.store_records.catalog_record = Some(path),
             Taken::Part => {
                 let tags = media.read_tags(file.size, &FileRange::new(&path)).await?;
-                codecs.push(tags.codec);
+                codecs.push(tags.codec());
                 part_chapters.push(PartChapters {
                     chapters: tags
                         .chapters
@@ -569,7 +577,7 @@ pub(crate) async fn fetch_library_copy(
             }
             Taken::Mp4Audio | Taken::OtherAudio => {
                 let tags = media.read_tags(file.size, &FileRange::new(&path)).await?;
-                codecs.push(tags.codec);
+                codecs.push(tags.codec());
                 fetch.chapters = tags
                     .chapters
                     .iter()

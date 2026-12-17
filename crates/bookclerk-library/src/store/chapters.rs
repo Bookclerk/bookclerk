@@ -1133,7 +1133,7 @@ impl LibraryStore {
                 files
                     .iter()
                     .find(|file| file.destination == destination && &file.storage_key == key)
-                    .and_then(|file| file.stream.duration_ms)
+                    .and_then(crate::ProbedAudioFile::duration_ms)
             })
             .collect();
         let Some(own) =

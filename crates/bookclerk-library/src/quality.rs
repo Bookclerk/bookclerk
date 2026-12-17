@@ -6,7 +6,7 @@
 //! acquire probe stored (`edition_files`). [`is_upgrade`] is the rule; the
 //! daemon's upgrade scan decides what to ask and queues the downloads.
 
-use bookclerk_config::CopyQuality;
+use bookclerk_config::{CopyFormat, CopyQuality};
 use bookclerk_tags::{AacProfile, AudioCodec};
 
 use crate::store::{FileRole, ProbedAudioFile};
@@ -97,16 +97,24 @@ pub fn is_upgrade(held: &StreamQuality, offer: &StreamQuality) -> bool {
 
 /// The stream the library holds for an edition, from its audio files: the
 /// original-quality copy's files (what the store delivered, before any
-/// re-encode), all in one codec, at the lowest bitrate among them.
+/// re-encode), all in one codec, at the lowest bitrate among them. When the
+/// store's files are kept as they came (an `original` copy), only they are
+/// judged, since a packaged copy beside them may keep just one of their
+/// streams.
+///
+/// Each file is judged by its stream in `language` (a normalized primary
+/// code; the default stream when `None` or when no stream reads in it),
+/// at the stream's own bitrate when the container states one. A file with
+/// several streams is never judged by the file's average, which sums them.
 ///
 /// # Returns
 ///
 /// `None` when no original-quality file was probed with a codec, or when
 /// its files disagree on codec or AAC profile.
 #[must_use]
-pub fn held_stream(files: &[ProbedAudioFile]) -> Option<StreamQuality> {
+pub fn held_stream(files: &[ProbedAudioFile], language: Option<&str>) -> Option<StreamQuality> {
     let mut held: Option<StreamQuality> = None;
-    let originals = files.iter().filter(|file| {
+    let original_quality = |file: &&ProbedAudioFile| {
         matches!(
             file.role,
             FileRole::Audio | FileRole::Part | FileRole::Chapter
@@ -114,13 +122,30 @@ pub fn held_stream(files: &[ProbedAudioFile]) -> Option<StreamQuality> {
             .copy
             .as_ref()
             .is_some_and(|copy| copy.quality == CopyQuality::ORIGINAL)
-    });
+    };
+    let delivered = |file: &&ProbedAudioFile| {
+        file.copy
+            .as_ref()
+            .is_some_and(|copy| copy.format == CopyFormat::Original)
+    };
+    // The store's own files, when kept, are the one source: a packaged copy
+    // beside them may hold only one of their streams, in another language.
+    let keeps_delivered = files.iter().filter(original_quality).any(|f| delivered(&f));
+    let originals = files
+        .iter()
+        .filter(original_quality)
+        .filter(|file| !keeps_delivered || delivered(file));
     for file in originals {
-        let codec = file.stream.codec?;
-        let bitrate = file.probe.as_ref().and_then(|probe| probe.bitrate_kbps);
+        let stream = file.stream_in(language)?;
+        let codec = stream.codec?;
+        let bitrate = stream.bitrate_kbps.or_else(|| {
+            (file.streams.len() == 1)
+                .then(|| file.probe.as_ref().and_then(|probe| probe.bitrate_kbps))
+                .flatten()
+        });
         let this = StreamQuality {
             codec,
-            aac_profile: file.stream.format.aac_profile,
+            aac_profile: stream.format.aac_profile,
             bitrate_kbps: bitrate,
         };
         held = match held {
@@ -216,14 +241,15 @@ mod tests {
                 lossless: false,
                 source_store: None,
             }),
-            stream: crate::AudioStream {
+            streams: vec![crate::AudioStream {
+                is_default: true,
                 codec,
                 format: bookclerk_tags::AudioFormat {
                     aac_profile: profile,
                     ..bookclerk_tags::AudioFormat::default()
                 },
-                duration_ms: None,
-            },
+                ..crate::AudioStream::default()
+            }],
         }
     }
 
@@ -251,7 +277,7 @@ mod tests {
             file(FileRole::Audio, low, Some(AudioCodec::Mp3), None, Some(64)),
             file(FileRole::Cover, CopyQuality::ORIGINAL, None, None, None),
         ];
-        assert_eq!(held_stream(&files), Some(lc(125)));
+        assert_eq!(held_stream(&files, None), Some(lc(125)));
 
         let mixed = vec![
             file(
@@ -269,7 +295,7 @@ mod tests {
                 Some(128),
             ),
         ];
-        assert_eq!(held_stream(&mixed), None, "parts disagree on codec");
+        assert_eq!(held_stream(&mixed, None), None, "parts disagree on codec");
         let unprobed = vec![file(
             FileRole::Audio,
             CopyQuality::ORIGINAL,
@@ -277,7 +303,7 @@ mod tests {
             None,
             Some(64),
         )];
-        assert_eq!(held_stream(&unprobed), None);
+        assert_eq!(held_stream(&unprobed, None), None);
         let one_unknown = vec![
             file(
                 FileRole::Part,
@@ -289,10 +315,79 @@ mod tests {
             file(FileRole::Part, CopyQuality::ORIGINAL, aac, lc_profile, None),
         ];
         assert_eq!(
-            held_stream(&one_unknown),
+            held_stream(&one_unknown, None),
             Some(stream(AudioCodec::Aac, lc_profile, None))
         );
-        assert_eq!(held_stream(&[]), None);
+        assert_eq!(held_stream(&[], None), None);
+    }
+
+    #[test]
+    fn a_file_with_several_streams_is_judged_by_the_stream_in_the_language() {
+        let mut both = file(
+            FileRole::Audio,
+            CopyQuality::ORIGINAL,
+            Some(AudioCodec::Aac),
+            Some(AacProfile::Lc),
+            Some(192),
+        );
+        both.streams[0].language = Some("en".into());
+        both.streams[0].bitrate_kbps = Some(128);
+        both.streams.push(crate::AudioStream {
+            track_ref: 2,
+            language: Some("es".into()),
+            is_default: false,
+            codec: Some(AudioCodec::Aac),
+            format: bookclerk_tags::AudioFormat {
+                aac_profile: Some(AacProfile::He),
+                ..bookclerk_tags::AudioFormat::default()
+            },
+            bitrate_kbps: Some(64),
+            ..crate::AudioStream::default()
+        });
+        // The store's own file kept beside an M4B that held only English:
+        // only the store's file is judged, so Spanish reads its own stream.
+        let mut delivered = both.clone();
+        delivered.copy = Some(bookclerk_config::OutputCopy {
+            format: bookclerk_config::CopyFormat::Original,
+            quality: CopyQuality::ORIGINAL,
+        });
+        let mut packaged = both.clone();
+        packaged.streams.truncate(1);
+        assert_eq!(
+            held_stream(&[packaged, delivered], Some("es")),
+            Some(stream(AudioCodec::Aac, Some(AacProfile::He), Some(64)))
+        );
+        let files = vec![both.clone()];
+        assert_eq!(
+            held_stream(&files, None),
+            Some(lc(128)),
+            "the stream's own rate"
+        );
+        assert_eq!(
+            held_stream(&files, Some("es")),
+            Some(stream(AudioCodec::Aac, Some(AacProfile::He), Some(64)))
+        );
+        assert_eq!(
+            held_stream(&files, Some("fr")),
+            Some(lc(128)),
+            "else the default"
+        );
+        // A default commentary in the language gives way to the reading.
+        let mut commentary = both.clone();
+        commentary.streams[0].role = bookclerk_tags::StreamRole::Commentary;
+        commentary.streams[0].bitrate_kbps = Some(32);
+        commentary.streams[1].language = Some("en".into());
+        assert_eq!(
+            held_stream(&[commentary], Some("en")),
+            Some(stream(AudioCodec::Aac, Some(AacProfile::He), Some(64)))
+        );
+        // Without a rate of its own, a stream of a file with several is not
+        // judged by the file's average, which counts every stream.
+        both.streams[0].bitrate_kbps = None;
+        assert_eq!(
+            held_stream(&[both], None),
+            Some(stream(AudioCodec::Aac, Some(AacProfile::Lc), None))
+        );
     }
 
     #[test]

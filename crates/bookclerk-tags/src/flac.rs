@@ -342,7 +342,7 @@ pub(crate) mod tests {
         let record = drive(&file).expect("read");
         assert_eq!(record, read_all(&file).expect("read all"));
         assert_eq!(
-            record.format,
+            record.format(),
             crate::AudioFormat {
                 channels: Some(2),
                 sample_rate_hz: Some(44_100),

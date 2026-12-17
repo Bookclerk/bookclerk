@@ -23,6 +23,23 @@ pub const MAX_CHANNELS: u8 = 32;
 /// any PCM or FLAC stream).
 pub const MAX_SAMPLE_RATE_HZ: u32 = 768_000;
 
+/// Most audio streams a record lists. A file with more is not an
+/// audiobook any player could choose from; the rest are dropped and the
+/// record marked truncated.
+pub const MAX_STREAMS: usize = 32;
+
+/// Longest stream name a record carries, in bytes.
+pub const MAX_STREAM_NAME_BYTES: usize = 256;
+
+/// Longest language tag a record carries, in bytes: the length RFC 5646
+/// asks every implementation to support.
+pub const MAX_LANGUAGE_BYTES: usize = 35;
+
+/// Highest bitrate a stream may claim, in kilobits per second: above any
+/// audiobook encoding, lossless included, so a larger value means a
+/// corrupt header.
+pub const MAX_STREAM_BITRATE_KBPS: u32 = 20_000;
+
 /// The metadata one file carries in its own container.
 ///
 /// Values are reported as the file holds them, without normalisation: the
@@ -41,15 +58,12 @@ pub struct TagRecord {
     pub chapter_source: Option<ChapterSource>,
     /// The running time, when the container states or implies one.
     pub duration: Option<Duration>,
-    /// How the audio is encoded, when the container names an encoding the
-    /// reader knows; `None` for an MP4 file with no audio track or with one
-    /// in another encoding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codec: Option<AudioCodec>,
-    /// Channels, sample rate and AAC profile of the audio, as far as the
-    /// stream's headers state them.
-    #[serde(default, skip_serializing_if = "AudioFormat::is_unknown")]
-    pub format: AudioFormat,
+    /// The audio streams, in container order; at most [`MAX_STREAMS`].
+    /// MP3 and FLAC files hold exactly one; an MP4 file with no audio
+    /// track holds none. When there are any, exactly one is the default
+    /// ([`AudioStream::is_default`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub streams: Vec<AudioStream>,
     /// The embedded cover picture, when there is one.
     pub cover: Option<EmbeddedCover>,
     /// Digest of the bytes that hold the metadata.
@@ -57,6 +71,125 @@ pub struct TagRecord {
     /// True when entries, chapters or values were cut to fit the limits, so
     /// the record is not everything the file holds.
     pub truncated: bool,
+}
+
+/// One audio stream of a file, as its container describes it.
+///
+/// A file with several streams carries alternatives a player chooses
+/// between: other languages, other narrations, other qualities, or an
+/// extra such as commentary. Values are as the container states them;
+/// nothing is decoded to find them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AudioStream {
+    /// The container's own id for the stream (an MP4 track id, an Ogg
+    /// serial number; 0 for a container with one stream), so a remux and
+    /// a later read name the same stream.
+    pub track_ref: u64,
+    /// The language as the file spells it (`eng`, `en-US`); `None` when
+    /// the file says none or "undetermined". At most
+    /// [`MAX_LANGUAGE_BYTES`] of ASCII letters, digits and `-`. The
+    /// library normalises it before comparing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// The stream's own title, when the container names it; at most
+    /// [`MAX_STREAM_NAME_BYTES`] bytes, never empty and never containing
+    /// NUL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// What the stream is for.
+    pub role: StreamRole,
+    /// True for the one stream a player should start with: the enabled
+    /// MP4 track, else the first.
+    pub is_default: bool,
+    /// The MP4 alternate group the stream belongs to: streams in one group
+    /// are alternatives. `None` when the file states none (group 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_group: Option<u16>,
+    /// How the stream is encoded, when the container names an encoding the
+    /// reader knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codec: Option<AudioCodec>,
+    /// Channels, sample rate and AAC profile, as far as the stream's
+    /// headers state them.
+    #[serde(default, skip_serializing_if = "AudioFormat::is_unknown")]
+    pub format: AudioFormat,
+    /// The average bitrate the stream's headers state, in kilobits per
+    /// second (an MP4 `esds` or `btrt` average); at most
+    /// [`MAX_STREAM_BITRATE_KBPS`], never zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate_kbps: Option<u32>,
+    /// The stream's own running time, when the container states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<Duration>,
+}
+
+/// What an audio stream is for, as the container states it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamRole {
+    /// A reading of the book; the role of every stream nothing else names.
+    #[default]
+    Main,
+    /// A dubbed or translated reading (MPEG-DASH role `dub`).
+    Dub,
+    /// Commentary over or about the book, not a reading of it.
+    Commentary,
+    /// Audio description for listeners who cannot see the source.
+    Description,
+    /// A role the container names that is none of the above.
+    Other,
+}
+
+impl StreamRole {
+    /// The role's name as records and the database spell it (`main`,
+    /// `dub`, ...), the same as its serialized form.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Dub => "dub",
+            Self::Commentary => "commentary",
+            Self::Description => "description",
+            Self::Other => "other",
+        }
+    }
+
+    /// The role [`Self::as_str`] spells `name`, or `None` for a name this
+    /// build does not know.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Main,
+            Self::Dub,
+            Self::Commentary,
+            Self::Description,
+            Self::Other,
+        ]
+        .into_iter()
+        .find(|role| role.as_str() == name)
+    }
+
+    /// True for a stream that reads the book (a main or dubbed reading),
+    /// as opposed to an extra such as commentary.
+    #[must_use]
+    pub fn is_reading(self) -> bool {
+        match self {
+            Self::Main | Self::Dub => true,
+            Self::Commentary | Self::Description | Self::Other => false,
+        }
+    }
+}
+
+/// True when `tag` is a language tag a record may carry: 1 to
+/// [`MAX_LANGUAGE_BYTES`] ASCII letters, digits and hyphens, starting with
+/// a letter.
+#[must_use]
+pub fn is_language_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= MAX_LANGUAGE_BYTES
+        && tag.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+        && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// The container formats the reader understands.
@@ -549,6 +682,11 @@ pub enum RecordError {
     /// A region digest of another version.
     #[error("region digest version {0} is not {REGION_HASH_VERSION}")]
     RegionVersion(u16),
+    /// A stream list a reader cannot produce: two streams with one id, no
+    /// default or several, a bad language tag, or the wrong count for the
+    /// container.
+    #[error("record has a bad stream list: {0}")]
+    Streams(&'static str),
 }
 
 /// Checks `text` against a byte limit and the NUL rule.
@@ -565,6 +703,106 @@ fn check_text(
 }
 
 impl TagRecord {
+    /// The stream a player starts with ([`AudioStream::is_default`]), or
+    /// `None` for a file with no audio stream.
+    #[must_use]
+    pub fn default_stream(&self) -> Option<&AudioStream> {
+        self.streams.iter().find(|stream| stream.is_default)
+    }
+
+    /// The default stream's encoding, when the reader knows it.
+    #[must_use]
+    pub fn codec(&self) -> Option<AudioCodec> {
+        self.default_stream().and_then(|stream| stream.codec)
+    }
+
+    /// The default stream's channels, sample rate and AAC profile; all
+    /// unknown when there is no stream.
+    #[must_use]
+    pub fn format(&self) -> AudioFormat {
+        self.default_stream()
+            .map(|stream| stream.format)
+            .unwrap_or_default()
+    }
+
+    /// Checks the stream list against the reader's rules (see
+    /// [`Self::validate`]).
+    fn validate_streams(&self) -> Result<(), RecordError> {
+        if self.streams.len() > MAX_STREAMS {
+            return Err(RecordError::TooMany("streams"));
+        }
+        let defaults = self.streams.iter().filter(|s| s.is_default).count();
+        if !self.streams.is_empty() && defaults != 1 {
+            return Err(RecordError::Streams("there must be exactly one default"));
+        }
+        let mut refs: Vec<u64> = self.streams.iter().map(|s| s.track_ref).collect();
+        refs.sort_unstable();
+        if refs.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(RecordError::Streams("two streams share an id"));
+        }
+        // Ids are MP4 track ids and Ogg serials, both 32 bits; the one
+        // stream of an MP3 or FLAC is 0.
+        let ids_fit = self.streams.iter().all(|s| match self.container {
+            Container::Mp3 | Container::Flac => s.track_ref == 0,
+            Container::Mp4 | Container::Ogg => u32::try_from(s.track_ref).is_ok(),
+        });
+        if !ids_fit {
+            return Err(RecordError::Streams("a stream id is out of range"));
+        }
+        let count_fits = match self.container {
+            Container::Mp3 | Container::Flac => self.streams.len() == 1,
+            Container::Ogg => !self.streams.is_empty(),
+            Container::Mp4 => true,
+        };
+        if !count_fits {
+            return Err(RecordError::Streams("wrong stream count for the container"));
+        }
+        for stream in &self.streams {
+            let codec_fits = match (self.container, stream.codec) {
+                (Container::Mp3, Some(AudioCodec::Mp3))
+                | (Container::Flac, Some(AudioCodec::Flac))
+                | (Container::Ogg, Some(AudioCodec::Opus | AudioCodec::Vorbis))
+                | (Container::Mp4, _) => true,
+                (Container::Mp3 | Container::Flac | Container::Ogg, _) => false,
+            };
+            if !codec_fits {
+                return Err(RecordError::Codec);
+            }
+            let format = stream.format;
+            if format
+                .channels
+                .is_some_and(|channels| channels == 0 || channels > MAX_CHANNELS)
+                || format
+                    .sample_rate_hz
+                    .is_some_and(|rate| rate == 0 || rate > MAX_SAMPLE_RATE_HZ)
+                || (format.aac_profile.is_some() && stream.codec != Some(AudioCodec::Aac))
+            {
+                return Err(RecordError::Format);
+            }
+            if stream
+                .language
+                .as_deref()
+                .is_some_and(|tag| !is_language_tag(tag))
+            {
+                return Err(RecordError::Streams("bad language tag"));
+            }
+            if let Some(name) = &stream.name {
+                check_text(name, MAX_STREAM_NAME_BYTES, false, "stream name")?;
+            }
+            if stream
+                .bitrate_kbps
+                .is_some_and(|kbps| kbps == 0 || kbps > MAX_STREAM_BITRATE_KBPS)
+                || stream.alt_group == Some(0)
+            {
+                return Err(RecordError::Format);
+            }
+            if stream.duration.is_some_and(|d| d.ms > MAX_DURATION_MS) {
+                return Err(RecordError::Duration);
+            }
+        }
+        Ok(())
+    }
+
     /// Checks a record that came from the worker against the reader's
     /// limits, so a compromised worker cannot hand the host more than an
     /// honest reader would.
@@ -625,28 +863,7 @@ impl TagRecord {
                 return Err(RecordError::CoverSpan);
             }
         }
-        let codec_fits =
-            match (self.container, self.codec) {
-                (Container::Mp3, Some(AudioCodec::Mp3))
-                | (Container::Flac, Some(AudioCodec::Flac)) => true,
-                (Container::Ogg, Some(AudioCodec::Opus | AudioCodec::Vorbis))
-                | (Container::Mp4, _) => true,
-                (Container::Mp3 | Container::Flac | Container::Ogg, _) => false,
-            };
-        if !codec_fits {
-            return Err(RecordError::Codec);
-        }
-        let format = self.format;
-        if format
-            .channels
-            .is_some_and(|channels| channels == 0 || channels > MAX_CHANNELS)
-            || format
-                .sample_rate_hz
-                .is_some_and(|rate| rate == 0 || rate > MAX_SAMPLE_RATE_HZ)
-            || (format.aac_profile.is_some() && self.codec != Some(AudioCodec::Aac))
-        {
-            return Err(RecordError::Format);
-        }
+        self.validate_streams()?;
         if self.region.version != REGION_HASH_VERSION {
             return Err(RecordError::RegionVersion(self.region.version));
         }
