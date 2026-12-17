@@ -105,7 +105,9 @@ function meta(over: Record<string, unknown> = {}): Record<string, unknown> {
     hidden: false,
     changed_at: "2026-12-01T10:00:00.000Z",
     last_touched_at: "2026-12-02T10:00:00.000Z",
-    audiobook: { track_index: 1, track_seconds: 5.5 },
+    // The v12 shape the live API answers: the position at the top.
+    track_index: 1,
+    track_seconds: 5.5,
     ...over,
   };
 }
@@ -155,6 +157,15 @@ test("track arithmetic places a position on the tracks and back", () => {
   assert.equal(trackLengths(Array.from({ length: 10_001 }, () => ({ durationMs: 1 }))), undefined);
 });
 
+test("the reader takes the position at the top (v12) or in audiobook (v13)", () => {
+  const flat = readUserMetadata({ finished: false, track_index: 2, track_seconds: 31.573 });
+  assert.equal(flat?.trackIndex, 2);
+  assert.equal(flat?.trackSeconds, 31.573);
+  const nested = readUserMetadata({ audiobook: { track_index: 3, track_seconds: 1.5 } });
+  assert.equal(nested?.trackIndex, 3);
+  assert.equal(nested?.trackSeconds, 1.5);
+});
+
 test("the readers skip metadata in another shape", () => {
   assert.equal(readUserMetadata(null), undefined);
   assert.equal(readUserMetadata({ finished: "yes" }), undefined);
@@ -162,6 +173,8 @@ test("the readers skip metadata in another shape", () => {
   assert.equal(readUserMetadata({ audiobook: [] }), undefined);
   assert.equal(readUserMetadata({ audiobook: { track_index: 1.5 } }), undefined);
   assert.equal(readUserMetadata({ audiobook: { track_seconds: -1 } }), undefined);
+  assert.equal(readUserMetadata({ track_index: -1 }), undefined);
+  assert.equal(readUserMetadata({ track_seconds: "5" }), undefined);
   assert.deepEqual(readUserMetadata({ finished: null, audiobook: null, changed_at: 5 }), {
     finished: false,
     hidden: false,
@@ -183,7 +196,10 @@ test("the readers skip metadata in another shape", () => {
 });
 
 test("a read by ISBN maps position over the book and the finished mark", async () => {
-  fake = libro({ [ISBN_A]: meta(), [ISBN_B]: meta({ finished: true, audiobook: null }) });
+  fake = libro({
+    [ISBN_A]: meta(),
+    [ISBN_B]: meta({ finished: true, track_index: null, track_seconds: null }),
+  });
   const out = await readPersonalState(BASE, readParams({ productIds: [ISBN_A, ISBN_B, ISBN_A] }));
   assert.deepEqual(out, {
     entries: [
@@ -235,7 +251,7 @@ test("a position without track lengths, or at the start, is no report", async ()
     if (seen.path.includes("/by_isbn/")) {
       return seen.path.endsWith(ISBN_A)
         ? { user_metadata: meta() }
-        : { user_metadata: meta({ audiobook: { track_index: 0, track_seconds: 0 } }) };
+        : { user_metadata: meta({ track_index: 0, track_seconds: 0 }) };
     }
     if (seen.path === DOWNLOAD_MANIFEST_PATH) return new Response("boom", { status: 500 });
     return undefined;

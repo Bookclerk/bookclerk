@@ -15,7 +15,8 @@
  *   not a list); reading twice gives the same result;
  * - metadata reads exactly when `user_metadata` is an object whose
  *   `finished` and `hidden` are booleans (or null or absent) and whose
- *   `audiobook` track is a whole, non-negative index and a finite,
+ *   track (in `audiobook` when that is present and not null, v13, else at
+ *   the top, v12) is a whole, non-negative index and a finite,
  *   non-negative number of seconds (each may be null or absent);
  * - the entry is finished exactly when `finished` is true; a position is
  *   the tracks before the index plus the seconds (rounded to milliseconds,
@@ -142,19 +143,18 @@ function oracleMetadata(
   }
   let index = 0;
   let seconds = 0;
-  const book = value["audiobook"];
-  if (!absent(book)) {
-    if (!isObject(book)) return undefined;
-    const i = book["track_index"];
-    if (!absent(i)) {
-      if (!Number.isSafeInteger(i) || (i as number) < 0) return undefined;
-      index = i as number;
-    }
-    const s = book["track_seconds"];
-    if (!absent(s)) {
-      if (typeof s !== "number" || !Number.isFinite(s) || s < 0) return undefined;
-      seconds = s;
-    }
+  const nested = value["audiobook"];
+  const book = absent(nested) ? value : nested;
+  if (!isObject(book)) return undefined;
+  const i = book["track_index"];
+  if (!absent(i)) {
+    if (!Number.isSafeInteger(i) || (i as number) < 0) return undefined;
+    index = i as number;
+  }
+  const s = book["track_seconds"];
+  if (!absent(s)) {
+    if (typeof s !== "number" || !Number.isFinite(s) || s < 0) return undefined;
+    seconds = s;
   }
   return { finished: value["finished"] === true, index, seconds };
 }
@@ -362,9 +362,13 @@ test("a position placed on random tracks reads back", () => {
 test("named libro_personal seeds keep their meaning", () => {
   const answer = (name: string): unknown =>
     JSON.parse(readFileSync(new URL(`../fuzz/libro_personal/${name}`, import.meta.url), "utf8"));
-  const live = parseMetadataAnswer(answer("metadata_live_shape"));
-  assert.ok(live !== undefined);
-  assert.equal(entryFor("1", live, LENGTHS, FIELDS).positionMs, 15_500);
+  const v13 = parseMetadataAnswer(answer("metadata_v13_shape"));
+  assert.ok(v13 !== undefined);
+  assert.equal(entryFor("1", v13, LENGTHS, FIELDS).positionMs, 15_500);
+  // As the live v12 API answered: 31.573 s into track 2, held to its 30 s.
+  const v12 = parseMetadataAnswer(answer("metadata_v12_live_shape"));
+  assert.ok(v12 !== undefined);
+  assert.equal(entryFor("1", v12, LENGTHS, FIELDS).positionMs, 30_000 + 30_000);
   assert.equal(parseMetadataAnswer(answer("metadata_null")), undefined);
   assert.deepEqual([...parseSyncAnswer(answer("sync_updated"))].sort(), [
     "123456789",

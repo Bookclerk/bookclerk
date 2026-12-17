@@ -3290,8 +3290,9 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   30 seconds) and as a `sync_library` answer. A refusal is `unavailable`,
   exactly when the answer is not an object (or `updated_isbns` is neither
   a list nor null). Metadata reads exactly when `finished` and `hidden`
-  are booleans and the track is a whole, non-negative index and finite,
-  non-negative seconds (each may be null); the entry is finished exactly
+  are booleans and the track (at the top of `user_metadata`, as v12
+  sends it, or in `audiobook`, as v13 does) is a whole, non-negative
+  index and finite, non-negative seconds (each may be null); the entry is finished exactly
   when `finished` is true, and its position is the earlier tracks plus the
   seconds (at most the track), only for a track the book has and never 0.
   The taken ISBNs are exactly the positive whole numbers and 1-to-13-digit

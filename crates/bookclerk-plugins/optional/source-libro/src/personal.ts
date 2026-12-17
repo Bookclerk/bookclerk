@@ -5,8 +5,10 @@
  *
  * Libro.fm keeps one `user_metadata` per owned title: `finished`, `hidden`,
  * `changed_at`, `last_touched_at`, and the position as a track
- * (`audiobook.track_index`, from 0) and seconds into it
- * (`audiobook.track_seconds`). The host's position is over the whole book,
+ * (`track_index`, from 0) and seconds into it (`track_seconds`). The v12
+ * API this plugin calls sends those two at the top of `user_metadata`; v13
+ * nests them in an `audiobook` object, which is read too. The host's
+ * position is over the whole book,
  * so both directions go through the title's tracks, whose lengths only the
  * download manifest lists. Writes go through `sync_library`, which always
  * sets the hidden flag and the position, so a write resends the stored
@@ -121,22 +123,20 @@ export function readUserMetadata(value: unknown): LibroPersonal | undefined {
   if (finished === undefined || hidden === undefined) return undefined;
   let trackIndex = 0;
   let trackSeconds = 0;
+  // v12 (what the API answers on the paths this plugin calls) keeps the
+  // position at the top; v13 nests it in `audiobook`.
   const audiobook = o["audiobook"];
-  if (audiobook !== undefined && audiobook !== null) {
-    const a = asObject(audiobook);
-    if (a === undefined) return undefined;
-    const index = a["track_index"];
-    if (index !== undefined && index !== null) {
-      if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) return undefined;
-      trackIndex = index;
-    }
-    const seconds = a["track_seconds"];
-    if (seconds !== undefined && seconds !== null) {
-      if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
-        return undefined;
-      }
-      trackSeconds = seconds;
-    }
+  const a = audiobook === undefined || audiobook === null ? o : asObject(audiobook);
+  if (a === undefined) return undefined;
+  const index = a["track_index"];
+  if (index !== undefined && index !== null) {
+    if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0) return undefined;
+    trackIndex = index;
+  }
+  const seconds = a["track_seconds"];
+  if (seconds !== undefined && seconds !== null) {
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return undefined;
+    trackSeconds = seconds;
   }
   return {
     finished,
