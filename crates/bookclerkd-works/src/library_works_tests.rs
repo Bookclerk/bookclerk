@@ -979,8 +979,9 @@ fn days_are_real_dates_and_finishing_implies_read() {
         (None, FieldEdit::Keep)
     );
     assert_eq!(
-        status_and_finished(None, Some(None), None),
-        (None, FieldEdit::Clear)
+        status_and_finished(None, Some(None), Some(ReadingShelf::Read)),
+        (Some(false), FieldEdit::Clear),
+        "off every shelf is off read"
     );
     // Unfinishing takes the work off "read", and only off "read".
     assert_eq!(

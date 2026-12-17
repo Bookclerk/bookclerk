@@ -125,8 +125,8 @@ Constraints:
     they started and finished a title live in `user_title_state` with
     their own change times, and merge like the other fields. Marking a
     work finished without a shelf puts it on read and unfinishing takes it
-    off read; putting it on read marks it finished and any other shelf
-    unfinished. A shelf pulled from a store moves the finished flag the
+    off read; putting it on read marks it finished and any other shelf, or
+    none, unfinished. A shelf pulled from a store moves the finished flag the
     same way, unless the store's own finished mark was merged in that run.
     A store that writes shelves but keeps no finished mark gets a finished
     work without a shelf as read.

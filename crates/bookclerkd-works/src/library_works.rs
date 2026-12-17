@@ -1731,7 +1731,7 @@ fn day_edit(
 /// The reading status and finished flag of an edit, each implying the
 /// other when only one is sent, so the two never disagree: finishing puts
 /// the work on `read` and unfinishing takes it off `read`; `read` marks it
-/// finished and any other shelf marks it unfinished.
+/// finished and any other shelf, or none, marks it unfinished.
 ///
 /// # Arguments
 ///
@@ -1762,6 +1762,9 @@ fn status_and_finished(
             (Some(false), FieldEdit::Clear)
         }
         (None, Some(Some(ReadingStatusJson::Read))) => (Some(true), status_edit),
+        // Off every shelf is off read too: the work is no longer finished,
+        // so no store derives a read shelf from the flag left behind.
+        (None, Some(None)) => (Some(false), status_edit),
         (
             None,
             Some(Some(

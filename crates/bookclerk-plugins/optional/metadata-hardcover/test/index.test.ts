@@ -66,7 +66,8 @@ mock.module("@bookclerk/plugin-sdk/workerd", {
     PluginError,
   },
 });
-const { Metadata, Storefront, PERSONAL_FIELDS, default: Plugin } = await import("../src/index.ts");
+const { Metadata, Storefront, default: Plugin } = await import("../src/index.ts");
+const { PERSONAL_FIELDS } = await import("../src/personal.ts");
 const { encodeCredentials } = await import("../src/signin.ts");
 const { VERSION } = await import("../src/version.ts");
 
@@ -441,4 +442,13 @@ test("the storefront links an account through the relay", async () => {
   assert.equal(linked.account.label, "reader");
   assert.equal(linked.account.scanEnabled, true, "the scan is what syncs the shelves");
   assert.ok((linked.credentials?.length ?? 0) > 0);
+});
+
+test("the main module exports only entrypoints and functions", async () => {
+  // workerd treats every named export of the main module as an entrypoint
+  // and refuses to start an isolate whose export is a plain value.
+  const exports = await import("../src/index.ts");
+  for (const [name, value] of Object.entries(exports)) {
+    assert.equal(typeof value, "function", `${name} must not be a plain value`);
+  }
 });

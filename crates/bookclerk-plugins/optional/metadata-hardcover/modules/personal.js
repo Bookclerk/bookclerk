@@ -589,3 +589,66 @@ export function outcomesOf(steps, rows, dates, datesSent) {
         return { productId: step.productId, status: "applied" };
     });
 }
+/**
+ * Hardcover's logo for Accounts and Settings; the host downloads it and
+ * serves its own copy, so the browser never loads it from Google.
+ */
+export const LOGO_URL = "https://www.google.com/s2/favicons?domain=hardcover.app&sz=128";
+/**
+ * The parts of a patron's own state Hardcover keeps and the plugin syncs:
+ * shelf, half-star rating, review and reading dates. Hardcover has no
+ * listening position, narration or story ratings, or finished flag apart
+ * from the `read` shelf.
+ */
+export const PERSONAL_FIELDS = {
+    position: false,
+    finished: false,
+    ratings: true,
+    review: true,
+    readingStatus: true,
+    readingDates: true,
+};
+/**
+ * An entry with only the asked fields filled; the rest read as not
+ * reported.
+ *
+ * @param entry - The full entry.
+ * @param fields - The fields the host asked for.
+ * @returns The trimmed entry.
+ */
+export function onlyFields(entry, fields) {
+    const out = {
+        productId: entry.productId,
+        finished: "unknown",
+        readingStatus: fields.readingStatus ? entry.readingStatus : "unknown",
+    };
+    if (entry.storeRef !== undefined)
+        out.storeRef = entry.storeRef;
+    if (fields.readingStatus && entry.readingStatusChangedAtUnixMs !== undefined) {
+        out.readingStatusChangedAtUnixMs = entry.readingStatusChangedAtUnixMs;
+    }
+    if (fields.ratings) {
+        if (entry.ratingSteps !== undefined)
+            out.ratingSteps = entry.ratingSteps;
+        if (entry.ratingsChangedAtUnixMs !== undefined) {
+            out.ratingsChangedAtUnixMs = entry.ratingsChangedAtUnixMs;
+        }
+    }
+    if (fields.review) {
+        if (entry.reviewText !== undefined)
+            out.reviewText = entry.reviewText;
+        if (entry.reviewChangedAtUnixMs !== undefined) {
+            out.reviewChangedAtUnixMs = entry.reviewChangedAtUnixMs;
+        }
+    }
+    if (fields.readingDates) {
+        if (entry.startedOn !== undefined)
+            out.startedOn = entry.startedOn;
+        if (entry.finishedOn !== undefined)
+            out.finishedOn = entry.finishedOn;
+        if (entry.readingDatesChangedAtUnixMs !== undefined) {
+            out.readingDatesChangedAtUnixMs = entry.readingDatesChangedAtUnixMs;
+        }
+    }
+    return out;
+}
