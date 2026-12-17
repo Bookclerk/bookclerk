@@ -163,22 +163,33 @@ impl CopyTimelineCut {
             .saturating_sub(self.tail_ms)
     }
 
+    /// The copy's end on the store's timeline, when the copy cut an outro
+    /// and the store gave its runtime: where the cut outro starts.
+    fn outro_start(self, store_runtime_ms: Option<u64>) -> Option<u64> {
+        store_runtime_ms
+            .filter(|runtime| self.tail_ms > 0 && *runtime > 0)
+            .map(|runtime| runtime.saturating_sub(self.tail_ms))
+    }
+
     /// A position on the copy's timeline as the store times it.
     ///
     /// # Arguments
     ///
     /// * `position_ms` - The position in the copy.
-    /// * `copy_runtime_ms` - The copy's runtime, when known.
+    /// * `store_runtime_ms` - The runtime the store reported, when it did.
     ///
     /// # Returns
     ///
-    /// `position_ms` plus the lead-in cut; a position at or past the copy's
-    /// end is the store's end, so the cut outro never reads as unheard.
+    /// `position_ms` plus the lead-in cut; when the copy cut an outro, a
+    /// position at or past the copy's end is the store's end, so the cut
+    /// outro never reads as unheard. A copy that cut nothing keeps the
+    /// position as it is.
     #[must_use]
-    pub fn to_store(self, position_ms: u64, copy_runtime_ms: Option<u64>) -> u64 {
-        match copy_runtime_ms {
-            Some(runtime) if runtime > 0 && position_ms >= runtime => self.store_runtime(runtime),
-            _ => position_ms.saturating_add(self.lead_in_ms),
+    pub fn to_store(self, position_ms: u64, store_runtime_ms: Option<u64>) -> u64 {
+        let position = position_ms.saturating_add(self.lead_in_ms);
+        match (self.outro_start(store_runtime_ms), store_runtime_ms) {
+            (Some(outro), Some(runtime)) if position >= outro => runtime,
+            _ => position,
         }
     }
 
@@ -187,19 +198,20 @@ impl CopyTimelineCut {
     /// # Arguments
     ///
     /// * `position_ms` - The store's position.
-    /// * `copy_runtime_ms` - The copy's runtime, when known.
+    /// * `store_runtime_ms` - The runtime the store reported, when it did.
     ///
     /// # Returns
     ///
     /// `position_ms` less the lead-in cut: a position inside the cut intro
-    /// is the copy's start, one inside the cut outro its end.
+    /// is the copy's start, one inside the cut outro its end. A copy that
+    /// cut nothing keeps the position as it is.
     #[must_use]
-    pub fn to_copy(self, position_ms: u64, copy_runtime_ms: Option<u64>) -> u64 {
-        let position = position_ms.saturating_sub(self.lead_in_ms);
-        match copy_runtime_ms {
-            Some(runtime) if runtime > 0 => position.min(runtime),
-            _ => position,
-        }
+    pub fn to_copy(self, position_ms: u64, store_runtime_ms: Option<u64>) -> u64 {
+        let position = match self.outro_start(store_runtime_ms) {
+            Some(outro) => position_ms.min(outro),
+            None => position_ms,
+        };
+        position.saturating_sub(self.lead_in_ms)
     }
 }
 
@@ -429,15 +441,16 @@ pub fn plan_title(
     // runtimes compare with the cut added back and the position merges on
     // the copy's timeline (one inside the cut intro is the start).
     let cut = local.cut;
+    let store_runtime = remote.and_then(|r| r.runtime_ms);
     let remote_position = remote.filter(|_| reads.position).and_then(|r| {
         let position = r.position_ms.unwrap_or(0);
         let restarted = r.position_changed_at_unix_ms.is_some_and(|t| t > 0);
         if position == 0 && !restarted {
             return None;
         }
-        let store_runtime = local.runtime_ms.map(|runtime| cut.store_runtime(runtime));
-        let position = cut.to_copy(position, local.runtime_ms);
-        timelines_match(r.runtime_ms, store_runtime).then(|| Observed {
+        let copy_as_store = local.runtime_ms.map(|runtime| cut.store_runtime(runtime));
+        let position = cut.to_copy(position, r.runtime_ms);
+        timelines_match(r.runtime_ms, copy_as_store).then(|| Observed {
             value: (position > 0).then_some(position),
             changed_at_ms: at(r.position_changed_at_unix_ms),
         })
@@ -458,7 +471,7 @@ pub fn plan_title(
             }
             Merge::Push(Some(v)) if writes.position => {
                 fields.position = true;
-                entry.position_ms = Some(cut.to_store(v, local.runtime_ms));
+                entry.position_ms = Some(cut.to_store(v, store_runtime));
                 entry.position_changed_at_unix_ms = Some(local.position.changed_at_ms);
                 entry.runtime_ms = local.runtime_ms.map(|runtime| cut.store_runtime(runtime));
                 sent.position = Some(Agreed { value: Some(v) });
@@ -870,7 +883,8 @@ mod tests {
         assert_eq!(plan.pull.position, None);
         assert_eq!(plan.baseline.position, Some(Agreed { value: None }));
 
-        // A position inside the cut outro is the copy's end.
+        // A position inside the cut outro is the copy's end, measured from
+        // the store's exact runtime.
         remote.position_ms = Some(36_004_000);
         let plan = plan_title("B01", &mine, Some(&remote), None, ALL, ALL, 1_000);
         assert_eq!(plan.pull.position, Some(36_000_000));
@@ -901,12 +915,21 @@ mod tests {
             Some(36_005_000)
         );
 
-        // Without the cut the copy's runtime is 5 s short of the store's,
-        // within the percent, but the positions would sit 2 s apart.
+        // A copy that cut nothing moves no position, even past the end of
+        // a runtime that is only a minute-resolution estimate.
         mine.cut = CopyTimelineCut::default();
         mine.position = seen(None, 0);
         let plan = plan_title("B01", &mine, Some(&remote), None, ALL, ALL, 1_000);
         assert_eq!(plan.pull.position, Some(602_000));
+        remote.position_ms = Some(36_004_000);
+        let plan = plan_title("B01", &mine, Some(&remote), None, ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, Some(36_004_000));
+        mine.position = seen(Some(36_002_000), 2_000);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 3_000);
+        assert_eq!(
+            plan.push.expect("a push").entry.position_ms,
+            Some(36_002_000)
+        );
     }
 
     /// A cut converts runtimes both ways and never underflows.
@@ -921,8 +944,16 @@ mod tests {
         assert_eq!(cut.copy_runtime(4_000), 0);
         assert_eq!(cut.to_store(500, None), 2_500);
         assert_eq!(cut.to_copy(1_000, None), 0);
-        assert_eq!(cut.to_copy(u64::MAX, Some(10_000)), 10_000);
+        assert_eq!(cut.to_copy(u64::MAX, None), u64::MAX - 2_000);
+        // With the store's runtime, the cut outro is the copy's end.
+        assert_eq!(cut.to_copy(u64::MAX, Some(15_000)), 10_000);
+        assert_eq!(cut.to_store(10_000, Some(15_000)), 15_000);
+        assert_eq!(cut.to_store(9_999, Some(15_000)), 11_999);
         assert_eq!(cut.to_store(0, Some(0)), 2_000);
+        // A copy that cut nothing keeps every position.
+        let none = CopyTimelineCut::default();
+        assert_eq!(none.to_copy(20_000, Some(15_000)), 20_000);
+        assert_eq!(none.to_store(20_000, Some(15_000)), 20_000);
     }
 
     /// A position from another recording never crosses.
