@@ -322,6 +322,9 @@ async fn download_source(
         chapter_kind: bookclerk_source::ChapterKind::Unknown,
         pdf_url: None,
         store_records: Default::default(),
+        // A copy already in a library: its cut is the edition's own,
+        // recorded when the store's audio was stored.
+        timeline_cut: None,
     };
     let single = files.len() == 1;
     for (index, file) in files.iter().enumerate() {

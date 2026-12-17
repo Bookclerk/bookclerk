@@ -8207,6 +8207,10 @@ def _write_plain_fetch(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("refreshedCredentials") is not None:
         s.set_data(3, v["refreshedCredentials"])
     s.set_u16(1, _ord(A.CHAPTER_KINDS, v["chapterKind"], "ChapterKind"))
+    if v.get("leadInCutMs") is not None:
+        s.set_u64(1, v["leadInCutMs"])
+    if v.get("tailCutMs") is not None:
+        s.set_u64(2, v["tailCutMs"])
 
 
 def _read_plain_fetch(s: _StructReader, caps: _CapTable) -> Any:
@@ -8222,18 +8226,24 @@ def _read_plain_fetch(s: _StructReader, caps: _CapTable) -> Any:
     refreshed_credentials = s.get_data(3)
     if not (len(refreshed_credentials) == 0):
         out["refreshedCredentials"] = refreshed_credentials
+    lead_in_cut_ms = s.get_u64(1)
+    if not (lead_in_cut_ms == 0):
+        out["leadInCutMs"] = lead_in_cut_ms
+    tail_cut_ms = s.get_u64(2)
+    if not (tail_cut_ms == 0):
+        out["tailCutMs"] = tail_cut_ms
     return out
 
 
-_plain_fetch_codec = _Codec(1, 4, _write_plain_fetch, _read_plain_fetch)
-"""Wire codec for ``PlainFetch`` (1 data words, 4 pointers)."""
+_plain_fetch_codec = _Codec(3, 4, _write_plain_fetch, _read_plain_fetch)
+"""Wire codec for ``PlainFetch`` (3 data words, 4 pointers)."""
 
 
 def _write_fetch_title_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _plain_fetch_codec.write(s.init_struct(0, 1, 4), v["value"], caps)
+        _plain_fetch_codec.write(s.init_struct(0, 3, 4), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -8244,7 +8254,7 @@ def _write_fetch_title_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_fetch_title_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _plain_fetch_codec.read(s.get_struct(0, 1, 4), caps)}
+        return {"kind": "ok", "value": _plain_fetch_codec.read(s.get_struct(0, 3, 4), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown FetchTitleReply union member: {disc}")

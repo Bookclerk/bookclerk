@@ -648,3 +648,71 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
         assert_eq!(kit.refused_begins(), 0, "{name}");
     }
 }
+
+/// A recorded cut reaches the sync's view of the copy: the store's runtime
+/// less both cuts, with the cut beside it; a later acquire replaces it, and
+/// an edition with none cuts nothing, under every database profile.
+#[tokio::test]
+async fn a_recorded_cut_shapes_the_copys_timeline_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, _work) = library(profile, "B0SYNC0CUT").await;
+        let store = kit.store();
+        let read = || async {
+            let titles = store
+                .personal_sync_titles("audible", "riley-acct", user, None)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            let [title] = titles.as_slice() else {
+                panic!("{name}: one held title, got {titles:?}");
+            };
+            title.clone()
+        };
+        let before = read().await;
+        assert_eq!(before.local.cut, CopyTimelineCut::default(), "{name}");
+        assert_eq!(
+            store
+                .edition_timeline_cut(&before.edition_id)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}")),
+            None,
+            "{name}"
+        );
+        assert_eq!(before.local.runtime_ms, Some(36_000_000), "{name}");
+
+        let cut = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        store
+            .record_edition_timeline_cut(&before.edition_id, cut)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let after = read().await;
+        assert_eq!(after.local.cut, cut, "{name}");
+        assert_eq!(
+            store
+                .edition_timeline_cut(&before.edition_id)
+                .await
+                .unwrap_or_else(|err| panic!("{name}: {err}")),
+            Some(cut),
+            "{name}"
+        );
+        assert_eq!(after.local.runtime_ms, Some(35_995_000), "{name}");
+
+        // A later acquire without trimming records zeros over it.
+        store
+            .record_edition_timeline_cut(&before.edition_id, CopyTimelineCut::default())
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let again = read().await;
+        assert_eq!(again.local.cut, CopyTimelineCut::default(), "{name}");
+        assert_eq!(again.local.runtime_ms, Some(36_000_000), "{name}");
+
+        // An edition that is gone records nothing.
+        store
+            .record_edition_timeline_cut("no-such-edition", cut)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+    }
+}
