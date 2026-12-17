@@ -836,7 +836,9 @@ Once a day for each store account, the daemon:
    without downloading anything;
 3. compares that with the original copy the library holds (the
    `original` quality copy's codec, AAC profile and bitrate, from its
-   [probe](media.md#what-a-stored-files-row-says)). A file with several
+   [probe](media.md#what-a-stored-files-row-says); when the store's
+   files are kept as delivered, in an `original` copy, only they count,
+   since a packaged copy may hold just one of their streams). A file with several
    audio streams is judged by its stream in the title's language (the
    default stream when the store names none or no stream reads in it),
    at that stream's own bitrate, never by the file's average, which counts every stream;

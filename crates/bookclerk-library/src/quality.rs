@@ -6,7 +6,7 @@
 //! acquire probe stored (`edition_files`). [`is_upgrade`] is the rule; the
 //! daemon's upgrade scan decides what to ask and queues the downloads.
 
-use bookclerk_config::CopyQuality;
+use bookclerk_config::{CopyFormat, CopyQuality};
 use bookclerk_tags::{AacProfile, AudioCodec};
 
 use crate::store::{FileRole, ProbedAudioFile};
@@ -97,7 +97,10 @@ pub fn is_upgrade(held: &StreamQuality, offer: &StreamQuality) -> bool {
 
 /// The stream the library holds for an edition, from its audio files: the
 /// original-quality copy's files (what the store delivered, before any
-/// re-encode), all in one codec, at the lowest bitrate among them.
+/// re-encode), all in one codec, at the lowest bitrate among them. When the
+/// store's files are kept as they came (an `original` copy), only they are
+/// judged, since a packaged copy beside them may keep just one of their
+/// streams.
 ///
 /// Each file is judged by its stream in `language` (a normalized primary
 /// code; the default stream when `None` or when no stream reads in it),
@@ -111,7 +114,7 @@ pub fn is_upgrade(held: &StreamQuality, offer: &StreamQuality) -> bool {
 #[must_use]
 pub fn held_stream(files: &[ProbedAudioFile], language: Option<&str>) -> Option<StreamQuality> {
     let mut held: Option<StreamQuality> = None;
-    let originals = files.iter().filter(|file| {
+    let original_quality = |file: &&ProbedAudioFile| {
         matches!(
             file.role,
             FileRole::Audio | FileRole::Part | FileRole::Chapter
@@ -119,7 +122,19 @@ pub fn held_stream(files: &[ProbedAudioFile], language: Option<&str>) -> Option<
             .copy
             .as_ref()
             .is_some_and(|copy| copy.quality == CopyQuality::ORIGINAL)
-    });
+    };
+    let delivered = |file: &&ProbedAudioFile| {
+        file.copy
+            .as_ref()
+            .is_some_and(|copy| copy.format == CopyFormat::Original)
+    };
+    // The store's own files, when kept, are the one source: a packaged copy
+    // beside them may hold only one of their streams, in another language.
+    let keeps_delivered = files.iter().filter(original_quality).any(|f| delivered(&f));
+    let originals = files
+        .iter()
+        .filter(original_quality)
+        .filter(|file| !keeps_delivered || delivered(file));
     for file in originals {
         let stream = file.stream_in(language)?;
         let codec = stream.codec?;
@@ -329,6 +344,19 @@ mod tests {
             bitrate_kbps: Some(64),
             ..crate::AudioStream::default()
         });
+        // The store's own file kept beside an M4B that held only English:
+        // only the store's file is judged, so Spanish reads its own stream.
+        let mut delivered = both.clone();
+        delivered.copy = Some(bookclerk_config::OutputCopy {
+            format: bookclerk_config::CopyFormat::Original,
+            quality: CopyQuality::ORIGINAL,
+        });
+        let mut packaged = both.clone();
+        packaged.streams.truncate(1);
+        assert_eq!(
+            held_stream(&[packaged, delivered], Some("es")),
+            Some(stream(AudioCodec::Aac, Some(AacProfile::He), Some(64)))
+        );
         let files = vec![both.clone()];
         assert_eq!(
             held_stream(&files, None),
