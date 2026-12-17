@@ -88671,7 +88671,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ReadingStatusJson",
-                "description": "The shelf to put the work on; `null` takes it off every shelf.\nMarking the work finished without a status puts it on `read`, and\n`read` without `is_finished` marks it finished."
+                "description": "The shelf to put the work on; `null` takes it off every shelf.\nMarking the work finished without a status puts it on `read`;\n`read` without `is_finished` marks it finished, and any other shelf,\nor `null`, without it marks it unfinished."
               },
               {
                 "type": "null"

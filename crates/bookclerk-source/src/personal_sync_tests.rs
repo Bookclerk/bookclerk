@@ -979,3 +979,40 @@ async fn one_store_entry_answers_one_work() {
         .count();
     assert_eq!(rated, 1);
 }
+
+/// A "slow down" is waited out and the call tried again, up to a limit.
+#[tokio::test]
+async fn a_rate_limited_call_is_paced_and_retried() {
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let answer = super::paced(|| {
+        let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if n < 2 {
+                Err(SourceError::RateLimited(Some(
+                    std::time::Duration::from_millis(1),
+                )))
+            } else {
+                Ok(n)
+            }
+        }
+    })
+    .await
+    .expect("paced through");
+    assert_eq!(answer, 2);
+
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let gave_up: Result<()> = super::paced(|| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async {
+            Err(SourceError::RateLimited(Some(
+                std::time::Duration::from_millis(1),
+            )))
+        }
+    })
+    .await;
+    assert!(matches!(gave_up, Err(SourceError::RateLimited(_))));
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        super::MAX_PACED_RETRIES + 1
+    );
+}

@@ -1641,8 +1641,9 @@ pub struct WorkStateEdit {
     #[schema(value_type = Option<String>, nullable, example = "classics reread")]
     tags: Option<Option<String>>,
     /// The shelf to put the work on; `null` takes it off every shelf.
-    /// Marking the work finished without a status puts it on `read`, and
-    /// `read` without `is_finished` marks it finished.
+    /// Marking the work finished without a status puts it on `read`;
+    /// `read` without `is_finished` marks it finished, and any other shelf,
+    /// or `null`, without it marks it unfinished.
     #[serde(default, deserialize_with = "present")]
     #[schema(value_type = Option<ReadingStatusJson>, nullable)]
     reading_status: Option<Option<ReadingStatusJson>>,

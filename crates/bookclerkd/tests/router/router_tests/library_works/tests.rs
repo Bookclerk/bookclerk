@@ -347,7 +347,7 @@ async fn a_member_edits_their_own_work_state() {
     let (status, json) = put_state(&app, Some(&cookie), &work, r#"{"reading_status": null}"#).await;
     assert_eq!(status, StatusCode::OK, "{json}");
     assert!(json["reading_status"].is_null());
-    assert_eq!(json["is_finished"], true, "the finished flag stays");
+    assert_eq!(json["is_finished"], false, "off every shelf is off read");
     let many: Vec<String> = (0..33).map(|n| format!("t{n}")).collect();
     let (status, _) = put_state(
         &app,

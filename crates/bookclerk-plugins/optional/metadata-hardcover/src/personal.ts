@@ -377,8 +377,7 @@ export function shelfFromBody(body: unknown): Map<string, ShelfRow> {
       // The review as written (`review_markdown`, the field a write sets),
       // so what was sent reads back the same; older reviews may have only
       // the plain-text copy.
-      review:
-        text(row["review_markdown"], MAX_REVIEW_TEXT) ?? text(row["review_raw"], MAX_REVIEW_TEXT),
+      review: reviewText(row["review_markdown"]) ?? reviewText(row["review_raw"]),
       reviewedAtMs: instant(row["reviewed_at"]),
       updatedAtMs: instant(row["updated_at"]),
       readId: hardcoverId(read?.["id"]),
@@ -387,6 +386,22 @@ export function shelfFromBody(body: unknown): Map<string, ShelfRow> {
     });
   }
   return out;
+}
+
+/** Control characters a review may not carry: all but tab and line breaks. */
+const STRAY_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+
+/**
+ * A review as the host takes it: trimmed, capped at the ABI's byte limit,
+ * and with every control character but tab and line breaks turned into a
+ * space, since the host refuses a whole read that carries one.
+ *
+ * @param value - Untrusted JSON value.
+ * @returns The review text, or `undefined` when there is none.
+ */
+export function reviewText(value: unknown): string | undefined {
+  const raw = typeof value === "string" ? value.replace(STRAY_CONTROL, " ") : value;
+  return text(raw, MAX_REVIEW_TEXT);
 }
 
 /**

@@ -341,7 +341,11 @@ a rating for a book on no shelf stays in Bookclerk, taking a book off
 every shelf there drops its rating, review and dates on Hardcover (they
 are sent again when it is shelved), and the review goes without its
 headline. Two books in the library that Hardcover sees as one book sync
-only the first.
+only the first. A change to one book syncs to the patron's Hardcover
+account straight away, even before its first full sync. When Hardcover
+asks a sync to slow down, Bookclerk waits as long as it asks (at most two
+minutes at a time, a few times over) and carries on, so a large library
+syncs at Hardcover's pace rather than failing part way.
 
 ## Wikipedia plot summaries
 

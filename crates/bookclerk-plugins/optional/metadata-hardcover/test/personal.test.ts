@@ -22,6 +22,7 @@ import {
   planMatch,
   planShelf,
   planWrites,
+  reviewText,
   rowMutation,
   shelfFromBody,
   type ShelfRow,
@@ -429,4 +430,10 @@ test("a review reads back from the field a write sets", () => {
   });
   assert.equal(rows.get("5")?.review, "**Loved** it");
   assert.equal(rows.get("6")?.review, "Older review");
+});
+
+test("reviews lose stray control characters and keep tabs and line breaks", () => {
+  assert.equal(reviewText("First\u000csecond\tthird\nfourth\u0085"), "First second\tthird\nfourth");
+  assert.equal(reviewText("\u0001\u0002"), undefined);
+  assert.equal(reviewText(7), undefined);
 });

@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Duration;
 
 use bookclerk_library::{
     plan_title_on, LibraryStore, PersonalBaseline, PersonalSyncRun, PersonalSyncTarget,
@@ -395,9 +396,7 @@ async fn sync_account(
         if changes.is_empty() {
             continue;
         }
-        let outcomes = source
-            .write_personal_state(scope, account_id, &changes)
-            .await?;
+        let outcomes = paced(|| source.write_personal_state(scope, account_id, &changes)).await?;
         let by_product: HashMap<&str, PersonalWriteStatus> = outcomes
             .iter()
             .map(|outcome| (outcome.product_id.as_str(), outcome.status))
@@ -514,6 +513,52 @@ fn keep_unwritten(plan: &mut TitlePlan, old: Option<&PersonalBaseline>, written:
     }
 }
 
+/// Most times one personal-state call is retried after the store asked to
+/// slow down, before the run gives up and the next sync starts over.
+const MAX_PACED_RETRIES: u32 = 4;
+
+/// The wait after a "slow down" that named no time.
+const DEFAULT_PACE: Duration = Duration::from_secs(30);
+
+/// The longest wait taken on one "slow down", whatever the store asked.
+const MAX_PACE: Duration = Duration::from_secs(120);
+
+/// Runs one personal-state call, waiting out a store's "slow down"
+/// ([`SourceError::RateLimited`]) and trying again, so a store with a
+/// per-minute limit (Hardcover's is 60 a minute) is paced through a long
+/// sync instead of failing it part way.
+///
+/// # Arguments
+///
+/// * `call` - Makes the call; run again after each wait.
+///
+/// # Errors
+///
+/// Returns the call's error, or the last "slow down" once
+/// [`MAX_PACED_RETRIES`] waits have not been enough.
+async fn paced<T, F, Fut>(mut call: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut retries = 0;
+    loop {
+        match call().await {
+            Err(SourceError::RateLimited(wait)) if retries < MAX_PACED_RETRIES => {
+                retries += 1;
+                let wait = wait.unwrap_or(DEFAULT_PACE).min(MAX_PACE);
+                tracing::debug!(
+                    wait_ms = u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
+                    retries,
+                    "personal-state sync waits for the store's rate limit"
+                );
+                tokio::time::sleep(wait).await;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Which title holds each store reference, for a store matched by
 /// identifiers, across the whole sync rather than one read batch.
 ///
@@ -606,9 +651,8 @@ async fn read_remote(
                 )));
             }
             pages += 1;
-            let Some(page) = source
-                .read_personal_state(scope, account_id, &query)
-                .await?
+            let Some(page) =
+                paced(|| source.read_personal_state(scope, account_id, &query)).await?
             else {
                 if token.is_some() {
                     run.sync_token = token;
