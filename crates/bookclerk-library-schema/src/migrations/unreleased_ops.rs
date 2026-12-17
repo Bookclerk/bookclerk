@@ -3430,6 +3430,22 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         PRIMARY KEY (user_id, work_id)
     )",
     ),
+    // How much of the store's timeline an edition's stored copy leaves out
+    // (docs/adr/store-personal-state.md): `lead_in_ms` cut from the start
+    // and `tail_ms` from the end, as the store fetch that made the copy
+    // reported them (Audible's brand intro and outro when trimming is on).
+    // Store personal-state sync shifts positions by `lead_in_ms` between the
+    // copy's timeline and the store's. Written on every store acquire, zeros
+    // included; an edition with no row has no known cut (a copy taken from
+    // another library), so positions pass through unchanged.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_timeline_cuts (
+        edition_id TEXT PRIMARY KEY NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        lead_in_ms INTEGER NOT NULL,
+        tail_ms INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
+    )",
+    ),
     // Store personal-state sync of one store account: whether it runs,
     // the patron it last synced for (a new patron starts over), the store's
     // opaque sync token, and when the last pull and push ran.

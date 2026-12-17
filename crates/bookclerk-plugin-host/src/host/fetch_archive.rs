@@ -260,6 +260,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Tracks,
             pdf_url: None,
             store_records: bookclerk_source::StoreRecords::default(),
+            timeline_cut: Default::default(),
         }
     }
 

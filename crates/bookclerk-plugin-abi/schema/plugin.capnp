@@ -6335,6 +6335,14 @@ struct PlainFetch {
   # What `chapters` marks. The host ranks literary chapters above track
   # boundaries when it decides an edition's chapters.
   chapterKind @5 :ChapterKind;
+  # Milliseconds of the store's own timeline cut from the start of these
+  # files (a brand intro the guest trimmed); 0 when nothing was cut. The
+  # host adds it to a position on the files before it sends the position
+  # to the store, and takes it off a position the store reports.
+  leadInCutMs @6 :UInt64 $optional;
+  # Milliseconds of the store's own timeline cut from the end of these
+  # files (a brand outro the guest trimmed); 0 when nothing was cut.
+  tailCutMs @7 :UInt64 $optional;
 }
 
 # Result union of `ContentSource.fetchTitle`.

@@ -62,6 +62,7 @@ pub mod edition_enrich_attempts;
 pub mod edition_files;
 pub mod edition_identifiers;
 pub mod edition_lookups;
+pub mod edition_timeline_cuts;
 pub mod editions;
 pub mod email_verifications;
 pub mod embeddings;

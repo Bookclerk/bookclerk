@@ -14360,12 +14360,12 @@ export const FetchedStreamCodec: StructCodec<T.FetchedStream> = {
 };
 
 /**
- * Wire codec for `PlainFetch` (1 data words, 4 pointers).
+ * Wire codec for `PlainFetch` (3 data words, 4 pointers).
  *
  * @internal
  */
 export const PlainFetchCodec: StructCodec<T.PlainFetch> = {
-  dataWords: 1,
+  dataWords: 3,
   pointerCount: 4,
   write(s, v, caps) {
     s.setUint16(0, ord(A.MEDIA_KINDS, v.mediaKind ?? A.MEDIA_KINDS[0]!, "MediaKind"));
@@ -14390,6 +14390,12 @@ export const PlainFetchCodec: StructCodec<T.PlainFetch> = {
       s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
     }
     s.setUint16(1, ord(A.CHAPTER_KINDS, v.chapterKind ?? A.CHAPTER_KINDS[0]!, "ChapterKind"));
+    if (v.leadInCutMs !== undefined) {
+      s.setUint64(1, BigInt(v.leadInCutMs ?? 0));
+    }
+    if (v.tailCutMs !== undefined) {
+      s.setUint64(2, BigInt(v.tailCutMs ?? 0));
+    }
   },
   read(s, caps) {
     const out: T.PlainFetch = {
@@ -14405,6 +14411,14 @@ export const PlainFetchCodec: StructCodec<T.PlainFetch> = {
     const refreshedCredentialsValue = s.getData(3);
     if (!(refreshedCredentialsValue.length === 0)) {
       out.refreshedCredentials = refreshedCredentialsValue;
+    }
+    const leadInCutMsValue = Number(s.getUint64(1));
+    if (!(leadInCutMsValue === 0)) {
+      out.leadInCutMs = leadInCutMsValue;
+    }
+    const tailCutMsValue = Number(s.getUint64(2));
+    if (!(tailCutMsValue === 0)) {
+      out.tailCutMs = tailCutMsValue;
     }
     return out;
   },
@@ -14423,7 +14437,7 @@ export const FetchTitleReplyCodec: StructCodec<T.FetchTitleReply> = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          PlainFetchCodec.write(s.initStruct(0, 1, 4), v.value, caps);
+          PlainFetchCodec.write(s.initStruct(0, 3, 4), v.value, caps);
         }
         break;
       case "err":
@@ -14440,7 +14454,7 @@ export const FetchTitleReplyCodec: StructCodec<T.FetchTitleReply> = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 1, 4), caps) };
+        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 3, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:

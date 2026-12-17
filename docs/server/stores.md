@@ -126,6 +126,17 @@ reading dates in step with their store account. The design is in the
   patron's **Start over** here is sent to the store the same way. A
   pulled position short of the end reopens an edition the patron had
   finished here, so the next play starts there instead of at the start.
+- A copy downloaded with part of the store's recording trimmed (Audible's
+  brand intro and outro, with `output.strip_audible_brand_audio`) keeps
+  its place on the store's timeline: the intro's length is added to a
+  position sent to the store and taken off one pulled from it, a store
+  position inside the trimmed intro is the start, one inside the trimmed
+  outro is the end, and the copy's end is sent as the store's end. The
+  trim is recorded when a copy of the store download is stored, so a
+  book downloaded before this was recorded syncs with no shift until it
+  is downloaded from the store again. A copy taken from another library
+  records nothing: the book keeps the trim an earlier store download
+  recorded, or syncs with no shift when there was none.
 - A store read that has not ended after 20 pages fails the run rather
   than merge part of the store's state, and keeps the old sync token so
   the next run reads the same changes again. A change the store did not save

@@ -12,7 +12,8 @@ pub use bookclerk_library::store::store_personal::*;
 pub mod tests;
 
 use super::personal_merge::{
-    LocalPersonal, Observed, PersonalBaseline, PersonalPull, PulledTimes, Ratings, Review,
+    CopyTimelineCut, LocalPersonal, Observed, PersonalBaseline, PersonalPull, PulledTimes, Ratings,
+    Review,
 };
 use super::playback::{reaches_end, PlaybackMs, PlaybackProgressEdit};
 use super::user_title_state::{FieldEdit, UserStateEdit};

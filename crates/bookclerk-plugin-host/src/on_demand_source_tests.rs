@@ -151,6 +151,7 @@ impl ContentSource for FakeSource {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         })
     }
 

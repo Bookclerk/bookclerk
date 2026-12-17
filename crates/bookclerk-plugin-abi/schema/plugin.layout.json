@@ -16829,7 +16829,7 @@
     "PlainFetch": {
       "name": "PlainFetch",
       "file": "plugin.capnp",
-      "dataWords": 1,
+      "dataWords": 3,
       "pointerCount": 4,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -16897,6 +16897,24 @@
             "name": "ChapterKind"
           },
           "offset": 1
+        },
+        {
+          "name": "leadInCutMs",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "tailCutMs",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 2
         }
       ]
     },

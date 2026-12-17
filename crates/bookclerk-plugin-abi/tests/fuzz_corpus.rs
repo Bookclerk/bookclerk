@@ -2052,6 +2052,15 @@ fn plain_fetch_seeds_are_current() {
                 file("part-1", FetchedFileRole::Part),
             ]),
         ),
+        // A copy with the store's brand intro and outro cut.
+        (
+            "trimmed_brand.bin",
+            PlainFetch {
+                lead_in_cut_ms: 4_025,
+                tail_cut_ms: 5_000,
+                ..audio(vec![file("book-m4b", FetchedFileRole::Whole)])
+            },
+        ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/plain_fetch");
     for (name, fetch) in seeds {
