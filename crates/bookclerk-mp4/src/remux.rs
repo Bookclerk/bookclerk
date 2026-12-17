@@ -305,12 +305,17 @@ fn rebuild_moov(
         return Err(Mp4Error::container("moov too small"));
     }
 
-    let mut body = moov_bytes.to_vec();
     let type_rel = sample_entry_type_offset
         .checked_sub(moov_file_start)
         .ok_or_else(|| Mp4Error::container("sample entry offset outside moov"))?;
     let type_rel = usize::try_from(type_rel)
         .map_err(|_| Mp4Error::container("sample entry offset overflow"))?;
+
+    // Every lookup below takes the first box of its kind, so the audio track
+    // has to be the only one left: the output's `mdat` holds its samples and
+    // nothing else, and a chapter `text` track (Audible ships one) would
+    // otherwise be the track whose tables are rewritten.
+    let (mut body, type_rel) = keep_only_the_audio_track(moov_bytes, type_rel)?;
 
     // Clear progressive encryption sample-entry markup before rewriting tables.
     body = clear_protection_markup(&body, type_rel)?;
@@ -356,6 +361,73 @@ fn rebuild_moov(
     let size = body.len() as u32;
     body[0..4].copy_from_slice(&size.to_be_bytes());
     Ok(body)
+}
+
+/// `moov` with every `trak` but the one holding the audio sample entry
+/// removed, and that track's `tref` with them, since it names tracks that are
+/// gone. Chapters are written again after the media, from the store's own
+/// chapter list.
+///
+/// # Arguments
+///
+/// * `moov` - The source `moov` box, header included.
+/// * `type_rel` - Offset of the audio sample entry's type within `moov`.
+///
+/// # Returns
+///
+/// The reduced `moov` and the sample entry type's offset within it.
+///
+/// # Errors
+///
+/// A `moov` that does not parse, or no `trak` holding `type_rel`.
+fn keep_only_the_audio_track(moov: &[u8], type_rel: usize) -> Result<(Vec<u8>, usize)> {
+    if moov.len() < 8 {
+        return Err(Mp4Error::container("moov too small"));
+    }
+    let mut body = moov.to_vec();
+    let mut type_rel = type_rel;
+    let mut pos = 8usize;
+    let mut kept = false;
+    while pos + 8 <= body.len() {
+        let size = u32::from_be_bytes(
+            body[pos..pos + 4]
+                .try_into()
+                .map_err(|_| Mp4Error::container("moov child header truncated"))?,
+        );
+        let size =
+            usize::try_from(size).map_err(|_| Mp4Error::container("moov child size overflow"))?;
+        let end = pos
+            .checked_add(size)
+            .filter(|end| size >= 8 && *end <= body.len())
+            .ok_or_else(|| Mp4Error::container("moov child size out of range"))?;
+        if &body[pos + 4..pos + 8] != b"trak" {
+            pos = end;
+            continue;
+        }
+        if (pos..end).contains(&type_rel) {
+            kept = true;
+            if let Some((tref_start, tref_end)) = find_direct_child(&body, pos, end, b"tref")? {
+                if tref_end <= type_rel {
+                    type_rel -= tref_end - tref_start;
+                }
+                body = splice_replace(&body, tref_start, tref_end, &[])?;
+                pos = end - (tref_end - tref_start);
+            } else {
+                pos = end;
+            }
+            continue;
+        }
+        if end <= type_rel {
+            type_rel -= end - pos;
+        }
+        body = splice_replace(&body, pos, end, &[])?;
+    }
+    if !kept {
+        return Err(Mp4Error::container(
+            "the audio sample entry is in no trak of the moov",
+        ));
+    }
+    Ok((body, type_rel))
 }
 
 /// Rewrite a protected sample entry as the clear format it wraps.
