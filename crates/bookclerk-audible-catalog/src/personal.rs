@@ -123,7 +123,9 @@ fn asin_of(value: Option<&Value>) -> Option<String> {
 
 /// Unix milliseconds of an Audible time: RFC 3339 (`2026-12-16T05:10:00Z`,
 /// `…00.123+00:00`), an offset without a colon (`…00.123+0000`) or no zone
-/// at all (read as UTC). `None` for anything else or a time before 1970.
+/// at all (read as UTC), with a `T` or, as `annotations/lastpositions`
+/// writes `last_updated` (`2026-12-17 04:00:36.246`), a space between the
+/// date and the time. `None` for anything else or a time before 1970.
 ///
 /// # Arguments
 ///
@@ -138,6 +140,7 @@ pub fn parse_audible_time(text: &str) -> Option<u64> {
         })
         .or_else(|_| {
             NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
+                .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f"))
                 .map(|t| Utc.from_utc_datetime(&t))
         })
         .ok()?;

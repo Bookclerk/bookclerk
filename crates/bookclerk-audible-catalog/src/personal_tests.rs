@@ -15,6 +15,12 @@ fn audible_times_read_in_every_shape_it_writes() {
         Some(want)
     );
     assert_eq!(parse_audible_time("2025-12-16T10:09:58"), Some(want));
+    // `annotations/lastpositions` puts a space between date and time.
+    assert_eq!(parse_audible_time("2025-12-16 10:09:58"), Some(want));
+    assert_eq!(
+        parse_audible_time("2025-12-16 10:09:58.250"),
+        Some(want + 250)
+    );
     assert_eq!(parse_audible_time("yesterday"), None);
     assert_eq!(parse_audible_time("1969-12-31T23:59:59Z"), None);
 }
@@ -258,4 +264,15 @@ fn the_content_acr_is_read_and_a_position_names_it() {
         position_request_body("B0BOOK0001", "CR!ABC", 60_000),
         serde_json::json!({"acr": "CR!ABC", "asin": "B0BOOK0001", "position_ms": 60_000})
     );
+}
+
+/// The live `lastpositions` reply dates a position with a space between
+/// date and time; a zero there is a restart, so it keeps its change time.
+#[test]
+fn a_live_last_position_keeps_its_change_time() {
+    let body = br#"{"asin_last_position_heard_annots":[{"asin":"1549142194","last_position_heard":{"last_updated":"2022-07-27 21:30:22.71","position_ms":0,"status":"Exists"}}],"response_groups":["always-returned"]}"#;
+    let read = parse_last_positions(body).expect("the reply reads");
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].position_ms, 0);
+    assert_eq!(read[0].changed_at_ms, 1_658_957_422_710);
 }
