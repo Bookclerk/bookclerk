@@ -336,6 +336,28 @@ test("a position write resends the hidden flag and leaves finished alone", async
   });
 });
 
+test("a restart, which arrives without a position, sends the first track's start", async () => {
+  fake = libro({ [ISBN_A]: meta() });
+  const out = await writePersonalState(
+    BASE,
+    writeParams([
+      {
+        entry: {
+          productId: ISBN_A,
+          finished: "unknown",
+          positionChangedAtUnixMs: Date.parse("2026-12-10T08:00:00.000Z"),
+        },
+        fields: { position: true, finished: false, ratings: false, review: false },
+      },
+    ]),
+  );
+  assert.deepEqual(out.outcomes, [{ productId: ISBN_A, status: "applied" }]);
+  const sync = fake.seen.find((s) => s.path === SYNC_LIBRARY_PATH);
+  const row = JSON.parse(sync?.body ?? "{}").audiobooks?.[0];
+  assert.equal(row?.track_seconds, 0);
+  assert.equal(row?.track_index, 0);
+});
+
 test("a finished write keeps the stored position and sends nothing when unchanged", async () => {
   fake = libro({ [ISBN_A]: meta(), [ISBN_B]: meta({ finished: true }) });
   const finished = (productId: string): PersonalStateChange => ({

@@ -41,6 +41,22 @@ export const PERSONAL_FIELDS: PersonalFields = {
   review: false,
 };
 
+/**
+ * The position a change sends, in milliseconds.
+ *
+ * A position of zero arrives without `positionMs` (the wire drops a zero),
+ * so a change that carries only `positionChangedAtUnixMs` is the patron's
+ * restart: the start of the book. With neither, the change sets no
+ * position.
+ *
+ * @param entry - The change's state.
+ * @returns The position, or `undefined` when the change sets none.
+ */
+export function pushedPosition(entry: PersonalStateEntry): number | undefined {
+  if (entry.positionMs !== undefined) return entry.positionMs;
+  return (entry.positionChangedAtUnixMs ?? 0) > 0 ? 0 : undefined;
+}
+
 /** Longest position or runtime the host accepts, in milliseconds (1,000 hours). */
 export const MAX_TIMELINE_MS = 1000 * 60 * 60 * 1000;
 
@@ -499,7 +515,8 @@ export function syncRow(
   let trackIndex = current.trackIndex;
   let trackSeconds = current.trackSeconds;
   let moved = false;
-  if (fields.position && entry.positionMs !== undefined) {
+  const positionMs = pushedPosition(entry);
+  if (fields.position && positionMs !== undefined) {
     if (lengths === undefined) {
       return {
         productId,
@@ -508,7 +525,7 @@ export function syncRow(
         message: "Libro.fm lists no track lengths for this title",
       };
     }
-    ({ trackIndex, trackSeconds } = trackFromPosition(entry.positionMs, lengths));
+    ({ trackIndex, trackSeconds } = trackFromPosition(positionMs, lengths));
     moved = trackIndex !== current.trackIndex || trackSeconds !== current.trackSeconds;
   }
   let finished: string | null = null;
@@ -582,7 +599,7 @@ export async function writePersonalState(
           message: "the account has no such title on Libro.fm",
         };
       }
-      const moves = change.fields.position && change.entry.positionMs !== undefined;
+      const moves = change.fields.position && pushedPosition(change.entry) !== undefined;
       const lengths = moves ? await lengthsOf(client, productId) : undefined;
       return syncRow(change, current, lengths, now);
     },

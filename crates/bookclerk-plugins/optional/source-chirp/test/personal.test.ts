@@ -307,6 +307,23 @@ test("a position write sends the overall offset and the change time in seconds",
   });
 });
 
+test("a restart, which arrives without a position, sends an offset of zero", async () => {
+  fake = writeFake({ "100": FULL_UA });
+  const result = await P.writePersonalState(
+    GRAPHQL_URL,
+    writeParams([change({ position: true }, { positionChangedAtUnixMs: 1_700_000_000_000 })]),
+  );
+  assert.deepEqual(result, { outcomes: [{ productId: "100", status: "applied" }] });
+  const sent = fake.seen.find((s) => s.operation === "BookclerkUpdatePosition");
+  assert.equal(sent?.variables.currentOverallOffsetMs, 0);
+});
+
+test("pushedPosition reads a missing position as a restart only when it changed", () => {
+  assert.equal(P.pushedPosition(change({}, { positionMs: 5 }).entry), 5);
+  assert.equal(P.pushedPosition(change({}, { positionChangedAtUnixMs: 9 }).entry), 0);
+  assert.equal(P.pushedPosition(change({}).entry), undefined);
+});
+
 test("a finished write marks by the UserAudiobook id, only when it differs", async () => {
   fake = writeFake({
     "100": FULL_UA,

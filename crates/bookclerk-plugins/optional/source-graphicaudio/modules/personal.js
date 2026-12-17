@@ -22,6 +22,22 @@ export const PERSONAL_FIELDS = {
     ratings: false,
     review: false,
 };
+/**
+ * The position a change sends, in milliseconds.
+ *
+ * A position of zero arrives without `positionMs` (the wire drops a zero),
+ * so a change that carries only `positionChangedAtUnixMs` is the patron's
+ * restart: the start of the book. With neither, the change sets no
+ * position.
+ *
+ * @param entry - The change's state.
+ * @returns The position, or `undefined` when the change sets none.
+ */
+export function pushedPosition(entry) {
+    if (entry.positionMs !== undefined)
+        return entry.positionMs;
+    return (entry.positionChangedAtUnixMs ?? 0) > 0 ? 0 : undefined;
+}
 /** Longest position or runtime the host accepts, in milliseconds (1,000 hours). */
 export const MAX_TIMELINE_MS = 1000 * 60 * 60 * 1000;
 /** Latest bookmark time taken, in unix seconds (year 9999). */
@@ -253,9 +269,10 @@ function failure(productId, err) {
 async function applyChange(client, change) {
     const { entry, fields } = change;
     const productId = entry.productId;
-    if (!fields.position || entry.positionMs === undefined)
+    const positionMs = pushedPosition(entry);
+    if (!fields.position || positionMs === undefined)
         return { productId, status: "applied" };
-    const position = Math.min(Math.max(0, Math.floor(entry.positionMs)), MAX_TIMELINE_MS);
+    const position = Math.min(Math.max(0, Math.floor(positionMs)), MAX_TIMELINE_MS);
     const answer = await client.putBookmark(productId, position);
     if (answer === undefined) {
         return {

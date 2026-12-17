@@ -271,6 +271,22 @@ test("a write puts the bookmark in milliseconds", async () => {
   assert.equal(puts[0]?.headers["authorization"], "dev-tok");
 });
 
+test("a restart, which arrives without a position, puts a bookmark of zero", async () => {
+  fake = access({ "1": { bookmark: 90_000 } });
+  const out = await writePersonalState(
+    CONFIG,
+    writeParams([
+      {
+        entry: { productId: "1", finished: "unknown", positionChangedAtUnixMs: 5 },
+        fields: POSITION,
+      },
+    ]),
+  );
+  assert.deepEqual(out.outcomes, [{ productId: "1", status: "applied" }]);
+  const puts = fake.seen.filter((s) => s.method === "PUT");
+  assert.equal(puts[0]?.query.get("value"), "0");
+});
+
 test("write outcomes: no device token, unowned and missing products, failures", async () => {
   fake = access({});
   const web = await writePersonalState(CONFIG, writeParams([moveTo("1", 5)], ""));

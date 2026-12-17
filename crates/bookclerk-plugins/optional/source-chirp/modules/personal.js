@@ -25,6 +25,22 @@ export const PERSONAL_FIELDS = {
     ratings: true,
     review: true,
 };
+/**
+ * The position a change sends, in milliseconds.
+ *
+ * A position of zero arrives without `positionMs` (the wire drops a zero),
+ * so a change that carries only `positionChangedAtUnixMs` is the patron's
+ * restart: the start of the book. With neither, the change sets no
+ * position.
+ *
+ * @param entry - The change's state.
+ * @returns The position, or `undefined` when the change sets none.
+ */
+export function pushedPosition(entry) {
+    if (entry.positionMs !== undefined)
+        return entry.positionMs;
+    return (entry.positionChangedAtUnixMs ?? 0) > 0 ? 0 : undefined;
+}
 /** Longest position or runtime the host accepts, in milliseconds (1,000 hours). */
 export const MAX_TIMELINE_MS = 1000 * 60 * 60 * 1000;
 /** Largest position Chirp's `Int` argument holds. */
@@ -468,11 +484,12 @@ export function reviewToPost(entry) {
 async function applyChange(client, change, current) {
     const { entry, fields } = change;
     const productId = entry.productId;
-    if (fields.position && entry.positionMs !== undefined) {
+    const positionMs = pushedPosition(entry);
+    if (fields.position && positionMs !== undefined) {
         const at = entry.positionChangedAtUnixMs ?? 0;
         await mutate(client, "BookclerkUpdatePosition", Q.UPDATE_POSITION, "updateUserAudiobookPosition", {
             audiobookId: productId,
-            currentOverallOffsetMs: Math.min(Math.max(0, Math.floor(entry.positionMs)), MAX_GRAPHQL_INT),
+            currentOverallOffsetMs: Math.min(Math.max(0, Math.floor(positionMs)), MAX_GRAPHQL_INT),
             // Unix seconds, as the app sends them.
             recordedAt: String(Math.floor((at > 0 ? at : Date.now()) / 1000)),
             reason: POSITION_REASON,
