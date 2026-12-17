@@ -875,6 +875,25 @@ pub fn plan_title_on(
             plan.pull.status = Some(v);
             plan.pull.changed_at.status = remote_status.as_ref().map_or(0, |r| r.changed_at_ms);
             plan.baseline.status = Some(Agreed { value: v });
+            // The shelf and the finished flag move together, as they do when
+            // the patron edits them: a pulled read finishes the work, and any
+            // other shelf (or none) unfinishes it. Left alone when the store's
+            // own finished mark was merged this run.
+            if plan.pull.finished.is_none() && !fields.finished {
+                let finished = v == Some(ReadingShelf::Read);
+                if local.finished.value.unwrap_or(false) != finished {
+                    plan.pull.finished = Some(finished);
+                    plan.pull.changed_at.finished = plan.pull.changed_at.status;
+                    if remote_finished
+                        .as_ref()
+                        .is_some_and(|r| r.value.is_some() == finished)
+                    {
+                        plan.baseline.finished = Some(Agreed {
+                            value: finished.then_some(true),
+                        });
+                    }
+                }
+            }
         }
         Merge::Push(v) if writes.reading_status => {
             fields.reading_status = true;
@@ -1474,6 +1493,48 @@ mod tests {
         // A store that keeps the finished mark itself gets no derived shelf.
         let plan = plan_title("w1", &mine, Some(&remote), Some(&base), ALL, ALL, 2_000);
         assert_eq!(plan.push.expect("sent").entry.reading_status, ReadingStatus::Unknown);
+    }
+
+    /// A pulled shelf moves the finished flag with it: read finishes the
+    /// work, and taking a finished work off read unfinishes it.
+    #[test]
+    fn a_pulled_shelf_moves_the_finished_flag() {
+        let tracker = PersonalFields {
+            reading_status: true,
+            ..PersonalFields::default()
+        };
+        // The store shelves an unfinished work as read.
+        let mine = local();
+        let mut remote = store("w1");
+        remote.reading_status = ReadingStatus::Read;
+        remote.reading_status_changed_at_unix_ms = Some(1_500);
+        let plan = plan_title("w1", &mine, Some(&remote), None, tracker.clone(), tracker.clone(), 2_000);
+        assert_eq!(plan.pull.status, Some(Some(ReadingShelf::Read)));
+        assert_eq!(plan.pull.finished, Some(true));
+        assert_eq!(plan.pull.changed_at.finished, 1_500);
+
+        // The store moves a finished work back to reading.
+        let mut done = local();
+        done.finished = seen(Some(true), 1_000);
+        done.status = seen(Some(ReadingShelf::Read), 1_000);
+        remote.reading_status = ReadingStatus::Reading;
+        let base = PersonalBaseline {
+            status: Some(Agreed {
+                value: Some(ReadingShelf::Read),
+            }),
+            ..PersonalBaseline::default()
+        };
+        let plan = plan_title("w1", &done, Some(&remote), Some(&base), tracker.clone(), tracker.clone(), 2_000);
+        assert_eq!(plan.pull.status, Some(Some(ReadingShelf::Reading)));
+        assert_eq!(plan.pull.finished, Some(false));
+
+        // The store unshelves a finished work it only knew as read.
+        let mut finished_only = local();
+        finished_only.finished = seen(Some(true), 1_000);
+        remote.reading_status = ReadingStatus::None;
+        let plan = plan_title("w1", &finished_only, Some(&remote), Some(&base), tracker.clone(), tracker, 2_000);
+        assert_eq!(plan.pull.status, Some(None));
+        assert_eq!(plan.pull.finished, Some(false));
     }
 
     /// A store that keeps no headline does not erase the one sent with the

@@ -922,3 +922,60 @@ async fn a_store_matched_by_identifiers_syncs_the_patrons_works() {
     assert_eq!(state.reads.last().unwrap().titles[0].store_ref, "hc-42");
     assert_eq!(state.writes.len(), 1, "nothing new to send");
 }
+
+/// One store entry answers one work across the whole sync, even when the
+/// store matched it to two works (as it can across read batches).
+#[tokio::test]
+async fn one_store_entry_answers_one_work() {
+    let (library, user, works) = library(&["B0PS000010", "B0PS000011"]).await;
+    let (source, state) = scripted(PersonalStateSupport {
+        reads: PersonalFields {
+            ratings: true,
+            ..PersonalFields::default()
+        },
+        writes: PersonalFields {
+            ratings: true,
+            ..PersonalFields::default()
+        },
+        matching: PersonalMatch::Identifiers,
+        rating_scale: RatingScale {
+            kind: RatingScaleKind::HalfStars,
+            steps: 0,
+        },
+    });
+    state.lock().unwrap().entries = works
+        .iter()
+        .map(|work| PersonalStateEntry {
+            product_id: work.clone(),
+            store_ref: Some("hc-7".into()),
+            rating_steps: Some(6),
+            ratings_changed_at_unix_ms: Some(1_000),
+            ..PersonalStateEntry::default()
+        })
+        .collect();
+    let scope = scope(&library, &source);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.pulled, 1, "only one work takes the entry");
+    let titles = library
+        .personal_sync_patron_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap();
+    let holders: Vec<&str> = titles
+        .iter()
+        .filter(|t| {
+            t.baseline
+                .as_ref()
+                .and_then(|b| b.store_ref.as_deref())
+                .is_some()
+        })
+        .map(|t| t.product_id.as_str())
+        .collect();
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    let rated = titles
+        .iter()
+        .filter(|t| t.local.ratings.value.is_some())
+        .count();
+    assert_eq!(rated, 1);
+}

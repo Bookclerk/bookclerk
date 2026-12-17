@@ -300,13 +300,35 @@ async fn sync_account(
         writes: support.writes.clone(),
         scale: support.rating_scale,
     };
+    let owners = if by_identifiers {
+        store_ref_owners(&titles, &remote)
+    } else {
+        HashMap::new()
+    };
+    let owns = |title: &PersonalTitle, store_ref: Option<&str>| {
+        store_ref
+            .filter(|r| !r.is_empty())
+            .is_none_or(|r| owners.get(r).is_none_or(|owner| *owner == title.product_id))
+    };
     let mut plans: Vec<(&PersonalTitle, TitlePlan)> = Vec::with_capacity(titles.len());
     for title in &titles {
+        // One store entry answers one title: a title whose reference another
+        // title holds reads nothing and forgets the reference, so it can
+        // neither pull that entry's state nor write over it.
+        let entry = remote
+            .get(&title.product_id)
+            .filter(|e| owns(title, e.store_ref.as_deref()));
+        let baseline = title.baseline.clone().map(|mut b| {
+            if !owns(title, b.store_ref.as_deref()) {
+                b.store_ref = None;
+            }
+            b
+        });
         let mut plan = plan_title_on(
             &title.product_id,
             &title.local,
-            remote.get(&title.product_id),
-            title.baseline.as_ref(),
+            entry,
+            baseline.as_ref(),
             &terms,
             now_ms,
         );
@@ -490,6 +512,44 @@ fn keep_unwritten(plan: &mut TitlePlan, old: Option<&PersonalBaseline>, written:
         plan.baseline.dates.clone_from(&old.dates);
         plan.pushed.dates.clone_from(&old.dates);
     }
+}
+
+/// Which title holds each store reference, for a store matched by
+/// identifiers, across the whole sync rather than one read batch.
+///
+/// A title keeps the reference its baseline already holds; a reference
+/// nobody held goes to the first title, in sync order, the store reported
+/// it for. Every other title the store matched to the same entry loses it.
+///
+/// # Arguments
+///
+/// * `titles` - The titles of this sync, in order.
+/// * `remote` - The store's entries for them, by product id.
+///
+/// # Returns
+///
+/// The owning title's product id for each store reference.
+fn store_ref_owners(
+    titles: &[PersonalTitle],
+    remote: &HashMap<String, PersonalStateEntry>,
+) -> HashMap<String, String> {
+    let mut owners: HashMap<String, String> = HashMap::new();
+    let known = titles.iter().filter_map(|t| {
+        let store_ref = t.baseline.as_ref()?.store_ref.as_deref()?;
+        Some((store_ref, t))
+    });
+    let reported = titles.iter().filter_map(|t| {
+        let store_ref = remote.get(&t.product_id)?.store_ref.as_deref()?;
+        Some((store_ref, t))
+    });
+    for (store_ref, title) in known.chain(reported) {
+        if !store_ref.is_empty() {
+            owners
+                .entry(store_ref.to_owned())
+                .or_insert_with(|| title.product_id.clone());
+        }
+    }
+    owners
 }
 
 /// The store's entries for `titles`, by product id, read in batches.

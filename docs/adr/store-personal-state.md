@@ -126,8 +126,10 @@ Constraints:
     their own change times, and merge like the other fields. Marking a
     work finished without a shelf puts it on read and unfinishing takes it
     off read; putting it on read marks it finished and any other shelf
-    unfinished. A store that writes shelves but keeps no finished mark gets
-    a finished work without a shelf as read.
+    unfinished. A shelf pulled from a store moves the finished flag the
+    same way, unless the store's own finished mark was merged in that run.
+    A store that writes shelves but keeps no finished mark gets a finished
+    work without a shelf as read.
 11. **Stores matched by identifiers.** A reading tracker such as
     Hardcover keeps a patron's shelves without selling them, so its
     accounts hold no titles. It declares
@@ -140,7 +142,10 @@ Constraints:
     shelved; the baseline keeps it and the next read and every write
     send it back. The host writes only titles the store has placed, and the
     store answers one title per book of its own, so two works sharing an
-    ISBN never share a shelf. Such a store may keep ratings, a review and
+    ISBN never share a shelf. The host holds it to that across the whole
+    sync, not one read batch: a reference goes to the title whose baseline
+    holds it, else to the first title the store gave it to, and every
+    other title reads nothing for it and forgets it. Such a store may keep ratings, a review and
     dates only for a shelved title: when a push shelves a title the store
     reported unshelved, the host sends Bookclerk's values with it, since
     the store dropped them with the shelf; one that has no shelf to put a
