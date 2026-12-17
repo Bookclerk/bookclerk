@@ -227,3 +227,35 @@ fn a_guided_review_reads_as_questions_and_answers() {
         Some(r#"[{"answer":"literal example"}]"#)
     );
 }
+
+#[test]
+fn the_content_acr_is_read_and_a_position_names_it() {
+    let read = |body: &str| parse_content_acr(body.as_bytes());
+    assert_eq!(
+        read(
+            r#"{"content_metadata":{"content_reference":{"acr":" CR!ABC ","version":"42"},"last_position_heard":{"position_ms":1}}}"#
+        ),
+        Ok(Some("CR!ABC".into()))
+    );
+    assert_eq!(read(r#"{"content_metadata":{}}"#), Ok(None));
+    assert_eq!(
+        read(r#"{"content_metadata":{"content_reference":{"acr":"a b"}}}"#),
+        Ok(None)
+    );
+    let long = "A".repeat(MAX_ACR_BYTES + 1);
+    assert_eq!(
+        read(&format!(
+            r#"{{"content_metadata":{{"content_reference":{{"acr":"{long}"}}}}}}"#
+        )),
+        Ok(None)
+    );
+    assert_eq!(read("<html>"), Err(PersonalReplyError::NotJson));
+    assert_eq!(
+        read(r#"{"content_metadata":[]}"#),
+        Err(PersonalReplyError::MissingObject("content_metadata"))
+    );
+    assert_eq!(
+        position_request_body("B0BOOK0001", "CR!ABC", 60_000),
+        serde_json::json!({"acr": "CR!ABC", "asin": "B0BOOK0001", "position_ms": 60_000})
+    );
+}

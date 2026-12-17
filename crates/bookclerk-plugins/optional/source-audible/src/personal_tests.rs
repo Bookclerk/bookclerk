@@ -365,12 +365,212 @@ async fn a_throttled_or_failing_audible_fails_the_change_for_a_retry() {
     assert_eq!(outcomes[0].code.as_deref(), Some("unavailable"));
 }
 
-/// Checks that the position waits for the live check.
+/// Checks that the guest reads and writes every field.
 #[test]
-fn the_position_waits_for_the_live_check() {
-    assert!(reads().position);
-    assert!(!writes().position);
-    assert!(writes().finished && writes().ratings && writes().review);
+fn every_field_is_read_and_written() {
+    for fields in [reads(), writes()] {
+        assert!(fields.position && fields.finished && fields.ratings && fields.review);
+    }
+}
+
+/// Mounts a content lookup answering `acr` for `asin`, expected `times`.
+async fn mount_acr(server: &MockServer, asin: &str, acr: &str, times: u64) {
+    Mock::given(method("GET"))
+        .and(path(format!("/1.0/content/{asin}/metadata")))
+        .and(query_param("response_groups", "content_reference"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "content_metadata": {"content_reference": {"acr": acr, "version": "1"}}
+        })))
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+/// The outcomes as (id, status, code), sorted by id.
+fn summary(
+    mut outcomes: Vec<PersonalWriteOutcome>,
+) -> Vec<(String, PersonalWriteStatus, Option<String>)> {
+    outcomes.sort_by(|a, b| a.product_id.cmp(&b.product_id));
+    outcomes
+        .into_iter()
+        .map(|o| (o.product_id, o.status, o.code))
+        .collect()
+}
+
+/// A position change for `id` at `position_ms`.
+fn position_change(id: &str, position_ms: Option<u64>) -> PersonalStateChange {
+    change(
+        id,
+        PersonalFields {
+            position: true,
+            ..PersonalFields::default()
+        },
+        PersonalStateEntry {
+            position_ms,
+            ..PersonalStateEntry::default()
+        },
+    )
+}
+
+/// Checks that a position is saved with the ACR Audible's content metadata
+/// names, that the ACR is reused, and that a position that cannot be sent
+/// is refused.
+#[tokio::test]
+async fn a_position_is_saved_with_the_titles_content_reference() {
+    let server = MockServer::start().await;
+    mount_acr(&server, "B0POS00001", "CR!ONE", 1).await;
+    mount_acr(&server, "B0POS00002", "CR!TWO", 1).await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/lastpositions/B0POS00001"))
+        .and(body_json(
+            json!({"acr": "CR!ONE", "asin": "B0POS00001", "position_ms": 60_000}),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/lastpositions/B0POS00001"))
+        .and(body_json(
+            json!({"acr": "CR!ONE", "asin": "B0POS00001", "position_ms": 0}),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/lastpositions/B0POS00002"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let changes = vec![
+        position_change("B0POS00001", Some(60_000)),
+        position_change("B0POS00002", Some(5_000)),
+        // Audible cannot clear a position.
+        position_change("B0POS00003", None),
+        position_change("B0POS00004", Some(MAX_PERSONAL_TIMELINE_MS + 1)),
+    ];
+    let outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    assert_eq!(
+        summary(outcomes),
+        vec![
+            ("B0POS00001".into(), PersonalWriteStatus::Applied, None),
+            (
+                "B0POS00002".into(),
+                PersonalWriteStatus::Failed,
+                Some("unavailable".into())
+            ),
+            (
+                "B0POS00003".into(),
+                PersonalWriteStatus::Refused,
+                Some("unsupported".into())
+            ),
+            (
+                "B0POS00004".into(),
+                PersonalWriteStatus::Refused,
+                Some("invalid_params".into())
+            ),
+        ]
+    );
+    // The ACR is kept: the next save of the title looks nothing up.
+    let outcomes = write_changes(&client, "us", &[position_change("B0POS00001", Some(0))])
+        .await
+        .unwrap();
+    assert_eq!(outcomes[0].status, PersonalWriteStatus::Applied);
+}
+
+/// Checks that a kept ACR Audible refuses is looked up again once, and
+/// that a lookup that fails or names no ACR fails the change.
+#[tokio::test]
+async fn a_stale_content_reference_is_looked_up_again() {
+    let server = MockServer::start().await;
+    keep_acr("us", "B0POS00011", Some("CR!OLD"));
+    mount_acr(&server, "B0POS00011", "CR!NEW", 1).await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/lastpositions/B0POS00011"))
+        .and(body_json(
+            json!({"acr": "CR!OLD", "asin": "B0POS00011", "position_ms": 7}),
+        ))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "message": "The specified ACR does not correspond to the requested ASIN"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/lastpositions/B0POS00011"))
+        .and(body_json(
+            json!({"acr": "CR!NEW", "asin": "B0POS00011", "position_ms": 7}),
+        ))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // A fresh ACR Audible refuses is not retried, and not kept.
+    mount_acr(&server, "B0POS00012", "CR!BAD", 1).await;
+    Mock::given(method("PUT"))
+        .and(path("/1.0/lastpositions/B0POS00012"))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/content/B0POS00013/metadata"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/content/B0POS00014/metadata"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"content_metadata": {}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/1.0/content/B0POS00015/metadata"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+        .mount(&server)
+        .await;
+    let client = client_for_server(&server);
+    let changes: Vec<PersonalStateChange> = [
+        "B0POS00011",
+        "B0POS00012",
+        "B0POS00013",
+        "B0POS00014",
+        "B0POS00015",
+    ]
+    .iter()
+    .map(|id| position_change(id, Some(7)))
+    .collect();
+    let outcomes = write_changes(&client, "us", &changes).await.unwrap();
+    assert_eq!(
+        summary(outcomes),
+        vec![
+            ("B0POS00011".into(), PersonalWriteStatus::Applied, None),
+            (
+                "B0POS00012".into(),
+                PersonalWriteStatus::Refused,
+                Some("invalid_params".into())
+            ),
+            (
+                "B0POS00013".into(),
+                PersonalWriteStatus::Failed,
+                Some("rate_limited".into())
+            ),
+            (
+                "B0POS00014".into(),
+                PersonalWriteStatus::Failed,
+                Some("internal".into())
+            ),
+            (
+                "B0POS00015".into(),
+                PersonalWriteStatus::Failed,
+                Some("internal".into())
+            ),
+        ]
+    );
+    assert_eq!(cached_acr("us", "B0POS00011").as_deref(), Some("CR!NEW"));
+    assert_eq!(cached_acr("us", "B0POS00012"), None);
 }
 
 /// Checks that a finished write forgets the listing.
@@ -681,6 +881,10 @@ async fn an_expired_token_kept_elsewhere_fails_the_whole_write() {
             ratings: true,
             ..PersonalFields::default()
         },
+        PersonalFields {
+            position: true,
+            ..PersonalFields::default()
+        },
     ] {
         let changes = vec![change(
             "B0BOOK0001",
@@ -688,6 +892,7 @@ async fn an_expired_token_kept_elsewhere_fails_the_whole_write() {
             PersonalStateEntry {
                 finished: FinishedState::Finished,
                 rating_overall: Some(3),
+                position_ms: Some(1_000),
                 ..PersonalStateEntry::default()
             },
         )];
