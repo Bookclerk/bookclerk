@@ -33,7 +33,13 @@ product ids:
 - A write reads the account's rows for the changed books, then adds,
   changes or removes the `user_books` rows in one request and sets the
   latest read's dates in one more, and answers one outcome per change.
-  The host sends no change for a title it has no book id for.
+  The host sends no change for a title it has no book id for. A rating,
+  review or dates for a book on no shelf are refused (`not_shelved`),
+  unless a finish day puts it on *Read*.
+- One Hardcover book answers for one title: a second library work that
+  finds the same book stays unmatched.
+- Reviews are written to and read from `review_markdown`; Hardcover keeps
+  no review headline.
 - Linking turns the account's scan on, because each scan is what starts
   a sync; the scan lists no books.
 

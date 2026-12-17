@@ -331,7 +331,17 @@ identifiers and remembers the Hardcover book it matched. A book Hardcover
 cannot match is left alone, and a book on the patron's Hardcover shelves
 that is not in the library does not come in. Connecting the account turns
 on its scan, which is what starts each sync; a scan of a Hardcover
-account lists no books.
+account lists no books. An account linked before shelf sync existed
+lacks the permission to read and change shelves: its sync fails as
+signed out until the patron connects it again on **Accounts**.
+
+Hardcover keeps a rating, review and dates only for a book on a shelf,
+and no review headline. So a finished book with no shelf goes on *Read*,
+a rating for a book on no shelf stays in Bookclerk, taking a book off
+every shelf there drops its rating, review and dates on Hardcover (they
+are sent again when it is shelved), and the review goes without its
+headline. Two books in the library that Hardcover sees as one book sync
+only the first.
 
 ## Wikipedia plot summaries
 

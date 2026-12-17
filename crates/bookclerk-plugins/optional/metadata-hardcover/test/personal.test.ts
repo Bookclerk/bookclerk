@@ -285,7 +285,10 @@ test("outcomes follow each step's answers", () => {
     [
       change({ readingStatus: true }, { productId: "a", readingStatus: "reading" }),
       change({ readingStatus: true }, { productId: "b", readingStatus: "read", storeRef: "8" }),
-      change({ readingDates: true }, { productId: "c", storeRef: "9", startedOn: "2026-01-01" }),
+      change(
+        { readingDates: true },
+        { productId: "c", storeRef: "9", startedOn: "2026-01-01", finishedOn: "2026-01-02" },
+      ),
       change({}, { productId: "d" }),
     ],
     new Map(),
@@ -370,4 +373,60 @@ test("a write reads the shelf, changes rows, then dates", async () => {
     ],
   );
   assert.equal(none.seen.length, 0);
+});
+
+test("one book answers for one title", () => {
+  const titles = [
+    title("w1", [{ scheme: "isbn", value: "9780000000002" }]),
+    title("w2", [{ scheme: "isbn", value: "9780000000002" }]),
+    title("w3", [], "7"),
+    title("w4", [{ scheme: "isbn", value: "9780000000019" }]),
+  ];
+  const plan = planMatch(titles);
+  const books = booksFromMatch(
+    {
+      data: {
+        byIsbn: [
+          { isbn_13: "9780000000002", book_id: 5 },
+          { isbn_13: "9780000000019", book_id: 7 },
+        ],
+      },
+    },
+    plan,
+  );
+  assert.equal(books.get("w1"), "5");
+  assert.equal(books.has("w2"), false, "the second work on book 5 stays unmatched");
+  assert.equal(books.get("w3"), "7", "a known book is claimed first");
+  assert.equal(books.has("w4"), false, "book 7 is taken");
+});
+
+test("a rating for a book on no shelf is refused, not shelved by guess", () => {
+  const { steps, refused } = planWrites(
+    [change({ ratings: true }, { productId: "w1", storeRef: "5", ratingSteps: 8 })],
+    new Map(),
+    "2026-03-01",
+  );
+  assert.equal(steps.length, 0);
+  assert.equal(refused[0]?.code, "not_shelved");
+});
+
+test("a review reads back from the field a write sets", () => {
+  const rows = shelfFromBody({
+    data: {
+      me: {
+        user_books: [
+          {
+            id: 1,
+            book_id: 5,
+            status_id: 3,
+            review_markdown: "**Loved** it",
+            review_raw: "Loved it",
+          },
+          { id: 2, book_id: 6, status_id: 3, review_raw: "Older review" },
+        ],
+      },
+    },
+  });
+  assert.equal(rows.get("5")?.review, "**Loved** it");
+  assert.equal(rows.get("6")?.review, "Older review");
 });

@@ -963,21 +963,38 @@ fn days_are_real_dates_and_finishing_implies_read() {
         assert!(day_edit("d", Some(Some(bad.into()))).is_err(), "{bad}");
     }
     assert_eq!(
-        status_and_finished(Some(true), None),
+        status_and_finished(Some(true), None, None),
         (Some(true), FieldEdit::Set(ReadingShelf::Read))
     );
     assert_eq!(
-        status_and_finished(None, Some(Some(ReadingStatusJson::Read))),
+        status_and_finished(None, Some(Some(ReadingStatusJson::Read)), None),
         (Some(true), FieldEdit::Set(ReadingShelf::Read))
     );
     assert_eq!(
-        status_and_finished(Some(false), Some(Some(ReadingStatusJson::Reading))),
+        status_and_finished(Some(false), Some(Some(ReadingStatusJson::Reading)), None),
         (Some(false), FieldEdit::Set(ReadingShelf::Reading))
     );
-    assert_eq!(status_and_finished(None, None), (None, FieldEdit::Keep));
     assert_eq!(
-        status_and_finished(None, Some(None)),
+        status_and_finished(None, None, None),
+        (None, FieldEdit::Keep)
+    );
+    assert_eq!(
+        status_and_finished(None, Some(None), None),
         (None, FieldEdit::Clear)
+    );
+    // Unfinishing takes the work off "read", and only off "read".
+    assert_eq!(
+        status_and_finished(Some(false), None, Some(ReadingShelf::Read)),
+        (Some(false), FieldEdit::Clear)
+    );
+    assert_eq!(
+        status_and_finished(Some(false), None, Some(ReadingShelf::Reading)),
+        (Some(false), FieldEdit::Keep)
+    );
+    // Any other shelf marks it unfinished.
+    assert_eq!(
+        status_and_finished(None, Some(Some(ReadingStatusJson::DidNotFinish)), None),
+        (Some(false), FieldEdit::Set(ReadingShelf::DidNotFinish))
     );
 }
 

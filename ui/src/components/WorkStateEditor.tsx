@@ -3,6 +3,7 @@ import { Check, Star, StarHalf } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { putWorkState, type ReadingStatus, type WorkState, type WorkStateEdit } from "@/lib/api";
+import { isSavableDay } from "@/lib/days";
 import { halfStars, nextRating, starFill } from "@/lib/halfStars";
 import { cn } from "@/lib/utils";
 
@@ -96,6 +97,49 @@ export type WorkStateEditorProps = {
    */
   postStore?: string;
 };
+
+/** Props for {@link DayInput}. */
+interface DayInputProps {
+  /** Accessible name of the field. */
+  label: string;
+  /** The stored day, `YYYY-MM-DD`, or `null` when unset. */
+  value: string | null;
+  /** True while a save is in flight. */
+  disabled: boolean;
+  /** Saves a new day, or `null` to clear it. */
+  onCommit: (day: string | null) => void;
+}
+
+/**
+ * A date field that saves when the patron leaves it or presses Enter, not
+ * on every keystroke, so typing a year never saves a partial one. Give it
+ * the stored day as `key` so a saved change resets the draft.
+ */
+function DayInput({ label, value, disabled, onCommit }: DayInputProps) {
+  const [draft, setDraft] = useState(value ?? "");
+  const commit = () => {
+    if (draft === (value ?? "")) return;
+    if (!isSavableDay(draft)) {
+      setDraft(value ?? "");
+      return;
+    }
+    onCommit(draft === "" ? null : draft);
+  };
+  return (
+    <input
+      type="date"
+      value={draft}
+      disabled={disabled}
+      aria-label={label}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") commit();
+      }}
+      className="rounded-md border border-ink/20 bg-card px-2 py-1 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
+    />
+  );
+}
 
 /** Longest review headline the server keeps, in UTF-8 bytes. */
 const MAX_REVIEW_TITLE_BYTES = 256;
@@ -213,28 +257,22 @@ export function WorkStateEditor({ workId, state, onSaved, postStore }: WorkState
         </label>
         <label className="inline-flex items-center gap-2">
           Started
-          <input
-            type="date"
-            value={stored.started_on ?? ""}
+          <DayInput
+            key={stored.started_on ?? ""}
+            label="The day you started"
+            value={stored.started_on ?? null}
             disabled={busy}
-            aria-label="The day you started"
-            onChange={(e) =>
-              void save({ started_on: e.target.value === "" ? null : e.target.value })
-            }
-            className="rounded-md border border-ink/20 bg-card px-2 py-1 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
+            onCommit={(day) => void save({ started_on: day })}
           />
         </label>
         <label className="inline-flex items-center gap-2">
           Finished
-          <input
-            type="date"
-            value={stored.finished_on ?? ""}
+          <DayInput
+            key={stored.finished_on ?? ""}
+            label="The day you finished"
+            value={stored.finished_on ?? null}
             disabled={busy}
-            aria-label="The day you finished"
-            onChange={(e) =>
-              void save({ finished_on: e.target.value === "" ? null : e.target.value })
-            }
-            className="rounded-md border border-ink/20 bg-card px-2 py-1 text-sm text-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-50"
+            onCommit={(day) => void save({ finished_on: day })}
           />
         </label>
       </div>

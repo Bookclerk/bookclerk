@@ -54,7 +54,7 @@ const ID_BY_STATUS: Readonly<Record<"wantToRead" | "reading" | "read" | "didNotF
 };
 
 /** The `user_books` columns a read selects. */
-const USER_BOOK_FIELDS = `id book_id status_id rating review_raw reviewed_at updated_at
+const USER_BOOK_FIELDS = `id book_id status_id rating review_markdown review_raw reviewed_at updated_at
 user_book_reads(order_by: {id: desc}, limit: 1) { id started_at finished_at }`;
 
 /** How a read finds each asked title's Hardcover book. */
@@ -177,7 +177,8 @@ byAsin: editions(where: {asin: {_in: $asins}}) { asin book_id }
 
 /**
  * The book each asked title is, by the title's product id: its known book,
- * else the first of its edition, ISBN and ASIN that Hardcover placed.
+ * else the first of its edition, ISBN and ASIN that Hardcover placed. Each
+ * book answers for one title only.
  *
  * @param body - The match answer, or `undefined` when no request was needed.
  * @param plan - The plan it answers.
@@ -206,17 +207,28 @@ export function booksFromMatch(body: unknown, plan: MatchPlan): Map<string, stri
     rows("byIsbn", "isbn_13", "i");
     rows("byAsin", "asin", "a");
   }
+  // One book answers for one title: a second title that finds the same
+  // book (two library works sharing an ISBN) stays unmatched, so their
+  // shelves never leak into each other. Titles that already know their book
+  // claim it first.
   const out = new Map<string, string>();
+  const claimed = new Set<string>();
   for (const title of plan.titles) {
     const known = knownBook(title);
-    if (known !== undefined) {
+    if (known !== undefined && !claimed.has(known)) {
       out.set(title.productId, known);
-      continue;
+      claimed.add(known);
     }
+  }
+  for (const title of plan.titles) {
+    if (knownBook(title) !== undefined) continue;
     for (const id of title.identifiers) {
       const book = byKey.get(matchKey(id) ?? "");
       if (book !== undefined) {
-        out.set(title.productId, book);
+        if (!claimed.has(book)) {
+          out.set(title.productId, book);
+          claimed.add(book);
+        }
         break;
       }
     }
@@ -361,7 +373,11 @@ export function shelfFromBody(body: unknown): Map<string, ShelfRow> {
       bookId,
       status,
       halves,
-      review: text(row["review_raw"], MAX_REVIEW_TEXT),
+      // The review as written (`review_markdown`, the field a write sets),
+      // so what was sent reads back the same; older reviews may have only
+      // the plain-text copy.
+      review:
+        text(row["review_markdown"], MAX_REVIEW_TEXT) ?? text(row["review_raw"], MAX_REVIEW_TEXT),
       reviewedAtMs: instant(row["reviewed_at"]),
       updatedAtMs: instant(row["updated_at"]),
       readId: hardcoverId(read?.["id"]),
@@ -509,10 +525,20 @@ export function planWrites(
           ? { kind: "none" }
           : { kind: "update", id: existing.id, object };
     } else if (Object.keys(object).length > 0 || hasDates) {
-      // A new row needs a shelf: a rating or dates alone go on "read" when
-      // finished, else "want to read".
+      // A new row needs a shelf. Dates with a finish day go on "read";
+      // anything else without a shelf is refused rather than shelved by
+      // guess (the host sends a finished work as read).
       if (object["status_id"] === undefined) {
-        object["status_id"] = dates["finished_at"] ? ID_BY_STATUS.read : ID_BY_STATUS.wantToRead;
+        if (!dates["finished_at"]) {
+          refused.push({
+            productId: entry.productId,
+            status: "refused",
+            code: "not_shelved",
+            message: "Hardcover keeps a rating, review or dates only for a book on a shelf",
+          });
+          continue;
+        }
+        object["status_id"] = ID_BY_STATUS.read;
       }
       row = { kind: "insert", object: { ...object, book_id: Number(bookId) } };
     } else {

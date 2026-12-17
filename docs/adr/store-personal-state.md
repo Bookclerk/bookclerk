@@ -124,8 +124,10 @@ Constraints:
     (want to read, reading, read, did not finish, or none) and the days
     they started and finished a title live in `user_title_state` with
     their own change times, and merge like the other fields. Marking a
-    work finished without a shelf puts it on read, and putting it on read
-    marks it finished.
+    work finished without a shelf puts it on read and unfinishing takes it
+    off read; putting it on read marks it finished and any other shelf
+    unfinished. A store that writes shelves but keeps no finished mark gets
+    a finished work without a shelf as read.
 11. **Stores matched by identifiers.** A reading tracker such as
     Hardcover keeps a patron's shelves without selling them, so its
     accounts hold no titles. It declares
@@ -136,7 +138,15 @@ Constraints:
     schemes first, at most 16). The store answers every title it placed
     with its own reference (`storeRef`), even one the patron has not
     shelved; the baseline keeps it and the next read and every write
-    send it back. The host writes only titles the store has placed. Such
+    send it back. The host writes only titles the store has placed, and the
+    store answers one title per book of its own, so two works sharing an
+    ISBN never share a shelf. Such a store may keep ratings, a review and
+    dates only for a shelved title: when a push shelves a title the store
+    reported unshelved, the host sends Bookclerk's values with it, since
+    the store dropped them with the shelf; one that has no shelf to put a
+    rating on refuses it. A store that keeps no review headline answers
+    the text alone, and the same text as the agreed review keeps the
+    headline it was sent with. Such
     an account syncs after its scans, which list nothing, and for one
     work after the patron edits it (`personal_sync_accounts_for` includes
     every account syncing for the patron).

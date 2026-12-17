@@ -808,6 +808,19 @@ pub fn plan_title_on(
             changed_at_ms: at(r.review_changed_at_unix_ms),
         })
     });
+    // A store that keeps no headline (Hardcover) answers the text alone: the
+    // same text as the agreed review is that review, headline and all, so the
+    // headline sent with it is not read as removed.
+    let remote_review = remote_review.map(|mut seen| {
+        if let (Some(theirs), Some(Agreed { value: Some(agreed) })) =
+            (seen.value.as_mut(), base.review.as_ref())
+        {
+            if theirs.title.is_none() && theirs.text == agreed.text {
+                theirs.title.clone_from(&agreed.title);
+            }
+        }
+        seen
+    });
     match merge_field(
         &local.review,
         remote_review.as_ref(),
@@ -838,8 +851,22 @@ pub fn plan_title_on(
             changed_at_ms: at(r.reading_status_changed_at_unix_ms),
         })
     });
+    // A store that keeps shelves but no finished mark learns a finished
+    // work without a shelf as read, rather than as unshelved.
+    let local_status = if local.status.value.is_none()
+        && local.finished.value == Some(true)
+        && writes.reading_status
+        && !writes.finished
+    {
+        Observed {
+            value: Some(ReadingShelf::Read),
+            changed_at_ms: local.finished.changed_at_ms,
+        }
+    } else {
+        local.status.clone()
+    };
     match merge_field(
-        &local.status,
+        &local_status,
         remote_status.as_ref(),
         base.status.as_ref().map(|a| &a.value),
     ) {
@@ -852,7 +879,7 @@ pub fn plan_title_on(
         Merge::Push(v) if writes.reading_status => {
             fields.reading_status = true;
             entry.reading_status = status_of(v);
-            entry.reading_status_changed_at_unix_ms = Some(local.status.changed_at_ms);
+            entry.reading_status_changed_at_unix_ms = Some(local_status.changed_at_ms);
             sent.status = Some(Agreed { value: v });
         }
         Merge::Push(_) | Merge::Nothing => {}
@@ -893,6 +920,49 @@ pub fn plan_title_on(
             sent.dates = Some(Agreed { value: v });
         }
         Merge::Push(_) | Merge::Nothing => {}
+    }
+
+    // A store that keeps ratings, a review and dates only for a shelved
+    // title (Hardcover) dropped them when the title left its shelves. When
+    // this push shelves it again, send Bookclerk's values with it even though
+    // the baseline says they were agreed.
+    let unshelved_there = remote.is_some_and(|r| {
+        reads.reading_status && r.reading_status == ReadingStatus::None
+    });
+    let shelving = fields.reading_status
+        && !matches!(
+            entry.reading_status,
+            ReadingStatus::None | ReadingStatus::Unknown
+        );
+    if unshelved_there && shelving {
+        if writes.ratings && !fields.ratings && local_ratings.value.is_some() {
+            fields.ratings = true;
+            scale.write(local_ratings.value.as_ref(), &mut entry);
+            entry.ratings_changed_at_unix_ms = Some(local.ratings.changed_at_ms);
+            sent.ratings = Some(Agreed {
+                value: local_ratings.value.clone(),
+            });
+        }
+        if writes.reading_dates && !fields.reading_dates {
+            if let Some(dates) = local.dates.value.clone() {
+                fields.reading_dates = true;
+                entry.started_on.clone_from(&dates.started_on);
+                entry.finished_on.clone_from(&dates.finished_on);
+                entry.reading_dates_changed_at_unix_ms = Some(local.dates.changed_at_ms);
+                sent.dates = Some(Agreed { value: Some(dates) });
+            }
+        }
+        if writes.review && local.post_review && !fields.review {
+            if let Some(review) = local.review.value.clone() {
+                fields.review = true;
+                entry.review_title.clone_from(&review.title);
+                entry.review_text = Some(review.text.clone());
+                entry.review_changed_at_unix_ms = Some(local.review.changed_at_ms);
+                sent.review = Some(Agreed {
+                    value: Some(review),
+                });
+            }
+        }
     }
 
     if bookclerk_plugin_abi::any_personal_field(&fields) {
@@ -1350,6 +1420,100 @@ mod tests {
             "the pulled position stays agreed"
         );
         assert_eq!(plan.pushed.finished, Some(Agreed { value: Some(true) }));
+    }
+
+    /// A shelf store without a finished mark learns a finished work as read,
+    /// and shelving a title again resends what the store dropped with it.
+    #[test]
+    fn a_shelf_store_gets_finished_works_as_read_and_its_dropped_fields_back() {
+        let tracker = PersonalFields {
+            ratings: true,
+            review: true,
+            reading_status: true,
+            reading_dates: true,
+            ..PersonalFields::default()
+        };
+        let mut mine = local();
+        mine.finished = seen(Some(true), 1_000);
+        mine.ratings = seen(
+            Some(Ratings {
+                overall: Some(8),
+                ..Ratings::default()
+            }),
+            900,
+        );
+        mine.dates = seen(
+            Some(ReadingDates {
+                started_on: None,
+                finished_on: Some("2026-03-04".into()),
+            }),
+            900,
+        );
+        let mut remote = store("w1");
+        remote.reading_status = ReadingStatus::None;
+        remote.store_ref = Some("42".into());
+        // Everything but the shelf was agreed before the store dropped it.
+        let base = PersonalBaseline {
+            ratings: Some(Agreed {
+                value: Some(Ratings {
+                    overall: Some(4),
+                    ..Ratings::default()
+                }),
+            }),
+            dates: mine.dates.value.clone().map(|d| Agreed { value: Some(d) }),
+            ..PersonalBaseline::default()
+        };
+        let plan = plan_title("w1", &mine, Some(&remote), Some(&base), tracker.clone(), tracker, 2_000);
+        let push = plan.push.expect("sent");
+        assert!(push.fields.reading_status && push.fields.ratings && push.fields.reading_dates);
+        assert_eq!(push.entry.reading_status, ReadingStatus::Read);
+        assert_eq!(push.entry.rating_overall, Some(4));
+        assert_eq!(push.entry.finished_on.as_deref(), Some("2026-03-04"));
+        assert!(!push.fields.review, "no review to post");
+
+        // A store that keeps the finished mark itself gets no derived shelf.
+        let plan = plan_title("w1", &mine, Some(&remote), Some(&base), ALL, ALL, 2_000);
+        assert_eq!(plan.push.expect("sent").entry.reading_status, ReadingStatus::Unknown);
+    }
+
+    /// A store that keeps no headline does not erase the one sent with the
+    /// review it answers back.
+    #[test]
+    fn a_store_without_headlines_keeps_the_patrons_headline() {
+        let mut here = local();
+        here.post_review = true;
+        here.review = seen(
+            Some(Review {
+                title: Some("Loved it".into()),
+                text: "Great narration.".into(),
+            }),
+            2_000,
+        );
+        let mut remote = store("p1");
+        remote.review_text = Some("Great narration.".into());
+        remote.review_changed_at_unix_ms = Some(3_000);
+        let base = PersonalBaseline {
+            review: Some(Agreed {
+                value: Some(Review {
+                    title: Some("Loved it".into()),
+                    text: "Great narration.".into(),
+                }),
+            }),
+            ..PersonalBaseline::default()
+        };
+        let plan = plan_title("p1", &here, Some(&remote), Some(&base), ALL, ALL, 4_000);
+        assert_eq!(plan.pull.review, None, "nothing changed");
+        assert!(plan.push.is_none());
+        // A different text from the store still wins, without a headline.
+        remote.review_text = Some("Changed my mind.".into());
+        let plan = plan_title("p1", &here, Some(&remote), Some(&base), ALL, ALL, 4_000);
+        assert_eq!(
+            plan.pull.review,
+            Some(Some(Review {
+                title: None,
+                text: "Changed my mind.".into(),
+            }))
+        );
     }
 
     /// A review posts only when ticked and is never cleared by the store.

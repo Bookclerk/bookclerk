@@ -184,6 +184,7 @@ const KEYS: readonly string[] = [
   "me",
   "user_books",
   "status_id",
+  "review_markdown",
   "review_raw",
   "reviewed_at",
   "updated_at",
@@ -826,7 +827,8 @@ const ID = /^[1-9]\d{0,15}$/;
 
 /**
  * Checks a match answer: only asked titles are named, a title with a known
- * book keeps it, and every other book is one the answer listed.
+ * book keeps it, every other book is one the answer listed, and no book
+ * answers for two titles.
  *
  * @param body - Parsed body.
  */
@@ -849,6 +851,8 @@ function checkMatch(body: unknown): void {
     if (known !== undefined) assert.equal(book, known);
     else assert.ok(mentioned.has(book), `book ${book} is not in the answer`);
   }
+  const values = [...books.values()];
+  assert.equal(new Set(values).size, values.length, "a book answers for two titles");
   assert.equal(books.get("k"), "5");
 }
 

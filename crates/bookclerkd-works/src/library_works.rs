@@ -1729,27 +1729,47 @@ fn day_edit(
 }
 
 /// The reading status and finished flag of an edit, each implying the
-/// other when only one is sent: finishing puts the work on `read`, and
-/// `read` marks it finished.
+/// other when only one is sent, so the two never disagree: finishing puts
+/// the work on `read` and unfinishing takes it off `read`; `read` marks it
+/// finished and any other shelf marks it unfinished.
+///
+/// # Arguments
+///
+/// * `is_finished` - The edit's finished flag.
+/// * `status` - The edit's reading status (`Some(None)` clears it).
+/// * `current` - The work's stored reading status before the edit.
+///
+/// # Returns
+///
+/// The finished flag and the status edit to store.
 fn status_and_finished(
     is_finished: Option<bool>,
     status: Option<Option<ReadingStatusJson>>,
+    current: Option<bookclerk_library::ReadingShelf>,
 ) -> (
     Option<bool>,
     bookclerk_library::FieldEdit<bookclerk_library::ReadingShelf>,
 ) {
-    use bookclerk_library::FieldEdit;
+    use bookclerk_library::{FieldEdit, ReadingShelf};
     let status_edit = match status {
         None => FieldEdit::Keep,
         Some(None) => FieldEdit::Clear,
         Some(Some(shelf)) => FieldEdit::Set(shelf.into()),
     };
     match (is_finished, status) {
-        (Some(true), None) => (
-            Some(true),
-            FieldEdit::Set(bookclerk_library::ReadingShelf::Read),
-        ),
+        (Some(true), None) => (Some(true), FieldEdit::Set(ReadingShelf::Read)),
+        (Some(false), None) if current == Some(ReadingShelf::Read) => {
+            (Some(false), FieldEdit::Clear)
+        }
         (None, Some(Some(ReadingStatusJson::Read))) => (Some(true), status_edit),
+        (
+            None,
+            Some(Some(
+                ReadingStatusJson::WantToRead
+                | ReadingStatusJson::Reading
+                | ReadingStatusJson::DidNotFinish,
+            )),
+        ) => (Some(false), status_edit),
         _ => (is_finished, status_edit),
     }
 }
@@ -1820,17 +1840,12 @@ pub(crate) async fn put_work_state(
     Json(body): Json<WorkStateEdit>,
 ) -> Result<Json<WorkStateJson>, WorksError> {
     let review = review_edit(body.review)?;
-    let (is_finished, reading_status) = status_and_finished(body.is_finished, body.reading_status);
-    let edit = bookclerk_library::UserStateEdit {
-        is_finished,
-        rating_overall: rating_edit("rating_overall", body.rating_overall)?,
-        rating_performance: rating_edit("rating_performance", body.rating_performance)?,
-        rating_story: rating_edit("rating_story", body.rating_story)?,
-        tags: tags_edit(body.tags)?,
-        reading_status,
-        started_on: day_edit("started_on", body.started_on)?,
-        finished_on: day_edit("finished_on", body.finished_on)?,
-    };
+    let rating_overall = rating_edit("rating_overall", body.rating_overall)?;
+    let rating_performance = rating_edit("rating_performance", body.rating_performance)?;
+    let rating_story = rating_edit("rating_story", body.rating_story)?;
+    let tags = tags_edit(body.tags)?;
+    let started_on = day_edit("started_on", body.started_on)?;
+    let finished_on = day_edit("finished_on", body.finished_on)?;
     let Some(user_id) = caller_user_id(&state, &headers).await? else {
         return Err((
             StatusCode::FORBIDDEN,
@@ -1838,6 +1853,31 @@ pub(crate) async fn put_work_state(
         ));
     };
     let library = state.library_snapshot().await;
+    // The finished flag and the shelf follow each other, so an edit of one
+    // needs the other's stored value.
+    let current = library
+        .user_title_state(user_id, &id)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "work state read failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorMessage::new("the state could not be written")),
+            )
+        })?
+        .and_then(|s| s.reading_status);
+    let (is_finished, reading_status) =
+        status_and_finished(body.is_finished, body.reading_status, current);
+    let edit = bookclerk_library::UserStateEdit {
+        is_finished,
+        rating_overall,
+        rating_performance,
+        rating_story,
+        tags,
+        reading_status,
+        started_on,
+        finished_on,
+    };
     // The state and the review commit together, so a failed write leaves
     // neither.
     let review_change = match &review {
