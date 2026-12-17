@@ -626,6 +626,16 @@ async function applyChange(
     const rawRating = fields.ratings ? (entry.ratingOverall ?? 0) : current.rating;
     const rating = rawRating >= 1 && rawRating <= 5 ? Math.floor(rawRating) : 0;
     const review = fields.review ? reviewToPost(entry) : current.review;
+    if (UTF8.encode(review).length > MAX_REVIEW_TEXT_BYTES) {
+      // Chirp has no headline, so it is joined to the body; past the
+      // host's bound the next read would cut it and pull the cut text back.
+      return {
+        productId,
+        status: "refused",
+        code: "invalid_params",
+        message: "the headline and review together are longer than Bookclerk reads back",
+      };
+    }
     if (rating === current.rating && review === current.review) {
       return { productId, status: "applied" };
     }

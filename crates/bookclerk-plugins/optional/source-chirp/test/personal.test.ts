@@ -530,6 +530,28 @@ test("a review with a headline keeps the whole text", () => {
   );
 });
 
+test("a headline and review joined past the bound are refused, not cut", async () => {
+  fake = writeFake({ "100": FULL_UA, "200": FULL_UA });
+  const out = await P.writePersonalState(
+    GRAPHQL_URL,
+    writeParams([
+      change({ review: true }, { reviewTitle: "H", reviewText: "a".repeat(8192) }),
+      change(
+        { review: true },
+        { productId: "200", reviewTitle: "H", reviewText: "a".repeat(8189) },
+      ),
+    ]),
+  );
+  assert.deepEqual(
+    out.outcomes.map((o) => [o.status, o.code]),
+    [
+      ["refused", "invalid_params"],
+      ["applied", undefined],
+    ],
+  );
+  assert.equal(fake.seen.filter((s) => s.operation === "BookclerkPostReview").length, 1);
+});
+
 test("the storefront hands personal-state calls to the configured endpoint", async () => {
   fake = writeFake({ "100": FULL_UA });
   const sf = new main.Storefront({} as never, { CONFIG: { graphql_url: GRAPHQL_URL } } as never);

@@ -473,6 +473,15 @@ test("a failed manifest lookup fails a position write; one past the end is refus
     [["failed", "unavailable"]],
   );
   fake.restore();
+  // A refused token on the manifest stops the call so the host signs in again.
+  fake = installFake((seen) => {
+    if (seen.path.includes("/by_isbn/")) return { user_metadata: meta() };
+    return new Response("expired", { status: 401 });
+  });
+  await assert.rejects(writePersonalState(BASE, writeParams([move(5)])), {
+    code: "unauthorized",
+  });
+  fake.restore();
   fake = installFake((seen) => {
     if (seen.path.includes("/by_isbn/")) return { user_metadata: meta() };
     if (seen.path === DOWNLOAD_MANIFEST_PATH) {

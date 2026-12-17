@@ -201,14 +201,18 @@ export class LibroClient {
      * @param path - Path and query on the origin.
      * @param what - What is asked for, for errors.
      * @returns The parsed body.
-     * @throws `rate_limited` for a 429; `unavailable` for another failure or a
-     *   body naming an error.
+     * @throws `rate_limited` for a 429; `unauthorized` for a 401; `unavailable`
+     *   for another failure or a body naming an error.
      */
     async #getJson(path, what) {
         const response = await fetch(`${this.baseUrl}${path}`, { headers: this.headers(true) });
         const limited = rateLimited(response);
         if (limited)
             throw limited;
+        if (response.status === 401) {
+            await response.body?.cancel().catch(() => undefined);
+            throw new PluginError("unauthorized", `${what}: HTTP 401`);
+        }
         const body = await response.text();
         if (!response.ok) {
             throw new PluginError("unavailable", `${what}: HTTP ${response.status}: ${body}`);
