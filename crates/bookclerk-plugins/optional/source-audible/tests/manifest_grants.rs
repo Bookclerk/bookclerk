@@ -27,3 +27,11 @@ fn every_marketplace_has_tcp_grants_and_the_app_agent() {
         }
     }
 }
+
+/// Audible's content licence points downloads at CloudFront distributions
+/// whose names change, so the manifest grants all of CloudFront on 443;
+/// without it every acquire stops at the download with a denied grant.
+#[test]
+fn the_cloudfront_download_hosts_are_granted() {
+    assert!(MANIFEST.contains("{ host = \"*.cloudfront.net\", ports = [443] }"));
+}
