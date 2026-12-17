@@ -270,7 +270,8 @@ test("a read leaves out unknown, hidden and non-ISBN titles and unasked fields",
 test("ISBN-10s as the scan lists them are read; one ending in X cannot be synced", async () => {
   assert.ok(personal.validIsbn("123456789"), "an ISBN-10 that lost its leading 0");
   assert.ok(personal.validIsbn("080442957X"));
-  assert.ok(!personal.validIsbn("12345678"));
+  assert.ok(personal.validIsbn("7120877"), "0007120877 as a number");
+  assert.ok(!personal.validIsbn(""));
   assert.ok(!personal.validIsbn("97811111111111"));
   assert.ok(!personal.validIsbn("X123456789"));
   fake = libro({ "080442957X": meta(), "123456789": meta() });

@@ -236,14 +236,15 @@ export function entryFor(productId, meta, lengths, fields) {
 }
 /**
  * Whether a product id is an ISBN Libro.fm can be asked about, as the scan
- * lists it: 10 to 13 digits, 9 for an ISBN-10 whose leading 0 Libro.fm's
- * numeric ISBN dropped, or an ISBN-10 ending in its X check digit.
+ * lists it: up to 13 digits (fewer than 10 for an ISBN-10 whose leading
+ * zeros Libro.fm's numeric ISBN dropped), or an ISBN-10 ending in its X
+ * check digit.
  *
  * @param id - The id.
  * @returns True for an ISBN the metadata lookup takes.
  */
 export function validIsbn(id) {
-    return /^[0-9]{9,13}$/.test(id) || /^[0-9]{9}[Xx]$/.test(id);
+    return /^[0-9]{1,13}$/.test(id) || /^[0-9]{9}[Xx]$/.test(id);
 }
 /**
  * Whether `sync_library` can take an ISBN: the app sends it as a number,
@@ -253,7 +254,7 @@ export function validIsbn(id) {
  * @returns True for an all-digit ISBN.
  */
 export function syncableIsbn(id) {
-    return /^[0-9]{9,13}$/.test(id);
+    return /^[0-9]{1,13}$/.test(id);
 }
 /**
  * Reads a `sync_library` answer.
