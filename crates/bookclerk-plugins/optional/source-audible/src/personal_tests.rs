@@ -1026,3 +1026,34 @@ async fn a_cleared_sub_rating_audible_holds_is_refused() {
         ]
     );
 }
+
+/// Checks that positions are read at most 25 ASINs a request, as Audible
+/// allows, and merged across requests.
+#[tokio::test]
+async fn positions_are_read_twenty_five_titles_at_a_time() {
+    let server = MockServer::start().await;
+    let asins: Vec<String> = (0..30).map(|n| format!("B0CHUNK{n:03}")).collect();
+    for chunk in asins.chunks(25) {
+        let annots: Vec<serde_json::Value> = chunk
+            .iter()
+            .map(|asin| {
+                json!({"asin": asin, "last_position_heard": {
+                    "position_ms": 1000, "status": "Exists",
+                    "last_updated": "2026-12-17 04:00:36.246"}})
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/1.0/annotations/lastpositions"))
+            .and(query_param("asins", chunk.join(",")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "asin_last_position_heard_annots": annots
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let client = client_for_server(&server);
+    let positions = read_positions(&client, "us", &asins).await.unwrap();
+    assert_eq!(positions.len(), 30);
+    assert_eq!(positions["B0CHUNK029"].0, 1000);
+}

@@ -63,7 +63,7 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
 
 | Field | Read | Write |
 | --- | --- | --- |
-| Position | `GET annotations/lastpositions?asins=…`, with the runtime from `GET catalog/products` | `PUT lastpositions/{asin}` with the recording's ACR (below) |
+| Position | `GET annotations/lastpositions?asins=…` (at most 25 ASINs a request, Audible's limit), with the runtime from `GET catalog/products` | `PUT lastpositions/{asin}` with the recording's ACR (below) |
 | Finished | `GET stats/status/finished` (listed once per account and reused across batches for 2 minutes, or until a finished write) | `PUT stats/events` (`ManualMarkAsFinished` / `ManualMarkAsUnfinished`) |
 | Ratings, review | `GET library/reviews/{asin}`, four at a time | `PUT catalog/review` |
 

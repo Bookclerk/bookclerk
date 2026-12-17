@@ -62,6 +62,11 @@ pub fn writes() -> PersonalFields {
 /// `maxPersonalStateBatch` titles, one request each.
 const REVIEW_LOOKUPS_IN_FLIGHT: usize = 4;
 
+/// Most ASINs one `annotations/lastpositions` request may name; Audible
+/// answers 400 ("No more than 25 asins allowed in request at once") past
+/// it.
+const MAX_POSITION_ASINS: usize = 25;
+
 /// Most pages of finished marks one listing follows.
 const MAX_FINISHED_PAGES: usize = 200;
 
@@ -169,19 +174,24 @@ async fn read_positions(
     marketplace: &str,
     asins: &[String],
 ) -> Result<HashMap<String, (u64, u64)>, PluginError> {
-    let request = client
-        .request(Method::GET, "/1.0/annotations/lastpositions")
-        .country_code(marketplace)
-        .query("asins", asins.join(","));
-    let body = send_for_body(request, "the last positions", false)
-        .await?
-        .unwrap_or_default();
-    let positions =
-        parse_last_positions(&body).map_err(|e| PluginError::internal(e.to_string()))?;
-    Ok(positions
-        .into_iter()
-        .map(|p| (p.asin, (p.position_ms, p.changed_at_ms)))
-        .collect())
+    let mut out = HashMap::new();
+    for chunk in asins.chunks(MAX_POSITION_ASINS) {
+        let request = client
+            .request(Method::GET, "/1.0/annotations/lastpositions")
+            .country_code(marketplace)
+            .query("asins", chunk.join(","));
+        let body = send_for_body(request, "the last positions", false)
+            .await?
+            .unwrap_or_default();
+        let positions =
+            parse_last_positions(&body).map_err(|e| PluginError::internal(e.to_string()))?;
+        out.extend(
+            positions
+                .into_iter()
+                .map(|p| (p.asin, (p.position_ms, p.changed_at_ms))),
+        );
+    }
+    Ok(out)
 }
 
 /// The runtime in milliseconds Audible's catalog gives each of `asins`
