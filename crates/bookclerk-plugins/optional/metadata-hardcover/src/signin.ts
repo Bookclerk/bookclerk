@@ -18,10 +18,19 @@ export const ISSUER = "https://api.hardcover.app";
 export const TOKEN_URL = "https://api.hardcover.app/oauth2/token";
 
 /**
- * Scopes a lookup account asks for: the catalog, who the account is, and a
- * refresh token so the link outlives the week an access token lasts.
+ * Scopes a linked account asks for: the catalog, who the account is, the
+ * account's own shelves, ratings and reviews (read and written by store
+ * sync), and a refresh token so the link outlives the week an access token
+ * lasts. Every scope here must be one the sign-in relay allows.
  */
-export const SCOPES: readonly string[] = ["read:catalog", "read:me", "offline_access"];
+export const SCOPES: readonly string[] = [
+  "read:catalog",
+  "read:me",
+  "read:library",
+  "write:library",
+  "write:reviews",
+  "offline_access",
+];
 
 /** Path, under the host's sign-in route, the relay sends the browser back to. */
 export const CALLBACK_SEGMENT = "/callback";

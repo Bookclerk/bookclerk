@@ -657,6 +657,9 @@ async fn the_detail_carries_the_callers_state_and_every_holder() {
         rating_performance: None,
         rating_story: None,
         tags: None,
+        reading_status: Some(bookclerk_library::ReadingShelf::Read),
+        started_on: None,
+        finished_on: Some("2026-02-03".into()),
         updated_at: Utc::now(),
     };
     let json = serde_json::to_value(detail_json(
@@ -933,9 +936,6 @@ fn tags_collapse_whitespace_and_clear_when_empty() {
     );
     assert!(tags_edit(Some(Some("bad\u{7}tag".into()))).is_err());
     assert!(tags_edit(Some(Some("y".repeat(1025)))).is_err());
-    assert_eq!(rating_edit("r", None).expect("keep"), FieldEdit::Keep);
-    assert!(rating_edit("r", Some(Some(f64::NAN))).is_err());
-    assert!(rating_edit("r", Some(Some(-0.5))).is_err());
 }
 
 #[test]
@@ -945,6 +945,8 @@ fn every_identifier_scheme_has_its_wire_name() {
         (IdentifierScheme::Asin, "asin"),
         (IdentifierScheme::OpenLibraryEdition, "openlibrary_edition"),
         (IdentifierScheme::OpenLibraryWork, "openlibrary_work"),
+        (IdentifierScheme::HardcoverBook, "hardcover_book"),
+        (IdentifierScheme::HardcoverEdition, "hardcover_edition"),
     ] {
         let json = serde_json::to_value(EditionIdentifierJson::from(EditionIdentifier {
             scheme,

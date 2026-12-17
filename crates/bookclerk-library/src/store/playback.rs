@@ -525,9 +525,11 @@ pub(crate) fn bookmark_delete_statements(user_id: i64, id: &str) -> Vec<TypedDbS
     ]
 }
 
-/// The two statements that set a work's finished flag for one person,
-/// keeping their ratings and tags: `UPDATE`, then `INSERT OR IGNORE`
-/// guarded on the work existing.
+/// The two statements that set a work's finished flag for one person and
+/// put it on the read shelf, as finishing it in the editor does, keeping
+/// their ratings and tags: `UPDATE`, then `INSERT OR IGNORE` guarded on
+/// the work existing. The shelf's change time moves only when the shelf
+/// does.
 ///
 /// Both run only when the same batch finished the edition: its progress
 /// update stamped `finished_at` with the batch's timestamp
@@ -554,8 +556,12 @@ fn work_finished(
             batch::text(now),
         ]
     };
+    let read = crate::models::ReadingShelf::Read.as_str();
     let mut update = vec![
         batch::text(now),
+        batch::text(read),
+        batch::text(now),
+        batch::text(read),
         batch::text(now),
         batch::int(user_id),
         batch::text(work_id),
@@ -565,6 +571,8 @@ fn work_finished(
         batch::int(user_id),
         batch::text(work_id),
         batch::text(now),
+        batch::text(read),
+        batch::text(now),
         batch::text(now),
         batch::text(work_id),
     ];
@@ -573,6 +581,8 @@ fn work_finished(
         batch::exec(
             &format!(
                 "UPDATE user_title_state SET is_finished = 1, finished_changed_at = ?, \
+                 reading_status_changed_at = CASE WHEN reading_status = ? \
+                 THEN reading_status_changed_at ELSE ? END, reading_status = ?, \
                  updated_at = ? WHERE user_id = ? AND work_id = ? AND {FINISHED_HERE}"
             ),
             update,
@@ -580,8 +590,9 @@ fn work_finished(
         batch::exec(
             &format!(
                 "INSERT OR IGNORE INTO user_title_state \
-                 (user_id, work_id, is_finished, finished_changed_at, updated_at) \
-                 SELECT ?, ?, 1, ?, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
+                 (user_id, work_id, is_finished, finished_changed_at, reading_status, \
+                 reading_status_changed_at, updated_at) \
+                 SELECT ?, ?, 1, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM works WHERE id = ?) \
                  AND {FINISHED_HERE}"
             ),
             insert,

@@ -68,6 +68,22 @@ analogue). Each value is a capability the host calls over RPC; triggers on
 the default entrypoint (`event`, `job`) are declared separately.
 """
 
+PersonalMatch = Literal["products", "identifiers"]
+"""How `readPersonalState` and `writePersonalState` name titles."""
+
+RatingScaleKind = Literal["wholeStars", "halfStars", "points", "thumbs"]
+"""What kind of scale a store rates titles on."""
+
+ReadingStatus = Literal[
+    "unknown",
+    "none",
+    "wantToRead",
+    "reading",
+    "read",
+    "didNotFinish",
+]
+"""Where the account holder is with a title on a store that tracks reading."""
+
 PortalAuthMode = Literal["unspecified", "password", "oauth", "none"]
 """Portal Accounts connect mode for storefronts."""
 
@@ -102,7 +118,14 @@ Whether the host acquires an edition depends on the storefront's
 alone. `unspecified` is refused.
 """
 
-IdentifierScheme = Literal["isbn", "asin", "openLibraryEdition", "openLibraryWork"]
+IdentifierScheme = Literal[
+    "isbn",
+    "asin",
+    "openLibraryEdition",
+    "openLibraryWork",
+    "hardcoverBook",
+    "hardcoverEdition",
+]
 """Scheme of an external identifier. The scheme fixes whether the id names a
 work or an edition, and whether it is strong (unique) or weak (shared).
 """
@@ -4106,6 +4129,13 @@ class CatalogCapabilities(TypedDict):
             All false (the default) means the host never asks.
         personalWrites: The parts of a patron's own state `writePersonalState` saves on
             the store. All false (the default) means the host never sends changes.
+        personalMatch: How the host names the titles it asks about: by the product ids
+            the account's scan listed (the default), or, for a store that keeps a
+            patron's shelves without selling them, by the identifiers of the patron's
+            titles in the library (`ReadPersonalStateParams.titles`).
+        ratingScale: The scale the store rates on. The host keeps a patron's own rating
+            in half stars and converts at the boundary (`docs/adr/store-personal-
+            state.md`). The default is whole stars.
     """
 
     detailByIsbn: bool
@@ -4119,6 +4149,46 @@ class CatalogCapabilities(TypedDict):
     feeds: bool
     personalReads: PersonalFields
     personalWrites: PersonalFields
+    personalMatch: PersonalMatch
+    ratingScale: RatingScale
+
+
+class RatingScale(TypedDict):
+    """The scale a store rates titles on.
+
+    Attributes:
+        kind: The kind of scale.
+        steps: The scale's top step for `points` (2 to 100) and `thumbs` (2 or 3);
+            ignored for stars.
+        dimensions: True when the store rates the performance and the story apart from
+            the overall rating (`PersonalStateEntry.ratingPerformance` and
+            `ratingStory`, whole stars; Audible). Only a `wholeStars` scale may declare
+            it. False (the default) means the store keeps one overall rating, and the
+            host keeps Bookclerk's performance and story ratings whatever the store
+            answers.
+    """
+
+    kind: RatingScaleKind
+    steps: int
+    dimensions: bool
+
+
+class PersonalTitleRef(TypedDict):
+    """One title the host asks a store about by its identifiers
+    (`PersonalMatch.identifiers`).
+
+    Attributes:
+        productId: The host's key for the title (its work id); entries answer with it as
+            `PersonalStateEntry.productId`.
+        identifiers: The title's identifiers in the library (ISBN, ASIN, the store's own
+            schemes); at most `maxPersonalTitleIdentifiers`.
+        storeRef: The store's own reference for the title, as an earlier entry's
+            `storeRef` gave it; empty before the store first matched it.
+    """
+
+    productId: str
+    identifiers: list[Identifier]
+    storeRef: str
 
 
 class Brand(TypedDict):
@@ -9418,12 +9488,16 @@ class PersonalFields(TypedDict):
         finished: Finished flag.
         ratings: Overall, performance and story star ratings.
         review: Review title and text.
+        readingStatus: Reading status (want to read, reading, read, did not finish).
+        readingDates: The dates the account holder started and finished the title.
     """
 
     position: bool
     finished: bool
     ratings: bool
     review: bool
+    readingStatus: bool
+    readingDates: bool
 
 
 class ReadPersonalStateParams(TypedDict):
@@ -9441,6 +9515,9 @@ class ReadPersonalStateParams(TypedDict):
         cursor: Opaque position from the previous reply's `nextCursor`; empty on the
             first page. At most `maxScanCursorBytes`.
         fields: The fields the host wants; the guest may leave the rest unknown.
+        titles: For a store matched by identifiers (`PersonalMatch.identifiers`): the
+            titles in `productIds`, in the same order, with their identifiers. Empty for
+            a store matched by product id.
     """
 
     accountId: str
@@ -9449,6 +9526,7 @@ class ReadPersonalStateParams(TypedDict):
     syncToken: str
     cursor: str
     fields: PersonalFields
+    titles: list[PersonalTitleRef]
 
 
 class PersonalStateEntry(TypedDict):
@@ -9485,6 +9563,23 @@ class PersonalStateEntry(TypedDict):
             Omitted when absent (wire zero value).
         reviewChangedAtUnixMs: When the review last changed. Omitted when absent (wire
             zero value).
+        ratingSteps: Overall rating in the store's declared `RatingScale` steps, for a
+            store whose scale is not whole stars (those use `ratingOverall`); 0 means
+            unrated. Shares `ratingsChangedAtUnixMs`. Omitted when absent (wire zero
+            value).
+        readingStatus: Reading status.
+        readingStatusChangedAtUnixMs: When the reading status last changed. Omitted when
+            absent (wire zero value).
+        startedOn: The day the account holder started the title, `YYYY-MM-DD`; absent
+            when not set. Omitted when absent (wire zero value).
+        finishedOn: The day the account holder finished the title, `YYYY-MM-DD`; absent
+            when not set. Omitted when absent (wire zero value).
+        readingDatesChangedAtUnixMs: When either date last changed. Omitted when absent
+            (wire zero value).
+        storeRef: The store's own reference for the title (for example its book id), for
+            a store matched by identifiers: the host sends it back in
+            `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`. Omitted
+            when absent (wire zero value).
     """
 
     productId: str
@@ -9500,6 +9595,13 @@ class PersonalStateEntry(TypedDict):
     reviewTitle: NotRequired[str]
     reviewText: NotRequired[str]
     reviewChangedAtUnixMs: NotRequired[int]
+    ratingSteps: NotRequired[int]
+    readingStatus: ReadingStatus
+    readingStatusChangedAtUnixMs: NotRequired[int]
+    startedOn: NotRequired[str]
+    finishedOn: NotRequired[str]
+    readingDatesChangedAtUnixMs: NotRequired[int]
+    storeRef: NotRequired[str]
 
 
 class ReadPersonalStateResult(TypedDict):
@@ -11640,6 +11742,9 @@ __all__ = [
     "SettingGrantState",
     "PluginErrorCode",
     "Entrypoint",
+    "PersonalMatch",
+    "RatingScaleKind",
+    "ReadingStatus",
     "PortalAuthMode",
     "CliArgKind",
     "WorkKind",
@@ -11864,6 +11969,8 @@ __all__ = [
     "EventConsumerSpec",
     "PluginCapabilities",
     "CatalogCapabilities",
+    "RatingScale",
+    "PersonalTitleRef",
     "Brand",
     "ConfigOption",
     "ConfigOptionValue",

@@ -9,8 +9,8 @@
 //! See `docs/adr/store-personal-state.md`.
 
 use crate::{
-    PersonalStateEntry, PluginError, ReadPersonalStateResult, WritePersonalStateResult,
-    MAX_REFRESHED_CREDENTIAL_BYTES, MAX_SCAN_CURSOR_BYTES,
+    PersonalFields, PersonalStateEntry, PluginError, ReadPersonalStateResult,
+    WritePersonalStateResult, MAX_REFRESHED_CREDENTIAL_BYTES, MAX_SCAN_CURSOR_BYTES,
 };
 
 /// Most product ids in one call, changes in one write, and entries or
@@ -32,6 +32,76 @@ pub const MAX_PERSONAL_OUTCOME_TEXT_BYTES: usize = 1024;
 /// Highest star rating a store may report or receive.
 pub const MAX_STAR_RATING: u32 = 5;
 
+/// Highest `ratingSteps` a store may report: the top of the largest scale
+/// (`points` out of 100).
+pub const MAX_RATING_STEPS: u32 = 100;
+
+/// Most identifiers on one title the host asks about by identifiers.
+pub const MAX_PERSONAL_TITLE_IDENTIFIERS: usize =
+    crate::plugin_capnp::MAX_PERSONAL_TITLE_IDENTIFIERS as usize;
+
+/// Longest store reference for a title in bytes.
+pub const MAX_PERSONAL_STORE_REF_BYTES: usize =
+    crate::plugin_capnp::MAX_PERSONAL_STORE_REF_BYTES as usize;
+
+/// Whether `fields` names any part of a patron's state.
+///
+/// # Arguments
+///
+/// * `fields` - The fields a capability or call covers.
+///
+/// # Returns
+///
+/// `true` when at least one field is set.
+#[must_use]
+pub fn any_personal_field(fields: &PersonalFields) -> bool {
+    fields.position
+        || fields.finished
+        || fields.ratings
+        || fields.review
+        || fields.reading_status
+        || fields.reading_dates
+}
+
+/// Whether `day` is a calendar date written `YYYY-MM-DD` (years 1000 to
+/// 9999), the form `startedOn` and `finishedOn` carry.
+///
+/// # Arguments
+///
+/// * `day` - The date the guest sent.
+///
+/// # Returns
+///
+/// `true` when the date exists in the proleptic Gregorian calendar.
+#[must_use]
+pub fn is_valid_reading_day(day: &str) -> bool {
+    let bytes = day.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let number = |range: std::ops::Range<usize>| -> Option<u32> {
+        let part = day.get(range)?;
+        if !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let (Some(year), Some(month), Some(date)) = (number(0..4), number(5..7), number(8..10)) else {
+        return false;
+    };
+    if year < 1000 || !(1..=12).contains(&month) || date == 0 {
+        return false;
+    }
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    date <= days
+}
+
 /// Longest position or runtime a store may report, in milliseconds
 /// (1,000 hours; the longest audiobooks run about 150).
 pub const MAX_PERSONAL_TIMELINE_MS: u64 = 1_000 * 60 * 60 * 1_000;
@@ -43,8 +113,14 @@ pub enum PersonalStateField {
     ProductId,
     /// `positionMs` or `runtimeMs` was over [`MAX_PERSONAL_TIMELINE_MS`].
     Timeline,
-    /// A rating was over [`MAX_STAR_RATING`].
+    /// A star rating was over [`MAX_STAR_RATING`], or `ratingSteps` over
+    /// [`MAX_RATING_STEPS`].
     Rating,
+    /// `startedOn` or `finishedOn` was not a `YYYY-MM-DD` calendar date.
+    ReadingDate,
+    /// `storeRef` was over [`MAX_PERSONAL_STORE_REF_BYTES`] or held a
+    /// control character.
+    StoreRef,
     /// `reviewTitle` was over [`MAX_REVIEW_TITLE_BYTES`] or held a control
     /// character.
     ReviewTitle,
@@ -61,6 +137,8 @@ impl PersonalStateField {
             Self::ProductId => "productId",
             Self::Timeline => "positionMs/runtimeMs",
             Self::Rating => "rating",
+            Self::ReadingDate => "startedOn/finishedOn",
+            Self::StoreRef => "storeRef",
             Self::ReviewTitle => "reviewTitle",
             Self::ReviewText => "reviewText",
         }
@@ -196,6 +274,26 @@ fn entry_fault(entry: &PersonalStateEntry) -> Option<PersonalStateField> {
     .any(|stars| stars > MAX_STAR_RATING)
     {
         return Some(PersonalStateField::Rating);
+    }
+    if entry
+        .rating_steps
+        .is_some_and(|steps| steps > MAX_RATING_STEPS)
+    {
+        return Some(PersonalStateField::Rating);
+    }
+    if [entry.started_on.as_deref(), entry.finished_on.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|day| !is_valid_reading_day(day))
+    {
+        return Some(PersonalStateField::ReadingDate);
+    }
+    if entry
+        .store_ref
+        .as_deref()
+        .is_some_and(|r| r.len() > MAX_PERSONAL_STORE_REF_BYTES || r.chars().any(char::is_control))
+    {
+        return Some(PersonalStateField::StoreRef);
     }
     if entry
         .review_title
@@ -485,6 +583,60 @@ mod tests {
             decode_read_personal_state_bytes(&bytes).expect("decode"),
             reply
         );
+    }
+
+    /// Reading dates, rating steps and store references have bounds of
+    /// their own.
+    #[test]
+    fn reading_fields_are_bounded() {
+        let asked = vec!["B0A".to_owned()];
+        let mut ok = entry("B0A");
+        ok.rating_steps = Some(9);
+        ok.reading_status = crate::ReadingStatus::Read;
+        ok.started_on = Some("2024-02-29".into());
+        ok.finished_on = Some("2024-03-01".into());
+        ok.store_ref = Some("12345".into());
+        assert_eq!(
+            validate_read_personal_state(&read(vec![ok.clone()]), &asked, ""),
+            Ok(())
+        );
+        let fault = |e: PersonalStateEntry| match validate_read_personal_state(
+            &read(vec![e]),
+            &asked,
+            "",
+        ) {
+            Err(PersonalStateReplyError::Entry { field, .. }) => Some(field),
+            _ => None,
+        };
+        let mut steps = ok.clone();
+        steps.rating_steps = Some(MAX_RATING_STEPS + 1);
+        assert_eq!(fault(steps), Some(PersonalStateField::Rating));
+        for day in [
+            "2023-02-29",
+            "2024-13-01",
+            "2024-1-01",
+            "0999-01-01",
+            "2024-04-31",
+            "２０２４-01-01",
+        ] {
+            let mut bad = ok.clone();
+            bad.finished_on = Some(day.into());
+            assert_eq!(fault(bad), Some(PersonalStateField::ReadingDate), "{day}");
+        }
+        let mut long_ref = ok.clone();
+        long_ref.store_ref = Some("9".repeat(MAX_PERSONAL_STORE_REF_BYTES + 1));
+        assert_eq!(fault(long_ref), Some(PersonalStateField::StoreRef));
+        let mut control_ref = ok;
+        control_ref.store_ref = Some("1\n2".into());
+        assert_eq!(fault(control_ref), Some(PersonalStateField::StoreRef));
+        assert!(is_valid_reading_day("2000-02-29"));
+        assert!(!is_valid_reading_day("1900-02-29"));
+        assert!(!is_valid_reading_day("2024-01-00"));
+        assert!(any_personal_field(&PersonalFields {
+            reading_dates: true,
+            ..PersonalFields::default()
+        }));
+        assert!(!any_personal_field(&PersonalFields::default()));
     }
 
     /// Each read rule refuses the reply that breaks it, naming the item.

@@ -4,7 +4,9 @@
   host's merge, storage, triggers, web API, CLI and app. The Audible
   storefront reads and writes all four fields, and reports the brand
   audio it trims so positions shift between a trimmed copy and the
-  store.
+  store. Amended 2026-12-16 with rating scales, reading status and
+  dates, and stores matched by identifiers (decisions 9 to 11); the
+  Hardcover plugin is the first store matched by identifiers.
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),
@@ -39,8 +41,9 @@ Constraints:
    sync token, and `writePersonalState` sends changes and answers one
    outcome per change (applied, refused, or failed and retried later).
    `CatalogCapabilities.personalReads` and `personalWrites` declare which
-   fields (position, finished, ratings, review) the store reads and
-   writes. A store that declares none is never asked.
+   fields (position, finished, ratings, review, reading status, reading
+   dates) the store reads and writes. A store that declares none is never
+   asked.
 2. **The host validates every reply** with a sans-IO check
    (`bookclerk_plugin_abi::personal_state`) and fuzzes it
    (`personal_state_reply`): bounded batches, product ids asked for and
@@ -106,6 +109,71 @@ Constraints:
    set-personal-sync`); a switched-off account is neither read nor
    written.
 
+9. **Ratings are half stars here and converted per store.** Bookclerk
+   keeps a patron's ratings in half stars, 0.5 to 5. A store declares its
+   scale in `CatalogCapabilities.ratingScale`: whole stars (the default),
+   half stars, points out of a top step (2 to 100), or thumbs with two or
+   three states. A whole-star store that also rates narration and story
+   apart (Audible) declares `dimensions` and uses the overall, narration
+   and story ratings; every other store rates overall only, in
+   `PersonalStateEntry.ratingSteps`, and Bookclerk keeps its own
+   narration and story ratings. On the way out:
+
+   | Scale | Bookclerk's rating becomes |
+   | --- | --- |
+   | Whole stars | Stars rounded half up (3.5 is 4) |
+   | Half stars | The same |
+   | Points | Scaled linearly, at least 1 |
+   | Three thumbs | Up from 4 stars, down at 2 or less, neutral between |
+   | Two thumbs | Up from 4 stars, down at 2 or less, no rating between |
+
+   On the way in, a thumb up reads as 4 stars, neutral as 3 and down as
+   2; points scale to the nearest half star. The merge compares ratings
+   on the store's scale and the baseline keeps the step sent, so a store
+   value replaces the patron's only when it falls in a different step: a
+   3.5 sent to a whole-star store comes back as 4 and changes nothing
+   here. A pull from a store with no narration or story rating keeps
+   Bookclerk's.
+10. **Reading status and dates are fields of their own.** A patron's shelf
+    (want to read, reading, read, did not finish, or none) and the days
+    they started and finished a title live in `user_title_state` with
+    their own change times, and merge like the other fields. Marking a
+    work finished without a shelf puts it on read and unfinishing takes it
+    off read; putting it on read marks it finished and any other shelf, or
+    none, unfinished. Finishing a recording in the player puts the work
+    on read as well. A shelf pulled from a store moves the finished flag the
+    same way, unless the store's own finished mark was merged in that run,
+    and a finished mark pulled from a store that keeps no shelves (such as
+    Audible) moves the shelf: finished goes on read, unfinished comes off
+    read.
+    A store that writes shelves but keeps no finished mark gets a finished
+    work without a shelf as read.
+11. **Stores matched by identifiers.** A reading tracker such as
+    Hardcover keeps a patron's shelves without selling them, so its
+    accounts hold no titles. It declares
+    `CatalogCapabilities.personalMatch = identifiers`: the host then asks
+    about every work the patron has state for or holds through a linked
+    account, keyed by work id, with the work's and its editions'
+    identifiers (`ReadPersonalStateParams.titles`, the store's own
+    schemes first, at most 16). The store answers every title it placed
+    with its own reference (`storeRef`), even one the patron has not
+    shelved; the baseline keeps it and the next read and every write
+    send it back. The host writes only titles the store has placed, and the
+    store answers one title per book of its own, so two works sharing an
+    ISBN never share a shelf. The host holds it to that across the whole
+    sync, not one read batch: a reference goes to the title whose baseline
+    holds it, else to the first title the store gave it to, and every
+    other title reads nothing for it and forgets it. Such a store may keep ratings, a review and
+    dates only for a shelved title: when a push shelves a title the store
+    reported unshelved, the host sends Bookclerk's values with it, since
+    the store dropped them with the shelf; one that has no shelf to put a
+    rating on refuses it. A store that keeps no review headline answers
+    the text alone, and the same text as the agreed review keeps the
+    headline it was sent with. Such
+    an account syncs after its scans, which list nothing, and for one
+    work after the patron edits it (`personal_sync_accounts_for` includes
+    every account syncing for the patron).
+
 ## Consequences
 
 - A store plugin adds this by implementing two methods; the merge,
@@ -120,3 +188,12 @@ Constraints:
   id for now; the token is stored for when it reads deltas.
 - A store that cannot clear a rating keeps its rating when the patron
   clears one in Bookclerk; the next pull brings it back.
+- Reading status and dates do not cross linked libraries yet; person
+  state carries the finished flag and ratings only.
+- A title on a reading tracker's shelf that is not in the library does
+  not come in (for example to the wishlist); only titles the host asks
+  about sync.
+- A store with one change time per title (Hardcover dates a whole row)
+  reports it for every field, so when both sides changed different
+  fields the store's newer row wins only for the fields it changed since
+  the baseline.

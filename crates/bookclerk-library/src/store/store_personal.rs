@@ -11,8 +11,10 @@ use std::collections::{BTreeMap, HashMap};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, Value};
 
 use super::personal_merge::{
-    CopyTimelineCut, LocalPersonal, Observed, PersonalBaseline, PersonalPull, Ratings, Review,
+    CopyTimelineCut, LocalPersonal, Observed, PersonalBaseline, PersonalPull, Ratings,
+    ReadingDates, Review,
 };
+use crate::models::ReadingShelf;
 use bookclerk_node_proto::PersonKind;
 
 use super::person_records::person_change;
@@ -25,8 +27,8 @@ use super::user_title_state::{
 use super::write_batches::WriteBatches;
 use super::{now_str, parse_dt, LibraryStore};
 use crate::entities::{
-    edition_timeline_cuts, playback_progress, store_personal_baseline, store_personal_sync,
-    user_reviews, user_title_state,
+    edition_identifiers, edition_timeline_cuts, editions, expressions, playback_progress,
+    store_personal_baseline, store_personal_sync, user_reviews, user_title_state, work_identifiers,
 };
 use crate::error::{LibraryError, Result};
 use crate::store_support::batch;
@@ -78,12 +80,18 @@ pub struct PersonalSyncStatus {
 /// One title a store account holds, with its patron's state here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersonalTitle {
-    /// The store's product id.
+    /// The store's product id; for a store matched by identifiers, the
+    /// work id.
     pub product_id: String,
-    /// The edition the listing is.
+    /// The edition the listing is; for a store matched by identifiers, the
+    /// edition the patron last played, or else the work's first.
     pub edition_id: String,
     /// The edition's work.
     pub work_id: String,
+    /// The work's identifiers, for a store matched by identifiers (empty
+    /// otherwise): its own, then its editions', the store's own schemes
+    /// first, at most [`bookclerk_plugin_abi::MAX_PERSONAL_TITLE_IDENTIFIERS`].
+    pub identifiers: Vec<bookclerk_plugin_abi::Identifier>,
     /// The patron's state here.
     pub local: LocalPersonal,
     /// What both sides last agreed on, before the first sync `None`.
@@ -116,13 +124,17 @@ pub struct PulledFields {
     pub ratings: bool,
     /// The review.
     pub review: bool,
+    /// The reading status.
+    pub status: bool,
+    /// The reading dates.
+    pub dates: bool,
 }
 
 impl PulledFields {
     /// True when at least one field was written.
     #[must_use]
     pub fn any(self) -> bool {
-        self.position || self.finished || self.ratings || self.review
+        self.position || self.finished || self.ratings || self.review || self.status || self.dates
     }
 }
 
@@ -524,6 +536,338 @@ impl LibraryStore {
         let held = self
             .personal_sync_holdings(plugin_key, account_id, work_id)
             .await?;
+        self.personal_titles_for(plugin_key, account_id, user_id, held)
+            .await
+    }
+
+    /// The works `user_id` has state for (finished, ratings, tags, status,
+    /// a review, a listening position) or holds through a store account
+    /// linked to them, or only `work_id` when given, as titles for a store
+    /// matched by identifiers rather than product ids: the product id is
+    /// the work id, and each title carries the work's identifiers.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn personal_sync_patron_titles(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        user_id: i64,
+        work_id: Option<&str>,
+    ) -> Result<Vec<PersonalTitle>> {
+        let works = match work_id {
+            Some(work_id) => vec![work_id.to_owned()],
+            None => self.patron_works(user_id).await?,
+        };
+        let held = self.patron_editions(user_id, &works).await?;
+        let mut identifiers = self.patron_identifiers(&works).await?;
+        let mut titles = self
+            .personal_titles_for(plugin_key, account_id, user_id, held)
+            .await?;
+        for title in &mut titles {
+            title.identifiers = identifiers.remove(&title.work_id).unwrap_or_default();
+        }
+        Ok(titles)
+    }
+
+    /// Every work `user_id` has state for or holds through a linked store
+    /// account, in id order, read a page at a time.
+    async fn patron_works(&self, user_id: i64) -> Result<Vec<String>> {
+        let mut works: Vec<String> = Vec::new();
+        let mut after = String::new();
+        loop {
+            let rows = bookclerk_db_exec::query_canonical(
+                self.db(),
+                &format!(
+                    "WITH w AS (\
+                     SELECT work_id FROM user_title_state WHERE user_id = ? \
+                     UNION SELECT work_id FROM user_reviews WHERE user_id = ? \
+                     UNION SELECT x.work_id AS work_id FROM playback_progress g \
+                     JOIN editions e ON e.id = g.edition_id \
+                     JOIN expressions x ON x.id = e.expression_id WHERE g.user_id = ? \
+                     UNION SELECT x.work_id AS work_id FROM holdings h \
+                     JOIN store_listings l ON l.id = h.listing_id \
+                     JOIN editions e ON e.id = l.edition_id \
+                     JOIN expressions x ON x.id = e.expression_id \
+                     JOIN account_links a ON a.plugin_key = h.plugin_key \
+                     AND a.account_id = h.account_id \
+                     JOIN portal_identities p ON p.id = a.identity_id \
+                     WHERE h.holder_kind = 'account' AND p.user_id = ?) \
+                     SELECT work_id FROM w WHERE work_id > ? \
+                     ORDER BY work_id LIMIT {TITLES_PAGE}"
+                ),
+                [
+                    Value::from(user_id),
+                    Value::from(user_id),
+                    Value::from(user_id),
+                    Value::from(user_id),
+                    Value::from(after.as_str()),
+                ],
+            )
+            .await
+            .map_err(LibraryError::Orm)?;
+            let count = rows.len();
+            for row in rows {
+                let work_id: String = row.try_get("", "work_id").map_err(LibraryError::Orm)?;
+                after.clone_from(&work_id);
+                works.push(work_id);
+            }
+            if count < usize::try_from(TITLES_PAGE).unwrap_or(usize::MAX) {
+                break;
+            }
+        }
+        Ok(works)
+    }
+
+    /// Which title of a store account holds each of `refs`: the product id
+    /// whose baseline keeps that store reference.
+    ///
+    /// A sync of one work (after an edit or a play) sees only that work's
+    /// baseline, so before it lets the work take a reference the store
+    /// reported for it, it asks here whether another title of the account
+    /// already holds it. Reads the account's baselines a page at a time,
+    /// and only when `refs` is not empty.
+    ///
+    /// # Arguments
+    ///
+    /// * `plugin_key` - The store plugin.
+    /// * `account_id` - The store account.
+    /// * `refs` - The store references to look for.
+    ///
+    /// # Returns
+    ///
+    /// The holding product id of each reference some baseline keeps.
+    ///
+    /// # Errors
+    ///
+    /// Returns the database error.
+    pub async fn personal_store_ref_holders(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        refs: &std::collections::HashSet<String>,
+    ) -> Result<HashMap<String, String>> {
+        let mut holders: HashMap<String, String> = HashMap::new();
+        if refs.is_empty() {
+            return Ok(holders);
+        }
+        let mut after = String::new();
+        loop {
+            let rows = bookclerk_db_exec::query_canonical(
+                self.db(),
+                &format!(
+                    "SELECT product_id, state FROM store_personal_baseline \
+                     WHERE plugin_key = ? AND account_id = ? AND product_id > ? \
+                     ORDER BY product_id LIMIT {TITLES_PAGE}"
+                ),
+                [
+                    Value::from(plugin_key),
+                    Value::from(account_id),
+                    Value::from(after.as_str()),
+                ],
+            )
+            .await
+            .map_err(LibraryError::Orm)?;
+            let count = rows.len();
+            for row in rows {
+                let product_id: String =
+                    row.try_get("", "product_id").map_err(LibraryError::Orm)?;
+                let state: String = row.try_get("", "state").map_err(LibraryError::Orm)?;
+                after.clone_from(&product_id);
+                // An unreadable baseline holds nothing, as when a sync reads it.
+                let held = serde_json::from_str::<PersonalBaseline>(&state)
+                    .ok()
+                    .and_then(|b| b.store_ref)
+                    .filter(|r| refs.contains(r));
+                if let Some(store_ref) = held {
+                    holders.entry(store_ref).or_insert(product_id);
+                }
+            }
+            if count < usize::try_from(TITLES_PAGE).unwrap_or(usize::MAX) {
+                break;
+            }
+        }
+        Ok(holders)
+    }
+
+    /// One edition for each of `works` that has any: the one `user_id`
+    /// last played, or else the work's first by id. A work with no edition
+    /// is left out.
+    async fn patron_editions(&self, user_id: i64, works: &[String]) -> Result<Vec<HeldTitle>> {
+        let expressions: HashMap<String, String> =
+            super::library_model::find_chunked_by::<_, expressions::Entity, _>(
+                self,
+                works,
+                1,
+                |part| {
+                    expressions::Entity::find()
+                        .filter(expressions::Column::WorkId.is_in(part.iter().cloned()))
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.id, row.work_id))
+            .collect();
+        let expression_ids: Vec<String> = expressions.keys().cloned().collect();
+        let editions = super::library_model::find_chunked_by::<_, editions::Entity, _>(
+            self,
+            &expression_ids,
+            1,
+            |part| {
+                editions::Entity::find()
+                    .filter(editions::Column::ExpressionId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?;
+        let edition_ids: Vec<String> = editions.iter().map(|e| e.id.clone()).collect();
+        let played: HashMap<String, String> =
+            super::library_model::find_chunked_by::<_, playback_progress::Entity, _>(
+                self,
+                &edition_ids,
+                1,
+                |part| {
+                    playback_progress::Entity::find()
+                        .filter(playback_progress::Column::UserId.eq(user_id))
+                        .filter(playback_progress::Column::EditionId.is_in(part.iter().cloned()))
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.edition_id, row.updated_at))
+            .collect();
+        // Per work: (played at, not, edition id) — the latest play wins,
+        // then the lowest id.
+        let mut chosen: BTreeMap<String, (Option<String>, editions::Model)> = BTreeMap::new();
+        for edition in editions {
+            let Some(work_id) = expressions.get(&edition.expression_id) else {
+                continue;
+            };
+            let at = played.get(&edition.id).cloned();
+            let better = match chosen.get(work_id) {
+                None => true,
+                Some((best_at, best)) => match (&at, best_at) {
+                    (Some(a), Some(b)) => a > b || (a == b && edition.id < best.id),
+                    (Some(_), None) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => edition.id < best.id,
+                },
+            };
+            if better {
+                chosen.insert(work_id.clone(), (at, edition));
+            }
+        }
+        Ok(chosen
+            .into_iter()
+            .map(|(work_id, (_, edition))| HeldTitle {
+                product_id: work_id.clone(),
+                runtime_ms: edition
+                    .duration_minutes
+                    .and_then(|m| u64::try_from(m).ok())
+                    .and_then(|m| m.checked_mul(60_000))
+                    .filter(|ms| *ms > 0),
+                edition_id: edition.id,
+                work_id,
+            })
+            .collect())
+    }
+
+    /// The identifiers of each of `works`, by work: the work's own and its
+    /// editions', ordered by
+    /// [`identifier_rank`] and capped at
+    /// [`bookclerk_plugin_abi::MAX_PERSONAL_TITLE_IDENTIFIERS`].
+    async fn patron_identifiers(
+        &self,
+        works: &[String],
+    ) -> Result<HashMap<String, Vec<bookclerk_plugin_abi::Identifier>>> {
+        let mut by_work: HashMap<String, Vec<bookclerk_plugin_abi::Identifier>> = HashMap::new();
+        for row in super::library_model::find_chunked_by::<_, work_identifiers::Entity, _>(
+            self,
+            works,
+            1,
+            |part| {
+                work_identifiers::Entity::find()
+                    .filter(work_identifiers::Column::WorkId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        {
+            if let Some(identifier) = abi_identifier(&row.scheme, row.value, String::new()) {
+                by_work.entry(row.work_id).or_default().push(identifier);
+            }
+        }
+        // Every edition of the works, not only the chosen one: the store
+        // may know the work by any of them.
+        let expressions: HashMap<String, String> =
+            super::library_model::find_chunked_by::<_, expressions::Entity, _>(
+                self,
+                works,
+                1,
+                |part| {
+                    expressions::Entity::find()
+                        .filter(expressions::Column::WorkId.is_in(part.iter().cloned()))
+                },
+            )
+            .await?
+            .into_iter()
+            .map(|row| (row.id, row.work_id))
+            .collect();
+        let expression_ids: Vec<String> = expressions.keys().cloned().collect();
+        let edition_work: HashMap<String, String> =
+            super::library_model::find_chunked_by::<_, editions::Entity, _>(
+                self,
+                &expression_ids,
+                1,
+                |part| {
+                    editions::Entity::find()
+                        .filter(editions::Column::ExpressionId.is_in(part.iter().cloned()))
+                },
+            )
+            .await?
+            .into_iter()
+            .filter_map(|e| Some((e.id, expressions.get(&e.expression_id)?.clone())))
+            .collect();
+        let all_editions: Vec<String> = edition_work.keys().cloned().collect();
+        for row in super::library_model::find_chunked_by::<_, edition_identifiers::Entity, _>(
+            self,
+            &all_editions,
+            1,
+            |part| {
+                edition_identifiers::Entity::find()
+                    .filter(edition_identifiers::Column::EditionId.is_in(part.iter().cloned()))
+            },
+        )
+        .await?
+        {
+            let Some(work_id) = edition_work.get(&row.edition_id) else {
+                continue;
+            };
+            if let Some(identifier) = abi_identifier(&row.scheme, row.value, row.marketplace) {
+                by_work.entry(work_id.clone()).or_default().push(identifier);
+            }
+        }
+        for identifiers in by_work.values_mut() {
+            identifiers.sort_by(|a, b| {
+                identifier_rank(a.scheme)
+                    .cmp(&identifier_rank(b.scheme))
+                    .then_with(|| a.value.cmp(&b.value))
+                    .then_with(|| a.marketplace.cmp(&b.marketplace))
+            });
+            identifiers.dedup();
+            identifiers.truncate(bookclerk_plugin_abi::MAX_PERSONAL_TITLE_IDENTIFIERS);
+        }
+        Ok(by_work)
+    }
+
+    /// The titles `held` names, with `user_id`'s state here and the
+    /// account's baselines.
+    async fn personal_titles_for(
+        &self,
+        plugin_key: &str,
+        account_id: &str,
+        user_id: i64,
+        held: Vec<HeldTitle>,
+    ) -> Result<Vec<PersonalTitle>> {
         let product_ids: Vec<String> = held.iter().map(|h| h.product_id.clone()).collect();
         let editions: Vec<String> = held.iter().map(|h| h.edition_id.clone()).collect();
         let works: Vec<String> = {
@@ -628,6 +972,8 @@ impl LibraryStore {
                 };
                 let finished_at = field_at(|s| s.finished_changed_at.as_ref());
                 let ratings_at = field_at(|s| s.ratings_changed_at.as_ref());
+                let status_at = field_at(|s| s.reading_status_changed_at.as_ref());
+                let dates_at = field_at(|s| s.reading_dates_changed_at.as_ref());
                 // The copy's runtime: what a player reported for it, else
                 // the store's runtime less what the copy cut.
                 let cut = cuts.get(&h.edition_id).copied().unwrap_or_default();
@@ -657,9 +1003,9 @@ impl LibraryStore {
                     ratings: Observed {
                         value: state.and_then(|s| {
                             Ratings {
-                                overall: Ratings::stars(s.rating_overall),
-                                performance: Ratings::stars(s.rating_performance),
-                                story: Ratings::stars(s.rating_story),
+                                overall: Ratings::halves(s.rating_overall),
+                                performance: Ratings::halves(s.rating_performance),
+                                story: Ratings::halves(s.rating_story),
                             }
                             .into_value()
                         }),
@@ -674,6 +1020,22 @@ impl LibraryStore {
                             unix_ms(parse_dt(r.changed_at.as_ref().unwrap_or(&r.updated_at)))
                         }),
                     },
+                    status: Observed {
+                        value: state
+                            .and_then(|s| s.reading_status.as_deref())
+                            .and_then(ReadingShelf::parse),
+                        changed_at_ms: status_at,
+                    },
+                    dates: Observed {
+                        value: state.and_then(|s| {
+                            ReadingDates {
+                                started_on: s.started_on.clone(),
+                                finished_on: s.finished_on.clone(),
+                            }
+                            .into_value()
+                        }),
+                        changed_at_ms: dates_at,
+                    },
                     post_review: review.is_some_and(|r| r.post_to_store != 0),
                     runtime_ms,
                     cut,
@@ -684,6 +1046,7 @@ impl LibraryStore {
                     review: review.map(|r| r.updated_at.clone()),
                 };
                 PersonalTitle {
+                    identifiers: Vec::new(),
                     stamps,
                     baseline: baselines.get(&h.product_id).cloned(),
                     product_id: h.product_id,
@@ -823,9 +1186,17 @@ impl LibraryStore {
                 .await?
                 .is_some();
         }
-        if pull.finished.is_some() || pull.ratings.is_some() {
+        if pull.finished.is_some()
+            || pull.ratings.is_some()
+            || pull.status.is_some()
+            || pull.dates.is_some()
+        {
             let rating = |value: Option<u32>| match value {
-                Some(stars) => FieldEdit::Set(f64::from(stars)),
+                Some(halves) => FieldEdit::Set(Ratings::stars(halves)),
+                None => FieldEdit::Clear,
+            };
+            let text = |value: Option<String>| match value {
+                Some(v) => FieldEdit::Set(v),
                 None => FieldEdit::Clear,
             };
             let mut edit = UserStateEdit {
@@ -838,9 +1209,22 @@ impl LibraryStore {
                 edit.rating_performance = rating(ratings.performance);
                 edit.rating_story = rating(ratings.story);
             }
+            if let Some(status) = pull.status {
+                edit.reading_status = match status {
+                    Some(shelf) => FieldEdit::Set(shelf),
+                    None => FieldEdit::Clear,
+                };
+            }
+            if let Some(dates) = pull.dates.as_ref() {
+                let dates = dates.clone().unwrap_or_default();
+                edit.started_on = text(dates.started_on);
+                edit.finished_on = text(dates.finished_on);
+            }
             let now = now_str();
             let finished_at = store_time(pull.changed_at.finished, &now);
             let ratings_at = store_time(pull.changed_at.ratings, &now);
+            let status_at = store_time(pull.changed_at.status, &now);
+            let dates_at = store_time(pull.changed_at.dates, &now);
             let (mut statements, bump) = title_state_edit_statements_at(
                 user_id,
                 &title.work_id,
@@ -849,6 +1233,8 @@ impl LibraryStore {
                 Some(FieldTimes {
                     finished: &finished_at,
                     ratings: &ratings_at,
+                    status: &status_at,
+                    dates: &dates_at,
                 }),
             );
             statements.extend(person_change(
@@ -869,6 +1255,8 @@ impl LibraryStore {
             {
                 written.finished = pull.finished.is_some();
                 written.ratings = pull.ratings.is_some();
+                written.status = pull.status.is_some();
+                written.dates = pull.dates.is_some();
                 if let Some(bump) = bump {
                     self.record_browse_change(&reply, bump, &title.work_id);
                 }
@@ -1024,9 +1412,14 @@ impl LibraryStore {
         Ok(())
     }
 
-    /// The store accounts linked to `user_id` that hold `work_id`, as
-    /// `(plugin_key, account_id)`: the accounts a patron's change to the
-    /// work may sync to.
+    /// The store accounts a patron's change to `work_id` may sync to, as
+    /// `(plugin_key, account_id)`: those linked to `user_id` that hold the
+    /// work, those whose sync already runs for `user_id`, and every other
+    /// account linked to `user_id` whose sync is not switched off. The last
+    /// lets a store that holds no titles (a reading tracker matched by
+    /// identifiers) get its first change before any full sync has named
+    /// its patron; a store matched by product ids finds no titles there and
+    /// does nothing.
     ///
     /// # Errors
     ///
@@ -1046,8 +1439,21 @@ impl LibraryStore {
              JOIN account_links a ON a.plugin_key = h.plugin_key AND a.account_id = h.account_id \
              JOIN portal_identities p ON p.id = a.identity_id \
              WHERE h.holder_kind = 'account' AND x.work_id = ? AND p.user_id = ? \
-             ORDER BY h.plugin_key, h.account_id LIMIT 50",
-            [Value::from(work_id), Value::from(user_id)],
+             UNION SELECT s.plugin_key AS plugin_key, s.account_id AS account_id \
+             FROM store_personal_sync s WHERE s.user_id = ? AND s.enabled = 1 \
+             UNION SELECT a.plugin_key AS plugin_key, a.account_id AS account_id \
+             FROM account_links a \
+             JOIN portal_identities p ON p.id = a.identity_id \
+             LEFT JOIN store_personal_sync s \
+             ON s.plugin_key = a.plugin_key AND s.account_id = a.account_id \
+             WHERE p.user_id = ? AND (s.enabled IS NULL OR s.enabled = 1) \
+             ORDER BY plugin_key, account_id LIMIT 50",
+            [
+                Value::from(work_id),
+                Value::from(user_id),
+                Value::from(user_id),
+                Value::from(user_id),
+            ],
         )
         .await
         .map_err(LibraryError::Orm)?;
@@ -1267,6 +1673,44 @@ struct HeldTitle {
     work_id: String,
     /// The edition's catalog runtime, milliseconds.
     runtime_ms: Option<u64>,
+}
+
+/// An identifier row as the ABI's [`bookclerk_plugin_abi::Identifier`];
+/// `None` for a scheme this build does not know. An empty marketplace is
+/// none.
+fn abi_identifier(
+    scheme: &str,
+    value: String,
+    marketplace: String,
+) -> Option<bookclerk_plugin_abi::Identifier> {
+    use bookclerk_plugin_abi::IdentifierScheme as Abi;
+    use bookclerk_resolve::IdentifierScheme as Stored;
+    let scheme = match Stored::parse(scheme)? {
+        Stored::Isbn => Abi::Isbn,
+        Stored::Asin => Abi::Asin,
+        Stored::OpenLibraryEdition => Abi::OpenLibraryEdition,
+        Stored::OpenLibraryWork => Abi::OpenLibraryWork,
+        Stored::HardcoverBook => Abi::HardcoverBook,
+        Stored::HardcoverEdition => Abi::HardcoverEdition,
+    };
+    Some(bookclerk_plugin_abi::Identifier {
+        scheme,
+        value,
+        marketplace: (!marketplace.is_empty()).then_some(marketplace),
+    })
+}
+
+/// The order identifiers go to a store matched by them: the stores' own
+/// work and edition ids, then ISBNs, then the rest, so the cap keeps the
+/// ones a store matches best.
+fn identifier_rank(scheme: bookclerk_plugin_abi::IdentifierScheme) -> u8 {
+    use bookclerk_plugin_abi::IdentifierScheme as Abi;
+    match scheme {
+        Abi::HardcoverBook | Abi::OpenLibraryWork => 0,
+        Abi::HardcoverEdition | Abi::OpenLibraryEdition => 1,
+        Abi::Isbn => 2,
+        Abi::Asin => 3,
+    }
 }
 
 /// The cut an `edition_timeline_cuts` row records; a negative cell reads

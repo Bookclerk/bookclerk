@@ -615,8 +615,9 @@ fn fuzz_corpus_browse_revision_replays() {
 }
 
 /// The `personal_request` oracle, shared with the fuzz target: a review
-/// object or personal-sync body is accepted exactly when it has the
-/// documented shape and limits.
+/// object, a work-state edit's review, rating or reading fields, or a
+/// personal-sync body is accepted exactly when it has the documented shape
+/// and limits.
 #[path = "../../../fuzz/oracles/personal_request.rs"]
 mod personal_request_oracle;
 
@@ -626,7 +627,10 @@ mod personal_request_oracle;
 fn fuzz_corpus_personal_request_replays() {
     let (mut accepted, mut refused) = (0, 0);
     for path in corpus_files("personal_request") {
-        if personal_request_oracle::check(&std::fs::read(&path).expect("read")) {
+        let ok = personal_request_oracle::check(&std::fs::read(&path).expect("read"));
+        // A seed named for refusal is refused, and every other accepted.
+        assert_eq!(ok, !must_refuse(&path), "{}", path.display());
+        if ok {
             accepted += 1;
         } else {
             refused += 1;

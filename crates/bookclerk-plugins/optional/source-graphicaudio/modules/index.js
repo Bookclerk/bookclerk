@@ -127,8 +127,24 @@ export default class GraphicAudioPlugin extends BookclerkEntrypoint {
                 contributorListing: false,
                 relatedListing: true,
                 feeds: false,
-                personalReads: { position: false, finished: false, ratings: false, review: false },
-                personalWrites: { position: false, finished: false, ratings: false, review: false },
+                personalReads: {
+                    position: false,
+                    finished: false,
+                    ratings: false,
+                    review: false,
+                    readingStatus: false,
+                    readingDates: false,
+                },
+                personalWrites: {
+                    position: false,
+                    finished: false,
+                    ratings: false,
+                    review: false,
+                    readingStatus: false,
+                    readingDates: false,
+                },
+                personalMatch: "products",
+                ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
             },
         });
     }

@@ -1227,9 +1227,11 @@ fn record_names_card(record: &bookclerk_source::CatalogHit, query: &PurchaseHint
         bookclerk_source::records::IdentifierScheme::Asin => asin
             .as_deref()
             .is_some_and(|asin| id.value.trim().eq_ignore_ascii_case(asin)),
-        // A card names no Open Library id to compare.
+        // A card names no Open Library or Hardcover id to compare.
         bookclerk_source::records::IdentifierScheme::OpenLibraryEdition
-        | bookclerk_source::records::IdentifierScheme::OpenLibraryWork => false,
+        | bookclerk_source::records::IdentifierScheme::OpenLibraryWork
+        | bookclerk_source::records::IdentifierScheme::HardcoverBook
+        | bookclerk_source::records::IdentifierScheme::HardcoverEdition => false,
     })
 }
 

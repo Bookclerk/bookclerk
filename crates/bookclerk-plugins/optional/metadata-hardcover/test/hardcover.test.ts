@@ -124,6 +124,12 @@ test("text trims, repairs and caps strings", () => {
   assert.equal(text("a\uD800b"), "a�b");
   const long = "x".repeat(MAX_TEXT - 1) + "📚";
   assert.equal(text(long)?.length, MAX_TEXT - 1);
+  // The cap counts UTF-8 bytes and never splits a character.
+  const wide = "書".repeat(3000);
+  const capped = text(wide, 8192) ?? "";
+  assert.ok(new TextEncoder().encode(capped).byteLength <= 8192);
+  assert.equal(capped, "書".repeat(2730));
+  assert.equal(text("書".repeat(10), 30), "書".repeat(10));
 });
 
 test("creditRole maps Hardcover contributions", () => {

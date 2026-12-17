@@ -737,8 +737,58 @@ pub struct UserTitleState {
     pub rating_story: Option<f64>,
     /// The user's tags, as one serialized string, when any.
     pub tags: Option<String>,
+    /// Where the user is with the work; `None` when it is on no shelf.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading_status: Option<ReadingShelf>,
+    /// The day the user started the work, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_on: Option<String>,
+    /// The day the user finished the work, `YYYY-MM-DD`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_on: Option<String>,
     /// When the state was last written.
     pub updated_at: DateTime<Utc>,
+}
+
+/// Where a person is with a work (`user_title_state.reading_status`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadingShelf {
+    /// Wants to read it.
+    WantToRead,
+    /// Reading or listening now.
+    Reading,
+    /// Read it.
+    Read,
+    /// Stopped without finishing.
+    DidNotFinish,
+}
+
+impl ReadingShelf {
+    /// Every shelf, in the order a picker lists them.
+    pub const ALL: [Self; 4] = [
+        Self::WantToRead,
+        Self::Reading,
+        Self::Read,
+        Self::DidNotFinish,
+    ];
+
+    /// The stored text.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WantToRead => "want_to_read",
+            Self::Reading => "reading",
+            Self::Read => "read",
+            Self::DidNotFinish => "did_not_finish",
+        }
+    }
+
+    /// The shelf a stored text names; `None` for any other text.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|shelf| shelf.as_str() == text)
+    }
 }
 
 /// Listening progress snapshot from an external player (e.g. AudioBookshelf).

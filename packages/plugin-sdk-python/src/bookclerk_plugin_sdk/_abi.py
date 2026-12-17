@@ -50,6 +50,14 @@ MAX_REVIEW_TITLE_BYTES: int = 256
 MAX_REVIEW_TEXT_BYTES: int = 8192
 """Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`)."""
 
+MAX_PERSONAL_TITLE_IDENTIFIERS: int = 16
+"""Maximum identifiers on one `PersonalTitleRef`."""
+
+MAX_PERSONAL_STORE_REF_BYTES: int = 256
+"""Maximum bytes of a store's own reference for a title
+(`PersonalStateEntry.storeRef`, `PersonalTitleRef.storeRef`).
+"""
+
 MAX_REFRESHED_CREDENTIAL_BYTES: int = 65536
 """Maximum bytes of refreshed credentials a storefront hands back
 (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
@@ -604,6 +612,24 @@ the default entrypoint (`event`, `job`) are declared separately.
 Ordinal-ordered ``Entrypoint`` wire names (index = Cap'n Proto ordinal).
 """
 
+PERSONAL_MATCHS: tuple[str, ...] = ("products", "identifiers")
+"""How `readPersonalState` and `writePersonalState` name titles.
+
+Ordinal-ordered ``PersonalMatch`` wire names (index = Cap'n Proto ordinal).
+"""
+
+RATING_SCALE_KINDS: tuple[str, ...] = ("wholeStars", "halfStars", "points", "thumbs")
+"""What kind of scale a store rates titles on.
+
+Ordinal-ordered ``RatingScaleKind`` wire names (index = Cap'n Proto ordinal).
+"""
+
+READING_STATUSS: tuple[str, ...] = ("unknown", "none", "wantToRead", "reading", "read", "didNotFinish")
+"""Where the account holder is with a title on a store that tracks reading.
+
+Ordinal-ordered ``ReadingStatus`` wire names (index = Cap'n Proto ordinal).
+"""
+
 PORTAL_AUTH_MODES: tuple[str, ...] = ("unspecified", "password", "oauth", "none")
 """Portal Accounts connect mode for storefronts.
 
@@ -643,7 +669,7 @@ alone. `unspecified` is refused.
 Ordinal-ordered ``MediaKind`` wire names (index = Cap'n Proto ordinal).
 """
 
-IDENTIFIER_SCHEMES: tuple[str, ...] = ("isbn", "asin", "openLibraryEdition", "openLibraryWork")
+IDENTIFIER_SCHEMES: tuple[str, ...] = ("isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition")
 """Scheme of an external identifier. The scheme fixes whether the id names a
 work or an edition, and whether it is strong (unique) or weak (shared).
 
@@ -898,6 +924,8 @@ __all__ = [
     "MAX_PERSONAL_STATE_BATCH",
     "MAX_REVIEW_TITLE_BYTES",
     "MAX_REVIEW_TEXT_BYTES",
+    "MAX_PERSONAL_TITLE_IDENTIFIERS",
+    "MAX_PERSONAL_STORE_REF_BYTES",
     "MAX_REFRESHED_CREDENTIAL_BYTES",
     "MAX_EVENT_CURSOR_BYTES",
     "MAX_IDENTIFIER_BYTES",
@@ -1036,6 +1064,9 @@ __all__ = [
     "SETTING_GRANT_STATES",
     "PLUGIN_ERROR_CODES",
     "ENTRYPOINTS",
+    "PERSONAL_MATCHS",
+    "RATING_SCALE_KINDS",
+    "READING_STATUSS",
     "PORTAL_AUTH_MODES",
     "CLI_ARG_KINDS",
     "WORK_KINDS",

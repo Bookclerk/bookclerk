@@ -26,6 +26,20 @@ ENTRY: dict[str, Any] = {
     "reviewTitle": "A quiet masterpiece",
     "reviewText": "The narration carries every chapter.",
     "reviewChangedAtUnixMs": 1765000000000,
+    "readingStatus": "read",
+    "readingStatusChangedAtUnixMs": 1765000000000,
+    "startedOn": "2026-02-01",
+    "finishedOn": "2026-02-28",
+    "readingDatesChangedAtUnixMs": 1765000000000,
+}
+
+TRACKED: dict[str, Any] = {
+    "productId": "work-1",
+    "finished": "unknown",
+    "ratingSteps": 7,
+    "ratingsChangedAtUnixMs": 1765000000000,
+    "readingStatus": "wantToRead",
+    "storeRef": "428191",
 }
 
 
@@ -33,12 +47,44 @@ class PersonalStateWireTests(unittest.TestCase):
     def test_an_entry_round_trips(self) -> None:
         self.assertEqual(_round_trip(wire._personal_state_entry_codec, ENTRY), ENTRY)
 
+    def test_a_tracker_entry_round_trips(self) -> None:
+        self.assertEqual(_round_trip(wire._personal_state_entry_codec, TRACKED), TRACKED)
+
     def test_a_read_reply_round_trips(self) -> None:
         reply = {
             "kind": "ok",
             "value": {"entries": [ENTRY], "nextCursor": "p2", "syncToken": "t2"},
         }
         self.assertEqual(_round_trip(wire._read_personal_state_reply_codec, reply), reply)
+
+    def test_read_params_carry_titles_by_identifier(self) -> None:
+        params = {
+            "accountId": "a1",
+            "productIds": ["work-1"],
+            "syncToken": "",
+            "cursor": "",
+            "fields": {
+                "position": False,
+                "finished": False,
+                "ratings": True,
+                "review": True,
+                "readingStatus": True,
+                "readingDates": True,
+            },
+            "titles": [
+                {
+                    "productId": "work-1",
+                    "identifiers": [
+                        {"scheme": "hardcoverBook", "value": "428191"},
+                        {"scheme": "isbn", "value": "9780000000002"},
+                    ],
+                    "storeRef": "428191",
+                }
+            ],
+        }
+        decoded = _round_trip(wire._read_personal_state_params_codec, params)
+        self.assertEqual(decoded["titles"], params["titles"])
+        self.assertTrue(decoded["fields"]["readingDates"])
 
     def test_a_write_round_trips(self) -> None:
         params = {
@@ -50,8 +96,15 @@ class PersonalStateWireTests(unittest.TestCase):
                         "finished": False,
                         "ratings": True,
                         "review": False,
+                        "readingStatus": False,
+                        "readingDates": False,
                     },
-                    "entry": {"productId": "B0EXAMPLE1", "finished": "unknown", "ratingOverall": 4},
+                    "entry": {
+                        "productId": "B0EXAMPLE1",
+                        "finished": "unknown",
+                        "ratingOverall": 4,
+                        "readingStatus": "unknown",
+                    },
                 }
             ],
         }

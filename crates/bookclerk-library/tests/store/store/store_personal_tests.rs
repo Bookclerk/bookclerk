@@ -1,7 +1,8 @@
 //! Store personal-state sync storage under every database profile.
 
+use super::super::personal_merge::ReadingDates;
 use super::*;
-use crate::models::UserRole;
+use crate::models::{ReadingShelf, UserRole};
 use crate::test_support::{sqlite, Profile, ProfileStore};
 
 /// A library where Riley's identity is linked to the Audible account
@@ -161,6 +162,11 @@ async fn pulls_land_in_the_patrons_state_and_baselines_read_back_under_every_pro
                 story: Some(5),
             })),
             review: Some(Some(review.clone())),
+            status: Some(Some(ReadingShelf::Read)),
+            dates: Some(Some(ReadingDates {
+                started_on: Some("2026-01-02".into()),
+                finished_on: Some("2026-02-03".into()),
+            })),
             ..PersonalPull::default()
         };
         let written = store
@@ -174,6 +180,8 @@ async fn pulls_land_in_the_patrons_state_and_baselines_read_back_under_every_pro
                 finished: true,
                 ratings: true,
                 review: true,
+                status: true,
+                dates: true,
             },
             "{name}"
         );
@@ -211,6 +219,18 @@ async fn pulls_land_in_the_patrons_state_and_baselines_read_back_under_every_pro
             "{name}"
         );
         assert_eq!(title.local.review.value, Some(review), "{name}");
+        assert_eq!(title.local.status.value, Some(ReadingShelf::Read), "{name}");
+        assert_eq!(
+            title
+                .local
+                .dates
+                .value
+                .as_ref()
+                .and_then(|d| d.finished_on.as_deref()),
+            Some("2026-02-03"),
+            "{name}"
+        );
+        assert!(title.local.status.changed_at_ms > 0, "{name}");
         assert!(
             !title.local.post_review,
             "{name}: a pulled review is not posted"
@@ -464,8 +484,8 @@ async fn a_pull_never_overwrites_a_change_made_while_the_store_was_read_under_ev
         assert_eq!(now.local.position.value, Some(120_000), "{name}");
         assert_eq!(
             now.local.ratings.value.as_ref().and_then(|r| r.overall),
-            Some(2),
-            "{name}"
+            Some(4),
+            "{name}: two stars are four half stars"
         );
         assert_eq!(now.local.review.value, Some(mine), "{name}");
 
@@ -535,6 +555,8 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
             finished: at(50),
             ratings: at(40),
             review: at(30),
+            status: at(20),
+            dates: at(10),
         };
         let pull = PersonalPull {
             position: Some(600_000),
@@ -548,6 +570,8 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
                 title: None,
                 text: "From the store.".into(),
             })),
+            status: Some(Some(ReadingShelf::Reading)),
+            dates: Some(None),
             changed_at: times,
         };
         let written = store
@@ -569,6 +593,8 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
         assert_eq!(after.local.finished.changed_at_ms, times.finished, "{name}");
         assert_eq!(after.local.ratings.changed_at_ms, times.ratings, "{name}");
         assert_eq!(after.local.review.changed_at_ms, times.review, "{name}");
+        assert_eq!(after.local.status.changed_at_ms, times.status, "{name}");
+        assert_eq!(after.local.dates.changed_at_ms, times.dates, "{name}");
 
         // Listening on moves the position and dates it now; a report at
         // the same place keeps the date.
@@ -646,6 +672,126 @@ async fn pulled_fields_keep_the_stores_change_times_under_every_profile() {
             "{name}"
         );
         assert_eq!(kit.refused_begins(), 0, "{name}");
+    }
+}
+
+/// A store matched by identifiers sees every work the patron has state
+/// for or holds, keyed by work, with the work's identifiers; and a
+/// patron's edit reaches an account that syncs for them though it holds
+/// nothing, under every database profile.
+#[tokio::test]
+async fn patron_titles_cover_state_and_holdings_under_every_profile() {
+    for profile in Profile::ALL {
+        let name = profile.name();
+        let (kit, user, held) = library(profile, "B0SYNC0010").await;
+        let store = kit.store();
+        // A work Riley only rated, held by an account not linked to them.
+        store
+            .upsert_account("audible", "other-acct", "us", None, true, "audible")
+            .await
+            .unwrap();
+        let other = crate::NewBook::minimal("B0SYNC0011", "other-acct", "us", "Other".to_owned());
+        let record = store.upsert_book(&other).await.unwrap();
+        let rated = store
+            .work_of_holding(&record.holding_id)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .edit_user_title_state(
+                user,
+                &rated,
+                &UserStateEdit {
+                    rating_overall: FieldEdit::Set(3.5),
+                    reading_status: FieldEdit::Set(ReadingShelf::DidNotFinish),
+                    ..UserStateEdit::default()
+                },
+            )
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let titles = store
+            .personal_sync_patron_titles("hardcover", "hc-acct", user, None)
+            .await
+            .unwrap_or_else(|err| panic!("{name}: {err}"));
+        let mut works: Vec<&str> = titles.iter().map(|t| t.work_id.as_str()).collect();
+        works.sort_unstable();
+        let mut expected = vec![held.as_str(), rated.as_str()];
+        expected.sort_unstable();
+        assert_eq!(works, expected, "{name}");
+        for title in &titles {
+            assert_eq!(title.product_id, title.work_id, "{name}");
+            assert!(
+                title
+                    .identifiers
+                    .iter()
+                    .any(|i| i.scheme == bookclerk_plugin_abi::IdentifierScheme::Asin),
+                "{name}: {title:?}"
+            );
+        }
+        let rated_title = titles.iter().find(|t| t.work_id == rated).unwrap();
+        assert_eq!(
+            rated_title.local.status.value,
+            Some(ReadingShelf::DidNotFinish),
+            "{name}"
+        );
+        assert_eq!(
+            rated_title
+                .local
+                .ratings
+                .value
+                .as_ref()
+                .and_then(|r| r.overall),
+            Some(7),
+            "{name}: three and a half stars"
+        );
+        let one = store
+            .personal_sync_patron_titles("hardcover", "hc-acct", user, Some(&rated))
+            .await
+            .unwrap();
+        assert_eq!(one.len(), 1, "{name}");
+
+        // Riley links a reading tracker; once it syncs for them, an edit
+        // of the rated work reaches it.
+        store
+            .upsert_account("hardcover", "hc-acct", "", None, true, "hardcover")
+            .await
+            .unwrap();
+        let identity = store
+            .ensure_local_portal_identity(user, Some("Riley"))
+            .await
+            .unwrap()
+            .id;
+        store
+            .link_account(identity, "hardcover", "hc-acct", "hardcover")
+            .await
+            .unwrap();
+        // A linked account is found before any sync has named its patron.
+        assert_eq!(
+            store
+                .personal_sync_accounts_for(user, &rated)
+                .await
+                .unwrap(),
+            vec![
+                ("audible".to_owned(), "riley-acct".to_owned()),
+                ("hardcover".to_owned(), "hc-acct".to_owned())
+            ],
+            "{name}: before the first sync"
+        );
+        store
+            .personal_sync_target("hardcover", "hc-acct")
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .personal_sync_accounts_for(user, &rated)
+                .await
+                .unwrap(),
+            vec![
+                ("audible".to_owned(), "riley-acct".to_owned()),
+                ("hardcover".to_owned(), "hc-acct".to_owned())
+            ],
+            "{name}"
+        );
     }
 }
 

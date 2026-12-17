@@ -74,6 +74,8 @@ pub fn identifier_scheme(scheme: abi::IdentifierScheme) -> resolve::IdentifierSc
         abi::IdentifierScheme::Asin => resolve::IdentifierScheme::Asin,
         abi::IdentifierScheme::OpenLibraryEdition => resolve::IdentifierScheme::OpenLibraryEdition,
         abi::IdentifierScheme::OpenLibraryWork => resolve::IdentifierScheme::OpenLibraryWork,
+        abi::IdentifierScheme::HardcoverBook => resolve::IdentifierScheme::HardcoverBook,
+        abi::IdentifierScheme::HardcoverEdition => resolve::IdentifierScheme::HardcoverEdition,
     }
 }
 

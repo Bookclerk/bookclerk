@@ -861,3 +861,57 @@ async fn lists_read_whole_when_a_reply_holds_one_row() {
         .collect();
     assert_eq!(places, [10_000, 20_000, 30_000]);
 }
+
+/// Finishing a recording puts the work on the read shelf, as finishing it
+/// in the editor does, whether or not it had a shelf before.
+#[tokio::test]
+async fn finishing_puts_the_work_on_the_read_shelf_under_every_profile() {
+    use crate::models::ReadingShelf;
+    use crate::{FieldEdit, UserStateEdit};
+    for profile in Profile::ALL {
+        let name = profile.name();
+        for (asin, shelf) in [
+            ("B0PLAY0101", None),
+            ("B0PLAY0102", Some(ReadingShelf::Reading)),
+        ] {
+            let store = memory(profile).await.into_store();
+            let (user, edition, work) = listener(&store, asin).await;
+            if let Some(shelf) = shelf {
+                store
+                    .edit_user_title_state(
+                        user,
+                        &work,
+                        &UserStateEdit {
+                            reading_status: FieldEdit::Set(shelf),
+                            ..UserStateEdit::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+            }
+            let session = open(&store, user, &edition).await;
+            let change = store
+                .sync_playback_session(
+                    &session,
+                    Some(&work),
+                    &PlaybackSync {
+                        position: ms(3_590_000),
+                        listened: ms(10_000),
+                        duration: Some(ms(3_600_000)),
+                        close: true,
+                    },
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(change.became_finished, "{name} {asin}");
+            let state = store.user_title_state(user, &work).await.unwrap().unwrap();
+            assert!(state.is_finished, "{name} {asin}");
+            assert_eq!(
+                state.reading_status,
+                Some(ReadingShelf::Read),
+                "{name} {asin}"
+            );
+        }
+    }
+}

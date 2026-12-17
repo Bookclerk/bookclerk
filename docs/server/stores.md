@@ -91,8 +91,8 @@ after every page, so a large library never has to arrive in one piece.
 
 A store that declares personal state (see
 [Personal state](../plugins/abi.md#personal-state)) keeps a patron's
-listening position, finished marks, star ratings and review in step with
-their store account. The design is in the
+listening position, finished marks, ratings, review, reading status and
+reading dates in step with their store account. The design is in the
 [store state ADR](../adr/store-personal-state.md).
 
 - It runs only for an account linked to exactly one patron, and only
@@ -146,6 +146,19 @@ their store account. The design is in the
   for it. Its text may hold line breaks and tabs but no other control
   character, and its headline none, so a store can hand it back as
   written.
+- Ratings are kept in half stars and converted to the store's scale on
+  the way out: half up to whole stars (3.5 becomes 4), in proportion to
+  points, and to a thumb up from 4 stars and down from 2 (in between is
+  neutral on a three-way thumb and no rating on a two-way one). What the
+  store got is what both sides agree on, so the rounded value coming back
+  never replaces the patron's own rating. The other way round, a rating
+  read from the store that half stars can't hold exactly (74 points is
+  3.5 stars) is not sent back rounded until the patron changes it.
+  Narration and story ratings sync only with a store that rates them
+  apart, such as Audible; with any other store they stay in Bookclerk.
+- A store that holds no books for the account, such as
+  [Hardcover](integrations.md#hardcover-shelves), syncs the patron's own
+  books in the library, found on the store by their identifiers.
 - **Accounts** shows when the account last pulled and pushed, and the last
   error. An account whose sign-in another server keeps records an error
   instead of syncing.
