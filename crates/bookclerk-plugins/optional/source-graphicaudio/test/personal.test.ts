@@ -352,6 +352,28 @@ test("a rate limit or refused token during a write stops the call", async () => 
   });
 });
 
+test("a stop after a saved change keeps the saved outcome and fails the rest", async () => {
+  for (const [status, code] of [
+    [429, "rate_limited"],
+    [401, "unauthorized"],
+  ] as const) {
+    fake = installFake((seen) => {
+      if (seen.path.endsWith(PRODUCTS_PATH)) return PRODUCTS;
+      if (seen.method !== "PUT") return { bookmark: 0 };
+      return seen.query.get("product") === "1" ? { bookmark: 5 } : new Response("stop", { status });
+    });
+    const out = await writePersonalState(CONFIG, writeParams([moveTo("1", 5), moveTo("2", 5)]));
+    assert.deepEqual(
+      out.outcomes.map((o) => [o.productId, o.status, o.code]),
+      [
+        ["1", "applied", undefined],
+        ["2", "failed", code],
+      ],
+    );
+    fake.restore();
+  }
+});
+
 test("the storefront hands personal-state calls to the configured API", async () => {
   fake = access({ "1": { bookmark: 7, timestamp: 2 } });
   const store = new Storefront({} as never, { CONFIG } as never);
