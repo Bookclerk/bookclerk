@@ -2069,9 +2069,14 @@ impl<'a> ExtraCopies<'a> {
         let main = copies
             .iter()
             .find(|target| main_copy.as_ref() == Some(&target.copy));
+        // A copy made only for some deliveries (the safety-net `original`
+        // copy of a file with several streams) is never owed, so its
+        // absence sends no destination back to the store.
         let targets: Vec<&CopyTarget> = copies
             .iter()
-            .filter(|target| main_copy.as_ref() != Some(&target.copy))
+            .filter(|target| {
+                main_copy.as_ref() != Some(&target.copy) && target.when == CopyWhen::Always
+            })
             .collect();
         let recorded = match stored.edition() {
             Some(edition) if !targets.is_empty() => library.edition_audio_files(edition).await?,
