@@ -267,7 +267,9 @@ export function readUserAudiobook(
     }
     const at = unixMs(r["createdAt"]);
     if (rating > 0) {
-      entry.ratingOverall = rating;
+      // One overall rating on a whole-star scale without dimensions goes
+      // in `ratingSteps` (see the rating scale in `index.ts`).
+      entry.ratingSteps = rating;
       if (at > 0) entry.ratingsChangedAtUnixMs = at;
     }
     if (review !== "") {
@@ -434,7 +436,7 @@ function onlyFields(entry: PersonalStateEntry, fields: PersonalFields): Personal
     }
   }
   if (fields.ratings) {
-    if (entry.ratingOverall !== undefined) out.ratingOverall = entry.ratingOverall;
+    if (entry.ratingSteps !== undefined) out.ratingSteps = entry.ratingSteps;
     // Kept without a rating too: it marks a title seen unrated.
     if (entry.ratingsChangedAtUnixMs !== undefined) {
       out.ratingsChangedAtUnixMs = entry.ratingsChangedAtUnixMs;
@@ -665,7 +667,7 @@ async function applyChange(
     }
   }
   if (fields.ratings || fields.review) {
-    const rawRating = fields.ratings ? (entry.ratingOverall ?? 0) : current.rating;
+    const rawRating = fields.ratings ? (entry.ratingSteps ?? 0) : current.rating;
     const rating = rawRating >= 1 && rawRating <= 5 ? Math.floor(rawRating) : 0;
     // A rating-only change posts the stored review back exactly as Chirp
     // holds it.

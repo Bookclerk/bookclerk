@@ -135,7 +135,7 @@ test("a read by id maps position, finished, rating and review", async () => {
         runtimeMs: 3_600_000,
         finished: "unfinished",
         readingStatus: "none",
-        ratingOverall: 4,
+        ratingSteps: 4,
         ratingsChangedAtUnixMs: Date.parse("2026-11-30T09:00:00Z"),
         reviewText: "Loved it.",
         reviewChangedAtUnixMs: Date.parse("2026-11-30T09:00:00Z"),
@@ -233,7 +233,7 @@ test("the readers skip what Chirp sent in another shape", () => {
     { id: "u", userReview: { review: "x" } },
   ]) {
     const entry = P.readUserAudiobook("1", 10, ua)?.entry;
-    assert.equal(entry?.ratingOverall, undefined);
+    assert.equal(entry?.ratingSteps, undefined);
     assert.equal(entry?.ratingsChangedAtUnixMs, 1);
   }
   // A position of 0 with no time is no report; with a time it is a restart.
@@ -394,7 +394,7 @@ test("a rating write keeps the stored review, and a review write keeps the ratin
   fake = writeFake({ "100": FULL_UA });
   await P.writePersonalState(
     GRAPHQL_URL,
-    writeParams([change({ ratings: true }, { ratingOverall: 2 })]),
+    writeParams([change({ ratings: true }, { ratingSteps: 2 })]),
   );
   const post = (): Seen | undefined =>
     fake?.seen.find((s) => s.operation === "BookclerkPostReview");
@@ -421,7 +421,7 @@ test("clearing the rating and review deletes them; an unchanged review sends not
   fake = writeFake({ "100": FULL_UA });
   await P.writePersonalState(
     GRAPHQL_URL,
-    writeParams([change({ ratings: true, review: true }, { ratingOverall: 0, reviewText: "" })]),
+    writeParams([change({ ratings: true, review: true }, { ratingSteps: 0, reviewText: "" })]),
   );
   assert.deepEqual(fake.seen.find((s) => s.operation === "BookclerkDeleteReview")?.variables, {
     audiobookId: "100",
@@ -431,7 +431,7 @@ test("clearing the rating and review deletes them; an unchanged review sends not
   const result = await P.writePersonalState(
     GRAPHQL_URL,
     writeParams([
-      change({ ratings: true, review: true }, { ratingOverall: 4, reviewText: "Loved it." }),
+      change({ ratings: true, review: true }, { ratingSteps: 4, reviewText: "Loved it." }),
     ]),
   );
   assert.deepEqual(result.outcomes, [{ productId: "100", status: "applied" }]);
@@ -480,7 +480,7 @@ test("splitReview takes a headline only from a lone first line that fits", () =>
 test("an unrated title keeps its seen-unrated time through a public read", async () => {
   fake = installFake(personalAnswer({ "100": { ...FULL_UA, userReview: null } }));
   const result = await P.readPersonalState(GRAPHQL_URL, readParams({ productIds: ["100"] }));
-  assert.equal(result.entries[0]?.ratingOverall, undefined);
+  assert.equal(result.entries[0]?.ratingSteps, undefined);
   assert.equal(result.entries[0]?.ratingsChangedAtUnixMs, 1);
 });
 
@@ -489,7 +489,7 @@ test("a rating-only change posts the stored review back exactly as Chirp holds i
   fake = writeFake({ "100": { ...FULL_UA, userReview: { rating: 2, review: stored } } });
   const out = await P.writePersonalState(
     GRAPHQL_URL,
-    writeParams([change({ ratings: true }, { ratingOverall: 5 })]),
+    writeParams([change({ ratings: true }, { ratingSteps: 5 })]),
   );
   assert.deepEqual(out.outcomes, [{ productId: "100", status: "applied" }]);
   assert.deepEqual(fake.seen.find((s) => s.operation === "BookclerkPostReview")?.variables, {
@@ -503,7 +503,7 @@ test("a rating without a review is posted with no text", async () => {
   fake = writeFake({ "100": { ...FULL_UA, userReview: null } });
   await P.writePersonalState(
     GRAPHQL_URL,
-    writeParams([change({ ratings: true }, { ratingOverall: 5 })]),
+    writeParams([change({ ratings: true }, { ratingSteps: 5 })]),
   );
   assert.deepEqual(fake.seen.find((s) => s.operation === "BookclerkPostReview")?.variables, {
     audiobookId: "100",
@@ -521,10 +521,10 @@ test("write outcomes: unknown titles and payload errors are refused, failures fa
   const result = await P.writePersonalState(
     GRAPHQL_URL,
     writeParams([
-      change({ ratings: true }, { ratingOverall: 1 }),
-      change({ ratings: true }, { productId: "200", ratingOverall: 1 }),
-      change({ ratings: true }, { productId: "300", ratingOverall: 1 }),
-      change({ ratings: true }, { ratingOverall: 3 }),
+      change({ ratings: true }, { ratingSteps: 1 }),
+      change({ ratings: true }, { productId: "200", ratingSteps: 1 }),
+      change({ ratings: true }, { productId: "300", ratingSteps: 1 }),
+      change({ ratings: true }, { ratingSteps: 3 }),
     ]),
   );
   assert.deepEqual(result.outcomes, [
@@ -550,10 +550,7 @@ test("a rate limit or a refused token during a write stops the call", async () =
     () => new Response("", { status: 429, headers: { "retry-after": "5" } }),
   );
   await assert.rejects(
-    P.writePersonalState(
-      GRAPHQL_URL,
-      writeParams([change({ ratings: true }, { ratingOverall: 1 })]),
-    ),
+    P.writePersonalState(GRAPHQL_URL, writeParams([change({ ratings: true }, { ratingSteps: 1 })])),
     (err: unknown) => err instanceof PluginError && err.code === "rate_limited",
   );
   fake.restore();

@@ -148,10 +148,12 @@ function checkEntry(
     assert.ok(entry.runtimeMs <= MAX_TIMELINE);
   }
   const review = isObject(ua["userReview"]) ? ua["userReview"] : {};
-  if (entry.ratingOverall !== undefined) {
-    assert.equal(entry.ratingOverall, review["rating"], "rating differs");
-    assert.ok(Number.isInteger(entry.ratingOverall));
-    assert.ok(entry.ratingOverall >= 1 && entry.ratingOverall <= 5);
+  // One overall rating without dimensions travels in `ratingSteps`.
+  assert.equal(entry.ratingOverall, undefined, "rating in ratingOverall");
+  if (entry.ratingSteps !== undefined) {
+    assert.equal(entry.ratingSteps, review["rating"], "rating differs");
+    assert.ok(Number.isInteger(entry.ratingSteps));
+    assert.ok(entry.ratingSteps >= 1 && entry.ratingSteps <= 5);
   } else {
     const r = review["rating"];
     assert.ok(!(Number.isInteger(r) && (r as number) >= 1 && (r as number) <= 5), "rating dropped");
