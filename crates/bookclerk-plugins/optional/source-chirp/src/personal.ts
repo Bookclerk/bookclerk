@@ -69,6 +69,13 @@ const MAX_OUTCOME_MESSAGE_BYTES = 1024;
 /** The reason the position mutation is sent with (the app's on pause). */
 const POSITION_REASON = "Paused";
 
+/**
+ * The smallest offset Chirp stores, in milliseconds. Chirp accepts an
+ * offset of zero but keeps the old one (seen live, December 2026), so a
+ * restart is sent as this offset instead.
+ */
+const MIN_STORED_OFFSET_MS = 1;
+
 /** UTF-8 encoding, for byte bounds. */
 const UTF8 = new TextEncoder();
 
@@ -562,7 +569,10 @@ async function applyChange(
       "updateUserAudiobookPosition",
       {
         audiobookId: productId,
-        currentOverallOffsetMs: Math.min(Math.max(0, Math.floor(positionMs)), MAX_GRAPHQL_INT),
+        currentOverallOffsetMs: Math.min(
+          Math.max(MIN_STORED_OFFSET_MS, Math.floor(positionMs)),
+          MAX_GRAPHQL_INT,
+        ),
         // Unix seconds, as the app sends them.
         recordedAt: String(Math.floor((at > 0 ? at : Date.now()) / 1000)),
         reason: POSITION_REASON,

@@ -111,6 +111,8 @@ with these limits:
   and story ratings stay in Bookclerk.
 - A Chirp review has no headline. A review you post from Bookclerk puts
   its headline on the first line of the text.
+- Chirp ignores a place of zero. When you go back to the start, Bookclerk
+  sets your Chirp place to the first millisecond instead.
 
 ### GraphicAudio
 

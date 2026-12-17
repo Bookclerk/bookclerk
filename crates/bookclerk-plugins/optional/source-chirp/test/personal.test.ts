@@ -307,7 +307,7 @@ test("a position write sends the overall offset and the change time in seconds",
   });
 });
 
-test("a restart, which arrives without a position, sends an offset of zero", async () => {
+test("a restart, which arrives without a position, sends Chirp's smallest offset", async () => {
   fake = writeFake({ "100": FULL_UA });
   const result = await P.writePersonalState(
     GRAPHQL_URL,
@@ -315,7 +315,8 @@ test("a restart, which arrives without a position, sends an offset of zero", asy
   );
   assert.deepEqual(result, { outcomes: [{ productId: "100", status: "applied" }] });
   const sent = fake.seen.find((s) => s.operation === "BookclerkUpdatePosition");
-  assert.equal(sent?.variables.currentOverallOffsetMs, 0);
+  // Chirp keeps the old offset when sent zero.
+  assert.equal(sent?.variables.currentOverallOffsetMs, 1);
 });
 
 test("pushedPosition reads a missing position as a restart only when it changed", () => {
