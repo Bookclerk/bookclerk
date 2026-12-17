@@ -75,8 +75,9 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
   unrated overall rating or an empty review is refused as `unsupported`
   while the rest of the change is still sent. An unrated performance or
   story rating is left out; the guest first reads Audible's review, and
-  when Audible holds that rating (so the patron cleared it) the change is
-  refused as `unsupported` too.
+  when Audible holds that rating the change is refused as `unsupported`
+  too (it may be a clear Audible cannot save, so it is not reported as
+  applied).
 - A 401, 429 or server error fails the change for a retry, and an expired
   token another install keeps fails the whole call so the host asks that
   keeper. One write call spends at most 45 seconds on Audible (under the
