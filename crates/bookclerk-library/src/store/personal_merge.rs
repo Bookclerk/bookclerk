@@ -134,6 +134,29 @@ pub fn timelines_match(store_runtime_ms: Option<u64>, edition_runtime_ms: Option
     }
 }
 
+/// Whether `text`, a review a store answered without a headline, is
+/// `agreed` as a store that keeps no headline holds it: the text alone, or
+/// the headline and the text joined by a blank line.
+///
+/// # Arguments
+///
+/// * `text` - The store's trimmed review text.
+/// * `agreed` - The review last agreed with the store.
+///
+/// # Returns
+///
+/// `true` when the store holds the agreed review.
+fn is_headless_form(text: &str, agreed: &Review) -> bool {
+    if text == agreed.text {
+        return true;
+    }
+    agreed.title.as_deref().is_some_and(|title| {
+        text.strip_prefix(title)
+            .and_then(|rest| rest.strip_prefix("\n\n"))
+            .is_some_and(|rest| rest == agreed.text)
+    })
+}
+
 /// How much of the store's timeline a stored copy leaves out: the
 /// milliseconds a store fetch cut from the start and the end (Audible's
 /// brand intro and outro when trimming is on). The default cuts nothing,
@@ -925,15 +948,17 @@ pub fn plan_title_on(
             changed_at_ms: at(r.review_changed_at_unix_ms),
         })
     });
-    // A store that keeps no headline (Hardcover) answers the text alone: the
-    // same text as the agreed review is that review, headline and all, so the
-    // headline sent with it is not read as removed.
+    // A store that keeps no headline answers the text alone: either the
+    // text without it (Hardcover) or the headline as the first paragraph,
+    // above a blank line (Chirp). Either way the same review as the agreed
+    // one is that review, headline and all, so the headline sent with it is
+    // not read as removed or as an edit.
     let remote_review = remote_review.map(|mut seen| {
         if let (Some(theirs), Some(Agreed { value: Some(agreed) })) =
             (seen.value.as_mut(), base.review.as_ref())
         {
-            if theirs.title.is_none() && theirs.text == agreed.text {
-                theirs.title.clone_from(&agreed.title);
+            if theirs.title.is_none() && is_headless_form(&theirs.text, agreed) {
+                theirs.clone_from(agreed);
             }
         }
         seen
@@ -1837,6 +1862,22 @@ mod tests {
         let plan = plan_title("p1", &here, Some(&remote), Some(&base), ALL, ALL, 4_000);
         assert_eq!(plan.pull.review, None, "nothing changed");
         assert!(plan.push.is_none());
+        // A store that holds the headline as the first paragraph answers the
+        // same review.
+        remote.review_text = Some("Loved it\n\nGreat narration.".into());
+        let plan = plan_title("p1", &here, Some(&remote), Some(&base), ALL, ALL, 4_000);
+        assert_eq!(plan.pull.review, None, "the joined form is the agreed review");
+        assert!(plan.push.is_none());
+        // Text that only starts like the headline is an edit.
+        remote.review_text = Some("Loved it\n\nGreat narration. Ending dragged.".into());
+        let plan = plan_title("p1", &here, Some(&remote), Some(&base), ALL, ALL, 4_000);
+        assert_eq!(
+            plan.pull.review,
+            Some(Some(Review {
+                title: None,
+                text: "Loved it\n\nGreat narration. Ending dragged.".into(),
+            }))
+        );
         // A different text from the store still wins, without a headline.
         remote.review_text = Some("Changed my mind.".into());
         let plan = plan_title("p1", &here, Some(&remote), Some(&base), ALL, ALL, 4_000);

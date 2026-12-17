@@ -3315,47 +3315,73 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
 - **`chirp_personal`**: one GraphQL answer, as JSON text, read both as the
   aliased by-id answer (aliases `a0` to `a2`) and as a library page. A
   refusal is `unavailable`, exactly when there is no `data` object (or no
-  `currentUserAudiobooks` list). A title has an entry exactly when its
-  `UserAudiobook` has a non-blank id and fields of the schema's types, and
-  a library product appears once, from its first such row. An entry is
-  finished exactly when `finishedAt` is a string; its position is the
-  whole, in-range `currentOverallOffsetMs`, never 0 without a recorded
-  time; its runtime is a positive `durationMs`; its rating, in
-  `ratingSteps` (never `ratingOverall`), is the whole `rating` from 1 to 5, and a title with no `rating` at all reports
-  its ratings as changed at 1 ms (seen unrated, at the oldest time, so a
-  rating cleared on Chirp clears Bookclerk's); its review is non-blank, trimmed, within the
-  host's byte bound and free of control characters other than line breaks
-  and tabs. A headline appears only with a review; it is non-blank,
-  trimmed, within the host's headline bound and free of control
-  characters (the review's lone first line above a blank line). Readers
-  `parsePersonalAnswer` and `parseLibraryPersonalPage` in
+  `currentUserAudiobooks` list).
+
+  A title has an entry exactly when its `UserAudiobook` has a non-blank id
+  and fields of the schema's types, and a library product appears once,
+  from its first such row. An entry is finished exactly when `finishedAt`
+  is a string.
+
+  Its position is the whole, in-range `currentOverallOffsetMs`, always
+  reported above 0 and at 0 exactly when it has a recorded time. Its
+  runtime is a positive `durationMs`.
+
+  Its rating, in `ratingSteps` (never `ratingOverall`), is the whole
+  `rating` from 1 to 5. A title with no `rating` at all reports its
+  ratings as changed at 1 ms: seen unrated, at the oldest time, so a
+  rating cleared on Chirp clears Bookclerk's.
+
+  Its review is non-blank, trimmed, within the host's byte bound and free
+  of control characters other than line breaks and tabs, and it never
+  has a headline.
+
+  Readers `parsePersonalAnswer` and `parseLibraryPersonalPage` in
   `source-chirp/src/personal.ts`; corpus `fuzz/chirp_personal/`.
+- **`chirp_mutation`**: one answer to a personal-state mutation, as JSON
+  text, read for each of the five mutation fields. It is refused exactly
+  when `data.<field>.errors` lists a non-empty message (a string or an
+  object's `message`).
+
+  Otherwise it is saved exactly when `data.<field>` is a JSON object, and
+  missing (failed, to be retried) when it is not, so an answer that says
+  nothing is never taken as saved.
+
+  Reader `readMutationReply` in `source-chirp/src/personal.ts`; corpus
+  `fuzz/chirp_mutation/`.
 - **`libro_personal`**: one answer, as JSON text, read both as a
   `users/metadata/by_isbn` answer (mapped against tracks of 10, 20 and
   30 seconds) and as a `sync_library` answer. A refusal is `unavailable`,
   exactly when the answer is not an object, when `user_metadata` is
   present but not in the shape below, or when `updated_isbns` is neither
   a list nor null. An absent or null `user_metadata` means no entry.
-  Metadata reads exactly when `finished` and `hidden` are booleans,
-  null or absent (null or absent reads as false), and the track (at the top of `user_metadata`, as v12
-  sends it, or in `audiobook`, as v13 does) is a whole, non-negative
-  index and finite, non-negative seconds (each may be null); the entry is finished exactly
-  when `finished` is true, and its position is the earlier tracks plus the
-  seconds (at most the track), only for a track the book has and never 0.
-  The taken ISBNs are exactly the positive whole numbers and 1-to-13-digit
-  strings of `updated_isbns`. A second test places random positions on
-  random tracks and reads them back. Readers `parseMetadataAnswer`,
-  `entryFor`, `parseSyncAnswer`, `trackFromPosition` and
-  `positionFromTrack` in `source-libro/src/personal.ts`; corpus
-  `fuzz/libro_personal/`.
+
+  Metadata reads exactly when `finished` and `hidden` are booleans, null
+  or absent (null or absent reads as false), and the track is a whole,
+  non-negative index and finite, non-negative seconds (each may be null).
+  The track is at the top of `user_metadata`, as v12 sends it, or in
+  `audiobook`, as v13 does.
+
+  The entry is finished exactly when `finished` is true. Its position is
+  the earlier tracks plus the seconds (at most the track), only for a
+  track the book has and never 0.
+
+  The taken ISBNs are exactly the positive whole numbers and
+  1-to-13-digit strings of `updated_isbns`. A second test places random
+  positions on random tracks and reads them back.
+
+  Readers `parseMetadataAnswer`, `entryFor`, `parseSyncAnswer`,
+  `trackFromPosition` and `positionFromTrack` in
+  `source-libro/src/personal.ts`; corpus `fuzz/libro_personal/`.
 - **`graphicaudio_personal`**: one `api/bookmark` answer, as JSON text. A
-  refusal is `unavailable`, exactly when the answer is not an object. A
-  bookmark reads exactly when `bookmark` is a whole number of
+  refusal is `unavailable`, exactly when the answer is not an object.
+
+  A bookmark reads exactly when `bookmark` is a whole number of
   milliseconds up to 1,000 hours, sent as a JSON number or as a string of
-  up to 16 digits (the live API sends strings); its time is `timestamp`
+  up to 16 digits (the live API sends strings). Its time is `timestamp`
   seconds when that is a positive whole number (either form) up to the
-  year 9999, else none; the entry carries
-  the position only above 0. Readers `parseBookmark` and `entryFor` in
+  year 9999, else none. The entry carries the position only above 0.
+
+  Readers `parseBookmark` and `entryFor` in
   `source-graphicaudio/src/personal.ts`; corpus
   `fuzz/graphicaudio_personal/`.
 

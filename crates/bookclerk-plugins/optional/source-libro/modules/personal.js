@@ -235,13 +235,25 @@ export function entryFor(productId, meta, lengths, fields) {
     return entry;
 }
 /**
- * Whether a product id is an ISBN Libro.fm can be asked about.
+ * Whether a product id is an ISBN Libro.fm can be asked about, as the scan
+ * lists it: 10 to 13 digits, 9 for an ISBN-10 whose leading 0 Libro.fm's
+ * numeric ISBN dropped, or an ISBN-10 ending in its X check digit.
  *
  * @param id - The id.
- * @returns True for 10 to 13 digits (the app sends the ISBN as a number).
+ * @returns True for an ISBN the metadata lookup takes.
  */
 export function validIsbn(id) {
-    return /^[0-9]{10,13}$/.test(id);
+    return /^[0-9]{9,13}$/.test(id) || /^[0-9]{9}[Xx]$/.test(id);
+}
+/**
+ * Whether `sync_library` can take an ISBN: the app sends it as a number,
+ * which an ISBN-10 ending in X cannot be.
+ *
+ * @param id - An ISBN {@link validIsbn} took.
+ * @returns True for an all-digit ISBN.
+ */
+export function syncableIsbn(id) {
+    return /^[0-9]{9,13}$/.test(id);
 }
 /**
  * Reads a `sync_library` answer.
@@ -559,6 +571,14 @@ export async function writePersonalState(base, params) {
                 status: "refused",
                 code: "not_found",
                 message: "the account has no such title on Libro.fm",
+            };
+        }
+        if (!syncableIsbn(productId)) {
+            return {
+                productId,
+                status: "refused",
+                code: "invalid_params",
+                message: "Libro.fm syncs an ISBN as a number, which one ending in X cannot be",
             };
         }
         const moves = change.fields.position && pushedPosition(change.entry) !== undefined;

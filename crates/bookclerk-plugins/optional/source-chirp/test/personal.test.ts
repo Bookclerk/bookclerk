@@ -303,9 +303,20 @@ function change(
  * @param mutation - Answers each mutation.
  * @returns The fake.
  */
+/** A saved answer for every mutation the guest sends. */
+const SAVED = {
+  data: {
+    updateUserAudiobookPosition: { userAudiobook: { id: "ua-1" } },
+    markAudiobookFinished: { userAudiobook: { id: "ua-1", finishedAt: "2026-12-01T00:00:00Z" } },
+    markAudiobookUnfinished: { userAudiobook: { id: "ua-1", finishedAt: null } },
+    postUserReview: { errors: [], userReview: { id: "r1", rating: 4, review: "" } },
+    deleteUserReview: { errors: [] },
+  },
+};
+
 function writeFake(
   titles: Record<string, unknown>,
-  mutation: (seen: Seen) => unknown = () => ({ data: { ok: { errors: [] } } }),
+  mutation: (seen: Seen) => unknown = () => SAVED,
 ): FakeChirp {
   const read = personalAnswer(titles);
   return installFake((seen) =>
@@ -438,15 +449,17 @@ test("clearing the rating and review deletes them; an unchanged review sends not
   assert.deepEqual(fake.operations(), ["BookclerkPersonalState"]);
 });
 
-test("a review posted with a headline reads back with the same headline", async () => {
+test("a review posted with a headline reads back as one text and posts nothing again", async () => {
   const titled = {
     ...FULL_UA,
     userReview: { ...FULL_UA.userReview, review: "Wow\n\nGreat narration.\n\nTruly." },
   };
   fake = installFake(personalAnswer({ "100": titled }));
   const read = await P.readPersonalState(GRAPHQL_URL, readParams({ productIds: ["100"] }));
-  assert.equal(read.entries[0]?.reviewTitle, "Wow");
-  assert.equal(read.entries[0]?.reviewText, "Great narration.\n\nTruly.");
+  // Chirp keeps no headline: the text reads back whole, and the host
+  // matches it against the review it sent.
+  assert.equal(read.entries[0]?.reviewTitle, undefined);
+  assert.equal(read.entries[0]?.reviewText, "Wow\n\nGreat narration.\n\nTruly.");
   fake.restore();
   // The same review from Bookclerk is unchanged, so nothing is posted.
   fake = writeFake({ "100": titled });
@@ -458,23 +471,6 @@ test("a review posted with a headline reads back with the same headline", async 
   );
   assert.deepEqual(result.outcomes, [{ productId: "100", status: "applied" }]);
   assert.deepEqual(fake.operations(), ["BookclerkPersonalState"]);
-});
-
-/** The host's headline bound, in UTF-8 bytes (the SDK's `MAX_REVIEW_TITLE_BYTES`). */
-const TITLE_BYTES = 256;
-
-test("splitReview takes a headline only from a lone first line that fits", () => {
-  assert.deepEqual(P.splitReview("H\n\nB"), { title: "H", text: "B" });
-  assert.deepEqual(P.splitReview("H \n\n\n B"), { title: "H", text: "B" });
-  assert.deepEqual(P.splitReview("One paragraph."), { text: "One paragraph." });
-  assert.deepEqual(P.splitReview("\n\nB"), { text: "\n\nB" });
-  assert.deepEqual(P.splitReview("H\n\n "), { text: "H\n\n " });
-  assert.deepEqual(P.splitReview("a\tb\n\nB"), { text: "a\tb\n\nB" });
-  assert.deepEqual(P.splitReview("a\nb\n\nB"), { text: "a\nb\n\nB" });
-  const long = "h".repeat(TITLE_BYTES + 1);
-  assert.deepEqual(P.splitReview(`${long}\n\nB`), { text: `${long}\n\nB` });
-  const fits = "h".repeat(TITLE_BYTES);
-  assert.deepEqual(P.splitReview(`${fits}\n\nB`), { title: fits, text: "B" });
 });
 
 test("an unrated title keeps its seen-unrated time through a public read", async () => {
@@ -544,6 +540,40 @@ test("write outcomes: unknown titles and payload errors are refused, failures fa
   ]);
 });
 
+test("an answer with no result for the mutation fails the change, to be retried", async () => {
+  fake = writeFake({ "100": FULL_UA }, () => ({ data: { updateUserAudiobookPosition: null } }));
+  const result = await P.writePersonalState(
+    GRAPHQL_URL,
+    writeParams([change({ position: true }, { positionMs: 1_000 })]),
+  );
+  assert.deepEqual(result.outcomes, [
+    {
+      productId: "100",
+      status: "failed",
+      code: "unavailable",
+      message: "Chirp answered BookclerkUpdatePosition with no updateUserAudiobookPosition result",
+    },
+  ]);
+  fake.restore();
+  fake = writeFake({ "100": FULL_UA }, () => ({ data: {} }));
+  const marked = await P.writePersonalState(
+    GRAPHQL_URL,
+    writeParams([change({ finished: true }, { finished: "finished", readingStatus: "none" })]),
+  );
+  assert.equal(marked.outcomes[0]?.status, "failed");
+});
+
+test("readMutationReply: errors refuse, a missing result is missing, an object is saved", () => {
+  assert.deepEqual(P.readMutationReply({ data: { f: { errors: ["no"] } } }, "f"), {
+    kind: "refused",
+    message: "no",
+  });
+  assert.deepEqual(P.readMutationReply({ data: { f: { errors: [] } } }, "f"), { kind: "saved" });
+  for (const answer of [{}, { data: null }, { data: { f: null } }, { data: { f: [] } }, "x"]) {
+    assert.deepEqual(P.readMutationReply(answer, "f"), { kind: "missing" });
+  }
+});
+
 test("a rate limit or a refused token during a write stops the call", async () => {
   fake = writeFake(
     { "100": FULL_UA },
@@ -568,9 +598,7 @@ test("a rate limit after a saved change keeps the saved outcome and fails the re
   let calls = 0;
   fake = writeFake({ "100": FULL_UA, "200": FULL_UA, "300": FULL_UA }, () => {
     calls += 1;
-    return calls === 1
-      ? { data: { ok: { errors: [] } } }
-      : new Response("", { status: 429, headers: { "retry-after": "5" } });
+    return calls === 1 ? SAVED : new Response("", { status: 429, headers: { "retry-after": "5" } });
   });
   const result = await P.writePersonalState(
     GRAPHQL_URL,

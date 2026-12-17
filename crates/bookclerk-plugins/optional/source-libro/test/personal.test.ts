@@ -132,7 +132,7 @@ function libro(
   taken?: (rows: Record<string, unknown>[]) => unknown,
 ): FakeLibro {
   return installFake((seen: Seen) => {
-    const m = /\/users\/metadata\/by_isbn\/([0-9]+)$/.exec(seen.path);
+    const m = /\/users\/metadata\/by_isbn\/([0-9]+[Xx]?)$/.exec(seen.path);
     if (m) {
       const found = titles[m[1] ?? ""];
       return found === undefined ? undefined : { user_metadata: found };
@@ -265,6 +265,47 @@ test("a read leaves out unknown, hidden and non-ISBN titles and unasked fields",
   ]);
   assert.ok(!fake.paths().includes(DOWNLOAD_MANIFEST_PATH));
   assert.ok(!fake.paths().some((p) => p.endsWith("/abc")));
+});
+
+test("ISBN-10s as the scan lists them are read; one ending in X cannot be synced", async () => {
+  assert.ok(personal.validIsbn("123456789"), "an ISBN-10 that lost its leading 0");
+  assert.ok(personal.validIsbn("080442957X"));
+  assert.ok(!personal.validIsbn("12345678"));
+  assert.ok(!personal.validIsbn("97811111111111"));
+  assert.ok(!personal.validIsbn("X123456789"));
+  fake = libro({ "080442957X": meta(), "123456789": meta() });
+  const read = await readPersonalState(
+    BASE,
+    readParams({ productIds: ["080442957X", "123456789"] }),
+  );
+  assert.deepEqual(
+    read.entries.map((e) => e.productId),
+    ["080442957X", "123456789"],
+  );
+  const finished = (productId: string): PersonalStateChange => ({
+    entry: { productId, finished: "finished", readingStatus: "none" },
+    fields: {
+      position: false,
+      finished: true,
+      ratings: false,
+      review: false,
+      readingStatus: false,
+      readingDates: false,
+    },
+  });
+  const out = await writePersonalState(
+    BASE,
+    writeParams([finished("080442957X"), finished("123456789")]),
+  );
+  assert.deepEqual(out.outcomes, [
+    {
+      productId: "080442957X",
+      status: "refused",
+      code: "invalid_params",
+      message: "Libro.fm syncs an ISBN as a number, which one ending in X cannot be",
+    },
+    { productId: "123456789", status: "applied" },
+  ]);
 });
 
 test("a position without track lengths, or at the start, is no report", async () => {

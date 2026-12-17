@@ -171,8 +171,8 @@ Constraints:
     reported unshelved, the host sends Bookclerk's values with it, since
     the store dropped them with the shelf; one that has no shelf to put a
     rating on refuses it. A store that keeps no review headline answers
-    the text alone, and the same text as the agreed review keeps the
-    headline it was sent with. Such
+    the text alone, or the headline and text joined by a blank line, and
+    either form of the agreed review keeps the headline it was sent with. Such
     an account syncs after its scans, which list nothing, and for one
     work after the patron edits it (`personal_sync_accounts_for` includes
     every account syncing for the patron).

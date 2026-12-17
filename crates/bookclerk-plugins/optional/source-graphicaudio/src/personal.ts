@@ -347,7 +347,16 @@ async function applyChange(
   const productId = entry.productId;
   const positionMs = pushedPosition(entry);
   if (!fields.position || positionMs === undefined) return { productId, status: "applied" };
-  const position = Math.min(Math.max(0, Math.floor(positionMs)), MAX_TIMELINE_MS);
+  const position = Math.max(0, Math.floor(positionMs));
+  if (position > MAX_TIMELINE_MS) {
+    // Cutting it would leave the store and the host's baseline apart.
+    return {
+      productId,
+      status: "refused",
+      code: "invalid_params",
+      message: "the position is past what GraphicAudio can hold",
+    };
+  }
   const answer = await client.putBookmark(productId, position);
   if (answer === undefined) {
     return {

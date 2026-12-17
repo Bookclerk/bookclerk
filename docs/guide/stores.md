@@ -105,7 +105,8 @@ Libro.fm keeps your place and finished marks in step with Bookclerk (see
 [Keep your place in step with the store](#keep-your-place-in-step-with-the-store)).
 It has no star ratings or reviews of its own, so those stay in Bookclerk.
 A book you have not started on Libro.fm, or one you went back to the
-start of, has no place there to share.
+start of, has no place there to share. Libro.fm can't take a finished
+mark or place for a book whose ISBN ends in X.
 
 ### Chirp
 
@@ -120,10 +121,11 @@ with these limits:
 - Chirp has one star rating per book, in whole stars. Your performance
   and story ratings stay in Bookclerk.
 - A Chirp review has no headline. A review you post from Bookclerk puts
-  its headline on the first line of the text, with a blank line after it.
-  When Bookclerk reads a Chirp review, a short first line that stands
-  alone above a blank line becomes the headline. A review whose headline
-  and text together are longer than Bookclerk can read back is not sent.
+  its headline on the first line of the text, with a blank line after it,
+  and Bookclerk keeps your headline when it reads that review back.
+
+  A review whose headline and text together are longer than Bookclerk can
+  read back is not sent.
 - Chirp ignores a place of zero. When you go back to the start, Bookclerk
   sets your Chirp place to the first millisecond instead.
 

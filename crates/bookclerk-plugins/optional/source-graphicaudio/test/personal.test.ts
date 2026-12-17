@@ -303,6 +303,23 @@ test("a write puts the bookmark in milliseconds", async () => {
   assert.equal(puts[0]?.headers["authorization"], "dev-tok");
 });
 
+test("a position past 1,000 hours is refused, not cut", async () => {
+  fake = access({ "1": { bookmark: 0 } });
+  const out = await writePersonalState(
+    CONFIG,
+    writeParams([moveTo("1", 1000 * 60 * 60 * 1000 + 1)], "dev-tok"),
+  );
+  assert.deepEqual(out.outcomes, [
+    {
+      productId: "1",
+      status: "refused",
+      code: "invalid_params",
+      message: "the position is past what GraphicAudio can hold",
+    },
+  ]);
+  assert.equal(fake.seen.filter((s) => s.method === "PUT").length, 0);
+});
+
 test("a restart, which arrives without a position, puts a bookmark of zero", async () => {
   fake = access({ "1": { bookmark: 90_000 } });
   const out = await writePersonalState(

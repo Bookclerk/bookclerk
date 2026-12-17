@@ -51,9 +51,6 @@ const MAX_TIMELINE = 3_600_000_000;
 /** The host's review text bound in bytes. */
 const MAX_REVIEW_BYTES = 8192;
 
-/** The host's headline bound, in UTF-8 bytes. */
-const MAX_TITLE_BYTES = 256;
-
 /** Strict UTF-8 decoding: invalid bytes throw. */
 const UTF8 = new TextDecoder("utf-8", { fatal: true });
 /** UTF-8 encoding. */
@@ -134,8 +131,16 @@ function checkEntry(
   };
   assert.equal(entry.finished, typeof ua["finishedAt"] === "string" ? "finished" : "unfinished");
   time(entry.finishedChangedAtUnixMs);
+  // A readable entry has a whole, in-range offset (or none): a positive one
+  // is always reported, and 0 exactly when it carries a recorded time.
+  const offset = ua["currentOverallOffsetMs"];
+  const recorded = ua["currentOverallOffsetMsRecordedAt"];
+  const dated = typeof recorded === "string" && Date.parse(recorded) > 0;
+  if (typeof offset === "number" && (offset > 0 || dated)) {
+    assert.equal(entry.positionMs, offset, "position dropped or differs");
+  }
   if (entry.positionMs !== undefined) {
-    assert.equal(entry.positionMs, ua["currentOverallOffsetMs"], "position differs");
+    assert.equal(entry.positionMs, offset, "position differs");
     assert.ok(Number.isSafeInteger(entry.positionMs) && entry.positionMs <= MAX_TIMELINE);
     assert.ok(entry.positionMs > 0 || entry.positionChangedAtUnixMs !== undefined, "bare 0");
   } else {
@@ -176,18 +181,7 @@ function checkEntry(
     assert.equal(typeof review["review"], "string", "review from no text");
   }
   time(entry.reviewChangedAtUnixMs);
-  if (entry.reviewTitle !== undefined) {
-    // A headline is the review's lone first line, read back as posted.
-    const title = entry.reviewTitle;
-    assert.notEqual(entry.reviewText, undefined, "headline without a review");
-    assert.notEqual(title, "");
-    assert.equal(title, oracleTrim(title), "headline not trimmed");
-    assert.ok(ENCODER.encode(title).length <= MAX_TITLE_BYTES, "headline too long");
-    for (const ch of title) {
-      const c = ch.codePointAt(0) ?? 0;
-      assert.ok(!(c < 0x20 || (c >= 0x7f && c <= 0x9f)), "control character in headline");
-    }
-  }
+  assert.equal(entry.reviewTitle, undefined, "Chirp has no headline");
 }
 
 /**

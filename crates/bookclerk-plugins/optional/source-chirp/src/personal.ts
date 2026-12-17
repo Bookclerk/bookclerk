@@ -158,31 +158,6 @@ export function cleanText(text: string, maxBytes: number = MAX_REVIEW_TEXT_BYTES
 }
 
 /**
- * A cleaned Chirp review split back into the headline and body Bookclerk
- * posts joined by a blank line (see {@link reviewToPost}), so a review that
- * went out with a headline reads back the same way.
- *
- * @param text - The cleaned review text.
- * @returns The headline, when the first line stands alone above a blank line
- *   and fits the headline bound, and the body.
- */
-export function splitReview(text: string): { title?: string; text: string } {
-  const gap = text.indexOf("\n\n");
-  if (gap <= 0) return { text };
-  const head = trim(text.slice(0, gap));
-  const body = trim(text.slice(gap + 2));
-  if (
-    head === "" ||
-    body === "" ||
-    /[\t\r\n]/.test(head) ||
-    UTF8.encode(head).length > MAX_REVIEW_TITLE_BYTES
-  ) {
-    return { text };
-  }
-  return { title: head, text: body };
-}
-
-/**
  * A message cut to the bound the host keeps for an outcome.
  *
  * @param text - The message.
@@ -273,9 +248,9 @@ export function readUserAudiobook(
       if (at > 0) entry.ratingsChangedAtUnixMs = at;
     }
     if (review !== "") {
-      const parts = splitReview(review);
-      if (parts.title !== undefined) entry.reviewTitle = parts.title;
-      entry.reviewText = parts.text;
+      // A headline Bookclerk posted is the first paragraph; the host
+      // recognizes that form against the review it sent.
+      entry.reviewText = review;
       if (at > 0) entry.reviewChangedAtUnixMs = at;
     }
   }
@@ -443,7 +418,6 @@ function onlyFields(entry: PersonalStateEntry, fields: PersonalFields): Personal
     }
   }
   if (fields.review && entry.reviewText !== undefined) {
-    if (entry.reviewTitle !== undefined) out.reviewTitle = entry.reviewTitle;
     out.reviewText = entry.reviewText;
     if (entry.reviewChangedAtUnixMs !== undefined) {
       out.reviewChangedAtUnixMs = entry.reviewChangedAtUnixMs;
@@ -577,7 +551,36 @@ export function payloadErrors(answer: unknown, field: string): string {
 }
 
 /**
- * Sends one mutation and refuses on the errors its payload lists.
+ * What a mutation's answer says about the change: saved, refused with the
+ * errors its payload lists, or neither (no result object for the field),
+ * which proves nothing was saved.
+ */
+export type MutationReply =
+  | { readonly kind: "saved" }
+  | { readonly kind: "refused"; readonly message: string }
+  | { readonly kind: "missing" };
+
+/**
+ * Reads a mutation's answer. Sans-IO, so the `chirp_mutation` fuzz target
+ * drives the same code.
+ *
+ * @param answer - The parsed answer.
+ * @param field - The mutation's field.
+ * @returns `refused` when the payload lists errors, `missing` when
+ *   `data.<field>` is not an object, and `saved` otherwise.
+ */
+export function readMutationReply(answer: unknown, field: string): MutationReply {
+  const errors = payloadErrors(answer, field);
+  if (errors !== "") return { kind: "refused", message: errors };
+  const result = pointer(answer, "data", field);
+  if (typeof result !== "object" || result === null || Array.isArray(result)) {
+    return { kind: "missing" };
+  }
+  return { kind: "saved" };
+}
+
+/**
+ * Sends one mutation and checks its answer.
  *
  * @param client - A signed-in client.
  * @param name - Operation name.
@@ -585,6 +588,8 @@ export function payloadErrors(answer: unknown, field: string): string {
  * @param field - The mutation's field.
  * @param variables - Its variables.
  * @throws {GraphqlError} when the payload lists errors.
+ * @throws {PluginError} `unavailable` when the answer has no result for the
+ *   field, so the change is retried rather than taken as saved.
  */
 async function mutate(
   client: ChirpClient,
@@ -594,8 +599,15 @@ async function mutate(
   variables: Record<string, unknown>,
 ): Promise<void> {
   const answer = await client.graphql(name, query, variables, true);
-  const errors = payloadErrors(answer, field);
-  if (errors !== "") throw new GraphqlError(errors);
+  const reply = readMutationReply(answer, field);
+  switch (reply.kind) {
+    case "saved":
+      return;
+    case "refused":
+      throw new GraphqlError(reply.message);
+    case "missing":
+      throw new PluginError("unavailable", `Chirp answered ${name} with no ${field} result`);
+  }
 }
 
 /**
@@ -660,10 +672,10 @@ async function applyChange(
     const finished = entry.finished === "finished";
     if (finished !== (current.entry.finished === "finished")) {
       // These payloads carry no error list; a refusal is a GraphQL error.
-      const [name, query] = finished
-        ? ["BookclerkMarkFinished", Q.MARK_FINISHED]
-        : ["BookclerkMarkUnfinished", Q.MARK_UNFINISHED];
-      await client.graphql(name, query, { id: current.userAudiobookId }, true);
+      const [name, query, field] = finished
+        ? ["BookclerkMarkFinished", Q.MARK_FINISHED, "markAudiobookFinished"]
+        : ["BookclerkMarkUnfinished", Q.MARK_UNFINISHED, "markAudiobookUnfinished"];
+      await mutate(client, name, query, field, { id: current.userAudiobookId });
     }
   }
   if (fields.ratings || fields.review) {
