@@ -759,6 +759,10 @@ pub async fn guest_write_personal_state(
     })
 }
 
+/// One ratings-and-review save waiting to go out: the change's product id,
+/// what to send, and which sub-ratings it leaves unrated.
+type QueuedReview = (String, ReviewWrite, UnratedDimensions);
+
 /// Saves `changes` with `client`, one outcome per product id, within
 /// [`WRITE_BUDGET`]. The finished marks go in one request; each title's
 /// ratings and review go in its own, a few titles at a time and one title's
@@ -786,7 +790,7 @@ async fn write_changes(
     };
     let mut marks = Vec::new();
     // Each title's review writes, titles in first-seen order.
-    let mut reviews: Vec<(String, Vec<(String, ReviewWrite, UnratedDimensions)>)> = Vec::new();
+    let mut reviews: Vec<(String, Vec<QueuedReview>)> = Vec::new();
     for change in changes {
         let id = change.entry.product_id.as_str();
         let asin = id.trim().to_ascii_uppercase();
