@@ -132,9 +132,11 @@ their store account. The design is in the
   position sent to the store and taken off one pulled from it, a store
   position inside the trimmed intro is the start, one inside the trimmed
   outro is the end, and the copy's end is sent as the store's end. The
-  trim is recorded when the store download is stored, so a book
-  downloaded before this was recorded, or copied from another library,
-  syncs with no shift until it is downloaded from the store again.
+  trim is recorded when a copy of the store download is stored, so a
+  book downloaded before this was recorded syncs with no shift until it
+  is downloaded from the store again. A copy taken from another library
+  records nothing: the book keeps the trim an earlier store download
+  recorded, or syncs with no shift when there was none.
 - A store read that has not ended after 20 pages fails the run rather
   than merge part of the store's state, and keeps the old sync token so
   the next run reads the same changes again. A change the store did not save

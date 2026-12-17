@@ -2658,6 +2658,10 @@ async fn run_source_pipeline(
     // What the store fetch cut from the store's timeline; `None` for a
     // library's copy, whose edition keeps the cut already recorded.
     let mut cut = fetch.timeline_cut;
+    // How many copies were stored before the store's audio was used: the
+    // cut is recorded once a copy of the store's audio is stored, even when
+    // a later copy fails.
+    let mut stored_before_store = (!from_copy).then_some(0);
 
     check_copy_folders(library, copies, req).await?;
     let mut progress = CopiesProgress::default();
@@ -2680,20 +2684,31 @@ async fn run_source_pipeline(
             // The rest comes from the store, so this acquire asks it (again,
             // when its first download was replaced by the library's copy).
             store_fetches += 1;
-            store_rest_from_store(library, copies, req, source, &work_dir, &mut progress, &err)
-                .await
-                .map(|store_cut| cut = store_cut)
+            stored_before_store = Some(progress.stored_copies);
+            store_rest_from_store(
+                library,
+                copies,
+                req,
+                source,
+                &work_dir,
+                &mut progress,
+                &err,
+                &mut cut,
+            )
+            .await
         }
         stored => stored,
     };
+    if let (Some(before), Some(cut)) = (stored_before_store, cut) {
+        if progress.stored_copies > before {
+            record_timeline_cut(library, req, cut).await;
+        }
+    }
     if stored.is_ok() {
         remove_copies_scratch(copies, &work_dir).await;
         enforce_work_dir_quota(library, req, &work_dir).await?;
     }
     stored?;
-    if let Some(cut) = cut {
-        record_timeline_cut(library, req, cut).await;
-    }
     let mut result = finish_copies(progress.result)?;
     // True when any copy was stored from the library's audio: copies made
     // before a fallback to the store keep it.
@@ -2715,14 +2730,15 @@ async fn run_source_pipeline(
 /// copy leaves scratch before the store download starts, so the two never
 /// hold the scratch quota together.
 ///
-/// # Returns
-///
-/// What the store fetch cut from the store's timeline.
+/// `cut` becomes what the store fetch cut from the store's timeline once
+/// the fetch succeeds, so a copy of it stored before a later copy fails
+/// still records it.
 ///
 /// # Errors
 ///
 /// Returns the store fetch's failure, or the first failure storing a copy
 /// from it.
+#[allow(clippy::too_many_arguments)] // One fallback step of `run_source_pipeline`, sharing its state.
 async fn store_rest_from_store(
     library: &LibraryStore,
     copies: &[CopyTarget],
@@ -2731,7 +2747,8 @@ async fn store_rest_from_store(
     work_dir: &Path,
     progress: &mut CopiesProgress,
     err: &bookclerk_media::MediaError,
-) -> Result<Option<bookclerk_source::TimelineCut>> {
+    cut: &mut Option<bookclerk_source::TimelineCut>,
+) -> Result<()> {
     tracing::warn!(
         id = %status_key(req),
         error = %err,
@@ -2746,12 +2763,11 @@ async fn store_rest_from_store(
     progress.from_store = true;
     let own = fetch_title_enforcing_quota(library, req, source, work_dir).await?;
     enforce_work_dir_quota(library, req, work_dir).await?;
-    let cut = own.timeline_cut;
+    *cut = own.timeline_cut;
     run_stage_enforcing_quota(library, req, work_dir, async {
         store_copies_from(library, copies, req, work_dir, &own, None, progress).await
     })
-    .await?;
-    Ok(cut)
+    .await
 }
 
 /// Records what the store fetch cut from the store's timeline as the
@@ -2797,6 +2813,8 @@ struct CopiesProgress {
     next: usize,
     /// How many copies were stored from a library's audio.
     library_copies: usize,
+    /// How many copies were stored, whatever their audio.
+    stored_copies: usize,
     /// True once the copies are made from the title's own store download
     /// after a library's copy failed packaging ([`store_rest_from_store`]).
     from_store: bool,
@@ -2997,6 +3015,7 @@ async fn store_copies_from(
             remove_scratch_dir(&copy_dir, "failed to clean a copy's scratch dir").await;
         }
         fold_copy_result(&mut progress.result, stored);
+        progress.stored_copies += 1;
         if !progress.from_store {
             progress.library_copies += 1;
         }

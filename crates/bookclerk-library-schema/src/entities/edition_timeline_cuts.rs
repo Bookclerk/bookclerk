@@ -1,4 +1,7 @@
-//! SeaORM entity for the `edition_timeline_cuts` table.
+//! SeaORM entity for the `edition_timeline_cuts` table: host-side
+//! storage of how much of the store's timeline each edition's stored copy
+//! leaves out, which store personal-state sync shifts positions by (see
+//! `docs/adr/store-personal-state.md`). Guests never read it.
 
 use sea_orm::entity::prelude::*;
 
