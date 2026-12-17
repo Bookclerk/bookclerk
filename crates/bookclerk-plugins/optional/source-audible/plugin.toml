@@ -54,6 +54,10 @@ tcp = [
     { host = "*.amazon.com.br", ports = [443] },
     { host = "*.media-amazon.com", ports = [443] },
     { host = "*.amazonaws.com", ports = [443] },
+    # Audible's content licence hands out download URLs on CloudFront
+    # distributions (seen live: `d1ecqdo8ne10p4.cloudfront.net`), whose
+    # names change, so the whole domain is granted.
+    { host = "*.cloudfront.net", ports = [443] },
     { host = "api.audnex.us", ports = [443] },
 ]
 
