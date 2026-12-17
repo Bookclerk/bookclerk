@@ -48,13 +48,24 @@ pub struct Mp4File {
     pub mvhd_timescale: u32,
     /// Movie-header duration in [`Self::mvhd_timescale`] ticks.
     pub mvhd_duration: u64,
-    /// Primary audio track summary when present.
+    /// The first audio track in `moov`, which every single-stream reader
+    /// (decode, packaging, chapter timing) works on.
     pub audio: AudioTrack,
+    /// The audio tracks after [`Self::audio`], in `moov` order: another
+    /// language or another quality of the same recording. A track that does
+    /// not parse is left out here (a remux then drops it), and at most
+    /// [`MAX_AUDIO_TRACKS`] tracks are read in all.
+    pub more_audio: Vec<AudioTrack>,
     /// Raw moov bytes (including header) — used when rewriting with patched stsd.
     pub moov_bytes: Vec<u8>,
     /// Raw `ftyp` box bytes (including header) for remux / patch.
     pub ftyp_bytes: Vec<u8>,
 }
+
+/// The most audio tracks [`parse_mp4`] reads from one file, the first
+/// included; later ones are ignored. Matches the tag reader's stream cap, so a
+/// remux keeps every stream the library recorded.
+pub const MAX_AUDIO_TRACKS: usize = 32;
 
 /// Parsed audio track summary (timescale, samples, codec).
 #[derive(Debug)]
@@ -117,7 +128,7 @@ pub fn parse_mp4(path: &Path) -> Result<Mp4File> {
 
     let (major_brand, compatible_brands) = parse_ftyp(&mut file, &ftyp)?;
     let (mvhd_timescale, mvhd_duration) = parse_mvhd(&mut file, &moov)?;
-    let audio = parse_audio_track(&mut file, &moov)?;
+    let (audio, more_audio) = parse_audio_tracks(&mut file, &moov)?;
 
     let file_len = file.seek(SeekFrom::End(0))?;
     let ftyp_end = ftyp
@@ -151,6 +162,7 @@ pub fn parse_mp4(path: &Path) -> Result<Mp4File> {
         mvhd_timescale,
         mvhd_duration,
         audio,
+        more_audio,
         moov_bytes,
         ftyp_bytes,
     })
@@ -191,24 +203,38 @@ fn parse_mvhd(file: &mut File, moov: &BoxHeader) -> Result<(u32, u64)> {
     Ok((timescale, duration))
 }
 
-/// Walks `moov` for the first audio `trak`; errors when none is present.
-fn parse_audio_track(file: &mut File, moov: &BoxHeader) -> Result<AudioTrack> {
-    let mut audio = None;
+/// Walks `moov` for its audio `trak`s: the first must parse, and later ones
+/// that do not are skipped.
+///
+/// # Returns
+///
+/// The first audio track, and up to [`MAX_AUDIO_TRACKS`] − 1 more in `moov`
+/// order.
+///
+/// # Errors
+///
+/// No audio track, or a first audio track that does not parse.
+fn parse_audio_tracks(file: &mut File, moov: &BoxHeader) -> Result<(AudioTrack, Vec<AudioTrack>)> {
+    let mut first = None;
+    let mut more = Vec::new();
     walk_children(
         file,
         moov.content_start(),
         moov.end(),
         |file, header| -> Result<()> {
-            if header.kind != TRAK || audio.is_some() {
+            if header.kind != TRAK || more.len() + 1 >= MAX_AUDIO_TRACKS {
                 return Ok(());
             }
-            if let Some(track) = try_parse_audio_trak(file, header)? {
-                audio = Some(track);
+            if first.is_none() {
+                first = try_parse_audio_trak(file, header)?;
+            } else if let Ok(Some(track)) = try_parse_audio_trak(file, header) {
+                more.push(track);
             }
             Ok(())
         },
     )?;
-    audio.ok_or_else(|| Mp4Error::container("no audio track found in moov"))
+    let first = first.ok_or_else(|| Mp4Error::container("no audio track found in moov"))?;
+    Ok((first, more))
 }
 
 /// Parses one `trak` when its handler is audio; `Ok(None)` for non-audio or incomplete tracks.

@@ -669,11 +669,22 @@ passes in:
 - The Audible plugin passes a decryptor that holds the content key and
   CENC metadata. The remuxer never sees either.
 
-The remuxer writes the audio track alone. Any other track in the input,
-such as the chapter `text` track in an Audible download, is left out along
-with the audio track's reference to it, because the output's `mdat` holds
-only audio samples. Chapters go back in afterwards, from the store's own
-chapter list.
+The remuxer keeps every audio track of the input: a second language or a
+second quality comes out beside the first. Each track's samples are
+written in one run of `mdat`, the tracks one after another, so a reader
+that wants one stream reads one range of bytes. A trim cuts every track at
+the same moment, and a later track it leaves empty is dropped. The kept
+tracks share an alternate group, with only the first enabled one left
+enabled, so a player plays one language at a time and lets the listener
+switch. Each call to the `SampleTransform` names the track it is for, so
+a decryptor holds one cipher per track: the Audible plugin decrypts each
+CENC track under its own `tenc`, and refuses a file with a track under
+another key rather than copy ciphertext out as clear.
+
+Any track that is not audio, such as the chapter `text` track in an
+Audible download, is left out along with the audio tracks' references to
+it, because the output's `mdat` holds only audio samples. Chapters go back
+in afterwards, from the store's own chapter list.
 
 No cipher, key or license code links into the shared crate, so leaving
 the plugin out of a build still leaves out every part of decryption. See

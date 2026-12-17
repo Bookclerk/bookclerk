@@ -182,9 +182,13 @@ Some boundaries need more than a cell:
 
 ### Oracles
 
-Most targets check more than "no panic". `sql_parse` and `mp4_parse` check
-only that. The others check:
+Most targets check more than "no panic". `sql_parse` checks only that.
+The others check:
 
+- **`mp4_parse`**: an untrimmed remux that succeeds keeps every input
+  audio track that has samples, in order, with the same sample sizes and
+  payload bytes, and writes each track's samples in one run of `mdat`
+  after the track before it.
 - **`sql_lower`**: quoted strings and comments survive lowering verbatim,
   except for documented rewrites.
 - **`granted_http`**: chunked decoding is split-invariant and agrees with
