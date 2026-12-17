@@ -610,11 +610,14 @@ async fn an_editions_audio_files_read_back_with_their_streams() {
         .is_empty());
 }
 
+/// Checks the held-name rules on the default test store.
 #[tokio::test]
 async fn only_a_live_editions_file_holds_a_name() {
     only_a_live_editions_file_holds_a_name_in(self::store().await).await;
 }
 
+/// Checks the held-name rules on an in-memory SQLite store under each database
+/// test profile, so the rewritten query passes every profile's limits.
 #[tokio::test]
 async fn only_a_live_editions_file_holds_a_name_under_every_profile() {
     use crate::test_support::Profile;
