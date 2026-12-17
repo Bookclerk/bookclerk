@@ -1496,6 +1496,11 @@ library holds as works, expressions and editions:
   their store (`post_to_store`). Written with
   `PUT /api/library/works/{id}/state` and by store sync. Removed with its
   user or work.
+- `edition_timeline_cuts`: how much of the store's timeline an
+  edition's stored copy leaves out (`lead_in_ms` from the start,
+  `tail_ms` from the end), as the store download that made it reported;
+  [store sync](stores.md#store-sync) shifts positions by it. Written on
+  every store acquire, removed with its edition.
 - `store_personal_sync`: per store account (`plugin_key`, `account_id`),
   whether [store sync](stores.md#store-sync) is on, the patron it last
   synced for, the store's sync token, when it last pulled and pushed, and

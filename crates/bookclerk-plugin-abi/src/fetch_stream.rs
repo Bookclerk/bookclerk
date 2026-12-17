@@ -290,6 +290,12 @@ pub struct PlainFetch {
     pub refreshed_credentials: Option<Vec<u8>>,
     /// What `chapters` marks.
     pub chapter_kind: ChapterKind,
+    /// Milliseconds of the store's own timeline the guest cut from the
+    /// start of these files (a brand intro); 0 when nothing was cut.
+    pub lead_in_cut_ms: u64,
+    /// Milliseconds of the store's own timeline the guest cut from the end
+    /// of these files (a brand outro); 0 when nothing was cut.
+    pub tail_cut_ms: u64,
 }
 
 /// Converts a list length to a Cap'n Proto list size.
@@ -427,6 +433,8 @@ pub(crate) fn write_plain_fetch_with(
         b.set_refreshed_credentials(value);
     }
     b.set_chapter_kind(v.chapter_kind.into());
+    b.set_lead_in_cut_ms(v.lead_in_cut_ms);
+    b.set_tail_cut_ms(v.tail_cut_ms);
     Ok(())
 }
 
@@ -468,6 +476,8 @@ pub(crate) fn read_plain_fetch_with(
             (!d.is_empty()).then(|| d.to_vec())
         },
         chapter_kind: r.get_chapter_kind()?.into(),
+        lead_in_cut_ms: r.get_lead_in_cut_ms(),
+        tail_cut_ms: r.get_tail_cut_ms(),
     })
 }
 
@@ -699,6 +709,8 @@ mod tests {
             pdf_url: Some("https://example.com/a.pdf".into()),
             refreshed_credentials: Some(vec![1, 2]),
             chapter_kind: ChapterKind::Chapters,
+            lead_in_cut_ms: 4_025,
+            tail_cut_ms: 5_000,
         };
         let bytes = crate::media::encode_plain_fetch_bytes(fetch).unwrap();
         let back = crate::media::decode_plain_fetch_bytes(&bytes).unwrap();
@@ -716,5 +728,6 @@ mod tests {
         assert_eq!(back.pdf_url.as_deref(), Some("https://example.com/a.pdf"));
         assert_eq!(back.refreshed_credentials, Some(vec![1, 2]));
         assert_eq!(back.chapter_kind, ChapterKind::Chapters);
+        assert_eq!((back.lead_in_cut_ms, back.tail_cut_ms), (4_025, 5_000));
     }
 }

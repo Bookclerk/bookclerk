@@ -302,6 +302,50 @@ pub struct PlainFetch {
     /// The store's own records of the title the guest handed back, stored
     /// beside the audio as they are.
     pub store_records: StoreRecords,
+    /// How much of the store's own timeline the guest cut from this audio
+    /// (a brand intro and outro), zero when nothing was cut; `None` for
+    /// audio that did not come from a store fetch (a library's copy), whose
+    /// cut was recorded when the store's audio was first stored.
+    pub timeline_cut: Option<TimelineCut>,
+}
+
+/// The longest cut [`TimelineCut::bounded`] accepts at either end: brand
+/// audio runs seconds, so anything longer is not a cut the host can trust.
+pub const MAX_TIMELINE_CUT_MS: u64 = 10 * 60 * 1000;
+
+/// How much of the store's own timeline a fetch cut from the start and end
+/// of the audio it handed back. A position on the audio is `lead_in_ms`
+/// earlier than the same moment on the store's timeline.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TimelineCut {
+    /// Milliseconds cut from the start (a brand intro).
+    pub lead_in_ms: u64,
+    /// Milliseconds cut from the end (a brand outro).
+    pub tail_ms: u64,
+}
+
+impl TimelineCut {
+    /// The cut a guest reported, each end kept only when it is at most
+    /// [`MAX_TIMELINE_CUT_MS`] (else 0, as if nothing was cut there).
+    ///
+    /// # Arguments
+    ///
+    /// * `lead_in_ms` - What the guest says it cut from the start.
+    /// * `tail_ms` - What the guest says it cut from the end.
+    #[must_use]
+    pub fn bounded(lead_in_ms: u64, tail_ms: u64) -> Self {
+        let keep = |ms: u64| if ms <= MAX_TIMELINE_CUT_MS { ms } else { 0 };
+        Self {
+            lead_in_ms: keep(lead_in_ms),
+            tail_ms: keep(tail_ms),
+        }
+    }
+
+    /// Whether nothing was cut.
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.lead_in_ms == 0 && self.tail_ms == 0
+    }
 }
 
 /// Store-side files about a fetched title that the host stores beside the

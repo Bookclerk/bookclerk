@@ -27,7 +27,7 @@ pub use bookclerk_storefront::{
     FeedHits, FeedQuery, ImportCredentialsOptions, LoginOptions, OAuthProgress, PlainAudioPart,
     PlainFetch, PriceLookup, PricedAnswer, PricedListing, PurchaseHintOpts, Result, ScanOptions,
     ScanSummary, SignInHttpRequest, SignInHttpResponse, SignInRoute, SourceAccount, SourceBrand,
-    SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords,
+    SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords, TimelineCut,
 };
 pub use fetch::{FetchOptions, RESUME_MANIFEST};
 

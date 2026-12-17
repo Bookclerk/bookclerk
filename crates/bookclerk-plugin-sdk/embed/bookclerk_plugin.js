@@ -9181,7 +9181,7 @@ var FetchedStreamCodec = {
   }
 };
 var PlainFetchCodec = {
-  dataWords: 1,
+  dataWords: 3,
   pointerCount: 4,
   write(s, v, caps) {
     s.setUint16(0, ord(MEDIA_KINDS, v.mediaKind ?? MEDIA_KINDS[0], "MediaKind"));
@@ -9206,6 +9206,12 @@ var PlainFetchCodec = {
       s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
     }
     s.setUint16(1, ord(CHAPTER_KINDS, v.chapterKind ?? CHAPTER_KINDS[0], "ChapterKind"));
+    if (v.leadInCutMs !== void 0) {
+      s.setUint64(1, BigInt(v.leadInCutMs ?? 0));
+    }
+    if (v.tailCutMs !== void 0) {
+      s.setUint64(2, BigInt(v.tailCutMs ?? 0));
+    }
   },
   read(s, caps) {
     const out = {
@@ -9222,6 +9228,14 @@ var PlainFetchCodec = {
     if (!(refreshedCredentialsValue.length === 0)) {
       out.refreshedCredentials = refreshedCredentialsValue;
     }
+    const leadInCutMsValue = Number(s.getUint64(1));
+    if (!(leadInCutMsValue === 0)) {
+      out.leadInCutMs = leadInCutMsValue;
+    }
+    const tailCutMsValue = Number(s.getUint64(2));
+    if (!(tailCutMsValue === 0)) {
+      out.tailCutMs = tailCutMsValue;
+    }
     return out;
   }
 };
@@ -9233,7 +9247,7 @@ var FetchTitleReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          PlainFetchCodec.write(s.initStruct(0, 1, 4), v.value, caps);
+          PlainFetchCodec.write(s.initStruct(0, 3, 4), v.value, caps);
         }
         break;
       case "err":
@@ -9250,7 +9264,7 @@ var FetchTitleReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 1, 4), caps) };
+        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 3, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:

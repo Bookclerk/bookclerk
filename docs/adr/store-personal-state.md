@@ -2,7 +2,9 @@
 
 - **Status:** Accepted (2026-12-16). Implemented: the ABI, the SDKs, the
   host's merge, storage, triggers, web API, CLI and app. The Audible
-  storefront reads and writes all four fields.
+  storefront reads and writes all four fields, and reports the brand
+  audio it trims so positions shift between a trimmed copy and the
+  store.
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),
@@ -61,6 +63,16 @@ Constraints:
    start. A position syncs only when
    the store reports both position and runtime and the two timelines
    agree within 1%, so a different recording never moves the patron.
+   A stored copy may leave out part of the store's timeline (Audible's
+   brand intro and outro, when trimming is on): the store fetch reports
+   what it cut (`PlainFetch.leadInCutMs` and `tailCutMs`), the acquire
+   records it per edition (`edition_timeline_cuts`), and the merge adds
+   the cut intro to a position it sends and takes it off one it pulls. A
+   pulled position inside the cut intro is the copy's start, one inside
+   the cut outro its end, and the copy's end is sent as the store's end.
+   The runtimes compare with both cuts added back. A copy taken from
+   another library has no cut of its own, so its edition keeps what an
+   earlier store download recorded, or nothing.
    A pulled value is written only over the row the merge read: when the
    patron changes it while the store is being read, the patron's change
    stays and that field merges again on the next run.
