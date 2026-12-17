@@ -404,17 +404,17 @@ fn fuzz_corpus_abi_roundtrip_is_identity() {
 
 /// `read_any_message` selectors of the structured book records, whose seeds
 /// live in `fuzz/corpus/{abi_decode,abi_roundtrip}/structured_*.bin`.
-const SCAN_PAGE_SELECTOR: u8 = 37;
+const SCAN_PAGE_SELECTOR: u8 = 39;
 /// See [`SCAN_PAGE_SELECTOR`].
-const CATALOG_HITS_SELECTOR: u8 = 52;
+const CATALOG_HITS_SELECTOR: u8 = 54;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_RECORDS_SELECTOR: u8 = 119;
+const METADATA_RECORDS_SELECTOR: u8 = 121;
 /// See [`SCAN_PAGE_SELECTOR`].
-const METADATA_CHAPTERS_SELECTOR: u8 = 122;
+const METADATA_CHAPTERS_SELECTOR: u8 = 124;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_FETCH_PARAMS_SELECTOR: u8 = 132;
+const COVER_FETCH_PARAMS_SELECTOR: u8 = 134;
 /// See [`SCAN_PAGE_SELECTOR`].
-const COVER_IMAGES_SELECTOR: u8 = 135;
+const COVER_IMAGES_SELECTOR: u8 = 137;
 
 /// A scan page with every structured book record and paging field filled.
 fn structured_scan_page() -> bookclerk_plugin_abi::ScanPage {
@@ -859,11 +859,11 @@ fn structured_book_record_seeds_are_current() {
 
 /// `read_any_message` selectors of `ContentSource.refreshCredentials`, whose
 /// seeds live in `fuzz/corpus/{abi_decode,abi_roundtrip}/refresh_credentials_*.bin`.
-const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 212;
+const REFRESH_CREDENTIALS_PARAMS_SELECTOR: u8 = 214;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 213;
+const REFRESH_CREDENTIALS_RESULT_SELECTOR: u8 = 215;
 /// See [`REFRESH_CREDENTIALS_PARAMS_SELECTOR`].
-const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 214;
+const REFRESH_CREDENTIALS_REPLY_SELECTOR: u8 = 216;
 
 /// The committed `refreshCredentials` seeds (the host's params, a guest's
 /// result with refreshed credentials and an expiry, an empty result, and the
@@ -2051,6 +2051,15 @@ fn plain_fetch_seeds_are_current() {
                 file("part-1", FetchedFileRole::Part),
                 file("part-1", FetchedFileRole::Part),
             ]),
+        ),
+        // A copy with the store's brand intro and outro cut.
+        (
+            "trimmed_brand.bin",
+            PlainFetch {
+                lead_in_cut_ms: 4_025,
+                tail_cut_ms: 5_000,
+                ..audio(vec![file("book-m4b", FetchedFileRole::Whole)])
+            },
         ),
     ];
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/plain_fetch");
@@ -4629,7 +4638,9 @@ fn fuzz_corpus_personal_state_reply_holds_invariants() {
 
 /// Seeds for `personal_state_reply`: a full read, a delta page with a sync
 /// token, an unasked id, a repeated id, a rating over five stars, a review
-/// with a stray control character, a cursor that repeats the one asked, a
+/// with a stray control character, a reading tracker's entries (rating
+/// steps, status, dates and store reference), a finish day that is no
+/// date, rating steps over the top, a cursor that repeats the one asked, a
 /// write with each status, an outcome for a change never sent, and refreshed
 /// credentials. Each seed is the frame the oracle reads (selector, asked
 /// count, cursor for reads) then the reply. Refresh with
@@ -4642,7 +4653,7 @@ fn personal_state_reply_seeds_are_current() {
         encode_read_personal_state_bytes, encode_write_personal_state_bytes,
         validate_read_personal_state, validate_write_personal_state, FinishedState,
         PersonalStateEntry, PersonalWriteOutcome, PersonalWriteStatus, ReadPersonalStateResult,
-        WritePersonalStateResult,
+        ReadingStatus, WritePersonalStateResult,
     };
 
     let entry = |id: &str| PersonalStateEntry {
@@ -4673,6 +4684,22 @@ fn personal_state_reply_seeds_are_current() {
         finished: FinishedState::Finished,
         ..PersonalStateEntry::default()
     };
+    let tracked = |id: &str| PersonalStateEntry {
+        product_id: id.into(),
+        rating_steps: Some(7),
+        ratings_changed_at_unix_ms: Some(1_765_000_000_000),
+        reading_status: ReadingStatus::Read,
+        reading_status_changed_at_unix_ms: Some(1_765_000_000_000),
+        started_on: Some("2026-02-01".into()),
+        finished_on: Some("2026-02-28".into()),
+        reading_dates_changed_at_unix_ms: Some(1_765_000_000_000),
+        store_ref: Some("428191".into()),
+        ..PersonalStateEntry::default()
+    };
+    let mut bad_day = tracked("p0");
+    bad_day.finished_on = Some("2026-02-30".into());
+    let mut over_steps = tracked("p0");
+    over_steps.rating_steps = Some(101);
     let reads: Vec<(&str, u8, &str, ReadPersonalStateResult, bool)> = vec![
         (
             "read_ok.bin",
@@ -4721,6 +4748,27 @@ fn personal_state_reply_seeds_are_current() {
             2,
             "",
             read(vec![stray], "", ""),
+            false,
+        ),
+        (
+            "read_tracker.bin",
+            2,
+            "",
+            read(vec![tracked("p0"), tracked("p1")], "", ""),
+            true,
+        ),
+        (
+            "read_bad_day.bin",
+            1,
+            "",
+            read(vec![bad_day], "", ""),
+            false,
+        ),
+        (
+            "read_steps_over_top.bin",
+            1,
+            "",
+            read(vec![over_steps], "", ""),
             false,
         ),
         (

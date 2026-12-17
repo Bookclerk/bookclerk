@@ -41,6 +41,8 @@ export const PERSONAL_FIELDS: PersonalFields = {
   finished: false,
   ratings: false,
   review: false,
+  readingStatus: false,
+  readingDates: false,
 };
 
 /**
@@ -153,7 +155,7 @@ export function entryFor(
   product: Product | undefined,
   fields: PersonalFields,
 ): PersonalStateEntry {
-  const entry: PersonalStateEntry = { productId, finished: "unknown" };
+  const entry: PersonalStateEntry = { productId, finished: "unknown", readingStatus: "none" };
   if (!fields.position) return entry;
   const runtime = runtimeMs(product);
   if (runtime !== undefined) entry.runtimeMs = runtime;

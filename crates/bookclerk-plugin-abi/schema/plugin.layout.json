@@ -2188,7 +2188,7 @@
       "name": "CatalogCapabilities",
       "file": "plugin.capnp",
       "dataWords": 1,
-      "pointerCount": 2,
+      "pointerCount": 3,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -2292,6 +2292,26 @@
             "name": "PersonalFields"
           },
           "offset": 1
+        },
+        {
+          "name": "personalMatch",
+          "codeOrder": 11,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "PersonalMatch"
+          },
+          "offset": 1
+        },
+        {
+          "name": "ratingScale",
+          "codeOrder": 12,
+          "discriminantValue": null,
+          "type": {
+            "kind": "struct",
+            "name": "RatingScale"
+          },
+          "offset": 2
         }
       ]
     },
@@ -16447,6 +16467,24 @@
             "kind": "bool"
           },
           "offset": 3
+        },
+        {
+          "name": "readingStatus",
+          "codeOrder": 4,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 4
+        },
+        {
+          "name": "readingDates",
+          "codeOrder": 5,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 5
         }
       ]
     },
@@ -16483,8 +16521,8 @@
     "PersonalStateEntry": {
       "name": "PersonalStateEntry",
       "file": "plugin.capnp",
-      "dataWords": 8,
-      "pointerCount": 3,
+      "dataWords": 11,
+      "pointerCount": 6,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -16605,6 +16643,111 @@
             "kind": "uint64"
           },
           "offset": 7
+        },
+        {
+          "name": "ratingSteps",
+          "codeOrder": 13,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 16
+        },
+        {
+          "name": "readingStatus",
+          "codeOrder": 14,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "ReadingStatus"
+          },
+          "offset": 13
+        },
+        {
+          "name": "readingStatusChangedAtUnixMs",
+          "codeOrder": 15,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 9
+        },
+        {
+          "name": "startedOn",
+          "codeOrder": 16,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 3
+        },
+        {
+          "name": "finishedOn",
+          "codeOrder": 17,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 4
+        },
+        {
+          "name": "readingDatesChangedAtUnixMs",
+          "codeOrder": 18,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 10
+        },
+        {
+          "name": "storeRef",
+          "codeOrder": 19,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 5
+        }
+      ]
+    },
+    "PersonalTitleRef": {
+      "name": "PersonalTitleRef",
+      "file": "plugin.capnp",
+      "dataWords": 0,
+      "pointerCount": 3,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "productId",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 0
+        },
+        {
+          "name": "identifiers",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "Identifier"
+            }
+          },
+          "offset": 1
+        },
+        {
+          "name": "storeRef",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "text"
+          },
+          "offset": 2
         }
       ]
     },
@@ -16686,7 +16829,7 @@
     "PlainFetch": {
       "name": "PlainFetch",
       "file": "plugin.capnp",
-      "dataWords": 1,
+      "dataWords": 3,
       "pointerCount": 4,
       "discriminantCount": 0,
       "discriminantOffset": 0,
@@ -16754,6 +16897,24 @@
             "name": "ChapterKind"
           },
           "offset": 1
+        },
+        {
+          "name": "leadInCutMs",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 1
+        },
+        {
+          "name": "tailCutMs",
+          "codeOrder": 7,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint64"
+          },
+          "offset": 2
         }
       ]
     },
@@ -18997,6 +19158,44 @@
         }
       ]
     },
+    "RatingScale": {
+      "name": "RatingScale",
+      "file": "plugin.capnp",
+      "dataWords": 1,
+      "pointerCount": 0,
+      "discriminantCount": 0,
+      "discriminantOffset": 0,
+      "fields": [
+        {
+          "name": "kind",
+          "codeOrder": 0,
+          "discriminantValue": null,
+          "type": {
+            "kind": "enum",
+            "name": "RatingScaleKind"
+          },
+          "offset": 0
+        },
+        {
+          "name": "steps",
+          "codeOrder": 1,
+          "discriminantValue": null,
+          "type": {
+            "kind": "uint32"
+          },
+          "offset": 1
+        },
+        {
+          "name": "dimensions",
+          "codeOrder": 2,
+          "discriminantValue": null,
+          "type": {
+            "kind": "bool"
+          },
+          "offset": 16
+        }
+      ]
+    },
     "ReadFeedParams": {
       "name": "ReadFeedParams",
       "file": "plugin.capnp",
@@ -19067,7 +19266,7 @@
       "name": "ReadPersonalStateParams",
       "file": "plugin.capnp",
       "dataWords": 0,
-      "pointerCount": 6,
+      "pointerCount": 7,
       "discriminantCount": 0,
       "discriminantOffset": 0,
       "fields": [
@@ -19129,6 +19328,19 @@
             "name": "PersonalFields"
           },
           "offset": 5
+        },
+        {
+          "name": "titles",
+          "codeOrder": 6,
+          "discriminantValue": null,
+          "type": {
+            "kind": "list",
+            "element": {
+              "kind": "struct",
+              "name": "PersonalTitleRef"
+            }
+          },
+          "offset": 6
         }
       ]
     },
@@ -22984,7 +23196,9 @@
         "isbn",
         "asin",
         "openLibraryEdition",
-        "openLibraryWork"
+        "openLibraryWork",
+        "hardcoverBook",
+        "hardcoverEdition"
       ]
     },
     "IntegerArithKind": {
@@ -23162,6 +23376,14 @@
         "plot"
       ]
     },
+    "PersonalMatch": {
+      "name": "PersonalMatch",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "products",
+        "identifiers"
+      ]
+    },
     "PersonalWriteStatus": {
       "name": "PersonalWriteStatus",
       "file": "plugin.capnp",
@@ -23223,6 +23445,28 @@
         "none",
         "apiToken",
         "oauthAccessToken"
+      ]
+    },
+    "RatingScaleKind": {
+      "name": "RatingScaleKind",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "wholeStars",
+        "halfStars",
+        "points",
+        "thumbs"
+      ]
+    },
+    "ReadingStatus": {
+      "name": "ReadingStatus",
+      "file": "plugin.capnp",
+      "enumerants": [
+        "unknown",
+        "none",
+        "wantToRead",
+        "reading",
+        "read",
+        "didNotFinish"
       ]
     },
     "RemoteMedia": {
@@ -24915,6 +25159,16 @@
       "name": "maxPersonalStateBatch",
       "file": "plugin.capnp",
       "value": 50
+    },
+    "maxPersonalStoreRefBytes": {
+      "name": "maxPersonalStoreRefBytes",
+      "file": "plugin.capnp",
+      "value": 256
+    },
+    "maxPersonalTitleIdentifiers": {
+      "name": "maxPersonalTitleIdentifiers",
+      "file": "plugin.capnp",
+      "value": 16
     },
     "maxPluginMigrationOps": {
       "name": "maxPluginMigrationOps",

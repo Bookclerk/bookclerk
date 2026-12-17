@@ -27,6 +27,8 @@ export const PERSONAL_FIELDS = {
     finished: true,
     ratings: false,
     review: false,
+    readingStatus: false,
+    readingDates: false,
 };
 /**
  * The position a change sends, in milliseconds.
@@ -212,7 +214,7 @@ export function trackFromPosition(positionMs, lengths) {
  * @returns The entry.
  */
 export function entryFor(productId, meta, lengths, fields) {
-    const entry = { productId, finished: "unknown" };
+    const entry = { productId, finished: "unknown", readingStatus: "none" };
     if (fields.position && lengths !== undefined) {
         const position = positionFromTrack(meta.trackIndex, meta.trackSeconds, lengths);
         entry.runtimeMs = lengths.reduce((sum, ms) => sum + ms, 0);

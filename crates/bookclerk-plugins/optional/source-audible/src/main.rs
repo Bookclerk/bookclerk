@@ -68,6 +68,9 @@ impl PluginWorker for AudibleRoot {
                 // not written until the sidecar write is checked live.
                 personal_reads: bookclerk_plugin_source_audible::personal_reads(),
                 personal_writes: bookclerk_plugin_source_audible::personal_writes(),
+                // Whole stars, with performance and story rated apart.
+                rating_scale: bookclerk_plugin_source_audible::rating_scale(),
+                ..CatalogCapabilities::default()
             },
             ..PluginDescribe::default()
         })

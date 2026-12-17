@@ -47,6 +47,6 @@ pub use types::{
     ExpandSeed, FeedHit, FeedHits, FeedQuery, ImportCredentialsOptions, LoginOptions,
     OAuthProgress, PlainAudioPart, PlainFetch, PriceLookup, PricedAnswer, PricedListing,
     PurchaseHintOpts, ScanOptions, ScanSummary, SignInHttpRequest, SignInHttpResponse, SignInRoute,
-    SourceAccount, SourceConfigOption, SourceFetch, SourcePurchaseHint, StoreRecords,
-    DEFAULT_CATALOG_SEARCH_LIMIT,
+    SourceAccount, SourceConfigOption, SourceFetch, SourcePurchaseHint, StoreRecords, TimelineCut,
+    DEFAULT_CATALOG_SEARCH_LIMIT, MAX_TIMELINE_CUT_MS,
 };

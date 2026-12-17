@@ -6,7 +6,9 @@
  * Each seed in `fuzz/lookup_response/`, `fuzz/search_response/` and
  * `fuzz/placement_response/`, and in the sign-in corpora
  * (`fuzz/relay_session/`, `fuzz/callback_target/`, `fuzz/pickup_message/`,
- * `fuzz/token_reply/`, `fuzz/credentials/` and `fuzz/me_response/`), is
+ * `fuzz/token_reply/`, `fuzz/credentials/` and `fuzz/me_response/`), and in
+ * the personal-state corpora (`fuzz/match_response/`,
+ * `fuzz/shelf_response/` and `fuzz/mutation_response/`), is
  * replayed, then seeded mutations of the seeds
  * (edits to the parsed JSON tree and to its text) are checked against an
  * independent oracle: what a record or group may contain, read from the
@@ -41,6 +43,15 @@ import {
   recordsFromLookup,
   recordsFromSearch,
 } from "../src/hardcover.ts";
+import {
+  MAX_PERSONAL_TITLES,
+  MAX_REVIEW_TEXT,
+  booksFromMatch,
+  knownBook,
+  mutationAnswers,
+  planMatch,
+  shelfFromBody,
+} from "../src/personal.ts";
 import {
   ISSUER,
   RELAY_ORIGIN,
@@ -168,6 +179,22 @@ const KEYS: readonly string[] = [
   "genres",
   "featured_series",
   "image",
+  "byEdition",
+  "book_id",
+  "me",
+  "user_books",
+  "status_id",
+  "review_markdown",
+  "review_raw",
+  "reviewed_at",
+  "updated_at",
+  "user_book_reads",
+  "started_at",
+  "finished_at",
+  "r0",
+  "r1",
+  "r2",
+  "error",
 ];
 
 /** Fragments a text mutation splices into the JSON. */
@@ -472,6 +499,25 @@ function attempt<T>(map: (body: unknown) => T, body: unknown): T | undefined {
  */
 function refused(body: unknown): boolean {
   return !isObject(body) || !isObject(body["data"]);
+}
+
+/**
+ * Whether the oracle expects a shelf read to fail: not a GraphQL answer,
+ * any error beside the data, or no `me.user_books` list (`me` may be a
+ * one-row list).
+ *
+ * @param body - Parsed body.
+ * @returns True when the read must throw.
+ */
+function refusedShelf(body: unknown): boolean {
+  if (refused(body) || !isObject(body)) return true;
+  const errors = body["errors"];
+  if (Array.isArray(errors) && errors.length > 0) return true;
+  const data = body["data"];
+  if (!isObject(data)) return true;
+  const raw = data["me"];
+  const me = Array.isArray(raw) ? raw[0] : raw;
+  return !isObject(me) || !Array.isArray(me["user_books"]);
 }
 
 /** The lookup plan the corpus is mapped under. */
@@ -787,6 +833,100 @@ function checkMe(body: unknown): void {
   assert.ok(me.username.length <= 256);
 }
 
+/** The titles the match corpus is mapped under. */
+const MATCH = planMatch([
+  { productId: "e", identifiers: [{ scheme: "hardcoverEdition", value: "31" }], storeRef: "" },
+  { productId: "i", identifiers: [{ scheme: "isbn", value: "9780143127741" }], storeRef: "" },
+  { productId: "a", identifiers: [{ scheme: "asin", value: "B00ABC1234" }], storeRef: "" },
+  { productId: "k", identifiers: [{ scheme: "isbn", value: "9780143127741" }], storeRef: "5" },
+]);
+
+/** A Hardcover id as the mappings give it: a positive decimal safe integer. */
+const ID = /^[1-9]\d{0,15}$/;
+
+/**
+ * Checks a match answer: only asked titles are named, a title with a known
+ * book keeps it, every other book is one the answer listed, and no book
+ * answers for two titles.
+ *
+ * @param body - Parsed body.
+ */
+function checkMatch(body: unknown): void {
+  const books = attempt((b) => booksFromMatch(b, MATCH), body);
+  assert.equal(books === undefined, refused(body));
+  if (books === undefined) return;
+  const mentioned = new Set<string>();
+  const stack: unknown[] = [body];
+  while (stack.length > 0) {
+    const v = stack.pop();
+    if (typeof v === "number" || typeof v === "string") mentioned.add(String(v));
+    else if (typeof v === "object" && v !== null) stack.push(...Object.values(v));
+  }
+  for (const [productId, book] of books) {
+    const title = MATCH.titles.find((t) => t.productId === productId);
+    assert.ok(title !== undefined, `unasked ${productId}`);
+    assert.match(book, ID);
+    const known = knownBook(title);
+    if (known !== undefined) assert.equal(book, known);
+    else assert.ok(mentioned.has(book), `book ${book} is not in the answer`);
+  }
+  const values = [...books.values()];
+  assert.equal(new Set(values).size, values.length, "a book answers for two titles");
+  assert.equal(books.get("k"), "5");
+}
+
+/**
+ * Checks a shelf answer: rows are keyed by their book, ids are Hardcover
+ * ids, ratings are half stars, days are real dates, and texts are capped.
+ *
+ * @param body - Parsed body.
+ */
+function checkShelf(body: unknown): void {
+  const shelf = attempt(shelfFromBody, body);
+  assert.equal(shelf === undefined, refusedShelf(body));
+  if (shelf === undefined) return;
+  assert.ok(shelf.size <= MAX_PERSONAL_TITLES * 4);
+  for (const [book, row] of shelf) {
+    assert.equal(row.bookId, book);
+    assert.match(row.id, ID);
+    assert.match(book, ID);
+    if (row.readId !== undefined) assert.match(row.readId, ID);
+    assert.ok(["unknown", "wantToRead", "reading", "read", "didNotFinish"].includes(row.status));
+    if (row.halves !== undefined)
+      assert.ok(Number.isInteger(row.halves) && row.halves >= 1 && row.halves <= 10);
+    for (const d of [row.startedOn, row.finishedOn]) {
+      if (d === undefined) continue;
+      assert.match(d, /^\d{4}-\d{2}-\d{2}$/);
+      assert.equal(new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10), d, "not a real date");
+    }
+    if (row.review !== undefined) {
+      assert.ok(row.review.length > 0 && row.review.length <= MAX_REVIEW_TEXT);
+      assert.ok(wellFormed(row.review));
+      assert.equal(row.review, row.review.trim());
+    }
+    for (const at of [row.updatedAtMs, row.reviewedAtMs]) {
+      if (at !== undefined) assert.ok(Number.isFinite(at) && at > 0);
+    }
+  }
+}
+
+/**
+ * Checks a mutation answer: answers only for the steps sent, ids are
+ * Hardcover ids, errors are short and printable.
+ *
+ * @param body - Parsed body.
+ */
+function checkMutation(body: unknown): void {
+  const answers = attempt((b) => mutationAnswers(b, "r", 3), body);
+  assert.equal(answers === undefined, refused(body));
+  if (answers === undefined) return;
+  for (const [n, answer] of answers) {
+    assert.ok(n >= 0 && n < 3);
+    if (answer.id !== undefined) assert.match(answer.id, ID);
+    if (answer.error !== undefined) assert.match(answer.error, /^[ -~]{1,200}$/);
+  }
+}
+
 fuzz("lookup_response", checkLookup, 0x11);
 fuzz("search_response", checkSearch, 0x22);
 fuzz("placement_response", checkPlacement, 0x33);
@@ -796,3 +936,6 @@ fuzz("pickup_message", checkPickupMessage, 0x66);
 fuzz("token_reply", checkTokenReply, 0x77);
 fuzz("credentials", checkCredentials, 0x88);
 fuzz("me_response", checkMe, 0x99);
+fuzz("match_response", checkMatch, 0xaa);
+fuzz("shelf_response", checkShelf, 0xbb);
+fuzz("mutation_response", checkMutation, 0xcc);

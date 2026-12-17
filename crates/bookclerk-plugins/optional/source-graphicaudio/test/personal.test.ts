@@ -42,10 +42,24 @@ afterEach(() => {
 const CONFIG = { base_url: ACCESS };
 
 /** Every field. */
-const ALL: PersonalFields = { position: true, finished: true, ratings: true, review: true };
+const ALL: PersonalFields = {
+  position: true,
+  finished: true,
+  ratings: true,
+  review: true,
+  readingStatus: false,
+  readingDates: false,
+};
 
 /** Only the position. */
-const POSITION: PersonalFields = { position: true, finished: false, ratings: false, review: false };
+const POSITION: PersonalFields = {
+  position: true,
+  finished: false,
+  ratings: false,
+  review: false,
+  readingStatus: false,
+  readingDates: false,
+};
 
 /**
  * A credential, as the host sends it.
@@ -80,6 +94,7 @@ function readParams(over: Partial<ReadPersonalStateParams> = {}): ReadPersonalSt
     productIds: [],
     syncToken: "",
     cursor: "",
+    titles: [],
     fields: ALL,
     ...over,
   };
@@ -104,7 +119,10 @@ function writeParams(changes: PersonalStateChange[], token?: string): WritePerso
  * @returns The change.
  */
 function moveTo(productId: string, positionMs: number): PersonalStateChange {
-  return { entry: { productId, finished: "unknown", positionMs }, fields: POSITION };
+  return {
+    entry: { productId, finished: "unknown", readingStatus: "none", positionMs },
+    fields: POSITION,
+  };
 }
 
 /** The owned products, a sample, and a product with no running time. */
@@ -161,12 +179,14 @@ test("the readers take a bookmark in milliseconds and its time in seconds", () =
   assert.deepEqual(entryFor("1", { positionMs: 0, atMs: 5 }, undefined, POSITION), {
     productId: "1",
     finished: "unknown",
+    readingStatus: "none",
   });
   assert.deepEqual(
     entryFor("1", { positionMs: 9, atMs: 5 }, undefined, { ...POSITION, position: false }),
     {
       productId: "1",
       finished: "unknown",
+      readingStatus: "none",
     },
   );
   assert.equal(outcomeMessage(" a\nb "), "a b");
@@ -187,11 +207,12 @@ test("a read by id maps owned products' bookmarks and runtimes", async () => {
       {
         productId: "1",
         finished: "unknown",
+        readingStatus: "none",
         runtimeMs: 630 * 60_000,
         positionMs: 90_000,
         positionChangedAtUnixMs: 1_765_000_000_000,
       },
-      { productId: "2", finished: "unknown" },
+      { productId: "2", finished: "unknown", readingStatus: "none" },
     ],
     nextCursor: "",
     syncToken: "",
@@ -264,7 +285,10 @@ test("a write puts the bookmark in milliseconds", async () => {
     CONFIG,
     writeParams([
       moveTo("1", 120_000.7),
-      { entry: { productId: "2", finished: "finished" }, fields: { ...POSITION, finished: true } },
+      {
+        entry: { productId: "2", finished: "finished", readingStatus: "none" },
+        fields: { ...POSITION, finished: true },
+      },
       moveTo("1", 5),
     ]),
   );
@@ -285,7 +309,12 @@ test("a restart, which arrives without a position, puts a bookmark of zero", asy
     CONFIG,
     writeParams([
       {
-        entry: { productId: "1", finished: "unknown", positionChangedAtUnixMs: 5 },
+        entry: {
+          productId: "1",
+          finished: "unknown",
+          readingStatus: "none",
+          positionChangedAtUnixMs: 5,
+        },
         fields: POSITION,
       },
     ]),

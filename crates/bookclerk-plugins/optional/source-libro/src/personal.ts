@@ -41,6 +41,8 @@ export const PERSONAL_FIELDS: PersonalFields = {
   finished: true,
   ratings: false,
   review: false,
+  readingStatus: false,
+  readingDates: false,
 };
 
 /**
@@ -251,7 +253,7 @@ export function entryFor(
   lengths: readonly number[] | undefined,
   fields: PersonalFields,
 ): PersonalStateEntry {
-  const entry: PersonalStateEntry = { productId, finished: "unknown" };
+  const entry: PersonalStateEntry = { productId, finished: "unknown", readingStatus: "none" };
   if (fields.position && lengths !== undefined) {
     const position = positionFromTrack(meta.trackIndex, meta.trackSeconds, lengths);
     entry.runtimeMs = lengths.reduce((sum, ms) => sum + ms, 0);

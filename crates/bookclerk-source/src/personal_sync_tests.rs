@@ -5,10 +5,13 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use bookclerk_library::{FieldEdit, LibraryStore, Review, SourceScope, UserRole, UserStateEdit};
+use bookclerk_library::{
+    FieldEdit, LibraryStore, ReadingShelf, Review, SourceScope, UserRole, UserStateEdit,
+};
 use bookclerk_plugin_abi::{
-    FinishedState, PersonalFields, PersonalStateChange, PersonalStateEntry, PersonalWriteOutcome,
-    PersonalWriteStatus, ReadPersonalStateResult,
+    FinishedState, IdentifierScheme, PersonalFields, PersonalMatch, PersonalStateChange,
+    PersonalStateEntry, PersonalWriteOutcome, PersonalWriteStatus, RatingScale, RatingScaleKind,
+    ReadPersonalStateResult, ReadingStatus,
 };
 
 use super::{sync_personal_state, sync_personal_state_before_play};
@@ -33,6 +36,8 @@ const ALL: PersonalFields = PersonalFields {
     finished: true,
     ratings: true,
     review: true,
+    reading_status: true,
+    reading_dates: true,
 };
 
 /// What the scripted store holds and saw.
@@ -293,11 +298,18 @@ fn scripted(support: PersonalStateSupport) -> (Scripted, Arc<Mutex<StoreState>>)
     )
 }
 
-/// Reads and writes of every field.
+/// Reads and writes of every field, on Audible's whole stars with the
+/// performance and the story rated apart.
 fn full_support() -> PersonalStateSupport {
     PersonalStateSupport {
         reads: ALL,
         writes: ALL,
+        rating_scale: RatingScale {
+            kind: RatingScaleKind::WholeStars,
+            steps: 0,
+            dimensions: true,
+        },
+        ..PersonalStateSupport::default()
     }
 }
 
@@ -445,6 +457,7 @@ async fn reads_follow_the_stores_pages() {
     let (source, state) = scripted(PersonalStateSupport {
         reads: ALL,
         writes: PersonalFields::default(),
+        ..PersonalStateSupport::default()
     });
     {
         let mut state = state.lock().unwrap();
@@ -800,5 +813,271 @@ fn a_pulled_field_left_unwritten_keeps_its_old_baseline() {
     assert_eq!(
         plan.baseline.ratings, pulled.ratings,
         "the written field stays"
+    );
+}
+
+/// A store matched by identifiers gets the patron's works with their
+/// identifiers, pulls on its own scale, and is written only once it gave
+/// a reference.
+#[tokio::test]
+async fn a_store_matched_by_identifiers_syncs_the_patrons_works() {
+    let (library, user, works) = library(&["B0PS000009"]).await;
+    let work = works[0].clone();
+    let (source, state) = scripted(PersonalStateSupport {
+        reads: PersonalFields {
+            ratings: true,
+            reading_status: true,
+            reading_dates: true,
+            ..PersonalFields::default()
+        },
+        writes: PersonalFields {
+            ratings: true,
+            reading_status: true,
+            reading_dates: true,
+            ..PersonalFields::default()
+        },
+        matching: PersonalMatch::Identifiers,
+        rating_scale: RatingScale {
+            kind: RatingScaleKind::HalfStars,
+            steps: 0,
+            dimensions: false,
+        },
+    });
+    library
+        .edit_user_title_state(
+            user,
+            &work,
+            &UserStateEdit {
+                reading_status: FieldEdit::Set(ReadingShelf::Reading),
+                ..UserStateEdit::default()
+            },
+        )
+        .await
+        .unwrap();
+    let scope = scope(&library, &source);
+
+    // The store has not matched the work yet: nothing is written.
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.titles, 1);
+    assert_eq!(summary.pushed, 0, "no reference, no write");
+    {
+        let state = state.lock().unwrap();
+        let read = &state.reads[0];
+        assert_eq!(read.product_ids, vec![work.clone()]);
+        let title = &read.titles[0];
+        assert_eq!(title.product_id, work);
+        assert!(title.store_ref.is_empty());
+        assert!(
+            title
+                .identifiers
+                .iter()
+                .any(|i| i.scheme == IdentifierScheme::Asin && i.value == "B0PS000009"),
+            "{title:?}"
+        );
+    }
+
+    // It matches the work, with three and a half stars and no shelf.
+    state.lock().unwrap().entries = vec![PersonalStateEntry {
+        product_id: work.clone(),
+        store_ref: Some("hc-42".into()),
+        reading_status: ReadingStatus::None,
+        rating_steps: Some(7),
+        ratings_changed_at_unix_ms: Some(1_000),
+        ..PersonalStateEntry::default()
+    }];
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.pulled, 1);
+    assert_eq!(summary.pushed, 1);
+    {
+        let state = state.lock().unwrap();
+        let change = &state.writes[0][0];
+        assert!(change.fields.reading_status);
+        assert!(!change.fields.ratings, "the pulled rating is not sent back");
+        assert_eq!(change.entry.reading_status, ReadingStatus::Reading);
+        assert_eq!(change.entry.store_ref.as_deref(), Some("hc-42"));
+    }
+    let titles = library
+        .personal_sync_patron_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        titles[0]
+            .local
+            .ratings
+            .value
+            .as_ref()
+            .and_then(|r| r.overall),
+        Some(7)
+    );
+    assert_eq!(
+        titles[0]
+            .baseline
+            .as_ref()
+            .and_then(|b| b.store_ref.as_deref()),
+        Some("hc-42")
+    );
+
+    // The next read names the reference.
+    sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    let state = state.lock().unwrap();
+    assert_eq!(state.reads.last().unwrap().titles[0].store_ref, "hc-42");
+    assert_eq!(state.writes.len(), 1, "nothing new to send");
+}
+
+/// One store entry answers one work across the whole sync, even when the
+/// store matched it to two works (as it can across read batches).
+#[tokio::test]
+async fn one_store_entry_answers_one_work() {
+    let (library, user, works) = library(&["B0PS000010", "B0PS000011"]).await;
+    let (source, state) = scripted(PersonalStateSupport {
+        reads: PersonalFields {
+            ratings: true,
+            ..PersonalFields::default()
+        },
+        writes: PersonalFields {
+            ratings: true,
+            ..PersonalFields::default()
+        },
+        matching: PersonalMatch::Identifiers,
+        rating_scale: RatingScale {
+            kind: RatingScaleKind::HalfStars,
+            steps: 0,
+            dimensions: false,
+        },
+    });
+    state.lock().unwrap().entries = works
+        .iter()
+        .map(|work| PersonalStateEntry {
+            product_id: work.clone(),
+            store_ref: Some("hc-7".into()),
+            rating_steps: Some(6),
+            ratings_changed_at_unix_ms: Some(1_000),
+            ..PersonalStateEntry::default()
+        })
+        .collect();
+    let scope = scope(&library, &source);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("sync");
+    assert_eq!(summary.pulled, 1, "only one work takes the entry");
+    let titles = library
+        .personal_sync_patron_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap();
+    let holders: Vec<&str> = titles
+        .iter()
+        .filter(|t| {
+            t.baseline
+                .as_ref()
+                .and_then(|b| b.store_ref.as_deref())
+                .is_some()
+        })
+        .map(|t| t.product_id.as_str())
+        .collect();
+    assert_eq!(holders.len(), 1, "{holders:?}");
+    let rated = titles
+        .iter()
+        .filter(|t| t.local.ratings.value.is_some())
+        .count();
+    assert_eq!(rated, 1);
+}
+
+/// A sync of one work leaves a store reference another work of the account
+/// already holds with that work.
+#[tokio::test]
+async fn a_one_work_sync_keeps_a_reference_another_work_holds() {
+    let (library, user, works) = library(&["B0PS000012", "B0PS000013"]).await;
+    let (source, state) = scripted(PersonalStateSupport {
+        reads: PersonalFields {
+            ratings: true,
+            ..PersonalFields::default()
+        },
+        writes: PersonalFields {
+            ratings: true,
+            ..PersonalFields::default()
+        },
+        matching: PersonalMatch::Identifiers,
+        rating_scale: RatingScale {
+            kind: RatingScaleKind::HalfStars,
+            steps: 0,
+            dimensions: false,
+        },
+    });
+    let entry = |work: &String| PersonalStateEntry {
+        product_id: work.clone(),
+        store_ref: Some("hc-7".into()),
+        rating_steps: Some(6),
+        ratings_changed_at_unix_ms: Some(1_000),
+        ..PersonalStateEntry::default()
+    };
+    state.lock().unwrap().entries = vec![entry(&works[0])];
+    let scope = scope(&library, &source);
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", None)
+        .await
+        .expect("full sync");
+    assert_eq!(summary.pulled, 1, "the first work takes the reference");
+
+    state.lock().unwrap().entries = works.iter().map(entry).collect();
+    let summary = sync_personal_state(&library, &source, &scope, "riley-acct", Some(&works[1]))
+        .await
+        .expect("one-work sync");
+    assert_eq!(summary.pulled, 0, "the reference stays with the first work");
+    let titles = library
+        .personal_sync_patron_titles("audible", "riley-acct", user, None)
+        .await
+        .unwrap();
+    let holders: Vec<&str> = titles
+        .iter()
+        .filter(|t| {
+            t.baseline
+                .as_ref()
+                .and_then(|b| b.store_ref.as_deref())
+                .is_some()
+        })
+        .map(|t| t.product_id.as_str())
+        .collect();
+    assert_eq!(holders, vec![works[0].as_str()]);
+}
+
+/// A "slow down" is waited out and the call tried again, up to a limit.
+#[tokio::test]
+async fn a_rate_limited_call_is_paced_and_retried() {
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let answer = super::paced(|| {
+        let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async move {
+            if n < 2 {
+                Err(SourceError::RateLimited(Some(
+                    std::time::Duration::from_millis(1),
+                )))
+            } else {
+                Ok(n)
+            }
+        }
+    })
+    .await
+    .expect("paced through");
+    assert_eq!(answer, 2);
+
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    let gave_up: Result<()> = super::paced(|| {
+        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        async {
+            Err(SourceError::RateLimited(Some(
+                std::time::Duration::from_millis(1),
+            )))
+        }
+    })
+    .await;
+    assert!(matches!(gave_up, Err(SourceError::RateLimited(_))));
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::SeqCst),
+        super::MAX_PACED_RETRIES + 1
     );
 }

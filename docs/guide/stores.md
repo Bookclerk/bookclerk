@@ -88,12 +88,12 @@ play it again. Bookclerk updates this when it scans your library.
 
 Audible keeps your place, finished marks, star ratings and review in step
 with Bookclerk (see [Keep your place in step with the store](#keep-your-place-in-step-with-the-store)),
-with these limits for now:
+with these limits:
 
-- Your place comes from Audible but doesn't go back to it yet: a book you
-  carry on in Bookclerk starts where Audible last had it.
-- Audible has no way to take a star rating or a review away. Clearing one
-  in Bookclerk leaves Audible's as it is.
+- Your place goes back to Audible the way the Audible app sends it, so the
+  app picks up where you stopped in Bookclerk.
+- Audible has no way to take a star rating, a review or your place away.
+  Clearing one in Bookclerk leaves Audible's as it is.
 - Ratings are whole stars on Audible.
 
 ### Libro.fm

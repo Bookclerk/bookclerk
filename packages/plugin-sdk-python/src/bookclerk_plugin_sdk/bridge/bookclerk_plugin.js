@@ -573,11 +573,12 @@ var FEATURE_STORAGE_CHANGES = "storage.changes";
 var FEATURE_STORAGE_CONDITIONED_MOVE = "storage.conditionedMove";
 var OBJECT_CHANGE_KINDS = ["changed", "upserted", "removed"];
 var PLUGIN_ERROR_CODES = ["invalid_params", "unauthorized", "forbidden", "not_found", "unavailable", "unsupported", "internal", "payload_too_large", "deadline_exceeded", "invalid_cursor", "cancelled", "conflict", "limit_exceeded", "rate_limited", "network_not_granted", "transaction_aborted", "outcome_unknown"];
+var READING_STATUSS = ["unknown", "none", "wantToRead", "reading", "read", "didNotFinish"];
 var CLI_ARG_KINDS = ["string", "bool", "int", "path"];
 var WORK_KINDS = ["unspecified", "book", "podcast"];
 var EXPRESSION_KINDS = ["unspecified", "text", "narration", "dramatisation", "graphic", "originalAudio"];
 var MEDIA_KINDS = ["unspecified", "audio", "ebook", "print"];
-var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork"];
+var IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition"];
 var CREDIT_ROLES = ["author", "narrator", "translator", "editor", "illustrator", "publisher", "host", "cast", "adaptor"];
 var CREDIT_LEVELS = ["roleDefault", "work", "expression", "edition"];
 var SCAN_ENTITLEMENTS = ["unspecified", "purchase", "membership", "loan", "free"];
@@ -3467,6 +3468,28 @@ var AdapterSessionReplyCodec = {
       default:
         throw unknownUnion("AdapterSessionReply", disc);
     }
+  }
+};
+var PersonalTitleRefCodec = {
+  dataWords: 0,
+  pointerCount: 3,
+  write(s, v, caps) {
+    s.setText(0, v.productId ?? "");
+    {
+      const list = v.identifiers ?? [];
+      const items = s.initStructList(1, list.length, 1, 2);
+      for (let i = 0; i < items.length; i++) {
+        IdentifierCodec.write(items[i], list[i], caps);
+      }
+    }
+    s.setText(2, v.storeRef ?? "");
+  },
+  read(s, caps) {
+    return {
+      productId: s.getText(0),
+      identifiers: s.getStructList(1, 1, 2).map((item) => IdentifierCodec.read(item, caps)),
+      storeRef: s.getText(2)
+    };
   }
 };
 var CliSchemaCodec = {
@@ -8798,6 +8821,8 @@ var PersonalFieldsCodec = {
     s.setBool(1, v.finished ?? false);
     s.setBool(2, v.ratings ?? false);
     s.setBool(3, v.review ?? false);
+    s.setBool(4, v.readingStatus ?? false);
+    s.setBool(5, v.readingDates ?? false);
   },
   read(s, caps) {
     void caps;
@@ -8805,13 +8830,15 @@ var PersonalFieldsCodec = {
       position: s.getBool(0),
       finished: s.getBool(1),
       ratings: s.getBool(2),
-      review: s.getBool(3)
+      review: s.getBool(3),
+      readingStatus: s.getBool(4),
+      readingDates: s.getBool(5)
     };
   }
 };
 var ReadPersonalStateParamsCodec = {
   dataWords: 0,
-  pointerCount: 6,
+  pointerCount: 7,
   write(s, v, caps) {
     s.setText(0, v.accountId ?? "");
     if (v.credential != null) {
@@ -8823,6 +8850,13 @@ var ReadPersonalStateParamsCodec = {
     if (v.fields != null) {
       PersonalFieldsCodec.write(s.initStruct(5, 1, 0), v.fields, caps);
     }
+    {
+      const list = v.titles ?? [];
+      const items = s.initStructList(6, list.length, 0, 3);
+      for (let i = 0; i < items.length; i++) {
+        PersonalTitleRefCodec.write(items[i], list[i], caps);
+      }
+    }
   },
   read(s, caps) {
     return {
@@ -8831,13 +8865,14 @@ var ReadPersonalStateParamsCodec = {
       productIds: s.getTextList(2),
       syncToken: s.getText(3),
       cursor: s.getText(4),
-      fields: PersonalFieldsCodec.read(s.getStruct(5, 1, 0), caps)
+      fields: PersonalFieldsCodec.read(s.getStruct(5, 1, 0), caps),
+      titles: s.getStructList(6, 0, 3).map((item) => PersonalTitleRefCodec.read(item, caps))
     };
   }
 };
 var PersonalStateEntryCodec = {
-  dataWords: 8,
-  pointerCount: 3,
+  dataWords: 11,
+  pointerCount: 6,
   write(s, v, caps) {
     void caps;
     s.setText(0, v.productId ?? "");
@@ -8875,12 +8910,32 @@ var PersonalStateEntryCodec = {
     if (v.reviewChangedAtUnixMs !== void 0) {
       s.setUint64(7, BigInt(v.reviewChangedAtUnixMs ?? 0));
     }
+    if (v.ratingSteps !== void 0) {
+      s.setUint32(16, v.ratingSteps ?? 0);
+    }
+    s.setUint16(13, ord(READING_STATUSS, v.readingStatus ?? READING_STATUSS[0], "ReadingStatus"));
+    if (v.readingStatusChangedAtUnixMs !== void 0) {
+      s.setUint64(9, BigInt(v.readingStatusChangedAtUnixMs ?? 0));
+    }
+    if (v.startedOn !== void 0) {
+      s.setText(3, v.startedOn ?? "");
+    }
+    if (v.finishedOn !== void 0) {
+      s.setText(4, v.finishedOn ?? "");
+    }
+    if (v.readingDatesChangedAtUnixMs !== void 0) {
+      s.setUint64(10, BigInt(v.readingDatesChangedAtUnixMs ?? 0));
+    }
+    if (v.storeRef !== void 0) {
+      s.setText(5, v.storeRef ?? "");
+    }
   },
   read(s, caps) {
     void caps;
     const out = {
       productId: s.getText(0),
-      finished: fromOrd(FINISHED_STATES, s.getUint16(12), "FinishedState")
+      finished: fromOrd(FINISHED_STATES, s.getUint16(12), "FinishedState"),
+      readingStatus: fromOrd(READING_STATUSS, s.getUint16(13), "ReadingStatus")
     };
     const positionMsValue = Number(s.getUint64(0));
     if (!(positionMsValue === 0)) {
@@ -8926,6 +8981,30 @@ var PersonalStateEntryCodec = {
     if (!(reviewChangedAtUnixMsValue === 0)) {
       out.reviewChangedAtUnixMs = reviewChangedAtUnixMsValue;
     }
+    const ratingStepsValue = s.getUint32(16);
+    if (!(ratingStepsValue === 0)) {
+      out.ratingSteps = ratingStepsValue;
+    }
+    const readingStatusChangedAtUnixMsValue = Number(s.getUint64(9));
+    if (!(readingStatusChangedAtUnixMsValue === 0)) {
+      out.readingStatusChangedAtUnixMs = readingStatusChangedAtUnixMsValue;
+    }
+    const startedOnValue = s.getText(3);
+    if (!(startedOnValue === "")) {
+      out.startedOn = startedOnValue;
+    }
+    const finishedOnValue = s.getText(4);
+    if (!(finishedOnValue === "")) {
+      out.finishedOn = finishedOnValue;
+    }
+    const readingDatesChangedAtUnixMsValue = Number(s.getUint64(10));
+    if (!(readingDatesChangedAtUnixMsValue === 0)) {
+      out.readingDatesChangedAtUnixMs = readingDatesChangedAtUnixMsValue;
+    }
+    const storeRefValue = s.getText(5);
+    if (!(storeRefValue === "")) {
+      out.storeRef = storeRefValue;
+    }
     return out;
   }
 };
@@ -8935,7 +9014,7 @@ var ReadPersonalStateResultCodec = {
   write(s, v, caps) {
     {
       const list = v.entries ?? [];
-      const items = s.initStructList(0, list.length, 8, 3);
+      const items = s.initStructList(0, list.length, 11, 6);
       for (let i = 0; i < items.length; i++) {
         PersonalStateEntryCodec.write(items[i], list[i], caps);
       }
@@ -8948,7 +9027,7 @@ var ReadPersonalStateResultCodec = {
   },
   read(s, caps) {
     const out = {
-      entries: s.getStructList(0, 8, 3).map((item) => PersonalStateEntryCodec.read(item, caps)),
+      entries: s.getStructList(0, 11, 6).map((item) => PersonalStateEntryCodec.read(item, caps)),
       nextCursor: s.getText(1),
       syncToken: s.getText(2)
     };
@@ -9000,13 +9079,13 @@ var PersonalStateChangeCodec = {
       PersonalFieldsCodec.write(s.initStruct(0, 1, 0), v.fields, caps);
     }
     if (v.entry != null) {
-      PersonalStateEntryCodec.write(s.initStruct(1, 8, 3), v.entry, caps);
+      PersonalStateEntryCodec.write(s.initStruct(1, 11, 6), v.entry, caps);
     }
   },
   read(s, caps) {
     return {
       fields: PersonalFieldsCodec.read(s.getStruct(0, 1, 0), caps),
-      entry: PersonalStateEntryCodec.read(s.getStruct(1, 8, 3), caps)
+      entry: PersonalStateEntryCodec.read(s.getStruct(1, 11, 6), caps)
     };
   }
 };
@@ -9184,7 +9263,7 @@ var FetchedStreamCodec = {
   }
 };
 var PlainFetchCodec = {
-  dataWords: 1,
+  dataWords: 3,
   pointerCount: 4,
   write(s, v, caps) {
     s.setUint16(0, ord(MEDIA_KINDS, v.mediaKind ?? MEDIA_KINDS[0], "MediaKind"));
@@ -9209,6 +9288,12 @@ var PlainFetchCodec = {
       s.setData(3, v.refreshedCredentials ?? EMPTY_BYTES);
     }
     s.setUint16(1, ord(CHAPTER_KINDS, v.chapterKind ?? CHAPTER_KINDS[0], "ChapterKind"));
+    if (v.leadInCutMs !== void 0) {
+      s.setUint64(1, BigInt(v.leadInCutMs ?? 0));
+    }
+    if (v.tailCutMs !== void 0) {
+      s.setUint64(2, BigInt(v.tailCutMs ?? 0));
+    }
   },
   read(s, caps) {
     const out = {
@@ -9225,6 +9310,14 @@ var PlainFetchCodec = {
     if (!(refreshedCredentialsValue.length === 0)) {
       out.refreshedCredentials = refreshedCredentialsValue;
     }
+    const leadInCutMsValue = Number(s.getUint64(1));
+    if (!(leadInCutMsValue === 0)) {
+      out.leadInCutMs = leadInCutMsValue;
+    }
+    const tailCutMsValue = Number(s.getUint64(2));
+    if (!(tailCutMsValue === 0)) {
+      out.tailCutMs = tailCutMsValue;
+    }
     return out;
   }
 };
@@ -9236,7 +9329,7 @@ var FetchTitleReplyCodec = {
       case "ok":
         s.setUint16(0, 0);
         if (v.value != null) {
-          PlainFetchCodec.write(s.initStruct(0, 1, 4), v.value, caps);
+          PlainFetchCodec.write(s.initStruct(0, 3, 4), v.value, caps);
         }
         break;
       case "err":
@@ -9253,7 +9346,7 @@ var FetchTitleReplyCodec = {
     const disc = s.getUint16(0);
     switch (disc) {
       case 0:
-        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 1, 4), caps) };
+        return { kind: "ok", value: PlainFetchCodec.read(s.getStruct(0, 3, 4), caps) };
       case 1:
         return { kind: "err", value: PluginErrorCodec.read(s.getStruct(0, 0, 3), caps) };
       default:
@@ -12195,12 +12288,12 @@ var ContentSourceReadPersonalStateParamsCodec = {
   pointerCount: 1,
   write(s, v, caps) {
     if (v.params != null) {
-      ReadPersonalStateParamsCodec.write(s.initStruct(0, 0, 6), v.params, caps);
+      ReadPersonalStateParamsCodec.write(s.initStruct(0, 0, 7), v.params, caps);
     }
   },
   read(s, caps) {
     return {
-      params: ReadPersonalStateParamsCodec.read(s.getStruct(0, 0, 6), caps)
+      params: ReadPersonalStateParamsCodec.read(s.getStruct(0, 0, 7), caps)
     };
   }
 };
@@ -19520,13 +19613,17 @@ var StorefrontEntrypoint = class extends NamedEntrypoint {
   }
   /**
    * The account holder's own state on the store for the asked titles:
-   * listening position with the runtime it applies to, finished flag, the
-   * three ratings (whole stars, 0 unrated) and their review, each with the
-   * time it last changed. Answer only the fields in `params.fields` that
-   * `describe()` declares in `catalog.personalReads`, and only product ids
-   * from `params.productIds` (all titles changed since `syncToken` when it
-   * is empty). The host merges the answer with Bookclerk's state; the
-   * default rejects as unsupported.
+   * listening position with the runtime it applies to, finished flag,
+   * ratings on the store's `catalog.ratingScale` (the three whole-star
+   * ratings, or `ratingSteps`; 0 unrated), review, reading status and
+   * start and finish days, each with the time it last changed. Answer only
+   * the fields in `params.fields` that `describe()` declares in
+   * `catalog.personalReads`, and only product ids from `params.productIds`
+   * (all titles changed since `syncToken` when it is empty). A store whose
+   * `catalog.personalMatch` is `"identifiers"` finds each of `params.titles`
+   * by its identifiers or `storeRef` and answers with the title's
+   * `productId` and its own `storeRef`. The host merges the answer with
+   * Bookclerk's state; the default rejects as unsupported.
    *
    * @param _params - Account, credentials, product ids, sync token, cursor and fields.
    * @returns The entries, the next cursor and a new sync token.
@@ -23075,6 +23172,8 @@ function normalizeIdentifier(scheme, raw) {
     }
     case "openLibraryEdition":
     case "openLibraryWork":
+    case "hardcoverBook":
+    case "hardcoverEdition":
       out = value;
       break;
   }

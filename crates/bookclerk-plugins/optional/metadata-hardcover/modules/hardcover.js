@@ -358,28 +358,37 @@ export function planEditions(params) {
 }
 /** A UTF-16 surrogate with no partner. */
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+/** Encodes text as UTF-8, to measure it against the ABI's byte limits. */
+const UTF8 = new TextEncoder();
 /**
  * Returns `value` when it is a non-blank string, trimmed, well-formed and
  * capped.
  *
- * A lone surrogate becomes U+FFFD, and the cap never splits a surrogate
- * pair, so the text always encodes to UTF-8 unchanged.
+ * A lone surrogate becomes U+FFFD, and the cap counts UTF-8 bytes, as the
+ * ABI's limits do, and never splits a character, so the text always
+ * encodes to UTF-8 unchanged and within `max` bytes.
  *
  * @param value - Untrusted JSON value.
- * @param max - Most UTF-16 code units kept.
+ * @param max - Most UTF-8 bytes kept.
  * @returns The text, or `undefined`.
  */
 export function text(value, max = MAX_TEXT) {
     if (typeof value !== "string")
         return undefined;
-    const trimmed = value.replace(LONE_SURROGATE, "�").trim();
+    const trimmed = value.replace(LONE_SURROGATE, "\uFFFD").trim();
     if (trimmed === "")
         return undefined;
-    if (trimmed.length <= max)
+    // A UTF-16 code unit is at most three UTF-8 bytes, so short text fits.
+    if (trimmed.length * 3 <= max)
         return trimmed;
-    const cut = trimmed.slice(0, max);
-    const last = cut.charCodeAt(max - 1);
-    return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+    const bytes = UTF8.encode(trimmed);
+    if (bytes.byteLength <= max)
+        return trimmed;
+    // Step back from the cap to the start of a character (not 10xxxxxx).
+    let end = max;
+    while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80)
+        end -= 1;
+    return new TextDecoder().decode(bytes.subarray(0, end));
 }
 /**
  * Returns `value` when it is a JSON object.

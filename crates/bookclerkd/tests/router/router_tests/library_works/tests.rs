@@ -306,7 +306,48 @@ async fn a_member_edits_their_own_work_state() {
 
     let (status, json) = put_state(&app, Some(&cookie), &work, r#"{"rating_story": 6}"#).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(json["error"], "rating_story must be from 0 to 5");
+    assert_eq!(
+        json["error"],
+        "rating_story must be from 0.5 to 5 in half stars"
+    );
+    let (status, _) = put_state(&app, Some(&cookie), &work, r#"{"rating_story": 3.3}"#).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "not a half star");
+    let (status, json) = put_state(
+        &app,
+        Some(&cookie),
+        &work,
+        r#"{"started_on": "2026-02-30"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(json["error"], "started_on must be a date, YYYY-MM-DD");
+    let (status, json) = put_state(
+        &app,
+        Some(&cookie),
+        &work,
+        r#"{"reading_status": "reading", "started_on": "2026-01-02"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(json["reading_status"], "reading");
+    assert_eq!(json["started_on"], "2026-01-02");
+    let (status, json) = put_state(
+        &app,
+        Some(&cookie),
+        &work,
+        r#"{"is_finished": true, "finished_on": "2026-02-03"}"#,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert_eq!(
+        json["reading_status"], "read",
+        "finishing shelves it as read"
+    );
+    assert_eq!(json["finished_on"], "2026-02-03");
+    let (status, json) = put_state(&app, Some(&cookie), &work, r#"{"reading_status": null}"#).await;
+    assert_eq!(status, StatusCode::OK, "{json}");
+    assert!(json["reading_status"].is_null());
+    assert_eq!(json["is_finished"], false, "off every shelf is off read");
     let many: Vec<String> = (0..33).map(|n| format!("t{n}")).collect();
     let (status, _) = put_state(
         &app,

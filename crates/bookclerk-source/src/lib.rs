@@ -27,7 +27,7 @@ pub use bookclerk_storefront::{
     FeedHits, FeedQuery, ImportCredentialsOptions, LoginOptions, OAuthProgress, PlainAudioPart,
     PlainFetch, PriceLookup, PricedAnswer, PricedListing, PurchaseHintOpts, Result, ScanOptions,
     ScanSummary, SignInHttpRequest, SignInHttpResponse, SignInRoute, SourceAccount, SourceBrand,
-    SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords,
+    SourceConfigOption, SourceError, SourceFetch, SourcePurchaseHint, StoreRecords, TimelineCut,
 };
 pub use fetch::{FetchOptions, RESUME_MANIFEST};
 
@@ -53,16 +53,18 @@ pub struct PersonalStateSupport {
     pub reads: bookclerk_plugin_abi::PersonalFields,
     /// Fields `writePersonalState` saves.
     pub writes: bookclerk_plugin_abi::PersonalFields,
+    /// How the store names titles: by product id or by identifiers.
+    pub matching: bookclerk_plugin_abi::PersonalMatch,
+    /// The scale the store rates on.
+    pub rating_scale: bookclerk_plugin_abi::RatingScale,
 }
 
 impl PersonalStateSupport {
     /// Whether the store reads or writes any field at all.
     #[must_use]
     pub fn any(&self) -> bool {
-        let any = |f: &bookclerk_plugin_abi::PersonalFields| {
-            f.position || f.finished || f.ratings || f.review
-        };
-        any(&self.reads) || any(&self.writes)
+        bookclerk_plugin_abi::any_personal_field(&self.reads)
+            || bookclerk_plugin_abi::any_personal_field(&self.writes)
     }
 }
 
@@ -79,6 +81,9 @@ pub struct PersonalStateQuery {
     pub cursor: String,
     /// The fields the host wants.
     pub fields: bookclerk_plugin_abi::PersonalFields,
+    /// For a store matched by identifiers: the titles in `product_ids`, in
+    /// the same order, with their identifiers. Empty otherwise.
+    pub titles: Vec<bookclerk_plugin_abi::PersonalTitleRef>,
 }
 
 pub use options::DownloadOptions;

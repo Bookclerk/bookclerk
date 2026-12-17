@@ -40,6 +40,8 @@ export const PERSONAL_FIELDS: PersonalFields = {
   finished: true,
   ratings: true,
   review: true,
+  readingStatus: false,
+  readingDates: false,
 };
 
 /**
@@ -214,7 +216,7 @@ export function readUserAudiobook(
         ? String(rawId)
         : "";
   if (id === "") return undefined;
-  const entry: PersonalStateEntry = { productId, finished: "unknown" };
+  const entry: PersonalStateEntry = { productId, finished: "unknown", readingStatus: "none" };
   const runtimeMs = timeline(runtime);
   if (runtimeMs !== undefined && runtimeMs > 0) entry.runtimeMs = runtimeMs;
 
@@ -413,7 +415,11 @@ export async function fetchPersonal(
  * @returns The entry without the others.
  */
 function onlyFields(entry: PersonalStateEntry, fields: PersonalFields): PersonalStateEntry {
-  const out: PersonalStateEntry = { productId: entry.productId, finished: "unknown" };
+  const out: PersonalStateEntry = {
+    productId: entry.productId,
+    finished: "unknown",
+    readingStatus: "none",
+  };
   if (fields.position) {
     if (entry.positionMs !== undefined) out.positionMs = entry.positionMs;
     if (entry.positionChangedAtUnixMs !== undefined) {

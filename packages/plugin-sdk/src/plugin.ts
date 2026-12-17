@@ -3299,13 +3299,17 @@ export class StorefrontEntrypoint<
   }
   /**
    * The account holder's own state on the store for the asked titles:
-   * listening position with the runtime it applies to, finished flag, the
-   * three ratings (whole stars, 0 unrated) and their review, each with the
-   * time it last changed. Answer only the fields in `params.fields` that
-   * `describe()` declares in `catalog.personalReads`, and only product ids
-   * from `params.productIds` (all titles changed since `syncToken` when it
-   * is empty). The host merges the answer with Bookclerk's state; the
-   * default rejects as unsupported.
+   * listening position with the runtime it applies to, finished flag,
+   * ratings on the store's `catalog.ratingScale` (the three whole-star
+   * ratings, or `ratingSteps`; 0 unrated), review, reading status and
+   * start and finish days, each with the time it last changed. Answer only
+   * the fields in `params.fields` that `describe()` declares in
+   * `catalog.personalReads`, and only product ids from `params.productIds`
+   * (all titles changed since `syncToken` when it is empty). A store whose
+   * `catalog.personalMatch` is `"identifiers"` finds each of `params.titles`
+   * by its identifiers or `storeRef` and answers with the title's
+   * `productId` and its own `storeRef`. The host merges the answer with
+   * Bookclerk's state; the default rejects as unsupported.
    *
    * @param _params - Account, credentials, product ids, sync token, cursor and fields.
    * @returns The entries, the next cursor and a new sync token.

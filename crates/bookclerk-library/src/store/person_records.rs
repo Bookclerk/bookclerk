@@ -1875,6 +1875,9 @@ impl LibraryStore {
                         } else {
                             FieldEdit::Set(state.tags.join(" "))
                         },
+                        // Reading status and dates do not cross linked
+                        // libraries yet; the local values stay.
+                        ..UserStateEdit::default()
                     },
                     None => UserStateEdit {
                         is_finished: Some(false),
@@ -1882,6 +1885,7 @@ impl LibraryStore {
                         rating_performance: FieldEdit::Clear,
                         rating_story: FieldEdit::Clear,
                         tags: FieldEdit::Clear,
+                        ..UserStateEdit::default()
                     },
                 };
                 let (statements, browse) =

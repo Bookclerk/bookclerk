@@ -297,7 +297,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(r"CREATE INDEX IF NOT EXISTS idx_works_title ON works(title)"),
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS work_identifiers (
-        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work')),
+        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition')),
         value TEXT NOT NULL,
         work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
         created_at TEXT NOT NULL,
@@ -346,7 +346,7 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
     MigrationOp::Schema(
         r"CREATE TABLE IF NOT EXISTS edition_identifiers (
         edition_id TEXT NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
-        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work')),
+        scheme TEXT NOT NULL CHECK (scheme IN ('isbn', 'asin', 'openlibrary_edition', 'openlibrary_work', 'hardcover_book', 'hardcover_edition')),
         value TEXT NOT NULL,
         marketplace TEXT NOT NULL DEFAULT '',
         strength TEXT NOT NULL CHECK (strength IN ('strong', 'weak')),
@@ -557,6 +557,11 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         updated_at TEXT NOT NULL,
         finished_changed_at TEXT,
         ratings_changed_at TEXT,
+        reading_status TEXT CHECK (reading_status IN ('want_to_read', 'reading', 'read', 'did_not_finish')),
+        reading_status_changed_at TEXT,
+        started_on TEXT,
+        finished_on TEXT,
+        reading_dates_changed_at TEXT,
         PRIMARY KEY (user_id, work_id)
     )",
     ),
@@ -3423,6 +3428,22 @@ pub const UNRELEASED_OPS: &[MigrationOp] = &[
         updated_at TEXT NOT NULL,
         changed_at TEXT,
         PRIMARY KEY (user_id, work_id)
+    )",
+    ),
+    // How much of the store's timeline an edition's stored copy leaves out
+    // (docs/adr/store-personal-state.md): `lead_in_ms` cut from the start
+    // and `tail_ms` from the end, as the store fetch that made the copy
+    // reported them (Audible's brand intro and outro when trimming is on).
+    // Store personal-state sync shifts positions by `lead_in_ms` between the
+    // copy's timeline and the store's. Written on every store acquire, zeros
+    // included; an edition with no row has no known cut (a copy taken from
+    // another library), so positions pass through unchanged.
+    MigrationOp::Schema(
+        r"CREATE TABLE IF NOT EXISTS edition_timeline_cuts (
+        edition_id TEXT PRIMARY KEY NOT NULL REFERENCES editions(id) ON DELETE CASCADE,
+        lead_in_ms INTEGER NOT NULL,
+        tail_ms INTEGER NOT NULL,
+        updated_at TEXT NOT NULL
     )",
     ),
     // Store personal-state sync of one store account: whether it runs,

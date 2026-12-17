@@ -255,6 +255,8 @@ export function normalizeIdentifier(scheme: IdentifierScheme, raw: string): stri
     }
     case "openLibraryEdition":
     case "openLibraryWork":
+    case "hardcoverBook":
+    case "hardcoverEdition":
       out = value;
       break;
   }

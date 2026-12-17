@@ -20,7 +20,7 @@ use bookclerk_plugin_abi::genre_labels::{
 use crate::types::{
     CatalogHit, CatalogSearchField, CatalogSearchOpts, CatalogSearchSort, EntityPage, ExpandSeed,
     LoginOptions, PlainAudioPart, PlainFetch, PricedAnswer, PricedListing, PurchaseHintOpts,
-    SourceAccount, SourcePurchaseHint, StoreRecords,
+    SourceAccount, SourcePurchaseHint, StoreRecords, TimelineCut,
 };
 
 /// `limit` sent for the host's `ContentSource::list_deals` when the caller omits one.
@@ -166,6 +166,8 @@ pub fn into_wire_fetch<E>(
         // A guest that refreshed the account's credentials sets them on
         // the ABI value it answers with.
         refreshed_credentials: None,
+        lead_in_cut_ms: plain.timeline_cut.map_or(0, |cut| cut.lead_in_ms),
+        tail_cut_ms: plain.timeline_cut.map_or(0, |cut| cut.tail_ms),
     })
 }
 
@@ -276,6 +278,10 @@ impl PlainFetch {
             chapter_kind: plain.chapter_kind,
             pdf_url: plain.pdf_url,
             store_records,
+            timeline_cut: Some(TimelineCut::bounded(
+                plain.lead_in_cut_ms,
+                plain.tail_cut_ms,
+            )),
         })
     }
 }
@@ -1029,6 +1035,10 @@ mod tests {
             chapter_kind: abi::ChapterKind::Tracks,
             pdf_url: Some("https://cdn.example/book.pdf".into()),
             store_records: Default::default(),
+            timeline_cut: Some(TimelineCut {
+                lead_in_ms: 4_025,
+                tail_ms: 5_000,
+            }),
         };
         let (wire, paths) = to_wire(plain.clone());
         assert_eq!(wire.files[0].key, "part-0001");
@@ -1051,6 +1061,17 @@ mod tests {
         assert_eq!(back.parts[0].path, plain.parts[0].path);
         assert_eq!(back.parts[0].title, plain.parts[0].title);
         assert_eq!(back.pdf_url, plain.pdf_url);
+        assert_eq!(back.timeline_cut, plain.timeline_cut);
+    }
+
+    /// A cut longer than any brand audio is not trusted.
+    #[test]
+    fn a_reported_cut_is_kept_only_within_bounds() {
+        let cut = TimelineCut::bounded(crate::types::MAX_TIMELINE_CUT_MS, u64::MAX);
+        assert_eq!(cut.lead_in_ms, crate::types::MAX_TIMELINE_CUT_MS);
+        assert_eq!(cut.tail_ms, 0);
+        assert!(!cut.is_empty());
+        assert!(TimelineCut::bounded(u64::MAX, 0).is_empty());
     }
 
     #[test]
@@ -1088,6 +1109,7 @@ mod tests {
             chapter_kind: abi::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
         let (wire, paths) = to_wire(plain);
         assert_eq!(wire.files.len(), 1);

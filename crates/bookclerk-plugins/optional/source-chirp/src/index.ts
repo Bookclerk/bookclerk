@@ -220,6 +220,8 @@ export default class ChirpPlugin extends BookclerkEntrypoint<Env> {
         // headline, both ways.
         personalReads: PERSONAL_FIELDS,
         personalWrites: PERSONAL_FIELDS,
+        personalMatch: "products",
+        ratingScale: { kind: "wholeStars", steps: 0, dimensions: false },
       },
     });
   }

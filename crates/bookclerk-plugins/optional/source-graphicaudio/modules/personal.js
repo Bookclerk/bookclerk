@@ -21,6 +21,8 @@ export const PERSONAL_FIELDS = {
     finished: false,
     ratings: false,
     review: false,
+    readingStatus: false,
+    readingDates: false,
 };
 /**
  * The position a change sends, in milliseconds.
@@ -114,7 +116,7 @@ export function runtimeMs(product) {
  * @returns The entry.
  */
 export function entryFor(productId, bookmark, product, fields) {
-    const entry = { productId, finished: "unknown" };
+    const entry = { productId, finished: "unknown", readingStatus: "none" };
     if (!fields.position)
         return entry;
     const runtime = runtimeMs(product);

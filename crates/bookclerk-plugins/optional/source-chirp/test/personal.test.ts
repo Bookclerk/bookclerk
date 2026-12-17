@@ -30,10 +30,24 @@ afterEach(() => {
 });
 
 /** Every field. */
-const ALL: PersonalFields = { position: true, finished: true, ratings: true, review: true };
+const ALL: PersonalFields = {
+  position: true,
+  finished: true,
+  ratings: true,
+  review: true,
+  readingStatus: false,
+  readingDates: false,
+};
 
 /** No field. */
-const NONE: PersonalFields = { position: false, finished: false, ratings: false, review: false };
+const NONE: PersonalFields = {
+  position: false,
+  finished: false,
+  ratings: false,
+  review: false,
+  readingStatus: false,
+  readingDates: false,
+};
 
 /** The host's credential for account `9`. */
 const CREDENTIAL = {
@@ -57,6 +71,7 @@ function readParams(over: Partial<ReadPersonalStateParams> = {}): ReadPersonalSt
     productIds: [],
     syncToken: "",
     cursor: "",
+    titles: [],
     fields: ALL,
     ...over,
   };
@@ -119,6 +134,7 @@ test("a read by id maps position, finished, rating and review", async () => {
         positionChangedAtUnixMs: Date.parse("2026-12-01T10:00:00Z"),
         runtimeMs: 3_600_000,
         finished: "unfinished",
+        readingStatus: "none",
         ratingOverall: 4,
         ratingsChangedAtUnixMs: Date.parse("2026-11-30T09:00:00Z"),
         reviewText: "Loved it.",
@@ -143,6 +159,7 @@ test("a read answers only the fields the host asked for", async () => {
     {
       productId: "100",
       finished: "finished",
+      readingStatus: "none",
       finishedChangedAtUnixMs: Date.parse("2026-12-02T00:00:00Z"),
     },
   ]);
@@ -206,7 +223,7 @@ test("the readers skip what Chirp sent in another shape", () => {
   // A rating outside 1 to 5 is not one the host can hold.
   assert.deepEqual(
     P.readUserAudiobook("1", 10, { id: 7, userReview: { rating: 9, review: null } })?.entry,
-    { productId: "1", finished: "unfinished", runtimeMs: 10 },
+    { productId: "1", finished: "unfinished", readingStatus: "none", runtimeMs: 10 },
   );
   // No rating at all is reported as seen unrated at the oldest time, so a
   // rating cleared on Chirp clears Bookclerk's; a rated title carries its own.
@@ -274,7 +291,7 @@ function change(
 ): PersonalStateChange {
   return {
     fields: { ...NONE, ...fields },
-    entry: { productId: "100", finished: "unknown", ...entry },
+    entry: { productId: "100", finished: "unknown", readingStatus: "none", ...entry },
   };
 }
 
@@ -344,8 +361,11 @@ test("a finished write marks by the UserAudiobook id, only when it differs", asy
   const result = await P.writePersonalState(
     GRAPHQL_URL,
     writeParams([
-      change({ finished: true }, { finished: "finished" }),
-      change({ finished: true }, { productId: "200", finished: "unfinished" }),
+      change({ finished: true }, { finished: "finished", readingStatus: "none" }),
+      change(
+        { finished: true },
+        { productId: "200", finished: "unfinished", readingStatus: "none" },
+      ),
     ]),
   );
   assert.equal(
@@ -365,7 +385,7 @@ test("a finished write marks by the UserAudiobook id, only when it differs", asy
   fake = writeFake({ "100": FULL_UA });
   await P.writePersonalState(
     GRAPHQL_URL,
-    writeParams([change({ finished: true }, { finished: "unfinished" })]),
+    writeParams([change({ finished: true }, { finished: "unfinished", readingStatus: "none" })]),
   );
   assert.deepEqual(fake.operations(), ["BookclerkPersonalState"]);
 });
@@ -541,7 +561,7 @@ test("a rate limit or a refused token during a write stops the call", async () =
   await assert.rejects(
     P.writePersonalState(
       GRAPHQL_URL,
-      writeParams([change({ finished: true }, { finished: "finished" })]),
+      writeParams([change({ finished: true }, { finished: "finished", readingStatus: "none" })]),
     ),
     (err: unknown) => err instanceof PluginError && err.code === "unauthorized",
   );
@@ -591,7 +611,13 @@ test("a position past Chirp's integer range is refused, not cut", async () => {
 test("a review with a headline keeps the whole text", () => {
   const text = "a".repeat(8192);
   assert.equal(
-    P.reviewToPost({ productId: "1", finished: "unknown", reviewTitle: "H", reviewText: text }),
+    P.reviewToPost({
+      productId: "1",
+      finished: "unknown",
+      readingStatus: "none",
+      reviewTitle: "H",
+      reviewText: text,
+    }),
     `H\n\n${text}`,
   );
 });

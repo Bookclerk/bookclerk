@@ -43,7 +43,14 @@ afterEach(() => {
 });
 
 /** Every field. */
-const ALL: PersonalFields = { position: true, finished: true, ratings: true, review: true };
+const ALL: PersonalFields = {
+  position: true,
+  finished: true,
+  ratings: true,
+  review: true,
+  readingStatus: false,
+  readingDates: false,
+};
 
 /** The account's credential, as the host sends it. */
 const CREDENTIAL = {
@@ -78,6 +85,7 @@ function readParams(over: Partial<ReadPersonalStateParams> = {}): ReadPersonalSt
     productIds: [],
     syncToken: "",
     cursor: "",
+    titles: [],
     fields: ALL,
     ...over,
   };
@@ -209,6 +217,7 @@ test("a read by ISBN maps position over the book and the finished mark", async (
       {
         productId: ISBN_A,
         finished: "unfinished",
+        readingStatus: "none",
         finishedChangedAtUnixMs: Date.parse("2026-12-01T10:00:00Z"),
         positionMs: 15_500,
         positionChangedAtUnixMs: Date.parse("2026-12-02T10:00:00Z"),
@@ -217,6 +226,7 @@ test("a read by ISBN maps position over the book and the finished mark", async (
       {
         productId: ISBN_B,
         finished: "finished",
+        readingStatus: "none",
         finishedChangedAtUnixMs: Date.parse("2026-12-01T10:00:00Z"),
       },
     ],
@@ -235,13 +245,21 @@ test("a read leaves out unknown, hidden and non-ISBN titles and unasked fields",
     BASE,
     readParams({
       productIds: [ISBN_A, ISBN_B, "9783333333333", "abc"],
-      fields: { position: false, finished: true, ratings: false, review: false },
+      fields: {
+        position: false,
+        finished: true,
+        ratings: false,
+        review: false,
+        readingStatus: false,
+        readingDates: false,
+      },
     }),
   );
   assert.deepEqual(out.entries, [
     {
       productId: ISBN_B,
       finished: "unfinished",
+      readingStatus: "none",
       finishedChangedAtUnixMs: Date.parse("2026-12-01T10:00:00Z"),
     },
   ]);
@@ -263,12 +281,19 @@ test("a position without track lengths, or at the start, is no report", async ()
     BASE,
     readParams({
       productIds: [ISBN_A, ISBN_B],
-      fields: { position: true, finished: false, ratings: false, review: false },
+      fields: {
+        position: true,
+        finished: false,
+        ratings: false,
+        review: false,
+        readingStatus: false,
+        readingDates: false,
+      },
     }),
   );
   assert.deepEqual(out.entries, [
-    { productId: ISBN_A, finished: "unknown" },
-    { productId: ISBN_B, finished: "unknown" },
+    { productId: ISBN_A, finished: "unknown", readingStatus: "none" },
+    { productId: ISBN_B, finished: "unknown", readingStatus: "none" },
   ]);
 });
 
@@ -330,10 +355,18 @@ test("a position write resends the hidden flag and leaves finished alone", async
         entry: {
           productId: ISBN_A,
           finished: "unknown",
+          readingStatus: "none",
           positionMs: 42_000,
           positionChangedAtUnixMs: Date.parse("2026-12-10T08:00:00.250Z"),
         },
-        fields: { position: true, finished: false, ratings: false, review: false },
+        fields: {
+          position: true,
+          finished: false,
+          ratings: false,
+          review: false,
+          readingStatus: false,
+          readingDates: false,
+        },
       },
     ]),
   );
@@ -364,9 +397,17 @@ test("a restart, which arrives without a position, sends the first track's start
         entry: {
           productId: ISBN_A,
           finished: "unknown",
+          readingStatus: "none",
           positionChangedAtUnixMs: Date.parse("2026-12-10T08:00:00.000Z"),
         },
-        fields: { position: true, finished: false, ratings: false, review: false },
+        fields: {
+          position: true,
+          finished: false,
+          ratings: false,
+          review: false,
+          readingStatus: false,
+          readingDates: false,
+        },
       },
     ]),
   );
@@ -380,8 +421,15 @@ test("a restart, which arrives without a position, sends the first track's start
 test("a finished write keeps the stored position and sends nothing when unchanged", async () => {
   fake = libro({ [ISBN_A]: meta(), [ISBN_B]: meta({ finished: true }) });
   const finished = (productId: string): PersonalStateChange => ({
-    entry: { productId, finished: "finished" },
-    fields: { position: false, finished: true, ratings: false, review: false },
+    entry: { productId, finished: "finished", readingStatus: "none" },
+    fields: {
+      position: false,
+      finished: true,
+      ratings: false,
+      review: false,
+      readingStatus: false,
+      readingDates: false,
+    },
   });
   const out = await writePersonalState(BASE, writeParams([finished(ISBN_A), finished(ISBN_B)]));
   assert.deepEqual(out.outcomes, [
@@ -409,8 +457,15 @@ test("a finished write keeps the stored position and sends nothing when unchange
 test("write outcomes: unknown and untaken titles are refused, failures fail", async () => {
   fake = libro({ [ISBN_A]: meta(), [ISBN_B]: meta() }, () => ({ updated_isbns: [ISBN_A] }));
   const unfinish = (productId: string): PersonalStateChange => ({
-    entry: { productId, finished: "finished" },
-    fields: { position: false, finished: true, ratings: false, review: false },
+    entry: { productId, finished: "finished", readingStatus: "none" },
+    fields: {
+      position: false,
+      finished: true,
+      ratings: false,
+      review: false,
+      readingStatus: false,
+      readingDates: false,
+    },
   });
   const out = await writePersonalState(
     BASE,
@@ -443,8 +498,15 @@ test("write outcomes: unknown and untaken titles are refused, failures fail", as
     writeParams([
       unfinish(ISBN_A),
       {
-        entry: { productId: ISBN_B, finished: "unknown", positionMs: 5 },
-        fields: { position: true, finished: false, ratings: false, review: false },
+        entry: { productId: ISBN_B, finished: "unknown", readingStatus: "none", positionMs: 5 },
+        fields: {
+          position: true,
+          finished: false,
+          ratings: false,
+          review: false,
+          readingStatus: false,
+          readingDates: false,
+        },
       },
     ]),
   );
@@ -460,8 +522,15 @@ test("write outcomes: unknown and untaken titles are refused, failures fail", as
 
 test("a failed manifest lookup fails a position write; one past the end is refused", async () => {
   const move = (positionMs: number): PersonalStateChange => ({
-    entry: { productId: ISBN_A, finished: "unknown", positionMs },
-    fields: { position: true, finished: false, ratings: false, review: false },
+    entry: { productId: ISBN_A, finished: "unknown", readingStatus: "none", positionMs },
+    fields: {
+      position: true,
+      finished: false,
+      ratings: false,
+      review: false,
+      readingStatus: false,
+      readingDates: false,
+    },
   });
   fake = installFake((seen) => {
     if (seen.path.includes("/by_isbn/")) return { user_metadata: meta() };
@@ -504,8 +573,15 @@ test("a rate limit or refused token during a write stops the call", async () => 
     return new Response("slow", { status: 429 });
   });
   const change: PersonalStateChange = {
-    entry: { productId: ISBN_A, finished: "finished" },
-    fields: { position: false, finished: true, ratings: false, review: false },
+    entry: { productId: ISBN_A, finished: "finished", readingStatus: "none" },
+    fields: {
+      position: false,
+      finished: true,
+      ratings: false,
+      review: false,
+      readingStatus: false,
+      readingDates: false,
+    },
   };
   await assert.rejects(writePersonalState(BASE, writeParams([change])), { code: "rate_limited" });
   fake.restore();
@@ -528,8 +604,15 @@ test("a rate limit or refused token during a write stops the call", async () => 
       BASE,
       writeParams([
         {
-          entry: { productId: ISBN_A, finished: "unknown", positionMs: 5 },
-          fields: { position: true, finished: false, ratings: false, review: false },
+          entry: { productId: ISBN_A, finished: "unknown", readingStatus: "none", positionMs: 5 },
+          fields: {
+            position: true,
+            finished: false,
+            ratings: false,
+            review: false,
+            readingStatus: false,
+            readingDates: false,
+          },
         },
       ]),
     ),
@@ -540,8 +623,15 @@ test("a rate limit or refused token during a write stops the call", async () => 
 test("a change with no time is dated now", () => {
   const row = syncRow(
     {
-      entry: { productId: ISBN_A, finished: "unfinished" },
-      fields: { position: false, finished: true, ratings: false, review: false },
+      entry: { productId: ISBN_A, finished: "unfinished", readingStatus: "none" },
+      fields: {
+        position: false,
+        finished: true,
+        ratings: false,
+        review: false,
+        readingStatus: false,
+        readingDates: false,
+      },
     },
     {
       finished: true,
@@ -571,15 +661,29 @@ test("the storefront hands personal-state calls to the configured origin", async
   const read = await store.readPersonalState(
     readParams({
       productIds: [ISBN_A],
-      fields: { position: false, finished: true, ratings: false, review: false },
+      fields: {
+        position: false,
+        finished: true,
+        ratings: false,
+        review: false,
+        readingStatus: false,
+        readingDates: false,
+      },
     }),
   );
   assert.equal(read.entries[0]?.finished, "unfinished");
   const write = await store.writePersonalState(
     writeParams([
       {
-        entry: { productId: ISBN_A, finished: "finished" },
-        fields: { position: false, finished: true, ratings: false, review: false },
+        entry: { productId: ISBN_A, finished: "finished", readingStatus: "none" },
+        fields: {
+          position: false,
+          finished: true,
+          ratings: false,
+          review: false,
+          readingStatus: false,
+          readingDates: false,
+        },
       },
     ]),
   );

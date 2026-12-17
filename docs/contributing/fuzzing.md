@@ -121,7 +121,7 @@ boundary extends it.
 | `diagnostics_lookup_reply` | The diagnostics collector's answers to a report lookup and deletion, which the daemon and CLI show the operator with issue and pull request links | `bookclerk-config::parse_lookup_reply`, `parse_delete_reply` |
 | `accept_language` | A browser's `Accept-Language`, which preselects the store on the Audible sign-in page the library serves to whoever opens it | `bookclerk-audible-catalog::marketplace_for_languages` |
 | `audible_catalog` | Audible public catalog answers (search results, titles looked up by ASIN and a title's similar titles), which the `audible` guest turns into Discover candidates with their genres and author ASINs, and host enrichment reads for ASINs | `bookclerk-audible-catalog::parse_catalog_products` |
-| `audible_personal` | Audible's signed replies about the account holder's own state (last positions, finished marks, their own review and the answer to a review save), which the `audible` guest's `readPersonalState` and `writePersonalState` turn into the patron's position, finished marks, star ratings and review; the oracle also builds reply entries from the parsed answers the way the guest does and runs them through the host's reply check (the guest's own assembly, such as runtime conversion and field selection, is covered by its unit tests) | `bookclerk-audible-catalog::personal` (`parse_last_positions`, `parse_finished_page`, `parse_user_review`, `review_saved`) |
+| `audible_personal` | Audible's signed replies about the account holder's own state (last positions, finished marks, their own review, the answer to a review save, and the content metadata whose content reference a position write names), which the `audible` guest's `readPersonalState` and `writePersonalState` turn into the patron's position, finished marks, star ratings and review; the oracle also builds reply entries from the parsed answers the way the guest does and runs them through the host's reply check (the guest's own assembly, such as runtime conversion and field selection, is covered by its unit tests) | `bookclerk-audible-catalog::personal` (`parse_last_positions`, `parse_finished_page`, `parse_user_review`, `review_saved`, `parse_content_acr`) |
 | `audible_series` | Audible's catalog reply for a series product, whose child books and series positions the `audible` guest's `listSeries` hands the catalog fill | `bookclerk-audible-catalog::parse_series_listing` |
 | `download_resume` | A store CDN's `Content-Range` and status when a guest resumes an interrupted download, which decide whether the body is appended to the bytes already on disk | `bookclerk-plugin-sdk::resume` (`parse_content_range`, `next_step`) |
 | `html_parse` | A store's HTML page as a storefront guest reads it: the tree the reader builds (implied ends, void and raw text elements, references, the depth cap) and the elements a selector picks | `bookclerk-plugin-sdk::html` |
@@ -153,7 +153,7 @@ boundary extends it.
 | `taste_request` | What a patron sends the taste routes: the bodies of `POST /api/discover/taste/radar`, `PATCH /api/discover/taste/axes/{axis_id}` and `PATCH /api/discover/taste`, and the axis and work ids in their paths | `bookclerk-library::parse_taste_radar_request`, `parse_taste_axis_request`, `parse_taste_settings_request`, `TasteAxisId::parse`, `TasteWorkId::parse` |
 | `preferences_request` | What a signed-in caller sends `PATCH /api/preferences`: the views, sorts, language, theme, shelf and store lists and My Taste chart | `bookclerk-library::parse_preferences_patch` (the route reads the same type with the JSON extractor) |
 | `follow_request` | What a patron sends the follow routes: the bodies of `PUT /api/follows/{kind}/{id}` and `POST /api/series/{id}/wish`, and the id in their paths (also of `DELETE /api/follows/{kind}/{id}`) | `bookclerk-library::parse_follow_request`, `parse_series_wish_request`, `FollowEntityId::parse` (the routes read the same request types with the JSON extractor) |
-| `personal_request` | What a patron sends about their store sync and reviews: the `review` object of `PUT /api/library/works/{id}/state` and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync` | `bookclerk-library::parse_review_request`, `parse_work_state_review` (the route reads the same `ReviewEdit` and runs its `validate`), `parse_personal_sync_request` |
+| `personal_request` | What a patron sends about their store sync, ratings, reading and reviews: the `review` object, the rating fields (`rating_overall`, `rating_performance`, `rating_story`) and the reading fields (`is_finished`, `reading_status`, `started_on`, `finished_on`) of `PUT /api/library/works/{id}/state`, and the body of `POST /api/portal/sources/{source}/connections/{account_id}/personal-sync` | `bookclerk-library::parse_review_request`, `parse_work_state_review` (the route reads the same `ReviewEdit` and runs its `validate`), `parse_work_state_ratings` (the route reads the same fields into a `RatingsRequest` and runs its `validate`), `parse_work_state_reading` (the route reads the same fields into a `ReadingRequest`, runs its `validate`, then `settle`), `parse_personal_sync_request` |
 | `work_tags_request` | An Administrator's library tags for a work, the body of `PUT /api/library/works/{id}/tags` | `bookclerk-library::parse_work_tags_request` |
 | `collections_request` | An Administrator's collections for the library, the body of `PUT /api/library/collections` and the stored `core.collections` document | `bookclerk-library::config_documents::parse_collections_request` |
 | `connections_request` | A branch Owner's store connections to add to one library, or one to disconnect: the bodies of `POST /api/config/join/connections` and `POST /api/config/join/connections/disconnect` | `bookclerk-control-plane::parse_add_connections_request`, `parse_disconnect_request` |
@@ -638,7 +638,9 @@ only that. The others check:
   file repeats, and a validator of at most 256 bytes; there is at most one
   `whole` file, `cover`, `catalogRecord` and `annotations` file, and the
   reply lists `part`s or `archive`s or a `whole` file but not both. An accepted reply
-  round-trips through the codec and is accepted again. The shared oracle is
+  round-trips through the codec, its timeline cuts included, and is
+  accepted again. The storefront keeps a cut only up to ten minutes at
+  each end (`TimelineCut::bounded`, unit-tested in `bookclerk-storefront`). The shared oracle is
   `fuzz/oracles/plain_fetch.rs`, replayed from `bookclerk-plugin-abi`. The
   file bodies are bytes the host copies without parsing; where a body may
   start and how long it may run is `fetch_resume`, and the format its first
@@ -1619,7 +1621,9 @@ only that. The others check:
   is `Invalid`. The shared oracle is `fuzz/oracles/follow_request.rs`,
   replayed from `bookclerk-library`.
 - **`personal_request`**: the first byte picks a review object, a
-  work-state edit carrying only `review`, or a personal-sync body. The
+  work-state edit carrying only `review`, a work-state edit carrying only
+  its rating fields, one carrying only its reading fields, or a
+  personal-sync body. The
   oracle reads each key by key as untyped JSON values, keeping repeated
   keys, and refuses any key written twice. A review takes a `text` string
   whose trimmed text is 1 to 8192 bytes with no control character but
@@ -1629,7 +1633,18 @@ only that. The others check:
   characters the plugin ABI refuses in a review a store reads back, so an
   accepted review survives the round trip. In a work-state edit
   a missing `review` keeps the stored one, `null` removes it, and an
-  object is checked as a review. A personal-sync body is exactly
+  object is checked as a review. A rating edit takes only
+  `rating_overall`, `rating_performance` and `rating_story`, each `null`
+  (cleared) or a number equal to one of the ten half stars from 0.5 to 5,
+  compared against a listed table rather than computed. A reading edit (after a byte that picks
+  the work's stored shelf) takes only `is_finished` (`null` or a boolean),
+  `reading_status` (`null` or `want_to_read`, `reading`, `read` or
+  `did_not_finish`), and `started_on` and `finished_on` (`null` or a
+  calendar day written `YYYY-MM-DD`, years 1000 to 9999, checked with
+  chrono). The oracle settles the finished flag and the shelf by its own
+  table: finishing alone shelves the work as read, unfinishing alone takes
+  it off read only, read alone marks it finished, and any other shelf or
+  none alone marks it unfinished. A personal-sync body is exactly
   `{"enabled": <boolean>}`. A refused body is `Invalid`. The
   shared oracle is `fuzz/oracles/personal_request.rs`, replayed from
   `bookclerk-library`.
@@ -3419,6 +3434,17 @@ tree and on its text, in `npm test` (the `workerd_guests` check).
   is version 1, repeats its fields and survives a round trip; and an
   account id is Hardcover's positive user id in decimal. `test/link.test.ts`
   also checks that a sealed pickup opens only with the right key.
+- **Hardcover shelves** (`booksFromMatch`, `entriesFor` and
+  `mutationAnswers` in
+  `crates/bookclerk-plugins/optional/metadata-hardcover/src/personal.ts`).
+  Corpora `fuzz/match_response/`, `fuzz/shelf_response/` and
+  `fuzz/mutation_response/`. Oracle: a match answer names only titles
+  that were asked, a title whose book is already known keeps it, and every
+  other book is one the answer listed; shelf entries are keyed by their
+  book, carry Hardcover ids, half-star ratings, real `YYYY-MM-DD` days and
+  capped texts; and a mutation answer answers only the steps sent, with
+  Hardcover ids and short, printable errors. The host checks the entries
+  again with the `personal_state_reply` target.
 
 ### Wikipedia guest
 

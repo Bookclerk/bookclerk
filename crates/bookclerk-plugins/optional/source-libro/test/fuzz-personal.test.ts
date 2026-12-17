@@ -52,7 +52,14 @@ const MAX_INPUT_BYTES = 64 * 1024;
 /** The tracks every metadata answer is mapped against. */
 const LENGTHS = [10_000, 20_000, 30_000];
 /** Position and finished asked. */
-const FIELDS: PersonalFields = { position: true, finished: true, ratings: false, review: false };
+const FIELDS: PersonalFields = {
+  position: true,
+  finished: true,
+  ratings: false,
+  review: false,
+  readingStatus: false,
+  readingDates: false,
+};
 
 /** Strict UTF-8 decoding: invalid bytes throw. */
 const UTF8 = new TextDecoder("utf-8", { fatal: true });

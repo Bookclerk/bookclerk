@@ -559,7 +559,7 @@ def _write_plugin_describe(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("cli") is not None:
         _cli_schema_codec.write(s.init_struct(9, 0, 1), v["cli"], caps)
     if v.get("catalog") is not None:
-        _catalog_capabilities_codec.write(s.init_struct(10, 1, 2), v["catalog"], caps)
+        _catalog_capabilities_codec.write(s.init_struct(10, 1, 3), v["catalog"], caps)
     if v.get("media") is not None:
         _media_support_codec.write(s.init_struct(11, 0, 3), v["media"], caps)
 
@@ -578,7 +578,7 @@ def _read_plugin_describe(s: _StructReader, caps: _CapTable) -> Any:
         "brand": _brand_codec.read(s.get_struct(7, 0, 6), caps),
         "configOptions": [_config_option_codec.read(item, caps) for item in s.get_struct_list(8, 0, 3)],
         "cli": _cli_schema_codec.read(s.get_struct(9, 0, 1), caps),
-        "catalog": _catalog_capabilities_codec.read(s.get_struct(10, 1, 2), caps),
+        "catalog": _catalog_capabilities_codec.read(s.get_struct(10, 1, 3), caps),
         "media": _media_support_codec.read(s.get_struct(11, 0, 3), caps),
     }
     password_env_var = s.get_text(5)
@@ -2268,6 +2268,9 @@ def _write_catalog_capabilities(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
         _personal_fields_codec.write(s.init_struct(0, 1, 0), v["personalReads"], caps)
     if v.get("personalWrites") is not None:
         _personal_fields_codec.write(s.init_struct(1, 1, 0), v["personalWrites"], caps)
+    s.set_u16(1, _ord(A.PERSONAL_MATCHS, v["personalMatch"], "PersonalMatch"))
+    if v.get("ratingScale") is not None:
+        _rating_scale_codec.write(s.init_struct(2, 1, 0), v["ratingScale"], caps)
 
 
 def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
@@ -2283,11 +2286,51 @@ def _read_catalog_capabilities(s: _StructReader, caps: _CapTable) -> Any:
         "feeds": s.get_bool(8),
         "personalReads": _personal_fields_codec.read(s.get_struct(0, 1, 0), caps),
         "personalWrites": _personal_fields_codec.read(s.get_struct(1, 1, 0), caps),
+        "personalMatch": _from_ord(A.PERSONAL_MATCHS, s.get_u16(1), "PersonalMatch"),
+        "ratingScale": _rating_scale_codec.read(s.get_struct(2, 1, 0), caps),
     }
 
 
-_catalog_capabilities_codec = _Codec(1, 2, _write_catalog_capabilities, _read_catalog_capabilities)
-"""Wire codec for ``CatalogCapabilities`` (1 data words, 2 pointers)."""
+_catalog_capabilities_codec = _Codec(1, 3, _write_catalog_capabilities, _read_catalog_capabilities)
+"""Wire codec for ``CatalogCapabilities`` (1 data words, 3 pointers)."""
+
+
+def _write_rating_scale(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_u16(0, _ord(A.RATING_SCALE_KINDS, v["kind"], "RatingScaleKind"))
+    s.set_u32(1, v["steps"])
+    s.set_bool(16, v["dimensions"])
+
+
+def _read_rating_scale(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "kind": _from_ord(A.RATING_SCALE_KINDS, s.get_u16(0), "RatingScaleKind"),
+        "steps": s.get_u32(1),
+        "dimensions": s.get_bool(16),
+    }
+
+
+_rating_scale_codec = _Codec(1, 0, _write_rating_scale, _read_rating_scale)
+"""Wire codec for ``RatingScale`` (1 data words, 0 pointers)."""
+
+
+def _write_personal_title_ref(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
+    s.set_text(0, v["productId"])
+    items = s.init_struct_list(1, len(v["identifiers"]), 1, 2)
+    for item, elem in zip(items, v["identifiers"], strict=True):
+        _identifier_codec.write(item, elem, caps)
+    s.set_text(2, v["storeRef"])
+
+
+def _read_personal_title_ref(s: _StructReader, caps: _CapTable) -> Any:
+    return {
+        "productId": s.get_text(0),
+        "identifiers": [_identifier_codec.read(item, caps) for item in s.get_struct_list(1, 1, 2)],
+        "storeRef": s.get_text(2),
+    }
+
+
+_personal_title_ref_codec = _Codec(0, 3, _write_personal_title_ref, _read_personal_title_ref)
+"""Wire codec for ``PersonalTitleRef`` (0 data words, 3 pointers)."""
 
 
 def _write_brand(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -7867,6 +7910,8 @@ def _write_personal_fields(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     s.set_bool(1, v["finished"])
     s.set_bool(2, v["ratings"])
     s.set_bool(3, v["review"])
+    s.set_bool(4, v["readingStatus"])
+    s.set_bool(5, v["readingDates"])
 
 
 def _read_personal_fields(s: _StructReader, caps: _CapTable) -> Any:
@@ -7875,6 +7920,8 @@ def _read_personal_fields(s: _StructReader, caps: _CapTable) -> Any:
         "finished": s.get_bool(1),
         "ratings": s.get_bool(2),
         "review": s.get_bool(3),
+        "readingStatus": s.get_bool(4),
+        "readingDates": s.get_bool(5),
     }
 
 
@@ -7891,6 +7938,9 @@ def _write_read_personal_state_params(s: _CapnpStruct, v: Any, caps: _CapTable) 
     s.set_text(4, v["cursor"])
     if v.get("fields") is not None:
         _personal_fields_codec.write(s.init_struct(5, 1, 0), v["fields"], caps)
+    items = s.init_struct_list(6, len(v["titles"]), 0, 3)
+    for item, elem in zip(items, v["titles"], strict=True):
+        _personal_title_ref_codec.write(item, elem, caps)
 
 
 def _read_read_personal_state_params(s: _StructReader, caps: _CapTable) -> Any:
@@ -7901,11 +7951,12 @@ def _read_read_personal_state_params(s: _StructReader, caps: _CapTable) -> Any:
         "syncToken": s.get_text(3),
         "cursor": s.get_text(4),
         "fields": _personal_fields_codec.read(s.get_struct(5, 1, 0), caps),
+        "titles": [_personal_title_ref_codec.read(item, caps) for item in s.get_struct_list(6, 0, 3)],
     }
 
 
-_read_personal_state_params_codec = _Codec(0, 6, _write_read_personal_state_params, _read_read_personal_state_params)
-"""Wire codec for ``ReadPersonalStateParams`` (0 data words, 6 pointers)."""
+_read_personal_state_params_codec = _Codec(0, 7, _write_read_personal_state_params, _read_read_personal_state_params)
+"""Wire codec for ``ReadPersonalStateParams`` (0 data words, 7 pointers)."""
 
 
 def _write_personal_state_entry(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
@@ -7933,12 +7984,26 @@ def _write_personal_state_entry(s: _CapnpStruct, v: Any, caps: _CapTable) -> Non
         s.set_text(2, v["reviewText"])
     if v.get("reviewChangedAtUnixMs") is not None:
         s.set_u64(7, v["reviewChangedAtUnixMs"])
+    if v.get("ratingSteps") is not None:
+        s.set_u32(16, v["ratingSteps"])
+    s.set_u16(13, _ord(A.READING_STATUSS, v["readingStatus"], "ReadingStatus"))
+    if v.get("readingStatusChangedAtUnixMs") is not None:
+        s.set_u64(9, v["readingStatusChangedAtUnixMs"])
+    if v.get("startedOn") is not None:
+        s.set_text(3, v["startedOn"])
+    if v.get("finishedOn") is not None:
+        s.set_text(4, v["finishedOn"])
+    if v.get("readingDatesChangedAtUnixMs") is not None:
+        s.set_u64(10, v["readingDatesChangedAtUnixMs"])
+    if v.get("storeRef") is not None:
+        s.set_text(5, v["storeRef"])
 
 
 def _read_personal_state_entry(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
         "productId": s.get_text(0),
         "finished": _from_ord(A.FINISHED_STATES, s.get_u16(12), "FinishedState"),
+        "readingStatus": _from_ord(A.READING_STATUSS, s.get_u16(13), "ReadingStatus"),
     }
     position_ms = s.get_u64(0)
     if not (position_ms == 0):
@@ -7973,15 +8038,33 @@ def _read_personal_state_entry(s: _StructReader, caps: _CapTable) -> Any:
     review_changed_at_unix_ms = s.get_u64(7)
     if not (review_changed_at_unix_ms == 0):
         out["reviewChangedAtUnixMs"] = review_changed_at_unix_ms
+    rating_steps = s.get_u32(16)
+    if not (rating_steps == 0):
+        out["ratingSteps"] = rating_steps
+    reading_status_changed_at_unix_ms = s.get_u64(9)
+    if not (reading_status_changed_at_unix_ms == 0):
+        out["readingStatusChangedAtUnixMs"] = reading_status_changed_at_unix_ms
+    started_on = s.get_text(3)
+    if not (started_on == ""):
+        out["startedOn"] = started_on
+    finished_on = s.get_text(4)
+    if not (finished_on == ""):
+        out["finishedOn"] = finished_on
+    reading_dates_changed_at_unix_ms = s.get_u64(10)
+    if not (reading_dates_changed_at_unix_ms == 0):
+        out["readingDatesChangedAtUnixMs"] = reading_dates_changed_at_unix_ms
+    store_ref = s.get_text(5)
+    if not (store_ref == ""):
+        out["storeRef"] = store_ref
     return out
 
 
-_personal_state_entry_codec = _Codec(8, 3, _write_personal_state_entry, _read_personal_state_entry)
-"""Wire codec for ``PersonalStateEntry`` (8 data words, 3 pointers)."""
+_personal_state_entry_codec = _Codec(11, 6, _write_personal_state_entry, _read_personal_state_entry)
+"""Wire codec for ``PersonalStateEntry`` (11 data words, 6 pointers)."""
 
 
 def _write_read_personal_state_result(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
-    items = s.init_struct_list(0, len(v["entries"]), 8, 3)
+    items = s.init_struct_list(0, len(v["entries"]), 11, 6)
     for item, elem in zip(items, v["entries"], strict=True):
         _personal_state_entry_codec.write(item, elem, caps)
     s.set_text(1, v["nextCursor"])
@@ -7992,7 +8075,7 @@ def _write_read_personal_state_result(s: _CapnpStruct, v: Any, caps: _CapTable) 
 
 def _read_read_personal_state_result(s: _StructReader, caps: _CapTable) -> Any:
     out: dict[str, Any] = {
-        "entries": [_personal_state_entry_codec.read(item, caps) for item in s.get_struct_list(0, 8, 3)],
+        "entries": [_personal_state_entry_codec.read(item, caps) for item in s.get_struct_list(0, 11, 6)],
         "nextCursor": s.get_text(1),
         "syncToken": s.get_text(2),
     }
@@ -8035,13 +8118,13 @@ def _write_personal_state_change(s: _CapnpStruct, v: Any, caps: _CapTable) -> No
     if v.get("fields") is not None:
         _personal_fields_codec.write(s.init_struct(0, 1, 0), v["fields"], caps)
     if v.get("entry") is not None:
-        _personal_state_entry_codec.write(s.init_struct(1, 8, 3), v["entry"], caps)
+        _personal_state_entry_codec.write(s.init_struct(1, 11, 6), v["entry"], caps)
 
 
 def _read_personal_state_change(s: _StructReader, caps: _CapTable) -> Any:
     return {
         "fields": _personal_fields_codec.read(s.get_struct(0, 1, 0), caps),
-        "entry": _personal_state_entry_codec.read(s.get_struct(1, 8, 3), caps),
+        "entry": _personal_state_entry_codec.read(s.get_struct(1, 11, 6), caps),
     }
 
 
@@ -8207,6 +8290,10 @@ def _write_plain_fetch(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("refreshedCredentials") is not None:
         s.set_data(3, v["refreshedCredentials"])
     s.set_u16(1, _ord(A.CHAPTER_KINDS, v["chapterKind"], "ChapterKind"))
+    if v.get("leadInCutMs") is not None:
+        s.set_u64(1, v["leadInCutMs"])
+    if v.get("tailCutMs") is not None:
+        s.set_u64(2, v["tailCutMs"])
 
 
 def _read_plain_fetch(s: _StructReader, caps: _CapTable) -> Any:
@@ -8222,18 +8309,24 @@ def _read_plain_fetch(s: _StructReader, caps: _CapTable) -> Any:
     refreshed_credentials = s.get_data(3)
     if not (len(refreshed_credentials) == 0):
         out["refreshedCredentials"] = refreshed_credentials
+    lead_in_cut_ms = s.get_u64(1)
+    if not (lead_in_cut_ms == 0):
+        out["leadInCutMs"] = lead_in_cut_ms
+    tail_cut_ms = s.get_u64(2)
+    if not (tail_cut_ms == 0):
+        out["tailCutMs"] = tail_cut_ms
     return out
 
 
-_plain_fetch_codec = _Codec(1, 4, _write_plain_fetch, _read_plain_fetch)
-"""Wire codec for ``PlainFetch`` (1 data words, 4 pointers)."""
+_plain_fetch_codec = _Codec(3, 4, _write_plain_fetch, _read_plain_fetch)
+"""Wire codec for ``PlainFetch`` (3 data words, 4 pointers)."""
 
 
 def _write_fetch_title_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     kind = v["kind"]
     if kind == "ok":
         s.set_u16(0, 0)
-        _plain_fetch_codec.write(s.init_struct(0, 1, 4), v["value"], caps)
+        _plain_fetch_codec.write(s.init_struct(0, 3, 4), v["value"], caps)
     elif kind == "err":
         s.set_u16(0, 1)
         _plugin_error_codec.write(s.init_struct(0, 0, 3), v["value"], caps)
@@ -8244,7 +8337,7 @@ def _write_fetch_title_reply(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
 def _read_fetch_title_reply(s: _StructReader, caps: _CapTable) -> Any:
     disc = s.get_u16(0)
     if disc == 0:
-        return {"kind": "ok", "value": _plain_fetch_codec.read(s.get_struct(0, 1, 4), caps)}
+        return {"kind": "ok", "value": _plain_fetch_codec.read(s.get_struct(0, 3, 4), caps)}
     elif disc == 1:
         return {"kind": "err", "value": _plugin_error_codec.read(s.get_struct(0, 0, 3), caps)}
     raise ValueError(f"unknown FetchTitleReply union member: {disc}")
@@ -11879,12 +11972,12 @@ _content_source_read_feed_results_codec = _Codec(0, 1, _write_content_source_rea
 
 def _write_content_source_read_personal_state_params(s: _CapnpStruct, v: Any, caps: _CapTable) -> None:
     if v.get("params") is not None:
-        _read_personal_state_params_codec.write(s.init_struct(0, 0, 6), v["params"], caps)
+        _read_personal_state_params_codec.write(s.init_struct(0, 0, 7), v["params"], caps)
 
 
 def _read_content_source_read_personal_state_params(s: _StructReader, caps: _CapTable) -> Any:
     return {
-        "params": _read_personal_state_params_codec.read(s.get_struct(0, 0, 6), caps),
+        "params": _read_personal_state_params_codec.read(s.get_struct(0, 0, 7), caps),
     }
 
 

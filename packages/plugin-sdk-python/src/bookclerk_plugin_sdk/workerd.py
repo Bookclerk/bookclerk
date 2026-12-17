@@ -3433,13 +3433,18 @@ class StorefrontEntrypoint(NamedEntrypoint):
         """The account holder's own state on the store for the asked titles.
 
         For each title: listening position with the runtime it applies to,
-        finished flag, the three ratings (whole stars, 0 unrated) and the
-        review, each with the time it last changed. Answer only the fields
-        in ``fields`` that ``describe()`` declares in
-        ``catalog.personalReads``, and only the asked product ids (every
-        title changed since ``syncToken`` when none are asked). The host
-        merges the answer with Bookclerk's state; the default raises
-        unsupported (``ReadPersonalStateParams`` → ``ReadPersonalStateResult``).
+        finished flag, ratings on the store's ``catalog.ratingScale`` (the
+        three whole-star ratings, or ``ratingSteps``; 0 unrated), review,
+        reading status and start and finish days, each with the time it
+        last changed. Answer only the fields in ``fields`` that
+        ``describe()`` declares in ``catalog.personalReads``, and only the
+        asked product ids (every title changed since ``syncToken`` when none
+        are asked). A store whose ``catalog.personalMatch`` is
+        ``"identifiers"`` finds each of ``titles`` by its identifiers or
+        ``storeRef`` and answers with the title's ``productId`` and its own
+        ``storeRef``. The host merges the answer with Bookclerk's state; the
+        default raises unsupported (``ReadPersonalStateParams`` →
+        ``ReadPersonalStateResult``).
         """
         raise _unsupported("readPersonalState")
 

@@ -43,7 +43,14 @@ const MAX_TIMELINE = 3_600_000_000;
 /** The last second of the year 9999. */
 const MAX_SECONDS = 253_402_300_799;
 /** Only the position asked. */
-const FIELDS: PersonalFields = { position: true, finished: false, ratings: false, review: false };
+const FIELDS: PersonalFields = {
+  position: true,
+  finished: false,
+  ratings: false,
+  review: false,
+  readingStatus: false,
+  readingDates: false,
+};
 
 /** Strict UTF-8 decoding: invalid bytes throw. */
 const UTF8 = new TextDecoder("utf-8", { fatal: true });

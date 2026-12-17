@@ -199,7 +199,11 @@ pub const DAEMON_STACK_BYTES: usize = 8 * 1024 * 1024;
 /// [`DAEMON_STACK_BYTES`] of stack, and waits for it.
 ///
 /// The binary calls this instead of running the daemon on the process main
-/// thread, whose stack size differs by OS.
+/// thread, whose stack size differs by OS. The runtime's worker threads get
+/// the same stack: an unoptimized build's acquire job (the job worker
+/// through the source pipeline into a database read) needs more than
+/// Tokio's default 2 MiB of poll frames, and a debug daemon aborted with a
+/// stack overflow when it stored a download.
 ///
 /// # Arguments
 ///
@@ -217,6 +221,7 @@ pub fn run_on_daemon_thread(args: Args) -> anyhow::Result<()> {
     on_daemon_thread(move || {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
+            .thread_stack_size(DAEMON_STACK_BYTES)
             .build()?
             .block_on(run(args))
     })

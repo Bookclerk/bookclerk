@@ -19,6 +19,9 @@ import type {
   SettingGrantState,
   PluginErrorCode,
   Entrypoint,
+  PersonalMatch,
+  RatingScaleKind,
+  ReadingStatus,
   PortalAuthMode,
   CliArgKind,
   WorkKind,
@@ -70,6 +73,9 @@ export type {
   SettingGrantState,
   PluginErrorCode,
   Entrypoint,
+  PersonalMatch,
+  RatingScaleKind,
+  ReadingStatus,
   PortalAuthMode,
   CliArgKind,
   WorkKind,
@@ -2661,6 +2667,61 @@ export interface CatalogCapabilities {
    * store. All false (the default) means the host never sends changes.
    */
   personalWrites: PersonalFields;
+  /**
+   * How the host names the titles it asks about: by the product ids the
+   * account's scan listed (the default), or, for a store that keeps a
+   * patron's shelves without selling them, by the identifiers of the
+   * patron's titles in the library (`ReadPersonalStateParams.titles`).
+   */
+  personalMatch: PersonalMatch;
+  /**
+   * The scale the store rates on. The host keeps a patron's own rating in
+   * half stars and converts at the boundary
+   * (`docs/adr/store-personal-state.md`). The default is whole stars.
+   */
+  ratingScale: RatingScale;
+}
+
+/** The scale a store rates titles on. */
+export interface RatingScale {
+  /** The kind of scale. */
+  kind: RatingScaleKind;
+  /**
+   * The scale's top step for `points` (2 to 100) and `thumbs` (2 or 3);
+   * ignored for stars.
+   */
+  steps: number;
+  /**
+   * True when the store rates the performance and the story apart from
+   * the overall rating (`PersonalStateEntry.ratingPerformance` and
+   * `ratingStory`, whole stars; Audible). Only a `wholeStars` scale may
+   * declare it. False (the default) means the store keeps one overall
+   * rating, and the host keeps Bookclerk's performance and story ratings
+   * whatever the store answers.
+   */
+  dimensions: boolean;
+}
+
+/**
+ * One title the host asks a store about by its identifiers
+ * (`PersonalMatch.identifiers`).
+ */
+export interface PersonalTitleRef {
+  /**
+   * The host's key for the title (its work id); entries answer with it as
+   * `PersonalStateEntry.productId`.
+   */
+  productId: string;
+  /**
+   * The title's identifiers in the library (ISBN, ASIN, the store's own
+   * schemes); at most `maxPersonalTitleIdentifiers`.
+   */
+  identifiers: Identifier[];
+  /**
+   * The store's own reference for the title, as an earlier entry's
+   * `storeRef` gave it; empty before the store first matched it.
+   */
+  storeRef: string;
 }
 
 /**
@@ -6216,6 +6277,10 @@ export interface PersonalFields {
   ratings: boolean;
   /** Review title and text. */
   review: boolean;
+  /** Reading status (want to read, reading, read, did not finish). */
+  readingStatus: boolean;
+  /** The dates the account holder started and finished the title. */
+  readingDates: boolean;
 }
 
 /** Params of `ContentSource.readPersonalState`. */
@@ -6245,6 +6310,12 @@ export interface ReadPersonalStateParams {
   cursor: string;
   /** The fields the host wants; the guest may leave the rest unknown. */
   fields: PersonalFields;
+  /**
+   * For a store matched by identifiers (`PersonalMatch.identifiers`): the
+   * titles in `productIds`, in the same order, with their identifiers.
+   * Empty for a store matched by product id.
+   */
+  titles: PersonalTitleRef[];
 }
 
 /**
@@ -6316,6 +6387,44 @@ export interface PersonalStateEntry {
    * Omitted when absent (wire zero value).
    */
   reviewChangedAtUnixMs?: number;
+  /**
+   * Overall rating in the store's declared `RatingScale` steps, for a store
+   * whose scale is not whole stars (those use `ratingOverall`); 0 means
+   * unrated. Shares `ratingsChangedAtUnixMs`.
+   * Omitted when absent (wire zero value).
+   */
+  ratingSteps?: number;
+  /** Reading status. */
+  readingStatus: ReadingStatus;
+  /**
+   * When the reading status last changed.
+   * Omitted when absent (wire zero value).
+   */
+  readingStatusChangedAtUnixMs?: number;
+  /**
+   * The day the account holder started the title, `YYYY-MM-DD`; absent
+   * when not set.
+   * Omitted when absent (wire zero value).
+   */
+  startedOn?: string;
+  /**
+   * The day the account holder finished the title, `YYYY-MM-DD`; absent
+   * when not set.
+   * Omitted when absent (wire zero value).
+   */
+  finishedOn?: string;
+  /**
+   * When either date last changed.
+   * Omitted when absent (wire zero value).
+   */
+  readingDatesChangedAtUnixMs?: number;
+  /**
+   * The store's own reference for the title (for example its book id), for
+   * a store matched by identifiers: the host sends it back in
+   * `PersonalTitleRef.storeRef`. At most `maxPersonalStoreRefBytes`.
+   * Omitted when absent (wire zero value).
+   */
+  storeRef?: string;
 }
 
 /** Success payload of `ContentSource.readPersonalState`. */
@@ -6505,6 +6614,20 @@ export interface PlainFetch {
    * boundaries when it decides an edition's chapters.
    */
   chapterKind: ChapterKind;
+  /**
+   * Milliseconds of the store's own timeline cut from the start of these
+   * files (a brand intro the guest trimmed); 0 when nothing was cut. The
+   * host adds it to a position on the files before it sends the position
+   * to the store, and takes it off a position the store reports.
+   * Omitted when absent (wire zero value).
+   */
+  leadInCutMs?: number;
+  /**
+   * Milliseconds of the store's own timeline cut from the end of these
+   * files (a brand outro the guest trimmed); 0 when nothing was cut.
+   * Omitted when absent (wire zero value).
+   */
+  tailCutMs?: number;
 }
 
 /** Result union of `ContentSource.fetchTitle`. */

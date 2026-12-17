@@ -1,0 +1,1 @@
+{"data":{"me":[{"user_books":[{"id":70,"book_id":7,"status_id":2,"rating":3.5,"review_raw":"Good.","reviewed_at":"2026-01-05","updated_at":"2026-01-06T00:00:00+00:00","user_book_reads":[{"id":700,"started_at":"2026-01-01","finished_at":null}]},{"id":71,"book_id":8,"status_id":3,"rating":"5","user_book_reads":[]}]}]}}

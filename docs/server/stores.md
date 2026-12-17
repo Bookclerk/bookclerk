@@ -91,8 +91,8 @@ after every page, so a large library never has to arrive in one piece.
 
 A store that declares personal state (see
 [Personal state](../plugins/abi.md#personal-state)) keeps a patron's
-listening position, finished marks, star ratings and review in step with
-their store account. The design is in the
+listening position, finished marks, ratings, review, reading status and
+reading dates in step with their store account. The design is in the
 [store state ADR](../adr/store-personal-state.md).
 
 - It runs only for an account linked to exactly one patron, and only
@@ -126,6 +126,17 @@ their store account. The design is in the
   patron's **Start over** here is sent to the store the same way. A
   pulled position short of the end reopens an edition the patron had
   finished here, so the next play starts there instead of at the start.
+- A copy downloaded with part of the store's recording trimmed (Audible's
+  brand intro and outro, with `output.strip_audible_brand_audio`) keeps
+  its place on the store's timeline: the intro's length is added to a
+  position sent to the store and taken off one pulled from it, a store
+  position inside the trimmed intro is the start, one inside the trimmed
+  outro is the end, and the copy's end is sent as the store's end. The
+  trim is recorded when a copy of the store download is stored, so a
+  book downloaded before this was recorded syncs with no shift until it
+  is downloaded from the store again. A copy taken from another library
+  records nothing: the book keeps the trim an earlier store download
+  recorded, or syncs with no shift when there was none.
 - A store read that has not ended after 20 pages fails the run rather
   than merge part of the store's state, and keeps the old sync token so
   the next run reads the same changes again. A change the store did not save
@@ -135,6 +146,19 @@ their store account. The design is in the
   for it. Its text may hold line breaks and tabs but no other control
   character, and its headline none, so a store can hand it back as
   written.
+- Ratings are kept in half stars and converted to the store's scale on
+  the way out: half up to whole stars (3.5 becomes 4), in proportion to
+  points, and to a thumb up from 4 stars and down from 2 (in between is
+  neutral on a three-way thumb and no rating on a two-way one). What the
+  store got is what both sides agree on, so the rounded value coming back
+  never replaces the patron's own rating. The other way round, a rating
+  read from the store that half stars can't hold exactly (74 points is
+  3.5 stars) is not sent back rounded until the patron changes it.
+  Narration and story ratings sync only with a store that rates them
+  apart, such as Audible; with any other store they stay in Bookclerk.
+- A store that holds no books for the account, such as
+  [Hardcover](integrations.md#hardcover-shelves), syncs the patron's own
+  books in the library, found on the store by their identifiers.
 - **Accounts** shows when the account last pulled and pushed, and the last
   error. An account whose sign-in another server keeps records an error
   instead of syncing.
@@ -186,10 +210,12 @@ needs the device registered again.
 The plugin's network grants cover the Amazon and Audible hosts of every
 Audible marketplace (`*.amazon.co.uk`, `*.audible.de`, `*.amazon.co.jp`
 and so on), so accounts outside the US can refresh their sign-in and sign
-the device out when the account is removed.
+the device out when the account is removed. They also cover CloudFront
+(`*.cloudfront.net`), where Audible serves the audio files a download
+fetches.
 
 > [!NOTE]
-> Earlier versions granted only the US hosts. After an upgrade the plugin
+> Earlier versions granted only the US hosts, and no CloudFront hosts. After an upgrade the plugin
 > keeps running under its earlier grant until you approve the new hosts:
 > `bookclerk plugins approve audible --yes` (see
 > [Plugins](plugins.md#consent-rides-on-the-version)).

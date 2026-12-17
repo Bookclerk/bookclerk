@@ -51,6 +51,15 @@ export const MAX_REVIEW_TITLE_BYTES = 256 as const;
 /** Maximum bytes of a patron's review text (`PersonalStateEntry.reviewText`). */
 export const MAX_REVIEW_TEXT_BYTES = 8192 as const;
 
+/** Maximum identifiers on one `PersonalTitleRef`. */
+export const MAX_PERSONAL_TITLE_IDENTIFIERS = 16 as const;
+
+/**
+ * Maximum bytes of a store's own reference for a title
+ * (`PersonalStateEntry.storeRef`, `PersonalTitleRef.storeRef`).
+ */
+export const MAX_PERSONAL_STORE_REF_BYTES = 256 as const;
+
 /**
  * Maximum bytes of refreshed credentials a storefront hands back
  * (`ScanPage.refreshedCredentials`, `PlainFetch.refreshedCredentials`,
@@ -677,6 +686,36 @@ export const ENTRYPOINTS = ["storefront", "storage", "databaseAdapter", "remoteL
 export type Entrypoint = (typeof ENTRYPOINTS)[number];
 
 /**
+ * How `readPersonalState` and `writePersonalState` name titles.
+ *
+ * Ordinal-ordered `PersonalMatch` wire names (index = Cap'n Proto ordinal).
+ */
+export const PERSONAL_MATCHS = ["products", "identifiers"] as const;
+
+/** Union of `PERSONAL_MATCHS` wire names. */
+export type PersonalMatch = (typeof PERSONAL_MATCHS)[number];
+
+/**
+ * What kind of scale a store rates titles on.
+ *
+ * Ordinal-ordered `RatingScaleKind` wire names (index = Cap'n Proto ordinal).
+ */
+export const RATING_SCALE_KINDS = ["wholeStars", "halfStars", "points", "thumbs"] as const;
+
+/** Union of `RATING_SCALE_KINDS` wire names. */
+export type RatingScaleKind = (typeof RATING_SCALE_KINDS)[number];
+
+/**
+ * Where the account holder is with a title on a store that tracks reading.
+ *
+ * Ordinal-ordered `ReadingStatus` wire names (index = Cap'n Proto ordinal).
+ */
+export const READING_STATUSS = ["unknown", "none", "wantToRead", "reading", "read", "didNotFinish"] as const;
+
+/** Union of `READING_STATUSS` wire names. */
+export type ReadingStatus = (typeof READING_STATUSS)[number];
+
+/**
  * Portal Accounts connect mode for storefronts.
  *
  * Ordinal-ordered `PortalAuthMode` wire names (index = Cap'n Proto ordinal).
@@ -741,7 +780,7 @@ export type MediaKind = (typeof MEDIA_KINDS)[number];
  *
  * Ordinal-ordered `IdentifierScheme` wire names (index = Cap'n Proto ordinal).
  */
-export const IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork"] as const;
+export const IDENTIFIER_SCHEMES = ["isbn", "asin", "openLibraryEdition", "openLibraryWork", "hardcoverBook", "hardcoverEdition"] as const;
 
 /** Union of `IDENTIFIER_SCHEMES` wire names. */
 export type IdentifierScheme = (typeof IDENTIFIER_SCHEMES)[number];

@@ -112,6 +112,34 @@ fn a_copied_remux_preserves_every_payload_in_order() {
     assert_eq!(track_duration_ms(&out.audio), fixture.duration_ms());
 }
 
+/// Audible's downloads carry a chapter `text` track after the audio track.
+/// The audio track's tables are the ones rebuilt, and the chapter track,
+/// whose sample the output `mdat` does not carry, is left out along with the
+/// audio track's reference to it.
+#[test]
+fn a_chapter_track_after_the_audio_is_left_out_and_the_audio_kept_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.aax");
+    let output = dir.path().join("out.m4b");
+    let fixture = ProgressiveFixture {
+        samples_per_chunk: 4,
+        ..ProgressiveFixture::with_generated_samples(40)
+    }
+    .with_chapter_track();
+    fixture.write(&input).unwrap();
+    assert_eq!(payloads(&input), fixture.samples, "the fixture reads back");
+
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
+
+    assert_eq!(payloads(&output), fixture.samples);
+    let out = parse_mp4(&output).unwrap();
+    assert_eq!(track_duration_ms(&out.audio), fixture.duration_ms());
+    let (_, moov) = read_moov(&output).unwrap();
+    let count = |fourcc: &[u8; 4]| moov.windows(4).filter(|w| w == fourcc).count();
+    assert_eq!(count(b"trak"), 1, "only the audio track is left");
+    assert_eq!(count(b"tref"), 0, "no reference to a track that is gone");
+}
+
 #[test]
 fn a_trim_keeps_only_the_requested_window() {
     let dir = tempfile::tempdir().unwrap();
