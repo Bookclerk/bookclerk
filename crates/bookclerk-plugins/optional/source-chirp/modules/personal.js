@@ -178,6 +178,7 @@ export function readUserAudiobook(productId, runtime, raw) {
     // Chirp shows no rating at all (as opposed to one out of range).
     let unrated = true;
     let review = "";
+    let storedReview = "";
     const rawReview = ua["userReview"];
     if (rawReview !== null && rawReview !== undefined) {
         const r = asObject(rawReview);
@@ -196,6 +197,7 @@ export function readUserAudiobook(productId, runtime, raw) {
         if (text !== null && text !== undefined) {
             if (typeof text !== "string")
                 return undefined;
+            storedReview = text;
             review = cleanText(text);
         }
         const at = unixMs(r["createdAt"]);
@@ -218,7 +220,7 @@ export function readUserAudiobook(productId, runtime, raw) {
         // the oldest time, it never outranks a rating changed in Bookclerk.
         entry.ratingsChangedAtUnixMs = SEEN_UNRATED_AT_MS;
     }
-    return { entry, userAudiobookId: id, rating, review };
+    return { entry, userAudiobookId: id, rating, review, storedReview };
 }
 /**
  * Reads the answer to {@link personalQuery}: one alias per asked id.
@@ -348,8 +350,10 @@ function onlyFields(entry, fields) {
             out.finishedChangedAtUnixMs = entry.finishedChangedAtUnixMs;
         }
     }
-    if (fields.ratings && entry.ratingOverall !== undefined) {
-        out.ratingOverall = entry.ratingOverall;
+    if (fields.ratings) {
+        if (entry.ratingOverall !== undefined)
+            out.ratingOverall = entry.ratingOverall;
+        // Kept without a rating too: it marks a title seen unrated.
         if (entry.ratingsChangedAtUnixMs !== undefined) {
             out.ratingsChangedAtUnixMs = entry.ratingsChangedAtUnixMs;
         }
@@ -547,8 +551,10 @@ async function applyChange(client, change, current) {
     if (fields.ratings || fields.review) {
         const rawRating = fields.ratings ? (entry.ratingOverall ?? 0) : current.rating;
         const rating = rawRating >= 1 && rawRating <= 5 ? Math.floor(rawRating) : 0;
-        const review = fields.review ? reviewToPost(entry) : current.review;
-        if (UTF8.encode(review).length > MAX_REVIEW_TEXT_BYTES) {
+        // A rating-only change posts the stored review back exactly as Chirp
+        // holds it.
+        const review = fields.review ? reviewToPost(entry) : current.storedReview;
+        if (fields.review && UTF8.encode(review).length > MAX_REVIEW_TEXT_BYTES) {
             // Chirp has no headline, so it is joined to the body; past the
             // host's bound the next read would cut it and pull the cut text back.
             return {
@@ -558,7 +564,7 @@ async function applyChange(client, change, current) {
                 message: "the headline and review together are longer than Bookclerk reads back",
             };
         }
-        if (rating === current.rating && review === current.review) {
+        if (rating === current.rating && (!fields.review || review === current.review)) {
             return { productId, status: "applied" };
         }
         if (rating === 0 && review === "") {

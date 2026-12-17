@@ -378,7 +378,12 @@ test("a rating write keeps the stored review, and a review write keeps the ratin
   );
   const post = (): Seen | undefined =>
     fake?.seen.find((s) => s.operation === "BookclerkPostReview");
-  assert.deepEqual(post()?.variables, { audiobookId: "100", rating: 2, review: "Loved it." });
+  // The stored review goes back exactly as Chirp holds it.
+  assert.deepEqual(post()?.variables, {
+    audiobookId: "100",
+    rating: 2,
+    review: " Loved it.\u0000 ",
+  });
   fake.restore();
   fake = writeFake({ "100": FULL_UA });
   await P.writePersonalState(
@@ -411,6 +416,28 @@ test("clearing the rating and review deletes them; an unchanged review sends not
   );
   assert.deepEqual(result.outcomes, [{ productId: "100", status: "applied" }]);
   assert.deepEqual(fake.operations(), ["BookclerkPersonalState"]);
+});
+
+test("an unrated title keeps its seen-unrated time through a public read", async () => {
+  fake = installFake(personalAnswer({ "100": { ...FULL_UA, userReview: null } }));
+  const result = await P.readPersonalState(GRAPHQL_URL, readParams({ productIds: ["100"] }));
+  assert.equal(result.entries[0]?.ratingOverall, undefined);
+  assert.equal(result.entries[0]?.ratingsChangedAtUnixMs, 1);
+});
+
+test("a rating-only change posts the stored review back exactly as Chirp holds it", async () => {
+  const stored = `  ${"r".repeat(9000)}  `;
+  fake = writeFake({ "100": { ...FULL_UA, userReview: { rating: 2, review: stored } } });
+  const out = await P.writePersonalState(
+    GRAPHQL_URL,
+    writeParams([change({ ratings: true }, { ratingOverall: 5 })]),
+  );
+  assert.deepEqual(out.outcomes, [{ productId: "100", status: "applied" }]);
+  assert.deepEqual(fake.seen.find((s) => s.operation === "BookclerkPostReview")?.variables, {
+    audiobookId: "100",
+    rating: 5,
+    review: stored,
+  });
 });
 
 test("a rating without a review is posted with no text", async () => {
