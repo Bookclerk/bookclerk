@@ -210,16 +210,21 @@ export function booksFromMatch(body: unknown, plan: MatchPlan): Map<string, stri
   }
   // One book answers for one title: a second title that finds the same
   // book (two library works sharing an ISBN) stays unmatched, so their
-  // shelves never leak into each other. Titles that already know their book
-  // claim it first.
+  // shelves never leak into each other. Titles the store already matched
+  // (a stored reference, which the host also holds them to) claim their
+  // book first, then titles whose Hardcover book id is among their
+  // identifiers, then titles found by edition, ISBN or ASIN.
   const out = new Map<string, string>();
   const claimed = new Set<string>();
-  for (const title of plan.titles) {
-    const known = knownBook(title);
-    if (known !== undefined && !claimed.has(known)) {
-      out.set(title.productId, known);
-      claimed.add(known);
+  const claim = (title: PersonalTitleRef, book: string | undefined): void => {
+    if (book !== undefined && !out.has(title.productId) && !claimed.has(book)) {
+      out.set(title.productId, book);
+      claimed.add(book);
     }
+  };
+  for (const title of plan.titles) claim(title, hardcoverId(title.storeRef));
+  for (const title of plan.titles) {
+    if (hardcoverId(title.storeRef) === undefined) claim(title, knownBook(title));
   }
   for (const title of plan.titles) {
     if (knownBook(title) !== undefined) continue;

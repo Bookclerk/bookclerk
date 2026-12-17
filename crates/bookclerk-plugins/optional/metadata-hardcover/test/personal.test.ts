@@ -132,6 +132,17 @@ test("placed editions, ISBNs and ASINs name the books", () => {
     Object.fromEntries(booksFromMatch(undefined, planMatch([title("k", [], "6")]))),
     { k: "6" },
   );
+  // A title the store already matched keeps its book, though a new title
+  // listed first names the same book among its identifiers.
+  assert.deepEqual(
+    Object.fromEntries(
+      booksFromMatch(
+        undefined,
+        planMatch([title("new", [{ scheme: "hardcoverBook", value: "6" }]), title("old", [], "6")]),
+      ),
+    ),
+    { old: "6" },
+  );
 });
 
 test("the shelf maps statuses, half stars, reviews and the latest read", () => {
