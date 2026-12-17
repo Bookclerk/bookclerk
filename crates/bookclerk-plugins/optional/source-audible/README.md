@@ -72,7 +72,8 @@ reply parsers live in `bookclerk-audible-catalog::personal`, which the
   without a license request; the guest keeps each title's ACR for the
   process's lifetime. Audible refuses an ACR that does not belong to the
   title with a 400, so a kept ACR it refuses is looked up again once (the
-  title got a new file version). Audible has no way to clear a position.
+  title got a new file version). Going back to the start saves a position
+  of 0, which Audible keeps; Audible has no way to clear a position.
 - Audible cannot clear a rating or remove a review through this API: an
   unrated overall rating or an empty review is refused as `unsupported`
   while the rest of the change is still sent. An unrated performance or

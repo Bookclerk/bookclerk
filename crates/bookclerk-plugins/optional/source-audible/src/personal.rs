@@ -982,7 +982,14 @@ async fn write_changes(
         let mut wrote = false;
         if change.fields.position {
             wrote = true;
-            match change.entry.position_ms {
+            // The wire carries a position of zero as no position: a dated
+            // one is the host sending the patron back to the start.
+            let restart = change
+                .entry
+                .position_changed_at_unix_ms
+                .is_some_and(|at| at > 0)
+                .then_some(0);
+            match change.entry.position_ms.or(restart) {
                 Some(position_ms) if position_ms <= MAX_PERSONAL_TIMELINE_MS => queue(
                     &asin,
                     TitleWrite::Position {
@@ -1001,7 +1008,7 @@ async fn write_changes(
                     id,
                     PersonalWriteStatus::Refused,
                     Some(PluginErrorCode::Unsupported),
-                    Some("Audible has no way to clear a position".into()),
+                    Some("a position without a change time asks to clear it, which Audible cannot do".into()),
                 )),
             }
         }

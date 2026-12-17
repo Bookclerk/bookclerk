@@ -448,7 +448,7 @@ async fn a_position_is_saved_with_the_titles_content_reference() {
     let changes = vec![
         position_change("B0POS00001", Some(60_000)),
         position_change("B0POS00002", Some(5_000)),
-        // Audible cannot clear a position.
+        // Audible cannot clear a position: no position and no change time.
         position_change("B0POS00003", None),
         position_change("B0POS00004", Some(MAX_PERSONAL_TIMELINE_MS + 1)),
     ];
@@ -474,10 +474,12 @@ async fn a_position_is_saved_with_the_titles_content_reference() {
             ),
         ]
     );
-    // The ACR is kept: the next save of the title looks nothing up.
-    let outcomes = write_changes(&client, "us", &[position_change("B0POS00001", Some(0))])
-        .await
-        .unwrap();
+    // The ACR is kept: the next save of the title looks nothing up. A
+    // restart reaches the guest as no position with a change time (the
+    // wire drops a zero) and goes out as 0.
+    let mut restart = position_change("B0POS00001", None);
+    restart.entry.position_changed_at_unix_ms = Some(1_797_480_000_000);
+    let outcomes = write_changes(&client, "us", &[restart]).await.unwrap();
     assert_eq!(outcomes[0].status, PersonalWriteStatus::Applied);
 }
 
