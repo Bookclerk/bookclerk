@@ -215,6 +215,14 @@ impl LibraryCopySource {
         self
     }
 
+    /// The same source asking no one: the acquire takes only the store's
+    /// own delivery.
+    #[must_use]
+    pub(crate) fn store_only(mut self) -> Self {
+        self.copies = None;
+        self
+    }
+
     /// Who is asked, if anyone.
     pub(crate) fn copies(&self) -> Option<&dyn LibraryCopies> {
         self.copies.as_deref()

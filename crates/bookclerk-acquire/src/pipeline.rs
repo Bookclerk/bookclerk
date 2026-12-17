@@ -1016,6 +1016,13 @@ async fn acquire_book_recorded(
         }
     }
 
+    // A destination still owed a safety-net copy gets it only from the
+    // store's delivery: a library's or this node's stored copy may keep
+    // fewer streams, and would settle the destination without it.
+    if owes_safety_net(copies, &req, stored) {
+        req.library_copies = req.library_copies.store_only();
+    }
+
     if req.force || req.options.overwrite_existing {
         // The existing-media path above has already checked.
         check_edition_paths(library, destinations, &req).await?;
@@ -2064,6 +2071,23 @@ async fn plan_existing_destinations(
             present: Vec::new(),
         }),
     }
+}
+
+/// True when a destination this acquire writes is still owed a copy made
+/// only for some deliveries (the safety-net `original` copy): its copy is
+/// pending and it receives such a copy.
+fn owes_safety_net(copies: &[CopyTarget], req: &AcquireRequest, stored: &StoredCopies) -> bool {
+    copies
+        .iter()
+        .filter(|target| target.when != CopyWhen::Always)
+        .flat_map(|target| target.destinations.items.iter())
+        .any(|dest| {
+            stored.is_pending(&dest.id)
+                && req
+                    .write_destinations
+                    .as_deref()
+                    .is_none_or(|only| only.is_empty() || only.contains(&dest.id))
+        })
 }
 
 /// The copies an acquire makes beside the main output's
@@ -10415,9 +10439,23 @@ mod tests {
             retried.missing_on(&store, &req, dest).await,
             "a pending destination lacks its original copy"
         );
-        // Only the store's delivery can fill it, never a stored copy.
+        // Only the store's delivery can fill it, never a stored copy: the
+        // acquire then asks no library for a copy.
         assert!(!settled.owes_conditional(&dest.id));
         assert!(retried.owes_conditional(&dest.id));
+        assert!(!owes_safety_net(&copies, &req, &tracked(Vec::new())));
+        assert!(owes_safety_net(
+            &copies,
+            &req,
+            &tracked(vec![dest.id.clone()])
+        ));
+        // A fill that writes only other destinations owes nothing here.
+        req.write_destinations = Some(vec![DestinationId::new("another").unwrap()]);
+        assert!(!owes_safety_net(
+            &copies,
+            &req,
+            &tracked(vec![dest.id.clone()])
+        ));
     }
 
     /// The confined tag reader tells a delivered file with several audio

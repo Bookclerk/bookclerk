@@ -765,8 +765,8 @@ file as delivered, as an `original` copy in its own folder
 (`original original/Title [1a2b3c4d]/`), on each destination whose
 filter takes that copy, and logs that it did. A file with one stream is
 not stored twice. When that copy failed on a destination, the next
-acquire downloads from the store again rather than fill it from another
-destination's copy, which may keep only one stream.
+acquire downloads from the store again rather than take another
+destination's or a library's copy, which may keep only one stream.
 
 A destination counts as holding a book only when it holds every copy it
 takes. When a copy failed after the main output was stored, the next
