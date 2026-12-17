@@ -260,7 +260,12 @@ pub(crate) async fn get_edition_sample(
                     .iter()
                     .find(|stream| stream.codec.is_some())
                     .and_then(|stream| stream.duration_ms)
-                    .or_else(|| file.duration_ms())
+                    // Another stream's running time is no stand-in.
+                    .or_else(|| {
+                        (file.streams.len() <= 1)
+                            .then(|| file.duration_ms())
+                            .flatten()
+                    })
             });
         let starts: Vec<u64> = chapters
             .filter(|found| on_copy_timeline(found.runtime_ms, own_ms))
