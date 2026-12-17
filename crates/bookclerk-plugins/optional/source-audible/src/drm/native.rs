@@ -3,7 +3,9 @@
 use std::fs::File;
 use std::path::Path;
 
-use bookclerk_mp4::{parse_mp4, remux_progressive, RemuxOptions, SampleEntryKind, TrimRange};
+use bookclerk_mp4::{
+    parse_mp4, remux_progressive, AudioTrack, RemuxOptions, SampleEntryKind, TrimRange,
+};
 
 use super::crypto::parse_aes128_hex;
 use super::decrypt::{Decryptor, SampleCipher};
@@ -126,23 +128,69 @@ pub fn decrypt_cenc_native(
         )));
     }
 
-    if matches!(mp4.audio.sample_entry_kind, SampleEntryKind::Mp4a) {
-        // Nothing to decrypt, but the key still has to parse: a bad key here
-        // means the caller's voucher is wrong, whatever this file turned out
-        // to be.
-        let _key = parse_aes128_hex(key_hex)?;
-        decrypt_to_m4b(&input, &output, SampleCipher::Clear, trim)?;
-        return finish_cenc_output(&output);
-    }
-
     let key = parse_aes128_hex(key_hex)?;
     let want_kid = parse_aes128_hex(kid_hex)?;
 
+    // The remux keeps every audio track, so each gets its own cipher: a clear
+    // track is copied, and a protected one is decrypted with its own `tenc`.
     let mut file = File::open(&input)?;
-    let entry_end =
-        sample_entry_end_from_type_offset(&mut file, mp4.audio.sample_entry_type_offset)?;
-    let tenc =
-        parse_tenc_from_enca_entry(&mut file, mp4.audio.sample_entry_type_offset, entry_end)?;
+    let mut ciphers = Vec::with_capacity(1 + mp4.more_audio.len());
+    for (position, track) in std::iter::once(&mp4.audio)
+        .chain(&mp4.more_audio)
+        .enumerate()
+    {
+        let cipher = match track.sample_entry_kind {
+            SampleEntryKind::Enca => track_cipher(&mut file, track, key, want_kid, kid_hex)?,
+            SampleEntryKind::Aavd => {
+                return Err(DrmError::Native(format!(
+                    "audio track {position} is Adrm (aavd) inside a CENC file"
+                )));
+            }
+            // Nothing to decrypt; a clear track of another codec is copied.
+            SampleEntryKind::Mp4a | SampleEntryKind::Other(_) => SampleCipher::Clear,
+        };
+        ciphers.push(cipher);
+    }
+    drop(file);
+
+    tracing::info!(
+        input = %input.display(),
+        output = %output.display(),
+        samples = mp4.audio.samples.len(),
+        tracks = ciphers.len(),
+        trim = trim.is_some(),
+        "native progressive enca CENC decrypt"
+    );
+
+    let mut decryptor = Decryptor::per_track(ciphers);
+    remux_progressive(&input, &output, &RemuxOptions { trim }, &mut decryptor)?;
+
+    finish_cenc_output(&output)
+}
+
+/// The cipher of one protected (`enca`) audio track: its `tenc` must name
+/// the key the caller holds.
+///
+/// # Arguments
+///
+/// * `file` - The open input.
+/// * `track` - The track.
+/// * `key` - The AES-128 content key.
+/// * `want_kid` - The key id `key` is for.
+/// * `kid_hex` - The same key id as the caller gave it, for the error.
+///
+/// # Errors
+///
+/// A track under another key id, or a `tenc` or IV table that does not parse.
+fn track_cipher(
+    file: &mut File,
+    track: &AudioTrack,
+    key: [u8; 16],
+    want_kid: [u8; 16],
+    kid_hex: &str,
+) -> Result<SampleCipher> {
+    let entry_end = sample_entry_end_from_type_offset(file, track.sample_entry_type_offset)?;
+    let tenc = parse_tenc_from_enca_entry(file, track.sample_entry_type_offset, entry_end)?;
     if tenc.kid != want_kid {
         return Err(DrmError::Native(format!(
             "progressive enca tenc KID {} does not match requested {}",
@@ -150,31 +198,16 @@ pub fn decrypt_cenc_native(
             kid_hex.to_ascii_lowercase()
         )));
     }
-
-    let stbl = find_stbl_in_trak(&mut file, &mp4.audio.trak)?;
-    let ivs = progressive_sample_ivs(&mut file, &stbl, &tenc, mp4.audio.samples.len())?;
-    drop(file);
-
-    tracing::info!(
-        input = %input.display(),
-        output = %output.display(),
-        samples = mp4.audio.samples.len(),
-        per_sample_iv_size = tenc.per_sample_iv_size,
-        trim = trim.is_some(),
-        "native progressive enca CENC decrypt"
-    );
-
-    let cipher = if tenc.per_sample_iv_size == 0 {
+    let stbl = find_stbl_in_trak(file, &track.trak)?;
+    let ivs = progressive_sample_ivs(file, &stbl, &tenc, track.samples.len())?;
+    if tenc.per_sample_iv_size == 0 {
         let iv = ivs.first().copied().ok_or_else(|| {
             DrmError::Mp4("progressive enca constant_IV produced no sample IVs".into())
         })?;
-        SampleCipher::CencConstantIv { key, iv }
+        Ok(SampleCipher::CencConstantIv { key, iv })
     } else {
-        SampleCipher::CencSampleIvs { key, ivs }
-    };
-    decrypt_to_m4b(&input, &output, cipher, trim)?;
-
-    finish_cenc_output(&output)
+        Ok(SampleCipher::CencSampleIvs { key, ivs })
+    }
 }
 
 /// Confirms the decrypted M4B exists and returns its path; missing output fails closed.
@@ -293,6 +326,43 @@ mod tests {
             SampleEntryKind::Mp4a,
             "output must no longer claim to be Adrm"
         );
+    }
+
+    /// A second language in the download comes out decrypted too, after the
+    /// first, rather than being dropped.
+    #[test]
+    fn every_audio_track_of_an_aaxc_file_is_decrypted_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("book.aaxc");
+        let output = dir.path().join("book.m4b");
+
+        let secret = TestKey::random();
+        let plain = plain_samples(6);
+        let second: Vec<Vec<u8>> = (0..6u8).map(|i| vec![i; 40]).collect();
+        encrypted_fixture(secret, &plain)
+            .with_more_audio(second.iter().map(|s| encrypt_adrm(secret, s)).collect())
+            .write(&input)
+            .unwrap();
+
+        decrypt_adrm_native(&input, &output, &secret.key_hex(), &secret.iv_hex(), None)
+            .expect("decrypt");
+
+        assert_eq!(payloads(&output), plain);
+        let mp4 = parse_mp4(&output).unwrap();
+        assert_eq!(mp4.more_audio.len(), 1);
+        assert_eq!(mp4.more_audio[0].sample_entry_kind, SampleEntryKind::Mp4a);
+        let mut file = File::open(&output).unwrap();
+        let read: Vec<Vec<u8>> = mp4.more_audio[0]
+            .samples
+            .iter()
+            .map(|sample| {
+                let mut buf = vec![0u8; sample.size as usize];
+                file.seek(SeekFrom::Start(sample.offset)).unwrap();
+                file.read_exact(&mut buf).unwrap();
+                buf
+            })
+            .collect();
+        assert_eq!(read, second);
     }
 
     #[test]

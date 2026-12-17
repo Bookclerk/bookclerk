@@ -21,12 +21,24 @@ use bookclerk_mp4::{
     TrimRange, RESERVED_MOOV_SLACK,
 };
 
-/// Read every sample payload back out of a progressive file.
+/// Read every sample payload of the first audio track back out of a
+/// progressive file.
 fn payloads(path: &Path) -> Vec<Vec<u8>> {
+    track_payloads(path, 0)
+}
+
+/// Read every sample payload of audio track `track` (0 for the first) back
+/// out of a progressive file.
+fn track_payloads(path: &Path, track: usize) -> Vec<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
     let mp4 = parse_mp4(path).expect("parse remuxed file");
     let mut file = std::fs::File::open(path).expect("open remuxed file");
-    mp4.audio
+    let audio = if track == 0 {
+        &mp4.audio
+    } else {
+        &mp4.more_audio[track - 1]
+    };
+    audio
         .samples
         .iter()
         .map(|sample| {
@@ -140,6 +152,189 @@ fn a_chapter_track_after_the_audio_is_left_out_and_the_audio_kept_whole() {
     assert_eq!(count(b"tref"), 0, "no reference to a track that is gone");
 }
 
+/// A file with a second language keeps it: both audio tracks come out, each
+/// one's samples in one run of `mdat` after the track before it, while the
+/// chapter track and the reference to it go.
+#[test]
+fn every_audio_track_is_kept_each_in_one_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    let fixture = ProgressiveFixture {
+        samples_per_chunk: 2,
+        ..ProgressiveFixture::with_generated_samples(10)
+    }
+    .with_more_audio((0..10).map(|i| vec![0xC0 | i as u8; 20 + i]).collect())
+    .with_chapter_track();
+    fixture.write(&input).unwrap();
+    assert_eq!(parse_mp4(&input).unwrap().more_audio.len(), 1);
+
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
+
+    assert_eq!(payloads(&output), fixture.samples);
+    assert_eq!(track_payloads(&output, 1), fixture.more_audio[0]);
+    let out = parse_mp4(&output).unwrap();
+    let first_end = out
+        .audio
+        .samples
+        .last()
+        .map(|s| s.offset + u64::from(s.size));
+    assert_eq!(
+        out.more_audio[0].samples.first().map(|s| s.offset),
+        first_end,
+        "the second track starts where the first ends"
+    );
+    for pair in out.more_audio[0].samples.windows(2) {
+        assert_eq!(pair[0].offset + u64::from(pair[0].size), pair[1].offset);
+    }
+    assert_eq!(track_duration_ms(&out.more_audio[0]), fixture.duration_ms());
+
+    let (_, moov) = read_moov(&output).unwrap();
+    let count = |fourcc: &[u8]| moov.windows(fourcc.len()).filter(|w| w == &fourcc).count();
+    assert_eq!(count(b"trak"), 2, "both audio tracks, no chapter track");
+    assert_eq!(count(b"tref"), 0);
+    // `mdhd` language "spa", packed, survives on the second track.
+    assert_eq!(count(&[0x4e, 0x01, 0, 0]), 1);
+}
+
+/// Two languages in no alternate group would both play at once; the output
+/// groups them and leaves only the first enabled.
+#[test]
+fn kept_tracks_share_an_alternate_group_with_one_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    ProgressiveFixture::with_generated_samples(4)
+        .with_more_audio(vec![vec![1; 8]; 4])
+        .write(&input)
+        .unwrap();
+
+    remux_progressive(&input, &output, &RemuxOptions::default(), &mut CopySamples).unwrap();
+
+    let (_, moov) = read_moov(&output).unwrap();
+    let headers: Vec<(u8, u16)> = moov
+        .windows(4)
+        .enumerate()
+        .filter(|(_, w)| w == b"tkhd")
+        .map(|(at, _)| {
+            // `at` is the type; version 0 layout from there.
+            let flags = moov[at + 7];
+            let group_at = at + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 8 + 2;
+            let group = u16::from_be_bytes([moov[group_at], moov[group_at + 1]]);
+            (flags & 1, group)
+        })
+        .collect();
+    assert_eq!(headers, vec![(1, 1), (0, 1)]);
+}
+
+/// The trim cuts every track at the same moment, and the transform is told
+/// which track each sample belongs to, so per-track state lines up.
+#[test]
+fn a_trim_and_a_transform_apply_to_every_track() {
+    #[derive(Default)]
+    struct Record {
+        retained: Vec<(usize, Vec<usize>)>,
+        seen: Vec<(usize, usize)>,
+    }
+    impl SampleTransform for Record {
+        fn retain(&mut self, track: usize, kept: &[usize]) -> bookclerk_mp4::Result<()> {
+            self.retained.push((track, kept.to_vec()));
+            Ok(())
+        }
+        fn sample(
+            &mut self,
+            track: usize,
+            index: usize,
+            payload: &mut [u8],
+        ) -> bookclerk_mp4::Result<()> {
+            self.seen.push((track, index));
+            for byte in payload.iter_mut() {
+                *byte ^= 0xFF;
+            }
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    let fixture = ProgressiveFixture {
+        timescale: 1000,
+        sample_duration: 100,
+        ..ProgressiveFixture::with_generated_samples(10)
+    }
+    .with_more_audio((0..10).map(|i| vec![i as u8; 12]).collect());
+    fixture.write(&input).unwrap();
+
+    let mut record = Record::default();
+    remux_progressive(
+        &input,
+        &output,
+        &RemuxOptions {
+            trim: Some(TrimRange {
+                start_ms: 200,
+                end_ms: Some(500),
+            }),
+        },
+        &mut record,
+    )
+    .unwrap();
+
+    assert_eq!(
+        record.retained,
+        vec![(0, vec![2, 3, 4]), (1, vec![2, 3, 4])]
+    );
+    assert_eq!(
+        record.seen,
+        vec![(0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)]
+    );
+    let flipped = |samples: &[Vec<u8>]| -> Vec<Vec<u8>> {
+        samples
+            .iter()
+            .map(|s| s.iter().map(|b| b ^ 0xFF).collect())
+            .collect()
+    };
+    assert_eq!(payloads(&output), flipped(&fixture.samples[2..5]));
+    assert_eq!(
+        track_payloads(&output, 1),
+        flipped(&fixture.more_audio[0][2..5])
+    );
+}
+
+/// A later track the trim leaves empty is dropped rather than failing the
+/// copy of the first.
+#[test]
+fn a_later_track_the_trim_empties_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.m4b");
+    let output = dir.path().join("out.m4b");
+    let fixture = ProgressiveFixture {
+        timescale: 1000,
+        sample_duration: 100,
+        ..ProgressiveFixture::with_generated_samples(10)
+    }
+    // Two samples: 200 ms, all of it before the window.
+    .with_more_audio(vec![vec![7; 9]; 2]);
+    fixture.write(&input).unwrap();
+
+    remux_progressive(
+        &input,
+        &output,
+        &RemuxOptions {
+            trim: Some(TrimRange {
+                start_ms: 300,
+                end_ms: None,
+            }),
+        },
+        &mut CopySamples,
+    )
+    .unwrap();
+
+    let out = parse_mp4(&output).unwrap();
+    assert!(out.more_audio.is_empty());
+    assert_eq!(payloads(&output), fixture.samples[3..]);
+}
+
 #[test]
 fn a_trim_keeps_only_the_requested_window() {
     let dir = tempfile::tempdir().unwrap();
@@ -250,12 +445,17 @@ struct XorBySample {
 }
 
 impl SampleTransform for XorBySample {
-    fn retain(&mut self, kept: &[usize]) -> bookclerk_mp4::Result<()> {
+    fn retain(&mut self, _track: usize, kept: &[usize]) -> bookclerk_mp4::Result<()> {
         self.keys = kept.iter().map(|&i| self.keys[i]).collect();
         Ok(())
     }
 
-    fn sample(&mut self, index: usize, payload: &mut [u8]) -> bookclerk_mp4::Result<()> {
+    fn sample(
+        &mut self,
+        _track: usize,
+        index: usize,
+        payload: &mut [u8],
+    ) -> bookclerk_mp4::Result<()> {
         let key = *self
             .keys
             .get(index)
@@ -335,7 +535,12 @@ fn a_transform_rewrites_each_kept_sample_once_with_its_own_state() {
 fn a_transform_failure_stops_the_remux() {
     struct Refuse;
     impl SampleTransform for Refuse {
-        fn sample(&mut self, index: usize, _payload: &mut [u8]) -> bookclerk_mp4::Result<()> {
+        fn sample(
+            &mut self,
+            _track: usize,
+            index: usize,
+            _payload: &mut [u8],
+        ) -> bookclerk_mp4::Result<()> {
             Err(Mp4Error::transform(format!("refusing sample {index}")))
         }
     }

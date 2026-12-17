@@ -5,7 +5,7 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use crate::boxutil::FourCC;
-use crate::edit::{find_box_range, find_child_in_range, find_direct_child, splice_replace};
+use crate::edit::{find_child_in_range, find_direct_child, splice_replace};
 use crate::error::{Mp4Error, Result};
 use crate::parser::parse_mp4;
 use crate::patch::{pad_moov_to, RESERVED_MOOV_SLACK};
@@ -35,27 +35,45 @@ pub struct RemuxOptions {
 /// the cipher on its side of this trait, which is how store plugins decrypt
 /// their downloads without any of that living here. [`CopySamples`] is the only
 /// implementation in this crate.
+///
+/// Every audio track of the input is kept, so each call names its track: the
+/// track's position among the input's audio tracks, `0` for
+/// [`crate::Mp4File::audio`] and `n` for `more_audio[n - 1]`.
 pub trait SampleTransform {
-    /// The original sample indices kept by the trim, in output order.
+    /// The original sample indices of `track` kept by the trim, in output order.
     ///
-    /// Called once before any payload, so a transform holding per-sample state
-    /// (a table of initialization vectors, say) can narrow it to the same
-    /// selection and then index it by output position.
+    /// Called once per kept track before any payload, so a transform holding
+    /// per-sample state (a table of initialization vectors, say) can narrow it
+    /// to the same selection and then index it by output position. A track
+    /// the trim leaves empty is dropped without a call.
+    ///
+    /// # Arguments
+    ///
+    /// * `track` - The track's position among the input's audio tracks.
+    /// * `kept` - The track's original sample indices that are written.
     ///
     /// # Errors
     ///
-    /// Returns an error when the operation fails.
-    fn retain(&mut self, kept: &[usize]) -> Result<()> {
-        let _ = kept;
+    /// A transform that cannot handle `track` (no key for it, say) refuses
+    /// here, before any byte is written.
+    fn retain(&mut self, track: usize, kept: &[usize]) -> Result<()> {
+        let _ = (track, kept);
         Ok(())
     }
 
-    /// Rewrite output sample `index` in place. The length must not change.
+    /// Rewrite output sample `index` of `track` in place. The length must not
+    /// change.
+    ///
+    /// # Arguments
+    ///
+    /// * `track` - The track's position among the input's audio tracks.
+    /// * `index` - The sample's position in the track's output.
+    /// * `payload` - The sample's bytes.
     ///
     /// # Errors
     ///
     /// Returns an error when the operation fails.
-    fn sample(&mut self, index: usize, payload: &mut [u8]) -> Result<()>;
+    fn sample(&mut self, track: usize, index: usize, payload: &mut [u8]) -> Result<()>;
 }
 
 /// Copies every sample through untouched.
@@ -63,7 +81,7 @@ pub trait SampleTransform {
 pub struct CopySamples;
 
 impl SampleTransform for CopySamples {
-    fn sample(&mut self, _index: usize, _payload: &mut [u8]) -> Result<()> {
+    fn sample(&mut self, _track: usize, _index: usize, _payload: &mut [u8]) -> Result<()> {
         Ok(())
     }
 }
@@ -86,8 +104,44 @@ pub struct ProgressiveWriteInput<'a> {
     pub durations: &'a [u32],
 }
 
+/// One audio track a write keeps: where its sample entry is and the samples
+/// it gets.
+struct TrackPlan<'a> {
+    /// File offset of the track's sample-entry FourCC inside `stsd`.
+    sample_entry_type_offset: u64,
+    /// The track's media timescale (ticks per second).
+    timescale: u32,
+    /// Byte size of each sample written for the track, in order.
+    sample_sizes: &'a [u32],
+    /// Duration of each of those samples, in the track's timescale.
+    durations: &'a [u32],
+}
+
+/// The samples of one kept track of a [`remux_progressive`] input.
+struct KeptTrack {
+    /// The track's position among the input's audio tracks.
+    source: usize,
+    /// File offset of the track's sample-entry FourCC inside `stsd`.
+    sample_entry_type_offset: u64,
+    /// The track's media timescale (ticks per second).
+    timescale: u32,
+    /// Input file offset of each kept sample, in output order.
+    offsets: Vec<u64>,
+    /// Byte size of each kept sample.
+    sample_sizes: Vec<u32>,
+    /// Duration of each kept sample, in the track's timescale.
+    durations: Vec<u32>,
+}
+
 /// Copy (and optionally trim) a progressive MP4 into a faststart M4B, passing
 /// every payload through `transform`.
+///
+/// Every audio track is kept (another language, another quality), each one's
+/// samples written contiguously in `mdat` after the track before it, so a
+/// reader that wants one stream reads one run of bytes. Tracks of any other
+/// kind (Audible's chapter `text` track) are dropped; chapters are written
+/// again after the media. The trim applies to every track in milliseconds,
+/// and a later track it leaves empty is dropped.
 ///
 /// Sample *payloads* are streamed one buffer at a time. Only the retained sizes,
 /// durations, and read offsets are held in memory; the parsed sample table is
@@ -95,18 +149,15 @@ pub struct ProgressiveWriteInput<'a> {
 ///
 /// # Arguments
 ///
-/// * `input` - Candidate score input from the public catalog.
-/// * `output` - Filesystem path (`output`).
-/// * `opts` - Options struct for this operation.
-/// * `transform` - `transform` input for this call.
-///
-/// # Returns
-///
-/// The successful result value for this operation.
+/// * `input` - The progressive MP4 to read.
+/// * `output` - Where the M4B is written.
+/// * `opts` - The trim window, if any.
+/// * `transform` - Rewrites each payload on its way through.
 ///
 /// # Errors
 ///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
+/// An input that does not parse, a trim that leaves the first track empty,
+/// a transform that refuses, or an I/O failure.
 pub fn remux_progressive(
     input: &Path,
     output: &Path,
@@ -116,46 +167,68 @@ pub fn remux_progressive(
     let input = crate::fs_path::validated(input)?;
     let output = crate::fs_path::validated(output)?;
     let mp4 = parse_mp4(&input)?;
-    let timescale = mp4.audio.timescale;
-    let samples = &mp4.audio.samples;
 
-    let kept = match opts.trim {
-        Some(trim) => select_samples_by_ms(samples, timescale, trim.start_ms, trim.end_ms),
-        None => (0..samples.len()).collect(),
-    };
-    if kept.is_empty() {
-        return Err(Mp4Error::container(
-            "no samples remain after trim; check brand intro/outro durations",
-        ));
+    let mut kept_tracks = Vec::with_capacity(1 + mp4.more_audio.len());
+    for (source, track) in std::iter::once(&mp4.audio)
+        .chain(&mp4.more_audio)
+        .enumerate()
+    {
+        let samples = &track.samples;
+        let kept = match opts.trim {
+            Some(trim) => {
+                select_samples_by_ms(samples, track.timescale, trim.start_ms, trim.end_ms)
+            }
+            None => (0..samples.len()).collect(),
+        };
+        if kept.is_empty() {
+            if source == 0 {
+                return Err(Mp4Error::container(
+                    "no samples remain after trim; check brand intro/outro durations",
+                ));
+            }
+            continue;
+        }
+        transform.retain(source, &kept)?;
+        let mut plan = KeptTrack {
+            source,
+            sample_entry_type_offset: track.sample_entry_type_offset,
+            timescale: track.timescale,
+            offsets: Vec::with_capacity(kept.len()),
+            sample_sizes: Vec::with_capacity(kept.len()),
+            durations: Vec::with_capacity(kept.len()),
+        };
+        for &index in &kept {
+            let sample = &samples[index];
+            plan.offsets.push(sample.offset);
+            plan.sample_sizes.push(sample.size);
+            plan.durations.push(sample.duration);
+        }
+        kept_tracks.push(plan);
     }
-    transform.retain(&kept)?;
 
-    let mut offsets = Vec::with_capacity(kept.len());
-    let mut sample_sizes = Vec::with_capacity(kept.len());
-    let mut durations = Vec::with_capacity(kept.len());
-    for &index in &kept {
-        let sample = &samples[index];
-        offsets.push(sample.offset);
-        sample_sizes.push(sample.size);
-        durations.push(sample.duration);
-    }
+    let plans: Vec<TrackPlan<'_>> = kept_tracks
+        .iter()
+        .map(|track| TrackPlan {
+            sample_entry_type_offset: track.sample_entry_type_offset,
+            timescale: track.timescale,
+            sample_sizes: &track.sample_sizes,
+            durations: &track.durations,
+        })
+        .collect();
 
     let mut src = SampleReader::open(&input)?;
-
-    write_progressive_m4b(
+    write_tracks(
         &output,
-        ProgressiveWriteInput {
-            moov_bytes: &mp4.moov_bytes,
-            moov_file_start: mp4.moov.start,
-            sample_entry_type_offset: mp4.audio.sample_entry_type_offset,
-            audio_timescale: mp4.audio.timescale,
-            mvhd_timescale: mp4.mvhd_timescale,
-            sample_sizes: &sample_sizes,
-            durations: &durations,
-        },
-        |i, buf| {
-            src.read_sample(offsets[i], sample_sizes[i] as usize, buf)?;
-            transform.sample(i, buf)
+        mp4.moov_bytes.as_slice(),
+        mp4.moov.start,
+        mp4.mvhd_timescale,
+        &plans,
+        |track, i, buf| {
+            let kept = &kept_tracks[track];
+            let size = usize::try_from(kept.sample_sizes[i])
+                .map_err(|_| Mp4Error::container("sample size overflow"))?;
+            src.read_sample(kept.offsets[i], size, buf)?;
+            transform.sample(kept.source, i, buf)
         },
     )
 }
@@ -165,24 +238,22 @@ pub fn remux_progressive(
 /// Layout is written as `ftyp` + `moov` + `mdat` in a single pass (no full-file
 /// rewrite), and `ftyp` always declares M4B brands. `fill_sample(i, buf)` must
 /// populate `buf` with the payload for sample `i` (length must match
-/// `sample_sizes[i]`). Only one sample buffer is live at a time.
+/// `sample_sizes[i]`). Only one sample buffer is live at a time. The output
+/// holds the one audio track named by `sample_entry_type_offset`.
 ///
 /// Callers that assemble their own sample plan — from fragments, say, rather
 /// than from one progressive `mdat` — use this directly.
 ///
 /// # Arguments
 ///
-/// * `output` - Filesystem path (`output`).
-/// * `input` - Candidate score input from the public catalog.
-/// * `fill_sample` - `fill_sample` input for this call.
-///
-/// # Returns
-///
-/// The successful result value for this operation.
+/// * `output` - Where the M4B is written.
+/// * `input` - The source `moov`, the track and its samples.
+/// * `fill_sample` - Fills the buffer with one sample's payload.
 ///
 /// # Errors
 ///
-/// Returns an error when the underlying I/O, parse, network, or store operation fails.
+/// No samples, mismatched tables, a payload of the wrong size, or an I/O
+/// failure.
 pub fn write_progressive_m4b<F>(
     output: &Path,
     input: ProgressiveWriteInput<'_>,
@@ -191,19 +262,70 @@ pub fn write_progressive_m4b<F>(
 where
     F: FnMut(usize, &mut Vec<u8>) -> Result<()>,
 {
-    if input.sample_sizes.is_empty() {
+    write_tracks(
+        output,
+        input.moov_bytes,
+        input.moov_file_start,
+        input.mvhd_timescale,
+        &[TrackPlan {
+            sample_entry_type_offset: input.sample_entry_type_offset,
+            timescale: input.audio_timescale,
+            sample_sizes: input.sample_sizes,
+            durations: input.durations,
+        }],
+        |_, i, buf| fill_sample(i, buf),
+    )
+}
+
+/// Write a faststart M4B holding `tracks`, each track's samples in one run
+/// of `mdat`, in the order given.
+///
+/// # Arguments
+///
+/// * `output` - Where the M4B is written.
+/// * `moov_bytes` - The source `moov`, header included.
+/// * `moov_file_start` - The source file offset `moov_bytes` came from.
+/// * `mvhd_timescale` - The movie timescale.
+/// * `tracks` - The audio tracks kept, in `moov` order.
+/// * `fill_sample` - Fills the buffer with sample `i` of track `t`
+///   (`fill_sample(t, i, buf)`, `t` indexing `tracks`).
+///
+/// # Errors
+///
+/// No samples, mismatched tables, a payload of the wrong size, or an I/O
+/// failure.
+fn write_tracks<F>(
+    output: &Path,
+    moov_bytes: &[u8],
+    moov_file_start: u64,
+    mvhd_timescale: u32,
+    tracks: &[TrackPlan<'_>],
+    mut fill_sample: F,
+) -> Result<()>
+where
+    F: FnMut(usize, usize, &mut Vec<u8>) -> Result<()>,
+{
+    let Some(first) = tracks.first() else {
+        return Err(Mp4Error::container("no track to write"));
+    };
+    if first.sample_sizes.is_empty() {
         return Err(Mp4Error::container("no samples to write"));
     }
-    if input.sample_sizes.len() != input.durations.len() {
-        return Err(Mp4Error::container(format!(
-            "payload/duration count mismatch: {} vs {}",
-            input.sample_sizes.len(),
-            input.durations.len()
-        )));
+    for track in tracks {
+        if track.sample_sizes.len() != track.durations.len() {
+            return Err(Mp4Error::container(format!(
+                "payload/duration count mismatch: {} vs {}",
+                track.sample_sizes.len(),
+                track.durations.len()
+            )));
+        }
     }
 
-    let media_duration: u64 = input.durations.iter().map(|d| u64::from(*d)).sum();
-    let payload_total: u64 = input.sample_sizes.iter().map(|s| u64::from(*s)).sum();
+    let payload_total: u64 = tracks
+        .iter()
+        .flat_map(|t| t.sample_sizes)
+        .map(|s| u64::from(*s))
+        .sum();
 
     let output = crate::fs_path::validated(output)?;
     if let Some(parent) = output.parent() {
@@ -218,22 +340,27 @@ where
     let mut moov_len = 0u64;
     let moov = loop {
         let mut offset = ftyp_len + moov_len + MDAT_HEADER_LEN;
-        let mut chunk_offsets = Vec::with_capacity(input.sample_sizes.len());
-        for &size in input.sample_sizes {
-            chunk_offsets.push(offset);
-            offset = offset.saturating_add(u64::from(size));
+        let mut chunk_offsets = Vec::with_capacity(tracks.len());
+        for track in tracks {
+            let mut offsets = Vec::with_capacity(track.sample_sizes.len());
+            for &size in track.sample_sizes {
+                offsets.push(offset);
+                offset = offset.saturating_add(u64::from(size));
+            }
+            chunk_offsets.push(offsets);
         }
-        let mut built = rebuild_moov(
-            input.moov_bytes,
-            input.moov_file_start,
-            input.sample_entry_type_offset,
-            input.audio_timescale,
-            input.sample_sizes,
-            input.durations,
-            &chunk_offsets,
-            media_duration,
-            input.mvhd_timescale,
-        )?;
+        let tables: Vec<TrackTables<'_>> = tracks
+            .iter()
+            .zip(&chunk_offsets)
+            .map(|(track, offsets)| TrackTables {
+                sample_entry_type_offset: track.sample_entry_type_offset,
+                timescale: track.timescale,
+                sample_sizes: track.sample_sizes,
+                durations: track.durations,
+                chunk_offsets: offsets,
+            })
+            .collect();
+        let mut built = rebuild_moov(moov_bytes, moov_file_start, mvhd_timescale, &tables)?;
         // Tags, a cover and a chapter track all arrive after the media is on
         // disk, and all of them live in `moov`. Reserving room for them here is
         // what lets them be written later without moving a byte of audio.
@@ -256,15 +383,17 @@ where
     out.write_all(&mdat_size.to_be_bytes())?;
 
     let mut sample_buf = Vec::new();
-    for (i, &expected) in input.sample_sizes.iter().enumerate() {
-        fill_sample(i, &mut sample_buf)?;
-        if sample_buf.len() as u32 != expected {
-            return Err(Mp4Error::container(format!(
-                "sample {i} size {} != expected {expected}",
-                sample_buf.len()
-            )));
+    for (t, track) in tracks.iter().enumerate() {
+        for (i, &expected) in track.sample_sizes.iter().enumerate() {
+            fill_sample(t, i, &mut sample_buf)?;
+            if sample_buf.len() as u64 != u64::from(expected) {
+                return Err(Mp4Error::container(format!(
+                    "track {t} sample {i} size {} != expected {expected}",
+                    sample_buf.len()
+                )));
+            }
+            out.write_all(&sample_buf)?;
         }
-        out.write_all(&sample_buf)?;
     }
     out.into_inner()
         .map_err(std::io::IntoInnerError::into_error)?
@@ -288,146 +417,375 @@ fn build_m4b_ftyp() -> Vec<u8> {
     buf
 }
 
-/// Patch moov sample tables + durations for the remuxed media.
-#[allow(clippy::too_many_arguments)]
+/// The rebuilt tables of one kept audio track.
+struct TrackTables<'a> {
+    /// File offset of the track's sample-entry FourCC inside `stsd`.
+    sample_entry_type_offset: u64,
+    /// The track's media timescale (ticks per second).
+    timescale: u32,
+    /// Byte size of each sample.
+    sample_sizes: &'a [u32],
+    /// Duration of each sample, in the track's timescale.
+    durations: &'a [u32],
+    /// Output file offset of each sample (one sample per chunk).
+    chunk_offsets: &'a [u64],
+}
+
+/// `moov` for the output: only the kept audio tracks, each with its sample
+/// tables, sample entry and durations rewritten, and the movie duration the
+/// longest of them.
+///
+/// # Errors
+///
+/// A `moov` that does not parse, a sample entry outside it, or a track
+/// missing a table.
 fn rebuild_moov(
     moov_bytes: &[u8],
     moov_file_start: u64,
-    sample_entry_type_offset: u64,
-    audio_timescale: u32,
-    sample_sizes: &[u32],
-    durations: &[u32],
-    chunk_offsets: &[u64],
-    media_duration: u64,
     mvhd_timescale: u32,
+    tracks: &[TrackTables<'_>],
 ) -> Result<Vec<u8>> {
     if moov_bytes.len() < 8 {
         return Err(Mp4Error::container("moov too small"));
     }
 
-    let type_rel = sample_entry_type_offset
-        .checked_sub(moov_file_start)
-        .ok_or_else(|| Mp4Error::container("sample entry offset outside moov"))?;
-    let type_rel = usize::try_from(type_rel)
-        .map_err(|_| Mp4Error::container("sample entry offset overflow"))?;
+    let mut type_rels = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        let type_rel = track
+            .sample_entry_type_offset
+            .checked_sub(moov_file_start)
+            .ok_or_else(|| Mp4Error::container("sample entry offset outside moov"))?;
+        type_rels.push(
+            usize::try_from(type_rel)
+                .map_err(|_| Mp4Error::container("sample entry offset overflow"))?,
+        );
+    }
+    if type_rels.windows(2).any(|pair| pair[0] >= pair[1]) {
+        return Err(Mp4Error::container("audio tracks out of moov order"));
+    }
 
-    // Every lookup below takes the first box of its kind, so the audio track
-    // has to be the only one left: the output's `mdat` holds its samples and
-    // nothing else, and a chapter `text` track (Audible ships one) would
-    // otherwise be the track whose tables are rewritten.
-    let (mut body, type_rel) = keep_only_the_audio_track(moov_bytes, type_rel)?;
+    // Every track left is one the output's `mdat` holds samples for; a
+    // chapter `text` track (Audible ships one) is dropped, and written again
+    // after the media from the store's own chapter list.
+    let (mut body, type_rels) = keep_audio_tracks(moov_bytes, &type_rels)?;
 
-    // Clear progressive encryption sample-entry markup before rewriting tables.
-    body = clear_protection_markup(&body, type_rel)?;
+    // Rewrite the last track first: an edit inside a track moves only what
+    // follows it, so the offsets of the tracks before it stay right.
+    let mut movie_duration = 0u64;
+    for (track, &type_rel) in tracks.iter().zip(&type_rels).rev() {
+        let media_duration: u64 = track.durations.iter().map(|d| u64::from(*d)).sum();
+        let track_movie_duration = if mvhd_timescale == 0 || track.timescale == 0 {
+            media_duration
+        } else {
+            // Widen so a forged duration or timescale cannot overflow the product.
+            let scaled = u128::from(media_duration) * u128::from(mvhd_timescale)
+                / u128::from(track.timescale);
+            u64::try_from(scaled).map_err(|_| {
+                Mp4Error::container(format!("movie duration {scaled} does not fit in 64 bits"))
+            })?
+        };
+        movie_duration = movie_duration.max(track_movie_duration);
+        body = rebuild_track(&body, type_rel, track, media_duration, track_movie_duration)?;
+    }
 
-    // Replace stts / stsc / stsz / stco|co64 boxes inside stbl.
-    let stts = encode_stts(durations);
-    let stsc = encode_stsc_one_per_chunk();
-    let stsz = encode_stsz(sample_sizes);
-    let need_co64 = chunk_offsets.iter().any(|&o| o > u64::from(u32::MAX));
-    let stco = if need_co64 {
-        encode_co64(chunk_offsets)
-    } else {
-        encode_stco(&chunk_offsets.iter().map(|&o| o as u32).collect::<Vec<_>>())
-    };
+    if tracks.len() > 1 {
+        one_enabled_track_per_group(&mut body)?;
+    }
 
-    body = replace_stbl_child(&body, b"stts", &stts)
-        .map_err(|e| Mp4Error::container(format!("replace stts: {e}")))?;
-    body = replace_stbl_child(&body, b"stsc", &stsc)
-        .map_err(|e| Mp4Error::container(format!("replace stsc: {e}")))?;
-    body = replace_stbl_child(&body, b"stsz", &stsz)
-        .map_err(|e| Mp4Error::container(format!("replace stsz: {e}")))?;
-    body = replace_chunk_offset_box(&body, &stco)
-        .map_err(|e| Mp4Error::container(format!("replace chunk offsets: {e}")))?;
-
-    // Drop CENC sample-aux boxes if present (their IVs no longer describe the
-    // payloads once a transform has rewritten them).
-    body = remove_stbl_children_named(&body, &[b"saiz", b"saio"])?;
-
-    // Update durations in mdhd / tkhd / mvhd.
-    let movie_duration = if mvhd_timescale == 0 || audio_timescale == 0 {
-        media_duration
-    } else {
-        // Widen so a forged duration or timescale cannot overflow the product.
-        let scaled =
-            u128::from(media_duration) * u128::from(mvhd_timescale) / u128::from(audio_timescale);
-        u64::try_from(scaled).map_err(|_| {
-            Mp4Error::container(format!("movie duration {scaled} does not fit in 64 bits"))
-        })?
-    };
-    patch_duration_fields(&mut body, media_duration, movie_duration)?;
+    let (mvhd_start, mvhd_end) = find_direct_child(&body, 0, body.len(), b"mvhd")?
+        .ok_or_else(|| Mp4Error::container("moov missing mvhd"))?;
+    patch_duration(&mut body, mvhd_start, mvhd_end, movie_duration);
 
     // Fix outer moov size.
-    let size = body.len() as u32;
+    let size =
+        u32::try_from(body.len()).map_err(|_| Mp4Error::container("rebuilt moov exceeds 4 GiB"))?;
     body[0..4].copy_from_slice(&size.to_be_bytes());
     Ok(body)
 }
 
-/// `moov` with every `trak` but the one holding the audio sample entry
-/// removed, and that track's `tref` with them, since it names tracks that are
-/// gone. Chapters are written again after the media, from the store's own
-/// chapter list.
+/// Rewrites one kept track of `moov`: its sample entry made clear, its
+/// sample tables replaced, its CENC auxiliary boxes dropped and its `tkhd`
+/// and `mdhd` durations set.
+///
+/// # Arguments
+///
+/// * `moov` - The `moov` being rebuilt.
+/// * `type_rel` - Offset of the track's sample entry type within `moov`.
+/// * `track` - The track's new tables.
+/// * `media_duration` - The track's length in its own timescale.
+/// * `movie_duration` - The track's length in the movie timescale.
+///
+/// # Errors
+///
+/// A track missing `mdia`, `minf`, `stbl` or one of the tables.
+fn rebuild_track(
+    moov: &[u8],
+    type_rel: usize,
+    track: &TrackTables<'_>,
+    media_duration: u64,
+    movie_duration: u64,
+) -> Result<Vec<u8>> {
+    let trak_start = trak_holding(moov, type_rel)?;
+    // Clear progressive encryption sample-entry markup before rewriting tables.
+    let mut body = clear_protection_markup(moov, type_rel)?;
+
+    let stts = encode_stts(track.durations);
+    let stsc = encode_stsc_one_per_chunk();
+    let stsz = encode_stsz(track.sample_sizes);
+    let stco = match track
+        .chunk_offsets
+        .iter()
+        .map(|&o| u32::try_from(o))
+        .collect::<std::result::Result<Vec<u32>, _>>()
+    {
+        Ok(offsets) => encode_stco(&offsets),
+        Err(_) => encode_co64(track.chunk_offsets),
+    };
+
+    for (name, replacement) in [
+        (b"stts", stts.as_slice()),
+        (b"stsc", stsc.as_slice()),
+        (b"stsz", stsz.as_slice()),
+    ] {
+        let (stbl_start, stbl_end) = stbl_of(&body, trak_start)?;
+        let child = find_direct_child(&body, stbl_start, stbl_end, name)?
+            .ok_or_else(|| Mp4Error::container(format!("stbl missing {}", FourCC(*name))))?;
+        body = splice_replace(&body, child.0, child.1, replacement)?;
+    }
+    let (stbl_start, stbl_end) = stbl_of(&body, trak_start)?;
+    let offsets_box = match find_direct_child(&body, stbl_start, stbl_end, b"stco")? {
+        Some(found) => found,
+        None => find_direct_child(&body, stbl_start, stbl_end, b"co64")?
+            .ok_or_else(|| Mp4Error::container("stbl missing stco/co64"))?,
+    };
+    body = splice_replace(&body, offsets_box.0, offsets_box.1, &stco)?;
+
+    // Drop CENC sample-aux boxes if present (their IVs no longer describe the
+    // payloads once a transform has rewritten them).
+    loop {
+        let (stbl_start, stbl_end) = stbl_of(&body, trak_start)?;
+        let aux = match find_direct_child(&body, stbl_start, stbl_end, b"saiz")? {
+            Some(found) => Some(found),
+            None => find_direct_child(&body, stbl_start, stbl_end, b"saio")?,
+        };
+        let Some((start, end)) = aux else {
+            break;
+        };
+        body = splice_replace(&body, start, end, &[])?;
+    }
+
+    let trak_end = box_end(&body, trak_start)?;
+    if let Some((start, end)) = find_direct_child(&body, trak_start, trak_end, b"tkhd")? {
+        patch_duration(&mut body, start, end, movie_duration);
+    }
+    let (mdia_start, mdia_end) = find_direct_child(&body, trak_start, trak_end, b"mdia")?
+        .ok_or_else(|| Mp4Error::container("audio track missing mdia"))?;
+    if let Some((start, end)) = find_direct_child(&body, mdia_start, mdia_end, b"mdhd")? {
+        patch_duration(&mut body, start, end, media_duration);
+    }
+    Ok(body)
+}
+
+/// The start of the top-level `trak` of `moov` that holds `at`.
+///
+/// # Errors
+///
+/// A `moov` that does not parse, or no `trak` holding `at`.
+fn trak_holding(moov: &[u8], at: usize) -> Result<usize> {
+    let mut pos = 8usize;
+    while pos + 8 <= moov.len() {
+        let end = box_end(moov, pos)?;
+        if &moov[pos + 4..pos + 8] == b"trak" && (pos..end).contains(&at) {
+            return Ok(pos);
+        }
+        pos = end;
+    }
+    Err(Mp4Error::container(
+        "the audio sample entry is in no trak of the moov",
+    ))
+}
+
+/// The end of the box starting at `start`, checked against the buffer.
+///
+/// # Errors
+///
+/// A header that is cut short or a size outside the buffer.
+fn box_end(buf: &[u8], start: usize) -> Result<usize> {
+    let header: [u8; 4] = buf
+        .get(start..start + 4)
+        .and_then(|b| b.try_into().ok())
+        .ok_or_else(|| Mp4Error::container("box header truncated"))?;
+    let size = usize::try_from(u32::from_be_bytes(header))
+        .map_err(|_| Mp4Error::container("box size overflow"))?;
+    start
+        .checked_add(size)
+        .filter(|end| size >= 8 && *end <= buf.len())
+        .ok_or_else(|| Mp4Error::container("box size out of range"))
+}
+
+/// The `stbl` range of the `trak` starting at `trak_start`
+/// (`trak/mdia/minf/stbl`).
+///
+/// # Errors
+///
+/// A track missing one of those boxes.
+fn stbl_of(moov: &[u8], trak_start: usize) -> Result<(usize, usize)> {
+    let trak_end = box_end(moov, trak_start)?;
+    let mdia = find_direct_child(moov, trak_start, trak_end, b"mdia")?
+        .ok_or_else(|| Mp4Error::container("audio track missing mdia"))?;
+    let minf = find_direct_child(moov, mdia.0, mdia.1, b"minf")?
+        .ok_or_else(|| Mp4Error::container("audio track missing minf"))?;
+    find_direct_child(moov, minf.0, minf.1, b"stbl")?
+        .ok_or_else(|| Mp4Error::container("audio track missing stbl"))
+}
+
+/// `moov` with every `trak` but those holding the kept audio sample entries
+/// removed, and each kept track's `tref` with them, since it names tracks
+/// that are gone. Chapters are written again after the media, from the
+/// store's own chapter list.
 ///
 /// # Arguments
 ///
 /// * `moov` - The source `moov` box, header included.
-/// * `type_rel` - Offset of the audio sample entry's type within `moov`.
+/// * `type_rels` - Offset of each kept sample entry's type within `moov`, in
+///   ascending order.
 ///
 /// # Returns
 ///
-/// The reduced `moov` and the sample entry type's offset within it.
+/// The reduced `moov` and each sample entry type's offset within it.
 ///
 /// # Errors
 ///
-/// A `moov` that does not parse, or no `trak` holding `type_rel`.
-fn keep_only_the_audio_track(moov: &[u8], type_rel: usize) -> Result<(Vec<u8>, usize)> {
+/// A `moov` that does not parse, or an offset no `trak` holds.
+fn keep_audio_tracks(moov: &[u8], type_rels: &[usize]) -> Result<(Vec<u8>, Vec<usize>)> {
     if moov.len() < 8 {
         return Err(Mp4Error::container("moov too small"));
     }
     let mut body = moov.to_vec();
-    let mut type_rel = type_rel;
+    let mut type_rels = type_rels.to_vec();
+    let mut held = vec![false; type_rels.len()];
+    // Move every offset past a removed span back by its length.
+    let shift = |type_rels: &mut [usize], start: usize, end: usize| {
+        for at in type_rels.iter_mut() {
+            if *at >= end {
+                *at -= end - start;
+            }
+        }
+    };
     let mut pos = 8usize;
-    let mut kept = false;
     while pos + 8 <= body.len() {
-        let size = u32::from_be_bytes(
-            body[pos..pos + 4]
-                .try_into()
-                .map_err(|_| Mp4Error::container("moov child header truncated"))?,
-        );
-        let size =
-            usize::try_from(size).map_err(|_| Mp4Error::container("moov child size overflow"))?;
-        let end = pos
-            .checked_add(size)
-            .filter(|end| size >= 8 && *end <= body.len())
-            .ok_or_else(|| Mp4Error::container("moov child size out of range"))?;
+        let end = box_end(&body, pos)?;
         if &body[pos + 4..pos + 8] != b"trak" {
             pos = end;
             continue;
         }
-        if (pos..end).contains(&type_rel) {
-            kept = true;
-            if let Some((tref_start, tref_end)) = find_direct_child(&body, pos, end, b"tref")? {
-                if tref_end <= type_rel {
-                    type_rel -= tref_end - tref_start;
-                }
-                body = splice_replace(&body, tref_start, tref_end, &[])?;
-                pos = end - (tref_end - tref_start);
-            } else {
-                pos = end;
-            }
+        let holds: Vec<usize> = type_rels
+            .iter()
+            .enumerate()
+            .filter(|(_, at)| (pos..end).contains(*at))
+            .map(|(index, _)| index)
+            .collect();
+        if holds.is_empty() {
+            shift(&mut type_rels, pos, end);
+            body = splice_replace(&body, pos, end, &[])?;
             continue;
         }
-        if end <= type_rel {
-            type_rel -= end - pos;
+        for index in holds {
+            held[index] = true;
         }
-        body = splice_replace(&body, pos, end, &[])?;
+        if let Some((tref_start, tref_end)) = find_direct_child(&body, pos, end, b"tref")? {
+            shift(&mut type_rels, tref_start, tref_end);
+            body = splice_replace(&body, tref_start, tref_end, &[])?;
+            pos = end - (tref_end - tref_start);
+        } else {
+            pos = end;
+        }
     }
-    if !kept {
+    if held.contains(&false) {
         return Err(Mp4Error::container(
             "the audio sample entry is in no trak of the moov",
         ));
     }
-    Ok((body, type_rel))
+    Ok((body, type_rels))
+}
+
+/// Leaves one enabled track in each alternate group of `moov`'s tracks, and
+/// puts tracks in no group into one together, so a player plays one stream
+/// at a time rather than every language at once.
+///
+/// The first enabled track keeps its flag (the first track, when none is
+/// enabled); every other track in the group is disabled, which a player
+/// still lets a listener switch to.
+///
+/// # Errors
+///
+/// A `moov` that does not parse.
+fn one_enabled_track_per_group(moov: &mut [u8]) -> Result<()> {
+    /// The `tkhd` fields this needs: where they are, and what they hold.
+    struct Header {
+        /// Offset of the flags byte holding `track_enabled` (bit 0).
+        flags_at: usize,
+        /// Offset of the 16-bit `alternate_group`.
+        group_at: usize,
+    }
+    let mut headers = Vec::new();
+    let mut pos = 8usize;
+    while pos + 8 <= moov.len() {
+        let end = box_end(moov, pos)?;
+        if &moov[pos + 4..pos + 8] == b"trak" {
+            if let Some((start, tkhd_end)) = find_direct_child(moov, pos, end, b"tkhd")? {
+                // header 8, version 1 and flags 3, then times, id, reserved and
+                // duration (32 or 64-bit), reserved 8 and layer 2.
+                let group_at = if moov[start + 8] == 1 {
+                    start + 8 + 4 + 8 + 8 + 4 + 4 + 8 + 8 + 2
+                } else {
+                    start + 8 + 4 + 4 + 4 + 4 + 4 + 4 + 8 + 2
+                };
+                if group_at + 2 <= tkhd_end {
+                    headers.push(Header {
+                        flags_at: start + 11,
+                        group_at,
+                    });
+                }
+            }
+        }
+        pos = end;
+    }
+    let group_of = |moov: &[u8], header: &Header| {
+        u16::from_be_bytes([moov[header.group_at], moov[header.group_at + 1]])
+    };
+    // Tracks in no group join the group the first grouped track is in, or 1.
+    let shared = headers
+        .iter()
+        .map(|header| group_of(moov, header))
+        .find(|&group| group != 0)
+        .unwrap_or(1);
+    for header in &headers {
+        if group_of(moov, header) == 0 {
+            moov[header.group_at..header.group_at + 2].copy_from_slice(&shared.to_be_bytes());
+        }
+    }
+    let mut groups: Vec<u16> = headers.iter().map(|h| group_of(moov, h)).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    for group in groups {
+        let members: Vec<&Header> = headers
+            .iter()
+            .filter(|header| group_of(moov, header) == group)
+            .collect();
+        let keep = members
+            .iter()
+            .position(|header| moov[header.flags_at] & 0x01 != 0)
+            .unwrap_or(0);
+        for (index, header) in members.iter().enumerate() {
+            if index == keep {
+                moov[header.flags_at] |= 0x01;
+            } else {
+                moov[header.flags_at] &= !0x01;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Rewrite a protected sample entry as the clear format it wraps.
@@ -471,29 +829,6 @@ fn clear_protection_markup(moov: &[u8], type_rel: usize) -> Result<Vec<u8>> {
     let format = body[frma.0 + 8..frma.0 + 12].to_vec();
     body[type_rel..type_rel + 4].copy_from_slice(&format);
     body = splice_replace(&body, sinf.0, sinf.1, &[])?;
-    Ok(body)
-}
-
-/// Drops named direct children of `stbl` (CENC `saiz`/`saio`) after a decrypt remux.
-fn remove_stbl_children_named(moov: &[u8], names: &[&[u8; 4]]) -> Result<Vec<u8>> {
-    let mut body = moov.to_vec();
-    loop {
-        let (stbl_start, stbl_end) = match find_box_range(&body, b"stbl")? {
-            Some(r) => r,
-            None => return Ok(body),
-        };
-        let mut removed = false;
-        for name in names {
-            if let Some((start, end)) = find_direct_child(&body, stbl_start, stbl_end, name)? {
-                body = splice_replace(&body, start, end, &[])?;
-                removed = true;
-                break;
-            }
-        }
-        if !removed {
-            break;
-        }
-    }
     Ok(body)
 }
 
@@ -581,86 +916,33 @@ fn encode_co64(offsets: &[u64]) -> Vec<u8> {
     buf
 }
 
-/// Find a direct child of the first `stbl` in `moov` and replace it.
-fn replace_stbl_child(moov: &[u8], fourcc: &[u8; 4], replacement: &[u8]) -> Result<Vec<u8>> {
-    let (stbl_start, stbl_end) =
-        find_box_range(moov, b"stbl")?.ok_or_else(|| Mp4Error::container("moov missing stbl"))?;
-    let child = find_direct_child(moov, stbl_start, stbl_end, fourcc)?
-        .ok_or_else(|| Mp4Error::container(format!("stbl missing {}", FourCC(*fourcc))))?;
-    splice_replace(moov, child.0, child.1, replacement)
-}
-
-/// Replaces `stco` or `co64` inside `stbl`; errors if neither is present.
-fn replace_chunk_offset_box(moov: &[u8], replacement: &[u8]) -> Result<Vec<u8>> {
-    let (stbl_start, stbl_end) =
-        find_box_range(moov, b"stbl")?.ok_or_else(|| Mp4Error::container("moov missing stbl"))?;
-    if let Some(child) = find_direct_child(moov, stbl_start, stbl_end, b"stco")? {
-        return splice_replace(moov, child.0, child.1, replacement);
-    }
-    if let Some(child) = find_direct_child(moov, stbl_start, stbl_end, b"co64")? {
-        return splice_replace(moov, child.0, child.1, replacement);
-    }
-    Err(Mp4Error::container("stbl missing stco/co64"))
-}
-
-/// Writes media duration into `mdhd` and movie duration into `mvhd`/`tkhd`.
-fn patch_duration_fields(moov: &mut [u8], media_duration: u64, movie_duration: u64) -> Result<()> {
-    // Patch first mvhd, first tkhd (audio), first mdhd durations.
-    patch_named_duration(moov, b"mvhd", movie_duration)?;
-    patch_named_duration(moov, b"tkhd", movie_duration)?;
-    patch_named_duration(moov, b"mdhd", media_duration)?;
-    Ok(())
-}
-
-/// Patches the duration field of the first `mvhd`/`tkhd`/`mdhd`, honoring version-0/1 layouts.
-fn patch_named_duration(moov: &mut [u8], fourcc: &[u8; 4], duration: u64) -> Result<()> {
-    let Some((start, end)) = find_box_range(moov, fourcc)? else {
-        return Ok(());
-    };
+/// Writes `duration` into the `mvhd`, `tkhd` or `mdhd` box at
+/// `start..end`, honoring its version-0 (32-bit) or version-1 (64-bit) layout.
+/// A version-0 box gets the duration capped at `u32::MAX`; a box too short to
+/// hold the field is left alone.
+fn patch_duration(moov: &mut [u8], start: usize, end: usize, duration: u64) {
     if start + 12 > end {
-        return Ok(());
+        return;
     }
     let version = moov[start + 8];
-    match (fourcc, version) {
-        (b"mvhd", 1) => {
-            // version(1)+flags(3)+ctime(8)+mtime(8)+timescale(4)+duration(8)
-            let off = start + 8 + 4 + 8 + 8 + 4;
-            if off + 8 <= end {
-                moov[off..off + 8].copy_from_slice(&duration.to_be_bytes());
-            }
+    // Header 8, version and flags 4, then two times; `tkhd` has its track id
+    // and a reserved word before the duration, the others their timescale.
+    let times = if version == 1 { 16 } else { 8 };
+    let off = start
+        + 8
+        + 4
+        + times
+        + if &moov[start + 4..start + 8] == b"tkhd" {
+            8
+        } else {
+            4
+        };
+    if version == 1 {
+        if off + 8 <= end {
+            moov[off..off + 8].copy_from_slice(&duration.to_be_bytes());
         }
-        (b"mvhd", _) => {
-            let off = start + 8 + 4 + 4 + 4 + 4;
-            if off + 4 <= end {
-                moov[off..off + 4].copy_from_slice(&(duration as u32).to_be_bytes());
-            }
-        }
-        (b"tkhd", 1) => {
-            // ver+flags + ctime8 + mtime8 + track_id4 + reserved4 + duration8
-            let off = start + 8 + 4 + 8 + 8 + 4 + 4;
-            if off + 8 <= end {
-                moov[off..off + 8].copy_from_slice(&duration.to_be_bytes());
-            }
-        }
-        (b"tkhd", _) => {
-            let off = start + 8 + 4 + 4 + 4 + 4 + 4;
-            if off + 4 <= end {
-                moov[off..off + 4].copy_from_slice(&(duration as u32).to_be_bytes());
-            }
-        }
-        (b"mdhd", 1) => {
-            let off = start + 8 + 4 + 8 + 8 + 4;
-            if off + 8 <= end {
-                moov[off..off + 8].copy_from_slice(&duration.to_be_bytes());
-            }
-        }
-        (b"mdhd", _) => {
-            let off = start + 8 + 4 + 4 + 4 + 4;
-            if off + 4 <= end {
-                moov[off..off + 4].copy_from_slice(&(duration as u32).to_be_bytes());
-            }
-        }
-        _ => {}
+    } else if off + 4 <= end {
+        let short = u32::try_from(duration).unwrap_or(u32::MAX);
+        moov[off..off + 4].copy_from_slice(&short.to_be_bytes());
     }
-    Ok(())
 }
