@@ -6,10 +6,10 @@
 //!
 //! The requests go out here; their bodies are built and their replies read
 //! by the sans-IO [`bookclerk_audible_catalog::personal`] module, which the
-//! `audible_personal` fuzz target drives. The guest reads all four fields
-//! and writes the finished mark, ratings and review. A position write needs
-//! the book's sidecar identity from Audible, which the one-book live check
-//! settles first, so it is not declared yet.
+//! `audible_personal` fuzz target drives. The guest reads and writes all
+//! four fields. A position is written the way the Audible app saves it,
+//! naming the recording by the content reference (ACR) Audible's content
+//! metadata gives the title.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 
 use audible_rs::api::client::Client;
 use bookclerk_audible_catalog::personal::{
-    finished_events_body, finished_start_date, parse_finished_page, parse_last_positions,
-    parse_user_review, review_request_body, review_saved, FinishedRead, FinishedWrite, ReviewWrite,
+    finished_events_body, finished_start_date, parse_content_acr, parse_finished_page,
+    parse_last_positions, parse_user_review, position_request_body, review_request_body,
+    review_saved, FinishedRead, FinishedWrite, ReviewWrite,
 };
 use bookclerk_audible_catalog::{parse_catalog_products, CatalogList};
 use bookclerk_plugin_abi::MAX_PERSONAL_TIMELINE_MS;
@@ -46,12 +47,11 @@ pub fn reads() -> PersonalFields {
     }
 }
 
-/// The fields this guest writes; the position waits for the live check of
-/// the sidecar write.
+/// The fields this guest writes.
 #[must_use]
 pub fn writes() -> PersonalFields {
     PersonalFields {
-        position: false,
+        position: true,
         finished: true,
         ratings: true,
         review: true,
@@ -61,6 +61,11 @@ pub fn writes() -> PersonalFields {
 /// Most review lookups in flight at once; one call reads at most
 /// `maxPersonalStateBatch` titles, one request each.
 const REVIEW_LOOKUPS_IN_FLIGHT: usize = 4;
+
+/// Most ASINs one `annotations/lastpositions` request may name; Audible
+/// answers 400 ("No more than 25 asins allowed in request at once") past
+/// it.
+const MAX_POSITION_ASINS: usize = 25;
 
 /// Most pages of finished marks one listing follows.
 const MAX_FINISHED_PAGES: usize = 200;
@@ -169,19 +174,24 @@ async fn read_positions(
     marketplace: &str,
     asins: &[String],
 ) -> Result<HashMap<String, (u64, u64)>, PluginError> {
-    let request = client
-        .request(Method::GET, "/1.0/annotations/lastpositions")
-        .country_code(marketplace)
-        .query("asins", asins.join(","));
-    let body = send_for_body(request, "the last positions", false)
-        .await?
-        .unwrap_or_default();
-    let positions =
-        parse_last_positions(&body).map_err(|e| PluginError::internal(e.to_string()))?;
-    Ok(positions
-        .into_iter()
-        .map(|p| (p.asin, (p.position_ms, p.changed_at_ms)))
-        .collect())
+    let mut out = HashMap::new();
+    for chunk in asins.chunks(MAX_POSITION_ASINS) {
+        let request = client
+            .request(Method::GET, "/1.0/annotations/lastpositions")
+            .country_code(marketplace)
+            .query("asins", chunk.join(","));
+        let body = send_for_body(request, "the last positions", false)
+            .await?
+            .unwrap_or_default();
+        let positions =
+            parse_last_positions(&body).map_err(|e| PluginError::internal(e.to_string()))?;
+        out.extend(
+            positions
+                .into_iter()
+                .map(|p| (p.asin, (p.position_ms, p.changed_at_ms))),
+        );
+    }
+    Ok(out)
 }
 
 /// The runtime in milliseconds Audible's catalog gives each of `asins`
@@ -731,9 +741,8 @@ fn merge_outcome(held: &mut PersonalWriteOutcome, later: PersonalWriteOutcome) {
     }
 }
 
-/// `writePersonalState`: saves each change's finished mark, ratings and
-/// review on Audible. A position is not written (the guest does not
-/// declare it), and a change naming no ASIN is refused.
+/// `writePersonalState`: saves each change's position, finished mark,
+/// ratings and review on Audible. A change naming no ASIN is refused.
 ///
 /// # Errors
 ///
@@ -759,14 +768,186 @@ pub async fn guest_write_personal_state(
     })
 }
 
-/// One ratings-and-review save waiting to go out: the change's product id,
-/// what to send, and which sub-ratings it leaves unrated.
-type QueuedReview = (String, ReviewWrite, UnratedDimensions);
+/// One save waiting to go out for a title, with the change's product id.
+#[derive(Debug)]
+enum TitleWrite {
+    /// The listening position.
+    Position {
+        /// The change's product id.
+        id: String,
+        /// The title's ASIN.
+        asin: String,
+        /// Milliseconds from the start.
+        position_ms: u64,
+    },
+    /// The ratings and review, and which sub-ratings the change leaves
+    /// unrated.
+    Review {
+        /// The change's product id.
+        id: String,
+        /// What to send.
+        write: ReviewWrite,
+        /// The sub-ratings the change leaves unrated.
+        unrated: UnratedDimensions,
+    },
+}
+
+impl TitleWrite {
+    /// The change's product id.
+    fn id(&self) -> &str {
+        match self {
+            Self::Position { id, .. } | Self::Review { id, .. } => id,
+        }
+    }
+}
+
+/// Most ACRs the process keeps (a few hundred KiB at most).
+const MAX_KEPT_ACRS: usize = 4_096;
+
+/// Whose recording an ACR names: the marketplace and the ASIN.
+type AcrKey = (String, String);
+
+/// The ACRs this process looked up, per marketplace and ASIN. An ACR
+/// changes only with a new file version, which a refused position write
+/// notices (see [`put_position`]).
+fn acr_cache() -> &'static Mutex<HashMap<AcrKey, String>> {
+    /// The process-wide cache behind [`acr_cache`].
+    static CACHE: OnceLock<Mutex<HashMap<AcrKey, String>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The ACR this process holds for `asin` in `marketplace`.
+fn cached_acr(marketplace: &str, asin: &str) -> Option<String> {
+    acr_cache()
+        .lock()
+        .ok()?
+        .get(&(marketplace.to_owned(), asin.to_owned()))
+        .cloned()
+}
+
+/// Keeps `acr` for `asin` in `marketplace`, or forgets it (`None`).
+fn keep_acr(marketplace: &str, asin: &str, acr: Option<&str>) {
+    if let Ok(mut cache) = acr_cache().lock() {
+        let key = (marketplace.to_owned(), asin.to_owned());
+        match acr {
+            Some(acr) => {
+                if cache.len() >= MAX_KEPT_ACRS && !cache.contains_key(&key) {
+                    // Bounded: start over rather than grow with the library.
+                    cache.clear();
+                }
+                cache.insert(key, acr.to_owned());
+            }
+            None => {
+                cache.remove(&key);
+            }
+        }
+    }
+}
+
+/// Looks up `asin`'s ACR with `GET content/{asin}/metadata`.
+///
+/// # Errors
+///
+/// The outcome for change `id` when Audible fails or names no ACR, or the
+/// [`KeptElsewhere`] stop.
+async fn read_acr(
+    client: &Client,
+    marketplace: &str,
+    id: &str,
+    asin: &str,
+) -> Result<Result<String, PersonalWriteOutcome>, KeptElsewhere> {
+    let request = client
+        .request(Method::GET, format!("/1.0/content/{asin}/metadata"))
+        .country_code(marketplace)
+        .query("response_groups", "content_reference");
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(err) => return send_failure(id, "content lookup", err).map(Err),
+    };
+    let status = response.status();
+    if !status.is_success() {
+        return Ok(Err(refusal(id, "the content lookup", status)));
+    }
+    let failed = |message: String| {
+        outcome(
+            id,
+            PersonalWriteStatus::Failed,
+            Some(PluginErrorCode::Internal),
+            Some(message),
+        )
+    };
+    let body = match response.bytes().await {
+        Ok(body) => body,
+        Err(err) => {
+            return Ok(Err(failed(format!(
+                "reading Audible's content reply failed: {err}"
+            ))))
+        }
+    };
+    Ok(match parse_content_acr(&body) {
+        Ok(Some(acr)) => {
+            keep_acr(marketplace, asin, Some(&acr));
+            Ok(acr)
+        }
+        Ok(None) => Err(failed(
+            "Audible's content reply names no content reference".into(),
+        )),
+        Err(err) => Err(failed(format!("Audible's content reply: {err}"))),
+    })
+}
+
+/// Saves one title's position with `PUT lastpositions/{asin}`, naming the
+/// recording by its ACR. A cached ACR that Audible refuses (the title got
+/// a new file version) is looked up again and the save sent once more.
+///
+/// # Errors
+///
+/// [`KeptElsewhere`] when the token expired and this call may not renew it.
+async fn put_position(
+    client: &Client,
+    marketplace: &str,
+    id: &str,
+    asin: &str,
+    position_ms: u64,
+) -> Result<PersonalWriteOutcome, KeptElsewhere> {
+    let mut cached = cached_acr(marketplace, asin);
+    loop {
+        let from_cache = cached.is_some();
+        let acr = match cached.take() {
+            Some(acr) => acr,
+            None => match read_acr(client, marketplace, id, asin).await? {
+                Ok(acr) => acr,
+                Err(outcome) => return Ok(outcome),
+            },
+        };
+        let request = client
+            .request(Method::PUT, format!("/1.0/lastpositions/{asin}"))
+            .country_code(marketplace)
+            .body(position_request_body(asin, &acr, position_ms));
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(err) => return send_failure(id, "position", err),
+        };
+        let status = response.status();
+        if status.is_success() {
+            return Ok(outcome(id, PersonalWriteStatus::Applied, None, None));
+        }
+        if status == StatusCode::BAD_REQUEST {
+            // The ACR may be stale; never keep one Audible refused.
+            keep_acr(marketplace, asin, None);
+            if from_cache {
+                continue;
+            }
+        }
+        return Ok(refusal(id, "the position", status));
+    }
+}
 
 /// Saves `changes` with `client`, one outcome per product id, within
 /// [`WRITE_BUDGET`]. The finished marks go in one request; each title's
-/// ratings and review go in its own, a few titles at a time and one title's
-/// in the order given.
+/// position and its ratings and review go in
+/// requests of their own, a few titles at a time and one title's in the
+/// order given.
 ///
 /// # Errors
 ///
@@ -789,8 +970,13 @@ async fn write_changes(
         None => outcomes.push(later),
     };
     let mut marks = Vec::new();
-    // Each title's review writes, titles in first-seen order.
-    let mut reviews: Vec<(String, Vec<QueuedReview>)> = Vec::new();
+    // Each title's position and review writes, titles in first-seen order.
+    let mut titles: Vec<(String, Vec<TitleWrite>)> = Vec::new();
+    let mut queue =
+        |asin: &str, write: TitleWrite| match titles.iter_mut().find(|(held, _)| held == asin) {
+            Some((_, writes)) => writes.push(write),
+            None => titles.push((asin.to_owned(), vec![write])),
+        };
     for change in changes {
         let id = change.entry.product_id.as_str();
         let asin = id.trim().to_ascii_uppercase();
@@ -804,6 +990,38 @@ async fn write_changes(
             continue;
         }
         let mut wrote = false;
+        if change.fields.position {
+            wrote = true;
+            // The wire carries a position of zero as no position: a dated
+            // one is the host sending the patron back to the start.
+            let restart = change
+                .entry
+                .position_changed_at_unix_ms
+                .is_some_and(|at| at > 0)
+                .then_some(0);
+            match change.entry.position_ms.or(restart) {
+                Some(position_ms) if position_ms <= MAX_PERSONAL_TIMELINE_MS => queue(
+                    &asin,
+                    TitleWrite::Position {
+                        id: id.to_owned(),
+                        asin: asin.clone(),
+                        position_ms,
+                    },
+                ),
+                Some(_) => record(outcome(
+                    id,
+                    PersonalWriteStatus::Refused,
+                    Some(PluginErrorCode::InvalidParams),
+                    Some("the position is past the longest timeline".into()),
+                )),
+                None => record(outcome(
+                    id,
+                    PersonalWriteStatus::Refused,
+                    Some(PluginErrorCode::Unsupported),
+                    Some("a position without a change time asks to clear it, which Audible cannot do".into()),
+                )),
+            }
+        }
         if change.fields.finished && change.entry.finished != FinishedState::Unknown {
             marks.push((
                 id.to_owned(),
@@ -827,15 +1045,18 @@ async fn write_changes(
             wrote = true;
         }
         if let Some(write) = plan.write {
-            match reviews.iter_mut().find(|(held, _)| *held == asin) {
-                Some((_, writes)) => writes.push((id.to_owned(), write, plan.unrated)),
-                None => reviews.push((asin.clone(), vec![(id.to_owned(), write, plan.unrated)])),
-            }
+            queue(
+                &asin,
+                TitleWrite::Review {
+                    id: id.to_owned(),
+                    write,
+                    unrated: plan.unrated,
+                },
+            );
             wrote = true;
         }
         if !wrote {
-            // Nothing Audible can save (a position): the change has nothing
-            // left to do.
+            // The change names no field Audible keeps: nothing to do.
             record(outcome(id, PersonalWriteStatus::Applied, None, None));
         }
     }
@@ -863,15 +1084,38 @@ async fn write_changes(
     }
 
     let title_results: Vec<Vec<(String, Result<PersonalWriteOutcome, KeptElsewhere>)>> =
-        stream::iter(reviews.iter())
+        stream::iter(titles.iter())
             .map(|(_, writes)| async move {
                 let mut results = Vec::new();
                 let mut halted = false;
-                for (id, write, unrated) in writes {
+                for title_write in writes {
+                    let id = title_write.id().to_owned();
+                    let id = &id;
                     if halted || tokio::time::Instant::now() >= deadline {
                         results.push((id.clone(), Ok(not_sent(id))));
                         continue;
                     }
+                    let (write, unrated) = match title_write {
+                        TitleWrite::Position {
+                            asin, position_ms, ..
+                        } => {
+                            match tokio::time::timeout_at(
+                                deadline,
+                                put_position(client, marketplace, id, asin, *position_ms),
+                            )
+                            .await
+                            {
+                                Ok(Ok(result)) => results.push((id.clone(), Ok(result))),
+                                Ok(Err(kept)) => {
+                                    results.push((id.clone(), Err(kept)));
+                                    halted = true;
+                                }
+                                Err(_) => results.push((id.clone(), Ok(timed_out(id)))),
+                            }
+                            continue;
+                        }
+                        TitleWrite::Review { write, unrated, .. } => (write, unrated),
+                    };
                     if unrated.performance || unrated.story {
                         let held = tokio::time::timeout_at(
                             deadline,

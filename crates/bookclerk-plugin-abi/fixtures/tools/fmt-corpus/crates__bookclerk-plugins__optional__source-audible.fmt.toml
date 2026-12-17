@@ -146,6 +146,10 @@ ports = [443]
 host = "api.audnex.us"
 ports = [443]
 
+[[capabilities.network.tcp]]
+host = "*.cloudfront.net"
+ports = [443]
+
 [capabilities.network.own_user_agent]
 hosts = [
     "*.audible.com",
@@ -172,5 +176,6 @@ hosts = [
     "*.amazon.com.br",
     "*.media-amazon.com",
     "*.amazonaws.com",
+    "*.cloudfront.net",
 ]
 reason = "Audible's sign-in, device registration, app API and content servers answer only Audible's own iOS and Android apps."
