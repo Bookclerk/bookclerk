@@ -411,4 +411,45 @@ mod tests {
         .expect_err("enca must be refused");
         assert!(matches!(err, DrmError::Native(_)), "{err}");
     }
+
+    /// A clear MP4 handed to the CENC path keeps every audio track as it is.
+    #[test]
+    fn a_clear_file_through_the_cenc_path_keeps_every_track_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("book.mp4");
+        let output = dir.path().join("book.m4b");
+        let plain = plain_samples(4);
+        let second: Vec<Vec<u8>> = (0..4u8).map(|i| vec![i; 24]).collect();
+        ProgressiveFixture::default()
+            .with_samples(plain.clone())
+            .with_more_audio(second)
+            .write(&input)
+            .unwrap();
+
+        let secret = TestKey::random();
+        decrypt_cenc_native(&input, &output, &secret.iv_hex(), &secret.key_hex(), None)
+            .expect("copy");
+
+        assert_eq!(payloads(&output), plain);
+        assert_eq!(parse_mp4(&output).unwrap().more_audio.len(), 1);
+    }
+
+    /// A protected track whose sample entry carries no `tenc` cannot be
+    /// decrypted, so the file is refused rather than copied out as clear.
+    #[test]
+    fn a_cenc_track_without_its_tenc_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("book.mp4");
+        let output = dir.path().join("book.m4b");
+        ProgressiveFixture::with_generated_samples(4)
+            .with_sample_entry(b"enca")
+            .with_more_audio(vec![vec![1; 16]; 4])
+            .write(&input)
+            .unwrap();
+
+        let secret = TestKey::random();
+        decrypt_cenc_native(&input, &output, &secret.iv_hex(), &secret.key_hex(), None)
+            .expect_err("no tenc, no decrypt");
+        assert!(!output.exists(), "nothing is written");
+    }
 }

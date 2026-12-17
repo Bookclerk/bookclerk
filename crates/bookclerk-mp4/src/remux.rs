@@ -489,7 +489,7 @@ fn rebuild_moov(
     }
 
     if tracks.len() > 1 {
-        one_enabled_track_per_group(&mut body)?;
+        one_enabled_track_in_one_group(&mut body)?;
     }
 
     let (mvhd_start, mvhd_end) = find_direct_child(&body, 0, body.len(), b"mvhd")?
@@ -709,18 +709,19 @@ fn keep_audio_tracks(moov: &[u8], type_rels: &[usize]) -> Result<(Vec<u8>, Vec<u
     Ok((body, type_rels))
 }
 
-/// Leaves one enabled track in each alternate group of `moov`'s tracks, and
-/// puts tracks in no group into one together, so a player plays one stream
-/// at a time rather than every language at once.
+/// Puts every track of `moov` in one alternate group with one track
+/// enabled, so a player plays one stream at a time rather than every
+/// language at once.
 ///
+/// The group is the first one a track already names (1 when none does).
 /// The first enabled track keeps its flag (the first track, when none is
-/// enabled); every other track in the group is disabled, which a player
-/// still lets a listener switch to.
+/// enabled); every other track is disabled, which a player still lets a
+/// listener switch to. A `tkhd` too short to hold the fields is left alone.
 ///
 /// # Errors
 ///
 /// A `moov` that does not parse.
-fn one_enabled_track_per_group(moov: &mut [u8]) -> Result<()> {
+fn one_enabled_track_in_one_group(moov: &mut [u8]) -> Result<()> {
     /// The `tkhd` fields this needs: where they are, and what they hold.
     struct Header {
         /// Offset of the flags byte holding `track_enabled` (bit 0).
@@ -733,7 +734,9 @@ fn one_enabled_track_per_group(moov: &mut [u8]) -> Result<()> {
     while pos + 8 <= moov.len() {
         let end = box_end(moov, pos)?;
         if &moov[pos + 4..pos + 8] == b"trak" {
-            if let Some((start, tkhd_end)) = find_direct_child(moov, pos, end, b"tkhd")? {
+            if let Some((start, tkhd_end)) = find_direct_child(moov, pos, end, b"tkhd")?
+                .filter(|(start, tkhd_end)| start + 12 <= *tkhd_end)
+            {
                 // header 8, version 1 and flags 3, then times, id, reserved and
                 // duration (32 or 64-bit), reserved 8 and layer 2.
                 let group_at = if moov[start + 8] == 1 {
@@ -754,35 +757,24 @@ fn one_enabled_track_per_group(moov: &mut [u8]) -> Result<()> {
     let group_of = |moov: &[u8], header: &Header| {
         u16::from_be_bytes([moov[header.group_at], moov[header.group_at + 1]])
     };
-    // Tracks in no group join the group the first grouped track is in, or 1.
+    // Every kept track joins the group the first grouped track is in, or 1.
     let shared = headers
         .iter()
         .map(|header| group_of(moov, header))
         .find(|&group| group != 0)
         .unwrap_or(1);
     for header in &headers {
-        if group_of(moov, header) == 0 {
-            moov[header.group_at..header.group_at + 2].copy_from_slice(&shared.to_be_bytes());
-        }
+        moov[header.group_at..header.group_at + 2].copy_from_slice(&shared.to_be_bytes());
     }
-    let mut groups: Vec<u16> = headers.iter().map(|h| group_of(moov, h)).collect();
-    groups.sort_unstable();
-    groups.dedup();
-    for group in groups {
-        let members: Vec<&Header> = headers
-            .iter()
-            .filter(|header| group_of(moov, header) == group)
-            .collect();
-        let keep = members
-            .iter()
-            .position(|header| moov[header.flags_at] & 0x01 != 0)
-            .unwrap_or(0);
-        for (index, header) in members.iter().enumerate() {
-            if index == keep {
-                moov[header.flags_at] |= 0x01;
-            } else {
-                moov[header.flags_at] &= !0x01;
-            }
+    let keep = headers
+        .iter()
+        .position(|header| moov[header.flags_at] & 0x01 != 0)
+        .unwrap_or(0);
+    for (index, header) in headers.iter().enumerate() {
+        if index == keep {
+            moov[header.flags_at] |= 0x01;
+        } else {
+            moov[header.flags_at] &= !0x01;
         }
     }
     Ok(())
@@ -944,5 +936,71 @@ fn patch_duration(moov: &mut [u8], start: usize, end: usize, duration: u64) {
     } else if off + 4 <= end {
         let short = u32::try_from(duration).unwrap_or(u32::MAX);
         moov[off..off + 4].copy_from_slice(&short.to_be_bytes());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A box of `kind` around `body`.
+    fn boxed(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = u32::try_from(8 + body.len())
+            .unwrap()
+            .to_be_bytes()
+            .to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// A version-0 `tkhd` with `flags` and `group`, cut to its first `len`
+    /// body bytes.
+    fn tkhd(flags: u8, group: u16, len: usize) -> Vec<u8> {
+        let mut body = vec![0u8; 84];
+        body[3] = flags;
+        body[34..36].copy_from_slice(&group.to_be_bytes());
+        body.truncate(len);
+        boxed(b"tkhd", &body)
+    }
+
+    /// Each track's enabled bit and alternate group, read back.
+    fn headers(moov: &[u8]) -> Vec<(u8, u16)> {
+        moov.windows(4)
+            .enumerate()
+            .filter(|(_, w)| w == b"tkhd")
+            .filter(|(at, _)| at + 4 + 36 <= moov.len())
+            .map(|(at, _)| {
+                let group_at = at + 4 + 34;
+                (
+                    moov[at + 7] & 1,
+                    u16::from_be_bytes([moov[group_at], moov[group_at + 1]]),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tracks_in_different_groups_end_in_one_with_one_enabled() {
+        let traks = [
+            boxed(b"trak", &tkhd(1, 2, 84)),
+            boxed(b"trak", &tkhd(1, 5, 84)),
+        ]
+        .concat();
+        let mut moov = boxed(b"moov", &traks);
+        one_enabled_track_in_one_group(&mut moov).unwrap();
+        assert_eq!(headers(&moov), vec![(1, 2), (0, 2)]);
+    }
+
+    #[test]
+    fn a_header_only_tkhd_at_the_end_of_moov_is_left_alone() {
+        let traks = [
+            boxed(b"trak", &tkhd(1, 0, 84)),
+            boxed(b"trak", &tkhd(1, 0, 0)),
+        ]
+        .concat();
+        let mut moov = boxed(b"moov", &traks);
+        one_enabled_track_in_one_group(&mut moov).unwrap();
+        assert_eq!(headers(&moov), vec![(1, 1)]);
     }
 }
