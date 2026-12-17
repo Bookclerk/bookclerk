@@ -2655,6 +2655,9 @@ async fn run_source_pipeline(
         }
     };
     enforce_work_dir_quota(library, req, &work_dir).await?;
+    // What the store fetch cut from the store's timeline; `None` for a
+    // library's copy, whose edition keeps the cut already recorded.
+    let mut cut = fetch.timeline_cut;
 
     check_copy_folders(library, copies, req).await?;
     let mut progress = CopiesProgress::default();
@@ -2679,6 +2682,7 @@ async fn run_source_pipeline(
             store_fetches += 1;
             store_rest_from_store(library, copies, req, source, &work_dir, &mut progress, &err)
                 .await
+                .map(|store_cut| cut = store_cut)
         }
         stored => stored,
     };
@@ -2687,6 +2691,9 @@ async fn run_source_pipeline(
         enforce_work_dir_quota(library, req, &work_dir).await?;
     }
     stored?;
+    if let Some(cut) = cut {
+        record_timeline_cut(library, req, cut).await;
+    }
     let mut result = finish_copies(progress.result)?;
     // True when any copy was stored from the library's audio: copies made
     // before a fallback to the store keep it.
@@ -2708,6 +2715,10 @@ async fn run_source_pipeline(
 /// copy leaves scratch before the store download starts, so the two never
 /// hold the scratch quota together.
 ///
+/// # Returns
+///
+/// What the store fetch cut from the store's timeline.
+///
 /// # Errors
 ///
 /// Returns the store fetch's failure, or the first failure storing a copy
@@ -2720,7 +2731,7 @@ async fn store_rest_from_store(
     work_dir: &Path,
     progress: &mut CopiesProgress,
     err: &bookclerk_media::MediaError,
-) -> Result<()> {
+) -> Result<Option<bookclerk_source::TimelineCut>> {
     tracing::warn!(
         id = %status_key(req),
         error = %err,
@@ -2735,10 +2746,41 @@ async fn store_rest_from_store(
     progress.from_store = true;
     let own = fetch_title_enforcing_quota(library, req, source, work_dir).await?;
     enforce_work_dir_quota(library, req, work_dir).await?;
+    let cut = own.timeline_cut;
     run_stage_enforcing_quota(library, req, work_dir, async {
         store_copies_from(library, copies, req, work_dir, &own, None, progress).await
     })
-    .await
+    .await?;
+    Ok(cut)
+}
+
+/// Records what the store fetch cut from the store's timeline as the
+/// cut of the request's edition, so store personal-state sync can shift
+/// positions between the stored copy and the store
+/// ([`LibraryStore::record_edition_timeline_cut`]). A failure is logged:
+/// the copy is stored either way, and positions then pass unshifted.
+async fn record_timeline_cut(
+    library: &LibraryStore,
+    req: &AcquireRequest,
+    cut: bookclerk_source::TimelineCut,
+) {
+    let Some(title) = resolve_title(library, req).await else {
+        return;
+    };
+    let cut = bookclerk_library::CopyTimelineCut {
+        lead_in_ms: cut.lead_in_ms,
+        tail_ms: cut.tail_ms,
+    };
+    if let Err(err) = library
+        .record_edition_timeline_cut(&title.edition_id, cut)
+        .await
+    {
+        tracing::warn!(
+            edition_id = %title.edition_id,
+            error = %err,
+            "could not record what the store fetch cut from the timeline"
+        );
+    }
 }
 
 /// Name of the directory, inside an acquire's scratch directory, that a
@@ -3630,6 +3672,7 @@ async fn store_plain_fetch(
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
                 pdf_url: plain.pdf_url,
                 store_records: plain.store_records,
+                timeline_cut: plain.timeline_cut,
             },
             library_pdf,
         )
@@ -6257,6 +6300,7 @@ mod tests {
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
                 pdf_url: None,
                 store_records: Default::default(),
+                timeline_cut: Default::default(),
             })
         }
     }
@@ -6693,6 +6737,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
         // A user's `original` copy keeps the store's bytes.
         assert_eq!(
@@ -6751,6 +6796,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
         assert!(
             fixup_passthrough_parts(&store, &req, tmp.path(), &plain)
@@ -6972,6 +7018,11 @@ mod tests {
                 chapter_kind: bookclerk_source::ChapterKind::Tracks,
                 pdf_url: self.pdf_url.clone(),
                 store_records: Default::default(),
+                // As Audible reports a trimmed brand intro and outro.
+                timeline_cut: Some(bookclerk_source::TimelineCut {
+                    lead_in_ms: 4_025,
+                    tail_ms: 5_000,
+                }),
             })
         }
     }
@@ -7557,6 +7608,7 @@ mod tests {
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
                 pdf_url: Some("https://store.example/twin.pdf".into()),
                 store_records: Default::default(),
+                timeline_cut: Default::default(),
             }
         };
         // What the library says of its copy, and the file it sends.
@@ -8302,6 +8354,7 @@ mod tests {
                 chapter_kind: bookclerk_source::ChapterKind::Unknown,
                 pdf_url: self.pdf_url.clone(),
                 store_records,
+                timeline_cut: Default::default(),
             })
         }
     }
@@ -8616,6 +8669,7 @@ mod tests {
                     catalog_record: Some(record),
                     annotations: None,
                 },
+                timeline_cut: Default::default(),
             })
         }
     }
@@ -9972,6 +10026,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
         let err = store_copies(&store, &copies, &req, tmp.path(), fetch, None)
             .await
@@ -10075,6 +10130,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits.clone()).await),
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
 
         store_copies(&store, &copies, &req, &work_dir, fetch, None)
@@ -10157,6 +10213,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: Some(serve_http_body_loop(b"%PDF-1.4 companion".to_vec(), hits.clone()).await),
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
 
         let result = store_copies(&store, &copies, &req, &work_dir, fetch, None)
@@ -10208,6 +10265,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: Some(url),
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
         store_copies(&store, &copies, &req, &work_dir, fetch, None)
             .await
@@ -10961,6 +11019,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
 
         let result = store_copies(&store, &copies, &req, &work_dir, fetch, None)
@@ -11108,6 +11167,7 @@ mod tests {
             chapter_kind: bookclerk_source::ChapterKind::Unknown,
             pdf_url: None,
             store_records: Default::default(),
+            timeline_cut: Default::default(),
         };
 
         let result = store_copies(&store, &copies, &req, &work_dir, fetch, None)
@@ -11659,6 +11719,14 @@ mod tests {
         );
         // The edition records the copy once, under the title that fetched it.
         let edition = edition.unwrap();
+        // And what the store fetch cut from the store's timeline.
+        assert_eq!(
+            store.edition_timeline_cut(&edition).await.unwrap(),
+            Some(bookclerk_library::CopyTimelineCut {
+                lead_in_ms: 4_025,
+                tail_ms: 5_000,
+            })
+        );
         let acquired = store.edition_acquisition(&edition).await.unwrap().unwrap();
         assert_eq!(acquired.status, AcquireStatus::Acquired);
         assert_eq!(

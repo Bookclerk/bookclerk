@@ -781,7 +781,8 @@ pub async fn guest_fetch_title(
         .as_ref()
         .map(flatten_chapters)
         .unwrap_or_default();
-    let chapters = chapters_on_the_audio(chapters, cut.filter(|_| trimmed));
+    let applied = cut.filter(|_| trimmed);
+    let chapters = chapters_on_the_audio(chapters, applied);
     // The encrypted (or untrimmed) download is not handed back; drop it so
     // the scratch folder holds one copy of the title.
     if downloaded.path != plain_path {
@@ -806,6 +807,10 @@ pub async fn guest_fetch_title(
         chapter_kind: bookclerk_plugin_sdk::ChapterKind::Chapters,
         pdf_url: downloaded.pdf_url,
         refreshed_credentials: refreshed.hand_back(credentials),
+        // Audible's positions count from the untrimmed start, so the host
+        // shifts a synced position by what was cut.
+        lead_in_cut_ms: applied.map_or(0, |cut| cut.brand.intro_ms),
+        tail_cut_ms: applied.map_or(0, |cut| cut.brand.outro_ms),
     })
 }
 

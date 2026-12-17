@@ -131,6 +131,78 @@ pub fn timelines_match(store_runtime_ms: Option<u64>, edition_runtime_ms: Option
     }
 }
 
+/// How much of the store's timeline a stored copy leaves out: the
+/// milliseconds a store fetch cut from the start and the end (Audible's
+/// brand intro and outro when trimming is on). The default cuts nothing,
+/// which is also how a copy whose cut is unknown is treated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CopyTimelineCut {
+    /// Milliseconds of the store's timeline before the copy's start.
+    pub lead_in_ms: u64,
+    /// Milliseconds of the store's timeline after the copy's end.
+    pub tail_ms: u64,
+}
+
+impl CopyTimelineCut {
+    /// The store's runtime of a copy `copy_runtime_ms` long: the copy plus
+    /// both cuts.
+    #[must_use]
+    pub fn store_runtime(self, copy_runtime_ms: u64) -> u64 {
+        copy_runtime_ms
+            .saturating_add(self.lead_in_ms)
+            .saturating_add(self.tail_ms)
+    }
+
+    /// The copy's runtime of a recording the store times at
+    /// `store_runtime_ms`: the store's runtime less both cuts, never below
+    /// zero.
+    #[must_use]
+    pub fn copy_runtime(self, store_runtime_ms: u64) -> u64 {
+        store_runtime_ms
+            .saturating_sub(self.lead_in_ms)
+            .saturating_sub(self.tail_ms)
+    }
+
+    /// A position on the copy's timeline as the store times it.
+    ///
+    /// # Arguments
+    ///
+    /// * `position_ms` - The position in the copy.
+    /// * `copy_runtime_ms` - The copy's runtime, when known.
+    ///
+    /// # Returns
+    ///
+    /// `position_ms` plus the lead-in cut; a position at or past the copy's
+    /// end is the store's end, so the cut outro never reads as unheard.
+    #[must_use]
+    pub fn to_store(self, position_ms: u64, copy_runtime_ms: Option<u64>) -> u64 {
+        match copy_runtime_ms {
+            Some(runtime) if runtime > 0 && position_ms >= runtime => self.store_runtime(runtime),
+            _ => position_ms.saturating_add(self.lead_in_ms),
+        }
+    }
+
+    /// A position on the store's timeline as the copy times it.
+    ///
+    /// # Arguments
+    ///
+    /// * `position_ms` - The store's position.
+    /// * `copy_runtime_ms` - The copy's runtime, when known.
+    ///
+    /// # Returns
+    ///
+    /// `position_ms` less the lead-in cut: a position inside the cut intro
+    /// is the copy's start, one inside the cut outro its end.
+    #[must_use]
+    pub fn to_copy(self, position_ms: u64, copy_runtime_ms: Option<u64>) -> u64 {
+        let position = position_ms.saturating_sub(self.lead_in_ms);
+        match copy_runtime_ms {
+            Some(runtime) if runtime > 0 => position.min(runtime),
+            _ => position,
+        }
+    }
+}
+
 /// A patron's three ratings of one title, whole stars 1 to 5 each.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ratings {
@@ -218,8 +290,8 @@ pub struct PersonalBaseline {
 /// Bookclerk's side of one title for one patron.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalPersonal {
-    /// Listening position in the edition the store's product is; `None`
-    /// when the patron has none (or is at the start).
+    /// Listening position in the patron's copy of the edition the store's
+    /// product is; `None` when the patron has none (or is at the start).
     pub position: Observed<u64>,
     /// `Some(true)` when the patron finished the work, else `None`.
     pub finished: Observed<bool>,
@@ -229,8 +301,12 @@ pub struct LocalPersonal {
     pub review: Observed<Review>,
     /// True when the patron ticked "Also post on the store" for the review.
     pub post_review: bool,
-    /// The edition's runtime, milliseconds, when known.
+    /// The runtime of the patron's copy of the edition, milliseconds, when
+    /// known.
     pub runtime_ms: Option<u64>,
+    /// How much of the store's timeline the copy leaves out; positions are
+    /// shifted by it between the two timelines.
+    pub cut: CopyTimelineCut,
 }
 
 /// The changes a merge writes to Bookclerk for one title.
@@ -349,13 +425,19 @@ pub fn plan_title(
     // with a change time is a restart (the start, like Bookclerk's `None`);
     // a zero without one is no position at all. The wire decodes a zero as
     // `None`, so an absent position counts as zero here.
+    // The store's position and runtime include what the copy cut, so the
+    // runtimes compare with the cut added back and the position merges on
+    // the copy's timeline (one inside the cut intro is the start).
+    let cut = local.cut;
     let remote_position = remote.filter(|_| reads.position).and_then(|r| {
         let position = r.position_ms.unwrap_or(0);
         let restarted = r.position_changed_at_unix_ms.is_some_and(|t| t > 0);
         if position == 0 && !restarted {
             return None;
         }
-        timelines_match(r.runtime_ms, local.runtime_ms).then(|| Observed {
+        let store_runtime = local.runtime_ms.map(|runtime| cut.store_runtime(runtime));
+        let position = cut.to_copy(position, local.runtime_ms);
+        timelines_match(r.runtime_ms, store_runtime).then(|| Observed {
             value: (position > 0).then_some(position),
             changed_at_ms: at(r.position_changed_at_unix_ms),
         })
@@ -376,9 +458,9 @@ pub fn plan_title(
             }
             Merge::Push(Some(v)) if writes.position => {
                 fields.position = true;
-                entry.position_ms = Some(v);
+                entry.position_ms = Some(cut.to_store(v, local.runtime_ms));
                 entry.position_changed_at_unix_ms = Some(local.position.changed_at_ms);
-                entry.runtime_ms = local.runtime_ms;
+                entry.runtime_ms = local.runtime_ms.map(|runtime| cut.store_runtime(runtime));
                 sent.position = Some(Agreed { value: Some(v) });
             }
             // The patron went back to the start (Start over, or a seek to
@@ -389,7 +471,7 @@ pub fn plan_title(
                 fields.position = true;
                 entry.position_ms = Some(0);
                 entry.position_changed_at_unix_ms = Some(local.position.changed_at_ms);
-                entry.runtime_ms = local.runtime_ms;
+                entry.runtime_ms = local.runtime_ms.map(|runtime| cut.store_runtime(runtime));
                 sent.position = Some(Agreed { value: None });
             }
             Merge::Push(_) | Merge::Nothing => {}
@@ -693,6 +775,7 @@ mod tests {
             review: seen(None, 0),
             post_review: false,
             runtime_ms: Some(36_000_000),
+            cut: CopyTimelineCut::default(),
         }
     }
 
@@ -754,6 +837,92 @@ mod tests {
                 value: Some(600_000)
             })
         );
+    }
+
+    /// Positions shift by the copy's cut intro between the two timelines,
+    /// and the runtimes compare with both cuts added back.
+    #[test]
+    fn positions_shift_by_the_cut_intro_between_timelines() {
+        let cut = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        let mut mine = local();
+        mine.cut = cut;
+        // The store times the whole recording: the copy plus both cuts.
+        let mut remote = store("B01");
+        remote.position_ms = Some(602_000);
+        remote.position_changed_at_unix_ms = Some(50);
+        remote.runtime_ms = Some(36_005_000);
+        let plan = plan_title("B01", &mine, Some(&remote), None, ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, Some(600_000));
+        assert_eq!(
+            plan.baseline.position,
+            Some(Agreed {
+                value: Some(600_000)
+            })
+        );
+
+        // A position inside the cut intro is the copy's start, which a
+        // copy with no position already agrees with.
+        remote.position_ms = Some(1_500);
+        let plan = plan_title("B01", &mine, Some(&remote), None, ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, None);
+        assert_eq!(plan.baseline.position, Some(Agreed { value: None }));
+
+        // A position inside the cut outro is the copy's end.
+        remote.position_ms = Some(36_004_000);
+        let plan = plan_title("B01", &mine, Some(&remote), None, ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, Some(36_000_000));
+
+        // A push adds the intro back, and the copy's end is the store's.
+        let base = PersonalBaseline {
+            position: Some(Agreed {
+                value: Some(600_000),
+            }),
+            ..PersonalBaseline::default()
+        };
+        remote.position_ms = Some(602_000);
+        mine.position = seen(Some(900_000), 2_000);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 3_000);
+        let push = plan.push.expect("a push");
+        assert_eq!(push.entry.position_ms, Some(902_000));
+        assert_eq!(push.entry.runtime_ms, Some(36_005_000));
+        assert_eq!(
+            plan.pushed.position,
+            Some(Agreed {
+                value: Some(900_000)
+            })
+        );
+        mine.position = seen(Some(36_000_000), 2_000);
+        let plan = plan_title("B01", &mine, Some(&remote), Some(&base), ALL, ALL, 3_000);
+        assert_eq!(
+            plan.push.expect("a push").entry.position_ms,
+            Some(36_005_000)
+        );
+
+        // Without the cut the copy's runtime is 5 s short of the store's,
+        // within the percent, but the positions would sit 2 s apart.
+        mine.cut = CopyTimelineCut::default();
+        mine.position = seen(None, 0);
+        let plan = plan_title("B01", &mine, Some(&remote), None, ALL, ALL, 1_000);
+        assert_eq!(plan.pull.position, Some(602_000));
+    }
+
+    /// A cut converts runtimes both ways and never underflows.
+    #[test]
+    fn a_cut_converts_runtimes_both_ways() {
+        let cut = CopyTimelineCut {
+            lead_in_ms: 2_000,
+            tail_ms: 3_000,
+        };
+        assert_eq!(cut.store_runtime(10_000), 15_000);
+        assert_eq!(cut.copy_runtime(15_000), 10_000);
+        assert_eq!(cut.copy_runtime(4_000), 0);
+        assert_eq!(cut.to_store(500, None), 2_500);
+        assert_eq!(cut.to_copy(1_000, None), 0);
+        assert_eq!(cut.to_copy(u64::MAX, Some(10_000)), 10_000);
+        assert_eq!(cut.to_store(0, Some(0)), 2_000);
     }
 
     /// A position from another recording never crosses.

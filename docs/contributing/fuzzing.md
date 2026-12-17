@@ -638,7 +638,9 @@ only that. The others check:
   file repeats, and a validator of at most 256 bytes; there is at most one
   `whole` file, `cover`, `catalogRecord` and `annotations` file, and the
   reply lists `part`s or `archive`s or a `whole` file but not both. An accepted reply
-  round-trips through the codec and is accepted again. The shared oracle is
+  round-trips through the codec, its timeline cuts included, and is
+  accepted again. The storefront keeps a cut only up to ten minutes at
+  each end (`TimelineCut::bounded`, unit-tested in `bookclerk-storefront`). The shared oracle is
   `fuzz/oracles/plain_fetch.rs`, replayed from `bookclerk-plugin-abi`. The
   file bodies are bytes the host copies without parsing; where a body may
   start and how long it may run is `fetch_resume`, and the format its first
