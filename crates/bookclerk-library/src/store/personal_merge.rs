@@ -1888,6 +1888,30 @@ mod tests {
                 text: "Changed my mind.".into(),
             }))
         );
+        // A review agreed without a headline stays without one, even when its
+        // text looks like a headline above a blank line.
+        let untitled = Review {
+            title: None,
+            text: "Loved it\n\nGreat narration.".into(),
+        };
+        here.review = seen(Some(untitled.clone()), 2_000);
+        remote.review_text = Some(untitled.text.clone());
+        let base = PersonalBaseline {
+            review: Some(Agreed {
+                value: Some(untitled.clone()),
+            }),
+            ..PersonalBaseline::default()
+        };
+        let plan = plan_title("p1", &here, Some(&remote), Some(&base), ALL, ALL, 4_000);
+        assert_eq!(plan.pull.review, None, "nothing changed");
+        assert!(plan.push.is_none());
+        assert_eq!(
+            plan.baseline.review,
+            Some(Agreed {
+                value: Some(untitled)
+            }),
+            "the agreed review keeps no headline"
+        );
     }
 
     /// A review posts only when ticked and is never cleared by the store.
