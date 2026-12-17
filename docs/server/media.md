@@ -644,6 +644,12 @@ passes in:
 - The Audible plugin passes a decryptor that holds the content key and
   CENC metadata. The remuxer never sees either.
 
+The remuxer writes the audio track alone. Any other track in the input,
+such as the chapter `text` track in an Audible download, is left out along
+with the audio track's reference to it, because the output's `mdat` holds
+only audio samples. Chapters go back in afterwards, from the store's own
+chapter list.
+
 No cipher, key or license code links into the shared crate, so leaving
 the plugin out of a build still leaves out every part of decryption. See
 [shipping without a store](../internals/guest-jail.md#shipping-without-a-store),
