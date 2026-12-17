@@ -5,7 +5,8 @@
  * email and password, paged library scans (hash deltas in the `SCAN_STATE`
  * database), streamed title downloads (an M4B, or ZIP parts the host
  * expands), and the signed-out catalog (search, detail, Discover candidates
- * and purchase lookups). This module only reads the instance's settings and
+ * and purchase lookups), and the patron's listening position and finished
+ * mark, both ways. This module only reads the instance's settings and
  * hands each call to its module.
  */
 import { BookclerkEntrypoint, FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, StorefrontEntrypoint, decodeExtensibleConfig, scanDeltaMigrationsFor, } from "@bookclerk/plugin-sdk/workerd";
@@ -13,6 +14,7 @@ import { catalogDetail, expandCandidates, purchaseAnswer, searchCatalog } from "
 import { baseUrl } from "./client.js";
 import { ID, container, fetchTitle, login, scan } from "./library.js";
 import { trim } from "./parse.js";
+import { PERSONAL_FIELDS, readPersonalState, writePersonalState } from "./personal.js";
 /** `storefront` entrypoint: one line per storefront method. */
 export class Storefront extends StorefrontEntrypoint {
     /**
@@ -76,6 +78,14 @@ export class Storefront extends StorefrontEntrypoint {
     // `purchaseHints`: four lookups at a time, known product ids first, and
     // none started past its budget. One after another let a page of cards
     // outrun the host's batch deadline and show no prices.
+    /** @inheritDoc */
+    readPersonalState(params) {
+        return readPersonalState(this.#base, params);
+    }
+    /** @inheritDoc */
+    writePersonalState(params) {
+        return writePersonalState(this.#base, params);
+    }
     /**
      * Libro.fm lists no deals.
      *
@@ -119,8 +129,8 @@ export default class LibroPlugin extends BookclerkEntrypoint {
                 contributorListing: false,
                 relatedListing: true,
                 feeds: false,
-                personalReads: { position: false, finished: false, ratings: false, review: false },
-                personalWrites: { position: false, finished: false, ratings: false, review: false },
+                personalReads: PERSONAL_FIELDS,
+                personalWrites: PERSONAL_FIELDS,
             },
         });
     }

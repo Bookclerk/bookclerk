@@ -3205,8 +3205,11 @@ same S3 protocol modules from `packages/bucket-store` (`s3-xml`, `store`,
 The `chirp`, `libro` and `graphicaudio` guests read their store's catalog
 answers inside the jailed isolate; the records they build reach Discover,
 purchase links, prices and title dialogs, and name the audio samples the
-host downloads. Each guest's `test/fuzz.test.ts` replays the corpus under
-its `fuzz/` and runs seeded mutation fuzzing (on the bytes, and on the
+host downloads. They also read the account holder's own state (listening
+position, finished marks, ratings and review), which the host merges into
+the patron's library. Each guest's `test/fuzz.test.ts` (catalog) and
+`test/fuzz-personal.test.ts` (personal state) replay the corpus under its
+`fuzz/` and run seeded mutation fuzzing (on the bytes, and on the
 parsed JSON tree or spliced page fragments) against an independent oracle, in `npm test` (the `workerd_guests` check).
 `FUZZ_SEED` and `FUZZ_ITERATIONS` pick another run.
 
@@ -3269,6 +3272,42 @@ parsed JSON tree or spliced page fragments) against an independent oracle, in `n
   product's catalog hit carries exactly it, in USD. Reader
   `parseCatalogGrid` in `source-graphicaudio/src/catalog.ts`; corpus
   `fuzz/graphicaudio_grid/`.
+- **`chirp_personal`**: one GraphQL answer, as JSON text, read both as the
+  aliased by-id answer (aliases `a0` to `a2`) and as a library page. A
+  refusal is `unavailable`, exactly when there is no `data` object (or no
+  `currentUserAudiobooks` list). A title has an entry exactly when its
+  `UserAudiobook` has a non-blank id and fields of the schema's types, and
+  a library product appears once, from its first such row. An entry is
+  finished exactly when `finishedAt` is a string; its position is the
+  whole, in-range `currentOverallOffsetMs`, never 0 without a recorded
+  time; its runtime is a positive `durationMs`; its rating is the whole
+  `rating` from 1 to 5; its review is non-blank, trimmed, within the
+  host's byte bound and free of control characters other than line breaks
+  and tabs. Readers `parsePersonalAnswer` and `parseLibraryPersonalPage` in
+  `source-chirp/src/personal.ts`; corpus `fuzz/chirp_personal/`.
+- **`libro_personal`**: one answer, as JSON text, read both as a
+  `users/metadata/by_isbn` answer (mapped against tracks of 10, 20 and
+  30 seconds) and as a `sync_library` answer. A refusal is `unavailable`,
+  exactly when the answer is not an object (or `updated_isbns` is neither
+  a list nor null). Metadata reads exactly when `finished` and `hidden`
+  are booleans and the track is a whole, non-negative index and finite,
+  non-negative seconds (each may be null); the entry is finished exactly
+  when `finished` is true, and its position is the earlier tracks plus the
+  seconds (at most the track), only for a track the book has and never 0.
+  The taken ISBNs are exactly the positive whole numbers and 1-to-13-digit
+  strings of `updated_isbns`. A second test places random positions on
+  random tracks and reads them back. Readers `parseMetadataAnswer`,
+  `entryFor`, `parseSyncAnswer`, `trackFromPosition` and
+  `positionFromTrack` in `source-libro/src/personal.ts`; corpus
+  `fuzz/libro_personal/`.
+- **`graphicaudio_personal`**: one `api/bookmark` answer, as JSON text. A
+  refusal is `unavailable`, exactly when the answer is not an object. A
+  bookmark reads exactly when `bookmark` is a whole number of
+  milliseconds up to 1,000 hours; its time is `timestamp` seconds when
+  that is a whole number up to the year 9999, else none; the entry carries
+  the position only above 0. Readers `parseBookmark` and `entryFor` in
+  `source-graphicaudio/src/personal.ts`; corpus
+  `fuzz/graphicaudio_personal/`.
 
 ### Metadata provider guests
 

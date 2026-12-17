@@ -216,7 +216,7 @@ export function readAuth(bytes: Uint8Array): GraphicAudioAuth {
  * @param auth - The credentials.
  * @returns Whether the token is non-blank.
  */
-function hasDeviceToken(auth: GraphicAudioAuth): boolean {
+export function hasDeviceToken(auth: GraphicAudioAuth): boolean {
   return trim(auth.token) !== "";
 }
 

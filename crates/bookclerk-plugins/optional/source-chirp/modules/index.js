@@ -4,7 +4,8 @@
  * Exports the `storefront` entrypoint `plugin.toml` declares: sign-in with
  * email and password, paged library scans (hash deltas in the `SCAN_STATE`
  * database), streamed title downloads, and the public catalog (search,
- * detail, Discover candidates, batched purchase lookups and deal feeds). This
+ * detail, Discover candidates, batched purchase lookups and deal feeds) and
+ * the account holder's own listening state, rating and review. This
  * module only reads the instance's settings and hands each call to its
  * module.
  */
@@ -12,6 +13,7 @@ import { BookclerkEntrypoint, FEATURE_SCALAR_LIMITS, FEATURE_STREAMS, Storefront
 import { ID, catalogDetail, expandCandidates, listFeeds, listSeries, purchaseAnswers, readFeed, searchCatalog, } from "./catalog.js";
 import { ChirpClient, graphqlUrl } from "./client.js";
 import { fetchTitle, login, scan } from "./library.js";
+import { PERSONAL_FIELDS, readPersonalState, writePersonalState } from "./personal.js";
 /** `storefront` entrypoint: one line per storefront method. */
 export class Storefront extends StorefrontEntrypoint {
     /**
@@ -108,6 +110,24 @@ export class Storefront extends StorefrontEntrypoint {
     readFeed(params) {
         return readFeed(this.#catalog(), params);
     }
+    /**
+     * The account holder's position, finished mark, rating and review.
+     *
+     * @param params - The account and titles.
+     * @returns The entries.
+     */
+    readPersonalState(params) {
+        return readPersonalState(this.#url, params);
+    }
+    /**
+     * Saves the account holder's position, finished mark, rating and review.
+     *
+     * @param params - The account and changes.
+     * @returns One outcome per change.
+     */
+    writePersonalState(params) {
+        return writePersonalState(this.#url, params);
+    }
 }
 /** Identity the host merges over `plugin.toml`, and the scan state schema. */
 export default class ChirpPlugin extends BookclerkEntrypoint {
@@ -145,8 +165,10 @@ export default class ChirpPlugin extends BookclerkEntrypoint {
                 relatedListing: true,
                 // Its top deals and free titles, each a Discover shelf.
                 feeds: true,
-                personalReads: { position: false, finished: false, ratings: false, review: false },
-                personalWrites: { position: false, finished: false, ratings: false, review: false },
+                // Position, finished, one overall rating and a review with no
+                // headline, both ways.
+                personalReads: PERSONAL_FIELDS,
+                personalWrites: PERSONAL_FIELDS,
             },
         });
     }

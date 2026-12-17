@@ -157,7 +157,7 @@ export function readAuth(bytes) {
  * @param auth - The credentials.
  * @returns Whether the token is non-blank.
  */
-function hasDeviceToken(auth) {
+export function hasDeviceToken(auth) {
     return trim(auth.token) !== "";
 }
 /**

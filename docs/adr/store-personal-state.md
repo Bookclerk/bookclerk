@@ -1,8 +1,10 @@
 # ADR: A patron's store state syncs both ways
 
 - **Status:** Accepted (2026-12-16). Implemented: the ABI, the SDKs, the
-  host's merge, storage, triggers, web API, CLI and app. No first-party
-  storefront answers the methods yet.
+  host's merge, storage, triggers, web API, CLI and app. Chirp reads and
+  writes all four fields, Libro.fm the position and finished marks, and
+  GraphicAudio the position for an account signed in with the app's
+  streams.
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),

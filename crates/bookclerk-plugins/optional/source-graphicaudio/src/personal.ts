@@ -1,0 +1,373 @@
+/**
+ * The account holder's listening position on GraphicAudio, both ways.
+ *
+ * Only the Access App API keeps state for the patron, and only a position:
+ * `api/bookmark` answers `bookmark` (milliseconds into the product) and
+ * `timestamp` (unix seconds), and takes a new `value` the same way. The
+ * app works out "finished" on the device and keeps no ratings or reviews,
+ * so those fields are not offered. Without a device sign-in there is no
+ * token for the API: reads find nothing and writes are refused.
+ *
+ * The readers below are sans-IO: they take parsed JSON and are what the
+ * `graphicaudio_personal` fuzz target drives.
+ */
+
+import {
+  MAX_PERSONAL_STATE_BATCH,
+  PluginError,
+  type PersonalFields,
+  type PersonalStateChange,
+  type PersonalStateEntry,
+  type PersonalWriteOutcome,
+  type ReadPersonalStateParams,
+  type ReadPersonalStateResult,
+  type WritePersonalStateParams,
+  type WritePersonalStateResult,
+} from "@bookclerk/plugin-sdk/workerd";
+
+import { AccessClient, isSample, type Product } from "./client.ts";
+import {
+  accessBaseUrl,
+  hasDeviceToken,
+  readAuth,
+  runningTimeMinutes,
+  type Config,
+} from "./library.ts";
+import { asObject, storeError } from "./util.ts";
+
+/** The fields GraphicAudio reads and writes: the position only. */
+export const PERSONAL_FIELDS: PersonalFields = {
+  position: true,
+  finished: false,
+  ratings: false,
+  review: false,
+};
+
+/** Longest position or runtime the host accepts, in milliseconds (1,000 hours). */
+export const MAX_TIMELINE_MS = 1000 * 60 * 60 * 1000;
+
+/** Latest bookmark time taken, in unix seconds (year 9999). */
+const MAX_UNIX_SECONDS = 253_402_300_799;
+
+/** Longest outcome message the host accepts, in bytes. */
+const MAX_OUTCOME_MESSAGE_BYTES = 1024;
+
+/** Products looked up at once. */
+const CONCURRENCY = 4;
+
+/** UTF-8 encoding, for byte bounds. */
+const UTF8 = new TextEncoder();
+
+/** One product's bookmark. */
+export interface Bookmark {
+  /** Milliseconds into the product. */
+  positionMs: number;
+  /** Unix milliseconds GraphicAudio stored it, or 0 when not sent. */
+  atMs: number;
+}
+
+/**
+ * Reads a bookmark answer.
+ *
+ * @param value - The parsed answer, or `undefined` for a 404.
+ * @returns The bookmark, or `undefined` when there is none (a 404, no
+ *   `bookmark`, or a field of the wrong type or out of range).
+ * @throws `unavailable` when the answer is not an object.
+ */
+export function parseBookmark(value: unknown): Bookmark | undefined {
+  if (value === undefined) return undefined;
+  const o = asObject(value);
+  if (o === undefined) throw storeError("bookmark answer is not an object");
+  const position = o["bookmark"];
+  if (
+    typeof position !== "number" ||
+    !Number.isSafeInteger(position) ||
+    position < 0 ||
+    position > MAX_TIMELINE_MS
+  ) {
+    return undefined;
+  }
+  const stamp = o["timestamp"];
+  const atMs =
+    typeof stamp === "number" &&
+    Number.isSafeInteger(stamp) &&
+    stamp > 0 &&
+    stamp <= MAX_UNIX_SECONDS
+      ? stamp * 1000
+      : 0;
+  return { positionMs: position, atMs };
+}
+
+/**
+ * A product's runtime in milliseconds, from the running time the products
+ * list shows.
+ *
+ * @param product - The product.
+ * @returns The runtime, or `undefined` when unknown, zero or out of range.
+ */
+export function runtimeMs(product: Product | undefined): number | undefined {
+  const raw = product?.runningTime;
+  const minutes = raw === undefined ? undefined : runningTimeMinutes(raw);
+  if (minutes === undefined || minutes <= 0) return undefined;
+  const ms = minutes * 60_000;
+  return ms <= MAX_TIMELINE_MS ? ms : undefined;
+}
+
+/**
+ * One product's state as the host reads it.
+ *
+ * @param productId - The product.
+ * @param bookmark - Its bookmark, when it has one.
+ * @param product - Its products-list row, for the runtime.
+ * @param fields - The fields asked.
+ * @returns The entry.
+ */
+export function entryFor(
+  productId: string,
+  bookmark: Bookmark | undefined,
+  product: Product | undefined,
+  fields: PersonalFields,
+): PersonalStateEntry {
+  const entry: PersonalStateEntry = { productId, finished: "unknown" };
+  if (!fields.position) return entry;
+  const runtime = runtimeMs(product);
+  if (runtime !== undefined) entry.runtimeMs = runtime;
+  // A bookmark of 0 is what an unplayed product has too, so it is no report.
+  if (bookmark !== undefined && bookmark.positionMs > 0) {
+    entry.positionMs = bookmark.positionMs;
+    if (bookmark.atMs > 0) entry.positionChangedAtUnixMs = bookmark.atMs;
+  }
+  return entry;
+}
+
+/**
+ * A message cut to the bound the host keeps for an outcome.
+ *
+ * @param text - The message.
+ * @returns One line of at most {@link MAX_OUTCOME_MESSAGE_BYTES} bytes.
+ */
+export function outcomeMessage(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  const line = text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+  if (UTF8.encode(line).length <= MAX_OUTCOME_MESSAGE_BYTES) return line;
+  let out = "";
+  let bytes = 0;
+  for (const ch of line) {
+    const size = UTF8.encode(ch).length;
+    if (bytes + size > MAX_OUTCOME_MESSAGE_BYTES) break;
+    out += ch;
+    bytes += size;
+  }
+  return out;
+}
+
+/**
+ * Runs `work` over `items`, a few at a time, keeping their order.
+ *
+ * @param items - The inputs.
+ * @param work - What to run for each.
+ * @returns The results, in input order.
+ */
+async function pooled<T, R>(items: readonly T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array<R>(items.length);
+  let next = 0;
+  const lane = async (): Promise<void> => {
+    while (next < items.length) {
+      const i = next;
+      next += 1;
+      out[i] = await work(items[i] as T);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, lane));
+  return out;
+}
+
+/**
+ * The device client for an account the host sent credentials for.
+ *
+ * @param config - The instance settings.
+ * @param accountId - The account.
+ * @param credential - The host's credential for it.
+ * @param credential.accountId - The account the credential belongs to.
+ * @param credential.credentials - The credential blob.
+ * @returns The client, or `undefined` when the account has no device sign-in.
+ * @throws `unauthorized` when the credential is for another account or unreadable.
+ */
+function deviceClient(
+  config: Config,
+  accountId: string,
+  credential: { accountId: string; credentials: Uint8Array },
+): AccessClient | undefined {
+  if (accountId === "" || credential.accountId !== accountId) {
+    throw new PluginError("unauthorized", `no credentials for account \`${accountId}\` from host`);
+  }
+  const auth = readAuth(credential.credentials);
+  return hasDeviceToken(auth) ? new AccessClient(accessBaseUrl(config), auth.token) : undefined;
+}
+
+/**
+ * The owned products, by id (samples left out).
+ *
+ * @param client - A signed-in client.
+ * @returns The products, in the store's order.
+ */
+async function ownedProducts(client: AccessClient): Promise<Map<string, Product>> {
+  const out = new Map<string, Product>();
+  for (const product of await client.products()) {
+    if (!isSample(product) && !out.has(product.id)) out.set(product.id, product);
+  }
+  return out;
+}
+
+/**
+ * The offset a read cursor names: `""` for the start, else an offset this
+ * plugin wrote.
+ *
+ * @param cursor - The cursor.
+ * @returns The offset.
+ * @throws `invalid_cursor` for anything else.
+ */
+function cursorOffset(cursor: string): number {
+  if (cursor === "") return 0;
+  const offset = /^[1-9][0-9]{0,6}$/.test(cursor) ? Number(cursor) : 0;
+  if (offset === 0) {
+    throw new PluginError("invalid_cursor", "not a personal-state offset this plugin wrote");
+  }
+  return offset;
+}
+
+/**
+ * `readPersonalState`: the asked products' bookmarks, or, with no ids, the
+ * owned products a batch at a time (GraphicAudio has no change feed, so
+ * there is no sync token). Products the account does not own are left out.
+ *
+ * @param config - The instance settings.
+ * @param params - The host's request.
+ * @returns The entries and the next cursor.
+ */
+export async function readPersonalState(
+  config: Config,
+  params: ReadPersonalStateParams,
+): Promise<ReadPersonalStateResult> {
+  const client = deviceClient(config, params.accountId, params.credential);
+  if (client === undefined || !params.fields.position) {
+    return { entries: [], nextCursor: "", syncToken: "" };
+  }
+  const owned = await ownedProducts(client);
+  let ids: string[];
+  let nextCursor = "";
+  if (params.productIds.length > 0) {
+    ids = [...new Set(params.productIds)]
+      .filter((id) => owned.has(id))
+      .slice(0, MAX_PERSONAL_STATE_BATCH);
+  } else {
+    const offset = cursorOffset(params.cursor);
+    const all = [...owned.keys()];
+    ids = all.slice(offset, offset + MAX_PERSONAL_STATE_BATCH);
+    if (offset + MAX_PERSONAL_STATE_BATCH < all.length) {
+      nextCursor = String(offset + MAX_PERSONAL_STATE_BATCH);
+    }
+  }
+  const bookmarks = await pooled(ids, async (id) => parseBookmark(await client.bookmark(id)));
+  const entries = ids.map((id, i) => entryFor(id, bookmarks[i], owned.get(id), params.fields));
+  return { entries, nextCursor, syncToken: "" };
+}
+
+/**
+ * The outcome for an error a write hit.
+ *
+ * @param productId - The product.
+ * @param err - What was thrown.
+ * @returns `failed`, with the error's code.
+ * @throws The error itself when it should stop the whole call (rate limits
+ *   and a refused sign-in).
+ */
+function failure(productId: string, err: unknown): PersonalWriteOutcome {
+  if (err instanceof PluginError && (err.code === "rate_limited" || err.code === "unauthorized")) {
+    throw err;
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  const code = err instanceof PluginError ? err.code : "unavailable";
+  return { productId, status: "failed", code, message: outcomeMessage(message) };
+}
+
+/**
+ * Applies one change.
+ *
+ * @param client - A signed-in client.
+ * @param change - The change.
+ * @returns The outcome.
+ */
+async function applyChange(
+  client: AccessClient,
+  change: PersonalStateChange,
+): Promise<PersonalWriteOutcome> {
+  const { entry, fields } = change;
+  const productId = entry.productId;
+  if (!fields.position || entry.positionMs === undefined) return { productId, status: "applied" };
+  const position = Math.min(Math.max(0, Math.floor(entry.positionMs)), MAX_TIMELINE_MS);
+  const answer = await client.putBookmark(productId, position);
+  if (answer === undefined) {
+    return {
+      productId,
+      status: "refused",
+      code: "not_found",
+      message: "GraphicAudio has no bookmark for this product",
+    };
+  }
+  return { productId, status: "applied" };
+}
+
+/**
+ * `writePersonalState`: sets each owned product's bookmark in turn. A
+ * product the account does not own, or any change without a device
+ * sign-in, is refused.
+ *
+ * @param config - The instance settings.
+ * @param params - The host's request.
+ * @returns One outcome per change.
+ * @throws `rate_limited` or `unauthorized` when GraphicAudio stops the whole call.
+ */
+export async function writePersonalState(
+  config: Config,
+  params: WritePersonalStateParams,
+): Promise<WritePersonalStateResult> {
+  const client = deviceClient(config, params.accountId, params.credential);
+  const changes: PersonalStateChange[] = [];
+  const seen = new Set<string>();
+  for (const change of params.changes) {
+    if (seen.has(change.entry.productId) || changes.length >= MAX_PERSONAL_STATE_BATCH) continue;
+    seen.add(change.entry.productId);
+    changes.push(change);
+  }
+  if (client === undefined) {
+    return {
+      outcomes: changes.map((c) => ({
+        productId: c.entry.productId,
+        status: "refused",
+        code: "unsupported",
+        message: "GraphicAudio keeps a position only for a device sign-in",
+      })),
+    };
+  }
+  const owned = await ownedProducts(client);
+  const outcomes: PersonalWriteOutcome[] = [];
+  for (const change of changes) {
+    const productId = change.entry.productId;
+    if (!owned.has(productId)) {
+      outcomes.push({
+        productId,
+        status: "refused",
+        code: "not_found",
+        message: "the account does not own this product on GraphicAudio",
+      });
+      continue;
+    }
+    try {
+      outcomes.push(await applyChange(client, change));
+    } catch (err) {
+      outcomes.push(failure(productId, err));
+    }
+  }
+  return { outcomes };
+}

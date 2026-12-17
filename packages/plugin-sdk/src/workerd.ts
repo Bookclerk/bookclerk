@@ -354,6 +354,12 @@ export type {
   FeedList,
   FeedPage,
   ReadFeedParams,
+  PersonalFields,
+  PersonalStateChange,
+  PersonalStateEntry,
+  PersonalWriteOutcome,
+  ReadPersonalStateParams,
+  ReadPersonalStateResult,
   RefreshCredentialsParams,
   RefreshCredentialsResult,
   RevokeAccountParams,
@@ -365,6 +371,8 @@ export type {
   SignInRequest,
   SignInResponse,
   SourceAccount,
+  WritePersonalStateParams,
+  WritePersonalStateResult,
   AccountCredential,
 } from "./generated.js";
 export type {
@@ -373,6 +381,7 @@ export type {
   CreditRole,
   ExpressionKind,
   FeedKind,
+  FinishedState,
   IdentifierScheme,
   MediaKind,
   MetadataField,
@@ -384,9 +393,13 @@ export type {
   NotificationSeverity,
   NotifyCheckOutcome,
   NotifyDestinationKind,
+  PersonalWriteStatus,
   WorkKind,
 } from "./abi.js";
 export {
+  MAX_PERSONAL_STATE_BATCH,
+  MAX_REVIEW_TEXT_BYTES,
+  MAX_REVIEW_TITLE_BYTES,
   MAX_OBSERVABILITY_BATCH_BYTES,
   MAX_OBSERVABILITY_MESSAGE_BYTES,
   MAX_OBSERVABILITY_RETRY_AFTER_MS,

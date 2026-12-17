@@ -91,10 +91,26 @@ play it again. Bookclerk updates this when it scans your library.
 Books download as M4B audiobook files by default. The operator can switch
 to the store's ZIP download instead.
 
+Libro.fm keeps your place and finished marks in step with Bookclerk (see
+[Keep your place in step with the store](#keep-your-place-in-step-with-the-store)).
+It has no star ratings or reviews of its own, so those stay in Bookclerk.
+A book you have not started on Libro.fm, or one you went back to the
+start of, has no place there to share.
+
 ### Chirp
 
 Bookclerk signs in with your Chirp email and password. It does not need
 your browser.
+
+Chirp keeps your place, finished marks, star rating and review in step with
+Bookclerk (see
+[Keep your place in step with the store](#keep-your-place-in-step-with-the-store)),
+with these limits:
+
+- Chirp has one star rating per book, in whole stars. Your performance
+  and story ratings stay in Bookclerk.
+- A Chirp review has no headline. A review you post from Bookclerk puts
+  its headline on the first line of the text.
 
 ### GraphicAudio
 
@@ -102,6 +118,11 @@ GraphicAudio sells several kinds of access. By default, Bookclerk uses the
 web player access, so it does not use up one of your download attempts or
 app devices. The operator can choose the ZIP download or the app's streams
 instead.
+
+GraphicAudio keeps only your place, and only for an account connected with
+the app's streams, since that sign-in is what GraphicAudio keeps it for.
+Its app works out finished books on your phone, and it has no ratings or
+reviews, so those stay in Bookclerk.
 
 ## More stores
 

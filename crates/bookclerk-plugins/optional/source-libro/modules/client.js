@@ -26,6 +26,17 @@ export const LIBRARY_PATH = "/api/v12/library";
  * `client_version` and an optional `format` (`m4b`; omitted for ZIP).
  */
 export const DOWNLOAD_MANIFEST_PATH = "/api/v12/download-manifest";
+/**
+ * One title's personal metadata (`user_metadata`: finished, hidden, the
+ * listening position as a track and seconds into it).
+ */
+export const USER_METADATA_PATH = "/api/v12/users/metadata/by_isbn/{isbn}";
+/**
+ * The app's write-back of personal metadata: a list of titles, each with
+ * its hidden flag, finished mark (`"true"`, `"false"` or `null` for no
+ * change) and position. Libro.fm answers with the ISBNs it took.
+ */
+export const SYNC_LIBRARY_PATH = "/api/v12/library/sync_library";
 /** Packaged single-file M4B, when Libro.fm offers one. */
 export const PACKAGED_M4B_PATH = "/api/v12/audiobooks/{isbn}/packaged_m4b";
 /** Android app version header (`X-LibroFm-AppVer`). */
@@ -303,6 +314,60 @@ export class LibroClient {
         if (format === "m4b")
             query.set("format", "m4b");
         return readManifest(await this.#getJson(`${DOWNLOAD_MANIFEST_PATH}?${query}`, "download-manifest"));
+    }
+    /**
+     * One title's personal metadata.
+     *
+     * @param isbn - The title.
+     * @returns The parsed body, or `undefined` when Libro.fm answers 404 (a
+     *   title the account does not have).
+     * @throws `rate_limited` for a 429; `unauthorized` for a 401; `unavailable`
+     *   for another failure or a body that is not JSON.
+     */
+    async userMetadata(isbn) {
+        const path = USER_METADATA_PATH.replace("{isbn}", encodeURIComponent(isbn));
+        const response = await fetch(`${this.baseUrl}${path}`, { headers: this.headers(true) });
+        return this.#answer(response, "user metadata", true);
+    }
+    /**
+     * Sends personal metadata for several titles at once.
+     *
+     * @param audiobooks - The rows, as the app sends them.
+     * @returns The parsed answer.
+     * @throws `rate_limited` for a 429; `unauthorized` for a 401; `unavailable`
+     *   for another failure or a body that is not JSON.
+     */
+    async syncLibrary(audiobooks) {
+        const response = await fetch(`${this.baseUrl}${SYNC_LIBRARY_PATH}`, {
+            method: "POST",
+            headers: this.headers(true),
+            body: JSON.stringify({ audiobooks, ebooks: [] }),
+        });
+        return this.#answer(response, "sync_library", false);
+    }
+    /**
+     * Reads an answer to a personal-state call.
+     *
+     * @param response - The answer.
+     * @param what - The call, for errors.
+     * @param missingIsNone - Whether a 404 means "no such title".
+     * @returns The parsed body, or `undefined` for a 404 when that means none.
+     * @throws As {@link LibroClient.userMetadata}.
+     */
+    async #answer(response, what, missingIsNone) {
+        const limited = rateLimited(response);
+        if (limited)
+            throw limited;
+        const body = await response.text();
+        if (response.status === 401) {
+            throw new PluginError("unauthorized", `${what}: Libro.fm refused the account's token`);
+        }
+        if (response.status === 404 && missingIsNone)
+            return undefined;
+        if (!response.ok) {
+            throw new PluginError("unavailable", `${what}: HTTP ${response.status}: ${body}`);
+        }
+        return parseJson(body, what);
     }
     /**
      * A title's packaged M4B link, when Libro.fm offers one.
