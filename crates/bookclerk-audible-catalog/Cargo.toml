@@ -1,6 +1,6 @@
 [package]
 name = "bookclerk-audible-catalog"
-description = "Unauthenticated Audible catalog HTTP (search, genres, ratings, reviews) shared by the Audible guest and host enrichment"
+description = "Unauthenticated Audible catalog HTTP (search, genres, ratings, reviews) shared by the Audible guest and host enrichment, plus sans-IO parsing of the account holder's own state"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,8 +13,10 @@ publish = false
 # stack: no `bookclerk-library` / `bookclerk-config`, no ORM or SQL driver.
 # `bookclerk-enrich` re-exports it for host code.
 [dependencies]
+bookclerk-plugin-abi.workspace = true
 bookclerk-plugin-sdk = { workspace = true, features = ["http"] }
 bookclerk-storefront.workspace = true
+chrono.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

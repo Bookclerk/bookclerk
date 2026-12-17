@@ -920,6 +920,14 @@ input_from = "store"
 side = "host"
 artifacts = ["bookclerk"]
 
+[targets.audible_personal]
+crate = "bookclerk-audible-catalog"
+boundary = "Audible's signed replies about the account holder's own state: last positions, finished marks, their own review and a review save's answer"
+input_from = "store"
+# Only the audible guest's readPersonalState and writePersonalState parse it.
+side = "guest"
+artifacts = ["bookclerk"]
+
 [targets.audible_series]
 crate = "bookclerk-audible-catalog"
 boundary = "Audible's catalog reply for a series product: its child books and their series positions"

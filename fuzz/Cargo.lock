@@ -722,8 +722,10 @@ dependencies = [
 name = "bookclerk-audible-catalog"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-plugin-abi",
  "bookclerk-plugin-sdk",
  "bookclerk-storefront",
+ "chrono",
  "serde_json",
  "thiserror",
  "tracing",
@@ -1239,11 +1241,10 @@ dependencies = [
 name = "bookclerk-plugin-database-sqlite"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-trait",
  "bookclerk-db-exec",
  "bookclerk-db-guest",
- "bookclerk-library",
+ "bookclerk-library-schema",
  "bookclerk-plugin-abi",
  "bookclerk-plugin-sdk",
  "rusqlite",
