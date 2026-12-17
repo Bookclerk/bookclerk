@@ -199,10 +199,12 @@ needs the device registered again.
 The plugin's network grants cover the Amazon and Audible hosts of every
 Audible marketplace (`*.amazon.co.uk`, `*.audible.de`, `*.amazon.co.jp`
 and so on), so accounts outside the US can refresh their sign-in and sign
-the device out when the account is removed.
+the device out when the account is removed. They also cover CloudFront
+(`*.cloudfront.net`), where Audible serves the audio files a download
+fetches.
 
 > [!NOTE]
-> Earlier versions granted only the US hosts. After an upgrade the plugin
+> Earlier versions granted only the US hosts, and no CloudFront hosts. After an upgrade the plugin
 > keeps running under its earlier grant until you approve the new hosts:
 > `bookclerk plugins approve audible --yes` (see
 > [Plugins](plugins.md#consent-rides-on-the-version)).

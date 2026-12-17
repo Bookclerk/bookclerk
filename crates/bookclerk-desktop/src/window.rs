@@ -247,9 +247,12 @@ async fn pick_host_path(webview: Webview, kind: HostPathKind) -> Result<Option<S
 /// Returns an error when the Tokio runtime cannot be built, the host does
 /// not start (see [`EmbeddedHost::start`]), or Tauri cannot build the app.
 pub fn run() -> anyhow::Result<()> {
+    // The host's jobs run on these workers; give them the daemon's stack,
+    // which an unoptimized build's acquire job needs.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("bookclerk-host")
+        .thread_stack_size(bookclerkd::DAEMON_STACK_BYTES)
         .build()?;
     let host = Arc::new(runtime.block_on(EmbeddedHost::start(
         EmbeddedOptions::default(),

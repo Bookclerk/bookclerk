@@ -2,11 +2,10 @@
 
 - **Status:** Accepted (2026-12-16). Implemented: the ABI, the SDKs, the
   host's merge, storage, triggers, web API, CLI and app. The Audible
-  storefront reads all four fields and writes finished marks, ratings and
-  reviews; its position write waits on a live check of the listening
-  journal. Amended 2026-12-16 with rating scales, reading status and
-  dates, and stores matched by identifiers (decisions 9 to 11); the
-  Hardcover plugin is the first store matched by identifiers.
+  storefront reads and writes all four fields. Amended 2026-12-16 with
+  rating scales, reading status and dates, and stores matched by
+  identifiers (decisions 9 to 11); the Hardcover plugin is the first
+  store matched by identifiers.
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),
