@@ -427,18 +427,21 @@ impl AudioStream {
     ///
     /// * `streams` - The record's streams.
     /// * `playable_ms` - The file's playable running time (after edit
-    ///   lists and encoder priming), which the default stream takes when
-    ///   known: it is what a player of the file sees.
+    ///   lists and encoder priming). The only stream of a file takes it
+    ///   when known, since it is what a player of the file sees; in a file
+    ///   with several, which may differ in length, each keeps its own and
+    ///   takes the file's only when it states none.
     #[must_use]
     pub fn all_from_tags(
         streams: &[bookclerk_tags::AudioStream],
         playable_ms: Option<u64>,
     ) -> Vec<Self> {
+        let only = streams.len() == 1;
         streams
             .iter()
             .filter_map(Self::from_tags)
             .map(|mut stream| {
-                if stream.is_default && playable_ms.is_some() {
+                if playable_ms.is_some() && (only || stream.duration_ms.is_none()) {
                     stream.duration_ms = playable_ms;
                 }
                 stream
@@ -1844,6 +1847,40 @@ fn one_file_after(prefix: &str) -> Condition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_of_several_streams_keeps_its_own_running_time() {
+        let stream = |track_ref, is_default, ms: Option<u64>| bookclerk_tags::AudioStream {
+            track_ref,
+            language: Some("eng".into()),
+            name: None,
+            role: bookclerk_tags::StreamRole::Main,
+            is_default,
+            alt_group: None,
+            codec: Some(bookclerk_tags::AudioCodec::Aac),
+            format: bookclerk_tags::AudioFormat::default(),
+            bitrate_kbps: None,
+            duration: ms.map(|ms| bookclerk_tags::Duration {
+                ms,
+                precision: bookclerk_tags::DurationPrecision::Exact,
+            }),
+        };
+        // The only stream takes the file's playable time.
+        let one = AudioStream::all_from_tags(&[stream(0, true, Some(59_000))], Some(60_000));
+        assert_eq!(one[0].duration_ms, Some(60_000));
+        assert_eq!(one[0].language.as_deref(), Some("en"));
+        // Several keep their own, and only one that states none takes it.
+        let several = AudioStream::all_from_tags(
+            &[
+                stream(1, true, Some(60_000)),
+                stream(2, false, Some(72_500)),
+                stream(3, false, None),
+            ],
+            Some(72_500),
+        );
+        let ms: Vec<_> = several.iter().map(|s| s.duration_ms).collect();
+        assert_eq!(ms, [Some(60_000), Some(72_500), Some(72_500)]);
+    }
 
     #[test]
     fn roles_follow_the_extension() {

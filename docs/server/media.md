@@ -315,7 +315,7 @@ them (see the [audio streams ADR](../adr/audio-streams.md)):
 | AAC profile | For AAC, the profile the decoder configuration names: `lc`, `he`, `he_v2` or `xhe`. HE-AAC that is signalled only inside the audio frames reads as `lc` |
 | Channels and sample rate | As the stream's headers state them; for HE-AAC, the rate after band replication |
 | Bitrate | The stream's own average bitrate in kbps, when the MP4 track states one (`btrt` or the decoder configuration's average). Empty otherwise |
-| Duration | The running time a player sees, in milliseconds: for the default stream, an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count; for another MP4 track, its own track duration. Empty when the file states none, never 0 |
+| Duration | The running time a player sees, in milliseconds: for a file's only stream, an MP4's movie duration (which edit lists shape), an Opus stream's samples past its pre-skip, an MP3's frame count; for each of several MP4 tracks, its own track duration after edits. Empty when the file states none, never 0 |
 
 Nothing is decoded to find these values. A node stores them for every
 audio file it probes: an acquire on that node, a library upload, or the
