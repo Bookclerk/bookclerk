@@ -2,9 +2,7 @@
 
 - **Status:** Accepted (2026-12-16). Implemented: the ABI, the SDKs, the
   host's merge, storage, triggers, web API, CLI and app. The Audible
-  storefront reads all four fields and writes finished marks, ratings and
-  reviews; its position write waits on a live check of the listening
-  journal.
+  storefront reads and writes all four fields.
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),

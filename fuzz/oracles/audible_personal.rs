@@ -4,8 +4,9 @@
 //!
 //! The input is the body of one of Audible's signed personal-state replies
 //! (`annotations/lastpositions`, `stats/status/finished`,
-//! `library/reviews/{asin}` or `catalog/review`), which the `audible`
-//! guest's `readPersonalState` and `writePersonalState` read. Every parser
+//! `library/reviews/{asin}`, `catalog/review` or `content/{asin}/metadata`),
+//! which the `audible` guest's `readPersonalState` and
+//! `writePersonalState` read. Every parser
 //! sees every input, since the store controls all of them.
 //!
 //! The invariants, checked against a walk of `serde_json`'s own `Value`
@@ -29,14 +30,18 @@
 //! - a review's ratings equal the first entry's whole-number ratings from 1
 //!   to `MAX_STAR_RATING`, and there is a review exactly when a rating or a
 //!   non-blank title or body is there;
+//! - the content reference is refused exactly when the body is not JSON
+//!   or has no `content_metadata` object, and otherwise is the reply's own
+//!   trimmed `content_reference.acr` when that is 1 to `MAX_ACR_BYTES` of
+//!   visible ASCII, else none;
 //! - entries built from these answers the way the guest builds them pass
 //!   the host's own reply check (`validate_read_personal_state`): ids,
 //!   bounds, star range, review text length and control characters. The
 //!   guest's own assembly is covered by its unit tests.
 
 use bookclerk_audible_catalog::personal::{
-    parse_finished_page, parse_last_positions, parse_user_review, review_saved, PersonalReplyError,
-    MAX_FINISHED_CONTINUATION_BYTES,
+    parse_content_acr, parse_finished_page, parse_last_positions, parse_user_review, review_saved,
+    PersonalReplyError, MAX_ACR_BYTES, MAX_FINISHED_CONTINUATION_BYTES,
 };
 use bookclerk_plugin_abi::{
     validate_read_personal_state, FinishedState, PersonalStateEntry, ReadPersonalStateResult,
@@ -242,6 +247,31 @@ pub fn check(data: &[u8]) {
 
     // The saved-review check is total.
     let _ = review_saved(data);
+
+    // The content reference a position write names.
+    let acr = parse_content_acr(data);
+    assert_eq!(acr, parse_content_acr(data), "the ACR is deterministic");
+    let metadata = reply
+        .as_ref()
+        .map(|r| r.get("content_metadata").filter(|m| m.is_object()));
+    match (&acr, &metadata) {
+        (Err(PersonalReplyError::NotJson), None) => {}
+        (Err(PersonalReplyError::MissingObject("content_metadata")), Some(None)) => {}
+        (Ok(got), Some(Some(metadata))) => {
+            let want = metadata
+                .get("content_reference")
+                .and_then(|r| r.get("acr"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|a| {
+                    !a.is_empty()
+                        && a.len() <= MAX_ACR_BYTES
+                        && a.bytes().all(|b| (0x21..=0x7e).contains(&b))
+                });
+            assert_eq!(got.as_deref(), want, "the ACR");
+        }
+        (got, _) => panic!("the ACR answered {got:?} for this reply"),
+    }
 
     // What the guest builds from these answers passes the host's check.
     let mut entries: Vec<PersonalStateEntry> = Vec::new();

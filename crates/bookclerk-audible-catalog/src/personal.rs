@@ -16,9 +16,14 @@
 //!
 //! | Field | Read | Write |
 //! | --- | --- | --- |
-//! | Position | `GET annotations/lastpositions?asins=…` | not yet (needs the live check) |
+//! | Position | `GET annotations/lastpositions?asins=…` | `PUT lastpositions/{asin}` |
 //! | Finished | `GET stats/status/finished` | `PUT stats/events` |
 //! | Ratings, review | `GET library/reviews/{asin}` | `PUT catalog/review` |
+//!
+//! A position write names the recording by its content reference (ACR),
+//! which `GET content/{asin}/metadata?response_groups=content_reference`
+//! answers ([`parse_content_acr`]); Audible refuses a position whose ACR
+//! does not belong to the ASIN.
 
 use bookclerk_plugin_abi::{
     MAX_PERSONAL_TIMELINE_MS, MAX_REVIEW_TEXT_BYTES, MAX_REVIEW_TITLE_BYTES, MAX_STAR_RATING,
@@ -38,6 +43,10 @@ pub enum PersonalReplyError {
     /// The body is JSON but not an object holding the expected list.
     #[error("Audible's reply has no `{0}` list")]
     MissingList(&'static str),
+    /// The body is JSON but not an object, or holds something other than
+    /// an object under the named key.
+    #[error("Audible's reply has no `{0}` object")]
+    MissingObject(&'static str),
 }
 
 /// One title's listening position on Audible.
@@ -114,7 +123,9 @@ fn asin_of(value: Option<&Value>) -> Option<String> {
 
 /// Unix milliseconds of an Audible time: RFC 3339 (`2026-12-16T05:10:00Z`,
 /// `…00.123+00:00`), an offset without a colon (`…00.123+0000`) or no zone
-/// at all (read as UTC). `None` for anything else or a time before 1970.
+/// at all (read as UTC), with a `T` or, as `annotations/lastpositions`
+/// writes `last_updated` (`2026-12-17 04:00:36.246`), a space between the
+/// date and the time. `None` for anything else or a time before 1970.
 ///
 /// # Arguments
 ///
@@ -129,6 +140,7 @@ pub fn parse_audible_time(text: &str) -> Option<u64> {
         })
         .or_else(|_| {
             NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
+                .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f"))
                 .map(|t| Utc.from_utc_datetime(&t))
         })
         .ok()?;
@@ -521,6 +533,54 @@ pub fn finished_start_date(ms: u64) -> String {
         .and_then(|ms| Utc.timestamp_millis_opt(ms).single())
         .unwrap_or_default()
         .to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+/// The longest content reference kept from a metadata reply; a longer one
+/// is not an ACR and the position is not sent.
+pub const MAX_ACR_BYTES: usize = 256;
+
+/// The content reference (ACR) in Audible's
+/// `content/{asin}/metadata?response_groups=content_reference` reply: its
+/// `content_metadata.content_reference.acr`, trimmed, when that is 1 to
+/// [`MAX_ACR_BYTES`] of visible ASCII; `None` when the reply names none.
+///
+/// # Arguments
+///
+/// * `body` - The reply body.
+///
+/// # Errors
+///
+/// [`PersonalReplyError::NotJson`], or [`PersonalReplyError::MissingObject`]
+/// when the body has no `content_metadata` object.
+pub fn parse_content_acr(body: &[u8]) -> Result<Option<String>, PersonalReplyError> {
+    let reply: Value = serde_json::from_slice(body).map_err(|_| PersonalReplyError::NotJson)?;
+    let Some(metadata @ Value::Object(_)) = reply.get("content_metadata") else {
+        return Err(PersonalReplyError::MissingObject("content_metadata"));
+    };
+    let acr = metadata
+        .get("content_reference")
+        .and_then(|r| r.get("acr"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|acr| {
+            !acr.is_empty()
+                && acr.len() <= MAX_ACR_BYTES
+                && acr.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        });
+    Ok(acr.map(str::to_owned))
+}
+
+/// The JSON body of `PUT lastpositions/{asin}`, as the Audible app sends
+/// it: the recording's ACR, the ASIN and the position in milliseconds.
+///
+/// # Arguments
+///
+/// * `asin` - The title's ASIN.
+/// * `acr` - The recording's content reference ([`parse_content_acr`]).
+/// * `position_ms` - Milliseconds from the start.
+#[must_use]
+pub fn position_request_body(asin: &str, acr: &str, position_ms: u64) -> Value {
+    json!({ "acr": acr, "asin": asin, "position_ms": position_ms })
 }
 
 #[cfg(test)]
