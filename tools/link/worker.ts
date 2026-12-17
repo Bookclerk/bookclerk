@@ -17,7 +17,7 @@
 //   redirect, or sealed (seal.ts) for the library to fetch.
 // - GET /v1/sessions/<id>/pickup: a library fetches a sealed code.
 
-import { confirmPage, errorPage, linkedPage } from "./pages.ts";
+import { STYLE_HASH, confirmPage, errorPage, linkedPage } from "./pages.ts";
 import {
   encodeBase64Url,
   isSessionId,
@@ -95,7 +95,7 @@ export interface Env {
  * @returns The policy.
  */
 function policy(formAction: string): string {
-  return `default-src 'none'; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`;
+  return `default-src 'none'; style-src ${STYLE_HASH}; img-src data:; form-action ${formAction}; frame-ancestors 'none'; base-uri 'none'`;
 }
 
 /** Headers on every answer. */
