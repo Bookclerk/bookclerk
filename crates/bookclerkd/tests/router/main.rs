@@ -10,6 +10,11 @@
 //! build the router too, so they run here as well, under the module paths
 //! they had (`api::tests`, `config_authority::tests`).
 //!
+//! `websocket_trace_logs` checks the daemon's production log setup. It
+//! needs a process without other tests' loggers, so it runs its body in a
+//! child process; it lives here rather than in a test target of its own so
+//! the test build links one daemon binary fewer.
+//!
 //! The crate root names every module the tests reach through `crate::` by
 //! the path the daemon's own files use: the daemon's modules come from
 //! `bookclerkd` (built with its `test-support` feature, which keeps the
@@ -39,6 +44,7 @@ mod api;
 mod config_authority;
 mod cover_routes;
 mod route_access;
+mod websocket_trace_logs;
 
 pub(crate) use bookclerkd::{
     daemon_hooks, embedded, event_worker, job_handler, jobs, observability_fanout, openapi,

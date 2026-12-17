@@ -156,3 +156,31 @@ fn audible_series_corpus_keeps_every_invariant() {
     // The seeds include real series, so the book checks run.
     assert!(books > 0, "no corpus input yielded a series with books");
 }
+
+/// The `audible_personal` oracle, shared with the fuzz target.
+#[path = "../../../fuzz/oracles/audible_personal.rs"]
+mod personal_oracle;
+
+/// Replays every seed of `fuzz/corpus/audible_personal/` through the
+/// personal-state oracle; the seeds include positions, paged finished
+/// marks, reviews and non-JSON bodies.
+#[test]
+fn audible_personal_corpus_keeps_every_invariant() {
+    let files = corpus_files("audible_personal");
+    assert!(!files.is_empty(), "empty audible_personal corpus");
+    let mut read_something = false;
+    for path in files {
+        #[allow(clippy::expect_used)]
+        let data = std::fs::read(&path).expect("read corpus file");
+        personal_oracle::check(&data);
+        read_something |= bookclerk_audible_catalog::personal::parse_last_positions(&data)
+            .is_ok_and(|p| !p.is_empty())
+            || bookclerk_audible_catalog::personal::parse_user_review(&data)
+                .is_ok_and(|r| r.is_some());
+    }
+    // The seeds include real answers, so the value checks run.
+    assert!(
+        read_something,
+        "no corpus input yielded a position or a review"
+    );
+}

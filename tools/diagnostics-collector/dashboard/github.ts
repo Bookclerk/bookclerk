@@ -19,6 +19,7 @@ import { MARKER } from "./summary.ts";
 import { reportIdOf } from "./report-ids.ts";
 import type { Env } from "../env.ts";
 import { isObject, isRecordLike, isSafeInteger, prop } from "../json.ts";
+import { decodeAdvisoryPage, nextPageUrl, type AdvisoryRecord } from "../sealed-meta.ts";
 
 /** GitHub REST and GraphQL host. */
 export const API = "https://api.github.com";
@@ -48,6 +49,18 @@ export const INSTALLATION_PERMISSIONS = Object.freeze({
 export const SUMMARY_PERMISSIONS = Object.freeze({
   issues: "write",
 });
+
+/**
+ * Permissions of the token the cron reads repository advisories with
+ * (`listRepositoryAdvisories`), to learn when the advisories a sealed fuzz
+ * triage report backs are closed. Read-only and never cached.
+ */
+export const ADVISORY_PERMISSIONS = Object.freeze({
+  repository_advisories: "read",
+});
+
+/** Most repository advisory pages one listing reads (100 advisories each). */
+export const ADVISORY_PAGES = 10;
 
 /**
  * Comments per page when looking for the summary comment (GitHub's most),
@@ -1548,4 +1561,31 @@ export function decodePullRequests(
     out.set(n, { labeled, prs: [...found.values()] });
   });
   return out;
+}
+
+/**
+ * Every repository advisory of the configured repository, in any state.
+ *
+ * @param cfg - Settings.
+ * @param now - Unix ms.
+ * @returns The advisories (`decodeAdvisoryPage` over every page read);
+ *   `complete` is false when `ADVISORY_PAGES` pages were read and GitHub
+ *   still named a next one.
+ * @throws {Error} When the token cannot be minted or a page fails.
+ */
+export async function listRepositoryAdvisories(
+  cfg: GitHubConfig,
+  now: number,
+): Promise<{ advisories: AdvisoryRecord[]; complete: boolean }> {
+  const { token } = await mintToken(cfg, now, ADVISORY_PERMISSIONS);
+  const prefix = `${API}/repos/${cfg.owner}/${cfg.repo}/security-advisories`;
+  const advisories: AdvisoryRecord[] = [];
+  let url: string | null = `${prefix}?per_page=100`;
+  for (let page = 0; page < ADVISORY_PAGES && url !== null; page++) {
+    const res = await gh(url, { headers: apiHeaders(token) });
+    if (!res.ok) throw new Error(`advisory list failed: HTTP ${res.status}`);
+    advisories.push(...decodeAdvisoryPage(await res.json().catch(() => null)));
+    url = nextPageUrl(res.headers.get("Link"), prefix);
+  }
+  return { advisories, complete: url === null };
 }

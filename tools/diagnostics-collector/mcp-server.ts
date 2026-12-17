@@ -9,6 +9,7 @@
  * per-member daily budget and are written to the access log.
  */
 
+import { parseRecords } from "./sealed-meta.ts";
 import { CACHE_CONTROL } from "./cache-control.ts";
 import type { Env } from "./env.ts";
 import {
@@ -762,6 +763,7 @@ async function listSealedTool(
         size: Number(r.size),
         created_at: Number(r.created_at),
         expires_at: Number(r.expires_at),
+        advisories: parseRecords(r.records),
       })),
     },
     { provenance: SEALED_PROVENANCE },

@@ -1,6 +1,9 @@
 //! Unauthenticated Audible catalog HTTP: keyword, author, narrator, series
 //! and genre search, plus ratings and reviews, from the public
-//! `api.audible{tld}` catalog. No Audible login is involved.
+//! `api.audible{tld}` catalog. No Audible login is involved there; the
+//! [`personal`] module only builds and parses the bodies of the signed
+//! personal-state calls (position, finished marks, the account holder's own
+//! ratings and review), which the guest sends itself.
 //!
 //! The Audible storefront guest uses it for Discover search, expand and
 //! purchase hints; host enrichment (`bookclerk-enrich`) uses it to match
@@ -12,6 +15,7 @@
 mod error;
 /// The marketplace a browser's `Accept-Language` points to.
 mod languages;
+pub mod personal;
 mod public_meta;
 
 pub use error::{CatalogError, Result};

@@ -1,0 +1,23 @@
+[
+  {
+    "ghsa_id": "GHSA-2xq4-7m9c-h3vr",
+    "state": "draft",
+    "description": "<!-- fuzz-crash-signature: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa -->\n\nFiled automatically.",
+    "closed_at": null,
+    "published_at": null
+  },
+  {
+    "ghsa_id": "GHSA-9f3h-c5w8-q2rx",
+    "state": "closed",
+    "description": "<!-- fuzz-crash-signature: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -->\n<!-- fuzz-crash-signature: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb -->",
+    "closed_at": "2026-12-14T20:12:34Z",
+    "published_at": null
+  },
+  {
+    "ghsa_id": "GHSA-m8vr-6q2c-j4wx",
+    "state": "published",
+    "description": "No fuzz markers here.",
+    "closed_at": null,
+    "published_at": "2026-12-01T00:00:00Z"
+  }
+]

@@ -86,6 +86,16 @@ your library and still counts toward your taste. Its details say **No
 longer included**, and it has no **Acquire** button until Audible lets you
 play it again. Bookclerk updates this when it scans your library.
 
+Audible keeps your place, finished marks, star ratings and review in step
+with Bookclerk (see [Keep your place in step with the store](#keep-your-place-in-step-with-the-store)),
+with these limits for now:
+
+- Your place comes from Audible but doesn't go back to it yet: a book you
+  carry on in Bookclerk starts where Audible last had it.
+- Audible has no way to take a star rating or a review away. Clearing one
+  in Bookclerk leaves Audible's as it is.
+- Ratings are whole stars on Audible.
+
 ### Libro.fm
 
 Books download as M4B audiobook files by default. The operator can switch

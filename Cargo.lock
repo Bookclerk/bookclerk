@@ -1423,8 +1423,10 @@ dependencies = [
 name = "bookclerk-audible-catalog"
 version = "0.1.0"
 dependencies = [
+ "bookclerk-plugin-abi",
  "bookclerk-plugin-sdk",
  "bookclerk-storefront",
+ "chrono",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
@@ -2479,6 +2481,7 @@ dependencies = [
  "base64 0.23.1",
  "bookclerk-audible-catalog",
  "bookclerk-mp4",
+ "bookclerk-plugin-abi",
  "bookclerk-plugin-sdk",
  "bookclerk-storefront",
  "cbc 0.2.1",

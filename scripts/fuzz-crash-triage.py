@@ -22,10 +22,17 @@ replaces those public paths with three private steps:
   frames of their stack.
 - ``file`` runs on the runner with the automation App token. It maps each
   unique crash to its boundary (``fuzz/boundaries.toml``) for a default
-  severity and files it: a draft repository security advisory for a crash
-  in shipped code (drafts are private to maintainers, so this holds before
-  the first release too), or an issue for a failed test oracle. Crashes
-  already on record (by signature marker) are skipped.
+  severity and files it as a draft repository security advisory. Drafts are
+  private to maintainers, so this holds before the first release too, and
+  a failed test oracle is filed the same way: it is a broken invariant at
+  an untrusted-input boundary, and a public issue would point at it before
+  a fix ships. Crashes already on record (by signature marker) are skipped.
+- ``meta`` writes the sealed triage report's ``X-Sealed-Meta`` file: whether
+  anything reproduced, and the signatures the collector tracks the report's
+  advisories by (docs/adr/sealed-report-lifetimes.md).
+
+Every job log of the public repository can be read by anyone, so the
+subcommands that run there print the same line whatever they found.
 
 The workflow sends the crash files, the logs and the triage output only to
 the diagnostics collector as sealed reports (`scripts/sealed_report.py`,
@@ -92,11 +99,10 @@ STACK_FRAMES_KEPT = 40
 # larger ones are only in the sealed triage report.
 INLINE_REPRODUCER_MAX = 4096
 
-# Body marker that identifies the issue or advisory for one crash signature.
+# Body marker that identifies the advisory for one crash signature (the
+# diagnostics collector reads it too, sealed-meta.ts).
 MARKER_PREFIX = "<!-- fuzz-crash-signature: "
 MARKER_SUFFIX = " -->"
-# Label on every issue this script opens.
-ISSUE_LABEL = "fuzz-crash"
 
 # Bounds of the part of a draft advisory the automation owns. A later run that
 # finds the same problem rewrites only this part of a draft (never a closed
@@ -485,9 +491,9 @@ def is_oracle_failure(report: CrashReport) -> bool:
     Targets check invariants with assertions in the target or in
     ``fuzz/oracles/``; a panic raised from code there is such a check
     failing (``fuzz/target/`` holds build output such as generated codecs,
-    which is product code). It is still a bug (in the code or the oracle) but not by
-    itself a vulnerability, and ``fuzz/`` is never shipped, so it is filed
-    as an issue.
+    which is product code). It is still a bug (in the code or the oracle),
+    and since the oracle guards an untrusted-input boundary it is filed as a
+    private draft advisory like any other crash, worded as an oracle failure.
 
     Args:
         report: The classified crash.
@@ -772,20 +778,6 @@ class Finding:
     duplicates: int = 0
 
 
-def route(finding: Finding) -> str:
-    """Decides how a finding is filed.
-
-    Args:
-        finding: The crash.
-
-    Returns:
-        ``advisory`` for a crash in shipped code, released or not (a draft
-        is private, and filing before the first release proves the path);
-        ``issue`` for a failed test oracle, which is not a vulnerability.
-    """
-    return "issue" if finding.oracle else "advisory"
-
-
 # ---------------------------------------------------------------------------
 # Rendering (pure, unit-tested)
 # ---------------------------------------------------------------------------
@@ -823,8 +815,7 @@ def report_lines(run_url: str, report_url: str) -> list[str]:
             diagnostics dashboard, or "" when its upload failed.
 
     Returns:
-        Lines for an issue or advisory body. The report's address is safe in
-        a public issue: only repository maintainers can download it.
+        Lines for an advisory body.
     """
     if not report_url:
         return [
@@ -837,46 +828,6 @@ def report_lines(run_url: str, report_url: str) -> list[str]:
         f"report {report_url} from {run_url}, which repository maintainers can",
         "download from the diagnostics dashboard (docs/contributing/fuzzing.md#fuzz-crash-triage).",
     ]
-
-
-def render_issue(finding: Finding, boundary: Boundary | None, run_url: str, report_url: str) -> tuple[str, str]:
-    """Renders the public issue for a failed test oracle.
-
-    A failed oracle is not a vulnerability (every other crash goes to a
-    private draft advisory), so its issue names the target and its boundary.
-    It never carries the stack, the panic message or the input; those are in
-    the sealed triage report.
-
-    Args:
-        finding: The crash (a failed oracle).
-        boundary: Its boundary, or None when the map lacks the target.
-        run_url: URL of the workflow run.
-        report_url: The sealed triage report's dashboard page, or "".
-
-    Returns:
-        ``(title, body)``.
-    """
-    short = finding.signature[:16]
-    where_details = report_lines(run_url, report_url)
-    where = boundary.description if boundary else "not in fuzz/boundaries.toml"
-    crate = boundary.crate if boundary else "unknown"
-    title = f"Fuzz oracle failure in `{finding.target}`"
-    lines = [
-        marker(finding.signature),
-        "",
-        f"A test oracle of the `{finding.target}` fuzz target failed in the scheduled",
-        "fuzzing run: a bug in the code under test or in the oracle.",
-        "",
-        f"- Boundary: {where} (`{crate}`)",
-        f"- Signature: `{short}`",
-        "",
-        *where_details,
-        "",
-        "Fix it, then land the minimized input as",
-        f"`fuzz/corpus/{finding.target}/regression_<name>` in the fixing pull request",
-        "(docs/contributing/fuzzing.md).",
-    ]
-    return title, "\n".join(lines) + "\n"
 
 
 def render_advisory(
@@ -928,6 +879,14 @@ def render_advisory(
             "reproduced on `main`. Bookclerk has no published release yet, so no",
             "affected range is proposed: fix it before the first release, or set the",
             "range to the releases that ship the code before publishing.",
+        ]
+    if finding.oracle:
+        scope = [
+            "A test oracle of this fuzz target failed: the code under test broke an",
+            "invariant of its boundary, or the oracle is wrong. Close this draft as",
+            "not a vulnerability if it is the oracle.",
+            "",
+            *scope,
         ]
     lines = [
         *scope,
@@ -984,8 +943,9 @@ def render_advisory(
     ]
     vulnerable_functions = [finding.top_function] if finding.top_function else []
     description = [marker(finding.signature), "", *auto_section(lines), ""]
+    what = "Fuzz oracle failure" if finding.oracle else kind_title(finding.kind).capitalize()
     return {
-        "summary": f"{kind_title(finding.kind).capitalize()} in {crate} ({finding.target})"[:1024],
+        "summary": f"{what} in {crate} ({finding.target})"[:1024],
         "description": "\n".join(description) + "\n",
         "severity": severity,
         "cwe_ids": [cwe_for(finding.kind)],
@@ -1107,28 +1067,18 @@ class GitHub:
             [str(r["tag_name"]) for r in self.paginate(f"/repos/{self.repo}/releases") if not r.get("draft")]
         )
 
-    def known_signatures(self) -> tuple[set[str], set[str]]:
+    def known_signatures(self) -> set[str]:
         """Collects the signatures already on record.
 
         Returns:
-            ``(signatures in fuzz-crash issues that still stand, signatures
-            in any repository advisory)``. An issue stands while open or when
-            closed as not planned or duplicate; one closed as completed (the
-            fix landed) does not, so a regression is filed again. Advisories
-            of every state count, so a draft closed as not a vulnerability is
-            not filed again.
+            Signatures in any repository advisory. Advisories of every state
+            count, so a draft closed as not a vulnerability is not filed
+            again.
         """
-        issues = set()
-        for issue in self.paginate(f"/repos/{self.repo}/issues?state=all&labels={ISSUE_LABEL}"):
-            if "pull_request" in issue:
-                continue
-            if issue.get("state") == "closed" and issue.get("state_reason") not in ("not_planned", "duplicate"):
-                continue
-            issues.update(extract_signatures(issue.get("body") or ""))
-        advisories = set()
+        known: set[str] = set()
         for advisory in self.advisories():
-            advisories.update(extract_signatures(advisory.get("description") or ""))
-        return issues, advisories
+            known.update(extract_signatures(advisory.get("description") or ""))
+        return known
 
     def advisories(self) -> list[dict[str, Any]]:
         """Returns every repository advisory, listed once per client.
@@ -1151,38 +1101,6 @@ class GitHub:
             advisories are never rewritten, so they are left out.
         """
         return [a for a in self.advisories() if a.get("state") == "draft"]
-
-    def ensure_label(self) -> None:
-        """Creates ``ISSUE_LABEL`` unless it exists.
-
-        Deduplication lists issues by this label, so an issue must never be
-        filed without it.
-
-        Raises:
-            urllib.error.HTTPError: The label could not be read or created.
-        """
-        status, _, _ = self.request("GET", f"/repos/{self.repo}/labels/{ISSUE_LABEL}")
-        if status == 404:
-            self.request(
-                "POST",
-                f"/repos/{self.repo}/labels",
-                {"name": ISSUE_LABEL, "color": "b60205", "description": "Crash found by scheduled fuzzing"},
-            )
-
-    def open_issue(self, title: str, body: str) -> int:
-        """Opens an issue labeled ``ISSUE_LABEL``.
-
-        Args:
-            title: Issue title.
-            body: Issue body.
-
-        Returns:
-            The issue number.
-        """
-        _, created, _ = self.request(
-            "POST", f"/repos/{self.repo}/issues", {"title": title, "body": body, "labels": [ISSUE_LABEL]}
-        )
-        return int(created["number"])
 
     def create_advisory(self, body: dict[str, Any]) -> str:
         """Creates a draft repository security advisory.
@@ -1503,13 +1421,19 @@ def reproduce_one(binary: Path, data: Path, log: Callable[[str], None]) -> Crash
     return None
 
 
+UNEVALUATED = "unevaluated"
+"""File ``reproduce`` writes when some crash files had no target binary."""
+
+
 def cmd_reproduce(args: argparse.Namespace) -> int:
     """Reproduces, minimizes, classifies and deduplicates crashes.
 
     Must run where the fuzz target binaries can execute (the ClusterFuzzLite
     run-fuzzers image, which has the sanitizer runtime and symbolizer).
-    Writes ``findings.json`` and ``inputs/<signature>.bin`` to ``--out`` and
-    the full log to ``--out/reproduce.log``; prints counts only.
+    Writes ``findings.json``, ``inputs/<signature>.bin`` and, when a crash
+    file's target binary is missing, ``unevaluated`` to ``--out`` and
+    the full log to ``--out/reproduce.log``; prints the same line whatever
+    it found (counts go to that log).
 
     Args:
         args: ``--build-out``, ``--artifacts`` and ``--out``.
@@ -1596,8 +1520,17 @@ def cmd_reproduce(args: argparse.Namespace) -> int:
     (out / "findings.json").write_text(
         json.dumps([asdict(f) for f in found.values()], indent=2) + "\n", encoding="utf-8"
     )
+    if missing:
+        # Some inputs were never tried: `meta` keeps this report and the
+        # crashes report that holds them, even when nothing else reproduced.
+        (out / UNEVALUATED).write_text(f"{missing}\n", encoding="utf-8")
+    # The counts go to the private log only: the job log is public.
+    with open(out / "reproduce.log", "a", encoding="utf-8") as log_handle:
+        log_handle.write(
+            f"{len(files)} crash file(s): {len(found)} unique, {dropped} did not reproduce, {missing} without a binary\n"
+        )
     _make_readable(out)
-    print(f"{len(files)} crash file(s): {len(found)} unique, {dropped} did not reproduce, {missing} without a binary")
+    print("crashes reproduced, minimized and deduplicated; the sealed report has the details")
     return 0
 
 
@@ -1610,7 +1543,7 @@ def file_findings(
     run_url: str,
     report_url: str,
 ) -> dict[str, int]:
-    """Files each finding that is not already on record.
+    """Files each finding that is not already on record as a draft advisory.
 
     A crash whose draft advisory is still a draft gets that draft's automated
     part refreshed when it changed (a new reproducer, boundary or severity
@@ -1627,52 +1560,37 @@ def file_findings(
 
     Returns:
         Counts by outcome: ``advisory``, ``updated``, ``failed`` (a refresh
-        GitHub refused), ``issue``, ``known``.
+        GitHub refused), ``known``.
     """
     release_tag = gh.latest_release_tag()
-    issue_sigs, advisory_sigs = gh.known_signatures()
+    known = gh.known_signatures()
     drafts = gh.drafts()
-    counts = {"advisory": 0, "updated": 0, "failed": 0, "issue": 0, "known": 0}
-    label_ready = False
+    counts = {"advisory": 0, "updated": 0, "failed": 0, "known": 0}
     for finding in findings:
         boundary = boundaries.get(finding.target)
-        how = route(finding)
-        if how == "advisory":
-            # An opaque issue filed by an older version of this workflow does
-            # not stand in for the advisory.
-            reproducer = (inputs / finding.reproducer).read_bytes()
-            body = render_advisory(finding, boundary, release_tag, commit, run_url, report_url, reproducer)
-            if finding.signature in advisory_sigs:
-                draft = next(
-                    (d for d in drafts if finding.signature in extract_signatures(d.get("description") or "")), None
-                )
-                changes = draft_changes(draft, body) if draft else {}
-                if draft is None or not changes:
-                    counts["known"] += 1
-                    continue
-                try:
-                    gh.update_advisory(str(draft["ghsa_id"]), changes)
-                except (OSError, ValueError):
-                    # A refused refresh (the draft was just closed, say) must
-                    # not hold back the crashes after it.
-                    counts["failed"] += 1
-                    continue
-                draft.update(changes)
-                counts["updated"] += 1
-                continue
-            gh.create_advisory(body)
-            advisory_sigs.add(finding.signature)
-        else:
-            if finding.signature in issue_sigs or finding.signature in advisory_sigs:
+        reproducer = (inputs / finding.reproducer).read_bytes()
+        body = render_advisory(finding, boundary, release_tag, commit, run_url, report_url, reproducer)
+        if finding.signature in known:
+            draft = next(
+                (d for d in drafts if finding.signature in extract_signatures(d.get("description") or "")), None
+            )
+            changes = draft_changes(draft, body) if draft else {}
+            if draft is None or not changes:
                 counts["known"] += 1
                 continue
-            title, body = render_issue(finding, boundary, run_url, report_url)
-            if not label_ready:
-                gh.ensure_label()
-                label_ready = True
-            gh.open_issue(title, body)
-            issue_sigs.add(finding.signature)
-        counts[how] += 1
+            try:
+                gh.update_advisory(str(draft["ghsa_id"]), changes)
+            except (OSError, ValueError):
+                # A refused refresh (the draft was just closed, say) must
+                # not hold back the crashes after it.
+                counts["failed"] += 1
+                continue
+            draft.update(changes)
+            counts["updated"] += 1
+            continue
+        gh.create_advisory(body)
+        known.add(finding.signature)
+        counts["advisory"] += 1
     return counts
 
 
@@ -1680,14 +1598,18 @@ def cmd_file(args: argparse.Namespace) -> int:
     """Files the findings of ``reproduce`` with the automation App token.
 
     Reads the token from ``GH_TOKEN`` and the repository and run from the
-    standard Actions variables. Prints counts only.
+    standard Actions variables. The job log is public, so it prints the same
+    line whatever was filed: how many drafts a run filed would say that an
+    unfixed crash exists.
 
     Args:
         args: ``--triage`` (the ``reproduce`` output directory),
             ``--boundaries`` and ``--report-url``.
 
     Returns:
-        0 on completion.
+        0 on completion; 1 when GitHub refused to refresh a draft, after the
+        other findings are filed, so the job fails and a re-run retries it
+        (the line says only that a refresh was refused, never how many).
     """
     triage = Path(args.triage)
     raw = json.loads((triage / "findings.json").read_text(encoding="utf-8"))
@@ -1698,11 +1620,66 @@ def cmd_file(args: argparse.Namespace) -> int:
     gh = GitHub(repo, os.environ["GH_TOKEN"], os.environ.get("GITHUB_API_URL", API))
     commit = os.environ.get("GITHUB_SHA", "unknown")
     counts = file_findings(gh, findings, boundaries, triage / "inputs", commit, run_url, args.report_url)
-    unmapped = sum(1 for f in findings if f.target not in boundaries)
-    print(
-        f"{len(findings)} finding(s): {counts['advisory']} draft advisories, {counts['updated']} drafts refreshed ({counts['failed']} refused), {counts['issue']} issues, "
-        f"{counts['known']} already on record, {unmapped} from targets missing in boundaries.toml"
+    print("findings filed as private draft advisories; the sealed report has the details")
+    if counts["failed"]:
+        print("::error::GitHub refused to refresh a draft advisory; re-run this job to retry", file=sys.stderr)
+        return 1
+    return 0
+
+
+def triage_meta(findings: list[dict[str, Any]]) -> dict[str, Any]:
+    """Builds the sealed triage report's meta (``sealed_report.py --meta``).
+
+    Args:
+        findings: ``findings.json`` of ``reproduce``.
+
+    Returns:
+        ``actionable`` (true when any crash reproduced) and the findings'
+        signatures, each once, at most 64 (the collector's limit; more
+        unique crashes than that in one run do not happen in practice, and
+        a report with more is simply kept for its kind's full term).
+
+    Raises:
+        ValueError: A finding without a valid signature.
+    """
+    signatures: list[str] = []
+    for f in findings:
+        sig = f.get("signature") if isinstance(f, dict) else None
+        if not isinstance(sig, str) or not re.fullmatch(r"[0-9a-f]{64}", sig):
+            raise ValueError("finding without a signature")
+        if sig not in signatures:
+            signatures.append(sig)
+    meta: dict[str, Any] = {"actionable": bool(signatures)}
+    if 0 < len(signatures) <= 64:
+        meta["signatures"] = signatures
+    return meta
+
+
+def cmd_meta(args: argparse.Namespace) -> int:
+    """Writes the sealed triage report's meta file.
+
+    A missing ``findings.json`` means ``reproduce`` failed, and an
+    ``unevaluated`` file means some crash files had no target binary: the
+    report is then kept for its logs, and ``retires`` false keeps the run's
+    crashes report, which holds the inputs a retry needs.
+
+    Args:
+        args: ``--triage`` (the ``reproduce`` output directory) and ``--out``.
+
+    Returns:
+        0 on completion.
+    """
+    path = Path(args.triage) / "findings.json"
+    # Without findings the reproduce step failed: keep the report for its
+    # logs, and the crashes report for a retry.
+    meta = (
+        triage_meta(json.loads(path.read_text(encoding="utf-8")))
+        if path.exists()
+        else {"actionable": True, "retires": False}
     )
+    if (Path(args.triage) / UNEVALUATED).exists():
+        meta = {**meta, "actionable": True, "retires": False}
+    Path(args.out).write_text(json.dumps(meta), encoding="utf-8")
     return 0
 
 
@@ -1722,7 +1699,7 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--build-out", required=True, help="directory with the fuzz target binaries")
     rep.add_argument("--artifacts", required=True, help="crash directory (<target>/<sanitizer>/<input>)")
     rep.add_argument("--out", required=True, help="output directory")
-    fil = sub.add_parser("file", help="file findings as draft advisories or issues")
+    fil = sub.add_parser("file", help="file findings as private draft advisories")
     fil.add_argument("--triage", required=True, help="output directory of `reproduce`")
     fil.add_argument("--boundaries", default=str(ROOT / "fuzz" / "boundaries.toml"))
     fil.add_argument(
@@ -1730,11 +1707,15 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="dashboard page of the sealed triage report (empty when its upload failed)",
     )
+    met = sub.add_parser("meta", help="write the sealed triage report's meta file")
+    met.add_argument("--triage", required=True, help="output directory of `reproduce`")
+    met.add_argument("--out", required=True, help="meta file to write")
     args = parser.parse_args(argv)
     handlers: dict[str, Callable[[argparse.Namespace], int]] = {
         "run": cmd_run,
         "reproduce": cmd_reproduce,
         "file": cmd_file,
+        "meta": cmd_meta,
     }
     return handlers[args.command](args)
 

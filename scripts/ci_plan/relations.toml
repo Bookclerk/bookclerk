@@ -600,6 +600,8 @@ paths = [
     "fuzz/oracles/audible_catalog.rs",
     "fuzz/corpus/audible_series/**",
     "fuzz/oracles/audible_series.rs",
+    "fuzz/corpus/audible_personal/**",
+    "fuzz/oracles/audible_personal.rs",
     "fuzz/corpus/accept_language/**",
     "fuzz/oracles/accept_language.rs",
 ]

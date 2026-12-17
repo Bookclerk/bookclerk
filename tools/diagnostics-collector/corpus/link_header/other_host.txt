@@ -1,0 +1,1 @@
+<https://evil.example/repos/Bookclerk/bookclerk/security-advisories?after=x>; rel="next"
