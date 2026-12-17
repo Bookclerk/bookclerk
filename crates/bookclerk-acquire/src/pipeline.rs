@@ -365,6 +365,9 @@ enum StoredCopies {
         /// Destinations whose copy is `failed` or `missing`: an acquire leaves them
         /// alone until a forced one tries them again.
         held: Vec<DestinationId>,
+        /// Destinations whose copy is `pending`: an earlier acquire stored
+        /// some of the copies they take and is to retry the rest.
+        pending: Vec<DestinationId>,
         /// True when every destination in the target set holds the
         /// edition or is held.
         complete: bool,
@@ -388,6 +391,15 @@ impl StoredCopies {
         match self {
             Self::Untracked => false,
             Self::Tracked { held, .. } => held.contains(destination),
+        }
+    }
+
+    /// Whether `destination`'s copy is `pending`: an earlier acquire left
+    /// a copy it takes unstored, to be retried.
+    fn is_pending(&self, destination: &DestinationId) -> bool {
+        match self {
+            Self::Untracked => false,
+            Self::Tracked { pending, .. } => pending.contains(destination),
         }
     }
 
@@ -434,6 +446,7 @@ async fn stored_copies(
             edition: edition.to_owned(),
             present: Vec::new(),
             held: Vec::new(),
+            pending: Vec::new(),
             complete: false,
         });
     }
@@ -462,11 +475,22 @@ async fn stored_copies(
         })
         .map(|dest| dest.id.clone())
         .collect();
+    let pending: Vec<DestinationId> = destinations
+        .items
+        .iter()
+        .filter(|dest| {
+            copies.iter().any(|copy| {
+                copy.destination == dest.id.as_str() && copy.state == CopyState::Pending
+            })
+        })
+        .map(|dest| dest.id.clone())
+        .collect();
     let complete = present.len() + held.len() == destinations.items.len();
     Ok(StoredCopies::Tracked {
         edition: edition.to_owned(),
         present,
         held,
+        pending,
         complete,
     })
 }
@@ -2046,6 +2070,13 @@ struct ExtraCopies<'a> {
     main: Option<&'a CopyTarget>,
     /// Every copy other than the main output's, with its destinations.
     targets: Vec<&'a CopyTarget>,
+    /// The copies made only for some deliveries (the safety-net
+    /// `original` copy of a file with several streams): owed only by a
+    /// destination whose copy is `pending`, since an earlier acquire then
+    /// found the delivery needed one and failed to store it.
+    conditional: Vec<&'a CopyTarget>,
+    /// Destinations whose copy is `pending` ([`StoredCopies::is_pending`]).
+    pending: Vec<DestinationId>,
     /// The edition's recorded audio files, each naming its copy; empty for
     /// an untracked title or one with no other copy.
     recorded: Vec<bookclerk_library::ProbedAudioFile>,
@@ -2070,21 +2101,29 @@ impl<'a> ExtraCopies<'a> {
             .iter()
             .find(|target| main_copy.as_ref() == Some(&target.copy));
         // A copy made only for some deliveries (the safety-net `original`
-        // copy of a file with several streams) is never owed, so its
-        // absence sends no destination back to the store.
-        let targets: Vec<&CopyTarget> = copies
+        // copy of a file with several streams) is owed only where an
+        // earlier acquire left the destination's copy pending, so its
+        // absence alone sends no destination back to the store.
+        let (targets, conditional): (Vec<&CopyTarget>, Vec<&CopyTarget>) = copies
             .iter()
-            .filter(|target| {
-                main_copy.as_ref() != Some(&target.copy) && target.when == CopyWhen::Always
-            })
+            .filter(|target| main_copy.as_ref() != Some(&target.copy))
+            .partition(|target| target.when == CopyWhen::Always);
+        let pending: Vec<DestinationId> = copies
+            .iter()
+            .flat_map(|target| target.destinations.items.iter())
+            .filter(|dest| stored.is_pending(&dest.id))
+            .map(|dest| dest.id.clone())
             .collect();
+        let owed = !targets.is_empty() || (!conditional.is_empty() && !pending.is_empty());
         let recorded = match stored.edition() {
-            Some(edition) if !targets.is_empty() => library.edition_audio_files(edition).await?,
+            Some(edition) if owed => library.edition_audio_files(edition).await?,
             Some(_) | None => Vec::new(),
         };
         Ok(Self {
             main,
             targets,
+            conditional,
+            pending,
             recorded,
         })
     }
@@ -2117,7 +2156,12 @@ impl<'a> ExtraCopies<'a> {
         req: &AcquireRequest,
         dest: &AcquireDestination,
     ) -> bool {
-        for target in &self.targets {
+        let pending = self.pending.contains(&dest.id);
+        let owed = self
+            .targets
+            .iter()
+            .chain(self.conditional.iter().filter(|_| pending));
+        for target in owed {
             let Some(copy_dest) = target.destinations.destination(&dest.id) else {
                 continue;
             };
@@ -10230,6 +10274,50 @@ mod tests {
         let plan = with_stream_safety_net(&destinations, destinations.copy_plan());
         assert!(plan.iter().all(|(_, _, when)| *when == CopyWhen::Always));
         assert!(with_stream_safety_net(&destinations, Vec::new()).is_empty());
+    }
+
+    /// The safety-net copy is owed by a destination only while an earlier
+    /// acquire left its copy pending: a book stored without one is not sent
+    /// back to the store for it, but a failed safety-net copy is retried.
+    #[tokio::test]
+    async fn a_safety_net_copy_is_owed_only_where_a_copy_is_pending() {
+        let store = test_store().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let puts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut destinations = title_named_destinations(&tmp.path().join("local"), puts);
+        destinations.items[0].options.format = bookclerk_config::OutputFormat::EnrichedM4b;
+        let copies: Vec<CopyTarget> =
+            with_stream_safety_net(&destinations, destinations.copy_plan())
+                .into_iter()
+                .map(|(copy, destinations, when)| CopyTarget {
+                    copy,
+                    destinations,
+                    when,
+                })
+                .collect();
+        let dest = destinations.primary_destination();
+        let mut req = edition_req(tmp.path(), "job".into(), "B00OWED01", "user-1");
+        req.options = dest.options.clone();
+        let tracked = |pending: Vec<DestinationId>| StoredCopies::Tracked {
+            edition: "an-edition".into(),
+            present: Vec::new(),
+            held: Vec::new(),
+            pending,
+            complete: false,
+        };
+        let settled = ExtraCopies::of(&store, &copies, &req, &tracked(Vec::new()))
+            .await
+            .unwrap();
+        assert!(settled.targets.is_empty());
+        assert_eq!(settled.conditional.len(), 1);
+        assert!(!settled.missing_on(&store, &req, dest).await, "never owed");
+        let retried = ExtraCopies::of(&store, &copies, &req, &tracked(vec![dest.id.clone()]))
+            .await
+            .unwrap();
+        assert!(
+            retried.missing_on(&store, &req, dest).await,
+            "a pending destination lacks its original copy"
+        );
     }
 
     /// The confined tag reader tells a delivered file with several audio
