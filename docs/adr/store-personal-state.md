@@ -2,7 +2,9 @@
 
 - **Status:** Accepted (2026-12-16). Implemented: the ABI, the SDKs, the
   host's merge, storage, triggers, web API, CLI and app. The Audible
-  storefront reads and writes all four fields.
+  storefront reads and writes all four fields, and reports the brand
+  audio it trims so positions shift between a trimmed copy and the
+  store.
 - **Date:** 2026-12-16
 - **Related:** [State that follows the person](person-state.md),
   [Library catalog network](library-catalog-network.md),
